@@ -822,7 +822,11 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Overview(site.pxe_ip, site.boot_networks.clone()),
+                admin::Action::Overview(
+                    site.pxe_ip,
+                    site.boot_networks.clone(),
+                    site.assets.http_root().to_owned(),
+                ),
             )
             .await;
     }

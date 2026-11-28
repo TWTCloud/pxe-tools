@@ -672,6 +672,60 @@ body:has(.mobile-drawer[open]) { overflow: hidden; }
   align-items: start;
   gap: var(--space-5);
 }
+.overview, .overview-summary {
+  display: grid;
+  gap: var(--space-5);
+  min-width: 0;
+}
+.overview { container-type: inline-size; }
+.overview-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+.overview-tile h2 { margin: 0; color: var(--muted); font-size: .9375rem; }
+.overview-tile strong {
+  display: block;
+  margin-block: var(--space-1);
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.overview-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin-block-end: var(--space-3);
+}
+.overview-heading h2 { margin: 0; font-size: 1.22rem; }
+.overview :is(.overview-heading, .overview-tile) a { font-size: .9rem; font-weight: 650; }
+.overview-list { list-style: none; margin: 0; padding: 0; }
+.overview-list > li {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  padding-block: var(--space-3);
+  border-block-start: 1px solid var(--line);
+}
+.overview-list > li:last-child { padding-block-end: 0; }
+.overview-list > li > div { flex: 1 1 9rem; min-width: 0; overflow-wrap: anywhere; }
+.overview-list .status-badge { max-width: 100%; }
+.overview-entry { font-weight: 650; }
+.overview-network-list, .overview-subnet { margin-block-start: var(--space-4); }
+.overview-pending { margin-block: 0 var(--space-3); }
+@container (max-width: 54rem) {
+  .overview-summary:has(> :nth-child(4)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 32rem) {
+  .overview-summary { gap: var(--space-3); }
+  .overview-tile strong { font-size: 1.1rem; }
+}
+@container (max-width: 44rem) {
+  .overview .panel-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .panel-stack, .form-stack { display: grid; min-width: 0; gap: var(--space-4); }
 .panel-stack { gap: var(--space-5); }
 .field small { color: var(--muted); font-size: .875rem; }

@@ -982,6 +982,8 @@ def check_lan(binary, root, tls, env):
             status, csp, console = request('/admin/inventaire', **secure, headers=admin,
                                            response_header='Content-Security-Policy')
             assert status == 200 and b'class="rail"' in console and b'aria-current="page"' in console
+            ops = console.split('aria-label="Opérations"'.encode(), 1)[1].split(b'</div>', 1)[0]
+            assert ops.index(b'href="/overview"') < ops.index(b'href="/admin/inventaire"')
             assert b'aria-controls="mobile-navigation"' in console
             assert b'<dialog id="mobile-navigation"' in console
             script = re.search(rb'<script>(.*?)</script>', console, re.S)[1]
@@ -994,7 +996,7 @@ def check_lan(binary, root, tls, env):
                              form={'confirmation': 'yes', 'plan': draft, 'image': ''})
             assert result[:2] == (303, '/admin/inventaire')
             verify_access(secure, private, admin, runtime/'install.sqlite')
-            verify_restored_console(secure, private, admin, runtime/'install.sqlite', plan)
+            verify_restored_console(secure, private, admin, runtime/'install.sqlite', plan, Path(env['HTTP_ROOT']))
         finally:
             service.terminate()
     verify_authentik_access(binary, config, secure, origin, env)
@@ -1003,7 +1005,7 @@ def check_lan(binary, root, tls, env):
     print('Default LAN console, HTTPS setup, login, origin checks and explicit loopback verified.')
 
 
-def verify_restored_console(secure, private, admin, database, plan):
+def verify_restored_console(secure, private, admin, database, plan, http_root):
     network = '/settings/network'
     image_status = request('/api/images-status', **secure, headers=admin)
     assert image_status[0] == 200
@@ -1022,7 +1024,21 @@ def verify_restored_console(secure, private, admin, database, plan):
     assert request(network, **private)[0] == 404
     assert request(network, **secure)[0] == 401
     assert request('/init/network?from=settings', **secure, headers=admin)[:2] == (302, network)
-    assert b'Console seule' in request('/overview', **secure, headers=admin)[2]
+    status, _, overview = request('/overview', **secure, headers=admin)
+    assert status == 200 and b'Console seule' in overview
+    for section in (b'id="overview-services"', b'id="overview-activity"', b'id="overview-files"'):
+        assert section in overview
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE os_images SET enabled=1,status='downloaded' WHERE distro='debian' AND version_full='12.14.0'")
+    media = http_root/'netboot'/'debian'/'12.14.0'/'amd64'
+    media.mkdir(parents=True, exist_ok=True)
+    (media/'linux').write_bytes(b'test kernel')
+    (media/'initrd.gz').write_bytes(b'test initrd')
+    overview = request('/overview', **secure, headers=admin)[2]
+    assert b'1 disponible' in overview and b'Debian 12.14.0' in overview
+    (media/'initrd.gz').unlink()
+    overview = request('/overview', **secure, headers=admin)[2]
+    assert b'0 disponibles' in overview and 'Fichiers absents ou illisibles'.encode() in overview
     network_page = request(network, **secure, headers=admin)[2]
     assert b'name="dhcp_proxy_cidr"' in network_page
     assert b'name="role" value="console" checked' in network_page

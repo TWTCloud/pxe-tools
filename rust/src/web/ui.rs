@@ -289,16 +289,16 @@ const NAVIGATION: [(&str, &[NavLink]); 2] = [
         "Opérations",
         &[
             (
-                "/admin/inventaire",
-                "Inventaire",
-                ConsoleSection::Devices,
-                "M3 4h18v12H3zM8 20h8m-4-4v4",
-            ),
-            (
                 super::overview::ROUTE,
                 "Vue d’ensemble",
                 ConsoleSection::Overview,
                 "M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z",
+            ),
+            (
+                "/admin/inventaire",
+                "Inventaire",
+                ConsoleSection::Devices,
+                "M3 4h18v12H3zM8 20h8m-4-4v4",
             ),
             (
                 "/activity",
@@ -407,8 +407,15 @@ pub(super) fn navigation_for(account: &Account) -> NavigationGuard {
 }
 
 pub(super) fn home(account: &Account) -> &'static str {
+    visible_home(|section| section.visible_to(account))
+}
+
+fn visible_home(show: impl Fn(ConsoleSection) -> bool) -> &'static str {
+    if show(ConsoleSection::Devices) {
+        return "/admin/inventaire";
+    }
     navigation_destinations()
-        .find(|(_, section)| section.visible_to(account))
+        .find(|(_, section)| show(*section))
         .map_or(super::profile::ROUTE, |(path, _)| path)
 }
 
@@ -568,9 +575,7 @@ pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply
         )
     });
     let show = |section: ConsoleSection| section.bit() & mask != 0;
-    let home = navigation_destinations()
-        .find(|(_, section)| show(*section))
-        .map_or(super::profile::ROUTE, |(path, _)| path);
+    let home = visible_home(show);
     let mut navigation = String::new();
     for (group, links) in NAVIGATION {
         if !links.iter().any(|(_, _, item, _)| show(*item)) {
