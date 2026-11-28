@@ -88,6 +88,8 @@
   const toggle = sidebar?.querySelector('[data-sidebar-toggle]');
   if (!toggle) return;
   const workspace = sidebar.closest('.workspace');
+  const footer = toggle.parentElement;
+  const label = toggle.querySelector('.sidebar-toggle-label');
   const desktop = matchMedia('(min-width: 921px) and (hover: hover)');
   const key = 'pxe-sidebar-compact';
   let compact = false;
@@ -98,9 +100,10 @@
   function apply() {
     workspace.toggleAttribute('data-sidebar-compact', compact);
     sidebar.toggleAttribute('data-sidebar-peek', compact && peek);
-    const label = compact ? 'Déplier le panneau' : 'Replier le panneau';
-    toggle.title = label;
-    toggle.setAttribute('aria-label', label);
+    const text = compact ? 'Déplier le panneau' : 'Replier le panneau';
+    label.textContent = text;
+    toggle.title = text;
+    toggle.setAttribute('aria-label', text);
     toggle.setAttribute('aria-expanded', String(!compact || peek));
   }
 
@@ -118,7 +121,7 @@
   });
   const openOnHover = event => {
     if (!compact || peek || suppress || !desktop.matches || event.pointerType === 'touch'
-        || event.target.closest('.sidebar-footer')) return;
+        || event.clientY >= footer.getBoundingClientRect().top) return;
     peek = true;
     apply();
   };
@@ -130,7 +133,23 @@
   }
   sidebar.addEventListener('pointerenter', openOnHover);
   sidebar.addEventListener('pointermove', openOnHover);
-  sidebar.addEventListener('pointerleave', closePeek);
+  sidebar.addEventListener('pointerleave', event => {
+    if (event.pointerType !== 'touch') closePeek();
+  });
+  sidebar.querySelector('.rail-settings-toggle')?.addEventListener('click', () => {
+    if (compact && !peek && !desktop.matches) {
+      peek = true;
+      apply();
+    }
+  });
+  document.addEventListener('focusout', event => {
+    if (peek && !desktop.matches && sidebar.contains(event.target) && !sidebar.contains(event.relatedTarget)) {
+      closePeek();
+    }
+  });
+  document.addEventListener('pointerdown', event => {
+    if (peek && !sidebar.contains(event.target)) closePeek();
+  });
   desktop.addEventListener('change', closePeek);
   window.addEventListener('storage', event => {
     if (event.key !== key && event.key !== null) return;
@@ -269,6 +288,7 @@
   const status = menu.querySelector('[data-notification-status]');
   const list = menu.querySelector('[data-notification-list]');
   const read = menu.querySelector('[data-notification-read]');
+  const readIcon = menu.querySelector('[data-notification-read-icon]').content;
   const announcement = document.querySelector('[data-notification-announcement]');
   const key = 'pxe-notifications:' + menu.dataset.account;
   const date = new Intl.DateTimeFormat('fr', { dateStyle: 'short', timeStyle: 'short' });
@@ -311,43 +331,47 @@
     entries = items;
     const active = document.activeElement;
     const focused = list.contains(active) ? active.closest('li')?.dataset.key : null;
-    let restoreFocus;
+    let focusedRow;
     list.replaceChildren(...items.map(entry => {
       const row = document.createElement('li');
       row.dataset.key = entry.key;
       row.className = 'notification-row notification-row--' + entry.tone;
+      const body = document.createElement('div');
+      body.className = 'notification-row-content';
+      const heading = document.createElement('div');
+      heading.className = 'notification-row-heading';
       const link = document.createElement('a');
+      link.className = 'notification-title';
       link.href = entry.href;
-      const title = document.createElement('strong');
-      title.textContent = entry.title;
-      const detail = document.createElement('p');
-      detail.textContent = entry.detail;
-      row.append(title, detail);
+      link.textContent = entry.title;
+      heading.append(link);
       if (entry.at !== null) {
         const timestamp = new Date(entry.at * 1000);
         const time = document.createElement('time');
         time.dateTime = timestamp.toISOString();
         time.textContent = date.format(timestamp);
-        row.append(time);
+        heading.append(time);
       }
-      const actions = document.createElement('div');
-      actions.className = 'notification-row-actions';
-      link.className = 'button button--quiet';
-      link.textContent = 'Consulter';
+      const detail = document.createElement('p');
+      detail.textContent = entry.detail;
+      detail.hidden = !entry.detail;
       const mark = document.createElement('button');
       mark.type = 'button';
-      mark.className = 'button--quiet';
+      mark.className = 'button button--quiet notification-mark';
       mark.dataset.notificationReadItem = '';
-      mark.textContent = 'Marquer comme lue';
-      actions.append(link, mark);
-      row.append(actions);
-      if (entry.key === focused) restoreFocus = active.matches('button') ? mark : link;
+      mark.setAttribute('aria-label', 'Marquer comme lue');
+      mark.title = 'Marquer comme lue';
+      mark.append(readIcon.cloneNode(true));
+      body.append(heading, detail);
+      row.append(body, mark);
+      if (entry.key === focused) focusedRow = row;
       return row;
     }));
     unread();
     if (focused && panel.open) {
-      const focusTarget = restoreFocus?.hidden ? restoreFocus.previousElementSibling : restoreFocus;
-      (focusTarget ?? panel.querySelector('form button')).focus({ preventScroll: true });
+      const mark = focusedRow?.querySelector('button:not([hidden])');
+      const target = (active.matches('button') && mark) || focusedRow?.querySelector('a') || panel.querySelector('form button');
+      target.focus({ preventScroll: true });
     }
   }
 

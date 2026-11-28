@@ -332,7 +332,7 @@ impl Visit {
 <div class="form-actions"><button>Tester le port</button></div></form>"#)),
         }
         html.push_str("</section>");
-        let mut response = page(ConsoleSection::Settings, "Accès à la console", &html);
+        let mut response = page(ConsoleSection::Console, "Accès à la console", &html);
         *response.status_mut() = status;
         response
     }

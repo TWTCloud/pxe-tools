@@ -162,7 +162,7 @@ impl Editions {
                 "<p>Préparez un média WinPE et son manifeste pour chaque édition à proposer.</p>"
             };
             return Ok(page(
-                ConsoleSection::Settings,
+                ConsoleSection::Images,
                 "Installation Windows",
                 message,
             ));
@@ -199,11 +199,7 @@ impl Editions {
             write!(html, " (index {})</option>", edition.image_index)?;
         }
         html.push_str(r#"</select></label><button>Enregistrer</button></form><p><a href="/settings/images">Images PXE</a></p>"#);
-        Ok(page(
-            ConsoleSection::Settings,
-            "Installation Windows",
-            &html,
-        ))
+        Ok(page(ConsoleSection::Images, "Installation Windows", &html))
     }
 }
 
