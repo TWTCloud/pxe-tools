@@ -20,6 +20,7 @@ mod hostnames;
 mod images;
 mod jobs;
 mod linux_boot;
+mod media_upload;
 mod notifications;
 mod onboarding;
 mod overview;
@@ -45,8 +46,8 @@ use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
     header::{
-        HeaderMap, HeaderName, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST, LOCATION, ORIGIN,
-        USER_AGENT,
+        HeaderMap, HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, CONTENT_RANGE,
+        CONTENT_TYPE, HOST, LOCATION, ORIGIN, USER_AGENT,
     },
     server::conn::http1,
     service::service_fn,
@@ -63,7 +64,10 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
     path::{Path, PathBuf},
     str::FromStr,
-    sync::{Arc, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Weak,
+    },
     time::Duration,
 };
 use tokio::{
@@ -456,7 +460,9 @@ async fn connection<S>(
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    let media_upload_active = AtomicBool::new(false);
     let service = service_fn(|request: Request<Incoming>| {
+        let media_upload_active = &media_upload_active;
         let site = site.clone();
         async move {
             let grub = !secure
@@ -477,7 +483,21 @@ async fn connection<S>(
                 && winpe::allowed(site.winpe_client, peer.ip())
                 && winpe::logs_request(path))
             .then(|| path.to_owned());
-            let reply = dispatch(request, peer.ip(), local, secure, &site).await;
+            let upload = path == media_upload::ROUTE;
+            let mut reply = dispatch(
+                request,
+                peer.ip(),
+                local,
+                secure,
+                &site,
+                media_upload_active,
+            )
+            .await;
+            if upload {
+                reply
+                    .headers_mut()
+                    .insert(CONNECTION, HeaderValue::from_static("close"));
+            }
             if let Some(asset) = asset {
                 let length = single(reply.headers(), CONTENT_LENGTH.as_str()).unwrap_or("-");
                 println!(
@@ -504,8 +524,17 @@ async fn connection<S>(
         .header_read_timeout(Duration::from_secs(10))
         .max_buf_size(32 * 1024)
         .serve_connection(TokioIo::new(stream), service);
-    // A stalled receiver can keep at most one connection slot for this period.
-    let _ = timeout(Duration::from_secs(300), connection).await;
+    // Only the authenticated upload can extend its connection; it has its own idle limit.
+    let deadline = async {
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        if media_upload_active.load(Ordering::Relaxed) {
+            tokio::time::sleep(media_upload::MAX_DURATION).await;
+        }
+    };
+    tokio::select! {
+        _ = connection => {},
+        _ = deadline => {},
+    }
 }
 
 async fn windows_editions(site: &Site) -> Arc<winpe::Editions> {
@@ -528,6 +557,7 @@ async fn dispatch(
     listener: SocketAddrV4,
     secure: bool,
     site: &Arc<Site>,
+    media_upload_active: &AtomicBool,
 ) -> Reply {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
@@ -1030,6 +1060,18 @@ async fn dispatch(
                 admin::Action::Setup(endpoint, form),
             )
             .await;
+    }
+    if path == media_upload::ROUTE {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        if parts.method != Method::POST {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        }
+        if !admin_origin(&parts.headers, peer, site) {
+            return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+        }
+        return media_upload::receive(site, &parts, peer, body, media_upload_active).await;
     }
     if let Some(route) = images::Route::for_path(path, parts.uri.query().unwrap_or_default()) {
         if !secure {

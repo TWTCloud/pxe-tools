@@ -73,6 +73,9 @@ impl Route {
                     .and_then(|(_, value)| match value.as_ref() {
                         "rhel9" => Some("rhel9"),
                         "windows-iso" => Some("windows-iso"),
+                        "windows-wim" => Some("windows-wim"),
+                        "windows-esd" => Some("windows-esd"),
+                        "winpe" => Some("winpe"),
                         _ => None,
                     }),
             ),
@@ -132,7 +135,7 @@ pub(super) fn serve(
         (Route::Storage, None) => storage_page(db, None),
         (Route::Storage, Some(form)) => save_storage(path, form),
         (Route::Media(kind), None) => media_form(db, kind),
-        (Route::Media(_), Some(form)) => queue_media(path, form),
+        (Route::Media(kind), Some(form)) => queue_media(path, kind, form),
         (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(path, form, proxmox),
         (Route::RedHat, None) if can_edit => redhat_form(None),
         (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
@@ -162,6 +165,9 @@ pub(super) fn serve(
 }
 
 fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, ErrorBox> {
+    if let Some(kind) = selected_kind.filter(|kind| media::windows_kind(kind)) {
+        return windows_media_form(db, kind);
+    }
     let mut html = String::from(
         r#"<nav class="page-links" aria-label="Images PXE"><a href="/settings/images">Images PXE</a></nav>
 <form class="panel panel--form form-stack" method="post" action="/settings/images/media">
@@ -174,6 +180,9 @@ fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, Err
         ("windows-esd", "Fichier install.esd"),
         ("winpe", "Archive WinPE préparée"),
     ] {
+        if selected_kind == Some("rhel9") && kind != "rhel9" {
+            continue;
+        }
         let selected = if selected_kind == Some(kind) {
             " selected"
         } else {
@@ -232,7 +241,63 @@ fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, Err
     Ok(page(ConsoleSection::Images, "Préparer un média PXE", &html))
 }
 
-fn queue_media(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
+fn windows_media_form(db: &Connection, kind: &str) -> Result<Reply, ErrorBox> {
+    let (title, accept) = match kind {
+        "windows-iso" => ("Importer une ISO Windows", ".iso"),
+        "windows-wim" => ("Importer un fichier install.wim", ".wim"),
+        "windows-esd" => ("Importer un fichier install.esd", ".esd"),
+        _ => ("Importer une archive WinPE", ".zip"),
+    };
+    let profile = if kind == "winpe" {
+        r#"<div class="field"><label for="upload-profile">Identifiant de l’édition</label>
+<input id="upload-profile" name="profile" pattern="[a-z0-9-]{1,40}" maxlength="40" required>
+<small>Utilisez l’identifiant prévu par l’archive. Importez d’abord l’ISO ou le fichier install.wim ou install.esd associé.</small></div>"#
+    } else {
+        ""
+    };
+    let mut html = format!(
+        r#"<nav class="page-links"><a href="{ROUTE}/add">Catalogue des images</a> · <a href="/presets">Modèles d’installation</a></nav>
+<section class="panel panel--form"><form class="form-stack" data-media-upload method="post" action="{}">
+<input name="kind" type="hidden" value="{kind}">
+<div class="field"><label for="upload-file">Fichier depuis cet ordinateur</label>
+<input id="upload-file" name="file" type="file" accept="{accept}" required></div>
+{profile}
+<details><summary>Vérifier une empreinte SHA-256</summary>
+<div class="field"><label for="upload-sha256">Empreinte officielle (facultative)</label>
+<input id="upload-sha256" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false"></div></details>
+<progress class="media-upload-progress" max="100" value="0" aria-label="Envoi du fichier" hidden></progress>
+<p data-media-upload-status role="status" class="muted"></p>
+<div class="form-actions"><button type="submit" disabled>Importer le fichier</button></div>
+<noscript><p>L’envoi depuis cet ordinateur nécessite JavaScript.</p></noscript>
+</form></section>"#,
+        super::media_upload::ROUTE
+    );
+    if kind == "windows-iso" {
+        write!(
+            html,
+            r#"<section class="panel panel--form"><details><summary>Importer un fichier déjà sur le serveur ou un lien Microsoft</summary>
+<form class="form-stack" method="post" action="{ROUTE}/media?kind={kind}">
+<input type="hidden" name="kind" value="{kind}">
+<div class="field"><label for="windows-source">Nom du fichier sur le serveur ou lien HTTPS Microsoft</label>
+<input id="windows-source" name="source" maxlength="4096" required></div>
+<div class="field"><label for="windows-sha">Empreinte SHA-256</label>
+<input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" required></div>
+<div class="form-actions"><button>Préparer le média</button></div></form>
+<p>Dossier d’import sur le serveur <code>"#,
+        )?;
+        escape(
+            &mut html,
+            &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy(),
+        );
+        html.push_str("</code></p></details></section>");
+    }
+    html.push_str(r#"<p class="form-actions"><a href="/settings/images/media?kind=windows-wim">Fichier install.wim</a>
+<a href="/settings/images/media?kind=windows-esd">Fichier install.esd</a>
+<a href="/settings/images/media?kind=winpe">Archive WinPE</a></p>"#);
+    Ok(page(ConsoleSection::Images, title, &html))
+}
+
+fn queue_media(path: &Path, expected_kind: Option<&str>, form: &[u8]) -> Result<Reply, ErrorBox> {
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
         if !matches!(name.as_ref(), "kind" | "source" | "sha256" | "profile")
@@ -255,8 +320,9 @@ fn queue_media(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         profile: value("profile").into(),
         remote: source.starts_with("https://"),
         redhat_token: None,
+        uploaded: false,
     };
-    if !request.valid() {
+    if expected_kind.is_some_and(|kind| kind != request.kind) || !request.valid() {
         return Ok(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Type de média, source ou empreinte invalide\n",
@@ -342,6 +408,7 @@ fn queue_redhat(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         profile: String::new(),
         remote: false,
         redhat_token: token.map(|token| token.trim().to_owned()),
+        uploaded: false,
     };
     if !request.valid() {
         return redhat_form(Some(
@@ -376,6 +443,7 @@ fn queue_proxmox(path: &Path, form: &[u8], configuration: Option<&str>) -> Resul
         profile: configuration.into(),
         remote: false,
         redhat_token: None,
+        uploaded: false,
     };
     enqueue_media(path, request)
 }
@@ -1160,7 +1228,7 @@ fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), Er
             "windows" => write!(
                 html,
                 r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Importer une ISO Windows</a>
-<a class="button button--quiet" href="/settings/windows">Gérer les éditions</a></div>"#,
+<a class="button button--quiet" href="/presets#windows">Configuration Windows</a></div>"#,
             )?,
             "proxmox" => write!(
                 html,

@@ -71,6 +71,7 @@ pub(super) enum Action {
     Tokens(Option<Bytes>, bool),
     Profile(Option<Bytes>),
     Notifications,
+    MediaUpload,
 }
 
 impl Action {
@@ -90,7 +91,7 @@ impl Action {
             Self::Register(..) => DevicesEdit,
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
-            Self::Images(super::images::Route::RedHat, ..) => ImagesEdit,
+            Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
             Self::Images(super::images::Route::Storage, ..) => Admin,
             Self::Images(..) | Self::Windows(..) => select(ImagesRead, ImagesEdit),
             Self::Presets(..) => select(PresetsRead, PresetsEdit),
@@ -423,6 +424,9 @@ impl Console {
                 if matches!(action, Action::Notifications) {
                     return super::notifications::feed(&db, &account).ok();
                 }
+                if matches!(action, Action::MediaUpload) {
+                    return Some(plain(StatusCode::NO_CONTENT, ""));
+                }
                 if let Action::Overview(address, networks) = &action {
                     return super::overview::show(&db, &account, *address, networks.as_deref()).ok();
                 }
@@ -475,7 +479,7 @@ impl Console {
                     return super::presets::serve(&db, &db_path, form.as_deref(), page).ok();
                 }
                 if let Action::Preset(route, form) = &action {
-                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref())
+                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref(), account.allows(Permission::Admin))
                         .ok();
                 }
                 if let Action::PullPresets = &action {

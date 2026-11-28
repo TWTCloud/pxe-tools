@@ -1352,6 +1352,12 @@ def verify_guided_install(client, database, authorization):
             "INSERT INTO os_images(distro,version,arch,codename,version_full,enabled,status) "
             "VALUES('debian','fixture-trixie','arm64','trixie','13.7.0',1,'downloaded')",
         ).lastrowid
+    edit = f'/presets/{preset}'
+    preset_edit = {'_method': 'PUT', 'name': new_profile['name'], 'login': new_profile['login']}
+    assert client.request(edit, form={**preset_edit, 'ansible_role': '../bad'}, authorization=authorization)[0] == 422
+    assert client.request(edit, form={**preset_edit, 'ansible_role': 'linux_base'}, authorization=authorization)[0] == 303
+    assert client.request(edit+'/options', form={'ntp': 'false', 'eject_cdrom': 'false'},
+                          authorization=authorization)[0] == 303
     end = f'/admin/inventaire/{device}/install'
     form = {'hostname':'deb-fixture','disk':'/dev/vda:FIXTURE-SERIAL','preset':preset,'image':image,'confirm':'yes'}
     assert client.request(end, form=form, authorization=authorization, secure=False)[0] == 404
@@ -1392,6 +1398,10 @@ def verify_guided_install(client, database, authorization):
         assert (state,next_action) == ('configured',None)
         snapshot = json.loads(snapshot)
         assert snapshot['system_disk_identity']['value'] == 'FIXTURE-SERIAL'
+        assert snapshot['ansible_role'] == 'linux_base'
+        assert json.loads(snapshot['advanced_config_json']) == {
+            'timezone': {'ntp': False}, 'finish': {'eject_cdrom': False},
+        }
         assert snapshot['version_full'] == '13.7.0' and snapshot['_pending_action_id'] == action
         assert db.execute("SELECT length(token),status FROM actions WHERE id=?",(action,)).fetchone()==(64,'pending')
         assert db.execute("SELECT status FROM init_jobs WHERE job_type=?",(f'action:render_postboot:{action}',)).fetchone() == ('pending',)

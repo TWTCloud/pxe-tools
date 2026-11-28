@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import socket
@@ -192,6 +193,37 @@ def local_file(inbox, name):
     return source
 
 
+def claim_upload(directory, name, target):
+    if (not directory.is_absolute() or directory.name != "media-uploads"
+            or ".." in directory.parts or not re.fullmatch(r"upload-[0-9a-f]{32}", name)):
+        raise MediaError("Envoi de média invalide.")
+    web_uid = pwd.getpwnam("www-data").pw_uid
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    parent = os.open("/", flags)
+    try:
+        for part in directory.parts[1:]:
+            child = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+            info = os.fstat(parent)
+            if info.st_uid not in (0, web_uid) or info.st_mode & 0o022:
+                raise MediaError("Le dossier d’envoi n’est pas protégé.")
+        if info.st_uid != web_uid or stat.S_IMODE(info.st_mode) != 0o700:
+            raise MediaError("Le dossier d’envoi n’est pas privé.")
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as uploaded:
+            info = os.fstat(uploaded.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != web_uid or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= MAX_MEDIA):
+                raise MediaError("Le fichier envoyé n’est pas un média privé valide.")
+            with target.open("xb") as output:
+                copy_bounded(uploaded, output, MAX_MEDIA)
+        os.unlink(name, dir_fd=parent)
+        return target
+    finally:
+        os.close(parent)
+
+
 def rhel_members(iso):
     listing = subprocess.check_output(["7z", "l", "-slt", "-ba", "-sccUTF-8", iso], text=True)
     files = {}
@@ -338,7 +370,7 @@ def publish_winpe(archive, stage, cache, destination, bundle_sha):
     return f"Édition Windows {destination.name} prête dans la console."
 
 
-def prepare(request, root, progress, iso_storage=None):
+def prepare(request, root, progress, iso_storage=None, uploads=None):
     kind, sha, profile = request["kind"], request["sha256"], request["profile"]
     if kind == "proxmox":
         media = directory(root, "media")
@@ -361,6 +393,17 @@ def prepare(request, root, progress, iso_storage=None):
     with (media / ".import-lock").open("a+b") as lock, ExitStack() as temporary:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stage = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix=".prepare-", dir=media)))
+        uploaded = request.get("uploaded", False)
+        source = None
+        if uploaded:
+            if uploads is None or kind == "rhel9" or offline_token is not None or request["remote"]:
+                raise MediaError("Envoi de média invalide.")
+            workspace = stage if iso_storage is None else Path(temporary.enter_context(
+                tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
+            ))
+            source = claim_upload(uploads, request["source"], workspace / "uploaded-media")
+            if windows.fingerprint(source) != sha:
+                raise MediaError("Le fichier envoyé diffère de l’empreinte enregistrée. Importez-le de nouveau.")
         cache = directory(root, "media/windows-cache")
         rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" else None
         if rhel is not None and (rhel / ".pxe-media.json").is_file():
@@ -391,9 +434,9 @@ def prepare(request, root, progress, iso_storage=None):
         elif request["remote"]:
             hosts = {host.strip().lower() for host in os.environ.get("PXE_MEDIA_DOWNLOAD_HOSTS", "").split(",")}
             source = download(request["source"], download_stage / "download", hosts)
-        else:
+        elif source is None:
             source = local_file(inbox, request["source"])
-        if windows.fingerprint(source) != sha:
+        if not uploaded and windows.fingerprint(source) != sha:
             raise MediaError("L’empreinte SHA-256 ne correspond pas au média fourni.")
         if rhel is not None:
             if offline_token is not None:
@@ -414,10 +457,12 @@ if __name__ == "__main__":
         if os.geteuid() != 0:
             raise MediaError("La préparation doit être exécutée par le worker PXE Tools.")
         iso_storage = os.environ.get("PXE_ISO_STORAGE_PATH")
+        uploads = os.environ.get("PXE_MEDIA_UPLOAD_DIR")
         print(prepare(
             json.loads(sys.stdin.buffer.read(16384)), Path(os.environ["HTTP_ROOT"]),
             lambda percent: print(f"progress:{percent}", flush=True),
             Path(iso_storage) if iso_storage else None,
+            Path(uploads) if uploads else None,
         ))
     except MediaError as error:
         print(error)
