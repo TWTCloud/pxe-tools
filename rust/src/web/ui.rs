@@ -24,7 +24,7 @@ const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(None, false));
 static CONSOLE_SCRIPT: LazyLock<PageScript> =
-    LazyLock::new(|| PageScript::new(Some(NAVIGATION_SCRIPT), true));
+    LazyLock::new(|| PageScript::with_source(format!("{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}"), true));
 static SETUP_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
 static IMAGE_SELECTION_SCRIPT: LazyLock<PageScript> =
@@ -45,6 +45,10 @@ impl PageScript {
             )
             .expect("write to String");
         }
+        Self::with_source(source, connect)
+    }
+
+    fn with_source(source: String, connect: bool) -> Self {
         let digest = STANDARD.encode(Sha256::digest(source.as_bytes()));
         let network = if connect { "; connect-src 'self'" } else { "" };
         let policy = format!("{POLICY}; script-src 'sha256-{digest}'{network}");
@@ -572,7 +576,7 @@ pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply
         if !links.iter().any(|(_, _, item, _)| show(*item)) {
             continue;
         }
-        write!(navigation, r#"<div class="rail-group" role="group" aria-label="{group}"><p aria-hidden="true">{group}</p>"#).expect("write to String");
+        write!(navigation, r#"<div class="rail-group" role="group" aria-label="{group}"><p class="rail-group-title" aria-hidden="true"><span>{group}</span></p>"#).expect("write to String");
         for &(path, name, item, glyph) in links {
             if !show(item) {
                 continue;

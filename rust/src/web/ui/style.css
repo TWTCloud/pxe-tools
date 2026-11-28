@@ -475,8 +475,14 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .sidebar-toggle-label { padding-inline-end: var(--space-3); white-space: nowrap; }
 .rail-group { display: grid; gap: .125rem; }
 .rail-group + .rail-group { margin-top: var(--space-4); }
-.rail-group p {
-  margin: 0 var(--space-3) var(--space-1);
+.rail-group-title {
+  display: flex;
+  align-items: center;
+  position: relative;
+  min-block-size: 1.25rem;
+  margin: 0 0 var(--space-1);
+  padding-inline-start: var(--space-3);
+  white-space: nowrap;
   color: var(--muted);
   font-size: .66rem;
   font-weight: 790;
@@ -517,26 +523,51 @@ body:has(.notification-panel[open]) { overflow: hidden; }
   border-inline-start: 1px solid var(--line);
 }
 @media (min-width: 921px) {
+  .sidebar {
+    --rail-inset: var(--space-2);
+    --rail-icon-inset: calc((var(--rail-compact) - 1px - 2 * var(--rail-inset) - 1rem) / 2);
+  }
+  .sidebar > .brand-link { padding-inline: calc((var(--rail-compact) - 1px - 32px) / 2) var(--space-2); }
+  .sidebar .brand-name { white-space: nowrap; }
+  .sidebar > .rail { padding-inline: var(--rail-inset); }
+  .sidebar .rail :is(.rail-group > a, .rail-settings-toggle) { padding-inline-start: var(--rail-icon-inset); }
+  .sidebar .rail-group-title { padding-inline-start: var(--rail-icon-inset); }
+  .sidebar .rail-group-title::after {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: calc(var(--rail-icon-inset) - var(--space-1));
+    inline-size: var(--space-5);
+    block-size: 1px;
+    border-block-start: 1px solid var(--control-border);
+    opacity: 0;
+    content: "";
+  }
   .sidebar-enabled .sidebar-footer { display: flex; }
-  .workspace[data-sidebar-compact] { grid-template-columns: var(--rail-compact) minmax(0, 1fr); }
-  .workspace[data-sidebar-compact] > .sidebar:is([data-sidebar-peek], :has(.rail :focus-visible, .brand-link:focus-visible)) {
+  :root[data-sidebar-compact] .workspace { grid-template-columns: var(--rail-compact) minmax(0, 1fr); }
+  :root[data-sidebar-compact] .sidebar { width: var(--rail-compact); }
+  :root[data-sidebar-compact][data-sidebar-peek] .sidebar,
+  :root[data-sidebar-compact] .sidebar:has(.rail :focus-visible, .brand-link:focus-visible) {
+    width: var(--rail-width);
     box-shadow: 24px 0 60px rgb(var(--shadow-ink) / .2);
   }
-  .workspace[data-sidebar-compact] > .sidebar:not([data-sidebar-peek], :has(.rail :focus-visible, .brand-link:focus-visible)) {
-    width: var(--rail-compact);
-  }
-  .workspace[data-sidebar-compact] > .sidebar:not([data-sidebar-peek], :has(.rail :focus-visible, .brand-link:focus-visible)) {
-    & :is(.brand-name, .rail-group p, .rail a > span, .rail-settings-toggle > span,
+  :root[data-sidebar-compact]:not([data-sidebar-peek]) .sidebar:not(:has(.rail :focus-visible, .brand-link:focus-visible)) {
+    & :is(.brand-name, .rail-group-title > span, .rail-group > a > span, .rail-settings-toggle > span,
       .rail-settings-toggle > svg:last-child, .rail-submenu, .sidebar-toggle-label) { display: none; }
-    & > .brand-link { justify-content: center; padding-inline: 0; }
-    & > .rail { padding-inline: .625rem; }
-    & .rail :is(a, .rail-settings-toggle) { justify-content: center; padding-inline: 0; }
+    & .rail-group-title::after { opacity: 1; }
   }
 }
 @media (prefers-reduced-motion: no-preference) and (min-width: 921px) {
   .sidebar-motion .workspace { transition: grid-template-columns .55s cubic-bezier(.32, .72, 0, 1); }
   .sidebar-motion .sidebar { transition: width .55s cubic-bezier(.32, .72, 0, 1), box-shadow .4s ease; }
+  .sidebar-motion .sidebar :is(.rail-group-title > span, .rail-group > a > span, .rail-settings-toggle > span, .brand-name) {
+    transition: opacity .22s ease, transform .22s ease;
+    @starting-style {
+      opacity: 0;
+      transform: translateX(-.25rem);
+    }
+  }
 }
+
 .console-main { width: 100%; max-width: 86rem; min-width: 0; padding: var(--main-gutter); overflow-wrap: anywhere; }
 #main { scroll-margin-top: var(--header-height); }
 .console-main > h1 { margin-bottom: var(--space-5); font-size: clamp(1.7rem, 2.8vw, 2.65rem); }
