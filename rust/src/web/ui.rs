@@ -103,7 +103,11 @@ pub(super) enum SetupCodeHelp {
     Container,
 }
 
-pub(super) fn wizard_with_setup_code(help: SetupCodeHelp, form: &str, status: StatusCode) -> Reply {
+pub(super) fn wizard_with_setup_code(
+    help: SetupCodeHelp,
+    fields: &str,
+    status: StatusCode,
+) -> Reply {
     let (command, terminal) = match help {
         SetupCodeHelp::Host => ("sudo pxe-tools setup", "sur le serveur PXE Tools"),
         SetupCodeHelp::Container => (
@@ -112,14 +116,22 @@ pub(super) fn wizard_with_setup_code(help: SetupCodeHelp, form: &str, status: St
         ),
     };
     let content = format!(
-        r#"{form}<details class="setup-help"><summary>Où trouver le code ?</summary>
+        r#"<form class="form-stack" method="post" action="/init/code">
+<div class="wizard-grid">
+<div class="form-stack">
+<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
+{fields}
+</div>
+<aside class="setup-help" aria-labelledby="setup-help-title">
+<h2 id="setup-help-title">Où trouver le code ?</h2>
 <p id="setup-command-help">Exécutez cette commande dans un terminal {terminal}, puis saisissez le code affiché.</p>
 <div class="setup-command-row">
 <input id="setup-command" type="text" value="{command}" readonly spellcheck="false" aria-label="Commande pour récupérer le code" aria-describedby="setup-command-help">
 <button id="copy-setup-command" class="button--quiet" type="button" aria-label="Copier la commande" hidden>Copier</button>
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
-</details>"#
+</aside></div>
+<div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>"#
     );
     wizard_document(
         Some(WizardStep::Code),
@@ -148,8 +160,13 @@ fn wizard_document(
     status: StatusCode,
     script: Option<&PageScript>,
 ) -> Reply {
+    let size = match step {
+        Some(WizardStep::Network | WizardStep::Images) => r#" data-wizard-layout="wide""#,
+        Some(WizardStep::Account | WizardStep::Code) => r#" data-wizard-layout="split""#,
+        _ => "",
+    };
     let mut layout = format!(
-        r#"<header class="wizard-header">{}</header><main class="wizard-main">"#,
+        r#"<header class="wizard-header">{}</header><main class="wizard-main"{size}>"#,
         brand()
     );
     if let Some(step) = step {

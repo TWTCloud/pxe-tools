@@ -495,7 +495,7 @@ fn invalid(endpoint: &str, message: &'static str) -> Reply {
 }
 
 fn network_page(plan: Option<&Network>) -> Reply {
-    let html = network_form(plan, "/init/network", "Continuer");
+    let html = network_form(plan, "/init/network", "Suivant");
     ui::wizard(
         Some(WizardStep::Network),
         "Réseau PXE",
@@ -510,7 +510,7 @@ pub(super) fn network_form(
     submit: &'static str,
 ) -> String {
     let mut html = format!(
-        r#"<form class="form-stack" method="post" action="{action}">
+        r#"<form class="form-stack wizard-network-form" method="post" action="{action}">
 <fieldset class="form-stack network-modes"><legend>Mode de fonctionnement</legend>"#,
     );
     let current_role = plan.map_or(Role::Proxy, |saved| saved.role);
@@ -557,8 +557,9 @@ pub(super) fn network_form(
     if choices.is_empty() {
         html.push_str(r#"<p class="muted">Aucune interface avec une IPv4 active. Connectez le réseau ou renseignez son adresse ci-dessous.</p>"#);
     } else {
-        html.push_str(r#"<fieldset class="form-stack"><legend>Réseaux desservis</legend>
-<p class="muted">Cochez une IPv4 par interface. Chaque client reçoit l’adresse indiquée sur sa ligne.</p>"#);
+        html.push_str(r#"<fieldset class="form-stack network-addresses"><legend>Réseaux desservis</legend>
+<p class="muted">Cochez une IPv4 par interface. Chaque client reçoit l’adresse indiquée sur sa ligne.</p>
+<div class="network-address-list">"#);
         for (index, link) in choices.iter().take(128).enumerate() {
             let Link {
                 interface,
@@ -578,13 +579,13 @@ pub(super) fn network_form(
             escape(&mut html, &format!("{subnet} · Serveur PXE {ip}"));
             html.push_str("</small></span></label>");
         }
-        html.push_str("</fieldset>");
+        html.push_str("</div></fieldset>");
         if saved_count > selected.len() {
             html.push_str(r#"<p class="muted">Certaines interfaces configurées sont indisponibles. Réactivez-les avant d’enregistrer pour les conserver.</p>"#);
         }
     }
     let open = if manual { " open" } else { "" };
-    html.push_str(&format!(r#"<details{open}><summary>Saisir les paramètres IPv4</summary><div class="form-stack network-details">"#));
+    html.push_str(&format!(r#"<details{open}><summary>Saisir les paramètres IPv4</summary><div class="form-stack network-details network-manual">"#));
     if !choices.is_empty() {
         html.push_str(r#"<p class="muted">Décochez les réseaux détectés pour utiliser la saisie manuelle.</p>"#);
     }
@@ -623,7 +624,7 @@ pub(super) fn network_form(
 <input id="dhcp_proxy_cidr" name="dhcp_proxy_cidr" placeholder="Même sous-réseau que PXE" autocomplete="off" spellcheck="false" value=""#));
     escape(&mut html, proxy_subnet.unwrap_or_default());
     html.push_str(r#""></div></details>"#);
-    html.push_str(&format!(r#"</fieldset><div class="form-actions"><button type="submit">{submit}</button></div></form>"#));
+    html.push_str(&format!(r#"</fieldset><div class="form-actions wizard-footer"><button type="submit">{submit}</button></div></form>"#));
     html
 }
 
@@ -672,14 +673,14 @@ fn done_page(plan: &Network) -> Result<Reply, ErrorBox> {
     if plan.role == Role::Console || !image.is_empty() {
         html.push_str(r#"<form class="form-stack" method="post" action="/init/complete"><input type="hidden" name="plan" value=""#);
         escape(&mut html, &serde_json::to_string(plan)?);
-        html.push_str(&format!(r#""><input type="hidden" name="image" value="{image}"><div class="form-actions">
-<button type="submit" name="confirmation" value="yes">Appliquer la configuration</button><a class="button button--quiet" href="/init/network">Modifier le réseau</a></div></form>"#));
+        html.push_str(&format!(r#""><input type="hidden" name="image" value="{image}"><div class="form-actions wizard-footer">
+<a class="button button--quiet" href="/init/network">Modifier le réseau</a><button type="submit" name="confirmation" value="yes">Appliquer la configuration</button></div></form>"#));
         if plan.enabled() {
             html.push_str(r#"<p class="muted">Les systèmes supplémentaires continuent à se préparer en arrière-plan. Retrouvez-les dans Images PXE.</p>"#);
         }
     } else {
-        html.push_str(r#"<p class="muted">Suivez la préparation de l’image de service pour pouvoir activer PXE.</p><div class="form-actions">
-<a class="button" href="/init/images">Voir les téléchargements</a><a class="button button--quiet" href="/init/network">Modifier le réseau</a></div>"#);
+        html.push_str(r#"<p class="muted">Suivez la préparation de l’image de service pour pouvoir activer PXE.</p><div class="form-actions wizard-footer">
+<a class="button button--quiet" href="/init/network">Modifier le réseau</a><a class="button" href="/init/images">Voir les téléchargements</a></div>"#);
     }
     Ok(ui::wizard(
         Some(WizardStep::Confirmation),
