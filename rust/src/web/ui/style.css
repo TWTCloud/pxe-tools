@@ -1099,6 +1099,7 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet {
 .update-versions dd { font-variant-numeric: tabular-nums; }
 @media (min-width: 48rem) {
   .wizard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); }
+  .wizard-account-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
   .setup-help, .wizard-image-progress {
     padding-block-start: 0;
     padding-inline-start: var(--space-5);
