@@ -9,7 +9,7 @@ pub(crate) mod postboot;
 pub(crate) mod power;
 pub(crate) mod schedule;
 pub(crate) mod service;
-mod storage;
+pub(crate) mod storage;
 
 use crate::connect;
 use rusqlite::{OpenFlags, TransactionBehavior};

@@ -91,6 +91,7 @@ impl Action {
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) => ImagesEdit,
+            Self::Images(super::images::Route::Storage, ..) => Admin,
             Self::Images(..) | Self::Windows(..) => select(ImagesRead, ImagesEdit),
             Self::Presets(..) => select(PresetsRead, PresetsEdit),
             Self::Preset(
@@ -488,7 +489,7 @@ impl Console {
                         &db_path,
                         page,
                         form.as_deref(),
-                        account.allows(Permission::ImagesEdit),
+                        &account,
                         proxmox.as_deref(),
                     ));
                 }

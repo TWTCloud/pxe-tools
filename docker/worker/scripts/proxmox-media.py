@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """Prepare verified upstream Proxmox VE media with the vendor's assistant."""
 
+from contextlib import ExitStack
 from ipaddress import IPv4Address
 import json
 import os
@@ -22,7 +23,7 @@ ASSISTANT_HASH = {
 }
 
 
-def prepare(request, root, download, fingerprint, directory, error):
+def prepare(request, root, download, fingerprint, directory, error, iso_storage=None):
     arch = request["source"]
     address, port, pin = request["profile"].split(":")
     ip = IPv4Address(address)
@@ -49,11 +50,16 @@ def prepare(request, root, download, fingerprint, directory, error):
     if shutil.disk_usage(parent).free < expected_size:
         raise error("Prévoyez au moins 8 Gio libres pour préparer l’installateur Proxmox.")
     # Stage privately on the same filesystem as the serving tree.
-    with TemporaryDirectory(prefix=".proxmox-", dir=parent) as temporary:
-        stage = Path(temporary)
+    with ExitStack() as temporary:
+        stage = Path(temporary.enter_context(TemporaryDirectory(prefix=".proxmox-", dir=parent)))
+        download_stage = stage
+        if iso_storage is not None:
+            download_stage = Path(temporary.enter_context(
+                TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
+            ))
         iso_name = f"proxmox-ve_{VERSION}{'-arm64' if arch == 'arm64' else ''}.iso"
         iso = download("https://enterprise.proxmox.com/iso/" + iso_name,
-                       stage / iso_name, {"enterprise.proxmox.com"})
+                       download_stage / iso_name, {"enterprise.proxmox.com"})
         if fingerprint(iso) != ISO_HASH[arch]:
             raise error("L’empreinte de l’ISO Proxmox diffère de celle publiée par l’éditeur.")
         pkg = f"proxmox-auto-install-assistant_{ASSISTANT}_{host_arch}.deb"

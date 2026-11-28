@@ -64,9 +64,19 @@ if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
     python3 "$(dirname "${BASH_SOURCE[0]}")/validate-native-runtime.py" http-tree "$HTTP_ROOT" "netboot/$distro/$version_full/$arch"
 fi
 stage_dir=$(mktemp -d /var/tmp/pxe-image.XXXXXXXX)
-trap 'rm -rf -- "$stage_dir"' EXIT
+iso_stage_dir="$stage_dir"
+cleanup() {
+    if [ "$iso_stage_dir" != "$stage_dir" ]; then
+        rm -rf -- "$iso_stage_dir"
+    fi
+    rm -rf -- "$stage_dir"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-iso_path="$stage_dir/.tmp.iso"
+if [ -n "${PXE_ISO_STORAGE_PATH:-}" ]; then
+    iso_stage_dir=$(mktemp -d "$PXE_ISO_STORAGE_PATH/pxe-image.XXXXXXXX")
+fi
+iso_path="$iso_stage_dir/.tmp.iso"
 publisher="$(dirname "${BASH_SOURCE[0]}")/publish-verified-image.py"
 
 echo "[download-image-iso] ▶ id=$IMAGE_ID $label"
@@ -296,8 +306,8 @@ if [ "$distro" = ubuntu ] && [ "${PXE_RUST_GUIDED:-0}" = 1 ]; then
 fi
 retained_iso_bytes=0
 if [ "$keep_iso" = "on" ]; then
-    mv "$iso_path" "$stage_dir/source.iso"
-    python3 "$publisher" "$stage_dir/source.iso" "$dest_dir/source.iso"
+    mv "$iso_path" "$iso_stage_dir/source.iso"
+    python3 "$publisher" "$iso_stage_dir/source.iso" "$dest_dir/source.iso"
     retained_iso_bytes=$iso_real_size
     echo "[download-image-iso]   keep_iso=on → ISO conservée à $dest_dir/source.iso"
 else

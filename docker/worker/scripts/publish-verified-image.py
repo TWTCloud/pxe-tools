@@ -21,18 +21,21 @@ def _confirm_destination(path: Path, parent: int) -> None:
 
 
 def publish(source: Path, destination: Path) -> None:
-    # The downloader creates this directory as root under the sticky /var/tmp.
-    # Refuse any other source rather than letting a caller publish a web-owned
-    # file (or read an arbitrary root file) through this privileged helper.
-    if (source.parent.parent != Path('/var/tmp')
+    # The Rust worker authorizes the external volume. Only the retained ISO
+    # uses it, and the staged file must still be private to the root worker.
+    temporary_path = source.parent.parent
+    external = os.environ.get('PXE_ISO_STORAGE_PATH')
+    default = temporary_path == Path('/var/tmp')
+    approved = external and temporary_path == Path(external) and source.name == 'source.iso'
+    if ((not default and not approved)
             or not source.parent.name.startswith('pxe-image.')
             or source.name not in ('linux', 'initrd.gz', 'firmware.cpio.gz', 'source.iso', '.rpm-verified', 'modloop')):
         raise ValueError('invalid image staging path')
-    temporary_root = os.open('/var/tmp', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    temporary_root = os.open(temporary_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         root_info = os.fstat(temporary_root)
         if (root_info.st_uid != 0 or
-                (root_info.st_mode & 0o022 and not root_info.st_mode & stat.S_ISVTX)):
+                (root_info.st_mode & 0o022 and not (default and root_info.st_mode & stat.S_ISVTX))):
             raise ValueError('untrusted temporary root')
         stage = os.open(source.parent.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
                         dir_fd=temporary_root)
