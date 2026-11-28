@@ -82,12 +82,11 @@ impl Wizard {
                     Some(WizardStep::Account),
                     "Créer le compte d’administration",
                     r#"<form class="form-stack" method="post" action="/init/admin">
-<div class="wizard-grid">
+<div class="wizard-grid wizard-account-fields">
 <div class="field"><label for="setup-user">Identifiant</label><input id="setup-user" name="username" autocomplete="username" required maxlength="256"></div>
-<div class="form-stack">
 <div class="field"><label for="setup-password">Mot de passe</label><input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" aria-describedby="setup-password-help" required><small id="setup-password-help">Au moins 8 caractères.</small></div>
 <div class="field"><label for="setup-confirm">Confirmer le mot de passe</label><input id="setup-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></div>
-</div></div>
+</div>
 <div class="form-actions wizard-footer"><button type="submit">Créer le compte</button></div>
 </form>"#,
                     StatusCode::OK,

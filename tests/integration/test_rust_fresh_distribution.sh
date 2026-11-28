@@ -149,7 +149,7 @@ docker exec "$container" bash -ec '
     test ! -e /etc/pxe-tools/db.conf
     account_page=$(curl -kfsS --max-time 5 -b "$setup_cookie" "$origin/init/admin")
     [[ "$account_page" == *"name=\"username\""* && "$account_page" != *"name=\"code\""* ]]
-    [[ "$account_page" == *"data-wizard-layout=\"split\""* && "$account_page" == *"class=\"wizard-grid\""* ]]
+    [[ "$account_page" == *"data-wizard-layout=\"split\""* && "$account_page" == *"class=\"wizard-grid wizard-account-fields\""* ]]
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "303 $origin/login"
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "403 "
     test "$("${request[@]}" "$origin/init/code" --data-urlencode "code=$code")" = "409 "
