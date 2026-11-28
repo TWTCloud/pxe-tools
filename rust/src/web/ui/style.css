@@ -1042,7 +1042,34 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .update-stages li[data-done] { border-color: var(--muted); }
 .update-stages li[aria-current="step"] { border-color: var(--blue); color: var(--ink); font-weight: 700; }
 .update-progress-row { display: grid; grid-template-columns: minmax(0, 1fr) 3.75rem; align-items: center; gap: var(--space-3); min-block-size: 1.25rem; }
-.update-progress progress { width: 100%; height: .5rem; accent-color: var(--blue); }
+.update-progress progress { grid-area: 1 / 1; width: 100%; height: .5rem; accent-color: var(--blue); }
+.update-progress-row:has(> progress:not([value])) > progress { opacity: 0; }
+.update-progress-row:has(> progress:not([value]))::before,
+.update-progress-row:has(> progress:not([value]))::after {
+  grid-area: 1 / 1;
+  height: .5rem;
+  border-radius: 100px;
+  content: "";
+}
+.update-progress-row:has(> progress:not([value]))::before { background: var(--progress-track); }
+.update-progress-row:has(> progress:not([value]))::after {
+  justify-self: start;
+  width: 36%;
+  background: var(--blue);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .update-progress:not([hidden]) .update-progress-row:has(> progress:not([value]))::after {
+    animation: update-sweep 1.35s ease-in-out infinite alternate;
+  }
+  @keyframes update-sweep { to { transform: translateX(177.77%); } }
+}
+@media (forced-colors: active) {
+  .update-progress-row:has(> progress:not([value]))::before { border: 1px solid CanvasText; }
+  .update-progress-row:has(> progress:not([value]))::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
 .update-progress progress[value] {
   appearance: none;
   border: 0;
@@ -1053,7 +1080,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .update-progress progress[value]::-webkit-progress-bar { background: var(--progress-track); }
 .update-progress progress[value]::-webkit-progress-value { background: var(--blue); }
 .update-progress progress[value]::-moz-progress-bar { background: var(--blue); }
-.update-percent { font-size: .82rem; font-weight: 650; text-align: end; font-variant-numeric: tabular-nums; }
+.update-percent { grid-area: 1 / 2; font-size: .82rem; font-weight: 650; text-align: end; font-variant-numeric: tabular-nums; }
 .update-restart { border-top: 1px solid var(--line); }
 .update-restart h3 { margin-block: 0 var(--space-2); }
 .update-restart p { max-width: 65ch; margin-block: 0 var(--space-3); color: var(--muted); }
