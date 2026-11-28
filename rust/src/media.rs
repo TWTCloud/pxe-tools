@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     error::Error,
     io::{BufRead, BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -64,8 +64,21 @@ pub struct Import {
     pub sha256: String,
     pub profile: String,
     pub remote: bool,
+    #[serde(default)]
+    pub uploaded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redhat_token: Option<String>,
+}
+
+pub fn windows_kind(value: &str) -> bool {
+    matches!(
+        value,
+        "windows-iso" | "windows-wim" | "windows-esd" | "winpe"
+    )
+}
+
+pub fn upload_dir(database: &Path) -> PathBuf {
+    database.with_file_name("media-uploads")
 }
 
 pub fn digest(value: &str) -> bool {
@@ -110,6 +123,19 @@ fn allowed_url(value: &str) -> bool {
 
 impl Import {
     pub fn valid(&self) -> bool {
+        if self.uploaded
+            && (self.remote
+                || self.redhat_token.is_some()
+                || !windows_kind(&self.kind)
+                || !self.source.strip_prefix("upload-").is_some_and(|suffix| {
+                    suffix.len() == 32
+                        && suffix
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                }))
+        {
+            return false;
+        }
         if self.kind == "proxmox" {
             let mut parts = self.profile.split(':');
             return !self.remote
@@ -221,13 +247,20 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     }
     tx.commit()?;
     let result = match crate::iso_storage::validate(&configured) {
-        Ok(storage) => prepare(scripts, &request, redhat, storage, |percent, message| {
-            let _ = db.execute(
+        Ok(storage) => prepare(
+            scripts,
+            &request,
+            redhat,
+            storage,
+            &upload_dir(database),
+            |percent, message| {
+                let _ = db.execute(
                 "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP
                  WHERE id=?1 AND status='running' AND progress_percent<?2",
                 params![id, percent, message],
             );
-        }),
+            },
+        ),
         Err(_) => Err("Le répertoire de stockage des ISO est indisponible.".to_owned()),
     };
     let (state, message) = match result {
@@ -253,6 +286,7 @@ fn prepare(
     raw: &str,
     redhat: bool,
     storage: Option<&Path>,
+    uploads: &Path,
     mut progress: impl FnMut(u8, &str),
 ) -> Result<String, String> {
     let invalid = || "Source média indisponible ou non autorisée.".to_owned();
@@ -280,7 +314,11 @@ fn prepare(
     let mut command = Command::new("/usr/bin/python3");
     command
         .arg(scripts.join("prepare-pxe-media.py"))
-        .env_remove(crate::iso_storage::ENV);
+        .env_remove(crate::iso_storage::ENV)
+        .env_remove("PXE_MEDIA_UPLOAD_DIR");
+    if request.uploaded {
+        command.env("PXE_MEDIA_UPLOAD_DIR", uploads);
+    }
     if let Some(storage) = storage {
         command.env(crate::iso_storage::ENV, storage);
     }

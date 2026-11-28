@@ -1,5 +1,67 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 (() => {
+  const form = document.querySelector('[data-media-upload]');
+  if (!form) return;
+  const button = form.querySelector('button[type="submit"]');
+  const status = form.querySelector('[data-media-upload-status]');
+  const progress = form.querySelector('progress');
+  button.disabled = false;
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const data = new FormData(form);
+    const file = data.get('file');
+    if (!file?.size) return;
+    const url = new URL(form.getAttribute('action'), location.href);
+    for (const name of ['kind', 'profile', 'sha256']) {
+      if (data.get(name)) url.searchParams.set(name, data.get(name));
+    }
+    const finish = message => {
+      status.textContent = message;
+      progress.hidden = true;
+      button.disabled = false;
+    };
+    button.disabled = true;
+    progress.value = 0;
+    progress.hidden = false;
+    status.textContent = 'Envoi du fichier…';
+    const upload = new XMLHttpRequest();
+    upload.open('POST', url);
+    upload.setRequestHeader('Content-Type', 'application/octet-stream');
+    upload.setRequestHeader('Accept', 'application/json');
+    upload.upload.addEventListener('progress', ({lengthComputable, loaded, total}) => {
+      if (lengthComputable) {
+        progress.value = Math.floor(100 * loaded / total);
+      }
+    });
+    upload.upload.addEventListener('load', () => {
+      status.textContent = 'Fichier envoyé. Enregistrement de la tâche…';
+    });
+    upload.addEventListener('load', () => {
+      if (upload.status === 201) {
+        try {
+          const {job} = JSON.parse(upload.responseText);
+          if (/^\/jobs\/[1-9][0-9]*$/.test(job)) {
+            const link = document.createElement('a');
+            link.href = job;
+            link.textContent = 'Suivre la préparation';
+            finish('Import envoyé au worker.');
+            status.append(' ', link);
+            form.reset();
+            return;
+          }
+        } catch { /* Report the unexpected response below. */ }
+      }
+      const text = (upload.getResponseHeader('Content-Type') || '').startsWith('text/plain')
+        ? upload.responseText.trim().slice(0, 300) : '';
+      finish(text || 'Le fichier n’a pas pu être importé. Vérifiez votre session et réessayez.');
+    });
+    upload.addEventListener('error', () => finish('Connexion interrompue. Réessayez l’envoi du fichier.'));
+    upload.send(file);
+  });
+})();
+
+(() => {
   const drawer = document.getElementById('mobile-navigation');
   const trigger = document.querySelector('.mobile-toggle');
   if (typeof drawer?.showModal !== 'function' || !trigger) return;

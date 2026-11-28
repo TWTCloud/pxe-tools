@@ -19,19 +19,36 @@ pub(super) const ROUTE: &str = "/presets";
 pub(super) const GUIDED: &str = "distro='debian' AND variant='debian' AND network_mode='dhcp'
      AND partition_mode='default' AND root_login_mode='disabled'
      AND COALESCE(pre_wipe_mode,'aucun') IN ('aucun','none') AND COALESCE(pre_wipe_mode_json,'')=''
-     AND COALESCE(ansible_role,'')='' AND COALESCE(ansible_extra_vars,'')=''
      AND CASE WHEN COALESCE(advanced_config_json,'') IN ('','{}','[]') THEN 1
          WHEN json_valid(advanced_config_json) THEN json_type(advanced_config_json)='object'
            AND NOT EXISTS (
              SELECT 1 FROM json_each(advanced_config_json) section
-             WHERE section.type<>'object' OR section.key NOT IN ('localization','timezone','mirror','packages')
+             WHERE section.type<>'object' OR section.key NOT IN ('localization','timezone','mirror','packages','apt','bootloader','finish')
                OR EXISTS (
                  SELECT 1 FROM json_each(CASE WHEN section.type='object' THEN section.value ELSE '{}' END) option
                  WHERE NOT (
-                   (section.key='localization' AND option.key IN ('locale','keymap') AND option.type='text')
-                   OR (section.key='timezone' AND option.key IN ('zone','ntp_server') AND option.type='text')
-                   OR (section.key='mirror' AND option.key IN ('hostname','directory') AND option.type='text')
-                   OR (section.key='packages' AND option.key='pkgsel_include' AND option.type='array')
+                   (section.key='localization' AND (
+                     (option.key IN ('locale','language','country','keymap','keymap_toggle') AND option.type='text')
+                     OR (option.key='supported_locales' AND option.type='array')
+                     OR (option.key='console_ask_detect' AND option.type IN ('true','false'))
+                   ))
+                   OR (section.key='timezone' AND (
+                     (option.key IN ('zone','ntp_server') AND option.type='text')
+                     OR (option.key IN ('utc','ntp') AND option.type IN ('true','false'))
+                   ))
+                   OR (section.key='mirror' AND option.key IN ('hostname','directory','proxy') AND option.type='text')
+                   OR (section.key='packages' AND (
+                     (option.key IN ('pkgsel_include','tasksel') AND option.type='array')
+                     OR (option.key IN ('upgrade','update_policy') AND option.type='text')
+                     OR (option.key IN ('install_recommends','popcon') AND option.type IN ('true','false'))
+                   ))
+                   OR (section.key='apt' AND (
+                     (option.key IN ('non_free_firmware','contrib','non_free','hw_detect_load_firmware') AND option.type IN ('true','false'))
+                     OR (option.key='services_select' AND option.type='array')
+                     OR (option.key='security_host' AND option.type='text')
+                   ))
+                   OR (section.key='bootloader' AND option.key IN ('only_debian','with_other_os') AND option.type IN ('true','false'))
+                   OR (section.key='finish' AND option.key='eject_cdrom' AND option.type IN ('true','false'))
                  )
                )
            )
@@ -90,6 +107,8 @@ impl Route {
     pub(super) fn form_limit(self) -> usize {
         if matches!(self, Self::Import) {
             3 * crate::preset_import::LIMIT + 32
+        } else if matches!(self, Self::Options(_)) {
+            192 * 1024
         } else {
             16384
         }
@@ -102,6 +121,7 @@ pub(super) fn item(
     db: &Connection,
     path: &Path,
     form: Option<&[u8]>,
+    manage_ansible: bool,
 ) -> Result<Reply, ErrorBox> {
     let id = match route {
         Route::New => {
@@ -145,9 +165,9 @@ pub(super) fn item(
             .body(bytes(data.to_string()))?);
     }
     if let Some(form) = form {
-        return change(path, id, route, method, form);
+        return change(path, id, route, method, form, manage_ansible);
     }
-    detail(db, id)
+    detail(db, id, manage_ansible)
 }
 
 pub(super) fn serve(
@@ -163,7 +183,12 @@ pub(super) fn serve(
         "SELECT name,distro,COALESCE(codename,''),({GUIDED}),id FROM presets ORDER BY name,id LIMIT 51 OFFSET ?",
     ))?;
     let mut presets = statement.query([u64::from(number - 1) * 50])?;
-    let mut content = String::from("<table><thead><tr><th>Modèle</th><th>Système</th><th>Installation guidée</th></tr></thead><tbody>");
+    let mut content = String::from(
+        r#"<div class="form-actions"><a class="button" href="/presets/new">Nouveau modèle Debian</a>
+<a class="button button--quiet" href="/presets/import">Importer un modèle JSON</a>
+<a class="button button--quiet" href="/settings/ansible">Dépôt Git et Ansible</a></div>"#,
+    );
+    content.push_str("<table><thead><tr><th>Modèle</th><th>Système</th><th>Installation guidée</th></tr></thead><tbody>");
     for _ in 0..50 {
         let Some(row) = presets.next()? else { break };
         write!(
@@ -201,12 +226,15 @@ pub(super) fn serve(
             number + 1
         )?;
     }
-    content.push_str(r#"<a href="/admin/inventaire">Inventaire</a> · <a href="/presets/import">Importer un modèle JSON</a></nav>"#);
+    content.push_str(r#"<a href="/admin/inventaire">Inventaire</a></nav>"#);
     if !crate::setting(db, "ansible_repo_url")?.trim().is_empty() {
         content.push_str(r#"<form method="post" action="/presets/pull-github"><button>Synchroniser depuis le dépôt Ansible</button></form>"#);
     }
-    content.push_str("<h2>Nouveau modèle Debian 13</h2>");
-    content.push_str(create_form());
+    content.push_str(
+        r#"<section id="windows" class="panel"><h2>Windows</h2>
+<p>Les éditions disponibles dépendent du média et de l’archive WinPE préparés.</p>
+<a href="/settings/windows">Configurer les éditions Windows</a></section>"#,
+    );
     Ok(page(
         ConsoleSection::Presets,
         "Modèles d’installation",
@@ -286,15 +314,19 @@ fn import(path: &Path, body: &[u8]) -> Result<Reply, ErrorBox> {
     Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))
 }
 
-fn detail(db: &Connection, id: i64) -> Result<Reply, ErrorBox> {
-    let row: Option<(String, String, String, Option<String>)> = db
+fn detail(db: &Connection, id: i64, manage_ansible: bool) -> Result<Reply, ErrorBox> {
+    let row = db
         .query_row(
-            "SELECT name,admin_user_login,variant,description FROM presets WHERE id=?1",
+            "SELECT name,admin_user_login,variant,description,COALESCE(ansible_role,'') FROM presets WHERE id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((
+                row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?, row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+            )),
         )
         .optional()?;
-    let Some((name, login, variant, description)) = row else {
+    let Some((name, login, variant, description, ansible_role)) = row else {
         return Ok(not_found());
     };
     let mut html = format!(
@@ -316,8 +348,18 @@ fn detail(db: &Connection, id: i64) -> Result<Reply, ErrorBox> {
         html.push_str(r#"</textarea></label></p><p><label>Compte administrateur installé <input name="login" required maxlength="32" value=""#);
         escape(&mut html, &login);
         html.push_str(r#""></label></p><p><label>Nouveau mot de passe <input type="password" name="password" autocomplete="new-password" maxlength="128"></label></p>
-<p><label>Confirmation <input type="password" name="confirm" autocomplete="new-password" maxlength="128"></label></p>
-<button>Enregistrer</button></form>"#);
+<p><label>Confirmation <input type="password" name="confirm" autocomplete="new-password" maxlength="128"></label></p>"#);
+        if manage_ansible {
+            html.push_str(r#"<fieldset class="panel"><legend>Provisionnement Ansible</legend>
+<div class="field"><label for="preset-playbook">Nom du playbook</label><input id="preset-playbook" name="ansible_role" maxlength="128" aria-describedby="preset-playbook-hint" value=""#);
+            escape(&mut html, &ansible_role);
+            html.push_str(r#""><small id="preset-playbook-hint">Indiquez un nom du profil PXE ou le nom du fichier dans playbooks/ sans .yml. Le modèle transmet ce choix à l’appareil lors de la programmation. <a href="/settings/ansible">Configurer le dépôt et le module Ansible</a>.</small></div></fieldset>"#);
+        } else if !ansible_role.is_empty() {
+            html.push_str("<p>Playbook Ansible associé <strong>");
+            escape(&mut html, &ansible_role);
+            html.push_str("</strong></p>");
+        }
+        html.push_str("<button>Enregistrer</button></form>");
         write!(
             html,
             r#"<div class="form-actions"><a class="button button--quiet" href="{ROUTE}/{id}/options">Réglages de déploiement</a>
@@ -427,6 +469,7 @@ fn change(
     route: Route,
     method: &Method,
     form: &[u8],
+    manage_ansible: bool,
 ) -> Result<Reply, ErrorBox> {
     let mut fields = std::collections::HashMap::new();
     for (key, value) in form_urlencoded::parse(form) {
@@ -497,10 +540,23 @@ fn change(
             let login = get("login").trim();
             let description = get("description").trim();
             let password = get("password");
+            let role = fields.get("ansible_role").map(|value| value.trim());
+            if role.is_some() && !manage_ansible {
+                return Ok(plain(
+                    StatusCode::FORBIDDEN,
+                    "La configuration Ansible requiert les droits d’administration\n",
+                ));
+            }
+            if role.is_some_and(|role| !role.is_empty() && !valid_playbook(role)) {
+                return Ok(plain(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Nom du playbook invalide\n",
+                ));
+            }
             if fields.keys().any(|name| {
                 !matches!(
                     name.as_ref(),
-                    "name" | "login" | "description" | "password" | "confirm"
+                    "name" | "login" | "description" | "password" | "confirm" | "ansible_role"
                 )
             }) || !valid_profile_name(name)
                 || !preseed::technical_account(login)
@@ -535,6 +591,7 @@ fn change(
             tx.execute(
                 "UPDATE presets SET name=?2,description=NULLIF(?3,''),admin_user_login=?4,
                  admin_user_pwhash=COALESCE(?5,admin_user_pwhash),admin_user_password_cipher=?6,
+                 ansible_role=CASE WHEN ?7 IS NULL THEN ansible_role ELSE NULLIF(?7,'') END,
                  updated_at=CURRENT_TIMESTAMP WHERE id=?1",
                 params![
                     id,
@@ -542,7 +599,8 @@ fn change(
                     description,
                     login,
                     generated.as_ref().map(|hash| hash.as_str()),
-                    cipher
+                    cipher,
+                    role
                 ],
             )?;
             if synchronize {
@@ -567,6 +625,17 @@ fn change(
     };
     tx.commit()?;
     Ok(redirect(StatusCode::SEE_OTHER, target))
+}
+
+pub(super) fn valid_playbook(role: &str) -> bool {
+    role.len() <= 128
+        && role
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && role
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
 fn not_found() -> Reply {

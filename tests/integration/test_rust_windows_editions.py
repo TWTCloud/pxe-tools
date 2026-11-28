@@ -1074,7 +1074,15 @@ def verify_restored_console(secure, private, admin, database, plan):
         db.execute("INSERT INTO machines(mac,hostname,status) VALUES('02:00:00:00:20:07','server_xyz','installed')")
         db.execute("INSERT INTO machines(mac,hostname,status) VALUES('02:00:00:00:20:08','server-xyz','discovered')")
     guided = f'/presets/{simple}/options'
-    assert request(guided, **secure, form={'keymap': 'us'}, headers=admin)[:2] == (303, guided)
+    assert request(guided, **secure, form={'keymap': 'us', 'ntp': 'false',
+                                          'tasksel': 'ssh-server, standard', 'contrib': 'true',
+                                          'eject_cdrom': 'false'}, headers=admin)[:2] == (303, guided)
+    with sqlite3.connect(database) as db:
+        saved = json.loads(db.execute('SELECT advanced_config_json FROM presets WHERE id=?',
+                                      [simple]).fetchone()[0])
+    assert saved == {'localization': {'keymap': 'us'}, 'timezone': {'ntp': False},
+                     'packages': {'tasksel': ['ssh-server', 'standard']}, 'apt': {'contrib': True},
+                     'finish': {'eject_cdrom': False}}
     preset_list = request('/presets', **secure, headers=admin)[2]
     assert re.search(rb'modele-guide</a></td><td>[^<]+</td><td>Compatible', preset_list)
     inventory = request('/admin/inventaire?' + urlencode({'q': 'SERVER_'}), **secure, headers=admin)[2]
