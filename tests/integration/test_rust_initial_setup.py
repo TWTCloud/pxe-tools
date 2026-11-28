@@ -1484,10 +1484,21 @@ def verify_disk_wipe(client, database, authorization):
     form = [('targets[]','/dev/vda:FIXTURE-WIPE-A'),('targets[]','/dev/vdb:FIXTURE-WIPE-B'),
             ('mode[/dev/vda]','partial'),('mode[/dev/vdb]','full'),('post_action','poweroff')]
     assert b'FIXTURE-WIPE-A' in request(path)[2]
-    assert request(path,form=form)[0] == 422
+    invalid = request(path,form=form+[('confirm','effacer')])
+    assert invalid[0] == 422
+    assert b'role="alert"' in invalid[2] and b'EFFACER en majuscules' in invalid[2]
+    assert b'value="/dev/vda:FIXTURE-WIPE-A" checked' in invalid[2]
+    assert b'value="/dev/vdb:FIXTURE-WIPE-B" checked' in invalid[2]
+    assert b'value="full" selected' in invalid[2] and b'value="effacer"' not in invalid[2]
+    empty = request(path,form=[('confirm','EFFACER')])
+    assert empty[0] == 422 and 'Sélectionnez au moins un disque'.encode() in empty[2]
     assert request(path,form=form+[('confirm','EFFACER')],origin='https://outside.example')[0] == 403
     old = [('targets[]','/dev/vda:STALE'),*form[1:],('confirm','EFFACER')]
-    assert request(path,form=old)[0] == 409
+    refreshed = request(path,form=old)
+    assert refreshed[0] == 409 and b'role="alert"' in refreshed[2]
+    assert b':STALE' not in refreshed[2] and b'FIXTURE-WIPE-B" checked' not in refreshed[2]
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT count(*) FROM actions WHERE machine_id=?',[device]).fetchone() == (0,)
     saved = request(path,form=form+[('confirm','EFFACER')])
     assert saved[0] == 303 and saved[1].startswith('/tasks/')
     assert request(path,form=form+[('confirm','EFFACER')])[0] == 409

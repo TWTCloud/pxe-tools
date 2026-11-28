@@ -24,7 +24,7 @@ const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(None, false));
 static CONSOLE_SCRIPT: LazyLock<PageScript> =
-    LazyLock::new(|| PageScript::new(Some(NAVIGATION_SCRIPT), true));
+    LazyLock::new(|| PageScript::with_source(format!("{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}"), true));
 static SETUP_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
 static IMAGE_SELECTION_SCRIPT: LazyLock<PageScript> =
@@ -45,6 +45,10 @@ impl PageScript {
             )
             .expect("write to String");
         }
+        Self::with_source(source, connect)
+    }
+
+    fn with_source(source: String, connect: bool) -> Self {
         let digest = STANDARD.encode(Sha256::digest(source.as_bytes()));
         let network = if connect { "; connect-src 'self'" } else { "" };
         let policy = format!("{POLICY}; script-src 'sha256-{digest}'{network}");
@@ -61,6 +65,7 @@ const CHEVRON: &str = "m6 9 6 6 6-6";
 const BELL: &str = "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0";
 const SIDEBAR: &str =
     "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.5 0v16";
+const SETTINGS_ICON: &str = "M4 6h5m4 0h7M4 12h11m4 0h1M4 18h2m4 0h10M9 4v4m6 2v4m-9 2v4";
 const CHECK: &str = "m5 12 4 4L19 6";
 
 fn brand() -> String {
@@ -248,6 +253,10 @@ pub(super) enum ConsoleSection {
     Profile,
     Overview,
     Updates,
+    Network,
+    Ipxe,
+    Ansible,
+    Console,
 }
 
 impl ConsoleSection {
@@ -259,8 +268,10 @@ impl ConsoleSection {
             Self::Jobs => account.allows(JobsRead),
             Self::Presets => account.allows(PresetsRead),
             Self::Images => account.allows(ImagesRead),
-            Self::Settings | Self::Overview => account.allows(SettingsRead),
-            Self::Certificates | Self::Accounts => account.admin,
+            Self::Settings | Self::Ipxe | Self::Overview => account.allows(SettingsRead),
+            Self::Certificates | Self::Accounts | Self::Network | Self::Ansible | Self::Console => {
+                account.admin
+            }
             Self::Updates => account.admin && crate::apt_updates::enabled(),
             Self::Tokens | Self::Profile => true,
         }
@@ -273,21 +284,21 @@ impl ConsoleSection {
 
 type NavLink = (&'static str, &'static str, ConsoleSection, &'static str);
 
-const NAVIGATION: [(&str, &[NavLink]); 3] = [
+const NAVIGATION: [(&str, &[NavLink]); 2] = [
     (
         "Opérations",
         &[
-            (
-                "/admin/inventaire",
-                "Inventaire",
-                ConsoleSection::Devices,
-                "M3 4h18v12H3zM8 20h8m-4-4v4",
-            ),
             (
                 super::overview::ROUTE,
                 "Vue d’ensemble",
                 ConsoleSection::Overview,
                 "M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z",
+            ),
+            (
+                "/admin/inventaire",
+                "Inventaire",
+                ConsoleSection::Devices,
+                "M3 4h18v12H3zM8 20h8m-4-4v4",
             ),
             (
                 "/activity",
@@ -305,49 +316,66 @@ const NAVIGATION: [(&str, &[NavLink]); 3] = [
     ),
     (
         "Configuration",
-        &[
-            (
-                "/presets",
-                "Modèles d’installation",
-                ConsoleSection::Presets,
-                "M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8",
-            ),
-            (
-                "/settings/images",
-                "Images PXE",
-                ConsoleSection::Images,
-                "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zm-7 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM6.6 9a6 6 0 0 1 2.4-2.4m8.4 8.4a6 6 0 0 1-2.4 2.4",
-            ),
-            (
-                "/settings",
-                "Paramètres PXE",
-                ConsoleSection::Settings,
-                "M4 6h5m4 0h7M4 12h11m4 0h1M4 18h2m4 0h10M9 4v4m6 2v4m-9 2v4",
-            ),
-            (
-                "/admin/certificates",
-                "Certificats TLS",
-                ConsoleSection::Certificates,
-                "m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6zm-3 9 2 2 4-4",
-            ),
-            (
-                super::updates::ROUTE,
-                "Mises à jour",
-                ConsoleSection::Updates,
-                "M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4",
-            ),
-        ],
-    ),
-    (
-        "Accès",
         &[(
-            super::access::USERS,
-            "Comptes et droits",
-            ConsoleSection::Accounts,
-            "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm5-4a4 4 0 0 1 0 8",
+            "/presets",
+            "Modèles d’installation",
+            ConsoleSection::Presets,
+            "M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8",
         )],
     ),
 ];
+
+const SETTINGS_LINKS: &[(&str, &str, ConsoleSection)] = &[
+    ("/settings", "Général", ConsoleSection::Settings),
+    (
+        super::settings::NETWORK,
+        "Réseau PXE",
+        ConsoleSection::Network,
+    ),
+    (
+        super::settings::IPXE,
+        "Démarrage iPXE",
+        ConsoleSection::Ipxe,
+    ),
+    (super::images::ROUTE, "Images PXE", ConsoleSection::Images),
+    (
+        super::ansible_settings::ROUTE,
+        "Module Ansible",
+        ConsoleSection::Ansible,
+    ),
+    (
+        super::console_port::ROUTE,
+        "Accès à la console",
+        ConsoleSection::Console,
+    ),
+    (
+        "/admin/certificates",
+        "Certificats TLS",
+        ConsoleSection::Certificates,
+    ),
+    (
+        super::updates::ROUTE,
+        "Mises à jour",
+        ConsoleSection::Updates,
+    ),
+    (
+        super::access::USERS,
+        "Comptes et droits",
+        ConsoleSection::Accounts,
+    ),
+    (super::profile::ROUTE, "Mon compte", ConsoleSection::Profile),
+];
+
+fn navigation_destinations() -> impl Iterator<Item = (&'static str, ConsoleSection)> {
+    NAVIGATION
+        .iter()
+        .flat_map(|(_, links)| links.iter().map(|&(path, _, section, _)| (path, section)))
+        .chain(
+            SETTINGS_LINKS
+                .iter()
+                .map(|&(path, _, section)| (path, section)),
+        )
+}
 
 struct Navigation {
     mask: u16,
@@ -369,11 +397,9 @@ impl Drop for NavigationGuard {
 }
 
 pub(super) fn navigation_for(account: &Account) -> NavigationGuard {
-    let mask = NAVIGATION
-        .iter()
-        .flat_map(|(_, links)| *links)
-        .filter(|(_, _, section, _)| section.visible_to(account))
-        .fold(0, |mask, (_, _, section, _)| mask | section.bit());
+    let mask = navigation_destinations()
+        .filter(|(_, section)| section.visible_to(account))
+        .fold(0, |mask, (_, section)| mask | section.bit());
     NavigationGuard(NAVIGATION_CONTEXT.replace(Some(Navigation {
         mask,
         account: account.clone(),
@@ -381,11 +407,16 @@ pub(super) fn navigation_for(account: &Account) -> NavigationGuard {
 }
 
 pub(super) fn home(account: &Account) -> &'static str {
-    NAVIGATION
-        .iter()
-        .flat_map(|(_, links)| *links)
-        .find(|(_, _, section, _)| section.visible_to(account))
-        .map_or(super::profile::ROUTE, |(path, ..)| *path)
+    visible_home(|section| section.visible_to(account))
+}
+
+fn visible_home(show: impl Fn(ConsoleSection) -> bool) -> &'static str {
+    if show(ConsoleSection::Devices) {
+        return "/admin/inventaire";
+    }
+    navigation_destinations()
+        .find(|(_, section)| show(*section))
+        .map_or(super::profile::ROUTE, |(path, _)| path)
 }
 
 fn profile_menu(account: &Account, links: &str, drawer: bool) -> String {
@@ -513,14 +544,17 @@ fn notification_menu(account: &Account) -> String {
 <button type="button" class="button button--quiet" data-notification-bell aria-label="Notifications" aria-haspopup="dialog" aria-controls="notification-panel" aria-expanded="false" disabled>{}<span data-notification-count aria-hidden="true" hidden></span></button>
 <dialog class="notification-panel" id="notification-panel" aria-labelledby="notifications-heading">
 <header class="notification-heading"><h2 id="notifications-heading">Notifications</h2>
-<form method="dialog"><button class="button button--quiet" autofocus>Fermer</button></form></header>
+<form method="dialog"><button type="submit" class="button button--quiet notification-close" aria-label="Fermer les notifications" title="Fermer les notifications" autofocus>{}</button></form></header>
 <div class="notification-actions">
-<button type="button" class="button--quiet" data-notification-refresh>Actualiser</button>
-<button type="button" class="button--quiet" data-notification-read disabled>Tout marquer comme lu</button></div>
+<button type="button" class="button button--quiet" data-notification-refresh>Actualiser</button>
+<button type="button" class="button button--quiet" data-notification-read disabled>Tout marquer comme lu</button></div>
 <p class="notification-status" data-notification-status role="status">Chargement des notifications…</p>
 <ul class="notification-list" data-notification-list></ul>
+<template data-notification-read-icon>{}</template>
 </dialog></div><span class="notification-announcement" data-notification-announcement role="status"></span>"#,
         icon(BELL),
+        icon(CLOSE),
+        icon(CHECK),
     )
 }
 
@@ -541,17 +575,13 @@ pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply
         )
     });
     let show = |section: ConsoleSection| section.bit() & mask != 0;
-    let home = NAVIGATION
-        .iter()
-        .flat_map(|(_, links)| *links)
-        .find(|(_, _, section, _)| show(*section))
-        .map_or(super::profile::ROUTE, |(path, ..)| *path);
+    let home = visible_home(show);
     let mut navigation = String::new();
     for (group, links) in NAVIGATION {
         if !links.iter().any(|(_, _, item, _)| show(*item)) {
             continue;
         }
-        write!(navigation, r#"<div class="rail-group" role="group" aria-label="{group}"><p aria-hidden="true">{group}</p>"#).expect("write to String");
+        write!(navigation, r#"<div class="rail-group" role="group" aria-label="{group}"><p class="rail-group-title" aria-hidden="true"><span>{group}</span></p>"#).expect("write to String");
         for &(path, name, item, glyph) in links {
             if !show(item) {
                 continue;
@@ -570,12 +600,37 @@ pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply
         }
         navigation.push_str("</div>");
     }
+    let mut settings = SETTINGS_LINKS
+        .iter()
+        .filter(|(_, _, item)| show(*item))
+        .peekable();
+    if settings.peek().is_some() {
+        let current = SETTINGS_LINKS
+            .iter()
+            .any(|(_, _, item)| *item == section && show(*item));
+        let active = if current { " open data-active" } else { "" };
+        write!(
+            navigation,
+            r#"<details class="rail-settings"{active}><summary class="rail-settings-toggle" aria-label="Paramètres">{}<span>Paramètres</span>{}</summary><div class="rail-submenu">"#,
+            icon(SETTINGS_ICON), icon(CHEVRON),
+        )
+        .expect("write to String");
+        for &(path, name, item) in settings {
+            let current = if item == section {
+                r#" aria-current="page""#
+            } else {
+                ""
+            };
+            write!(navigation, r#"<a href="{path}"{current}>{name}</a>"#).expect("write to String");
+        }
+        navigation.push_str("</div></details>");
+    }
     let mut layout = format!(
         r##"<a class="skip-link" href="#main">Aller au contenu</a>
 <div class="workspace"><aside class="sidebar" data-sidebar>
 <a class="brand-link" href="{home}" aria-label="PXE Tools">{brand}</a>
 <nav class="rail" id="desktop-navigation" aria-label="Navigation principale">{navigation}</nav>
-<footer class="sidebar-footer"><button type="button" class="button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}</button></footer>
+<footer class="sidebar-footer"><button type="button" class="button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}<span class="sidebar-toggle-label">Replier le panneau</span></button></footer>
 </aside><div class="console-body">
 <header class="masthead"><a class="brand-link" href="{home}">{brand}</a><span class="masthead-label">Console d’administration</span>
 <div class="masthead-actions">{actions}<button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button></div></header>

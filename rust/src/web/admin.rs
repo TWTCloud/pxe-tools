@@ -21,7 +21,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -45,7 +45,11 @@ const DEVICE_STATES: &[(&str, &str)] = &[
 
 pub(super) enum Action {
     Devices,
-    Overview(Option<Ipv4Addr>, Option<Vec<crate::boot_networks::Network>>),
+    Overview(
+        Option<Ipv4Addr>,
+        Option<Vec<crate::boot_networks::Network>>,
+        PathBuf,
+    ),
     Device(super::devices::DeviceRoute, Option<Bytes>),
     Linux(
         i64,
@@ -427,8 +431,10 @@ impl Console {
                 if matches!(action, Action::MediaUpload) {
                     return Some(plain(StatusCode::NO_CONTENT, ""));
                 }
-                if let Action::Overview(address, networks) = &action {
-                    return super::overview::show(&db, &account, *address, networks.as_deref()).ok();
+                if let Action::Overview(address, networks, http_root) = &action {
+                    return super::overview::show(
+                        &db, &account, *address, networks.as_deref(), http_root,
+                    ).ok();
                 }
                 if let Action::Tokens(form, personal) = &action {
                     return access::tokens(&db, &db_path, &account, form.as_deref(), *personal).ok();

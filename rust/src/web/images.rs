@@ -1041,7 +1041,7 @@ fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(
     Ok(())
 }
 
-fn architecture(arch: &str) -> &str {
+pub(super) fn architecture(arch: &str) -> &str {
     match arch {
         "amd64" => "Intel / AMD 64 bits",
         "arm64" => "ARM 64 bits",

@@ -1,4 +1,26 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+
+(() => {
+const root = document.documentElement;
+const sidebarPreference = 'pxe-sidebar-compact';
+const sidebarNavigation = 'pxe-sidebar-navigation';
+const desktop = matchMedia('(min-width: 921px) and (hover: hover)');
+// Apply the stored preference before layout, including when following a sidebar link.
+try {
+  root.toggleAttribute('data-sidebar-compact', localStorage.getItem(sidebarPreference) === '1');
+} catch { /* Open by default. */ }
+try {
+  const previous = sessionStorage.getItem(sidebarNavigation);
+  if (previous !== null) sessionStorage.removeItem(sidebarNavigation);
+  const navigation = JSON.parse(previous);
+  const age = Date.now() - navigation?.at;
+  if (root.hasAttribute('data-sidebar-compact') && desktop.matches
+      && navigation?.target === location.pathname + location.search && age >= 0 && age < 10_000) {
+    root.setAttribute('data-sidebar-peek', '');
+  }
+} catch { /* Optional state. */ }
+
+document.addEventListener('DOMContentLoaded', () => {
 (() => {
   const form = document.querySelector('[data-media-upload]');
   if (!form) return;
@@ -87,20 +109,19 @@
   const sidebar = document.querySelector('[data-sidebar]');
   const toggle = sidebar?.querySelector('[data-sidebar-toggle]');
   if (!toggle) return;
-  const workspace = sidebar.closest('.workspace');
-  const desktop = matchMedia('(min-width: 921px) and (hover: hover)');
-  const key = 'pxe-sidebar-compact';
-  let compact = false;
-  let peek = false;
+  const footer = toggle.parentElement;
+  const label = toggle.querySelector('.sidebar-toggle-label');
+  let compact = root.hasAttribute('data-sidebar-compact');
+  let peek = root.hasAttribute('data-sidebar-peek');
   let suppress = false;
-  try { compact = localStorage.getItem(key) === '1'; } catch { /* Open by default. */ }
 
   function apply() {
-    workspace.toggleAttribute('data-sidebar-compact', compact);
-    sidebar.toggleAttribute('data-sidebar-peek', compact && peek);
-    const label = compact ? 'Déplier le panneau' : 'Replier le panneau';
-    toggle.title = label;
-    toggle.setAttribute('aria-label', label);
+    root.toggleAttribute('data-sidebar-compact', compact);
+    root.toggleAttribute('data-sidebar-peek', compact && peek);
+    const text = compact ? 'Déplier le panneau' : 'Replier le panneau';
+    label.textContent = text;
+    toggle.title = text;
+    toggle.setAttribute('aria-label', text);
     toggle.setAttribute('aria-expanded', String(!compact || peek));
   }
 
@@ -113,12 +134,12 @@
     suppress = sidebar.matches(':hover');
     peek = false;
     compact = !compact;
-    try { localStorage.setItem(key, compact ? '1' : '0'); } catch { /* Apply for this page. */ }
+    try { localStorage.setItem(sidebarPreference, compact ? '1' : '0'); } catch { /* Apply for this page. */ }
     apply();
   });
   const openOnHover = event => {
     if (!compact || peek || suppress || !desktop.matches || event.pointerType === 'touch'
-        || event.target.closest('.sidebar-footer')) return;
+        || event.clientY >= footer.getBoundingClientRect().top) return;
     peek = true;
     apply();
   };
@@ -128,12 +149,50 @@
     peek = false;
     apply();
   }
+  // Desktop links load a new page. Carry a pointer preview to that destination once.
+  sidebar.addEventListener('click', event => {
+    if (!compact || !peek || !desktop.matches || !event.detail || event.defaultPrevented
+        || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest('a[href]');
+    if (!link || link.origin !== location.origin || link.target || link.hasAttribute('download')) return;
+    const target = link.pathname + link.search;
+    if (target === location.pathname + location.search) return;
+    try { sessionStorage.setItem(sidebarNavigation, JSON.stringify({ target, at: Date.now() })); } catch { /* Links still navigate normally. */ }
+  });
   sidebar.addEventListener('pointerenter', openOnHover);
   sidebar.addEventListener('pointermove', openOnHover);
-  sidebar.addEventListener('pointerleave', closePeek);
+  sidebar.addEventListener('pointerleave', event => {
+    if (event.pointerType === 'touch') return;
+    if (event.relatedTarget) clearNavigation();
+    closePeek();
+  });
+  sidebar.querySelector('.rail-settings-toggle')?.addEventListener('click', () => {
+    if (compact && !peek && !desktop.matches) {
+      peek = true;
+      apply();
+    }
+  });
+  document.addEventListener('focusout', event => {
+    if (peek && !desktop.matches && sidebar.contains(event.target) && !sidebar.contains(event.relatedTarget)) {
+      closePeek();
+    }
+  });
+  const closeOutside = event => {
+    if (peek && !sidebar.contains(event.target)) {
+      clearNavigation();
+      closePeek();
+    }
+  };
+  function clearNavigation() {
+    try { sessionStorage.removeItem(sidebarNavigation); } catch { /* Optional state. */ }
+  }
+  // A new document may not receive pointerleave before its first mouse movement.
+  document.addEventListener('pointermove', closeOutside);
+  document.addEventListener('pointerdown', closeOutside);
+  window.addEventListener('blur', closePeek);
   desktop.addEventListener('change', closePeek);
   window.addEventListener('storage', event => {
-    if (event.key !== key && event.key !== null) return;
+    if (event.key !== sidebarPreference && event.key !== null) return;
     compact = event.newValue === '1';
     closePeek();
     apply();
@@ -269,6 +328,7 @@
   const status = menu.querySelector('[data-notification-status]');
   const list = menu.querySelector('[data-notification-list]');
   const read = menu.querySelector('[data-notification-read]');
+  const readIcon = menu.querySelector('[data-notification-read-icon]').content;
   const announcement = document.querySelector('[data-notification-announcement]');
   const key = 'pxe-notifications:' + menu.dataset.account;
   const date = new Intl.DateTimeFormat('fr', { dateStyle: 'short', timeStyle: 'short' });
@@ -311,43 +371,47 @@
     entries = items;
     const active = document.activeElement;
     const focused = list.contains(active) ? active.closest('li')?.dataset.key : null;
-    let restoreFocus;
+    let focusedRow;
     list.replaceChildren(...items.map(entry => {
       const row = document.createElement('li');
       row.dataset.key = entry.key;
       row.className = 'notification-row notification-row--' + entry.tone;
+      const body = document.createElement('div');
+      body.className = 'notification-row-content';
+      const heading = document.createElement('div');
+      heading.className = 'notification-row-heading';
       const link = document.createElement('a');
+      link.className = 'notification-title';
       link.href = entry.href;
-      const title = document.createElement('strong');
-      title.textContent = entry.title;
-      const detail = document.createElement('p');
-      detail.textContent = entry.detail;
-      row.append(title, detail);
+      link.textContent = entry.title;
+      heading.append(link);
       if (entry.at !== null) {
         const timestamp = new Date(entry.at * 1000);
         const time = document.createElement('time');
         time.dateTime = timestamp.toISOString();
         time.textContent = date.format(timestamp);
-        row.append(time);
+        heading.append(time);
       }
-      const actions = document.createElement('div');
-      actions.className = 'notification-row-actions';
-      link.className = 'button button--quiet';
-      link.textContent = 'Consulter';
+      const detail = document.createElement('p');
+      detail.textContent = entry.detail;
+      detail.hidden = !entry.detail;
       const mark = document.createElement('button');
       mark.type = 'button';
-      mark.className = 'button--quiet';
+      mark.className = 'button button--quiet notification-mark';
       mark.dataset.notificationReadItem = '';
-      mark.textContent = 'Marquer comme lue';
-      actions.append(link, mark);
-      row.append(actions);
-      if (entry.key === focused) restoreFocus = active.matches('button') ? mark : link;
+      mark.setAttribute('aria-label', 'Marquer comme lue');
+      mark.title = 'Marquer comme lue';
+      mark.append(readIcon.cloneNode(true));
+      body.append(heading, detail);
+      row.append(body, mark);
+      if (entry.key === focused) focusedRow = row;
       return row;
     }));
     unread();
     if (focused && panel.open) {
-      const focusTarget = restoreFocus?.hidden ? restoreFocus.previousElementSibling : restoreFocus;
-      (focusTarget ?? panel.querySelector('form button')).focus({ preventScroll: true });
+      const mark = focusedRow?.querySelector('button:not([hidden])');
+      const target = (active.matches('button') && mark) || focusedRow?.querySelector('a') || panel.querySelector('form button');
+      target.focus({ preventScroll: true });
     }
   }
 
@@ -866,4 +930,6 @@
     privateFields.open = mode.value === 'private';
   });
   syncMode();
+})();
+}, { once: true });
 })();

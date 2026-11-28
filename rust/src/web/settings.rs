@@ -11,7 +11,8 @@ use hyper::{body::Bytes, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{collections::HashMap, net::Ipv4Addr, path::Path};
 
-const NETWORK: &str = "/settings/network";
+pub(super) const NETWORK: &str = "/settings/network";
+pub(super) const IPXE: &str = "/settings/ipxe";
 const APPLY_NETWORK: &[(&str, &str)] = &[
     ("bootstrap:build_grub", "Préparation du chargeur UEFI"),
     (
@@ -51,7 +52,7 @@ impl Route {
             ansible_settings::ROUTE => Self::Ansible,
             ansible_settings::VAULT => Self::VaultUnlock,
             "/settings/default-dns" => Self::Dns,
-            "/settings/ipxe" => Self::Ipxe,
+            IPXE => Self::Ipxe,
             "/settings/rebuild-grub" => Self::RebuildGrub,
             "/settings/regenerate-mok" => Self::RegenerateMok,
             "/settings/apply-config" => Self::Apply,
@@ -238,13 +239,12 @@ impl Route {
         ));
         add_jobs(&mut html, db, "appliance_last_job_ids")?;
         html.push_str("</section>");
-        Ok(page(ConsoleSection::Settings, "Réseau PXE", &html))
+        Ok(page(ConsoleSection::Network, "Réseau PXE", &html))
     }
 
     fn general(self, db: &Connection) -> Result<Reply, ErrorBox> {
         let mut html = String::from(
-            r#"<nav class="page-links" aria-label="Autres paramètres"><a href="/settings/network">Réseau PXE</a><a href="/settings/images">Images PXE</a><a href="/settings/ipxe">iPXE</a><a href="/settings/ansible">Ansible</a><a href="/admin/certificates">Certificats TLS</a><a href="/settings/console">Accès à la console</a></nav>
-<div class="panel-grid">
+            r#"<div class="panel-grid">
 <div class="panel-stack">
 <section class="panel"><h2>Découverte réseau</h2>
 <form class="form-stack" method="post" action="/settings">
@@ -313,7 +313,7 @@ impl Route {
 <button>Enregistrer</button></form>"#
         );
         add_jobs(&mut html, db, "ipxe_job_ids")?;
-        Ok(page(ConsoleSection::Settings, "Démarrage iPXE", &html))
+        Ok(page(ConsoleSection::Ipxe, "Démarrage iPXE", &html))
     }
 }
 

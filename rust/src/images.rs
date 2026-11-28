@@ -151,6 +151,60 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
     Ok(Changed::Updated)
 }
 
+pub(crate) struct BootImage {
+    pub(crate) distro: String,
+    pub(crate) version: String,
+    pub(crate) arch: String,
+    pub(crate) status: String,
+    pub(crate) enabled: bool,
+    pub(crate) available: bool,
+    pub(crate) deleting: bool,
+}
+
+pub(crate) fn boot_summary(
+    db: &Connection,
+    root: &Path,
+) -> rusqlite::Result<(usize, Vec<BootImage>)> {
+    let mut stmt = db.prepare(
+        "SELECT id,distro,version,version_full,arch,status,enabled,
+                EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
+                       AND status IN ('pending','running'))
+         FROM os_images ORDER BY enabled DESC,COALESCE(updated_at,created_at) DESC,id DESC",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut ready = 0;
+    let mut preview = Vec::new();
+    while let Some(row) = rows.next()? {
+        let status: String = row.get(5)?;
+        let enabled: bool = row.get(6)?;
+        if !(enabled && status == "downloaded") && preview.len() >= 5 {
+            continue;
+        }
+        let key = ImageKey {
+            id: row.get(0)?,
+            distro: row.get(1)?,
+            version: row.get(2)?,
+            version_full: row.get(3)?,
+            arch: row.get(4)?,
+        };
+        let deleting: bool = row.get(7)?;
+        let available = status == "downloaded" && !deleting && key.available(root).unwrap_or(false);
+        ready += usize::from(enabled && available);
+        if preview.len() < 5 {
+            preview.push(BootImage {
+                distro: key.distro,
+                version: key.version_full.filter(|value| !value.is_empty()).unwrap_or(key.version),
+                arch: key.arch,
+                status,
+                enabled,
+                available,
+                deleting,
+            });
+        }
+    }
+    Ok((ready, preview))
+}
+
 pub(crate) fn is_last_rescue(db: &Connection, id: i64) -> Result<bool, ErrorBox> {
     match Image::get(db, id)? {
         Some(image) => last_rescue_image(db, &image, &http_root()?),

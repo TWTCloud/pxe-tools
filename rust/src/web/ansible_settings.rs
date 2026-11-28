@@ -195,7 +195,7 @@ fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
 <button>Déverrouiller</button></form>"#,
         super::ansible_webhook::ROUTE,
     ));
-    Ok(page(ConsoleSection::Settings, "Module Ansible", &html))
+    Ok(page(ConsoleSection::Ansible, "Module Ansible", &html))
 }
 
 fn runtime_status(db: &Connection) -> rusqlite::Result<&'static str> {
