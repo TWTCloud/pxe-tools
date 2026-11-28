@@ -127,6 +127,8 @@ select:disabled { opacity: .85; }
 textarea { min-height: 6rem; resize: vertical; }
 input[type="checkbox"], input[type="radio"] { width: 1.125rem; height: 1.125rem; min-height: 0; margin: 0; accent-color: var(--blue); }
 input[type="file"] { padding: .32rem; }
+.media-upload-progress { width: 100%; accent-color: var(--blue); }
+[data-media-upload-status]:empty { display: none; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input:disabled, select:disabled, textarea:disabled { background-color: var(--canvas); color: var(--muted); }
 button, .button {

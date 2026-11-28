@@ -12,7 +12,7 @@ use super::{
     device_ansible,
     device_operations::{self, Operation},
     plain,
-    presets::GUIDED,
+    presets::{valid_playbook, GUIDED},
     setup::redirect,
     ui::{page, ConsoleSection},
     ErrorBox, Reply,
@@ -411,7 +411,7 @@ fn install_form(db: &Connection, id: i64, device: &Device) -> Result<Reply, Erro
         escape(&mut output, &row.get::<_, String>(1)?);
         write!(output, " · {arch}</option>")?;
     }
-    output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle DHCP</label><select id="install-preset" name="preset" required><option value="">Sélectionner</option>"#);
+    output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle Debian</label><select id="install-preset" name="preset" required><option value="">Sélectionner</option>"#);
     let mut presets = db.prepare(&format!(
         "SELECT id,name FROM presets WHERE {GUIDED} ORDER BY name"
     ))?;
@@ -610,13 +610,14 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str) -> Result<Reply, 
             "Image Debian indisponible pour cet appareil\n",
         ));
     };
-    let Some((login, password, fullname, keys, advanced)) = tx.query_row(
-        &format!("SELECT admin_user_login,admin_user_pwhash,admin_user_fullname,admin_user_pubkeys,advanced_config_json FROM presets
+    let Some((login, password, fullname, keys, advanced, role, extra_vars)) = tx.query_row(
+        &format!("SELECT admin_user_login,admin_user_pwhash,admin_user_fullname,admin_user_pubkeys,advanced_config_json,ansible_role,ansible_extra_vars FROM presets
                  WHERE id=? AND {GUIDED} AND (version_full IS NULL OR version_full='' OR version_full=?)"),
         params![selection.preset, version],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
                    row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?,
-                   row.get::<_, Option<String>>(4)?)),
+                   row.get::<_, Option<String>>(4)?, row.get::<_, Option<String>>(5)?,
+                   row.get::<_, Option<String>>(6)?)),
     ).optional()? else {
         return Ok(plain(StatusCode::CONFLICT, "Modèle incompatible ou indisponible\n"));
     };
@@ -630,6 +631,16 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str) -> Result<Reply, 
         ));
     }
 
+    let role = role
+        .as_deref()
+        .map(str::trim)
+        .filter(|role| !role.is_empty());
+    if role.is_some_and(|role| !valid_playbook(role)) {
+        return Ok(plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Playbook Ansible du modèle invalide\n",
+        ));
+    }
     let Some(Value::Object(network)) = selection.network(&tx)? else {
         return Ok(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -643,6 +654,10 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str) -> Result<Reply, 
         "admin_user_login":login,"admin_user_pwhash":password,"admin_user_fullname":fullname,
         "admin_user_pubkeys":keys,"admin_user_groups":"sudo",
     });
+    if let Some(role) = role {
+        snapshot["ansible_role"] = json!(role);
+        snapshot["ansible_extra_vars"] = json!(extra_vars);
+    }
     if let Some(advanced) = advanced.filter(|raw| !matches!(raw.as_str(), "" | "{}" | "[]")) {
         snapshot["advanced_config_json"] = json!(advanced);
     }
@@ -650,6 +665,11 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str) -> Result<Reply, 
         .as_object_mut()
         .expect("installation object")
         .extend(network);
+    let candidate =
+        crate::install::machine(&tx, &device.mac, false)?.ok_or("Missing device for plan")?;
+    if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
+        return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, reason));
+    }
     let action = record_plan(
         &tx,
         id,
