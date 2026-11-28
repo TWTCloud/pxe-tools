@@ -79,8 +79,8 @@ sélectionne l’image adaptée au serveur. Depuis la racine du dépôt sur un h
 Docker Linux, téléchargez l’image et démarrez l’appliance.
 
 ```sh
-docker pull ghcr.io/twtcloud/pxe-tools:v0.1.0-beta33
-export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta33
+docker pull ghcr.io/twtcloud/pxe-tools:v0.1.0-beta34
+export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta34
 docker compose -f compose/docker-compose.yml up -d
 ```
 
@@ -92,7 +92,7 @@ le conteneur.
 docker compose -f compose/docker-compose.yml exec pxe-tools cat /run/pxe-tools-rust-guided/setup-code
 ```
 
-Les offres de sources accompagnent la [release bêta 33](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta33).
+Les offres de sources accompagnent la [release bêta 34](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta34).
 
 Le paquet APT et l’image Docker utilisent le serveur HTTP et HTTPS intégré au
 binaire Rust. Les nouvelles configurations PXE utilisent
