@@ -3,7 +3,7 @@
 use crate::setting;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, env, error::Error, process::Command};
+use std::{collections::BTreeMap, env, error::Error, fs, path::Path, process::Command};
 
 pub(crate) const KEY: &str = "apt_console_update";
 type ErrorBox = Box<dyn Error + Send + Sync>;
@@ -16,6 +16,9 @@ pub(crate) struct State {
     pub candidates: BTreeMap<String, String>,
     pub checked_at: i64,
     pub step: Option<Step>,
+    pub progress: Option<u8>,
+    pub reboot_boot_id: String,
+    pub reboot_requested_at: i64,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -23,6 +26,7 @@ pub(crate) struct State {
 pub(crate) enum Step {
     Verify,
     Download,
+    Prepare,
     Apply,
 }
 
@@ -42,13 +46,22 @@ pub(crate) enum Phase {
     Changed,
     Failed,
     Unavailable,
+    RebootQueued,
+    Rebooting,
+    RebootBusy,
+    RebootFailed,
 }
 
 impl Phase {
     pub fn pending(self) -> bool {
         matches!(
             self,
-            Self::Queued | Self::Checking | Self::InstallQueued | Self::Installing
+            Self::Queued
+                | Self::Checking
+                | Self::InstallQueued
+                | Self::Installing
+                | Self::RebootQueued
+                | Self::Rebooting
         )
     }
 }
@@ -59,8 +72,33 @@ impl State {
         if stored.is_empty() {
             return Ok(Self::default());
         }
-        Ok(serde_json::from_str(&stored)?)
+        let mut state: Self = serde_json::from_str(&stored)?;
+        if matches!(
+            state.phase,
+            Phase::RebootQueued | Phase::Rebooting | Phase::RebootBusy | Phase::RebootFailed
+        ) {
+            let same_boot = boot_id().is_some_and(|id| id == state.reboot_boot_id);
+            if !same_boot || !reboot_required() {
+                state.phase = Phase::Installed;
+            } else if matches!(state.phase, Phase::RebootQueued | Phase::Rebooting) {
+                let now: i64 = db.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+                if now.saturating_sub(state.reboot_requested_at) >= 90 {
+                    state.phase = Phase::RebootFailed;
+                }
+            }
+        }
+        Ok(state)
     }
+}
+
+pub(crate) fn reboot_required() -> bool {
+    Path::new("/run/reboot-required").is_file()
+}
+
+pub(crate) fn boot_id() -> Option<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 pub(crate) fn enabled() -> bool {
@@ -74,7 +112,11 @@ pub(crate) fn dispatch(db: &Connection, startup: bool) -> Result<bool, ErrorBox>
         return Ok(false);
     }
     let phase = State::read(db)?.phase;
-    if matches!(phase, Phase::Queued | Phase::InstallQueued) || (startup && phase.pending()) {
+    if matches!(
+        phase,
+        Phase::Queued | Phase::InstallQueued | Phase::RebootQueued
+    ) || (startup && matches!(phase, Phase::Checking | Phase::Installing))
+    {
         let status = Command::new("/usr/bin/systemctl")
             .args(["start", "--no-block", "pxe-tools-apt-update.service"])
             .status()?;
@@ -83,5 +125,8 @@ pub(crate) fn dispatch(db: &Connection, startup: bool) -> Result<bool, ErrorBox>
         }
     }
     // Let the native package lifecycle quiesce the worker before replacing it.
-    Ok(matches!(phase, Phase::InstallQueued | Phase::Installing))
+    Ok(matches!(
+        phase,
+        Phase::InstallQueued | Phase::Installing | Phase::RebootQueued | Phase::Rebooting
+    ))
 }

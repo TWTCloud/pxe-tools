@@ -54,6 +54,7 @@ pub(super) fn serve(
             if !state.phase.pending() && (value == "check" || now - state.checked_at >= 6 * 3600) {
                 state.phase = Phase::Queued;
                 state.step = None;
+                state.progress = None;
                 super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             }
             tx.commit()?;
@@ -78,6 +79,27 @@ pub(super) fn serve(
             }
             state.phase = Phase::InstallQueued;
             state.step = None;
+            state.progress = None;
+            super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+            tx.commit()?;
+            if wants_json {
+                return status(StatusCode::OK, &state);
+            }
+        }
+        [(key, action)] if key == "action" && action == "reboot" => {
+            let Some(boot_id) = apt_updates::boot_id().filter(|_| can_reboot(&state)) else {
+                return if wants_json {
+                    status(StatusCode::CONFLICT, &state)
+                } else {
+                    Ok(plain(
+                        StatusCode::CONFLICT,
+                        "Le redémarrage du serveur est indisponible.\n",
+                    ))
+                };
+            };
+            state.phase = Phase::RebootQueued;
+            state.reboot_boot_id = boot_id;
+            state.reboot_requested_at = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
             if wants_json {
@@ -112,6 +134,31 @@ fn release_notes(state: &State, installed: &BTreeMap<String, String>) -> String 
         .unwrap_or_else(|| RELEASES.to_owned())
 }
 
+fn can_reboot(state: &State) -> bool {
+    matches!(
+        state.phase,
+        Phase::Installed | Phase::UpToDate | Phase::RebootBusy | Phase::RebootFailed
+    ) && apt_updates::reboot_required()
+}
+
+fn stage(state: &State) -> Option<u8> {
+    match state.phase {
+        Phase::InstallQueued => Some(1),
+        Phase::Installing => match state.step {
+            Some(Step::Download) => Some(2),
+            Some(Step::Prepare | Step::Apply) => Some(3),
+            _ => Some(1),
+        },
+        _ => None,
+    }
+}
+
+fn progress(state: &State) -> Option<u8> {
+    (state.phase == Phase::Installing)
+        .then_some(state.progress.filter(|value| *value <= 100))
+        .flatten()
+}
+
 fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
     let installed = installed_versions(state);
     json_reply(
@@ -120,6 +167,9 @@ fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
             "phase": state.phase,
             "available": !state.candidates.is_empty(),
             "message": message(state),
+            "progress": progress(state),
+            "stage": stage(state),
+            "reboot_required": can_reboot(state),
             "release_notes": release_notes(state, &installed),
             "installed": installed,
             "candidates": state.candidates,
@@ -135,7 +185,8 @@ fn message(state: &State) -> &'static str {
         Phase::InstallQueued => "Préparation de l’installation…",
         Phase::Installing => match state.step {
             Some(Step::Download) => "Téléchargement des paquets…",
-            Some(Step::Apply) => "Installation et redémarrage des services…",
+            Some(Step::Prepare) => "Vérification des dépendances…",
+            Some(Step::Apply) => "Installation des paquets…",
             _ => "Vérification de la version à installer…",
         },
         Phase::Available => "Une mise à jour est disponible.",
@@ -145,10 +196,16 @@ fn message(state: &State) -> &'static str {
         Phase::Changed => "La version proposée a changé. Vérifiez-la avant de l’installer.",
         Phase::Failed => match state.step {
             Some(Step::Download) => "Le téléchargement des paquets a échoué.",
-            Some(Step::Apply) => "L’installation a échoué. Consultez le journal.",
+            Some(Step::Prepare | Step::Apply) => "L’installation a échoué. Consultez le journal.",
             _ => "Impossible de vérifier les mises à jour. Réessayez.",
         },
         Phase::Unavailable => "Dépôt APT de PXE Tools indisponible. Vérifiez sa configuration.",
+        Phase::RebootQueued => "Demande de redémarrage en cours…",
+        Phase::Rebooting => "Redémarrage du serveur…",
+        Phase::RebootBusy => {
+            "Des tâches PXE sont en cours. Réessayez le redémarrage lorsqu’elles sont terminées."
+        }
+        Phase::RebootFailed => "Le serveur n’a pas redémarré. Réessayez ou consultez le journal.",
     }
 }
 
@@ -167,12 +224,48 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
     write!(
         html,
         r#"">Notes de version</a></div>
-<p class="update-message" data-update-message role="status">{}</p>
-<div class="update-loading-slot"><div class="update-loading" role="progressbar" aria-label="Opération en cours" data-update-progress{}></div></div>
-</header>
-<dl class="update-packages">"#,
+<p class="update-message" id="update-message" data-update-message role="status">{}</p>
+<div class="update-progress" data-update-activity{}>
+<ol class="update-stages" aria-label="Étapes de la mise à jour" data-update-stages{}>"#,
         message(state),
         if pending { "" } else { " hidden" },
+        if stage(state).is_some() {
+            ""
+        } else {
+            " hidden"
+        },
+    )?;
+    for (number, label) in [
+        (1, "Vérification"),
+        (2, "Téléchargement"),
+        (3, "Installation"),
+    ] {
+        let current = match stage(state) {
+            Some(active) if active == number => r#" aria-current="step""#,
+            Some(active) if active > number => r#" data-done="true""#,
+            _ => "",
+        };
+        write!(html, "<li{current}>{label}</li>")?;
+    }
+    let percent = progress(state);
+    write!(
+        html,
+        r#"</ol>
+<div class="update-progress-row">
+<progress id="update-progress" max="100" aria-labelledby="update-message" data-update-progress"#,
+    )?;
+    if let Some(percent) = percent {
+        write!(html, r#" value="{percent}""#)?;
+    }
+    write!(
+        html,
+        r#"></progress><span class="update-percent" aria-hidden="true" data-update-percent>{}</span>
+</div></div>
+</header>
+<dl class="update-packages">"#,
+        percent
+            .map(|percent| format!("{percent} %"))
+            .unwrap_or_default(),
     )?;
     for (package, label) in PACKAGES {
         let installed = installed.get(package);
@@ -216,11 +309,23 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
 <details class="update-diagnostic" data-update-diagnostic{}>
 <summary>Consulter le journal sur le serveur</summary>
 <pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details>"#,
-        if state.phase == Phase::Failed {
+        if matches!(state.phase, Phase::Failed | Phase::RebootFailed) {
             ""
         } else {
             " hidden"
         },
+    )?;
+    write!(
+        html,
+        r#"<section class="update-restart" data-update-restart{} aria-labelledby="update-restart-heading">
+<h3 id="update-restart-heading">Redémarrage du serveur requis</h3>
+<p>Le système demande un redémarrage pour appliquer les changements. La console et le démarrage PXE seront temporairement indisponibles.</p>
+<details>
+<summary>Redémarrer le serveur</summary>
+<form method="post" action="{ROUTE}" data-update-action="reboot">
+<input type="hidden" name="action" value="reboot"><button>Confirmer le redémarrage</button></form>
+</details></section>"#,
+        if can_reboot(state) { "" } else { " hidden" },
     )?;
     if pending {
         write!(

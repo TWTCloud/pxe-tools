@@ -371,7 +371,7 @@
 (() => {
   const panel = document.querySelector('[data-update-phase]');
   if (!panel) return;
-  const pending = phase => ['queued', 'checking', 'install_queued', 'installing'].includes(phase);
+  const pending = phase => ['queued', 'checking', 'install_queued', 'installing', 'reboot_queued', 'rebooting'].includes(phase);
   const route = '/settings/updates';
   const authenticationLost = response => response.redirected || [401, 403].includes(response.status);
 
@@ -395,9 +395,14 @@
 
   const check = panel.querySelector('[data-update-action="check"]');
   const install = panel.querySelector('[data-update-action="install"]');
+  const reboot = panel.querySelector('[data-update-action="reboot"]');
+  const restart = panel.querySelector('[data-update-restart]');
   const checkButton = check.querySelector('button');
   const installButton = install.querySelector('button');
+  const activity = panel.querySelector('[data-update-activity]');
   const progress = panel.querySelector('[data-update-progress]');
+  const percent = panel.querySelector('[data-update-percent]');
+  const stages = panel.querySelector('[data-update-stages]');
   const message = panel.querySelector('[data-update-message]');
   const notes = panel.querySelector('[data-update-notes]');
   const diagnostic = panel.querySelector('[data-update-diagnostic]');
@@ -405,7 +410,7 @@
   let phase = panel.dataset.updatePhase;
   let deadline = 0;
   let tracking = false;
-  let installing = false;
+  let operation;
   let unconfirmed = false;
 
   function announce(text) {
@@ -414,10 +419,23 @@
 
   function setTracking(active) {
     tracking = active;
-    progress.hidden = !active;
+    activity.hidden = !active;
     checkButton.setAttribute('aria-disabled', String(active));
     installButton.setAttribute('aria-disabled', String(active || pending(phase)));
+    reboot.querySelector('button').disabled = active;
     checkButton.disabled = installButton.disabled = false;
+  }
+
+  function renderProgress(stage, value) {
+    stages.hidden = stage == null;
+    Array.from(stages.children).forEach((item, index) => {
+      if (index + 1 === stage) item.setAttribute('aria-current', 'step');
+      else item.removeAttribute('aria-current');
+      item.toggleAttribute('data-done', index + 1 < stage);
+    });
+    if (value == null) progress.removeAttribute('value');
+    else progress.value = value;
+    percent.textContent = value == null ? '' : value + ' %';
   }
 
   function renderResult(update) {
@@ -435,7 +453,12 @@
     }
     install.hidden = !update.available;
     notes.href = update.release_notes;
-    diagnostic.hidden = update.phase !== 'failed';
+    if (!update.reboot_required) {
+      if (restart.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
+      restart.querySelector('details').open = false;
+    }
+    restart.hidden = !update.reboot_required;
+    diagnostic.hidden = !['failed', 'reboot_failed'].includes(update.phase);
   }
 
   async function poll(body) {
@@ -453,19 +476,29 @@
         if (!pending(phase)) {
           setTracking(false);
           renderResult(update);
-          if (response.status === 409) announce('La version proposée a changé. Vérifiez-la avant de l’installer.');
+          if (response.status === 409) announce(operation === 'reboot'
+            ? 'Le redémarrage du serveur est indisponible.'
+            : 'La version proposée a changé. Vérifiez-la avant de l’installer.');
           else if (requestUnconfirmed) announce('La demande a échoué. Réessayez.');
           else announce(update.message);
           return;
         }
-        installing = ['install_queued', 'installing'].includes(phase);
+        if (['install_queued', 'installing'].includes(phase)) operation = 'install';
+        if (['reboot_queued', 'rebooting'].includes(phase)) {
+          operation = 'reboot';
+          if (restart.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
+          restart.hidden = true;
+          restart.querySelector('details').open = false;
+        }
+        renderProgress(update.stage, update.progress);
         announce(update.message);
       } else if (body) {
         unconfirmed = true;
       }
     } catch {
       if (body) unconfirmed = true;
-      if (installing) announce('Reconnexion à la console…');
+      if (operation === 'reboot') announce('Redémarrage demandé. Reconnexion à la console…');
+      if (operation === 'install') announce('Reconnexion à la console…');
     }
     if (Date.now() < deadline) {
       setTimeout(poll, 3000);
@@ -477,18 +510,27 @@
 
   function follow(form) {
     const body = form && !pending(phase) ? new URLSearchParams(new FormData(form)) : undefined;
-    installing = body?.get('action') === 'install' || ['install_queued', 'installing'].includes(phase);
+    operation = body?.get('action')
+      ?? (['install_queued', 'installing'].includes(phase) ? 'install'
+        : ['reboot_queued', 'rebooting'].includes(phase) ? 'reboot' : 'check');
     unconfirmed = false;
-    deadline = Date.now() + 26 * 60_000;
+    deadline = Date.now() + (operation === 'reboot' ? 3 : 26) * 60_000;
     setTracking(true);
-    if (body) announce(installing ? 'Préparation de l’installation…' : 'Recherche des mises à jour…');
+    if (body) {
+      renderProgress(operation === 'install' ? 1 : null, null);
+      announce({
+        install: 'Préparation de l’installation…',
+        reboot: 'Demande de redémarrage en cours…',
+        check: 'Recherche des mises à jour…',
+      }[operation]);
+    }
     poll(body);
   }
 
-  for (const form of [check, install]) {
+  for (const form of [check, install, reboot]) {
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (!tracking && !(form === install && pending(phase))) follow(form);
+      if (!tracking && (form === check || !pending(phase))) follow(form);
     });
   }
   if (pending(phase)) follow();
