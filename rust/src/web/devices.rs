@@ -214,7 +214,11 @@ impl DeviceRoute {
             );
         }
         let Some(device) = device else {
-            return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+            return Ok(if matches!(self.section, Section::Wipe) {
+                wipe::missing()
+            } else {
+                plain(StatusCode::NOT_FOUND, "Appareil introuvable\n")
+            });
         };
         match self.section {
             Section::Install => install_form(db, self.id, &device),
