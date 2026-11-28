@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
+    access::{Account, Permission},
     admin::escape,
     plain,
     setup::redirect,
@@ -10,6 +11,7 @@ use super::{
 use crate::{
     connect,
     images::{BlockReason, Change, Changed},
+    iso_storage,
     media::{self, REDHAT_ROUTE},
     setting,
 };
@@ -18,6 +20,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/settings/images";
+const STORAGE: &str = "/settings/images/storage";
 pub(super) const MAX_CATALOG_FORM: usize = 16 * 1024;
 const PAGE_SIZE: u64 = 100;
 const CATALOG_PER_DISTRIBUTION: usize = 50;
@@ -52,6 +55,7 @@ pub(super) enum Route {
     AutoRefresh,
     PrepareService,
     Status,
+    Storage,
     Toggle(i64),
     Download(i64),
     Delete(i64),
@@ -61,6 +65,7 @@ impl Route {
     pub(super) fn for_path(path: &str, query: &str) -> Option<Self> {
         Some(match path {
             ROUTE => Self::List,
+            STORAGE => Self::Storage,
             "/settings/images/add" => Self::Add,
             "/settings/images/media" => Self::Media(
                 form_urlencoded::parse(query.as_bytes())
@@ -102,6 +107,7 @@ impl Route {
                     | Self::RedHat
                     | Self::RefreshStatus
                     | Self::Status
+                    | Self::Storage
             ),
             Method::POST => !matches!(self, Self::RefreshStatus | Self::Status),
             Method::DELETE => matches!(self, Self::Delete(_)),
@@ -117,11 +123,14 @@ pub(super) fn serve(
     path: &Path,
     number: u32,
     form: Option<&[u8]>,
-    can_edit: bool,
+    account: &Account,
     proxmox: Option<&str>,
 ) -> Reply {
+    let can_edit = account.allows(Permission::ImagesEdit);
     let result = match (route, form) {
-        (Route::List, None) => list(db, number, can_edit),
+        (Route::List, None) => list(db, number, can_edit, account.admin),
+        (Route::Storage, None) => storage_page(db, None),
+        (Route::Storage, Some(form)) => save_storage(path, form),
         (Route::Media(kind), None) => media_form(db, kind),
         (Route::Media(_), Some(form)) => queue_media(path, form),
         (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(path, form, proxmox),
@@ -183,8 +192,13 @@ fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, Err
 <small id="media-profile-help">Pour une archive WinPE uniquement.</small></div>
 <div class="form-actions"><button>Préparer le média</button></div>
 </form>
-<p>Les fichiers locaux se placent dans le dossier privé <code>media/inbox</code> du stockage HTTP PXE. Importez le fichier Windows avant l’archive WinPE de l’édition.</p>"#,
+<p>Placez les fichiers locaux dans le dossier privé <code>"#,
     );
+    escape(
+        &mut html,
+        &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy(),
+    );
+    html.push_str("</code>. Importez le fichier Windows avant l’archive WinPE de l’édition.</p>");
     let hosts = crate::media::download_hosts();
     if !hosts.is_empty() {
         html.push_str("<p>Hôtes de téléchargement autorisés&nbsp;: ");
@@ -578,8 +592,19 @@ pub(super) fn refresh_catalog(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn list(db: &Connection, number: u32, can_edit: bool) -> Result<Reply, ErrorBox> {
+fn list(
+    db: &Connection,
+    number: u32,
+    can_edit: bool,
+    can_configure: bool,
+) -> Result<Reply, ErrorBox> {
     let mut html = String::from(r#"<div class="panel-stack">"#);
+    if can_configure {
+        write!(
+            html,
+            r#"<nav class="page-links"><a href="{STORAGE}">Stockage des ISO</a></nav>"#
+        )?;
+    }
     html.push_str(&managed_images(db, number, can_edit)?);
     html.push_str(&catalog(db, can_edit)?);
     if can_edit {
@@ -587,6 +612,101 @@ fn list(db: &Connection, number: u32, can_edit: bool) -> Result<Reply, ErrorBox>
     }
     html.push_str("</div>");
     Ok(page(ConsoleSection::Images, "Images PXE", &html))
+}
+
+fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result<Reply, ErrorBox> {
+    let configured = iso_storage::configured(db)?;
+    let mut html = format!(
+        r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>
+<section class="panel panel--form"><dl class="wizard-summary">
+<dt>Images préparées et servies</dt><dd><code>"#,
+    );
+    escape(&mut html, &iso_storage::http_root().to_string_lossy());
+    html.push_str("</code></dd><dt>Import de fichiers locaux</dt><dd><code>");
+    escape(
+        &mut html,
+        &iso_storage::inbox(&configured).to_string_lossy(),
+    );
+    html.push_str("</code></dd><dt>Téléchargements temporaires</dt><dd>");
+    if configured.is_empty() {
+        html.push_str(
+            "<code>/var/tmp</code> pour Debian et Ubuntu, stockage HTTP pour les autres médias.",
+        );
+    } else {
+        html.push_str("<code>");
+        escape(&mut html, &configured);
+        html.push_str("</code>");
+    }
+    html.push_str("</dd></dl>");
+    if let Some((_, message)) = feedback {
+        html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
+        escape(&mut html, message);
+        html.push_str("</p>");
+    }
+    write!(
+        html,
+        r#"<form class="form-stack permission-form" method="post" action="{STORAGE}">
+<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
+<input id="iso-storage-path" name="directory" value=""#
+    )?;
+    escape(&mut html, &configured);
+    html.push_str(
+        r#"" maxlength="1024" placeholder="/mnt/pxe-iso" spellcheck="false" aria-describedby="iso-storage-help">
+<small id="iso-storage-help">Choisissez un dossier dédié sur un volume monté et autorisé par l’hôte. Laissez le champ vide pour rétablir les emplacements par défaut.</small></div>
+<div class="form-actions"><button type="submit">Enregistrer le répertoire</button></div></form>
+<details><summary>Préparer un volume de stockage</summary>
+<p>Le dossier et ses parents doivent appartenir à root et être protégés en écriture. Dans le dossier, créez un fichier root lisible nommé <code>.pxe-iso-storage-v1</code> contenant <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne. Déposez les fichiers à importer dans le sous-dossier <code>inbox</code>. Dans Docker, montez le volume dans le conteneur avant de saisir son chemin ici.</p>
+<p>Les images prêtes, dont les ISO nécessaires à Ubuntu et Proxmox, utilisent le stockage HTTP indiqué ci-dessus. Pour les mettre sur un autre volume, montez ce volume à cet emplacement avec les données de l’instance.</p>
+</details></section>"#,
+    );
+    let mut reply = page(ConsoleSection::Images, "Stockage des ISO", &html);
+    if let Some((status, _)) = feedback {
+        *reply.status_mut() = status;
+    }
+    Ok(reply)
+}
+
+fn save_storage(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
+    let mut fields = form_urlencoded::parse(form);
+    let (Some((name, value)), None) = (fields.next(), fields.next()) else {
+        return Ok(invalid());
+    };
+    if name != "directory" {
+        return Ok(invalid());
+    }
+    let value = value.trim();
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    if iso_storage::validate(value).is_err() {
+        return storage_page(&db, Some((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Ce répertoire est inaccessible ou l’hôte ne l’a pas autorisé. Vérifiez le montage et le fichier d’autorisation.",
+        )));
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if value != iso_storage::configured(&tx)? {
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM os_images
+               WHERE enabled=1 AND extract_method='iso_extract' AND status IN ('pending','downloading'))
+             OR EXISTS(SELECT 1 FROM init_jobs WHERE job_type IN (?1,?2) AND status IN ('pending','running'))",
+            [media::JOB, media::REDHAT_JOB],
+            |row| row.get(0),
+        )?;
+        if busy {
+            return storage_page(
+                &tx,
+                Some((
+                    StatusCode::CONFLICT,
+                    "Une préparation de média est en cours ou en attente. Réessayez après sa fin.",
+                )),
+            );
+        }
+        super::onboarding::store(&tx, iso_storage::KEY, value)?;
+    }
+    tx.commit()?;
+    Ok(redirect(StatusCode::SEE_OTHER, STORAGE))
 }
 
 fn refresh_settings(db: &Connection) -> Result<String, ErrorBox> {

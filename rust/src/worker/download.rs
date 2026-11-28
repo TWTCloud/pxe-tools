@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::connect;
+use crate::{connect, iso_storage};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{error::Error, path::Path, process::Command};
 
@@ -56,7 +56,8 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
         )?;
     }
     let label = format!("{distro} {version} {arch}");
-    let name = if method.eq_ignore_ascii_case("iso_extract") {
+    let extracts_iso = method.eq_ignore_ascii_case("iso_extract");
+    let name = if extracts_iso {
         "bootstrap-download-image-iso.sh"
     } else {
         "bootstrap-download-image.sh"
@@ -72,6 +73,24 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
         tx.commit()?;
         return Ok(());
     }
+    let configured = if extracts_iso {
+        iso_storage::configured(&tx)?
+    } else {
+        String::new()
+    };
+    let storage = match iso_storage::validate(&configured) {
+        Ok(storage) => storage,
+        Err(_) => {
+            fail(
+                &tx,
+                id,
+                "pending",
+                "Le répertoire de stockage des ISO est indisponible.",
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
+    };
     tx.execute(
         "UPDATE os_images SET status='downloading', message=?2, progress_percent=0,
              error_msg=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?1",
@@ -82,10 +101,15 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
     // The download helpers publish a verified image and its database metadata
     // together. Their output goes to the service log.
     println!("[worker:image:{id}] {label} · téléchargement");
-    let result = Command::new("/bin/bash")
+    let mut command = Command::new("/bin/bash");
+    command
         .arg(&script)
         .env("IMAGE_ID", id.to_string())
-        .status();
+        .env_remove(iso_storage::ENV);
+    if let Some(storage) = storage {
+        command.env(iso_storage::ENV, storage);
+    }
+    let result = command.status();
     let exit = match result {
         Ok(status) if status.success() => {
             // A successful helper must have published the new database state.

@@ -193,6 +193,19 @@ docker exec "$container" bash -ec '
     rights_count=$(grep -o "name=\"scope\"" <<< "$admin_rights" | wc -l)
     test "$rights_count" -gt 0
     test "$rights_count" -eq "$(grep -o " checked>" <<< "$admin_rights" | wc -l)"
+    iso_settings="$dns_origin/settings/images/storage"
+    iso_volume=/srv/pxe-iso-fixture
+    install -d -m 0755 "$iso_volume"
+    iso_form=(-H "Origin: $dns_origin" --cookie "$fixture/session")
+    test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 422
+    printf "pxe-iso-storage-v1\n" > "$iso_volume/.pxe-iso-storage-v1"
+    chmod 0644 "$iso_volume/.pxe-iso-storage-v1"
+    test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 303
+    iso_page=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_settings")
+    [[ "$iso_page" == *"<code>$iso_volume/inbox</code>"* ]]
+    media_page=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/settings/images/media")
+    [[ "$media_page" == *"<code>$iso_volume/inbox</code>"* ]]
+    test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data "directory=" "$iso_settings")" = 303
 
     alias=inventory.example.test
     openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj "/CN=$alias" \

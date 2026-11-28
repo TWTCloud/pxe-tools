@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """Prepare an approved media file in the root-owned PXE store."""
 from configparser import ConfigParser, Error as ConfigError
-from contextlib import closing
+from contextlib import ExitStack, closing
 import fcntl
 from http.client import HTTPException, HTTPSConnection
 import importlib.util
@@ -338,14 +338,14 @@ def publish_winpe(archive, stage, cache, destination, bundle_sha):
     return f"Édition Windows {destination.name} prête dans la console."
 
 
-def prepare(request, root, progress):
+def prepare(request, root, progress, iso_storage=None):
     kind, sha, profile = request["kind"], request["sha256"], request["profile"]
     if kind == "proxmox":
         media = directory(root, "media")
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return load("proxmox_media", "proxmox-media.py").prepare(
-                request, root, download, windows.fingerprint, directory, MediaError,
+                request, root, download, windows.fingerprint, directory, MediaError, iso_storage,
             )
     if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
             or not SHA256.fullmatch(sha)
@@ -356,11 +356,11 @@ def prepare(request, root, progress):
                                       or not re.fullmatch(r"[A-Za-z0-9._~-]{1,4096}", offline_token)):
         raise MediaError("Le jeton API Red Hat est invalide.")
     media = directory(root, "media")
-    inbox = directory(root, "media/inbox")
+    inbox = directory(root, "media/inbox") if iso_storage is None else directory(iso_storage, "inbox")
     inbox.chmod(0o700)
-    with (media / ".import-lock").open("a+b") as lock, tempfile.TemporaryDirectory(prefix=".prepare-", dir=media) as tmp:
+    with (media / ".import-lock").open("a+b") as lock, ExitStack() as temporary:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        stage = Path(tmp)
+        stage = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix=".prepare-", dir=media)))
         cache = directory(root, "media/windows-cache")
         rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" else None
         if rhel is not None and (rhel / ".pxe-media.json").is_file():
@@ -377,15 +377,20 @@ def prepare(request, root, progress):
             if marker.is_file() and marker.read_text(encoding="ascii").strip() == sha:
                 return f"Édition Windows {profile} déjà prête."
             raise MediaError("Cet identifiant Windows est déjà utilisé. Choisissez un autre identifiant.")
+        download_stage = stage
+        if iso_storage is not None and (offline_token is not None or request["remote"]):
+            download_stage = Path(temporary.enter_context(
+                tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
+            ))
         if offline_token is not None:
             progress(10)
             url = redhat_download_url(sha, offline_token)
             progress(15)
-            source = download(url, stage / "download", REDHAT_CDN_HOSTS, progress)
+            source = download(url, download_stage / "download", REDHAT_CDN_HOSTS, progress)
             progress(85)
         elif request["remote"]:
             hosts = {host.strip().lower() for host in os.environ.get("PXE_MEDIA_DOWNLOAD_HOSTS", "").split(",")}
-            source = download(request["source"], stage / "download", hosts)
+            source = download(request["source"], download_stage / "download", hosts)
         else:
             source = local_file(inbox, request["source"])
         if windows.fingerprint(source) != sha:
@@ -408,9 +413,11 @@ if __name__ == "__main__":
     try:
         if os.geteuid() != 0:
             raise MediaError("La préparation doit être exécutée par le worker PXE Tools.")
+        iso_storage = os.environ.get("PXE_ISO_STORAGE_PATH")
         print(prepare(
             json.loads(sys.stdin.buffer.read(16384)), Path(os.environ["HTTP_ROOT"]),
             lambda percent: print(f"progress:{percent}", flush=True),
+            Path(iso_storage) if iso_storage else None,
         ))
     except MediaError as error:
         print(error)
