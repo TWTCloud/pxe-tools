@@ -82,10 +82,13 @@ impl Wizard {
                     Some(WizardStep::Account),
                     "Créer le compte d’administration",
                     r#"<form class="form-stack" method="post" action="/init/admin">
+<div class="wizard-grid">
 <div class="field"><label for="setup-user">Identifiant</label><input id="setup-user" name="username" autocomplete="username" required maxlength="256"></div>
+<div class="form-stack">
 <div class="field"><label for="setup-password">Mot de passe</label><input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" aria-describedby="setup-password-help" required><small id="setup-password-help">Au moins 8 caractères.</small></div>
 <div class="field"><label for="setup-confirm">Confirmer le mot de passe</label><input id="setup-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></div>
-<div class="form-actions"><button type="submit">Créer le compte</button></div>
+</div></div>
+<div class="form-actions wizard-footer"><button type="submit">Créer le compte</button></div>
 </form>"#,
                     StatusCode::OK,
                 )
@@ -114,11 +117,9 @@ impl Wizard {
         ui::wizard_with_setup_code(
             self.code_help,
             &format!(
-                r#"<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
-{message}<form class="form-stack" method="post" action="/init/code">
+                r#"{message}
 <div class="field"><label for="setup-code">Code de configuration</label><input id="setup-code" name="code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="setup-code-prefilled" required>
-<small id="setup-code-prefilled" role="status" hidden>Le code a été renseigné depuis le lien d’installation.</small></div>
-<div class="form-actions"><button type="submit">Valider le code</button></div></form>"#
+<small id="setup-code-prefilled" role="status" hidden>Le code a été renseigné depuis le lien d’installation.</small></div>"#
             ),
             status,
         )

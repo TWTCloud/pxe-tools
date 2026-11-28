@@ -217,7 +217,7 @@ fn snapshot(db: &Connection) -> Result<Snapshot, ErrorBox> {
         || extras.iter().any(Image::failed);
     let mut downloads = String::new();
     if ready || service.is_some() || !extras.is_empty() {
-        downloads.push_str("<h2>Préparation des images</h2><ul class=\"wizard-downloads\">");
+        downloads.push_str("<ul class=\"wizard-downloads\">");
         write!(
             downloads,
             "<li><strong>Image de service · Alpine {} · amd64 et ARM64</strong>",
@@ -258,6 +258,9 @@ fn snapshot(db: &Connection) -> Result<Snapshot, ErrorBox> {
         if !ready {
             downloads.push_str(r#"<p class="muted">Vous pourrez activer PXE dès que l’image de service sera prête.</p>"#);
         }
+    } else {
+        downloads
+            .push_str(r#"<p class="muted">La préparation des images n’a pas encore démarré.</p>"#);
     }
     Ok(Snapshot {
         catalog,
@@ -284,7 +287,7 @@ fn choices(db: &Connection, extras: &[Image], loading: bool) -> Result<String, E
     html.push_str(
         r#"<form method="post" action="/init/images" class="form-stack">
 <details><summary>Choisir des systèmes à installer (facultatif)</summary>
-<div class="form-stack network-details"><p class="muted">Cochez les versions à préparer dès maintenant. Vous pourrez ajouter d’autres médias, dont Windows, dans Images PXE après l’assistant.</p>"#,
+<div class="form-stack network-details wizard-image-choices"><p class="muted">Cochez les versions à préparer dès maintenant. Vous pourrez ajouter d’autres médias, dont Windows, dans Images PXE après l’assistant.</p>"#,
     );
     let mut statement = db.prepare(&format!(
         "WITH ranked AS (
@@ -350,13 +353,19 @@ pub(super) fn page(db: &Connection) -> Result<Reply, ErrorBox> {
     let ready = if state.ready { "" } else { " hidden" };
     let html = format!(
         r#"<p class="wizard-intro">PXE Tools utilise Alpine pour la découverte, le secours et les opérations disque. Choisissez aussi les systèmes que vous souhaitez installer.</p>
-<section data-image-downloads aria-live="polite" data-active="{running}">{downloads}</section>
-<form data-image-retry method="post" action="/init/images"{retry}><button class="button--quiet" name="action" value="retry">Relancer les téléchargements en échec</button></form>
-<form data-image-ready method="post" action="/init/images"{ready}><button name="action" value="continue">Continuer vers la validation</button></form>
+<div class="wizard-grid">
 <div data-image-catalog="{catalog_version}">{catalog}</div>
+<section class="wizard-image-progress" aria-labelledby="wizard-image-progress">
+<h2 id="wizard-image-progress">Préparation des images</h2>
+<div data-image-downloads aria-live="polite" data-active="{running}">{downloads}</div>
+<form data-image-retry method="post" action="/init/images"{retry}><button class="button--quiet" name="action" value="retry">Relancer les téléchargements en échec</button></form>
 <p data-image-feedback class="muted" role="status"></p>
 <noscript><p><a href="/init/images">Actualiser l’état des téléchargements</a></p></noscript>
-<p class="wizard-back"><a href="/init/network">Modifier le réseau</a></p>"#,
+</section></div>
+<div class="form-actions wizard-footer">
+<a class="button button--quiet" href="/init/network">Modifier le réseau</a>
+<form data-image-ready method="post" action="/init/images"{ready}><button name="action" value="continue">Continuer vers la validation</button></form>
+</div>"#,
         downloads = state.downloads,
         catalog_version = state.catalog_version,
         catalog = state.catalog,

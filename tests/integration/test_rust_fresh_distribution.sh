@@ -117,6 +117,7 @@ docker exec "$container" bash -ec '
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
     page=$(curl -kfsS --max-time 5 "$origin/init/code")
     [[ "$page" == *"/console-assets/style.css"* && "$page" == *"id=\"copy-setup-command\""* ]]
+    [[ "$page" == *"data-wizard-layout=\"split\""* && "$page" == *"class=\"setup-help\""* ]]
     test "$(grep -o "name=\"code\"" <<< "$page" | wc -l)" -eq 1
     [[ "$page" != *"name=\"username\""* && "$page" != *"$code"* ]]
     css=$(curl -kfsS --max-time 5 "$origin/console-assets/style.css")
@@ -148,6 +149,7 @@ docker exec "$container" bash -ec '
     test ! -e /etc/pxe-tools/db.conf
     account_page=$(curl -kfsS --max-time 5 -b "$setup_cookie" "$origin/init/admin")
     [[ "$account_page" == *"name=\"username\""* && "$account_page" != *"name=\"code\""* ]]
+    [[ "$account_page" == *"data-wizard-layout=\"split\""* && "$account_page" == *"class=\"wizard-grid\""* ]]
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "303 $origin/login"
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "403 "
     test "$("${request[@]}" "$origin/init/code" --data-urlencode "code=$code")" = "409 "
@@ -166,6 +168,10 @@ docker exec "$container" bash -ec '
     fixture=$(mktemp -d)
     test "$("${dns_client[@]}" "${status[@]}" --cookie-jar "$fixture/session" -H "Origin: $dns_origin" \
         --data "username=setup-fixture&password=fixture-only-password" "$dns_origin/login")" = 303
+    network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
+    [[ "$network" == *"data-wizard-layout=\"wide\""* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
+    [[ "$network" == *"name=\"role\" value=\"proxy\" checked"* && "$network" == *"name=\"network_address_"* ]]
+    [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Suivant"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     [[ "$console" == *"name=\"color-scheme\" content=\"light dark\""* ]]
     [[ "$console" == *"data-sidebar-toggle"* && "$console" == *"aria-controls=\"desktop-navigation\""* ]]
