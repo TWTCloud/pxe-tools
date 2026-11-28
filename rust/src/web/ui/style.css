@@ -924,11 +924,12 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .catalog-settings { margin: 0; }
 .catalog-settings form { margin-top: var(--space-4); }
 .panel.update-center { max-width: 52rem; padding: 0; }
-.update-status, .update-diagnostic, .update-actions { padding: var(--space-5); }
+.update-status, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-5); }
 .update-status { border-bottom: 1px solid var(--line); }
 .update-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); }
 .update-status h2 { margin: 0; }
-.update-message { min-block-size: 2lh; margin: var(--space-2) 0 0; color: var(--muted); }
+.update-message { margin: var(--space-2) 0 0; color: var(--muted); overflow-wrap: anywhere; }
+[data-update-phase="installed"] .update-message { color: var(--ink); font-weight: 650; }
 .update-packages { margin: 0; }
 .update-package {
   display: grid;
@@ -955,36 +956,45 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .update-diagnostic pre { margin-bottom: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); }
 .update-actions button:is(:disabled, [aria-disabled="true"]) {
-  background: var(--blue);
-  color: #fff;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
   cursor: wait;
 }
-.update-actions .button--quiet:is(:disabled, [aria-disabled="true"]) {
-  background: var(--surface);
-  color: var(--ink);
+.update-progress { display: grid; gap: var(--space-3); margin-block-start: var(--space-3); }
+.update-progress[hidden] { visibility: hidden; }
+.update-progress[hidden] .update-stages, .update-stages[hidden] { display: none; }
+.update-stages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: .82rem;
 }
-.update-loading-slot { block-size: .3rem; max-width: 26rem; }
-.update-loading {
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
+.update-stages li { border-top: 2px solid var(--line); padding-block-start: var(--space-2); }
+.update-stages li[data-done] { border-color: var(--muted); }
+.update-stages li[aria-current="step"] { border-color: var(--blue); color: var(--ink); font-weight: 700; }
+.update-progress-row { display: grid; grid-template-columns: minmax(0, 1fr) 3.75rem; align-items: center; gap: var(--space-3); min-block-size: 1.25rem; }
+.update-progress progress { width: 100%; height: .5rem; accent-color: var(--blue); }
+.update-progress progress[value] {
+  appearance: none;
   border: 0;
   border-radius: 100px;
+  overflow: hidden;
   background: var(--progress-track);
 }
-.update-loading[hidden] { display: none; }
-.update-loading::after {
-  display: block;
-  width: 36%;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--blue);
-  content: "";
-}
-@media (prefers-reduced-motion: no-preference) {
-  .update-loading::after { animation: update-sweep 1.35s ease-in-out infinite alternate; }
-  @keyframes update-sweep { to { transform: translateX(178%); } }
-}
+.update-progress progress[value]::-webkit-progress-bar { background: var(--progress-track); }
+.update-progress progress[value]::-webkit-progress-value { background: var(--blue); }
+.update-progress progress[value]::-moz-progress-bar { background: var(--blue); }
+.update-percent { font-size: .82rem; font-weight: 650; text-align: end; font-variant-numeric: tabular-nums; }
+.update-restart { border-top: 1px solid var(--line); }
+.update-restart h3 { margin-block: 0 var(--space-2); }
+.update-restart p { max-width: 65ch; margin-block: 0 var(--space-3); color: var(--muted); }
+.update-restart details { width: fit-content; }
+.update-restart form { margin-top: var(--space-3); }
 .maintenance-form { margin-top: var(--space-4); }
 .maintenance-form > form { margin-top: var(--space-3); }
 .maintenance-form summary { width: fit-content; }
@@ -1205,10 +1215,11 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet {
 }
 
 @media (max-width: 560px) {
-  .update-status, .update-package, .update-diagnostic, .update-actions { padding: var(--space-4); }
+  .update-status, .update-package, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-4); }
   .update-package { grid-template-columns: minmax(0, 1fr); }
   .update-actions { align-items: stretch; flex-direction: column; }
   .update-actions button { width: 100%; }
+  .update-stages { gap: var(--space-2); font-size: .75rem; }
 }
 
 @media (max-width: 380px) {

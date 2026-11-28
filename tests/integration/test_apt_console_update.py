@@ -51,7 +51,7 @@ def wait_for(expected, timeout=100):
                 latest = json.loads(body)['phase']
                 if latest == expected:
                     return
-                if latest not in ('queued', 'checking', 'install_queued', 'installing'):
+                if latest not in ('queued', 'checking', 'install_queued', 'installing', 'reboot_queued', 'rebooting'):
                     break
         except (OSError, TimeoutError):
             pass  # the console restarts during the actual upgrade
@@ -193,7 +193,7 @@ def main():
     code, page = request(ROUTE)
     assert code == 200 and current.encode() in page
     assert 'Vérifier les mises à jour'.encode() in page
-    assert b'data-update-progress hidden' in page
+    assert b'data-update-activity hidden' in page
     assert b'data-update-action="install" hidden' in page
     assert (RELEASES + current.replace('~', '-')).encode() in page
     assert page.count(b'<details class="profile-menu">') == 1
@@ -218,7 +218,8 @@ def main():
         assert 'Vérifier les mises à jour'.encode() in page
         assert 'Actualiser l’état'.encode() not in page and 'planifiée'.encode() not in page
         assert b'data-update-progress>' in page
-        assert b'role="progressbar"' in page and b'aria-valuenow' not in page
+        assert b'<progress id="update-progress" max="100"' in page
+        assert b'data-update-progress value=' not in page
     finally:
         command('systemctl', 'start', 'pxe-tools-worker.service')
     wait_for('unavailable')
@@ -274,6 +275,28 @@ def main():
     assert code == 200 and target.encode() in page and b'data-update-action="install" hidden' in page
     assert 'Mise à jour terminée'.encode() in page
     assert json.loads(request(NOTIFICATIONS)[1]) == []
+    marker = Path('/run/reboot-required')
+    existed = marker.exists()
+    if not existed:
+        assert b'data-update-restart hidden' in page
+        assert request(ROUTE, {'action': 'reboot'}, as_json=True)[0] == 409
+        marker.touch()
+    try:
+        with sqlite3.connect(db_path) as db:
+            fixture = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','running')").lastrowid
+        try:
+            assert json.loads(request(ROUTE + '/status')[1])['reboot_required'] is True
+            assert b'data-update-restart hidden' not in request(ROUTE)[1]
+            assert request(ROUTE, {'action': 'reboot'}, origin='https://example.invalid')[0] == 403
+            code, body = request(ROUTE, {'action': 'reboot'}, as_json=True)
+            assert code == 200 and json.loads(body)['phase'] == 'reboot_queued'
+            wait_for('reboot_busy')
+        finally:
+            with sqlite3.connect(db_path) as db:
+                db.execute('DELETE FROM init_jobs WHERE id=?', (fixture,))
+    finally:
+        if not existed:
+            marker.unlink()
     command('systemctl', 'is-active', '--quiet', 'pxe-tools-worker.service')
     print('Native web-triggered signed APT update restored HTTPS, SQLite, the master key and TLS.')
 
