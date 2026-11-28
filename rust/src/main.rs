@@ -9,6 +9,7 @@ mod disk_identity;
 mod grub;
 mod images;
 mod install;
+mod iso_storage;
 mod instance_secrets;
 mod linux_install;
 mod media;

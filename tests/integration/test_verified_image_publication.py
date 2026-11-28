@@ -129,11 +129,16 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
             # The old scripts published the direct image before gpgv ran.
             self.assertFalse((destination / 'linux').exists())
             self.assertFalse((destination / 'initrd.gz').exists())
+            storage = self.env.get('PXE_ISO_STORAGE_PATH')
+            if storage:
+                self.assertEqual(len(list(Path(storage).glob('pxe-image.*/.tmp.iso'))), 1)
             self.release.touch()
             _, stderr = process.communicate(timeout=30)
             self.assertEqual(process.returncode == 0, accepted, stderr.decode(errors='replace'))
             self.assertEqual((destination / 'linux').exists(), accepted)
             self.assertEqual((destination / 'initrd.gz').exists(), accepted)
+            if storage:
+                self.assertEqual(list(Path(storage).glob('pxe-image.*')), [])
         finally:
             if process.poll() is None:
                 process.kill()
@@ -235,6 +240,17 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
         destination, iso = self.seed_iso()
         iso.write_bytes(b'tampered-iso')
         self.run_download('bootstrap-download-image-iso.sh', destination, accepted=False)
+
+    def test_external_iso_staging_publishes_verified_media(self):
+        destination, iso = self.seed_iso()
+        storage = self.root / 'volume iso'
+        storage.mkdir()
+        self.env['PXE_ISO_STORAGE_PATH'] = str(storage)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            with db:
+                db.execute("INSERT INTO settings(key,value) VALUES('keep_iso','on')")
+        self.run_download('bootstrap-download-image-iso.sh', destination, accepted=True)
+        self.assertEqual((destination / 'source.iso').read_bytes(), iso.read_bytes())
 
     def test_publisher_replaces_last_link_and_rejects_linked_parent(self):
         stage = Path(tempfile.mkdtemp(prefix='pxe-image.', dir='/var/tmp'))

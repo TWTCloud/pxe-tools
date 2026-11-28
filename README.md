@@ -126,6 +126,31 @@ désinstallation du paquet conserve les données.
 MySQL et MariaDB sont actuellement désactivés : une configuration existante
 est conservée mais n'est pas migrée automatiquement.
 
+### Stockage des ISO
+
+Sur une installation APT neuve, les médias préparés sont sous
+`/var/lib/pxe-tools-http`. Certaines installations plus anciennes utilisent
+`/var/lib/pxe-tools/http`. Avec Docker, le volume HTTP est monté dans le
+conteneur sur `/srv/http`. Les fichiers à importer sont déposés dans
+`media/inbox` sous cette racine par défaut. Debian et Ubuntu téléchargent
+leurs ISO dans `/var/tmp` avant l’extraction. Les ISO nécessaires à
+l’installation d’Ubuntu et de Proxmox restent sous `netboot`.
+
+**Images PXE → Stockage des ISO** affiche les chemins actifs et permet de
+choisir un volume monté pour les fichiers à importer et les téléchargements
+temporaires. Sur l’hôte, préparez un dossier dédié et son sous-dossier
+`inbox`. Le dossier, ses parents et le fichier lisible
+`.pxe-iso-storage-v1` doivent appartenir à root et être protégés en écriture.
+Le fichier contient `pxe-iso-storage-v1` suivi d’un retour à la ligne.
+Avec Docker, renseignez le chemin tel qu’il apparaît dans le conteneur.
+
+Pour déporter aussi les médias prêts à servir, placez le volume à la racine
+HTTP affichée dans l’interface en y transférant le contenu existant pendant
+un arrêt planifié. Conservez les permissions et les liens physiques du
+stockage, notamment ceux de Windows. Avec Compose, utilisez un volume ou un
+montage lié qui cible `/srv/http`. Les fichiers du dépôt d’import précédent
+peuvent être repris en les plaçant dans le nouvel `inbox`.
+
 Le code du socle est distribué sous [LGPL-3.0](COPYING.LESSER). Les composants
 tiers et leurs notices sont recensés dans [THIRD-PARTY.md](THIRD-PARTY.md).
 Les sources et matériaux de reliage des utilitaires embarqués sont disponibles

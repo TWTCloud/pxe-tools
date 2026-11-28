@@ -214,18 +214,22 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     };
     let redhat = job == REDHAT_JOB;
     let request = setting(&tx, &key)?;
+    let configured = crate::iso_storage::configured(&tx)?;
     if redhat {
         // A new request is required if the job fails or the worker is interrupted.
         tx.execute("DELETE FROM settings WHERE key=?1", [&key])?;
     }
     tx.commit()?;
-    let result = prepare(scripts, &request, redhat, |percent, message| {
-        let _ = db.execute(
-            "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP
-             WHERE id=?1 AND status='running' AND progress_percent<?2",
-            params![id, percent, message],
-        );
-    });
+    let result = match crate::iso_storage::validate(&configured) {
+        Ok(storage) => prepare(scripts, &request, redhat, storage, |percent, message| {
+            let _ = db.execute(
+                "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=?1 AND status='running' AND progress_percent<?2",
+                params![id, percent, message],
+            );
+        }),
+        Err(_) => Err("Le répertoire de stockage des ISO est indisponible.".to_owned()),
+    };
     let (state, message) = match result {
         Ok(summary) => ("success", summary),
         Err(message) => ("failed", message),
@@ -248,6 +252,7 @@ fn prepare(
     scripts: &Path,
     raw: &str,
     redhat: bool,
+    storage: Option<&Path>,
     mut progress: impl FnMut(u8, &str),
 ) -> Result<String, String> {
     let invalid = || "Source média indisponible ou non autorisée.".to_owned();
@@ -272,8 +277,14 @@ fn prepare(
     }
     let failure = || "Impossible de préparer le média PXE.".to_owned();
     let encoded = zeroize::Zeroizing::new(serde_json::to_vec(&request).map_err(|_| failure())?);
-    let mut child = Command::new("/usr/bin/python3")
+    let mut command = Command::new("/usr/bin/python3");
+    command
         .arg(scripts.join("prepare-pxe-media.py"))
+        .env_remove(crate::iso_storage::ENV);
+    if let Some(storage) = storage {
+        command.env(crate::iso_storage::ENV, storage);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
