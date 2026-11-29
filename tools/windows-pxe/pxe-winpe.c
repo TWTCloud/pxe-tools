@@ -119,7 +119,7 @@ static int locate_disk(const wchar_t *expected, uint64_t minimum)
     for (unsigned int number = 0; number < 256; ++number) {
         wchar_t path[64];
         swprintf(path, sizeof(path) / sizeof(*path), L"\\\\.\\PhysicalDrive%u", number);
-        HANDLE disk = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+        HANDLE disk = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         if (disk == INVALID_HANDLE_VALUE)
             continue;
