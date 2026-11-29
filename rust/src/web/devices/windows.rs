@@ -143,7 +143,6 @@ pub(in crate::web) fn route(path: &str) -> Option<i64> {
 }
 
 fn target(device: &Device, client: Option<Ipv4Addr>) -> Option<(Ipv4Addr, String)> {
-    let client = client?;
     let observed = device.inventory["discovery_ip"]
         .as_str()?
         .parse::<Ipv4Addr>()
@@ -151,8 +150,43 @@ fn target(device: &Device, client: Option<Ipv4Addr>) -> Option<(Ipv4Addr, String
     let mac = pxe::normalize_mac(device.inventory["boot_mac"].as_str()?)?;
     (device.arch.as_deref() == Some("amd64")
         && device.inventory["inventory"]["boot_mode"] == "UEFI"
-        && observed == client)
-        .then_some((client, mac))
+        && client.is_none_or(|required| observed == required))
+        .then_some((observed, mac))
+}
+
+pub(in crate::web) fn stock_access(
+    db: &Connection,
+    peer: IpAddr,
+    path: &str,
+) -> Result<bool, ErrorBox> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(false);
+    };
+    let Some((media, _)) = deployment_model::windows_iso_edition(&binding.edition) else {
+        return Ok(false);
+    };
+    let Some(plan) = &binding.plan else {
+        return Ok(false);
+    };
+    if peer != IpAddr::V4(binding.client)
+        || !crate::boot_networks::contains_client(db, binding.client)?
+    {
+        return Ok(false);
+    }
+    if matches!(path, "/boot.ipxe" | crate::web::winpe::BOOT) {
+        return Ok(plan.applied || crate::now() <= plan.expires);
+    }
+    if path.starts_with(crate::web::winpe::LAUNCHER) {
+        // The launcher checks the stage, time window and per-operation token.
+        return Ok(binding.served);
+    }
+    Ok(binding.served
+        && !plan.applied
+        && crate::now() <= plan.expires
+        && path
+            .strip_prefix(crate::web::winpe::STOCK)
+            .and_then(|path| path.split_once('/'))
+            .is_some_and(|(digest, _)| digest == media))
 }
 
 pub(in crate::web) fn selected(
@@ -238,7 +272,7 @@ pub(in crate::web) fn serve(
 ) -> Result<Reply, ErrorBox> {
     let unavailable = || {
         render(id,
-        "<p>L’inventaire doit provenir du client IPv4 autorisé pour WinPE et indiquer un démarrage UEFI amd64.</p>",
+        "<p>Relancez la découverte en UEFI amd64 sur un réseau servi par PXE Tools, puis sélectionnez un modèle Windows.</p>",
         StatusCode::CONFLICT)
     };
     let missing = || render(id, "<p>Cible introuvable.</p>", StatusCode::NOT_FOUND);
@@ -277,11 +311,11 @@ pub(in crate::web) fn serve(
             let Some(device) = Device::get(&tx, id)? else {
                 return Ok(missing());
             };
-            let Some((client, boot_mac)) = target(&device, client) else {
+            let Some((address, boot_mac)) = target(&device, client) else {
                 return Ok(unavailable());
             };
             if !schedule_allowed(&tx, id, &device, None)?
-                || !crate::boot_networks::contains_client(&tx, client)?
+                || !crate::boot_networks::contains_client(&tx, address)?
             {
                 return Ok(render(
                     id,
@@ -293,7 +327,10 @@ pub(in crate::web) fn serve(
                 "SELECT COALESCE(version_full,'') FROM presets WHERE id=?1 AND distro='windows' AND variant=?2",
                 params![preset, deployment_model::VARIANT], |row| row.get(0),
             ).optional()?;
-            let Some(edition) = edition.filter(|edition| editions.contains(edition)) else {
+            let Some(edition) = edition.filter(|edition| {
+                editions.contains(edition)
+                    && (client.is_some() || deployment_model::windows_iso_edition(edition).is_some())
+            }) else {
                 return Ok(render(
                     id,
                     "<p>Le média WinPE de ce modèle est indisponible.</p>",
@@ -323,7 +360,7 @@ pub(in crate::web) fn serve(
             let binding = Binding {
                 device: id,
                 boot_mac,
-                client,
+                client: address,
                 edition,
                 served: false,
                 plan,
@@ -380,8 +417,9 @@ pub(in crate::web) fn serve(
     let mut options = String::new();
     while let Some(row) = rows.next()? {
         let edition: String = row.get(2)?;
-        if editions.contains(&edition) {
-            let stock = if deployment_model::windows_iso_edition(&edition).is_some() {
+        let from_iso = deployment_model::windows_iso_edition(&edition).is_some();
+        if editions.contains(&edition) && (from_iso || client.is_some()) {
+            let stock = if from_iso {
                 " data-winpe-stock"
             } else {
                 ""

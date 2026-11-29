@@ -384,6 +384,49 @@ def check_windows_iso_models(public, database, tls, auth, form_headers):
     print('Verified Windows ISO edition selection, WinPE image application and separate first-boot callback.')
 
 
+def check_scheduled_windows(binary, config, env, database, tls, auth, form_headers):
+    env = env.copy()
+    del env['PXE_WINPE_CLIENT_IP']
+    with subprocess.Popen([binary, '--serve-guided', config], env=env) as service:
+        try:
+            for _ in range(80):
+                if service.poll() is not None:
+                    raise RuntimeError('Dynamic Windows fixture stopped during startup')
+                try:
+                    if request('/healthz', tls=tls)[0] == 200:
+                        break
+                except OSError:
+                    time.sleep(.2)
+            else:
+                raise RuntimeError('Dynamic Windows fixture was not ready')
+
+            mac = '02:00:00:00:45:02'
+            with sqlite3.connect(database) as db:
+                target, = db.execute('SELECT id FROM machines WHERE mac=?', [mac]).fetchone()
+                model, = db.execute("SELECT id FROM presets WHERE name='ISO Professionnel'").fetchone()
+            route = f'/admin/inventaire/{target}/install/windows'
+            boot = BOOT + '?' + urlencode({'mac': mac})
+            image = '/pxe/windows/media/' + '7' * 64 + '/install.wim'
+            assert request(boot, source=WINDOWS_CLIENT)[0] == 404
+            assert request(image, source=WINDOWS_CLIENT)[0] == 404
+            assert 'ISO Professionnel'.encode() in request(route, tls=tls, headers=auth)[2]
+            assert request(route, tls=tls, headers=form_headers, form={
+                'preset': model, 'disk': '/dev/vda:WINPE-TEST-01', 'confirm': 'yes',
+            })[0] == 303
+            assert request(boot, source=OTHER_CLIENT)[0] == 404
+            assert request(image, source=WINDOWS_CLIENT)[0] == 404
+            assert request(boot, source=WINDOWS_CLIENT, method='HEAD')[0] == 200
+            assert request(image, source=WINDOWS_CLIENT)[0] == 404
+            assert b'edition 6' in request(boot, source=WINDOWS_CLIENT)[2]
+            assert request(image, source=WINDOWS_CLIENT, headers={'Range': 'bytes=0-2'})[2] == b'Ins'
+            assert request(image, source=OTHER_CLIENT)[0] == 404
+            assert request(route, tls=tls, headers=form_headers, form={'preset': 'clear'})[0] == 303
+            assert request(image, source=WINDOWS_CLIENT)[0] == 404
+        finally:
+            service.terminate()
+    print('Verified Windows ISO boot from a discovered target without a fixed WinPE address.')
+
+
 def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     crypt = CDLL('libcrypt.so.1').crypt
     crypt.argtypes = (c_char_p, c_char_p)
@@ -1344,6 +1387,7 @@ def main(binary):
                 check_proxmox(root, public, database, tls, auth, form_headers)
             finally:
                 service.terminate()
+        check_scheduled_windows(binary, config, env, database, tls, auth, form_headers)
         print('Authenticated edition selection, distinct WinPE paths and private installation media verified.')
 
 

@@ -1299,7 +1299,22 @@ async fn dispatch(
             _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Menu Linux indisponible\n"),
         };
     }
-    let winpe = winpe::allowed(site.winpe_client, peer);
+    let winpe = if site.winpe_client.is_some() {
+        winpe::allowed(site.winpe_client, peer)
+    } else if matches!(path, "/boot.ipxe" | winpe::BOOT)
+        || path.starts_with(winpe::STOCK)
+        || path.starts_with(winpe::LAUNCHER)
+    {
+        let config = site.database.clone();
+        let path = path.to_owned();
+        task::spawn_blocking(move || winpe::scheduled(&config, peer, &path))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false)
+    } else {
+        false
+    };
     if winpe && parts.method == Method::POST {
         let report = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| {
             let (key, name) = tail.split_once('/')?;

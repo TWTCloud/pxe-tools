@@ -364,6 +364,14 @@ pub(super) fn allowed(client: Option<Ipv4Addr>, peer: IpAddr) -> bool {
     matches!(peer, IpAddr::V4(peer) if client == Some(peer))
 }
 
+pub(super) fn scheduled(config: &Path, peer: IpAddr, path: &str) -> Result<bool, ErrorBox> {
+    let Some(database) = configured_database(config) else {
+        return Ok(false);
+    };
+    let db = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    super::devices::windows::stock_access(&db, peer, path)
+}
+
 pub(super) fn menu(server: Ipv4Addr, port: u16) -> Reply {
     let origin = origin(server, port);
     response(format!(
