@@ -218,7 +218,7 @@ pub(super) fn show(
     }
     html.push_str("</div>");
     if let Some((_, boot_images)) = boot_images {
-        boot_files(db, &mut html, &boot_images, active)?;
+        boot_files(db, &mut html, &boot_images, active, http_root)?;
     }
     html.push_str("</div>");
     Ok(page(ConsoleSection::Overview, "Vue d’ensemble", &html))
@@ -284,6 +284,7 @@ fn boot_files(
     html: &mut String,
     images: &[images::BootImage],
     pxe_active: bool,
+    http_root: &Path,
 ) -> Result<(), ErrorBox> {
     html.push_str(r#"<section class="panel" aria-labelledby="overview-files">"#);
     heading(
@@ -292,11 +293,11 @@ fn boot_files(
         "Fichiers de démarrage",
         Some(("/settings/images", "Toutes les images")),
     )?;
-    let alpine_ready = alpine::all_ready();
+    let alpine_ready = alpine::all_ready_at(http_root);
     if pxe_active || alpine_ready || !images.is_empty() {
         html.push_str(r#"<ul class="overview-list">"#);
         if pxe_active || alpine_ready {
-            let (tone, label) = if alpine::menus_ready(db)? {
+            let (tone, label) = if alpine::menus_ready(db, http_root)? {
                 ("success", "Disponible")
             } else if alpine_ready {
                 ("pending", "Menus PXE en attente")

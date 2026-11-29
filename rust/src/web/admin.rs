@@ -143,6 +143,7 @@ impl Action {
             Self::Settings(Setting::General | Setting::Dns | Setting::Ipxe, _) => {
                 select(SettingsRead, SettingsEdit)
             }
+            Self::Settings(Setting::ConfigurationTasks | Setting::IpxeTasks, _) => SettingsRead,
             Self::Settings(..)
             | Self::ConsolePort(..)
             | Self::Setup(..)
@@ -532,7 +533,7 @@ impl Console {
                     });
                 }
                 if let Action::Settings(route, form) = action {
-                    return route.serve(&db, &db_path, form, wants_json).ok();
+                    return route.serve(&db, &db_path, form, wants_json, &account).ok();
                 }
                 if let Action::ConsolePort(visit) = action {
                     return visit.serve(&db, &username).ok();

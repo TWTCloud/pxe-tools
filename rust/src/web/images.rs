@@ -147,7 +147,7 @@ pub(super) fn serve(
                 &format!(r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>{html}"#),
             )
         }),
-        (Route::Status, None) => managed_images(db, number, can_edit)
+        (Route::Status, None) => managed_images(db, number, can_edit, account.admin)
             .map(|html| page(ConsoleSection::Images, "Images PXE", &html)),
         (Route::RefreshStatus, None) => {
             refresh_button(db).map(|html| page(ConsoleSection::Images, "Catalogue PXE", &html))
@@ -668,13 +668,7 @@ fn list(
     can_configure: bool,
 ) -> Result<Reply, ErrorBox> {
     let mut html = String::from(r#"<div class="panel-stack">"#);
-    if can_configure {
-        write!(
-            html,
-            r#"<nav class="page-links"><a href="{STORAGE}">Stockage des ISO</a></nav>"#
-        )?;
-    }
-    html.push_str(&managed_images(db, number, can_edit)?);
+    html.push_str(&managed_images(db, number, can_edit, can_configure)?);
     html.push_str(&catalog(db, can_edit)?);
     if can_edit {
         html.push_str(&refresh_settings(db)?);
@@ -872,21 +866,42 @@ fn distro_icon(code: &str) -> String {
 
 const RESCUE_IMAGE_HINT: &str = "Dernière image de découverte et de secours pour cette architecture. Conservez une image Debian de démarrage réseau active pour ces opérations.";
 
-fn heading(distro: &str, label: &str) -> String {
-    let mut html = format!(r#"<h3 class="image-name">{}<span>"#, distro_icon(distro));
-    escape(&mut html, label);
-    html.push_str("</span></h3>");
-    html
+fn image_header(
+    html: &mut String,
+    distro: &str,
+    label: &str,
+    metadata: &str,
+    tone: &str,
+    status: &str,
+) -> std::fmt::Result {
+    write!(html, r#"<header><div class="image-identity">{}<div><h3 class="image-name">"#, distro_icon(distro))?;
+    escape(html, label);
+    html.push_str(r#"</h3><span class="record-meta">"#);
+    escape(html, metadata);
+    html.push_str(r#"</span></div></div><div class="image-card-status" data-download-status>"#);
+    status_badge(html, tone, status);
+    html.push_str("</div></header>");
+    Ok(())
 }
 
-fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String, ErrorBox> {
+fn managed_images(
+    db: &Connection,
+    number: u32,
+    can_edit: bool,
+    can_configure: bool,
+) -> Result<String, ErrorBox> {
     let mut html = String::from(
-        r#"<section data-image-progress aria-labelledby="managed-images"><header class="section-heading"><h2 id="managed-images">Images sur ce serveur</h2><a class="button button--quiet" href="/settings/images#catalogue">Parcourir le catalogue</a></header>"#,
+        r#"<section data-image-progress aria-labelledby="managed-images">
+<header class="section-heading images-section-heading"><h2 id="managed-images">Images sur ce serveur</h2>
+<div class="image-heading-actions"><a class="button" href="/settings/images#catalogue">Parcourir le catalogue</a>"#,
     );
+    if can_configure {
+        write!(html, r#"<a class="button button--quiet" href="{STORAGE}">Stockage des ISO</a>"#)?;
+    }
+    html.push_str(r#"</div></header><div class="image-list">"#);
     if setting(db, "pxe_enabled")? == "on" || crate::alpine::all_ready() {
         service_image(&mut html, db, can_edit)?;
     }
-    html.push_str(r#"<div class="image-list">"#);
     let mut query = db.prepare(
         "SELECT distro, COALESCE(NULLIF(version_full,''),version), arch, status, progress_percent,
                 enabled, id, error_msg,
@@ -930,13 +945,9 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
         let title = format!("{title} {version}");
         write!(
             html,
-            r#"<article class="panel image-card" data-image-id="{id}" data-state="{state}"><header><div>{}<span class="record-meta">"#,
-            heading(&distro, &title)
+            r#"<article class="panel image-card" data-image-id="{id}" data-state="{state}">"#,
         )?;
-        escape(&mut html, architecture(&arch));
-        html.push_str("</span></div><div data-download-status>");
-        status_badge(&mut html, tone, status_label);
-        html.push_str("</div></header>");
+        image_header(&mut html, &distro, &title, architecture(&arch), tone, status_label)?;
         html.push_str(r#"<div data-image-details>"#);
         if state == "downloading" {
             let percent = row.get::<_, i64>(4)?.clamp(0, 100);
@@ -992,7 +1003,7 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
         html.push_str("</article>");
     }
     if !found {
-        html.push_str(r#"<div class="panel table-empty"><strong>Aucune image téléchargée ou demandée</strong>Choisissez une version dans le catalogue ci-dessous.</div>"#);
+        html.push_str(r#"<div class="panel table-empty"><strong>Aucune image d’installation sur ce serveur</strong>Les versions disponibles se trouvent dans le catalogue.</div>"#);
     }
     html.push_str("</div>");
     let has_next = rows.next()?.is_some() && number < u32::MAX;
@@ -1033,16 +1044,19 @@ fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(
         (_, Some("failed")) => ("failed", "Préparation échouée"),
         _ => ("pending", "En attente"),
     };
-    write!(
+    html.push_str(r#"<article class="panel image-card image-card--service">"#);
+    image_header(
         html,
-        r#"<article class="panel"><h3>Image de service · Alpine {}</h3><p class="record-meta">Découverte, secours et opérations disque · amd64 et ARM64</p>"#,
-        crate::alpine::version()
+        "alpine",
+        &format!("Image de service · Alpine {}", crate::alpine::version()),
+        "Découverte, secours et opérations disque · amd64 et ARM64",
+        tone,
+        status,
     )?;
-    status_badge(html, tone, status);
     if let Some((id, state)) = job.filter(|_| !ready) {
         write!(
             html,
-            r#"<div class="form-actions"><a class="button button--quiet" href="/jobs/{id}">Voir la préparation</a>"#
+            r#"<div class="image-actions"><div class="form-actions"><a class="button button--quiet" href="/jobs/{id}">Voir la préparation</a>"#
         )?;
         if can_edit && state == "failed" {
             write!(
@@ -1050,7 +1064,7 @@ fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(
                 r#"<form method="post" action="{ROUTE}/prepare-service"><button>Relancer la préparation</button></form>"#
             )?;
         }
-        html.push_str("</div>");
+        html.push_str("</div></div>");
     }
     html.push_str("</article>");
     Ok(())
@@ -1094,7 +1108,7 @@ pub(super) fn queue_image(db: &Connection, id: i64, resume: bool) -> rusqlite::R
 
 fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
     let mut html = String::from(
-        r#"<section id="catalogue" aria-labelledby="catalog-title"><header class="section-heading">
+        r#"<section id="catalogue" aria-labelledby="catalog-title"><header class="section-heading images-section-heading">
 <div><h2 id="catalog-title">Catalogue des systèmes</h2>"#,
     );
     if can_edit {
@@ -1104,7 +1118,7 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
     if can_edit {
         write!(
             html,
-            r#"<form method="post" action="{ROUTE}/refresh"><button class="button--quiet">Actualiser le catalogue</button></form>"#
+            r#"<form class="image-heading-actions" method="post" action="{ROUTE}/refresh"><button class="button--quiet">Actualiser le catalogue</button></form>"#
         )?;
     }
     html.push_str("</header>");

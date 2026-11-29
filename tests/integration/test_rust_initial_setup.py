@@ -1033,6 +1033,9 @@ def verify_appliance_settings(client, database, authorization):
     assert request('/settings/ipxe', form={'ipxe_enabled':'on'})[:2] == (303, '/settings/ipxe')
     assert request('/settings/regenerate-mok', form={})[0] == 422
     assert request('/settings/apply-config', form={})[:2] == (303, '/settings')
+    tasks_route = '/settings/configuration/tasks'
+    assert client.request(tasks_route)[0] == 401
+    assert request(tasks_route, form={})[0] == 405
     with closing(sqlite3.connect(database)) as db, db:
         settings = dict(db.execute('SELECT key,value FROM settings'))
         assert json.loads(settings['default_dns']) == ['192.0.2.5','192.0.2.6']
@@ -1050,6 +1053,17 @@ def verify_appliance_settings(client, database, authorization):
         db.execute("""CREATE TRIGGER refuse_rust_settings_fixture_job BEFORE INSERT ON init_jobs
                    WHEN NEW.job_type='bootstrap:render_templates'
                    BEGIN SELECT RAISE(ABORT, 'test rollback'); END""")
+    tasks = request(tasks_route)[2]
+    assert b'data-live-terminal' not in tasks and 'En attente'.encode() in tasks
+    assert all(f'href="/jobs/{job}"'.encode() in tasks for job in ids)
+    assert 'Création des menus de démarrage'.encode() in tasks
+    assert tasks in request('/settings')[2]
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executemany("UPDATE init_jobs SET status=? WHERE id=?", zip(('success', 'success', 'failed'), ids))
+    finished = request(tasks_route)[2]
+    assert b'data-live-terminal' in finished and 'Échec'.encode() in finished
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executemany("UPDATE init_jobs SET status='pending' WHERE id=?", ((job,) for job in ids))
     assert request('/settings/ipxe', form={})[0] == 503
     with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT value FROM settings WHERE key='ipxe_enabled'").fetchone() == ('on',)
