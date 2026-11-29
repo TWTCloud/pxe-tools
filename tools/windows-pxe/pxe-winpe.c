@@ -46,6 +46,62 @@ static int serial_matches(const char *detected, size_t length, const wchar_t *ex
     return 1;
 }
 
+static int parse_hex(const wchar_t *input, unsigned char *expected, size_t length)
+{
+    if (wcslen(input) != length * 2)
+        return 0;
+    for (size_t index = 0; index < length * 2; ++index) {
+        unsigned int character = upper_ascii(input[index]);
+        unsigned int digit;
+        if (character >= '0' && character <= '9')
+            digit = character - '0';
+        else if (character >= 'A' && character <= 'F')
+            digit = character - 'A' + 10;
+        else
+            return 0;
+        if (index % 2 == 0)
+            expected[index / 2] = (unsigned char)(digit << 4);
+        else
+            expected[index / 2] |= (unsigned char)digit;
+    }
+    return 1;
+}
+
+static int naa_matches(HANDLE disk, const unsigned char expected[16])
+{
+    union {
+        STORAGE_DEVICE_ID_DESCRIPTOR descriptor;
+        unsigned char bytes[4096];
+    } result = {0};
+    STORAGE_PROPERTY_QUERY query = { StorageDeviceIdProperty, PropertyStandardQuery, {0} };
+    DWORD size = 0;
+    const size_t header = FIELD_OFFSET(STORAGE_IDENTIFIER, Identifier);
+    size_t offset = FIELD_OFFSET(STORAGE_DEVICE_ID_DESCRIPTOR, Identifiers);
+    if (!DeviceIoControl(disk, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
+                         result.bytes, sizeof(result.bytes), &size, NULL) ||
+        size < offset || size > sizeof(result.bytes) || result.descriptor.Size > size)
+        return 0;
+    size = result.descriptor.Size;
+    for (DWORD index = 0; index < result.descriptor.NumberOfIdentifiers; ++index) {
+        if (offset > size || size - offset < header)
+            return 0;
+        STORAGE_IDENTIFIER identifier;
+        memcpy(&identifier, result.bytes + offset, header);
+        if (identifier.IdentifierSize > size - offset - header)
+            return 0;
+        if (identifier.Association == StorageIdAssocDevice &&
+            identifier.Type == StorageIdTypeFCPHName && identifier.CodeSet == StorageIdCodeSetBinary &&
+            identifier.IdentifierSize == 16 &&
+            memcmp(result.bytes + offset + header, expected, 16) == 0)
+            return 1;
+        if (identifier.NextOffset < header + identifier.IdentifierSize ||
+            identifier.NextOffset > size - offset)
+            return 0;
+        offset += identifier.NextOffset;
+    }
+    return 0;
+}
+
 static int locate_disk(const wchar_t *expected, uint64_t minimum)
 {
     size_t length = wcslen(expected);
@@ -56,6 +112,9 @@ static int locate_disk(const wchar_t *expected, uint64_t minimum)
             return 1;
     }
 
+    /* Linux reports the full NAA identifier as the serial on Hyper-V SCSI disks. */
+    unsigned char naa[16];
+    int has_naa = expected[0] == L'6' && parse_hex(expected, naa, sizeof(naa));
     int found = -1;
     for (unsigned int number = 0; number < 256; ++number) {
         wchar_t path[64];
@@ -74,8 +133,10 @@ static int locate_disk(const wchar_t *expected, uint64_t minimum)
                                      result.bytes, sizeof(result.bytes), &size, NULL);
         DWORD offset = result.descriptor.SerialNumberOffset;
         if (queried && size >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) &&
-            offset >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) && offset < size &&
-            serial_matches((const char *)result.bytes + offset, size - offset, expected)) {
+            size <= sizeof(result.bytes) &&
+            ((offset >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) && offset < size &&
+              serial_matches((const char *)result.bytes + offset, size - offset, expected)) ||
+             (has_naa && naa_matches(disk, naa)))) {
             DWORD unused = 0;
             BOOL writable = !result.descriptor.RemovableMedia &&
                             DeviceIoControl(disk, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0, &unused, NULL);
@@ -129,26 +190,6 @@ static int parse_size(const wchar_t *input, uint64_t *value)
         *value = *value * 10 + (uint64_t)(*input - L'0');
     }
     return *value > 0 && *value <= UINT64_C(68719476736);
-}
-
-static int parse_sha(const wchar_t *input, unsigned char expected[32])
-{
-    if (wcslen(input) != 64)
-        return 0;
-    for (size_t index = 0; index < 64; ++index) {
-        if (index % 2 == 0)
-            expected[index / 2] = 0;
-        wchar_t character = input[index];
-        unsigned int digit;
-        if (character >= L'0' && character <= L'9')
-            digit = character - L'0';
-        else if (character >= L'a' && character <= L'f')
-            digit = character - L'a' + 10;
-        else
-            return 0;
-        expected[index / 2] = (unsigned char)(expected[index / 2] * 16 + digit);
-    }
-    return 1;
 }
 
 static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destination,
@@ -313,7 +354,7 @@ int wmain(int argc, wchar_t **argv)
         (argc == 6 && wcscmp(argv[1], L"download") == 0)) {
         uint64_t size;
         unsigned char digest[32];
-        if (!parse_size(argv[3], &size) || (argc == 6 && !parse_sha(argv[5], digest)))
+        if (!parse_size(argv[3], &size) || (argc == 6 && !parse_hex(argv[5], digest, sizeof(digest))))
             return 1;
         return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, digest, 0);
     }
