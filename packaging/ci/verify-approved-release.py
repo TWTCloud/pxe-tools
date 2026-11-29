@@ -8,13 +8,16 @@ from pathlib import Path
 import re
 import subprocess
 
+from verify_candidate import verify_candidate
+
 
 def verify(manifest: dict, release: dict, build: dict, jobs: dict, package: Path, version_file: Path,
-           tag_commit: str, ansible_package: Path | None = None, arm64_package: Path | None = None) -> None:
+           tag_commit: str, ansible_package: Path | None = None, arm64_package: Path | None = None,
+           candidate: tuple[str, str, dict] | None = None) -> None:
     required = {'version', 'release_tag', 'source_commit', 'build_run_id', 'package_asset', 'package_sha256'}
     module_fields = {'ansible_version', 'ansible_package_asset', 'ansible_package_sha256'}
     arm64_fields = {'arm64_package_asset', 'arm64_package_sha256'}
-    if (not isinstance(manifest, dict) or set(manifest) - module_fields - arm64_fields != required
+    if (not isinstance(manifest, dict) or set(manifest) - module_fields - arm64_fields - {'candidate_pr'} != required
             or (set(manifest) & arm64_fields not in (set(), arm64_fields))
             or (set(manifest) & module_fields not in (set(), module_fields))):
         raise ValueError('Release manifest fields are incomplete or unexpected')
@@ -43,10 +46,15 @@ def verify(manifest: dict, release: dict, build: dict, jobs: dict, package: Path
     if (release.get('tag_name') != tag or release.get('draft') is not False
             or not release.get('published_at') or release.get('prerelease') is not ('~' in version)):
         raise ValueError('Published release status or tag is inconsistent')
-    if (build.get('path') != '.github/workflows/apt-package-candidate.yml'
-            or str(build.get('id')) != run_id or build.get('head_sha') != source
-            or build.get('head_branch') != 'main' or build.get('event') != 'workflow_dispatch'
-            or build.get('conclusion') != 'success'):
+    if 'candidate_pr' in manifest:
+        if candidate is None:
+            raise ValueError('Pull request provenance is required for the approved candidate')
+        repository, protected_tip, pull = candidate
+        verify_candidate('apt', repository, source, protected_tip, manifest['candidate_pr'], run_id, pull, build, jobs)
+    elif (candidate is not None or build.get('path') != '.github/workflows/apt-package-candidate.yml'
+          or str(build.get('id')) != run_id or build.get('head_sha') != source
+          or build.get('head_branch') != 'main' or build.get('event') != 'workflow_dispatch'
+          or build.get('conclusion') != 'success'):
         raise ValueError('Approved build run does not match the product commit')
     all_jobs = jobs.get('jobs')
     if not isinstance(all_jobs, list): raise ValueError('Build job information is missing')
@@ -127,10 +135,18 @@ def main():
     parser.add_argument('--tag-commit',required=True)
     parser.add_argument('--ansible-package',type=Path)
     parser.add_argument('--arm64-package',type=Path)
+    parser.add_argument('--candidate-pr-json',type=Path)
+    parser.add_argument('--repository')
+    parser.add_argument('--protected-tip')
     args=parser.parse_args()
+    candidate = None
+    if args.candidate_pr_json is not None:
+        if not args.repository or not args.protected_tip:
+            parser.error('--candidate-pr-json requires --repository and --protected-tip')
+        candidate = (args.repository, args.protected_tip, json.loads(args.candidate_pr_json.read_text()))
     verify(json.loads(args.manifest.read_text()), json.loads(args.release_json.read_text()),
            json.loads(args.build_json.read_text()), json.loads(args.build_jobs_json.read_text()),
-           args.package, args.version_file, args.tag_commit, args.ansible_package, args.arm64_package)
+           args.package, args.version_file, args.tag_commit, args.ansible_package, args.arm64_package, candidate)
     print('Approved product commit, successful build, release tag, package version and SHA-256 verified.')
 
 
