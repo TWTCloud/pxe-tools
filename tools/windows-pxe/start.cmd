@@ -14,10 +14,11 @@ if "@EXPECT_ANSWER@"=="yes" if not exist "%SystemRoot%\System32\pxe-unattend.xml
 set "step=verification du disque"
 if exist S:\ goto :failed
 if exist W:\ goto :failed
-for /f "delims=" %%N in ('"%helper%" locate "@DISK_SERIAL@" @DISK_MINIMUM@') do set "disk=%%N"
-if not defined disk goto :failed
 if exist "%work%" goto :failed
 md "%work%" || goto :failed
+"%helper%" locate "@DISK_SERIAL@" @DISK_MINIMUM@ > "%work%\disk-number.txt" || goto :failed
+set /p disk=<"%work%\disk-number.txt"
+if not defined disk goto :failed
 
 set "step=partitionnement"
 > "%work%\disk.txt" (
