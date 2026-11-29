@@ -50,8 +50,10 @@ if not exist S:\EFI\Boot\bootx64.efi goto :failed
 del /q "%stage%\@IMAGE_NAME@"
 rd "%stage%\Scratch"
 rd "%stage%"
-echo Windows est preinstalle. Le prochain demarrage doit se faire sur le disque.
-wpeutil.exe shutdown
+set "step=confirmation du disque PXE"
+"%helper%" report "@REPORT_URL@" || goto :failed
+echo Image Windows appliquee. Redemarrage depuis le disque.
+wpeutil.exe reboot
 exit /b 0
 
 :failed

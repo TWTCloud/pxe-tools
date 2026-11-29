@@ -50,6 +50,7 @@ pub(super) enum BootEdition {
     Legacy,
     Imported(String),
     Stock { edition: String, key: String },
+    Disk,
 }
 
 pub(super) enum Editions {
@@ -365,6 +366,7 @@ pub(super) fn menu(server: Ipv4Addr, port: u16) -> Reply {
 iseq ${{platform}} efi || goto debian
 iseq ${{buildarch}} x86_64 || goto debian
 chain {origin}{BOOT}?mac=${{net0/mac}} || goto debian
+exit
 :debian
 chain {origin}/boot.ipxe?menu=debian || exit
 "#
@@ -389,7 +391,7 @@ initrd --name boot.wim ${{base}}boot.wim || goto refused
 boot || goto refused
 :refused
 echo WinPE requiert un amorcage UEFI x86-64 et les fichiers du banc.
-exit
+exit 1
 "#
     ))
 }
@@ -404,17 +406,17 @@ pub(super) fn stock_script(server: Ipv4Addr, port: u16, edition: &str, key: &str
     let origin = origin(server, port);
     response(format!(
         r#"#!ipxe
-iseq ${{platform}} efi || exit
-iseq ${{buildarch}} x86_64 || exit
+iseq ${{platform}} efi || exit 1
+iseq ${{buildarch}} x86_64 || exit 1
 set base {origin}{STOCK}{media}/
 set launcher {origin}{LAUNCHER}{key}/
 echo Windows edition {index}
-kernel ${{base}}wimboot || exit
-initrd --name boot.wim ${{base}}boot.wim || exit
-initrd --name winpeshl.ini ${{launcher}}winpeshl.ini || exit
-initrd --name pxe-start.cmd ${{launcher}}pxe-start.cmd || exit
-initrd --name {HELPER} ${{launcher}}{HELPER} || exit
-boot
+kernel ${{base}}wimboot || exit 1
+initrd --name boot.wim ${{base}}boot.wim || exit 1
+initrd --name winpeshl.ini ${{launcher}}winpeshl.ini || exit 1
+initrd --name pxe-start.cmd ${{launcher}}pxe-start.cmd || exit 1
+initrd --name {HELPER} ${{launcher}}{HELPER} || exit 1
+boot || exit 1
 "#
     ))
 }
@@ -437,7 +439,18 @@ pub(super) fn installer(
     let Some((edition, serial)) = super::devices::windows::launcher(&connection, key, peer)? else {
         return Ok(None);
     };
-    Ok(stock::installer(root, &edition, &serial, server, port))
+    Ok(stock::installer(root, &edition, &serial, key, server, port))
+}
+
+pub(super) fn applied(config: &Path, key: &str, peer: IpAddr) -> Result<bool, ErrorBox> {
+    if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let Some(database) = configured_database(config) else {
+        return Ok(false);
+    };
+    let mut connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::devices::windows::applied(&mut connection, key, peer)
 }
 
 pub(super) fn startup_settings() -> String {

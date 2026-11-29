@@ -152,7 +152,7 @@ static int parse_sha(const wchar_t *input, unsigned char expected[32])
 }
 
 static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destination,
-                    const unsigned char *expected)
+                    const unsigned char *expected, int report)
 {
     HINTERNET session = NULL, connection = NULL, request = NULL;
     BCRYPT_ALG_HANDLE algorithm = NULL;
@@ -191,7 +191,8 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     connection = WinHttpConnect(session, host, components.nPort, 0);
     if (!connection)
         goto finish;
-    request = WinHttpOpenRequest(connection, destination ? L"GET" : L"HEAD", resource,
+    const wchar_t *method = report ? L"POST" : (destination ? L"GET" : L"HEAD");
+    request = WinHttpOpenRequest(connection, method, resource,
                                   NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                   components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
     DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
@@ -199,8 +200,13 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
         !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request, NULL) ||
         !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                             NULL, &status, &status_size, WINHTTP_NO_HEADER_INDEX) || status != HTTP_STATUS_OK)
+                             NULL, &status, &status_size, WINHTTP_NO_HEADER_INDEX) ||
+        status != (report ? 204 : HTTP_STATUS_OK))
         goto finish;
+    if (report) {
+        success = 1;
+        goto finish;
+    }
     wchar_t length[32];
     DWORD length_size = sizeof(length);
     uint64_t announced;
@@ -281,13 +287,15 @@ int wmain(int argc, wchar_t **argv)
         }
         return number < 256 ? volume_on_disk(argv[2][0], number) : 1;
     }
+    if (argc == 3 && wcscmp(argv[1], L"report") == 0)
+        return transfer(argv[2], 0, NULL, NULL, 1);
     if ((argc == 4 && wcscmp(argv[1], L"probe") == 0) ||
         (argc == 6 && wcscmp(argv[1], L"download") == 0)) {
         uint64_t size;
         unsigned char digest[32];
         if (!parse_size(argv[3], &size) || (argc == 6 && !parse_sha(argv[5], digest)))
             return 1;
-        return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, digest);
+        return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, digest, 0);
     }
     return 2;
 }

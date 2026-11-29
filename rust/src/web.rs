@@ -1300,6 +1300,19 @@ async fn dispatch(
         };
     }
     let winpe = winpe::allowed(site.winpe_client, peer);
+    if winpe && parts.method == Method::POST {
+        if let Some(key) = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.strip_suffix("/installed")) {
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let success = task::spawn_blocking(move || winpe::applied(&config, &key, peer))
+                .await.ok().and_then(Result::ok).unwrap_or(false);
+            return if success {
+                plain(StatusCode::NO_CONTENT, "")
+            } else {
+                plain(StatusCode::NOT_FOUND, "Not found\n")
+            };
+        }
+    }
     if winpe && readable {
         if let Some((key, name @ ("pxe-start.cmd" | "winpeshl.ini" | winpe::HELPER))) =
             path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
@@ -1332,6 +1345,7 @@ async fn dispatch(
                 .flatten();
             return match selected {
                 Some(winpe::BootEdition::Legacy) => winpe::script(server, site.http_port, None),
+                Some(winpe::BootEdition::Disk) => winpe::response("#!ipxe\nexit\n".into()),
                 Some(winpe::BootEdition::Imported(edition)) => winpe::script(server, site.http_port, Some(&edition)),
                 Some(winpe::BootEdition::Stock { edition, key }) => winpe::stock_script(server, site.http_port, &edition, &key),
                 None => plain(

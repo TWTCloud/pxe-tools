@@ -94,6 +94,7 @@ pub(super) fn installer(
     root: &Path,
     edition: &str,
     serial: &str,
+    key: &str,
     server: std::net::Ipv4Addr,
     port: u16,
 ) -> Option<String> {
@@ -111,9 +112,11 @@ pub(super) fn installer(
     }
     let origin = super::origin(server, port);
     let media_url = format!("{origin}{STOCK}{digest}/{}", media.install_image);
+    let report_url = format!("{origin}{}{key}/installed", super::LAUNCHER);
     Some(
         include_str!("../../../../tools/windows-pxe/start.cmd")
             .replace("@MEDIA_URL@", &media_url)
+            .replace("@REPORT_URL@", &report_url)
             .replace("@MEDIA_SIZE@", &media.install_size.to_string())
             .replace("@MEDIA_SHA256@", &media.install_sha256)
             .replace("@IMAGE_INDEX@", &index.to_string())

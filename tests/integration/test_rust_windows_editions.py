@@ -349,6 +349,16 @@ def check_windows_iso_models(public, database, tls, auth, form_headers):
     assert request(image, source=WINDOWS_CLIENT, headers={'Range': 'bytes=0-2'})[2] == b'Ins'
     assert request(image, source=OTHER_CLIENT)[0] == 404
     assert request(f'/pxe/windows/media/{digest}/media.json', source=WINDOWS_CLIENT)[0] == 404
+    applied = launcher + 'installed'
+    assert request(applied, source=WINDOWS_CLIENT)[0] == 404
+    assert request(applied, source=OTHER_CLIENT, form={})[0] == 404
+    assert request(applied, source=WINDOWS_CLIENT, form={})[0] == 204
+    assert request(applied, source=WINDOWS_CLIENT, form={})[0] == 204
+    assert request(launcher + 'pxe-start.cmd', source=WINDOWS_CLIENT)[0] == 404
+    assert request(boot, source=WINDOWS_CLIENT)[2] == b'#!ipxe\nexit\n'
+    assert 'Image appliquée'.encode() in request(route, tls=tls, headers=auth)[2]
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM machine_events WHERE machine_id=? AND message LIKE 'Image Windows appliquée%'", (device,)).fetchone() == (1,)
     assert request(SETTINGS, tls=tls, form={'edition': 'windows11-professional'}, headers=form_headers)[0] == 303
     print('Verified two ISO editions in the Windows model editor and shared WinPE/image access.')
 

@@ -39,6 +39,8 @@ struct StockPlan {
     serial: String,
     key: String,
     expires: i64,
+    #[serde(default)]
+    applied: bool,
 }
 
 fn disks(device: &Device) -> impl Iterator<Item = (String, String)> {
@@ -52,16 +54,13 @@ fn disks(device: &Device) -> impl Iterator<Item = (String, String)> {
     })
 }
 
-pub(in crate::web) fn launcher(
-    db: &Connection,
-    key: &str,
-    peer: IpAddr,
-) -> Result<Option<(String, String)>, ErrorBox> {
+fn active_binding(db: &Connection, key: &str, peer: IpAddr) -> Result<Option<Binding>, ErrorBox> {
     let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
         return Ok(None);
     };
     let Some(plan) = binding
         .plan
+        .as_ref()
         .filter(|plan| plan.key == key && plan.expires >= crate::now())
     else {
         return Ok(None);
@@ -77,7 +76,46 @@ pub(in crate::web) fn launcher(
         && schedule_allowed(db, binding.device, &device, None)?
         && crate::boot_networks::contains_client(db, binding.client)?
         && disks(&device).any(|(_, serial)| serial == plan.serial))
-    .then_some((binding.edition, plan.serial)))
+    .then_some(binding))
+}
+
+pub(in crate::web) fn launcher(
+    db: &Connection,
+    key: &str,
+    peer: IpAddr,
+) -> Result<Option<(String, String)>, ErrorBox> {
+    Ok(active_binding(db, key, peer)?.and_then(|binding| {
+        let plan = binding.plan?;
+        (!plan.applied).then_some((binding.edition, plan.serial))
+    }))
+}
+
+pub(in crate::web) fn applied(
+    db: &mut Connection,
+    key: &str,
+    peer: IpAddr,
+) -> Result<bool, ErrorBox> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut binding) = active_binding(&tx, key, peer)? else {
+        return Ok(false);
+    };
+    let Some(plan) = binding.plan.as_mut() else {
+        return Ok(false);
+    };
+    if !plan.applied {
+        plan.applied = true;
+        crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
+        pxe::log_event(
+            &tx,
+            binding.device,
+            "info",
+            "Image Windows appliquée. Redémarrage sur disque demandé.",
+            None,
+            None,
+        )?;
+    }
+    tx.commit()?;
+    Ok(true)
 }
 
 pub(in crate::web) fn route(path: &str) -> Option<i64> {
@@ -112,8 +150,7 @@ pub(in crate::web) fn selected(
     let Ok(mut binding) = serde_json::from_str::<Binding>(raw) else {
         return Ok(None);
     };
-    if binding.served
-        || peer != IpAddr::V4(binding.client)
+    if peer != IpAddr::V4(binding.client)
         || mac.and_then(pxe::normalize_mac).as_deref() != Some(binding.boot_mac.as_str())
         || !editions.contains(&binding.edition)
     {
@@ -128,6 +165,12 @@ pub(in crate::web) fn selected(
         || !crate::boot_networks::contains_client(db, binding.client)?
     {
         return Ok(None);
+    }
+    if binding.served {
+        return Ok(binding
+            .plan
+            .is_some_and(|plan| plan.applied)
+            .then_some(BootEdition::Disk));
     }
     let selection = if deployment_model::windows_iso_edition(&binding.edition).is_some() {
         let Some(plan) = binding.plan.as_ref().filter(|plan| {
@@ -251,6 +294,7 @@ pub(in crate::web) fn serve(
                     serial,
                     key: crate::random_token()?,
                     expires: crate::now() + 3600,
+                    applied: false,
                 })
             } else {
                 None
@@ -280,7 +324,9 @@ pub(in crate::web) fn serve(
     let mut html = String::new();
     if let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) {
         if binding.device == id {
-            html.push_str(if binding.served {
+            html.push_str(if binding.plan.as_ref().is_some_and(|plan| plan.applied) {
+                "<p>Image appliquée. Redémarrage sur disque demandé · <strong>"
+            } else if binding.served {
                 "<p>Dernière édition WinPE servie · <strong>"
             } else {
                 "<p>Édition WinPE affectée à cette cible · <strong>"
