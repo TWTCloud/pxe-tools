@@ -3,8 +3,11 @@
 """Network activation on fresh, legacy, explicitly stopped and invalid instances."""
 from contextlib import closing
 import importlib.util
+import os
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 
@@ -49,5 +52,35 @@ class NetworkActivationTests(unittest.TestCase):
             path = Path(folder)/'empty.sqlite'
             path.touch()
             with self.assertRaises(sqlite3.Error): activation.enabled(path)
+
+    def test_apply_network_stops_on_failure_and_respects_console_only(self):
+        source = ROOT/'docker/worker/scripts/bootstrap-apply-network.sh'
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            script = work/source.name
+            shutil.copyfile(source, script)
+            (work/'network_activation.py').write_text("import os\nprint(os.environ['FIXTURE_ACTIVATION'])\n")
+            for stage, name in [('loader', 'build-grub'), ('menus', 'render-templates'), ('services', 'restart-dnsmasq')]:
+                (work/f'bootstrap-{name}.sh').write_text(
+                    f'printf "%s\\n" "{stage}" >> "$FIXTURE_TRACE"\n'
+                    f'test "$FIXTURE_FAILURE" != "{stage}"\n'
+                )
+            for mode, failure, expected in [
+                ('on', '', ['loader', 'menus', 'services']),
+                ('off', '', ['services']),
+                ('on', 'menus', ['loader', 'menus']),
+            ]:
+                with self.subTest(mode=mode, failure=failure):
+                    trace = work/'trace'
+                    trace.write_text('')
+                    env = dict(os.environ, PXE_APP_DIR=folder, FIXTURE_TRACE=str(trace),
+                               FIXTURE_ACTIVATION=mode, FIXTURE_FAILURE=failure)
+                    result = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, int(bool(failure)))
+                    self.assertEqual(trace.read_text().splitlines(), expected)
+                    if failure:
+                        self.assertIn('Échec de l’application du réseau PXE · Génération des menus', result.stderr)
+                    else:
+                        self.assertIn('Configuration réseau appliquée.', result.stdout)
 
 if __name__ == '__main__': unittest.main()

@@ -15,6 +15,7 @@ mod device_ansible;
 mod device_operations;
 mod device_settings;
 mod devices;
+mod fleet;
 mod hardware_context;
 mod hostnames;
 mod images;
@@ -810,7 +811,7 @@ async fn dispatch(
             .serve(&parts, peer, &site.database, admin::Action::Notifications)
             .await;
     }
-    if matches!(path, "/admin/" | "/admin/inventaire") && readable {
+    if matches!(path, "/admin/" | "/admin/inventaire" | fleet::FRAGMENT) && readable {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }

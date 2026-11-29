@@ -41,14 +41,15 @@ impl Route {
         form: Option<&[u8]>,
         username: &str,
         number: u32,
+        query: &str,
     ) -> Result<Reply, ErrorBox> {
         if matches!(self, Self::Form) {
-            return selection_form(db, number);
+            return selection_form(db, number, query);
         }
         if matches!(self, Self::Delete) {
             return match form {
                 Some(form) => removal::bulk(path, form),
-                None => delete_form(db, number),
+                None => delete_form(db, number, query),
             };
         }
         let Some(selection) = form.and_then(Selection::parse) else {
@@ -122,7 +123,7 @@ impl Selection {
 const MODELS: &str = "distro='debian' AND variant='debian' AND root_login_mode='disabled'
     AND partition_mode IN ('default','custom')";
 
-fn selection_form(db: &Connection, number: u32) -> Result<Reply, ErrorBox> {
+fn selection_form(db: &Connection, number: u32, query: &str) -> Result<Reply, ErrorBox> {
     let mut html = String::from(
         r#"<nav><a href="/admin/inventaire">Inventaire</a></nav>
 <form method="post" action="/admin/inventaire/bulk-preflight"><input type="hidden" name="format" value="html">
@@ -138,7 +139,7 @@ fn selection_form(db: &Connection, number: u32) -> Result<Reply, ErrorBox> {
         html.push_str("</option>");
     }
     html.push_str("</select></label></p>");
-    let next = device_checkboxes(db, number, &mut html)?;
+    let next = device_checkboxes(db, number, query, &mut html)?;
     html.push_str("<p><label><input type=\"checkbox\" name=\"wake_now\" value=\"1\"> Demander le redémarrage des appareils</label></p><button>Vérifier les cibles</button></form>");
     pagination(&mut html, "/admin/inventaire/bulk", number, next)?;
     Ok(page(
@@ -148,31 +149,44 @@ fn selection_form(db: &Connection, number: u32) -> Result<Reply, ErrorBox> {
     ))
 }
 
-fn delete_form(db: &Connection, number: u32) -> Result<Reply, ErrorBox> {
+fn delete_form(db: &Connection, number: u32, query: &str) -> Result<Reply, ErrorBox> {
     let mut html = String::from(
         r#"<nav><a href="/admin/inventaire">Inventaire</a></nav>
 <p>La suppression retire les fiches sélectionnées et leurs historiques, même si une opération est en cours.</p>
 <form method="post" action="/admin/inventaire/bulk-delete">"#,
     );
-    let next = device_checkboxes(db, number, &mut html)?;
+    let next = device_checkboxes(db, number, query, &mut html)?;
     html.push_str(r#"<p><label>Saisissez SUPPRIMER <input name="confirm" required autocomplete="off"></label></p>
 <button>Supprimer les appareils sélectionnés</button></form>"#);
     pagination(&mut html, "/admin/inventaire/bulk-delete", number, next)?;
     Ok(page(ConsoleSection::Devices, "Suppression par lots", &html))
 }
 
-fn device_checkboxes(db: &Connection, number: u32, html: &mut String) -> Result<bool, ErrorBox> {
+fn device_checkboxes(db: &Connection, number: u32, query: &str, html: &mut String) -> Result<bool, ErrorBox> {
+    let picked: Vec<_> = form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == "machine_ids[]")
+        .filter_map(|(_, value)| value.parse::<i64>().ok().filter(|id| *id > 0))
+        .take(101).collect();
+    if picked.len() > 100 {
+        html.push_str("<p>Revenez à l’inventaire et sélectionnez au plus 100 cibles.</p>");
+        return Ok(false);
+    }
+    let restricted = !picked.is_empty();
     html.push_str("<fieldset><legend>Appareils cibles</legend>");
     let mut devices = db.prepare(
-        "SELECT id,COALESCE(hostname,''),mac,status FROM machines ORDER BY id LIMIT 101 OFFSET ?",
+        "SELECT id,COALESCE(hostname,''),mac,status FROM machines
+         WHERE NOT ?1 OR id IN(SELECT value FROM json_each(?2)) ORDER BY id LIMIT 101 OFFSET ?3",
     )?;
-    let mut rows = devices.query([i64::from(number - 1) * 100])?;
+    let mut rows = devices.query(params![restricted, serde_json::to_string(&picked)?,
+        if restricted { 0 } else { i64::from(number - 1) * 100 }])?;
+    let mut found = 0;
     for _ in 0..100 {
         let Some(row) = rows.next()? else { break };
+        found += 1;
         write!(
             html,
-            "<p><label><input type=\"checkbox\" name=\"machine_ids[]\" value=\"{}\"> ",
-            row.get::<_, i64>(0)?
+            "<p><label><input type=\"checkbox\" name=\"machine_ids[]\" value=\"{}\"{}> ",
+            row.get::<_, i64>(0)?, if restricted { " checked" } else { "" },
         )?;
         let hostname: String = row.get(1)?;
         if !hostname.is_empty() {
@@ -184,6 +198,9 @@ fn device_checkboxes(db: &Connection, number: u32, html: &mut String) -> Result<
             html.push_str(" · opération en cours");
         }
         html.push_str("</label></p>");
+    }
+    if restricted && found == 0 {
+        html.push_str("<p>Les cibles sélectionnées ne figurent plus dans l’inventaire.</p>");
     }
     html.push_str("</fieldset>");
     Ok(rows.next()?.is_some())

@@ -5,7 +5,10 @@ use super::{
     jobs::json_reply,
     ErrorBox, Reply,
 };
-use crate::apt_updates::{self, Phase, State};
+use crate::{
+    apt_updates::{self, Phase, State},
+    worker::bootstrap::APPLY_NETWORK,
+};
 use hyper::StatusCode;
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -35,12 +38,19 @@ WITH recent(kind,id,machine,task,status,at) AS (
   SELECT 'deployment',id,machine_id,id,status,ended_at FROM actions
   WHERE ?2 AND type IN ('install','install_only','reinstall') AND status IN ('success','failed')
     AND ended_at >= datetime('now','-7 days')
+  UNION ALL
+  SELECT 'network_request',id,NULL,id,status,created_at FROM init_jobs
+  WHERE ?4 AND job_type=?5 AND created_at >= datetime('now','-7 days')
+  UNION ALL
+  SELECT 'network_result',id,NULL,id,status,ended_at FROM init_jobs
+  WHERE ?4 AND job_type=?5 AND status IN ('success','failed')
+    AND ended_at >= datetime('now','-7 days')
 )
 SELECT r.kind,r.id,r.machine,r.task,r.status,unixepoch(r.at),
        COALESCE(NULLIF(TRIM(m.hostname),''),m.mac)
-FROM recent r JOIN machines m ON m.id=r.machine
-WHERE unixepoch(r.at) IS NOT NULL
-ORDER BY unixepoch(r.at) DESC,r.id DESC,r.kind
+FROM recent r LEFT JOIN machines m ON m.id=r.machine
+WHERE unixepoch(r.at) IS NOT NULL AND (r.machine IS NULL OR m.id IS NOT NULL)
+ORDER BY unixepoch(r.at) DESC,r.id DESC,(r.kind='network_result') DESC,r.kind
 LIMIT ?3";
 
 #[derive(Serialize)]
@@ -74,6 +84,7 @@ pub(super) fn feed(db: &Connection, account: &Account) -> Result<Reply, ErrorBox
         db,
         account.allows(Permission::DevicesRead),
         account.allows(Permission::ActivityRead),
+        account.admin,
     )?);
     json_reply(StatusCode::OK, notices)
 }
@@ -105,15 +116,32 @@ fn update(state: &State) -> Option<Notice> {
     })
 }
 
-fn recent(db: &Connection, devices: bool, activity: bool) -> rusqlite::Result<Vec<Notice>> {
+fn recent(db: &Connection, devices: bool, activity: bool, admin: bool) -> rusqlite::Result<Vec<Notice>> {
     let mut statement = db.prepare(RECENT)?;
-    let rows = statement.query_map(params![devices, activity, LIMIT], |row| {
+    let rows = statement.query_map(params![devices, activity, LIMIT, admin, APPLY_NETWORK], |row| {
         let kind: String = row.get(0)?;
         let id: i64 = row.get(1)?;
-        let machine: i64 = row.get(2)?;
         let task: Option<i64> = row.get(3)?;
         let status: String = row.get(4)?;
         let at: i64 = row.get(5)?;
+        if kind.starts_with("network_") {
+            let (title, detail, tone) = match (kind.as_str(), status.as_str()) {
+                ("network_request", "pending") => ("Application du réseau PXE en attente", "Les réglages ont été enregistrés.", "info"),
+                ("network_request", "running") => ("Application du réseau PXE en cours", "Le serveur prépare la nouvelle configuration.", "info"),
+                ("network_request", _) => ("Application du réseau PXE demandée", "Les réglages ont été enregistrés.", "info"),
+                (_, "success") => ("Réglages réseau appliqués", "Le serveur a terminé l’application de la configuration PXE.", "success"),
+                _ => ("Échec de l’application du réseau PXE", "Consultez le journal pour connaître l’étape en échec.", "error"),
+            };
+            return Ok(Notice {
+                key: format!("{kind}:{id}:{at}"),
+                title,
+                detail: detail.into(),
+                href: format!("/jobs/{id}"),
+                tone,
+                at: Some(at),
+            });
+        }
+        let machine: i64 = row.get(2)?;
         let title = match (kind.as_str(), status.as_str()) {
             ("boot", _) => "Démarrage PXE détecté",
             ("discovery", _) => "Inventaire reçu",

@@ -7,7 +7,7 @@ use super::{
     ui::{page, status_badge, ConsoleSection},
     ErrorBox, Reply,
 };
-use crate::{connect, media};
+use crate::{connect, media, worker::bootstrap::APPLY_NETWORK};
 use hyper::{Method, Response, StatusCode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde::Serialize;
@@ -15,6 +15,8 @@ use serde_json::json;
 use std::{fmt::Write, path::Path};
 
 const PAGE_SIZE: u32 = 50;
+const STATUS: &str =
+    "SELECT id,job_type,status,progress_percent,message,started_at,ended_at,updated_at FROM init_jobs";
 
 pub(super) enum View {
     List,
@@ -75,8 +77,6 @@ impl View {
         db_path: &Path,
         number: u32,
     ) -> Result<Reply, ErrorBox> {
-        const STATUS: &str =
-            "SELECT id,job_type,status,progress_percent,message,started_at,ended_at,updated_at FROM init_jobs";
         match self {
             Self::List => list(db, number),
             Self::Detail(id) | Self::Poll(id) => detail(db, *id, matches!(self, Self::Poll(_))),
@@ -157,12 +157,12 @@ fn retry(db_path: &Path, id: i64) -> Result<Reply, ErrorBox> {
         "UPDATE init_jobs SET status='pending', started_at=NULL, ended_at=NULL,
            updated_at=NULL, progress_percent=0, message=NULL,
            log=CASE WHEN job_type LIKE 'image:delete:%' THEN log ELSE '' END
-         WHERE id=?1 AND status='failed' AND job_type<>?2
+         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3)
            AND NOT EXISTS (
              SELECT 1 FROM init_jobs AS active
              WHERE active.job_type=init_jobs.job_type AND active.status IN ('pending','running')
            )",
-        rusqlite::params![id, media::REDHAT_JOB],
+        rusqlite::params![id, media::REDHAT_JOB, APPLY_NETWORK],
     )?;
     Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
 }
@@ -178,6 +178,7 @@ pub(super) fn json_reply(code: StatusCode, value: impl Serialize) -> Result<Repl
 pub(super) fn title(kind: &str) -> &str {
     match kind {
         crate::web::ACTIVATE_PXE => "Activation du réseau PXE après préparation d’Alpine",
+        APPLY_NETWORK => "Application du réseau PXE",
         "bootstrap:install_pxe_bins" => "Préparation du démarrage par le réseau",
         "bootstrap:generate_mok" => "Mise en place du démarrage sécurisé",
         "bootstrap:download_images" => "Téléchargement des systèmes d’exploitation",
@@ -211,6 +212,58 @@ pub(super) fn title(kind: &str) -> &str {
         kind if kind.starts_with("machine:shutdown:") => "Arrêt à distance",
         _ => "Tâche de l’appliance",
     }
+}
+
+const NETWORK_PHASES: &[(&str, &str, &str)] = &[
+    ("pending", "Réglages enregistrés", "L’application du réseau PXE est en attente."),
+    ("running", "Application du réseau PXE en cours", "Le serveur prépare puis vérifie la configuration réseau."),
+    ("success", "Réglages réseau appliqués", "Le serveur a terminé l’application de la configuration PXE."),
+    ("failed", "Échec de l’application du réseau PXE", "Les réglages sont enregistrés. Consultez le journal pour connaître l’étape en échec."),
+];
+
+pub(super) fn network_feedback(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
+    let Some(job) = db
+        .query_row(&format!("{STATUS} WHERE job_type=?1 ORDER BY id DESC LIMIT 1"), [APPLY_NETWORK], Job::read)
+        .optional()? else {
+        return Ok(());
+    };
+    let state = NETWORK_PHASES.iter().find(|(state, _, _)| *state == job.status)
+        .map_or("failed", |(state, _, _)| state);
+    let active = matches!(state, "pending" | "running");
+    let id = job.id;
+    write!(
+        html,
+        r#"<section class="panel network-feedback" data-network-job="/jobs/{id}/status" data-network-state="{state}">
+<div role="status" aria-live="polite" aria-atomic="true">"#
+    )?;
+    for (phase, title, detail) in NETWORK_PHASES {
+        let hidden = if *phase == state { "" } else { " hidden" };
+        write!(html, r#"<div data-network-phase="{phase}"{hidden}><h2>{title}</h2><p>{detail}</p></div>"#)?;
+    }
+    let hidden = if active { "" } else { " hidden" };
+    write!(html, r#"</div><progress data-network-progress aria-label="Application du réseau PXE"{hidden}></progress>
+<p class="muted" data-network-reconnect hidden>Suivi momentanément indisponible. Nouvelle tentative en cours.</p>
+<a class="button button--quiet" href="/jobs/{id}">Voir la tâche et le journal</a></section>"#)?;
+    Ok(())
+}
+
+pub(super) fn task_links(html: &mut String, db: &Connection, ids: &[i64]) -> Result<(), ErrorBox> {
+    let mut query = db.prepare("SELECT job_type,status FROM init_jobs WHERE id=?1")?;
+    let mut rows = String::new();
+    for id in ids.iter().copied().filter(|id| *id > 0).take(16) {
+        let Some((kind, state)) = query
+            .query_row([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .optional()? else { continue };
+        write!(rows, r#"<li><a href="/jobs/{id}">"#)?;
+        escape(&mut rows, title(&kind));
+        rows.push_str("</a>");
+        status_badge(&mut rows, &state, super::activity::status_label(&state));
+        rows.push_str("</li>");
+    }
+    if !rows.is_empty() {
+        write!(html, r#"<div class="settings-tasks"><h3>Dernières opérations</h3><ul role="list">{rows}</ul></div>"#)?;
+    }
+    Ok(())
 }
 
 fn list(db: &Connection, number: u32) -> Result<Reply, ErrorBox> {
@@ -289,59 +342,72 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
     let Some((job, log)) = row else {
         return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
     };
-    let mut html = String::from("<dl><dt>Type</dt><dd>");
     let redhat = job.job_type == media::REDHAT_JOB;
-    escape(&mut html, if redhat { "DVD RHEL" } else { &job.job_type });
-    html.push_str("</dd><dt>État</dt><dd>");
+    let media_preparation = redhat || job.job_type == media::JOB;
+    let network = job.job_type == APPLY_NETWORK;
+    let active = matches!(job.status.as_str(), "pending" | "running");
+    let terminal = if active { "" } else { " data-live-terminal" };
+    let mut html = format!(r#"<section class="panel job-summary" data-live-fragment="/jobs/{id}/poll"{terminal}><h2>Suivi de la tâche</h2><dl class="job-facts"><div><dt>Type</dt><dd>"#);
+    escape(&mut html, if redhat { "DVD RHEL" } else { title(&job.job_type) });
+    html.push_str("</dd></div><div><dt>État</dt><dd>");
     status_badge(
         &mut html,
         &job.status,
         super::activity::status_label(&job.status),
     );
-    if redhat {
-        let active = matches!(job.status.as_str(), "pending" | "running");
-        let poll = if active {
-            format!(
-                r#" data-rhel-job="/jobs/{id}/status" data-rhel-state="{}""#,
-                job.status
-            )
-        } else {
-            String::new()
-        };
-        write!(html, r#"</dd></dl><div{poll}><p role="status">"#)?;
+    html.push_str("</dd></div>");
+    if !network && !media_preparation {
+        write!(html, "<div><dt>Progression</dt><dd>{} %</dd></div>", job.progress_percent)?;
+    }
+    for (label, value) in [("Début (UTC)", &job.started_at), ("Fin (UTC)", &job.ended_at)] {
+        if let Some(value) = value {
+            write!(html, "<div><dt>{label}</dt><dd>")?;
+            escape(&mut html, value);
+            html.push_str("</dd></div>");
+        }
+    }
+    html.push_str("</dl>");
+    if media_preparation {
+        html.push_str(r#"<div><p role="status">"#);
         escape(&mut html, job.message.as_deref().unwrap_or_default());
         write!(
             html,
             r#"</p><div class="image-progress"><progress aria-label="Progression de la préparation" max="100" value="{0}"></progress><span>{0} %</span></div></div>"#,
             job.progress_percent
         )?;
-        if job.status == "failed" {
+        if redhat && job.status == "failed" {
             write!(
                 html,
                 r#"<p><a href="{}">Relancer avec un jeton Red Hat</a></p>"#,
                 media::REDHAT_ROUTE
             )?;
         }
-    } else {
-        write!(
-            html,
-            "</dd><dt>Progression</dt><dd>{} %</dd></dl><p>",
-            job.progress_percent
-        )?;
-        escape(&mut html, job.message.as_deref().unwrap_or_default());
+    } else if network {
+        let (_, title, detail) = NETWORK_PHASES.iter().find(|(state, _, _)| *state == job.status)
+            .unwrap_or(&NETWORK_PHASES[3]);
+        write!(html, "<p><strong>{title}</strong></p><p>{detail}</p>")?;
+        if job.status == "failed" {
+            if let Some(failure) = log.lines().rev().find(|line| line.starts_with("Échec de l’application du réseau PXE · ")) {
+                html.push_str("<p>");
+                escape(&mut html, failure);
+                html.push_str("</p>");
+            }
+            html.push_str(r#"<a class="button button--quiet" href="/settings/network">Revenir aux réglages réseau</a>"#);
+        }
+    } else if let Some(message) = job.message.as_deref().filter(|message| !message.trim().is_empty()) {
+        html.push_str("<p>");
+        escape(&mut html, message);
         html.push_str("</p>");
     }
-    if !redhat || !log.is_empty() {
-        html.push_str("<pre>");
-        escape(&mut html, &log);
-        html.push_str("</pre>");
-    }
-    if job.status == "failed" && !redhat {
+    if job.status == "failed" && !redhat && !network {
         write!(
             html,
             r#"<form method="post" action="/api/init-retry-job/{id}"><button>Relancer la tâche</button></form>"#
         )?;
     }
+    write!(html, r#"</section><div data-live-fragment="/jobs/{id}/poll" data-live-part="journal"{terminal}>"#)?;
+    journal(&mut html, &log, job.status == "failed");
+    html.push_str("</div>");
     if fragment {
         return Ok(Response::builder()
             .status(StatusCode::OK)
@@ -355,16 +421,35 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
     }
     let (back, label) = if redhat {
         (media::REDHAT_ROUTE, "Télécharger RHEL")
+    } else if network {
+        (super::settings::NETWORK, "Réseau PXE")
     } else {
         ("/jobs", "Tâches")
     };
     write!(
         html,
-        r#"<nav><a href="/jobs/{id}">Actualiser</a> · <a href="{back}">{label}</a></nav>"#
+        r#"<nav class="page-links"><a href="{back}">{label}</a><a href="/jobs/{id}">Actualiser la tâche</a></nav>"#
     )?;
     Ok(page(
         ConsoleSection::Jobs,
         &format!("{} #{id}", title(&job.job_type)),
         &html,
     ))
+}
+
+fn journal(html: &mut String, log: &str, expanded: bool) {
+    let open = if expanded { " open" } else { "" };
+    html.push_str(&format!(r#"<details class="panel job-journal" data-job-journal{open}><summary>Journal technique</summary>"#));
+    if log.trim().is_empty() {
+        html.push_str(r#"<p class="muted">Aucune ligne de journal pour le moment.</p>"#);
+    } else {
+        html.push_str(r#"<div class="job-journal-tools" data-journal-tools hidden role="group" aria-label="Taille du texte du journal">
+<button type="button" class="button button--quiet" data-journal-step="-1" aria-label="Réduire le texte du journal">−</button>
+<output data-journal-size aria-live="polite">100 %</output>
+<button type="button" class="button button--quiet" data-journal-step="1" aria-label="Agrandir le texte du journal">+</button>
+</div><pre data-live-log tabindex="0" aria-label="Journal de la tâche"><code>"#);
+        escape(html, log);
+        html.push_str("</code></pre>");
+    }
+    html.push_str("</details>");
 }

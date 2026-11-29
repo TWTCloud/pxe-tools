@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-mod qualification;
+pub(crate) mod qualification;
 
 use super::{
     agent::{Input, Session},
@@ -529,7 +529,7 @@ pub(crate) fn deferred_installation(
     Ok(pending.then(|| (deferred, crate::php_truthy(&config["wake_now"]))))
 }
 
-fn completed(mode: &str, result: &Value) -> bool {
+pub(super) fn completed(mode: &str, result: &Value) -> bool {
     let outcome = &result["verdict"];
     let data = &result["evidence"];
     let passed = outcome == "passed";

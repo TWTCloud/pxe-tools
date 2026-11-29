@@ -22,8 +22,8 @@ pub(crate) fn dhcp(
         id
     } else {
         tx.execute(
-            "INSERT INTO machines(mac,status,last_seen_at)
-             VALUES (?1,'inventorying',CURRENT_TIMESTAMP)",
+            "INSERT INTO machines(mac,last_seen_at)
+             VALUES (?1,CURRENT_TIMESTAMP)",
             [&mac],
         )?;
         let id = tx.last_insert_rowid();

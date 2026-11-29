@@ -566,6 +566,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const message = panel.querySelector('[data-update-message]');
   const notes = panel.querySelector('[data-update-notes]');
   const diagnostic = panel.querySelector('[data-update-diagnostic]');
+  const blockers = panel.querySelector('[data-update-blockers]');
+  const blockersList = panel.querySelector('[data-update-blockers-list]');
+  const blockersEmpty = panel.querySelector('[data-update-blockers-empty]');
   const packages = panel.querySelectorAll('[data-update-package]');
   let phase = panel.dataset.updatePhase;
   let deadline = 0;
@@ -619,6 +622,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     restart.hidden = !update.reboot_required;
     diagnostic.hidden = !['failed', 'reboot_failed'].includes(update.phase);
+    const entries = update.blockers ?? [];
+    blockersList.replaceChildren(...entries.map(entry => {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = entry.href;
+      link.textContent = entry.title;
+      item.append(link);
+      if (entry.detail) {
+        const detail = document.createElement('span');
+        detail.textContent = entry.detail;
+        item.append(detail);
+      }
+      return item;
+    }));
+    blockersEmpty.hidden = entries.length > 0;
+    blockersList.hidden = entries.length === 0;
+    blockers.hidden = !['busy', 'reboot_busy'].includes(update.phase);
   }
 
   async function poll(body) {
@@ -677,6 +697,7 @@ document.addEventListener('DOMContentLoaded', () => {
     deadline = Date.now() + (operation === 'reboot' ? 3 : 26) * 60_000;
     setTracking(true);
     if (body) {
+      blockers.hidden = true;
       renderProgress(operation === 'install' ? 1 : null, null);
       announce({
         install: 'Préparation de l’installation…',
@@ -923,31 +944,173 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
-  const panel = document.querySelector('[data-rhel-job]');
-  if (!panel) return;
+  const panel = document.querySelector('[data-network-job]');
+  if (!panel || !['pending', 'running'].includes(panel.dataset.networkState)) return;
+  const reconnect = panel.querySelector('[data-network-reconnect]');
+  const progress = panel.querySelector('[data-network-progress]');
+  const phases = new Map([...panel.querySelectorAll('[data-network-phase]')]
+    .map(element => [element.dataset.networkPhase, element]));
 
   async function refresh() {
     try {
-      const response = await fetch(panel.dataset.rhelJob, { cache: 'no-store' });
-      if (response.redirected || [401, 403, 404].includes(response.status)) return;
-      if (response.ok) {
-        const { status, message, progress_percent } = await response.json();
-        if (status !== panel.dataset.rhelState) {
-          location.reload();
+      if (!document.hidden) {
+        const response = await fetch(panel.dataset.networkJob, {
+          cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000),
+        });
+        if (!response.ok || response.redirected) throw new Error();
+        const { status } = await response.json();
+        const phase = phases.has(status) ? status : 'failed';
+        if (phase !== panel.dataset.networkState) {
+          phases.get(panel.dataset.networkState).hidden = true;
+          phases.get(phase).hidden = false;
+          panel.dataset.networkState = phase;
+        }
+        reconnect.hidden = true;
+        if (!['pending', 'running'].includes(phase)) {
+          progress.hidden = true;
           return;
         }
-        const label = panel.querySelector('[role="status"]');
-        if (message && message !== label.textContent) label.textContent = message;
-        panel.querySelector('progress').value = progress_percent;
-        panel.querySelector('span').textContent = progress_percent + ' %';
       }
     } catch {
-      // Keep showing the last reported progress until the console responds again.
+      reconnect.hidden = false;
     }
     setTimeout(refresh, 2500);
   }
 
-  setTimeout(refresh, 1000);
+  refresh();
+})();
+
+(() => {
+  function initialize() {
+    const journal = document.querySelector('[data-job-journal]');
+    const tools = journal?.querySelector('[data-journal-tools]');
+    if (!tools || journal.hasAttribute('data-journal-ready')) return;
+    journal.setAttribute('data-journal-ready', '');
+    const sizes = [80, 90, 100, 115, 130, 150];
+    const key = 'pxe-journal-text-size';
+    const buttons = [...tools.querySelectorAll('[data-journal-step]')];
+    const output = tools.querySelector('[data-journal-size]');
+    let index = 2;
+    try {
+      const saved = sizes.indexOf(Number(localStorage.getItem(key)));
+      if (saved >= 0) index = saved;
+    } catch { /* Keep the default in this tab. */ }
+
+    function render() {
+      journal.dataset.journalZoom = String(sizes[index]);
+      output.value = sizes[index] + ' %';
+      buttons[0].disabled = index === 0;
+      buttons[1].disabled = index === sizes.length - 1;
+    }
+
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        index += Number(button.dataset.journalStep);
+        render();
+        if (button.disabled) buttons.find(control => !control.disabled).focus();
+        try { localStorage.setItem(key, String(sizes[index])); } catch { /* Optional preference. */ }
+      });
+    }
+    render();
+    tools.hidden = false;
+  }
+  initialize();
+  document.addEventListener('pxe:live-fragments', initialize);
+})();
+
+(() => {
+  let panels = [...document.querySelectorAll('[data-live-fragment]')];
+  if (!panels.length) return;
+  const url = panels[0].dataset.liveFragment;
+  panels = panels.filter(panel => panel.dataset.liveFragment === url);
+  let lastResponse = '';
+  let countdown;
+
+  function tick() {
+    const clock = panels[0].querySelector('[data-power-until]');
+    if (!clock) return;
+    const seconds = Math.max(0, Number(clock.dataset.powerUntil) - Math.floor(Date.now() / 1000));
+    clock.textContent = `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')} s`;
+  }
+
+  function reading() {
+    const selection = document.getSelection();
+    return panels.some(panel => panel.contains(document.activeElement)
+      || (selection && !selection.isCollapsed && panel.contains(selection.anchorNode)));
+  }
+
+  function updateSelection(form) {
+    if (!form) return;
+    const options = [...form.querySelectorAll('input[name="machine_ids[]"]')];
+    const count = options.filter(input => input.checked).length;
+    const all = form.querySelector('[data-fleet-all]');
+    all.closest('label').hidden = false;
+    all.checked = !!options.length && count === options.length;
+    all.indeterminate = count > 0 && count < options.length;
+    form.querySelector('[data-fleet-count]').textContent = count ? `${count} sélectionné(s)` : '';
+    for (const button of form.querySelectorAll('button[formaction]')) button.disabled = count === 0;
+  }
+
+  for (const part of panels) updateSelection(part.querySelector('[data-fleet-selection]'));
+  document.addEventListener('change', event => {
+    const form = event.target.closest('[data-fleet-selection]');
+    if (!form) return;
+    if (event.target.matches('[data-fleet-all]')) {
+      for (const input of form.querySelectorAll('input[name="machine_ids[]"]')) input.checked = event.target.checked;
+    }
+    updateSelection(form);
+  });
+
+  async function refresh() {
+    try {
+      if (!document.hidden && !reading()) {
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        if (response.redirected || [401, 403, 404].includes(response.status)) {
+          clearInterval(countdown);
+          return;
+        }
+        if (response.ok) {
+          const html = await response.text();
+          if (html !== lastResponse && !reading()) {
+            const nextPanels = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[data-live-fragment]')];
+            panels = panels.map(panel => {
+              const next = nextPanels.find(candidate => candidate.dataset.liveFragment === url
+                && candidate.dataset.livePart === panel.dataset.livePart);
+              if (!next) return panel;
+              const expanded = Array.from(panel.querySelectorAll('details'), item => item.open);
+              next.querySelectorAll('details').forEach((item, index) => { item.open = !!expanded[index]; });
+              const selected = new Set([...panel.querySelectorAll('input[name="machine_ids[]"]:checked')].map(input => input.value));
+              const nextSelection = next.querySelector('[data-fleet-selection]');
+              if (nextSelection) {
+                for (const input of nextSelection.querySelectorAll('input[name="machine_ids[]"]')) input.checked = selected.has(input.value);
+                updateSelection(nextSelection);
+              }
+              const previousLog = panel.querySelector('[data-live-log]');
+              const nextLog = next.querySelector('[data-live-log]');
+              const previousTop = previousLog?.scrollTop;
+              const tail = previousLog && previousLog.scrollHeight - previousLog.clientHeight - previousTop < 12;
+              panel.replaceWith(next);
+              if (previousLog && nextLog) nextLog.scrollTop = tail ? nextLog.scrollHeight : previousTop;
+              return next;
+            });
+            lastResponse = html;
+            document.dispatchEvent(new Event('pxe:live-fragments'));
+            tick();
+            if (panels.every(panel => panel.hasAttribute('data-live-terminal'))) return;
+          }
+        }
+      }
+    } catch {
+      // A brief disconnect leaves the latest observation visible.
+    }
+    setTimeout(refresh, 5000);
+  }
+
+  if (url.endsWith('/suivi')) {
+    tick();
+    countdown = setInterval(tick, 1000);
+  }
+  if (panels.some(panel => !panel.hasAttribute('data-live-terminal'))) setTimeout(refresh, 5000);
 })();
 
 (() => {

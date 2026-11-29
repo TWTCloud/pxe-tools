@@ -21,6 +21,13 @@ pub(crate) struct State {
     pub install_module: bool,
     pub reboot_boot_id: String,
     pub reboot_requested_at: i64,
+    pub blockers: Vec<BlockerRef>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct BlockerRef {
+    pub source: String,
+    pub id: i64,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]

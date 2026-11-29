@@ -939,7 +939,9 @@ def verify_activity(client, database, authorization):
                           authorization=authorization)[0] == 204
     detail = request(f'/tasks/{action}')[2]
     checklist = request(f'/tasks/{action}/checklist')[2]
-    assert checklist.startswith(b'<section id="checklist">') and checklist in detail
+    assert checklist.startswith(b'<section id="checklist" ')
+    assert f'data-live-fragment="/tasks/{action}/checklist"'.encode() in checklist
+    assert b'data-live-terminal' not in checklist and checklist in detail
     assert ' · Reçue</li>'.encode() in checklist and action_token.encode() not in checklist
     assert request(f'/tasks/install-{finished}')[:2] == (301, f'/tasks/{action}')
     assert request(f'/tasks/install-{legacy}')[0] == 404
@@ -1565,8 +1567,94 @@ def verify_disk_diagnostics(client, database, authorization):
         assert db.execute("SELECT status FROM init_jobs WHERE job_type=?",
                           [f'action:render_postboot:{pending}']).fetchone() == ('failed',)
         assert db.execute("SELECT status FROM machines WHERE id=?",[device]).fetchone()==('discovered',)
+    multi = {'mode:/dev/vda:FIXTURE-DISK-TEST':'smart_short',
+             'mode:/dev/vdb:UNTESTED-FIXTURE':'badblocks_long_ro', 'parallel':'1'}
+    assert request(path,form={**multi,'mode:/dev/vdb:STALE':'smart_short'})[0] == 409
+    assert request(path,form={**multi,'mode:/dev/vdb:UNTESTED-FIXTURE':'badblocks_fixed_rw'})[0] == 422
+    status, location, _ = request(path,form=multi)
+    assert status == 303 and location.startswith('/tasks/'), (status,location)
+    with closing(sqlite3.connect(database)) as db:
+        parallel, raw = db.execute("SELECT parallel,jobs_json FROM disk_tests WHERE action_id=?",
+                                   (int(location.rsplit('/',1)[1]),)).fetchone()
+        assert parallel == 1
+        assert [(job['identity']['value'],job['mode']) for job in json.loads(raw)] == [
+            ('FIXTURE-DISK-TEST','smart_short'),('UNTESTED-FIXTURE','badblocks_long_ro'),
+        ]
+    assert request(path+'-cancel',form={})[0] == 303
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("UPDATE settings SET value='off' WHERE key='pxe_enabled'")
     print('Rust scheduled Debian after qualification of the selected disk and cancelled both linked actions', flush=True)
+
+
+def verify_inventory_detail(client, database, authorization):
+    def request(path):
+        status, _, body = client.request(path, authorization=authorization)
+        assert status == 200, (status,path)
+        return body.decode()
+
+    serial = 'FIXTURE-INVENTORY-SERIAL'
+    inventory = {'inventory': {'cpu_model': '<fixture-cpu>', 'memory_kb': 1048576, 'secure_boot': True, 'boot_mode': 'UEFI',
+                              'vendor': 'Fixture', 'product': '<inventory-model>'},
+                 'discovery_ip': '192.0.2.15', 'memory_modules': [{'locator': 'DIMM-A1'}],
+                 'interfaces': [{'name': 'eth0', 'ipv4': ['192.0.2.15/24']}],
+                 'disks': [{'name': '/dev/vda', 'size_bytes': 1000000000, 'serial': serial,
+                            'partitions': [{'path': '/dev/vda1', 'uuid': 'fixture-partition-uuid'}],
+                            'filesystem': {}, 'metadata_collection': {'filesystem_status': 'available'}}]}
+    jobs = [{'disk': '/dev/vda', 'mode': 'smart_short', 'identity': {'kind': 'serial', 'value': serial}}]
+    result = {'disk': '/dev/vda', 'mode': 'smart_short', 'serial': serial, 'verdict': 'passed',
+              'evidence': {'schema': 1, 'tool': 'smartctl', 'type': 'short', 'status': 'completed',
+                           'start_exit_code': 0, 'new_entry': True, 'passed': True}}
+    with closing(sqlite3.connect(database)) as db, db:
+        device = db.execute("INSERT INTO machines(mac,hostname,inventory_json,last_seen_at,next_action,boot_arch) VALUES(?,?,?,CURRENT_TIMESTAMP,'reboot','amd64')",
+                            ('02:00:00:00:09:39','fixture-inventory-detail',json.dumps(inventory))).lastrowid
+        db.execute("INSERT INTO boot_sessions(machine_id,mac,default_menu,selected_menu,token) VALUES(?,?,'discovery','localboot',?)",
+                   (device,'02:00:00:00:09:39','inventory-private-boot-token'))
+        old = db.execute("INSERT INTO disk_tests(machine_id,jobs_json,results_json,job_status) VALUES(?,?,?,'success')",
+                         (device,json.dumps(jobs),json.dumps([result]))).lastrowid
+        smart = json.dumps({'serial_number': serial, 'rotation_rate': 0, 'smart_status': {'passed': True}})
+        db.executemany("INSERT INTO disk_smart_snapshots(machine_id,test_id,serial,phase,smart_json) VALUES(?,?,?,?,?)",
+                       [(device,old,serial,phase,smart) for phase in ('before','after')])
+        active = db.execute("INSERT INTO disk_tests(machine_id,jobs_json,progress_json,job_status,log) VALUES(?,?,?,'running',?)",
+                            (device,json.dumps(jobs),json.dumps({'/dev/vda': {'pct': 72}}),'<fixture-journal>')).lastrowid
+    path = f'/admin/inventaire/{device}'
+    assert client.request(path+'/suivi')[0] == 401
+    body = request(path)
+    assert f'href="{path}/deploy"' in body
+    systems = request(path+'/deploy')
+    assert f'href="{path}/install"' in systems and f'href="{path}/install/windows"' in systems
+    for expected in ('&lt;fixture-cpu&gt;', '1,0 Gio', 'DIMM-A1', '192.0.2.15/24', 'fixture-partition-uuid',
+                     'Incomplet', '>B</span>', f'/disktests/{old}', 'localboot', 'Annuler l’instruction'):
+        assert expected in body, expected
+    assert 'inventory-private-boot-token' not in body and '<fixture-cpu>' not in body
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT INTO machine_events(machine_id,message) VALUES(?,'<fixture-live>')", (device,))
+    assert '&lt;fixture-live&gt;' in request(path+'/suivi')
+    operation = request(f'/disktests/{active}/log')
+    assert '72 %' in operation and '&lt;fixture-journal&gt;' in operation and 'data-live-terminal' not in operation
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE disk_tests SET job_status='failed' WHERE id=?", (active,))
+    assert 'data-live-terminal' in request(f'/disktests/{active}/log')
+    with closing(sqlite3.connect(database)) as db, db:
+        operation = db.execute("INSERT INTO actions(machine_id,type,status,token) VALUES(?,'disktest','running',?)",
+                               (device,secrets.token_hex(32))).lastrowid
+        unrelated = db.execute("INSERT INTO machines(mac,hostname,inventory_json) VALUES(?,?,'malformed')",
+                               ('02:00:00:00:09:40','other-fleet-device')).lastrowid
+    fleet = '/admin/inventaire'
+    parameters = urlencode({'q': '192.0.2.15', 'group': 'running', 'sort': 'recent', 'page': 9})
+    listing = request(fleet+'?'+parameters)
+    assert '1 résultat(s)' in listing and 'Page 1 sur 1' in listing
+    assert '&lt;inventory-model&gt;' in listing and f'href="/tasks/{operation}"' in listing
+    assert 'other-fleet-device' not in listing
+    assert not 'fleet-filters' in request(fleet+'/list-fragment?'+parameters)
+    assert 'Aucun appareil ne correspond' in request(fleet+'?q=192.0.2.15%25')
+    assert 'other-fleet-device' in request(fleet+'?q=other-fleet-device&sort=status')
+    for action in ('bulk', 'bulk-delete'):
+        selected = request(f'{fleet}/{action}?'+urlencode([('machine_ids[]',device)]))
+        assert f'name="machine_ids[]" value="{device}" checked' in selected
+        assert f'name="machine_ids[]" value="{unrelated}"' not in selected
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE actions SET status='success' WHERE id=?", (operation,))
+    print('Rust detailed inventory, drive history and live fragments verified', flush=True)
 
 
 def verify_disk_wipe(client, database, authorization):
@@ -2918,6 +3006,7 @@ def local(binary):
         verify_debian_configurator(updated, database, authorization)
         verify_bulk_deployment(updated, database, authorization)
         verify_disk_diagnostics(updated, database, authorization)
+        verify_inventory_detail(updated, database, authorization)
         verify_disk_wipe(updated, database, authorization)
         verify_device_operations(updated, database, authorization)
         verify_device_ansible(updated, database, authorization)
