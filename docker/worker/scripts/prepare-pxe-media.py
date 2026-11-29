@@ -94,13 +94,14 @@ def copy_bounded(source, destination, limit, report=None):
     return written
 
 
-def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA):
+def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_path=None):
     for _ in range(6):
         parsed = urlsplit(url)
         if (len(url) > 4096 or parsed.scheme != "https" or not parsed.hostname
                 or parsed.hostname not in hosts or not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname)
                 or parsed.username is not None or parsed.password is not None
-                or parsed.port not in (None, 443) or parsed.fragment or "\\" in url):
+                or parsed.port not in (None, 443) or parsed.fragment or "\\" in url
+                or validate_path is not None and not validate_path(parsed.path)):
             raise MediaError("L’hôte HTTPS de la source ou de sa redirection est refusé.")
         resource = parsed.path or "/"
         if parsed.query:
@@ -120,7 +121,7 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA):
             report = None
             if progress is not None and length:
                 if length > shutil.disk_usage(target.parent).free:
-                    raise MediaError("Espace insuffisant pour télécharger le DVD RHEL.")
+                    raise MediaError("Espace insuffisant pour télécharger le média.")
                 last = 15
 
                 def report(written):
@@ -439,7 +440,14 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
             progress(85)
         elif request["remote"]:
             hosts = {host.strip().lower() for host in os.environ.get("PXE_MEDIA_DOWNLOAD_HOSTS", "").split(",")}
-            source = download(request["source"], download_stage / "download", hosts)
+            url = request["source"]
+            official = kind == "windows-iso" and urlsplit(url).hostname in windows_netboot.MICROSOFT_ISO_HOSTS
+            source = download(
+                url, download_stage / "download",
+                windows_netboot.MICROSOFT_ISO_HOSTS if official else hosts,
+                progress if official else None,
+                validate_path=windows_netboot.microsoft_iso_path if official else None,
+            )
         elif source is None:
             source = local_file(inbox, request["source"])
         if not uploaded and windows.fingerprint(source) != sha:

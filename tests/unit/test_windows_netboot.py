@@ -82,6 +82,12 @@ class WindowsNetbootTest(unittest.TestCase):
                 self.prepare()
         self.assertFalse(self.location.exists())
 
+    def test_official_microsoft_paths_reject_non_iso_resources(self):
+        self.assertTrue(NETBOOT.microsoft_iso_path('/dbazure/Windows11_Client_x64_fr-fr.iso'))
+        self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/dir/Windows.iso'))
+        self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/Win%20dows.iso'))
+        self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/Windows.iso.exe'))
+
     def test_iso_without_winpe_is_left_to_the_legacy_image_import(self):
         with patch.object(NETBOOT.subprocess, 'check_output', return_value='Path = sources/install.wim\n'):
             self.assertIsNone(self.prepare())

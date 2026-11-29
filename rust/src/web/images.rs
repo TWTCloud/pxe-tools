@@ -279,7 +279,8 @@ fn windows_media_form(db: &Connection, kind: &str) -> Result<Reply, ErrorBox> {
 <form class="form-stack" method="post" action="{ROUTE}/media?kind={kind}">
 <input type="hidden" name="kind" value="{kind}">
 <div class="field"><label for="windows-source">Nom du fichier sur le serveur ou lien HTTPS Microsoft</label>
-<input id="windows-source" name="source" maxlength="4096" required></div>
+<input id="windows-source" name="source" maxlength="4096" required>
+<small>Sur Microsoft, choisissez la langue, puis copiez l’adresse du bouton de téléchargement. Collez l’adresse complète du fichier ISO dans ce champ.</small></div>
 <div class="field"><label for="windows-sha">Empreinte SHA-256</label>
 <input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" required></div>
 <div class="form-actions"><button>Préparer le média</button></div></form>

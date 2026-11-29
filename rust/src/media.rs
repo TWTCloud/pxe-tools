@@ -55,6 +55,10 @@ pub const PROXMOX_ISOS: [(&str, &str); 2] = [
     ),
 ];
 pub const RHEL_PREFIX: &str = "/pxe/rhel9/";
+const WINDOWS_ISO_HOSTS: &[&str] = &[
+    "software.download.prss.microsoft.com",
+    "software-static.download.prss.microsoft.com",
+];
 type ErrorBox = Box<dyn Error + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
@@ -105,7 +109,7 @@ pub fn download_hosts() -> Vec<String> {
         .collect()
 }
 
-fn allowed_url(value: &str) -> bool {
+fn allowed_url(kind: &str, value: &str) -> bool {
     if value.len() > 4096 || value.contains(['#', '\\']) {
         return false;
     }
@@ -115,10 +119,16 @@ fn allowed_url(value: &str) -> bool {
     let Some(authority) = uri.authority() else {
         return false;
     };
+    let hostname = authority.host().to_ascii_lowercase();
+    let official_windows = kind == "windows-iso" && WINDOWS_ISO_HOSTS.contains(&hostname.as_str())
+        && uri.path().strip_prefix("/dbazure/").is_some_and(|filename| {
+            filename.to_ascii_lowercase().ends_with(".iso")
+                && filename.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        });
     uri.scheme_str() == Some("https")
         && !authority.as_str().contains('@')
         && authority.port_u16().is_none_or(|port| port == 443)
-        && download_hosts().contains(&authority.host().to_ascii_lowercase())
+        && (official_windows || download_hosts().contains(&hostname))
 }
 
 impl Import {
@@ -171,7 +181,7 @@ impl Import {
                 self.profile.is_empty()
             })
             && (if self.remote {
-                allowed_url(&self.source)
+                allowed_url(&self.kind, &self.source)
             } else {
                 self.source.len() <= 200
                     && self

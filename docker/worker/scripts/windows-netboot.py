@@ -18,6 +18,16 @@ BOOT_WIM_MAX = 2 * 1024**3
 WIM_INFO_MAX = 1024 * 1024
 
 
+MICROSOFT_ISO_HOSTS = {
+    "software.download.prss.microsoft.com",
+    "software-static.download.prss.microsoft.com",
+}
+
+
+def microsoft_iso_path(path):
+    return re.fullmatch(r"/dbazure/[A-Za-z0-9._-]+\.iso", path, re.IGNORECASE) is not None
+
+
 def editions(image, stage, error):
     xml = stage / "windows-editions.xml"
     subprocess.run(["wimlib-imagex", "info", image, f"--extract-xml={xml}"],
