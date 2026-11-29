@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, env, error::Error, fs, path::Path, process::Command};
 
 pub(crate) const KEY: &str = "apt_console_update";
+pub(crate) const ANSIBLE: &str = "pxe-tools-ansible";
 type ErrorBox = Box<dyn Error + Send + Sync>;
 
 #[derive(Default, Deserialize, Serialize)]
@@ -17,6 +18,7 @@ pub(crate) struct State {
     pub checked_at: i64,
     pub step: Option<Step>,
     pub progress: Option<u8>,
+    pub install_module: bool,
     pub reboot_boot_id: String,
     pub reboot_requested_at: i64,
 }
@@ -99,6 +101,10 @@ pub(crate) fn boot_id() -> Option<String> {
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let id = id.trim();
     (!id.is_empty()).then(|| id.to_owned())
+}
+
+pub(crate) fn module_installed() -> bool {
+    Path::new("/usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf").is_file()
 }
 
 pub(crate) fn enabled() -> bool {

@@ -19,6 +19,7 @@ from threading import Thread
 import time
 import tomllib
 from urllib.parse import urlencode
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
@@ -192,7 +193,7 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
-        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets#windows"'),
+        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets/new/windows"'),
         'proxmox': (b'<form method="post" action="/settings/images/proxmox"', b'href="https://www.proxmox.com/"'),
         'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
     }.items():
@@ -227,6 +228,261 @@ def check_catalog_selection(database, tls, auth, form_headers):
         assert f'type="checkbox" name="image" value="{identifier}"'.encode() not in page
 
 
+def check_model_systems(database, tls, auth, form_headers):
+    status, _, chooser = request('/presets/new', tls=tls, headers=auth)
+    systems = {
+        'debian': {'codename': 'bookworm', 'login': 'pxecheck'},
+        'ubuntu': {'version': '24.04.5', 'login': 'pxecheck'},
+        'fedora': {'login': 'pxecheck'},
+        'centos': {'login': 'pxecheck'},
+        'almalinux': {'login': 'pxecheck'},
+        'rocky': {'login': 'pxecheck'},
+        'rhel': {'version': '9', 'login': 'pxecheck'},
+        'proxmox': {'version': '9.2-1', 'email': 'pxe@example.test'},
+        'windows': {'version': 'windows11-professional'},
+    }
+    assert status == 200
+    for system, fields in systems.items():
+        route = f'/presets/new/{system}'
+        assert f'href="{route}"'.encode() in chooser
+        assert request(route, tls=tls, headers=auth)[0] == 200
+        name = f'Qualification {system}'
+        password = {} if system == 'windows' else {
+            'password': 'fixture-long-password', 'confirm': 'fixture-long-password',
+        }
+        status, detail, _ = request('/presets', tls=tls, headers=form_headers, form={
+            'system': system, 'name': name, **fields, **password,
+        })
+        assert status == 303, system
+        with sqlite3.connect(database) as db:
+            preset_id, distro, variant = db.execute(
+                "SELECT id,distro,variant FROM presets WHERE name=?", (name,),
+            ).fetchone()
+        assert distro == system and variant == ('debian' if system == 'debian' else 'netboot')
+        assert request(f'/presets/{preset_id}', tls=tls, headers=auth)[0] == 200
+        status, _, config = request(f'/presets/{preset_id}.json', tls=tls, headers=auth)
+        assert status == 200 and json.loads(config)['distro'] == system
+        assert b'fixture-long-password' not in config
+    status, _, listing = request('/presets', tls=tls, headers=auth)
+    assert status == 200 and all(f'Qualification {system}'.encode() in listing for system in systems)
+    print('Verified creation, persisted type, and retrieval of all nine installation model families.')
+
+
+def check_windows_model(database, tls, auth, form_headers):
+    status, _, page = request('/presets/new/windows', tls=tls, headers=auth)
+    assert status == 200 and b'Windows 10 Famille' in page
+    status, model, _ = request('/presets', tls=tls, form={
+        'system': 'windows', 'name': 'Recette Windows Famille', 'version': 'windows10-core',
+    }, headers=form_headers)
+    assert status == 303 and model.startswith('/presets/')
+    assert b'Recette Windows Famille' in request('/presets', tls=tls, headers=auth)[2]
+    mac = '02:00:00:00:45:01'
+    inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT, 'inventory': {'boot_mode': 'UEFI'}}
+    with sqlite3.connect(database) as db:
+        device = db.execute("""INSERT INTO machines(mac,status,boot_arch,inventory_json)
+                               VALUES (?,'discovered','amd64',?) RETURNING id""",
+                            (mac, json.dumps(inventory))).fetchone()[0]
+        assert db.execute("SELECT value FROM settings WHERE key='winpe_edition'").fetchone() == ('windows11-professional',)
+    route = f'/admin/inventaire/{device}/install/windows'
+    assert b'Recette Windows Famille' in request(route, tls=tls, headers=auth)[2]
+    chosen = {'preset': model.rsplit('/', 1)[-1]}
+    assert request(route, tls=tls, form=chosen, headers=auth)[0] == 403
+    assert request(route, tls=tls, form=chosen, headers=form_headers)[:2] == (303, route)
+    boot = BOOT + '?' + urlencode({'mac': mac})
+    assert request(boot, source=OTHER_CLIENT)[0] == 404
+    assert request(BOOT, source=WINDOWS_CLIENT)[0] == 409
+    assert request(boot, source=WINDOWS_CLIENT, method='HEAD')[0] == 200
+    assert b'/pxe/windows/windows10-core/' in request(boot, source=WINDOWS_CLIENT)[2]
+    assert request(boot, source=WINDOWS_CLIENT)[0] == 409
+    assert 'Dernière édition WinPE servie'.encode() in request(route, tls=tls, headers=auth)[2]
+    assert request(SETTINGS, tls=tls, form={'edition': 'windows11-professional'}, headers=form_headers)[0] == 303
+    assert b'/pxe/windows/windows11-professional/' in request(BOOT, source=WINDOWS_CLIENT)[2]
+
+
+def check_windows_iso_models(public, database, tls, auth, form_headers):
+    digest = '7' * 64
+    folder = public / 'media' / 'windows' / digest
+    folder.mkdir(parents=True)
+    contents = {'wimboot': b'wimboot sample', 'boot.wim': b'Stock WinPE sample', 'install.wim': b'Installation sample'}
+    for name, raw in contents.items():
+        (folder / name).write_bytes(raw)
+    (folder / 'media.json').write_text(json.dumps({
+        'iso_sha256': digest, 'arch': 'amd64', 'install_image': 'install.wim',
+        'install_sha256': sha256(contents['install.wim']).hexdigest(), 'install_size': len(contents['install.wim']),
+        'boot_sha256': sha256(contents['boot.wim']).hexdigest(), 'boot_size': len(contents['boot.wim']),
+        'wimboot_size': len(contents['wimboot']),
+        'editions': [{'index': 1, 'id': 'Core', 'label': 'Windows 11 Famille'},
+                     {'index': 6, 'id': 'Professional', 'label': 'Windows 11 Professionnel'}],
+    }))
+    chooser = request('/presets/new/windows', tls=tls, headers=auth)[2]
+    for index, label in [(1, 'Famille'), (6, 'Professionnel')]:
+        reference = f'iso:{digest}:{index}'
+        assert reference.encode() in chooser
+        status, location, _ = request('/presets', tls=tls, headers=form_headers, form={
+            'system': 'windows', 'name': f'ISO {label}', 'version': reference,
+        })
+        assert status == 303
+        payload = json.loads(request(location + '.json', tls=tls, headers=auth)[2])
+        assert payload['version_full'] == reference
+        model = int(location.rsplit('/', 1)[-1])
+    mac = '02:00:00:00:45:02'
+    serial = 'WINPE-TEST-01'
+    inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT, 'inventory': {'boot_mode': 'UEFI'},
+                 'disks': [{'name': 'vda', 'serial': serial}]}
+    with sqlite3.connect(database) as db:
+        device = db.execute("""INSERT INTO machines(mac,status,boot_arch,inventory_json)
+                               VALUES (?,'discovered','amd64',?) RETURNING id""",
+                            (mac, json.dumps(inventory))).fetchone()[0]
+    route = f'/admin/inventaire/{device}/install/windows'
+    assert request(route, tls=tls, headers=form_headers, form={'preset': model})[0] == 422
+    assignment = {'preset': model, 'disk': f'/dev/vda:{serial}', 'confirm': 'yes'}
+    assert request(route, tls=tls, headers=form_headers, form=assignment)[0] == 303
+    boot = BOOT + '?' + urlencode({'mac': mac})
+    answer = request(boot, source=WINDOWS_CLIENT)[2]
+    assert f'/pxe/windows/media/{digest}/'.encode() in answer and b'edition 6' in answer
+    launcher = re.search(rb'(/pxe/windows/start/[a-f0-9]{32}/)', answer)[1].decode()
+    assert request(launcher + 'winpeshl.ini', source=OTHER_CLIENT)[0] == 404
+    assert b'pxe-start.cmd' in request(launcher + 'winpeshl.ini', source=WINDOWS_CLIENT)[2]
+    status, _, script = request(launcher + 'pxe-start.cmd', source=WINDOWS_CLIENT)
+    assert status == 200 and b'/Index:6' in script and serial.encode() in script
+    assert script.index(b' locate ') < script.index(b'echo clean') < script.index(b'/Apply-Image')
+    image = f'/pxe/windows/media/{digest}/install.wim'
+    assert request(image, source=WINDOWS_CLIENT, headers={'Range': 'bytes=0-2'})[2] == b'Ins'
+    assert request(image, source=OTHER_CLIENT)[0] == 404
+    assert request(f'/pxe/windows/media/{digest}/media.json', source=WINDOWS_CLIENT)[0] == 404
+    answer_route = launcher + 'pxe-unattend.xml'
+    assert b'pxe-unattend.xml' in answer
+    assert request(answer_route, source=OTHER_CLIENT)[0] == 404
+    status, _, answer_file = request(answer_route, source=WINDOWS_CLIENT)
+    assert status == 200 and b'<settings pass="specialize">' in answer_file
+    assert b'oobeSystem' not in answer_file
+    assert request(launcher + 'unattend-secure.xml', tls=tls, host=SERVER, source=WINDOWS_CLIENT)[0] == 404
+    first_boot = re.search(rb'(/pxe/windows/start/[a-f0-9]{32}/first-boot)', answer_file)[1].decode()
+    assert not first_boot.startswith(launcher)
+    applied = launcher + 'installed'
+    assert request(first_boot, source=WINDOWS_CLIENT, form={})[0] == 404
+    assert request(launcher + 'first-boot', source=WINDOWS_CLIENT, form={})[0] == 404
+    assert request(applied, source=WINDOWS_CLIENT)[0] == 404
+    assert request(applied, source=OTHER_CLIENT, form={})[0] == 404
+    assert request(applied, source=WINDOWS_CLIENT, form={})[0] == 204
+    assert request(applied, source=WINDOWS_CLIENT, form={})[0] == 204
+    assert request(launcher + 'pxe-start.cmd', source=WINDOWS_CLIENT)[0] == 404
+    label = re.search(rb'format quick fs=fat32 label=(PXE[0-9A-F]{8})', script)[1]
+    disk_script = request(boot, source=WINDOWS_CLIENT)[2]
+    assert b'sanboot --drive 0 --no-describe --label ' + label in disk_script
+    assert rb'--filename \EFI\Microsoft\Boot\bootmgfw.efi' in disk_script
+    assert 'Image appliquée'.encode() in request(route, tls=tls, headers=auth)[2]
+    assert request(answer_route, source=WINDOWS_CLIENT)[0] == 404
+    assert request(first_boot, source=WINDOWS_CLIENT)[0] == 404
+    assert request(first_boot, source=OTHER_CLIENT, form={})[0] == 404
+    assert request(first_boot, source=WINDOWS_CLIENT, form={})[0] == 204
+    assert request(first_boot, source=WINDOWS_CLIENT, form={})[0] == 204
+    page = request(route, tls=tls, headers=auth)[2]
+    assert 'Premier démarrage sur disque confirmé'.encode() in page
+    assert b'Windows 11 Professionnel' in page
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM machine_events WHERE machine_id=? AND message LIKE 'Image Windows appliquée%'", (device,)).fetchone() == (1,)
+        assert db.execute("SELECT COUNT(*) FROM machine_events WHERE machine_id=? AND message LIKE 'Premier démarrage de Windows sur disque%'", (device,)).fetchone() == (1,)
+    check_windows_unattended(route, assignment, boot, tls, auth, form_headers, database)
+    assert request(SETTINGS, tls=tls, form={'edition': 'windows11-professional'}, headers=form_headers)[0] == 303
+    print('Verified Windows ISO edition selection, interactive and unattended answer files, and first-boot callback.')
+
+
+def check_windows_unattended(route, assignment, boot, tls, auth, form_headers, database):
+    page = request(route, tls=tls, headers=auth)[2]
+    assert b'name="setup_mode" value="interactive" checked' in page
+    assert b'name="setup_mode" value="unattended"' in page
+    setup = {**assignment, 'setup_mode': 'unattended', 'username': 'pxe-local',
+             'computer_name': 'PXE-WIN11-01', 'locale': 'fr-FR'}
+    password = 'Fixture <&"\' A-é-🔑'
+    assert request(route, tls=tls, headers=form_headers, form=setup)[0] == 422
+    setup['password'] = password
+    assert request(route, tls=tls, headers=form_headers, form={**setup, 'username': 'defaultuser0'})[0] == 422
+    assert request(route, tls=tls, headers=form_headers, form={**setup, 'setup_mode': 'interactive'})[0] == 422
+    assert request(route, tls=tls, headers=form_headers, form=setup)[0] == 303
+
+    with sqlite3.connect(database) as db:
+        raw = db.execute("SELECT value FROM settings WHERE key='winpe_model_target'").fetchone()[0]
+        plan = json.loads(raw)['plan']
+        assert plan['unattended']['sealed_password'] and password not in raw
+    launcher = f"/pxe/windows/start/{plan['key']}/"
+    answer_path = launcher + 'unattend-secure.xml'
+    https_client = {'tls': tls, 'host': SERVER, 'source': WINDOWS_CLIENT}
+    assert request(answer_path, **https_client)[0] == 404
+    status, _, boot_script = request(boot, source=WINDOWS_CLIENT)
+    assert status == 200 and launcher.encode() in boot_script and b'pxe-unattend.xml' not in boot_script
+    status, _, script = request(launcher + 'pxe-start.cmd', source=WINDOWS_CLIENT)
+    assert status == 200 and password.encode() not in script
+    cert = ssl.PEM_cert_to_DER_cert((database.parent/'cert.pem').read_text())
+    assert sha256(cert).hexdigest().encode() in script
+    assert f'https://{SERVER}:{HTTPS}{answer_path}'.encode() in script
+    assert script.index(b' answer ') < script.index(b'echo clean')
+    assert request(launcher + 'pxe-unattend.xml', source=WINDOWS_CLIENT)[0] == 404
+    assert request(answer_path, source=WINDOWS_CLIENT)[0] == 404
+    assert request(answer_path, tls=tls, host=SERVER, source=OTHER_CLIENT)[0] == 404
+    assert request(answer_path, method='HEAD', **https_client)[0] == 404
+    status, cache_control, xml = request(answer_path, **https_client, response_header='Cache-Control')
+    assert (status, cache_control) == (200, 'no-store')
+    assert b'<AutoLogon>' not in xml and b'<SkipMachineOOBE>' not in xml
+    assert plan['first_boot_key'].encode() in xml
+    namespaces = {'u': 'urn:schemas-microsoft-com:unattend'}
+    root = ElementTree.fromstring(xml)
+    for field, value in [('Name', 'pxe-local'), ('Password/u:Value', password), ('Group', 'Administrators')]:
+        assert root.findtext(f'.//u:LocalAccount/u:{field}', namespaces=namespaces) == value
+    assert root.findtext('.//u:ComputerName', namespaces=namespaces) == 'PXE-WIN11-01'
+    assert root.findtext('.//u:UILanguage', namespaces=namespaces) == 'fr-FR'
+    assert root.findtext('.//u:HideOnlineAccountScreens', namespaces=namespaces) == 'true'
+    assert request(launcher + 'installed', source=WINDOWS_CLIENT, form={})[0] == 204
+    assert request(answer_path, **https_client)[0] == 404
+    with sqlite3.connect(database) as db:
+        raw = db.execute("SELECT value FROM settings WHERE key='winpe_model_target'").fetchone()[0]
+        assert 'sealed_password' not in json.loads(raw)['plan']['unattended']
+    assert 'Configuration Windows automatique'.encode() in request(route, tls=tls, headers=auth)[2]
+
+
+def check_scheduled_windows(binary, config, env, database, tls, auth, form_headers):
+    env = env.copy()
+    del env['PXE_WINPE_CLIENT_IP']
+    with subprocess.Popen([binary, '--serve-guided', config], env=env) as service:
+        try:
+            for _ in range(80):
+                if service.poll() is not None:
+                    raise RuntimeError('Dynamic Windows fixture stopped during startup')
+                try:
+                    if request('/healthz', tls=tls)[0] == 200:
+                        break
+                except OSError:
+                    time.sleep(.2)
+            else:
+                raise RuntimeError('Dynamic Windows fixture was not ready')
+
+            mac = '02:00:00:00:45:02'
+            with sqlite3.connect(database) as db:
+                target, = db.execute('SELECT id FROM machines WHERE mac=?', [mac]).fetchone()
+                model, = db.execute("SELECT id FROM presets WHERE name='ISO Professionnel'").fetchone()
+            route = f'/admin/inventaire/{target}/install/windows'
+            boot = BOOT + '?' + urlencode({'mac': mac})
+            image = '/pxe/windows/media/' + '7' * 64 + '/install.wim'
+            assert request(boot, source=WINDOWS_CLIENT)[0] == 404
+            assert request(image, source=WINDOWS_CLIENT)[0] == 404
+            assert 'ISO Professionnel'.encode() in request(route, tls=tls, headers=auth)[2]
+            assert request(route, tls=tls, headers=form_headers, form={
+                'preset': model, 'disk': '/dev/vda:WINPE-TEST-01', 'confirm': 'yes',
+            })[0] == 303
+            assert request(boot, source=OTHER_CLIENT)[0] == 404
+            assert request(image, source=WINDOWS_CLIENT)[0] == 404
+            assert request(boot, source=WINDOWS_CLIENT, method='HEAD')[0] == 200
+            assert request(image, source=WINDOWS_CLIENT)[0] == 404
+            assert b'edition 6' in request(boot, source=WINDOWS_CLIENT)[2]
+            assert request(image, source=WINDOWS_CLIENT, headers={'Range': 'bytes=0-2'})[2] == b'Ins'
+            assert request(image, source=OTHER_CLIENT)[0] == 404
+            assert request(route, tls=tls, headers=form_headers, form={'preset': 'clear'})[0] == 303
+            assert request(image, source=WINDOWS_CLIENT)[0] == 404
+        finally:
+            service.terminate()
+    print('Verified Windows ISO boot from a discovered target without a fixed WinPE address.')
+
+
 def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     crypt = CDLL('libcrypt.so.1').crypt
     crypt.argtypes = (c_char_p, c_char_p)
@@ -234,6 +490,12 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     selections = [('ubuntu-24.04.5', 'user-data'), ('rhel9', 'kickstart.cfg'),
                   (f'rhel9-{rhel_sha}', 'kickstart.cfg')]
     selections += [(f'{distro}-{version}', 'kickstart.cfg') for distro, (version, _) in RPM_REPOSITORIES.items()]
+    status, model, _ = request('/presets', tls=tls, form={
+        'system': 'ubuntu', 'name': 'Ubuntu serveurs', 'version': '24.04.5',
+        'login': 'pxecheck', 'password': 'fixture-long-password', 'confirm': 'fixture-long-password',
+    }, headers=form_headers)
+    assert status == 303 and model.startswith('/presets/')
+    model_id = model.rsplit('/', 1)[-1]
     for offset, (image, file) in enumerate(selections, 1):
         mac = f'02:00:00:00:50:{offset:02x}'
         serial = f'PXE-TEST-{offset}'
@@ -255,7 +517,15 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
         assert request(route, tls=tls, form=selection, headers=auth)[0] == 403
         assert request(route, tls=tls, form={**selection, 'disk': '/dev/vda:WRONG'},
                        headers=form_headers)[0] == 409
-        status, task, _ = request(route, tls=tls, form=selection, headers=form_headers)
+        planned = selection
+        if offset == 1:
+            plan_page = request(route + '?system=ubuntu', tls=tls, headers=auth)[2]
+            assert b'Ubuntu serveurs' in plan_page and b'name="preset"' in plan_page
+            planned = {key: value for key, value in selection.items()
+                       if key not in ('login', 'password', 'password_confirm')}
+            planned.update(preset=model_id, system='ubuntu')
+            assert request(route, tls=tls, form={**planned, 'system': 'rocky'}, headers=form_headers)[0] == 422
+        status, task, _ = request(route, tls=tls, form=planned, headers=form_headers)
         assert status == 303 and task.startswith('/tasks/')
         action = int(task.rsplit('/', 1)[1])
         assert request(route, tls=tls, form=selection, headers=form_headers)[0] == 409
@@ -1080,7 +1350,7 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
                      'packages': {'tasksel': ['ssh-server', 'standard']}, 'apt': {'contrib': True},
                      'finish': {'eject_cdrom': False}}
     preset_list = request('/presets', **secure, headers=admin)[2]
-    assert re.search(rb'modele-guide</a></td><td>[^<]+</td><td>Compatible', preset_list)
+    assert re.search(rb'modele-guide</a></td><td>[^<]+</td><td>Debian guid\xc3\xa9</td>', preset_list)
     inventory = request('/admin/inventaire?' + urlencode({'q': 'SERVER_'}), **secure, headers=admin)[2]
     assert b'server_xyz' in inventory and b'server-xyz' not in inventory
     inventory = request('/admin/inventaire?status=discovered', **secure, headers=admin)[2]
@@ -1163,6 +1433,9 @@ def main(binary):
                         assert request(path, source=OTHER_CLIENT)[0] == 404
                     assert request(f'/pxe/windows/{profile}/case.json', source=WINDOWS_CLIENT)[0] == 404
                 assert request('/pxe/windows/boot.wim', source=WINDOWS_CLIENT)[0] == 404
+                check_model_systems(database, tls, auth, form_headers)
+                check_windows_model(database, tls, auth, form_headers)
+                check_windows_iso_models(public, database, tls, auth, form_headers)
                 check_linux(tls, auth, form_headers, root)
                 check_catalog_selection(database, tls, auth, form_headers)
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)
@@ -1170,6 +1443,7 @@ def main(binary):
                 check_proxmox(root, public, database, tls, auth, form_headers)
             finally:
                 service.terminate()
+        check_scheduled_windows(binary, config, env, database, tls, auth, form_headers)
         print('Authenticated edition selection, distinct WinPE paths and private installation media verified.')
 
 

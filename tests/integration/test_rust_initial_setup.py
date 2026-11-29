@@ -1593,7 +1593,7 @@ def verify_inventory_detail(client, database, authorization):
         return body.decode()
 
     serial = 'FIXTURE-INVENTORY-SERIAL'
-    inventory = {'inventory': {'cpu_model': '<fixture-cpu>', 'memory_kb': 1048576, 'secure_boot': True,
+    inventory = {'inventory': {'cpu_model': '<fixture-cpu>', 'memory_kb': 1048576, 'secure_boot': True, 'boot_mode': 'UEFI',
                               'vendor': 'Fixture', 'product': '<inventory-model>'},
                  'discovery_ip': '192.0.2.15', 'memory_modules': [{'locator': 'DIMM-A1'}],
                  'interfaces': [{'name': 'eth0', 'ipv4': ['192.0.2.15/24']}],
@@ -1605,7 +1605,7 @@ def verify_inventory_detail(client, database, authorization):
               'evidence': {'schema': 1, 'tool': 'smartctl', 'type': 'short', 'status': 'completed',
                            'start_exit_code': 0, 'new_entry': True, 'passed': True}}
     with closing(sqlite3.connect(database)) as db, db:
-        device = db.execute("INSERT INTO machines(mac,hostname,inventory_json,last_seen_at,next_action) VALUES(?,?,?,CURRENT_TIMESTAMP,'reboot')",
+        device = db.execute("INSERT INTO machines(mac,hostname,inventory_json,last_seen_at,next_action,boot_arch) VALUES(?,?,?,CURRENT_TIMESTAMP,'reboot','amd64')",
                             ('02:00:00:00:09:39','fixture-inventory-detail',json.dumps(inventory))).lastrowid
         db.execute("INSERT INTO boot_sessions(machine_id,mac,default_menu,selected_menu,token) VALUES(?,?,'discovery','localboot',?)",
                    (device,'02:00:00:00:09:39','inventory-private-boot-token'))
@@ -1619,6 +1619,9 @@ def verify_inventory_detail(client, database, authorization):
     path = f'/admin/inventaire/{device}'
     assert client.request(path+'/suivi')[0] == 401
     body = request(path)
+    assert f'href="{path}/deploy"' in body
+    systems = request(path+'/deploy')
+    assert f'href="{path}/install"' in systems and f'href="{path}/install/windows"' in systems
     for expected in ('&lt;fixture-cpu&gt;', '1,0 Gio', 'DIMM-A1', '192.0.2.15/24', 'fixture-partition-uuid',
                      'Incomplet', '>B</span>', f'/disktests/{old}', 'localboot', 'Annuler l’instruction'):
         assert expected in body, expected

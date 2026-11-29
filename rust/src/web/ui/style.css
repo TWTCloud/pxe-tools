@@ -393,6 +393,13 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .notification-close { border-color: transparent; }
 .notification-panel :is(.notification-close, .notification-mark) > svg { width: 1.05rem; height: 1.05rem; }
 .notification-actions { flex-wrap: wrap; background: var(--nav-surface); border-bottom: 1px solid var(--line); }
+.notification-actions .button { padding-inline: var(--space-3); }
+.notification-filters { display: flex; gap: var(--space-1); margin-inline-end: auto; }
+.notification-filters .button[aria-pressed="true"] {
+  background: var(--blue-pale);
+  border-color: var(--focus);
+  color: var(--accent-ink);
+}
 .notification-status { margin: 0; padding: var(--space-5); color: var(--muted); }
 .notification-list {
   flex: 1 1 auto;
@@ -412,7 +419,7 @@ body:has(.notification-panel[open]) { overflow: hidden; }
   font-size: .9rem;
   overflow-wrap: anywhere;
 }
-.notification-row + .notification-row { border-top: 1px solid var(--line); }
+.notification-row:not([hidden]) ~ .notification-row:not([hidden]) { border-top: 1px solid var(--line); }
 .notification-row-content { display: grid; gap: var(--space-1); min-width: 0; }
 .notification-row-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--space-1) var(--space-3); width: 100%; }
 .notification-row p { margin: 0; }
@@ -606,6 +613,10 @@ body:has(.notification-panel[open]) { overflow: hidden; }
   overflow: auto;
 }
 .console-main > table { border-collapse: separate; border-spacing: 0; }
+.system-choices { list-style: none; margin: 0; padding: 0; }
+.system-choices li + li { border-top: 1px solid var(--line); }
+.system-choices a { display: block; padding: var(--space-3) var(--space-2); }
+.system-choices a:hover { background: var(--hover-surface); }
 .table-region > table { min-width: 28rem; }
 .console-main > nav { display: flex; flex-wrap: wrap; gap: .72rem; margin: .75rem 0; }
 .console-main > form:not([class]) > button { margin: var(--space-2) var(--space-2) var(--space-2) 0; }
@@ -1432,6 +1443,7 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet {
 
 @media (max-width: 380px) {
   .notification-actions { display: grid; }
+  .notification-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
   .update-message { min-block-size: 3lh; }
 }
 

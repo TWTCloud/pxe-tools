@@ -5,7 +5,7 @@ use super::{
     jobs::json_reply,
     ErrorBox, Reply,
 };
-use crate::apt_updates::{self, State};
+use crate::apt_updates::{self, Phase, State};
 use hyper::StatusCode;
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -79,7 +79,7 @@ pub(super) fn feed(db: &Connection, account: &Account) -> Result<Reply, ErrorBox
 }
 
 fn update(state: &State) -> Option<Notice> {
-    if state.phase.pending() {
+    if state.phase.pending() && !matches!(state.phase, Phase::Queued | Phase::Checking) {
         return None;
     }
     let versions = [
@@ -143,4 +143,31 @@ fn recent(db: &Connection, devices: bool, activity: bool) -> rusqlite::Result<Ve
         })
     })?;
     rows.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previously_available_update_remains_visible_during_a_check() {
+        let mut state = State {
+            phase: Phase::Available,
+            candidates: [("pxe-tools".into(), "0.1.0~beta38".into())].into(),
+            checked_at: 1,
+            ..State::default()
+        };
+        let previous = update(&state).unwrap();
+        for phase in [Phase::Queued, Phase::Checking] {
+            state.phase = phase;
+            let current = update(&state).unwrap();
+            assert_eq!(current.key, previous.key);
+            assert_eq!(current.at, previous.at);
+        }
+        state.phase = Phase::Installing;
+        assert!(update(&state).is_none());
+        state.phase = Phase::UpToDate;
+        state.candidates.clear();
+        assert!(update(&state).is_none());
+    }
 }

@@ -70,6 +70,7 @@ const SIDEBAR: &str =
     "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.5 0v16";
 const SETTINGS_ICON: &str = "M4 6h5m4 0h7M4 12h11m4 0h1M4 18h2m4 0h10M9 4v4m6 2v4m-9 2v4";
 const CHECK: &str = "m5 12 4 4L19 6";
+const ENVELOPE: &str = "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm-1 2 9 6 9-6";
 
 fn brand() -> String {
     format!(
@@ -539,15 +540,19 @@ fn notification_menu(account: &Account) -> String {
 <header class="notification-heading"><h2 id="notifications-heading">Notifications</h2>
 <form method="dialog"><button type="submit" class="button button--quiet notification-close" aria-label="Fermer les notifications" title="Fermer les notifications" autofocus>{}</button></form></header>
 <div class="notification-actions">
+<div class="notification-filters" role="group" aria-label="Filtrer les notifications">
+<button type="button" class="button button--quiet" data-notification-filter="all" aria-pressed="true">Toutes</button>
+<button type="button" class="button button--quiet" data-notification-filter="unread" aria-pressed="false">Non lues</button></div>
 <button type="button" class="button button--quiet" data-notification-refresh>Actualiser</button>
 <button type="button" class="button button--quiet" data-notification-read disabled>Tout marquer comme lu</button></div>
 <p class="notification-status" data-notification-status role="status">Chargement des notifications…</p>
 <ul class="notification-list" data-notification-list></ul>
-<template data-notification-read-icon>{}</template>
+<template data-notification-mark-icons>{}{}</template>
 </dialog></div><span class="notification-announcement" data-notification-announcement role="status"></span>"#,
         icon(BELL),
         icon(CLOSE),
         icon(CHECK),
+        icon(ENVELOPE),
     )
 }
 

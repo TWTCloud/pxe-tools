@@ -177,7 +177,7 @@ pub fn valid_fqdn(value: &str) -> bool {
     value.len() <= 253 && value.contains('.') && value.split('.').all(valid_hostname)
 }
 
-fn valid_email(value: &str) -> bool {
+pub(crate) fn valid_email(value: &str) -> bool {
     value.len() <= 254
         && value.split_once('@').is_some_and(|(local, host)| {
             !local.is_empty()

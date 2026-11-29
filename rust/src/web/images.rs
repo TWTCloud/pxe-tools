@@ -279,7 +279,8 @@ fn windows_media_form(db: &Connection, kind: &str) -> Result<Reply, ErrorBox> {
 <form class="form-stack" method="post" action="{ROUTE}/media?kind={kind}">
 <input type="hidden" name="kind" value="{kind}">
 <div class="field"><label for="windows-source">Nom du fichier sur le serveur ou lien HTTPS Microsoft</label>
-<input id="windows-source" name="source" maxlength="4096" required></div>
+<input id="windows-source" name="source" maxlength="4096" required>
+<small>Sur Microsoft, choisissez la langue, puis copiez l’adresse du bouton de téléchargement. Collez l’adresse complète du fichier ISO dans ce champ.</small></div>
 <div class="field"><label for="windows-sha">Empreinte SHA-256</label>
 <input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" required></div>
 <div class="form-actions"><button>Préparer le média</button></div></form>
@@ -1242,7 +1243,7 @@ fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), Er
             "windows" => write!(
                 html,
                 r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Importer une ISO Windows</a>
-<a class="button button--quiet" href="/presets#windows">Configuration Windows</a></div>"#,
+<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a></div>"#,
             )?,
             "proxmox" => write!(
                 html,

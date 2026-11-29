@@ -234,6 +234,9 @@ if [[ "$variant" == apt ]]; then
     # Exercise the web updater with a signed package that pulls a new Debian dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg
+    if [[ -n "${PXE_GUIDED_ANSIBLE_DEB:-}" ]]; then
+        docker cp "$PXE_GUIDED_ANSIBLE_DEB" "$container:/var/tmp/pxe-tools-ansible.deb"
+    fi
     docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"
     docker exec "$container" python3 /var/tmp/test_apt_console_update.py "${PXE_TEST_APT_VERSION:-0.1.0~guided1}"
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
@@ -437,7 +440,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     for tab in windows proxmox rhel9; do
         [[ "$catalog" == *"role=\"tab\" id=\"catalog-tab-$tab\" aria-controls=\"catalog-panel-$tab\""* ]]
     done
-    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'href="/presets#windows"'*'id="catalog-panel-proxmox"'* ]]
+    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'href="/presets/new/windows"'*'id="catalog-panel-proxmox"'* ]]
     [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'id="catalog-panel-rhel9"'* ]]
     [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
     windows_form=$("${client[@]}" "$route/media?kind=windows-iso")

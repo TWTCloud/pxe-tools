@@ -64,11 +64,12 @@ pub(super) enum Action {
     Register(Option<Bytes>),
     Bulk(super::devices::bulk::Route, Option<Bytes>),
     Images(super::images::Route, Option<Bytes>, Option<String>),
-    Presets(Option<Bytes>),
-    Preset(super::presets::Route, Option<Bytes>),
+    Presets(Option<Bytes>, PathBuf),
+    Preset(super::presets::Route, Option<Bytes>, PathBuf),
     PullPresets,
     Jobs(super::jobs::View),
     Windows(Arc<super::winpe::Editions>, Option<Bytes>),
+    WindowsTarget(i64, Arc<super::winpe::Editions>, Option<Ipv4Addr>, Option<Bytes>),
     Activity(super::activity::View, Arc<crate::monitoring::Catalog>),
     Settings(super::settings::Route, Option<Bytes>),
     ConsolePort(super::console_port::Visit),
@@ -95,7 +96,7 @@ impl Action {
             Self::Devices => DevicesRead,
             Self::Overview(..) => SettingsRead,
             Self::Device(route, form) => route.permission(method, form.as_deref()),
-            Self::Linux(..) => Deploy,
+            Self::Linux(..) | Self::WindowsTarget(..) => Deploy,
             Self::Register(..) => DevicesEdit,
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
@@ -105,12 +106,14 @@ impl Action {
             Self::Presets(..) => select(PresetsRead, PresetsEdit),
             Self::Preset(
                 Preset::New
+                | Preset::NewFor(_)
                 | Preset::Import
                 | Preset::Detail(_)
                 | Preset::Snapshot(_)
                 | Preset::Push(_)
                 | Preset::Duplicate(_)
                 | Preset::Options(_),
+                _,
                 _,
             )
             | Self::PullPresets => PresetsEdit,
@@ -465,6 +468,7 @@ impl Console {
                         repositories,
                         form.as_deref(),
                         &username,
+                        &query,
                     )
                     .ok();
                 }
@@ -482,14 +486,17 @@ impl Console {
                 if let Action::Jobs(view) = &action {
                     return view.serve(&db, &db_path, page).ok();
                 }
+                if let Action::WindowsTarget(id, editions, client, form) = &action {
+                    return super::devices::windows::serve(&db, &db_path, *id, editions, *client, form.as_deref()).ok();
+                }
                 if let Action::Windows(editions, form) = &action {
                     return editions.settings(&db, &db_path, form.as_deref()).ok();
                 }
-                if let Action::Presets(form) = &action {
-                    return super::presets::serve(&db, &db_path, form.as_deref(), page).ok();
+                if let Action::Presets(form, winpe_root) = &action {
+                    return super::presets::serve(&db, &db_path, form.as_deref(), page, &account, winpe_root).ok();
                 }
-                if let Action::Preset(route, form) = &action {
-                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref(), &account)
+                if let Action::Preset(route, form, winpe_root) = &action {
+                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref(), &account, winpe_root)
                         .ok();
                 }
                 if let Action::PullPresets = &action {

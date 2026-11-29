@@ -14,7 +14,7 @@ use crate::{
 use hyper::StatusCode;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, env, fmt::Write};
+use std::{collections::HashMap, fmt::Write};
 
 pub(super) const ROUTE: &str = "/init/options";
 
@@ -172,10 +172,20 @@ pub(super) fn page(
 <label class="check-label"><input type="checkbox" name="ansible" value="on"{}> Activer le module Ansible</label>"#,
         if options.ansible { " checked" } else { "" }
     )?;
-    match (ansible_settings::runtime_status(db)?, env::var("PXE_SERVICE_MANAGER").as_deref()) {
-        ("prêt", _) => html.push_str("<p class=\"muted\">Le module est déjà disponible.</p>"),
-        (_, Ok("systemd")) => html.push_str("<p class=\"muted\">Si le module est absent du serveur, installez-le avec <code>sudo apt install pxe-tools-ansible</code>. L’assistant peut se terminer entre-temps.</p>"),
-        _ => html.push_str("<p class=\"muted\">Ansible exécute vos playbooks après l’installation. Configurez son environnement d’exécution dans le déploiement si nécessaire.</p>"),
+    if crate::apt_updates::enabled() {
+        if crate::apt_updates::module_installed() {
+            html.push_str("<p class=\"muted\">Le module Ansible est installé.</p>");
+        } else {
+            write!(html,
+                r#"<p class="muted">Le module peut être installé pendant ou après la configuration.</p>
+<a href="{}" target="_blank" rel="noopener">Ouvrir l’installation du module Ansible</a>"#,
+                ansible_settings::ROUTE,
+            )?;
+        }
+    } else if ansible_settings::runtime_status(db)? == "prêt" {
+        html.push_str("<p class=\"muted\">Le module est déjà disponible.</p>");
+    } else {
+        html.push_str("<p class=\"muted\">Ansible exécute vos playbooks après l’installation. Configurez son environnement d’exécution dans le déploiement si nécessaire.</p>");
     }
     write!(
         html,

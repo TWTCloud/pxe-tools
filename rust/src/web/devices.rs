@@ -6,6 +6,7 @@ mod diagnostics;
 mod disk_history;
 mod inventory;
 pub(super) mod linux;
+pub(super) mod windows;
 mod removal;
 mod wipe;
 
@@ -90,6 +91,7 @@ pub(super) struct DeviceRoute {
 enum Section {
     Detail,
     Live,
+    DeployChoice,
     Install,
     Status,
     HardwareContext,
@@ -107,6 +109,7 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
     let section = match section {
         "" => Section::Detail,
         "suivi" => Section::Live,
+        "deploy" => Section::DeployChoice,
         "install" => Section::Install,
         "install/advanced" => Section::Advanced(advanced::Route::Form),
         "install-preview" => Section::Advanced(advanced::Route::Review),
@@ -143,8 +146,10 @@ impl DeviceRoute {
                 DevicesDelete
             }
             Section::Detail | Section::Status if form.is_some() => DevicesEdit,
-            Section::Detail | Section::Live | Section::Status | Section::HardwareContext => DevicesRead,
-            Section::Install | Section::Advanced(_) => Deploy,
+            Section::Detail | Section::Live | Section::Status | Section::HardwareContext => {
+                DevicesRead
+            }
+            Section::DeployChoice | Section::Install | Section::Advanced(_) => Deploy,
             Section::Command(Operation::Rescue | Operation::ExitRescue) => Admin,
             Section::Command(_) => Power,
             Section::Ansible(_) => Ansible,
@@ -202,7 +207,7 @@ impl DeviceRoute {
                 Section::Advanced(route) => advanced::submit(route, path, self.id, form, username, can_ansible),
                 Section::Command(operation) => operation.run(path, self.id, form),
                 Section::Ansible(action) => action.run(path, self.id, form),
-                Section::Live | Section::HardwareContext => Ok(plain(
+                Section::Live | Section::DeployChoice | Section::HardwareContext => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Method not allowed\n",
                 )),
@@ -231,6 +236,15 @@ impl DeviceRoute {
             });
         };
         match self.section {
+            Section::DeployChoice => {
+                let base = format!("/admin/inventaire/{}", self.id);
+                let uefi = linux::supports(&device);
+                let mut html = format!(r#"<nav class="page-links"><a href="{base}">Retour à la fiche</a></nav><p>Cible · "#);
+                escape(&mut html, if device.hostname.is_empty() { &device.mac } else { &device.hostname });
+                html.push_str("</p>");
+                html.push_str(&super::presets::system_choices(&base, uefi, uefi && device.arch.as_deref() == Some("amd64"))?);
+                Ok(page(ConsoleSection::Devices, "Programmer une installation", &html))
+            }
             Section::Install => install_form(db, self.id, &device, can_ansible),
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe)),
@@ -321,10 +335,10 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     escape(&mut output, &device.mac);
     output.push_str(r#"</code></p><nav class="device-actions" aria-label="Actions de l’inventaire">"#);
     if account.allows(Permission::Deploy) {
-        write!(output, r#"<a class="button" href="/admin/inventaire/{id}/install">Programmer une installation Debian</a>"#)?;
+        write!(output, r#"<a class="button" href="/admin/inventaire/{id}/deploy">Programmer une installation</a>"#)?;
     }
-    if account.allows(Permission::Deploy) && linux::supports(device) {
-        write!(output, "<a class=\"button button--quiet\" href=\"/admin/inventaire/{id}/install/linux\">Programmer une installation Linux</a>")?;
+    if account.allows(Permission::ActivityRead) {
+        write!(output, r#"<a class="button button--quiet" href="/activity?appareil={id}">Activité</a>"#)?;
     }
     output.push_str(r##"<a class="button button--quiet" href="/admin/inventaire">Retour à l’inventaire</a></nav><nav class="device-sections" aria-label="Sur cette fiche"><a href="#suivi">Suivi</a><a href="#materiel">Matériel</a>"##);
     if !device.inventory.is_null() {
@@ -803,6 +817,7 @@ fn record_plan(
     mut snapshot: Value,
     diagnostic: Option<(i64, i64)>,
 ) -> Result<i64, ErrorBox> {
+    windows::revoke(tx, id)?;
     let token = crate::random_hex::<32>()?;
     tx.execute("INSERT INTO actions(machine_id,type,status,token,created_by) VALUES(?,'install_only','pending',?,?)",
                params![id, token, username])?;

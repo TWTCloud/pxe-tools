@@ -102,6 +102,7 @@ fn repository(value: &str) -> Option<Uri> {
 pub(super) struct Entry {
     pub(super) title: String,
     pub(super) source: Source,
+    pub(super) version: String,
     authority: String,
     kernel: String,
     initrd: String,
@@ -172,6 +173,7 @@ fn ubuntu(
             let base = format!("/netboot/{tag}");
             entries.push(Entry {
                 title: format!("Ubuntu Server {version}"),
+                version: version.clone(),
                 source: Source::Ubuntu(version),
                 authority: authority.to_owned(),
                 kernel: format!("{base}/linux"),
@@ -218,6 +220,7 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
         let base = format!("/netboot/{tag}");
         entries.push(Entry {
             title: format!("{label} {version}"),
+            version: version.clone(),
             source: Source::Rpm { distro, version },
             authority: authority.to_owned(),
             kernel: format!("{base}/linux"),
@@ -323,6 +326,7 @@ pub(super) fn available(
     {
         entries.push(Entry {
             title: format!("Proxmox VE {}", media.version),
+            version: media.version.clone(),
             source: Source::Proxmox(media.version),
             authority: authority.into(),
             kernel: format!("{}/linux", media.base),
@@ -338,6 +342,7 @@ fn rhel_entry(version: &str, authority: &str, base: &str, url: String) -> Entry 
     Entry {
         title: format!("Red Hat Enterprise Linux {version}"),
         arguments: format!("ip=dhcp inst.repo={url}"),
+        version: version.to_owned(),
         source: Source::Rhel9(url),
         authority: authority.to_owned(),
         kernel: format!("{base}/images/pxeboot/vmlinuz"),
