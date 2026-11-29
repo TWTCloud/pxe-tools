@@ -378,10 +378,10 @@ pub(super) fn menu(server: Ipv4Addr, port: u16) -> Reply {
         r#"#!ipxe
 iseq ${{platform}} efi || goto debian
 iseq ${{buildarch}} x86_64 || goto debian
-chain {origin}{BOOT}?mac=${{net0/mac}} || goto debian
-exit
+chain --autofree --replace {origin}{BOOT}?mac=${{net0/mac}} || goto debian
+exit 1
 :debian
-chain {origin}/boot.ipxe?menu=debian || exit
+chain {origin}/boot.ipxe?menu=debian || exit 1
 "#
     ))
 }
