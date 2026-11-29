@@ -1048,56 +1048,73 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 }
 .operation-link svg { width: 1em; height: 1em; }
 .pagination { margin-top: var(--space-4); }
-#catalogue { scroll-margin-top: calc(var(--header-height) + var(--space-4)); }
+#catalogue { min-inline-size: 0; scroll-margin-top: calc(var(--header-height) + var(--space-4)); }
 .images-section-heading { align-items: center; }
 .image-heading-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .image-list { display: grid; gap: var(--space-3); }
-.catalog-tabs:not([hidden]) {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: stretch;
+.catalog-tabs {
+  --catalog-tab-edge: 3rem;
+  --catalog-fade-start: 0px;
+  --catalog-fade-end: 0px;
+  position: relative;
   border-bottom: 1px solid var(--line);
 }
+.catalog-tabs[data-overflow-start] { --catalog-fade-start: var(--catalog-tab-edge); }
+.catalog-tabs[data-overflow-end] { --catalog-fade-end: var(--catalog-tab-edge); }
 .catalog-tab-list {
-  grid-column: 2;
   display: flex;
   align-items: stretch;
   gap: var(--space-1);
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  scroll-snap-type: x mandatory;
+  scroll-padding-inline: var(--catalog-tab-edge);
   scrollbar-width: none;
+  mask-image: linear-gradient(to right, transparent, #000 var(--catalog-fade-start),
+    #000 calc(100% - var(--catalog-fade-end)), transparent);
 }
 .catalog-tab-list::-webkit-scrollbar { display: none; }
 .catalog-tab {
   flex: none;
-  scroll-snap-align: start;
-  border: 1px solid var(--line);
-  border-block-start: 2px solid var(--line);
-  border-block-end: 0;
-  border-radius: var(--radius) var(--radius) 0 0;
-  background: var(--nav-surface);
-  color: var(--ink);
+  max-inline-size: max(7rem, calc(100% - 2 * var(--catalog-tab-edge)));
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
 }
 .catalog-tab > span { min-width: 0; overflow-wrap: anywhere; }
-.catalog-tab[data-clipped] { opacity: 0; pointer-events: none; }
-.catalog-tab:hover { background: var(--blue-pale); color: var(--ink); }
+.catalog-tab:hover { background: transparent; color: var(--ink); }
 .catalog-tab[aria-selected="true"] {
-  border-block-start-color: var(--blue);
-  background: var(--surface);
   color: var(--accent-ink);
+  box-shadow: inset 0 -2px var(--focus);
 }
 .catalog-tab:focus-visible { outline-offset: -3px; }
 .catalog-tab .distro-icon { width: 1.25rem; height: 1.25rem; }
 .catalog-tab-arrow {
-  min-width: var(--control-height);
-  padding-inline: 0;
+  --catalog-arrow-background: linear-gradient(var(--catalog-arrow-direction), rgb(var(--shadow-ink) / .14), transparent);
+  position: absolute;
+  inset-block: 0;
+  z-index: 1;
+  inline-size: var(--catalog-tab-edge);
+  padding-inline: var(--space-2);
+  border: 0;
   border-radius: 0;
-  background: transparent;
-  color: var(--accent-ink);
+  background: var(--catalog-arrow-background);
+  color: var(--muted);
+  backdrop-filter: blur(3px);
+  mask-image: linear-gradient(var(--catalog-arrow-direction), #000 42%, transparent);
 }
-.catalog-tab-arrow:hover { background: var(--blue-pale); color: var(--accent-ink); }
-.catalog-tab-arrow:disabled { background: transparent; color: var(--muted); opacity: .5; }
+.catalog-tab-arrow[data-tab-scroll="-1"] {
+  --catalog-arrow-direction: to right;
+  inset-inline-start: 0;
+  justify-content: flex-start;
+}
+.catalog-tab-arrow[data-tab-scroll="1"] {
+  --catalog-arrow-direction: to left;
+  inset-inline-end: 0;
+  justify-content: flex-end;
+}
+.catalog-tab-arrow:hover { background: var(--catalog-arrow-background); color: var(--ink); }
+.catalog-tab-arrow:focus-visible { outline-offset: -3px; }
 .catalog-tab-arrow[hidden], .catalog-panel[role="tabpanel"] > h3 { display: none; }
 .catalog-table { margin-block: 0; }
 .catalog-table > table {
@@ -1158,9 +1175,6 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
   .catalog-tab .distro-icon { width: 1.125rem; height: 1.125rem; }
   .catalog-submit button { width: 100%; }
   .catalog-media-form .field { flex-basis: 100%; }
-}
-@media (max-width: 22rem) {
-  .catalog-tab { flex-basis: 100%; }
 }
 .image-card { min-width: 0; padding-block: var(--space-4); }
 .image-card > header {
