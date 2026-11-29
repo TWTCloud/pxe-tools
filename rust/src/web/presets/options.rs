@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{enqueue, invalid, not_found, repository_configured, ROUTE};
-use crate::web::{
-    admin::escape,
-    plain,
-    setup::redirect,
-    ui::{page, ConsoleSection},
-    ErrorBox, Reply,
-};
+use crate::web::{admin::escape, plain, setup::redirect, ui::debian_configurator, ErrorBox, Reply};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{Map, Value};
@@ -21,6 +15,7 @@ enum Control {
     List(&'static str),
     Switch,
     Choice(&'static [(&'static str, &'static str)]),
+    RemoteKeys,
 }
 
 use Control::*;
@@ -65,6 +60,7 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
         "mirror",
         "Miroir Debian",
         &[
+            ("mirror_country", "Pays du miroir", Text("manual")),
             ("hostname", "Hôte du miroir", Text("deb.debian.org")),
             ("directory", "Répertoire du miroir", Text("/debian")),
             (
@@ -128,6 +124,11 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
             ),
             ("services_select", "Services APT", List("security, updates")),
             (
+                "disable_services",
+                "Désactiver les services APT additionnels",
+                Switch,
+            ),
+            (
                 "security_host",
                 "Hôte du dépôt de sécurité",
                 Text("security.debian.org"),
@@ -143,6 +144,7 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
                 "Installer GRUB si Debian est le seul système",
                 Switch,
             ),
+            ("bootdev", "Disque de destination de GRUB", Text("default")),
             (
                 "with_other_os",
                 "Autoriser GRUB en présence d’un autre système",
@@ -153,13 +155,44 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
     (
         "finish",
         "Fin de l’installation",
-        &[("eject_cdrom", "Éjecter le média d’installation", Switch)],
+        &[
+            ("eject_cdrom", "Éjecter le média d’installation", Switch),
+            (
+                "reboot",
+                "Signal de redémarrage de l’installateur",
+                Choice(&[
+                    ("note", "Redémarrer automatiquement"),
+                    ("prompt", "Afficher le message avant de redémarrer"),
+                    ("none", "Arrêter après l’installation"),
+                ]),
+            ),
+        ],
+    ),
+    (
+        "post_install",
+        "Clés SSH après installation",
+        &[(
+            "remote_pubkey_urls",
+            "URL HTTPS des clés publiques",
+            RemoteKeys,
+        )],
     ),
 ];
 
 fn display(value: Option<&Value>, control: Control) -> String {
     match value {
         Some(value) if matches!(control, Switch) => crate::php_truthy(value).to_string(),
+        Some(value) if matches!(control, RemoteKeys) => crate::pxe::array_values(value)
+            .filter_map(|key| {
+                key.as_str().or_else(|| key["url"].as_str()).map(|url| {
+                    key["label"]
+                        .as_str()
+                        .filter(|label| !label.is_empty())
+                        .map_or_else(|| url.to_owned(), |label| format!("{url} {label}"))
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
         Some(Value::Array(items)) => items
             .iter()
             .filter_map(Value::as_str)
@@ -170,7 +203,12 @@ fn display(value: Option<&Value>, control: Control) -> String {
     }
 }
 
-fn option(html: &mut String, current: &str, value: &str, label: &str) -> std::fmt::Result {
+pub(in crate::web) fn option(
+    html: &mut String,
+    current: &str,
+    value: &str,
+    label: &str,
+) -> std::fmt::Result {
     let selected = if current == value { " selected" } else { "" };
     html.push_str(r#"<option value=""#);
     escape(html, value);
@@ -193,17 +231,18 @@ fn read(db: &Connection, id: i64) -> Result<Option<Map<String, Value>>, ErrorBox
     }
 }
 
-fn plans(db: &Connection, id: i64) -> rusqlite::Result<(String, String, Value)> {
+fn plans(db: &Connection, id: i64) -> rusqlite::Result<(String, String, String, Value)> {
     db.query_row(
-        "SELECT p.partition_mode,COALESCE(p.partition_custom_json,''),m.inventory_json
+        "SELECT p.partition_mode,COALESCE(p.partition_custom_json,''),
+                COALESCE(NULLIF(p.pre_wipe_mode_json,''),p.pre_wipe_mode,'aucun'),m.inventory_json
          FROM presets p LEFT JOIN machines m ON m.id=p.based_on_machine_id WHERE p.id=?1",
         [id],
         |row| {
             let inventory = row
-                .get::<_, Option<String>>(2)?
+                .get::<_, Option<String>>(3)?
                 .and_then(|raw| serde_json::from_str(&raw).ok())
                 .unwrap_or_default();
-            Ok((row.get(0)?, row.get(1)?, inventory))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, inventory))
         },
     )
 }
@@ -228,9 +267,53 @@ fn plan_text(value: &Value) -> Result<String, serde_json::Error> {
 }
 
 fn validation_error(message: &str) -> Reply {
-    let mut reply = plain(StatusCode::UNPROCESSABLE_ENTITY, "");
-    *reply.body_mut() = crate::web::bytes(format!("{message}\n"));
+    let mut content = String::from(r#"<div class="panel" role="alert"><p>"#);
+    escape(&mut content, message);
+    content.push_str("</p><p>Revenez au formulaire avec le bouton Précédent du navigateur pour reprendre votre saisie.</p></div>");
+    let mut reply = debian_configurator("Réglages Debian à vérifier", &content);
+    *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
     reply
+}
+
+fn config_key(key: &str) -> &str {
+    if key == "mirror_country" {
+        "country"
+    } else {
+        key
+    }
+}
+
+fn wipe_json(raw: &str) -> Result<String, serde_json::Error> {
+    match raw.trim() {
+        "" | "aucun" | "none" | "[]" | "{}" => Ok(String::new()),
+        mode @ ("partial" | "full") => plan_text(&serde_json::json!({"*":mode})),
+        raw => serde_json::from_str(raw)
+            .and_then(|value| plan_text(&value))
+            .or_else(|_| Ok(raw.to_owned())),
+    }
+}
+
+fn remote_keys(input: &str) -> Option<Value> {
+    let mut keys = Vec::new();
+    for line in input.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (url, label) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let uri = url.parse::<hyper::Uri>().ok()?;
+        if uri.scheme_str() != Some("https")
+            || !uri
+                .authority()
+                .is_some_and(|host| !host.as_str().contains('@'))
+            || uri.path() == "/"
+            || !url
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._~/:?=&-+%".contains(&byte))
+            || label.trim().chars().any(char::is_control)
+            || keys.len() >= 16
+        {
+            return None;
+        }
+        keys.push(serde_json::json!({"url":url, "label":label.trim()}));
+    }
+    Some(Value::Array(keys))
 }
 
 pub(super) fn serve(
@@ -238,6 +321,7 @@ pub(super) fn serve(
     path: &Path,
     id: i64,
     form: Option<&[u8]>,
+    can_use_inventory: bool,
 ) -> Result<Reply, ErrorBox> {
     let Some(form) = form else {
         let Some(config) = read(db, id)? else {
@@ -247,18 +331,32 @@ pub(super) fn serve(
             r#"<nav class="page-links"><a href="{ROUTE}/{id}">Retour au modèle</a> · <a href="/settings/ansible">Dépôt Git et Ansible</a></nav>
 <form class="form-stack" method="post" action="{ROUTE}/{id}/options">"#
         );
+        super::debian_fields::render(db, id, &mut html)?;
         for &(group, name, fields) in GROUPS {
             write!(
                 html,
                 r#"<fieldset class="panel"><legend>{name}</legend><div class="panel-grid">"#
             )?;
             for &(key, label, control) in fields {
-                let current = display(config.get(group).and_then(|group| group.get(key)), control);
+                let current = display(
+                    config
+                        .get(group)
+                        .and_then(|group| group.get(config_key(key))),
+                    control,
+                );
                 write!(
                     html,
                     r#"<div class="field"><label for="option-{key}">{label}</label>"#
                 )?;
                 match control {
+                    RemoteKeys => {
+                        write!(
+                            html,
+                            r#"<textarea id="option-{key}" name="{key}" rows="4" maxlength="8192" placeholder="https://example.net/keys.pub Contact technique">"#
+                        )?;
+                        escape(&mut html, &current);
+                        html.push_str("</textarea><small>Une URL par ligne, suivie d’un libellé facultatif.</small>");
+                    }
                     Text(default) | List(default) => {
                         write!(html, r#"<input id="option-{key}" name="{key}" value=""#)?;
                         escape(&mut html, &current);
@@ -289,20 +387,25 @@ pub(super) fn serve(
             }
             html.push_str("</div></fieldset>");
         }
-        let (partition_mode, recipe, _) = plans(db, id)?;
+        let (partition_mode, recipe, pre_wipe, inventory) = plans(db, id)?;
+        if can_use_inventory {
+            inventory_field(db, id, &mut html)?;
+        }
         let recipe = serde_json::from_str::<Value>(&recipe)
             .ok()
             .map(|plan| plan_text(&plan))
             .transpose()?
             .unwrap_or(recipe);
         let network = plan_text(config.get("network").unwrap_or(&Value::Null))?;
-        write!(
-            html,
-            r#"<details class="panel"><summary>Partitionnement et réseau avancés</summary>
-<p>Les modèles d’installation avancée peuvent reprendre les plans JSON exportés par PXE Tools. Vérifiez les disques et les interfaces dans l’inventaire lors de la programmation.</p>
-<div class="field"><label for="option-partition-mode">Partitionnement</label>
-<select id="option-partition-mode" name="partition_mode">"#
+        let constraints = plan_text(
+            config
+                .get("disk_target_constraints")
+                .unwrap_or(&Value::Null),
         )?;
+        let wipe = wipe_json(&pre_wipe)?;
+        html.push_str(r#"<div class="panel form-stack" data-debian-configurator><h2>Stockage et interfaces</h2>
+<div class="field"><label for="option-partition-mode">Partitionnement</label>
+<select id="option-partition-mode" name="partition_mode">"#);
         option(&mut html, &partition_mode, "default", "LVM guidé")?;
         option(
             &mut html,
@@ -310,39 +413,53 @@ pub(super) fn serve(
             "custom",
             "Recette personnalisée",
         )?;
-        html.push_str("</select></div>");
+        html.push_str("</select></div><template>");
+        let suggestions = if can_use_inventory {
+            serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"]})
+        } else {
+            serde_json::json!({})
+        };
+        escape(&mut html, &suggestions.to_string());
+        html.push_str(
+            r#"</template><div data-debian-storage></div><div data-debian-network></div>
+<details><summary>Données JSON du modèle</summary><div class="form-stack">"#,
+        );
         plan_field(
             &mut html,
             "partition_recipe",
-            "Recette des disques (partition_custom_json)",
+            "Recette des disques",
             &recipe,
         )?;
+        plan_field(&mut html, "network_plan", "Plan d’interfaces", &network)?;
         plan_field(
             &mut html,
-            "network_plan",
-            "Plan d’interfaces (advanced_config_json.network)",
-            &network,
+            "disk_constraints",
+            "Numéro de série imposé",
+            &constraints,
         )?;
-        html.push_str("</details>");
+        plan_field(&mut html, "wipe_plan", "Effacement par disque", &wipe)?;
+        html.push_str("</div></details></div>");
         write!(
             html,
-            r#"<p class="muted">Un champ vide utilise le réglage par défaut.</p><div class="form-actions"><button>Enregistrer</button>
+            r#"<div class="form-actions"><button>Enregistrer le modèle</button>
 <a class="button button--quiet" href="{ROUTE}/{id}">Retour au modèle</a></div></form>"#
         )?;
-        return Ok(page(
-            ConsoleSection::Presets,
-            "Réglages de déploiement Debian",
-            &html,
-        ));
+        return Ok(debian_configurator("Réglages de déploiement Debian", &html));
     };
     let mut fields = HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
         if (!matches!(
             name.as_ref(),
-            "partition_mode" | "partition_recipe" | "network_plan"
-        ) && !GROUPS
-            .iter()
-            .any(|(_, _, choices)| choices.iter().any(|(key, _, _)| *key == name)))
+            "partition_mode"
+                | "partition_recipe"
+                | "network_plan"
+                | "disk_constraints"
+                | "wipe_plan"
+                | "based_on_machine_id"
+        ) && !super::debian_fields::accepts(&name)
+            && !GROUPS
+                .iter()
+                .any(|(_, _, choices)| choices.iter().any(|(key, _, _)| *key == name)))
             || fields.insert(name, value).is_some()
         {
             return Ok(invalid());
@@ -360,11 +477,17 @@ pub(super) fn serve(
         return Ok(not_found());
     };
     for &(group, _, choices) in GROUPS {
-        for &(key, _, control) in choices {
-            let Some(value) = fields.get(key).map(|value| value.trim()) else {
+        for &(name, _, control) in choices {
+            let Some(value) = fields.get(name).map(|value| value.trim()) else {
                 continue;
             };
-            if value.len() > 1024 || value.chars().any(char::is_control) {
+            let key = config_key(name);
+            let wide = matches!(control, RemoteKeys);
+            if value.len() > if wide { 8192 } else { 1024 }
+                || value
+                    .chars()
+                    .any(|ch| ch.is_control() && !(wide && matches!(ch, '\r' | '\n')))
+            {
                 return Ok(invalid());
             }
             if display(
@@ -383,46 +506,53 @@ pub(super) fn serve(
                 }
                 continue;
             }
-            let value = match control {
-                List(_) => {
-                    let entries: Vec<_> = value
-                        .split(|c: char| c == ',' || c.is_ascii_whitespace())
-                        .filter(|part| !part.is_empty())
-                        .collect();
-                    if entries.is_empty()
-                        || entries.iter().any(|entry| {
-                            !entry
-                                .as_bytes()
-                                .first()
-                                .is_some_and(u8::is_ascii_alphanumeric)
-                                || !entry.bytes().all(|byte| {
-                                    byte.is_ascii_alphanumeric() || b".+-_@".contains(&byte)
-                                })
-                        })
-                    {
-                        return Ok(invalid());
+            let value =
+                match control {
+                    RemoteKeys => match remote_keys(value) {
+                        Some(keys) => keys,
+                        None => return Ok(validation_error(
+                            "Renseignez des URL HTTPS de clés publiques valides, une par ligne.",
+                        )),
+                    },
+                    List(_) => {
+                        let entries: Vec<_> = value
+                            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                            .filter(|part| !part.is_empty())
+                            .collect();
+                        if entries.is_empty()
+                            || entries.iter().any(|entry| {
+                                !entry
+                                    .as_bytes()
+                                    .first()
+                                    .is_some_and(u8::is_ascii_alphanumeric)
+                                    || !entry.bytes().all(|byte| {
+                                        byte.is_ascii_alphanumeric() || b".+-_@".contains(&byte)
+                                    })
+                            })
+                        {
+                            return Ok(invalid());
+                        }
+                        serde_json::json!(entries)
                     }
-                    serde_json::json!(entries)
-                }
-                Switch => match value.parse::<bool>() {
-                    Ok(value) => Value::Bool(value),
-                    _ => return Ok(invalid()),
-                },
-                Choice(options) if !options.iter().any(|(key, _)| *key == value) => {
-                    return Ok(invalid())
-                }
-                _ => {
-                    if key == "directory"
-                        && (!value.starts_with('/')
-                            || !value.bytes().all(|byte| {
-                                byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)
-                            }))
-                    {
-                        return Ok(invalid());
+                    Switch => match value.parse::<bool>() {
+                        Ok(value) => Value::Bool(value),
+                        _ => return Ok(invalid()),
+                    },
+                    Choice(options) if !options.iter().any(|(key, _)| *key == value) => {
+                        return Ok(invalid())
                     }
-                    Value::String(value.to_owned())
-                }
-            };
+                    _ => {
+                        if key == "directory"
+                            && (!value.starts_with('/')
+                                || !value.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)
+                                }))
+                        {
+                            return Ok(invalid());
+                        }
+                        Value::String(value.to_owned())
+                    }
+                };
             let section = config
                 .entry(group)
                 .or_insert_with(|| Value::Object(Map::new()));
@@ -435,12 +565,55 @@ pub(super) fn serve(
             section.insert(key.to_owned(), value);
         }
     }
+    let mut reference_changed = false;
+    if let Some(reference) = fields.get("based_on_machine_id") {
+        if !can_use_inventory {
+            return Ok(plain(
+                StatusCode::FORBIDDEN,
+                "Le droit de consulter l’inventaire est requis.\n",
+            ));
+        }
+        let current: Option<i64> = tx.query_row(
+            "SELECT based_on_machine_id FROM presets WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let selected = if reference.is_empty() {
+            None
+        } else {
+            let Some(selected) = reference.parse::<i64>().ok().filter(|id| *id > 0) else {
+                return Ok(validation_error("Appareil de référence invalide."));
+            };
+            Some(selected)
+        };
+        if selected != current {
+            if let Some(selected) = selected {
+                let known: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM machines WHERE id=?1 AND inventory_json IS NOT NULL)",
+                    [selected], |row| row.get(0),
+                )?;
+                if !known {
+                    return Ok(validation_error(
+                        "Cet appareil ne dispose plus d’un inventaire de référence.",
+                    ));
+                }
+            }
+            tx.execute(
+                "UPDATE presets SET based_on_machine_id=?2 WHERE id=?1",
+                params![id, selected],
+            )?;
+            reference_changed = true;
+        }
+    }
     let mut partition = None;
     if fields.contains_key("partition_mode")
         || fields.contains_key("partition_recipe")
         || fields.contains_key("network_plan")
+        || fields.contains_key("disk_constraints")
+        || fields.contains_key("wipe_plan")
+        || reference_changed
     {
-        let (mode, raw_recipe, inventory) = plans(&tx, id)?;
+        let (mode, raw_recipe, previous_wipe, inventory) = plans(&tx, id)?;
         let new_mode = fields
             .get("partition_mode")
             .map_or(mode.as_str(), |value| value.as_ref());
@@ -479,28 +652,25 @@ pub(super) fn serve(
         if !matches!(new_mode, "default" | "custom") {
             return Ok(invalid());
         }
-        if new_mode == "default" && mode == "custom" {
-            if network
-                .as_ref()
-                .or_else(|| config.get("network"))
-                .is_some_and(|plan| !plan.is_null())
-            {
-                return Ok(validation_error(
-                    "Effacez le plan réseau avant de revenir au LVM guidé.",
-                ));
-            }
-            config.remove("disk_target_constraints");
-        }
+        let constraints = match read_plan("disk_constraints") {
+            Ok(value) => value,
+            Err(error) => return Ok(validation_error(error)),
+        };
+        let constraint_changes = constraints.as_ref().is_some_and(|next| {
+            next != config
+                .get("disk_target_constraints")
+                .unwrap_or(&Value::Null)
+        });
+        let wiping = match read_plan("wipe_plan") {
+            Ok(value) => value,
+            Err(error) => return Ok(validation_error(error)),
+        };
         if let Some(changed) = network.filter(|new| {
             Some(new) != config.get("network")
                 && !(new.is_null() && !config.contains_key("network"))
         }) {
             if changed.is_null() {
                 config.remove("network");
-            } else if new_mode != "custom" {
-                return Ok(validation_error(
-                    "Le plan d’interfaces s’applique à une recette de partitions personnalisée.",
-                ));
             } else if let Err(error) = crate::preset_import::validate_network(&changed, &inventory)
             {
                 return Ok(validation_error(&error.to_string()));
@@ -508,23 +678,70 @@ pub(super) fn serve(
                 config.insert("network".to_owned(), changed);
             }
         }
-        if new_mode != mode || candidate != &existing {
+        if let Some(network) = config.get("network").filter(|_| reference_changed) {
+            if let Err(error) = crate::preset_import::validate_network(network, &inventory) {
+                return Ok(validation_error(&error.to_string()));
+            }
+        }
+        if new_mode == "default"
+            || constraints.as_ref().is_some_and(|value| {
+                value.is_null() || value.as_object().is_some_and(Map::is_empty)
+            })
+        {
+            config.remove("disk_target_constraints");
+        } else if let Some(constraints) = constraints {
+            config.insert("disk_target_constraints".to_owned(), constraints);
+        }
+        if new_mode != mode || candidate != &existing || constraint_changes || reference_changed {
             let next = if new_mode == "custom" {
-                match crate::preset_import::validated_partition(
+                if let Err(error) = crate::preset_import::validated_partition(
                     candidate,
                     &inventory,
                     config
                         .get("disk_target_constraints")
                         .unwrap_or(&Value::Null),
                 ) {
-                    Ok(plan) => Some(serde_json::to_string(&plan)?),
-                    Err(error) => return Ok(validation_error(&error.to_string())),
+                    return Ok(validation_error(&error.to_string()));
                 }
+                Some(serde_json::to_string(candidate)?)
             } else {
                 None
             };
             partition = Some((new_mode.to_owned(), next));
         }
+        if new_mode == "default" && mode == "custom" {
+            tx.execute(
+                "UPDATE presets SET pre_wipe_mode='aucun',pre_wipe_mode_json=NULL WHERE id=?1",
+                [id],
+            )?;
+        } else if let Some(wiping) = wiping {
+            let previous = wipe_json(&previous_wipe)?;
+            let parsed = serde_json::from_str::<Value>(&previous).unwrap_or_default();
+            if wiping != parsed {
+                let Some(wipe_plan) = wipe_settings(&wiping) else {
+                    return Ok(validation_error(
+                        "Vérifiez les disques et les modes d’effacement avant installation.",
+                    ));
+                };
+                let active = wipe_plan.as_object().is_some_and(|modes| {
+                    modes
+                        .values()
+                        .any(|mode| matches!(mode.as_str(), Some("full" | "partial")))
+                });
+                if active && new_mode != "custom" {
+                    return Ok(validation_error(
+                        "Choisissez une recette personnalisée pour configurer le pré-effacement.",
+                    ));
+                }
+                tx.execute(
+                    "UPDATE presets SET pre_wipe_mode='aucun',pre_wipe_mode_json=?2 WHERE id=?1",
+                    params![id, active.then(|| wipe_plan.to_string())],
+                )?;
+            }
+        }
+    }
+    if let Err(error) = super::debian_fields::save(&tx, id, &fields) {
+        return Ok(validation_error(&error.to_string()));
     }
     let json = Value::Object(config);
     if let Err(error) = crate::preset_import::validate_advanced(&json) {
@@ -552,4 +769,51 @@ pub(super) fn serve(
         StatusCode::SEE_OTHER,
         format!("{ROUTE}/{id}/options"),
     ))
+}
+
+fn wipe_settings(raw: &Value) -> Option<Value> {
+    if raw.is_null() {
+        return Some(Value::Object(Map::new()));
+    }
+    let modes = raw.as_object()?;
+    if modes.len() > 32
+        || modes.iter().any(|(disk, mode)| {
+            (disk != "*" && !crate::preseed::whole_disk(disk))
+                || !matches!(mode.as_str(), Some("none" | "aucun" | "partial" | "full"))
+        })
+    {
+        return None;
+    }
+    Some(raw.clone())
+}
+
+fn inventory_field(db: &Connection, id: i64, html: &mut String) -> Result<(), ErrorBox> {
+    let saved: Option<i64> = db.query_row(
+        "SELECT based_on_machine_id FROM presets WHERE id=?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    let selected = saved.map(|id| id.to_string()).unwrap_or_default();
+    html.push_str(
+        r#"<div class="panel field"><label for="debian-reference">Inventaire de référence</label>
+<select id="debian-reference" name="based_on_machine_id">"#,
+    );
+    option(html, &selected, "", "Modèle générique")?;
+    let mut stmt = db.prepare(
+        "SELECT id,COALESCE(NULLIF(hostname,''),mac) FROM machines
+         WHERE inventory_json IS NOT NULL OR id=?1
+         ORDER BY (id=?1) DESC,last_seen_at DESC,id DESC LIMIT 500",
+    )?;
+    let mut rows = stmt.query([saved])?;
+    let mut found = false;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        found |= saved == Some(id);
+        option(html, &selected, &id.to_string(), &row.get::<_, String>(1)?)?;
+    }
+    if saved.is_some() && !found {
+        option(html, &selected, &selected, "Ancien inventaire indisponible")?;
+    }
+    html.push_str(r#"</select><small>Enregistrez pour charger les suggestions de disques et de cartes réseau de cet inventaire.</small></div>"#);
+    Ok(())
 }

@@ -217,6 +217,16 @@ pub fn serve(
             .and_then(|m| normalize_mac(&m.mac))
             .unwrap_or_default();
         let distro = machine.and_then(machine_codename).unwrap_or(default_distro);
+        let install_image = machine
+            .filter(|_| selected == "install")
+            .and_then(|machine| {
+                let config: Value = serde_json::from_str(machine.config.as_deref()?).ok()?;
+                config["version_full"].as_str()
+                    .filter(|version| version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        && crate::images::safe_netboot_component(version))
+                    .map(|version| format!("debian/{version}"))
+            })
+            .unwrap_or_else(|| distro.to_owned());
         template
             .replace("\\$", "$")
             .replace(
@@ -232,6 +242,7 @@ pub fn serve(
             .replace("$hostname", hostname)
             .replace("$default_distro", default_distro)
             .replace("$distro", distro)
+            .replace("$install_image", &install_image)
             .replace("$default_arch", arch)
             .replace("$proto", proto)
             .replace(
@@ -323,7 +334,7 @@ fn codename(raw: &str) -> Option<&'static str> {
 fn machine_codename(machine: &Machine) -> Option<&'static str> {
     let config: Value =
         serde_json::from_str(machine.config.as_deref().unwrap_or_default()).unwrap_or_default();
-    let name = machine.codename.as_deref().or(config["codename"].as_str());
+    let name = config["codename"].as_str().filter(|name| !name.trim().is_empty()).or(machine.codename.as_deref());
     name.and_then(|name| codename(&name.trim().to_ascii_lowercase()))
         .or_else(
             || match config["version_full"].as_str()?.split('.').next()? {

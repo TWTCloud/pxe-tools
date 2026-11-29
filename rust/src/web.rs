@@ -25,6 +25,7 @@ mod media_upload;
 mod notifications;
 mod onboarding;
 mod overview;
+mod preset_ansible;
 mod presets;
 mod profile;
 mod proxmox;

@@ -1416,6 +1416,99 @@ def verify_guided_install(client, database, authorization):
     print('Rust guided scheduling rejected stale identity and replay, and atomically queued the selected install', flush=True)
 
 
+def verify_debian_configurator(client, database, authorization):
+    def request(path, **kwargs):
+        return client.request(path, authorization=authorization, **kwargs)
+
+    mac = '02:00:00:00:22:19'
+    disk = '/dev/vda'
+    hardware = {
+        'inventory': {'boot_mode': 'BIOS'},
+        'boot_mac': mac,
+        'interfaces': [{'mac': mac}],
+        'disks': [{'name': 'vda', 'serial': 'CONFIGURATOR-FIXTURE', 'size_bytes': 12_000_000_000}],
+    }
+    recipe = {
+        'target_disks': [disk],
+        'disks': [{'path': disk, 'partitions': [
+            {'id': 'bios', 'size_mb': 2, 'fs': 'biosgrub'},
+            {'id': 'boot', 'size_mb': 512, 'fs': 'ext4', 'mount': '/boot'},
+            {'id': 'pv', 'fill': True, 'fs': 'lvm-pv'},
+        ]}],
+        'vgs': [{'name': 'system', 'pvs': ['pv']}],
+        'logical_volumes': [{'name': 'root', 'vg': 'system', 'size_mb': 2048, 'fs': 'ext4', 'mount': '/'}],
+    }
+    scope = {
+        'ansible_repo_url': 'https://github.com/example/fixture.git',
+        'ansible_repo_branch': 'main',
+        'ansible_repo_profile': 'pxe-profile.json',
+        'ansible_playbooks_dir': '/home/ansible/ansible',
+    }
+    runtime = {
+        'checked_at': int(time.time()),
+        'state': 'ready',
+        'profile_fingerprint': sha256('\0'.join(scope.values()).encode()).hexdigest(),
+        'playbooks': ['baseline', 'hardened'],
+    }
+    settings = {**scope, 'ansible_enabled': 'on', 'pxe_enabled': 'on',
+                'ansible_runtime_status': json.dumps(runtime)}
+    with closing(sqlite3.connect(database)) as db, db:
+        before = {key: db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+                  for key in settings}
+        db.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", settings.items())
+        password, = db.execute("SELECT admin_user_pwhash FROM presets WHERE name='Debian <test>'").fetchone()
+        device = db.execute(
+            "INSERT INTO machines(mac,hostname,status,boot_arch,inventory_json) VALUES(?,?,'discovered','amd64',?)",
+            (mac, 'configurator-fixture', json.dumps(hardware)),
+        ).lastrowid
+        model = db.execute(
+            """INSERT INTO presets(name,distro,codename,admin_user_login,admin_user_pwhash,based_on_machine_id)
+               VALUES('Debian configurateur','debian','bookworm','fixture',?,?)""", (password, device),
+        ).lastrowid
+        image = db.execute(
+            """INSERT INTO os_images(distro,version,version_full,codename,arch,extract_method,enabled,status)
+               VALUES('debian','12.14.9','12.14.9','bookworm','amd64','iso_extract',1,'downloaded')""",
+        ).lastrowid
+    try:
+        path = f'/presets/{model}'
+        assert b'data-debian-configurator' in request(path+'/options')[2]
+        options = {'partition_mode': 'custom', 'partition_recipe': json.dumps(recipe),
+                   'disk_constraints': json.dumps({disk: 'CONFIGURATOR-FIXTURE'}),
+                   'mirror_country': 'manual', 'disable_services': 'true'}
+        assert request(path+'/options', form=options)[0] == 303
+        assert b'<option value="baseline"' in request(path)[2]
+        edit = {'_method': 'PUT', 'name': 'Debian configurateur', 'login': 'fixture',
+                'ansible_extra_vars': '{"tier":"base"}'}
+        assert request(path, form={**edit, 'ansible_role': 'outside'})[0] == 422
+        assert request(path, form={**edit, 'ansible_role': 'baseline'})[0] == 303
+        target = f'/admin/inventaire/{device}/install'
+        plan = {'hostname': 'configurator-fixture', 'image': image, 'preset': model,
+                'ansible_mode': 'override', 'ansible_role': 'hardened', 'ansible_extra_vars': '{"tier":"target"}'}
+        preview = request(target+'-preview', form=plan)
+        assert preview[0] == 200 and b'CONFIGURATOR-FIXTURE' in preview[2] and b'hardened' in preview[2], preview
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE settings SET value='changed' WHERE key='ansible_repo_branch'")
+        confirmation = {**ConfirmationInputs(preview[2]).values, 'confirm': 'yes'}
+        assert request(target+'/advanced', form=confirmation)[0] == 422
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE settings SET value='main' WHERE key='ansible_repo_branch'")
+        assert request(target+'/advanced', form=confirmation)[0] == 303
+        with closing(sqlite3.connect(database)) as db:
+            snapshot = json.loads(db.execute("SELECT install_config_json FROM machines WHERE id=?", (device,)).fetchone()[0])
+            assert (snapshot['codename'], snapshot['version_full'], snapshot['ansible_role']) == ('bookworm', '12.14.9', 'hardened')
+            assert json.loads(snapshot['ansible_extra_vars']) == {'tier': 'target'}
+            assert db.execute("SELECT ansible_role FROM presets WHERE id=?", (model,)).fetchone() == ('baseline',)
+            assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type=?", (f'preset:push_github:{model}',)).fetchone() == (1,)
+    finally:
+        with closing(sqlite3.connect(database)) as db, db:
+            for key, original in before.items():
+                if original is None:
+                    db.execute('DELETE FROM settings WHERE key=?', (key,))
+                else:
+                    db.execute('UPDATE settings SET value=? WHERE key=?', (original[0], key))
+    print('Debian model, LVM editor payload and scoped Ansible deployment override verified', flush=True)
+
+
 def verify_disk_diagnostics(client, database, authorization):
     def request(path, **kwargs):
         return client.request(path, authorization=authorization, **kwargs)
@@ -2907,6 +3000,7 @@ def local(binary):
         verify_device_settings(updated, database, authorization)
         verify_guided_install(updated, database, authorization)
         verify_custom_partition_review(updated, database, authorization)
+        verify_debian_configurator(updated, database, authorization)
         verify_bulk_deployment(updated, database, authorization)
         verify_disk_diagnostics(updated, database, authorization)
         verify_inventory_detail(updated, database, authorization)

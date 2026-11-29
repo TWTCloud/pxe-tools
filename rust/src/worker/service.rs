@@ -435,6 +435,7 @@ impl Worker<'_> {
     fn runtime(&self, database: &Path) -> Result<(), ErrorBox> {
         if env::var("PXE_ANSIBLE_MODE").as_deref().unwrap_or("volume") != "volume"
             || env::var_os("PXE_ANSIBLE_RUNTIME").is_some_and(|runtime| !runtime.is_empty())
+            || !setting(&open(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?, "ansible_repo_profile")?.trim().is_empty()
         {
             return self.python("runtime", Some(database), None);
         }

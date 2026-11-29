@@ -489,7 +489,7 @@ impl Console {
                     return super::presets::serve(&db, &db_path, form.as_deref(), page).ok();
                 }
                 if let Action::Preset(route, form) = &action {
-                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref(), account.allows(Permission::Admin))
+                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref(), &account)
                         .ok();
                 }
                 if let Action::PullPresets = &action {
