@@ -137,6 +137,11 @@ impl Assets {
                     "application/octet-stream",
                 )
             }
+            ["pxe", "windows", "media", id, name]
+                if winpe.is_some_and(|editions| editions.allows_stock(id, name)) =>
+            {
+                (self.root.join("media/windows").join(id), PathBuf::from(name), "application/octet-stream")
+            }
             ["pxe", "windows", id, name]
                 if winpe.is_some_and(|editions| editions.allows_asset(id, name)) =>
             {

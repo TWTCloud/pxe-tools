@@ -224,7 +224,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         (control/'control').write_text(CONTROL.format(
             version=version, package_name=package_name, architecture=architecture,
             grub_dependencies=GRUB_DEPENDENCIES[architecture],
-            guided_dependencies='default-dbus-system-bus | dbus-system-bus, ' if rust_guided else '',
+            guided_dependencies='default-dbus-system-bus | dbus-system-bus, wimtools, ' if rust_guided else '',
             nginx_dependency='' if rust_guided else 'nginx, ',
             php_dependencies='' if rust_guided else PHP_DEPENDENCIES,
             shim_dependency='shim-signed, ' if architecture == 'amd64' else '',

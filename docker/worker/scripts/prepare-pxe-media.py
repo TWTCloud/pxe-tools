@@ -34,6 +34,7 @@ def load(name, filename):
 
 native = load("native_media", "validate-native-runtime.py")
 windows = load("windows_media", "cache-windows-image.py")
+windows_netboot = load("windows_netboot", "windows-netboot.py")
 SHA256 = windows.SHA256
 CHUNK = 1024 * 1024
 MAX_MEDIA = 64 * 1024**3
@@ -93,7 +94,7 @@ def copy_bounded(source, destination, limit, report=None):
     return written
 
 
-def download(url, target, hosts, progress=None):
+def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA):
     for _ in range(6):
         parsed = urlsplit(url)
         if (len(url) > 4096 or parsed.scheme != "https" or not parsed.hostname
@@ -113,7 +114,7 @@ def download(url, target, hosts, progress=None):
             if response.status != 200:
                 raise MediaError("La source HTTPS ne fournit pas le média demandé.")
             length = response.getheader("Content-Length")
-            if length is not None and (not length.isdecimal() or int(length) > MAX_MEDIA):
+            if length is not None and (not length.isdecimal() or int(length) > limit):
                 raise MediaError("La taille annoncée du média dépasse la limite de préparation.")
             length = int(length) if length is not None else None
             report = None
@@ -130,7 +131,7 @@ def download(url, target, hosts, progress=None):
                         progress(percent)
 
             with target.open("xb") as destination:
-                size = copy_bounded(response, destination, MAX_MEDIA, report)
+                size = copy_bounded(response, destination, limit, report)
             if not size or length is not None and size != length:
                 raise MediaError("Le téléchargement du média est incomplet.")
             return target
@@ -408,9 +409,14 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
         rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" else None
         if rhel is not None and (rhel / ".pxe-media.json").is_file():
             return "DVD RHEL déjà préparé dans le cache PXE."
-        if kind == "windows-iso" and (cache / f"iso-{sha}.json").is_file():
-            data = windows.extract(None, sha, cache)
-            return f"Image Windows déjà en cache · {data['install_image']} · SHA-256 {data['install_sha256']}"
+        windows_stock = directory(root, "media/windows") / sha if kind == "windows-iso" else None
+        no_winpe = cache / f"iso-{sha}.no-winpe"
+        if windows_stock is not None:
+            if windows_netboot.ready(windows_stock, sha):
+                return "Média Windows x64 déjà prêt · WinPE partagé et éditions détectées."
+            if no_winpe.is_file():
+                data = windows.extract(None, sha, cache)
+                return f"Image Windows déjà en cache · {data['install_image']} · SHA-256 {data['install_sha256']}"
         name = {"windows-wim": "install.wim", "windows-esd": "install.esd"}.get(kind)
         if name and (cache / sha / name).is_file() and windows.fingerprint(cache / sha / name) == sha:
             return f"Image Windows déjà en cache · {name} · SHA-256 {sha}"
@@ -444,9 +450,15 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
             return prepare_rhel(source, stage, rhel)
         if profile_path is not None:
             return publish_winpe(source, stage, cache, profile_path, sha)
-        if kind == "windows-iso":
+        if windows_stock is not None:
             data = windows.extract(source, sha, cache)
-            return f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']}"
+            result = windows_netboot.prepare(
+                source, data, stage, windows_stock, download, windows.fingerprint, MediaError,
+            )
+            if result is not None:
+                return result
+            no_winpe.touch()
+            return f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']} · Aucun WinPE dans l’ISO."
         assert name is not None
         prepare_image(source, stage, cache, name, sha)
         return f"Image Windows préparée · {name} · SHA-256 {sha}"

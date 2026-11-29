@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod stock;
+
 use super::{
     admin::escape,
     bytes, plain,
@@ -22,6 +24,7 @@ use std::{
 
 pub(super) const PREFIX: &str = "/pxe/windows/";
 pub(super) const BOOT: &str = "/pxe/windows/boot.ipxe";
+pub(super) const STOCK: &str = "/pxe/windows/media/";
 pub(super) const SETTINGS: &str = "/settings/windows";
 pub(super) const FILES: [&str; 4] = ["wimboot", "BCD", "boot.sdi", "boot.wim"];
 const SELECTION: &str = "winpe_edition";
@@ -56,13 +59,14 @@ pub(super) enum Editions {
 
 impl Editions {
     pub(super) fn load(root: &Path) -> Result<Self, ErrorBox> {
-        let entries = match fs::read_dir(root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::Legacy),
+        let legacy = root.join("winpe/amd64");
+        let entries = match fs::read_dir(&legacy) {
+            Ok(entries) => Some(entries),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
         let mut editions = Vec::new();
-        for entry in entries {
+        for entry in entries.into_iter().flatten() {
             let entry = entry?;
             let name = entry.file_name();
             let Some(id) = name
@@ -127,6 +131,16 @@ impl Editions {
                 installation_image: media.install_image,
             });
         }
+        for media in stock::collection(root) {
+            for image in media.editions {
+                editions.push(Edition {
+                    id: format!("iso:{}:{}", media.iso_sha256, image.index),
+                    label: image.label,
+                    image_index: image.index,
+                    installation_image: Some(media.install_image.clone()),
+                });
+            }
+        }
         if editions.is_empty() {
             return Ok(Self::Legacy);
         }
@@ -141,6 +155,13 @@ impl Editions {
     pub(super) fn allows_asset(&self, id: &str, asset: &str) -> bool {
         matches!(self, Self::Imported(editions) if editions.iter().any(|edition| {
             edition.id == id && (FILES.contains(&asset) || edition.installation_image.as_deref() == Some(asset))
+        }))
+    }
+
+    pub(super) fn allows_stock(&self, identifier: &str, asset: &str) -> bool {
+        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| {
+            crate::deployment_model::windows_iso_edition(&edition.id).is_some_and(|(source, _)| source == identifier)
+                && (matches!(asset, "wimboot" | "boot.wim") || edition.installation_image.as_deref() == Some(asset))
         }))
     }
 
@@ -278,12 +299,17 @@ pub(super) fn logs_request(path: &str) -> bool {
 }
 
 fn prepared_media(directory: &Path) -> Result<PreparedMedia, ErrorBox> {
+    read_manifest(&directory.join("case.json"))
+}
+
+fn read_manifest<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ErrorBox> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(directory.join("case.json"))?;
-    if !file.metadata()?.is_file() {
-        return Err("Le manifeste Windows doit être un fichier ordinaire".into());
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MANIFEST_LIMIT {
+        return Err("Le manifeste Windows est invalide ou trop volumineux".into());
     }
     let mut data = Vec::new();
     file.take(MANIFEST_LIMIT + 1).read_to_end(&mut data)?;
@@ -331,6 +357,19 @@ chain {origin}/boot.ipxe?menu=debian || exit
 
 pub(super) fn script(server: Ipv4Addr, port: u16, edition: Option<&str>) -> Reply {
     let origin = origin(server, port);
+    if let Some((media, index)) = edition.and_then(crate::deployment_model::windows_iso_edition) {
+        return response(format!(
+            r#"#!ipxe
+iseq ${{platform}} efi || exit
+iseq ${{buildarch}} x86_64 || exit
+set base {origin}{STOCK}{media}/
+echo Windows edition {index}
+kernel ${{base}}wimboot || exit
+initrd --name boot.wim ${{base}}boot.wim || exit
+boot
+"#
+        ));
+    }
     let base = match edition {
         Some(id) => format!("{origin}{PREFIX}{id}/"),
         None => format!("{origin}{PREFIX}"),

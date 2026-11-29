@@ -539,7 +539,7 @@ async fn connection<S>(
 }
 
 async fn windows_editions(site: &Site) -> Arc<winpe::Editions> {
-    let root = site.assets.winpe_root();
+    let root = site.assets.http_root().to_owned();
     Arc::new(
         task::spawn_blocking(move || {
             winpe::Editions::load(&root).unwrap_or_else(|error| {
@@ -871,7 +871,7 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Preset(route, form, site.assets.winpe_root()),
+                admin::Action::Preset(route, form, site.assets.http_root().to_owned()),
             )
             .await;
     }
@@ -1166,7 +1166,7 @@ async fn dispatch(
             (certificates::ACME_ROUTE, None) => {
                 return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n")
             }
-            (presets::ROUTE, form) => admin::Action::Presets(form, site.assets.winpe_root()),
+            (presets::ROUTE, form) => admin::Action::Presets(form, site.assets.http_root().to_owned()),
             (winpe::SETTINGS, form) => admin::Action::Windows(windows_editions(site).await, form),
             _ => unreachable!("matched settings path"),
         };

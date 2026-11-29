@@ -298,6 +298,51 @@ def check_windows_model(database, tls, auth, form_headers):
     assert b'/pxe/windows/windows11-professional/' in request(BOOT, source=WINDOWS_CLIENT)[2]
 
 
+def check_windows_iso_models(public, database, tls, auth, form_headers):
+    digest = '7' * 64
+    folder = public / 'media' / 'windows' / digest
+    folder.mkdir(parents=True)
+    contents = {'wimboot': b'wimboot sample', 'boot.wim': b'Stock WinPE sample', 'install.wim': b'Installation sample'}
+    for name, raw in contents.items():
+        (folder / name).write_bytes(raw)
+    (folder / 'media.json').write_text(json.dumps({
+        'iso_sha256': digest, 'arch': 'amd64', 'install_image': 'install.wim',
+        'install_sha256': sha256(contents['install.wim']).hexdigest(), 'install_size': len(contents['install.wim']),
+        'boot_sha256': sha256(contents['boot.wim']).hexdigest(), 'boot_size': len(contents['boot.wim']),
+        'wimboot_size': len(contents['wimboot']),
+        'editions': [{'index': 1, 'id': 'Core', 'label': 'Windows 11 Famille'},
+                     {'index': 6, 'id': 'Professional', 'label': 'Windows 11 Professionnel'}],
+    }))
+    chooser = request('/presets/new/windows', tls=tls, headers=auth)[2]
+    for index, label in [(1, 'Famille'), (6, 'Professionnel')]:
+        reference = f'iso:{digest}:{index}'
+        assert reference.encode() in chooser
+        status, location, _ = request('/presets', tls=tls, headers=form_headers, form={
+            'system': 'windows', 'name': f'ISO {label}', 'version': reference,
+        })
+        assert status == 303
+        payload = json.loads(request(location + '.json', tls=tls, headers=auth)[2])
+        assert payload['version_full'] == reference
+        model = int(location.rsplit('/', 1)[-1])
+    mac = '02:00:00:00:45:02'
+    inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT, 'inventory': {'boot_mode': 'UEFI'}}
+    with sqlite3.connect(database) as db:
+        device = db.execute("""INSERT INTO machines(mac,status,boot_arch,inventory_json)
+                               VALUES (?,'discovered','amd64',?) RETURNING id""",
+                            (mac, json.dumps(inventory))).fetchone()[0]
+    route = f'/admin/inventaire/{device}/install/windows'
+    assert request(route, tls=tls, headers=form_headers, form={'preset': model})[0] == 303
+    boot = BOOT + '?' + urlencode({'mac': mac})
+    answer = request(boot, source=WINDOWS_CLIENT)[2]
+    assert f'/pxe/windows/media/{digest}/'.encode() in answer and b'edition 6' in answer
+    image = f'/pxe/windows/media/{digest}/install.wim'
+    assert request(image, source=WINDOWS_CLIENT, headers={'Range': 'bytes=0-2'})[2] == b'Ins'
+    assert request(image, source=OTHER_CLIENT)[0] == 404
+    assert request(f'/pxe/windows/media/{digest}/media.json', source=WINDOWS_CLIENT)[0] == 404
+    assert request(SETTINGS, tls=tls, form={'edition': 'windows11-professional'}, headers=form_headers)[0] == 303
+    print('Verified two ISO editions in the Windows model editor and shared WinPE/image access.')
+
+
 def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     crypt = CDLL('libcrypt.so.1').crypt
     crypt.argtypes = (c_char_p, c_char_p)
@@ -1250,6 +1295,7 @@ def main(binary):
                 assert request('/pxe/windows/boot.wim', source=WINDOWS_CLIENT)[0] == 404
                 check_model_systems(database, tls, auth, form_headers)
                 check_windows_model(database, tls, auth, form_headers)
+                check_windows_iso_models(public, database, tls, auth, form_headers)
                 check_linux(tls, auth, form_headers, root)
                 check_catalog_selection(database, tls, auth, form_headers)
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)

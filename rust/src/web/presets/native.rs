@@ -78,8 +78,8 @@ pub(super) fn form(
     if system == "windows" {
         let editions = editions(root);
         if version.is_empty() && !editions.is_imported() {
-            return Ok(r#"<section class="panel"><p>Préparez une édition WinPE pour créer un modèle Windows.</p>
-<a class="button" href="/settings/images/media?kind=winpe">Ouvrir les images Windows</a></section>"#.into());
+            return Ok(r#"<section class="panel"><p>Importez une ISO Windows x64 ou une archive WinPE pour créer un modèle Windows.</p>
+<a class="button" href="/settings/images/media?kind=windows-iso">Ouvrir les images Windows</a></section>"#.into());
         }
         html.push_str(r#"<div class="field"><label for="preset-version">Édition Windows</label><select id="preset-version" name="version" required><option value="">Choisir une édition</option>"#);
         editions.write_options(&mut html, version)?;
