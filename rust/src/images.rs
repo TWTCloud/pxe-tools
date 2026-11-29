@@ -292,7 +292,7 @@ fn last_rescue_image(db: &Connection, image: &Image, http: &Path) -> Result<bool
     if base
         && image.enabled
         && image.status == "downloaded"
-        && !crate::alpine::menus_ready(db)?
+        && !crate::alpine::menus_ready(db, http)?
         && image.key.available(http)?
     {
         let mut replacements = db.prepare(
