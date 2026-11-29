@@ -999,7 +999,8 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     assert b'/console-assets/debian.svg' in images and b'/console-assets/ubuntu.svg' in images
     assert b'/settings/images/media?kind=windows-iso' in images and b'Confirmer la suppression' in images
     windows_media = request('/settings/images/media?kind=windows-iso', **secure, headers=admin)[2]
-    assert b'<option value="windows-iso" selected>' in windows_media
+    assert b'<input name="kind" type="hidden" value="windows-iso">' in windows_media
+    assert b'type="file" accept=".iso"' in windows_media and b'DVD RHEL' not in windows_media
     assert request(network, **private)[0] == 404
     assert request(network, **secure)[0] == 401
     assert request('/init/network?from=settings', **secure, headers=admin)[:2] == (302, network)
