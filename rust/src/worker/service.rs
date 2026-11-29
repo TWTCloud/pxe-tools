@@ -257,13 +257,13 @@ fn next_init(db: &Connection, vault_locked: bool) -> rusqlite::Result<Option<(i6
              SELECT 1 FROM init_jobs WHERE job_type IN ('bootstrap:generate_mok','bootstrap:regen_mok')
                AND status IN ('pending','running')
          ))
-         AND NOT (job_type='bootstrap:build_grub' AND EXISTS(
+         AND NOT (job_type IN ('bootstrap:build_grub',?6) AND EXISTS(
              SELECT 1 FROM init_jobs WHERE job_type='bootstrap:generate_mok' AND status IN ('pending','running')
          ))
          AND NOT (job_type=?5 AND EXISTS(
              SELECT 1 FROM init_jobs WHERE job_type=?4 AND status IN ('pending','running')
          )) ORDER BY id LIMIT 1",
-        params![vault_locked, catalog_blocked, schedule::AUTO_CATALOG, crate::alpine::JOB, crate::web::ACTIVATE_PXE],
+        params![vault_locked, catalog_blocked, schedule::AUTO_CATALOG, crate::alpine::JOB, crate::web::ACTIVATE_PXE, bootstrap::APPLY_NETWORK],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()
 }

@@ -16,6 +16,7 @@ use std::{
 };
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
+pub(crate) const APPLY_NETWORK: &str = "bootstrap:apply_pxe_network";
 
 const JOBS: &[(&str, &str, Option<&str>)] = &[
     (
@@ -24,6 +25,7 @@ const JOBS: &[(&str, &str, Option<&str>)] = &[
         None,
     ),
     ("bootstrap:generate_mok", "bootstrap-generate-mok.sh", None),
+    (APPLY_NETWORK, "bootstrap-apply-network.sh", None),
     (
         "bootstrap:download_images",
         "bootstrap-download-images.sh",
@@ -217,9 +219,12 @@ fn finish(
         tx.execute(
             "INSERT INTO settings(key,value)
              SELECT 'alpine_boot_menus_version',?2 FROM init_jobs
-             WHERE id=?1 AND job_type='bootstrap:render_templates'
+             WHERE id=?1 AND (job_type='bootstrap:render_templates'
+                 OR (job_type=?3 AND EXISTS(
+                     SELECT 1 FROM settings WHERE key='pxe_enabled' AND value='on'
+                 )))
              ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
-            params![id, crate::alpine::version()],
+            params![id, crate::alpine::version(), APPLY_NETWORK],
         )?;
         let prepared = tx.query_row(
             "SELECT job_type=?2 FROM init_jobs WHERE id=?1",

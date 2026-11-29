@@ -923,6 +923,76 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
+  const panel = document.querySelector('[data-network-job]');
+  if (!panel || !['pending', 'running'].includes(panel.dataset.networkState)) return;
+  const reconnect = panel.querySelector('[data-network-reconnect]');
+  const progress = panel.querySelector('[data-network-progress]');
+  const phases = new Map([...panel.querySelectorAll('[data-network-phase]')]
+    .map(element => [element.dataset.networkPhase, element]));
+
+  async function refresh() {
+    try {
+      if (!document.hidden) {
+        const response = await fetch(panel.dataset.networkJob, {
+          cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000),
+        });
+        if (!response.ok || response.redirected) throw new Error();
+        const { status } = await response.json();
+        const phase = phases.has(status) ? status : 'failed';
+        if (phase !== panel.dataset.networkState) {
+          phases.get(panel.dataset.networkState).hidden = true;
+          phases.get(phase).hidden = false;
+          panel.dataset.networkState = phase;
+        }
+        reconnect.hidden = true;
+        if (!['pending', 'running'].includes(phase)) {
+          progress.hidden = true;
+          return;
+        }
+      }
+    } catch {
+      reconnect.hidden = false;
+    }
+    setTimeout(refresh, 2500);
+  }
+
+  refresh();
+})();
+
+(() => {
+  const journal = document.querySelector('[data-job-journal]');
+  const tools = journal?.querySelector('[data-journal-tools]');
+  if (!tools) return;
+  const sizes = [80, 90, 100, 115, 130, 150];
+  const key = 'pxe-journal-text-size';
+  const buttons = [...tools.querySelectorAll('[data-journal-step]')];
+  const output = tools.querySelector('[data-journal-size]');
+  let index = 2;
+  try {
+    const saved = sizes.indexOf(Number(localStorage.getItem(key)));
+    if (saved >= 0) index = saved;
+  } catch { /* Keep the default in this tab. */ }
+
+  function render() {
+    journal.dataset.journalZoom = String(sizes[index]);
+    output.value = sizes[index] + ' %';
+    buttons[0].disabled = index === 0;
+    buttons[1].disabled = index === sizes.length - 1;
+  }
+
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      index += Number(button.dataset.journalStep);
+      render();
+      if (button.disabled) buttons.find(control => !control.disabled).focus();
+      try { localStorage.setItem(key, String(sizes[index])); } catch { /* Optional preference. */ }
+    });
+  }
+  render();
+  tools.hidden = false;
+})();
+
+(() => {
   const panel = document.querySelector('[data-rhel-job]');
   if (!panel) return;
 

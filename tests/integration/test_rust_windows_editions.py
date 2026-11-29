@@ -1301,22 +1301,57 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
         values = dict(db.execute('SELECT key,value FROM settings'))
         assert values['pxe_enabled'] == 'on' and values['dhcp_proxy_enabled'] == 'on'
         assert values['dhcp_proxy_netmask'] == '255.255.255.128' and values['pxe_subnet'] == '10.77.0.0/24'
-        jobs = json.loads(values['appliance_last_job_ids'])
-        assert [db.execute('SELECT job_type FROM init_jobs WHERE id=?', [job]).fetchone()[0] for job in jobs] == [
-            'bootstrap:build_grub', 'bootstrap:render_templates', 'bootstrap:restart_dnsmasq',
-        ]
+        job, = json.loads(values['appliance_last_job_ids'])
+        assert db.execute('SELECT job_type,status FROM init_jobs WHERE id=?', [job]).fetchone() == (
+            'bootstrap:apply_pxe_network', 'pending',
+        )
+    job_page = f'/jobs/{job}'
+    pending = request(network, **secure, headers=admin)[2]
+    assert b'data-network-state="pending"' in pending and f'data-network-job="{job_page}/status"'.encode() in pending
+    assert 'Réglages enregistrés'.encode() in pending and b'Suivre la t' not in pending
+    assert request(network, **secure, form={'role': 'console'}, headers=admin)[0] == 409
+    def network_notices(route):
+        code, _, payload = request('/admin/notifications', **secure, headers=admin)
+        assert code == 200
+        return [item for item in json.loads(payload) if item['href'] == route]
+
+    queued, = network_notices(job_page)
+    assert queued['title'] == 'Application du réseau PXE en attente'
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE init_jobs SET status='running',started_at=CURRENT_TIMESTAMP WHERE id=?", [job])
+    running, = network_notices(job_page)
+    assert running['key'] == queued['key'] and running['title'] == 'Application du réseau PXE en cours'
+    with sqlite3.connect(database) as db:
+        db.execute("""UPDATE init_jobs SET status='success',ended_at=CURRENT_TIMESTAMP,
+                     log='<fixture-network-log>' WHERE id=?""", [job])
+    notices = network_notices(job_page)
+    assert {item['title'] for item in notices} == {'Application du réseau PXE demandée', 'Réglages réseau appliqués'}
+    assert len({item['key'] for item in notices}) == 2
+    assert b'data-network-state="success"' in request(network, **secure, headers=admin)[2]
+    journal = request(job_page, **secure, headers=admin)[2]
+    assert b'&lt;fixture-network-log&gt;' in journal and b'data-job-journal' in journal
+    assert b'data-journal-step="-1"' in journal and b'data-journal-step="1"' in journal
     assert b'PXE avec proxy DHCP' in request('/overview', **secure, headers=admin)[2]
     assert b'value="10.77.0.0/25"' in request(network, **secure, headers=admin)[2]
     assert request(network, **secure, form={'role': 'console'}, headers=admin)[:2] == (303, network)
     with sqlite3.connect(database) as db:
         values = dict(db.execute('SELECT key,value FROM settings'))
         assert values['pxe_enabled'] == 'off' and values['pxe_ip'] == LAN
-        assert len(json.loads(values['appliance_last_job_ids'])) == 1
+        failed_job, = json.loads(values['appliance_last_job_ids'])
+        db.execute("""UPDATE init_jobs SET status='failed',ended_at=CURRENT_TIMESTAMP,
+                     log='Échec de l’application du réseau PXE · Application et vérification des services réseau'
+                     WHERE id=?""", [failed_job])
         preset = db.execute(
             """INSERT INTO presets(name,distro,codename,admin_user_login,admin_user_pwhash,advanced_config_json)
                VALUES('modèle-source','debian','trixie','setup','fixture-hash',?) RETURNING id""",
             [json.dumps({'apt': {'non_free': True}, 'packages': {'pkgsel_include': []}})],
         ).fetchone()[0]
+    assert b'data-network-state="failed"' in request(network, **secure, headers=admin)[2]
+    failure_page = f'/jobs/{failed_job}'
+    failure = request(failure_page, **secure, headers=admin)[2]
+    assert b'job-journal" data-job-journal open' in failure
+    assert 'Échec de l’application du réseau PXE · Application et vérification'.encode() in failure
+    assert any(item['tone'] == 'error' for item in network_notices(failure_page))
     source = f'/presets/{preset}'
     options, copier = source+'/options', source+'/duplicate'
     assert b'name="keymap"' in request(options, **secure, headers=admin)[2]
