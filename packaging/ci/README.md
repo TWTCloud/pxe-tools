@@ -1,5 +1,10 @@
 # Publication APT par Worker
 
+Avant chaque publication, ouvrir la console de la version candidate et contrôler
+visuellement les écrans concernés sur ordinateur et sur mobile, en thèmes clair
+et sombre. Vérifier aussi les états qui modifient la mise en page, comme un
+téléchargement en cours, un message d’erreur ou une confirmation ouverte.
+
 Pour chaque version APT, ajouter les notes du socle et du module Ansible
 dans `packaging/changelogs/`, au format Debian et sous le nom
 `PAQUET_VERSION_changelog`. Le premier en-tête donne le nom et la version

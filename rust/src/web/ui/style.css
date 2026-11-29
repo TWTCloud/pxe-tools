@@ -1049,6 +1049,8 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .operation-link svg { width: 1em; height: 1em; }
 .pagination { margin-top: var(--space-4); }
 #catalogue { scroll-margin-top: calc(var(--header-height) + var(--space-4)); }
+.images-section-heading { align-items: center; }
+.image-heading-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .image-list { display: grid; gap: var(--space-3); }
 .catalog-tabs:not([hidden]) {
   display: grid;
@@ -1153,17 +1155,34 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   .catalog-submit button { width: 100%; }
   .catalog-media-form .field { flex-basis: 100%; }
 }
-.image-card > header, .image-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+.image-card { min-width: 0; padding-block: var(--space-4); }
+.image-card > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
   gap: var(--space-2) var(--space-4);
 }
-.image-card > header .record-meta { margin-top: var(--space-1); }
-.image-name { display: flex; align-items: center; gap: var(--space-3); margin: 0; text-wrap: wrap; }
-:is(.distro-icon, .image-name .nav-icon) { flex: none; width: 1.75rem; height: 1.75rem; object-fit: contain; }
-.image-name .nav-icon { color: var(--muted); }
+.image-identity {
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+}
+.image-identity .record-meta { margin-top: var(--space-1); overflow-wrap: anywhere; }
+.image-name { margin: 0; font-size: 1.05rem; text-wrap: wrap; overflow-wrap: anywhere; }
+.image-card-status { justify-self: end; }
+:is(.distro-icon, .image-identity .nav-icon) { flex: none; width: 1.75rem; height: 1.75rem; object-fit: contain; }
+.image-card--service .nav-icon { color: var(--accent-ink); }
+.image-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
 .windows-mark {
   display: block;
   overflow: hidden;
@@ -1176,12 +1195,19 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   height: auto;
   transform: translate(-13.4%, -33.168%);
 }
-.image-card > p { margin: var(--space-2) 0 var(--space-4); color: var(--muted); }
-.image-card > p:last-child { margin-bottom: 0; }
-.image-actions { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--line); }
 .image-protection { flex-basis: 100%; max-width: 66ch; margin: 0; }
-.image-delete { margin: 0; padding: var(--space-2) var(--space-3); }
-.image-delete > form p { margin: var(--space-2) 0; }
+.image-delete { max-width: 100%; margin: 0; padding: 0; border-color: var(--control-border); }
+.image-delete > summary {
+  min-height: calc(var(--control-height) - 2px);
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius);
+  font-size: .9375rem;
+}
+.image-delete > summary:hover { background: var(--canvas); }
+.image-delete > form { padding: var(--space-3); border-block-start: 1px solid var(--line); }
+.image-delete > form p { margin: 0 0 var(--space-3); }
 .image-progress { display: flex; align-items: center; gap: var(--space-2); font-variant-numeric: tabular-nums; }
 .image-progress { margin-top: var(--space-3); }
 .image-progress progress { flex: 1; min-width: 0; max-width: 24rem; accent-color: var(--blue); }
@@ -1625,6 +1651,13 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet {
   .panel-grid, .filter-form:not(.inventory-filters), .inventory-filters { grid-template-columns: minmax(0, 1fr); }
   .filter-form .form-actions > :is(button, .button) { flex: 1 1 auto; }
   .activity-row { grid-template-columns: minmax(0, 1fr); padding-inline: var(--space-4); }
-  .image-actions { align-items: flex-start; }
-  .image-card .form-actions > :is(button, .button, form) { max-width: 100%; }
+  .images-section-heading, .image-actions, .image-actions > .form-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .image-heading-actions { display: grid; }
+  .image-heading-actions > :is(.button, button), .image-actions button { width: 100%; }
+  .image-card > header { grid-template-columns: minmax(0, 1fr); }
+  .image-card-status { justify-self: start; margin-inline-start: calc(1.75rem + var(--space-2)); }
+  .catalog-submit { position: static; }
 }
