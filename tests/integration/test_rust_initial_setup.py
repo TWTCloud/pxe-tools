@@ -644,6 +644,8 @@ def verify_image_console(client, database, authorization, http_root):
         return client.request(endpoint+suffix, form=form, authorization=authorization, **kwargs)
 
     with closing(sqlite3.connect(database)) as db, db:
+        assert db.execute("UPDATE init_jobs SET status='success' "
+                          "WHERE job_type='bootstrap:refresh_catalog_v2' AND status='pending'").rowcount == 1
         db.executemany("""INSERT INTO catalog_entries(id,distro,version_full,arch,extract_method)
                           VALUES(?,?,?,?,?)""", [(9001,'debian','13.0-console','arm64','direct'),
                                                  (9002,'other','1.0-console','amd64','direct')])
@@ -668,7 +670,8 @@ def verify_image_console(client, database, authorization, http_root):
     for _ in range(2):
         assert action('/refresh', form={})[:2] == (303, endpoint+'#catalogue')
     with closing(sqlite3.connect(database)) as db, db:
-        job, = db.execute("SELECT id FROM init_jobs WHERE job_type='bootstrap:refresh_catalog_v2'").fetchall()
+        job, = db.execute("SELECT id FROM init_jobs WHERE job_type='bootstrap:refresh_catalog_v2' "
+                          "AND status='pending'").fetchall()
         assert json.loads(db.execute("SELECT value FROM settings WHERE key='catalog_job_ids'").fetchone()[0]) == list(job)
         image, = db.execute("UPDATE os_images SET status='downloading',progress_percent=61 "
                             "WHERE version_full='13.0-console' RETURNING id").fetchone()

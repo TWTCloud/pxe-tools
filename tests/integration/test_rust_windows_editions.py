@@ -192,13 +192,13 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
-        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/settings/windows"'),
+        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets#windows"'),
         'proxmox': (b'<form method="post" action="/settings/images/proxmox"', b'href="https://www.proxmox.com/"'),
         'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
     }.items():
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
         panel = page.split(f'<section id="catalog-panel-{distro}"'.encode(), 1)[1].split(b'</section>', 1)[0]
-        assert all(action in panel for action in actions)
+        assert all(action in panel for action in actions), distro
     for asset in ('windows-11.png', 'red-hat-enterprise-linux.png'):
         path = '/console-assets/' + asset
         assert path.encode() in page
