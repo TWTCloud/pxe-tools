@@ -909,14 +909,15 @@ def check_lan(binary, root, tls, env):
             assert b'name="role" value="proxy" checked' in network_page
             assert b'Ajouter PXE au DHCP existant' in network_page
             assert b'Votre DHCP continue' in network_page
-            assert b'<option value="" selected disabled>' in network_page
+            assert 'Réseaux desservis'.encode() in network_page
             for address in (LAN, LAN_CLIENT):
-                assert f'<option value="lo|{address}">'.encode() in network_page
+                assert re.search(rb'type="checkbox" name="network_address_\d+" value="lo\|'
+                                 + re.escape(address.encode()) + rb'">', network_page)
             assert b'lo|127.0.0.1' not in network_page
             plan = {'role':'proxy', 'pxe_interface':'lo', 'pxe_ip':LAN, 'pxe_subnet':'10.77.0.0/24'}
-            assert request('/init/network', **secure, form={**plan, 'network_address': 'other|10.77.0.1'},
+            assert request('/init/network', **secure, form={**plan, 'network_address_0': 'other|10.77.0.1'},
                            headers=admin)[0] == 422
-            detected = {'role': 'proxy', 'network_address': f'lo|{LAN}', 'pxe_ip': 'invalid'}
+            detected = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'pxe_ip': 'invalid'}
             assert request('/init/network', **secure, form=detected, headers=admin)[:2] == (303,'/init/options')
             with sqlite3.connect(runtime/'install.sqlite') as db:
                 values = dict(db.execute('SELECT key,value FROM settings'))
@@ -925,10 +926,10 @@ def check_lan(binary, root, tls, env):
                 }
                 assert values.get('pxe_enabled') != 'on' and values.get('dhcp_proxy_enabled') != 'on'
             _, resumed_network = wizard_page('/init/network', 'Réseau', headers=admin)
-            assert f'<option value="lo|{LAN}" selected>'.encode() in resumed_network
+            assert f'value="lo|{LAN}" checked>'.encode() in resumed_network
             assert request('/init/network', **secure, form=plan, headers=admin)[:2] == (303,'/init/options')
             _, manual_network = wizard_page('/init/network', 'Réseau', headers=admin)
-            assert b'<option value="" selected>Saisie manuelle</option>' in manual_network
+            assert f'value="lo|{LAN}" checked>'.encode() not in manual_network
             assert b'<details open><summary>Saisir les' in manual_network
             _, options = wizard_page('/init/options', 'Options', headers=admin)
             assert 'Stockage des ISO'.encode() in options
