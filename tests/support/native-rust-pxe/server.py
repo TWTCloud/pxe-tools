@@ -171,7 +171,7 @@ def schedule_through_console(db, machine, config):
         response = subprocess.check_output(
             ["curl", "--silent", "--show-error", "--max-time", "20", "--cacert", "/fixture-data/rust-cert.pem",
              "--header", f"Origin: https://{PXE_IP}",
-             "--user", "fixture-admin:fixture-login-password", "--write-out", "\n%{http_code}\n%{redirect_url}",
+             "--user", "fixture-admin:fixture-login-password", "--write-out", "\n%{http_code}\n%header{location}",
              *encoded, f"https://{PXE_IP}{path}"], text=True,
         )
         body, status, location = response.rsplit("\n", 2)
@@ -187,9 +187,9 @@ def schedule_through_console(db, machine, config):
     if review is None or PLAYBOOK not in preview:
         raise RuntimeError("The review did not include the selected playbook and confirmation")
     _, location = submit(target + "/advanced", {**form, "review": review[1], "confirm": "yes"}, 303)
-    action = re.fullmatch(fr"https://{re.escape(PXE_IP)}/tasks/([0-9]+)", location)
+    action = re.fullmatch(r"/tasks/([0-9]+)", location.strip())
     if not action:
-        raise RuntimeError("The deployment did not redirect to the scheduled task")
+        raise RuntimeError(f"The deployment did not redirect to the scheduled task: {location!r}")
     raw, = db.execute("SELECT install_config_json FROM machines WHERE id=?", (machine,)).fetchone()
     snapshot = json.loads(raw)
     if (snapshot["ansible_role"] != PLAYBOOK or json.loads(snapshot["ansible_extra_vars"]) != PLAYBOOK_VARS
