@@ -235,19 +235,26 @@ def main():
     command('systemctl', 'is-active', '--quiet', 'dbus.socket')
 
     code, page = request(MODULE)
-    assert code == 200 and 's’installe automatiquement'.encode() in page
-    assert b'name="action" value="install-ansible"' not in page
+    assert code == 200 and 'Non installé'.encode() in page
+    assert b'name="action" value="install-ansible"' in page
+    assert b'name="ansible_enabled"' not in page and b'name="target_user"' not in page
+    assert b'name="vault_password"' not in page
+    assert b'type="checkbox" name="preset_git_enabled"' in page
     assert request(ROUTE, MODULE_ACTION, authenticate=False)[0] == 401
     assert request(ROUTE, MODULE_ACTION, origin='https://example.invalid')[0] == 403
     assert request(MODULE, ACTIVATE_MODULE, authenticate=False)[0] == 401
     assert request(MODULE, ACTIVATE_MODULE, origin='https://example.invalid')[0] == 403
-    assert request(MODULE, ACTIVATE_MODULE)[0] == 303
+    assert request(MODULE, ACTIVATE_MODULE)[0] == 409
+    assert request(MODULE, {'section': 'git', 'repo_branch': 'main'})[0] == 303
+    assert request(MODULE, {'section': 'git', 'target_user': 'fixture'})[0] == 422
+    assert request(MODULE + '/vault-unlock', {'vault_password': 'fixture'})[0] == 409
+    assert request(ROUTE, MODULE_ACTION)[0] == 303
     wait_for('unavailable')
     code, page = request(ROUTE)
     assert code == 200 and 'dépôt APT signé'.encode() in page
     assert b'data-update-package="pxe-tools-ansible">' in page
     assert 'href="/settings/ansible">Paramètres du module</a>'.encode() in page
-    assert 'Consulter le résultat de la dernière tentative'.encode() in request(MODULE)[1]
+    assert 'Voir la dernière tentative'.encode() in request(MODULE)[1]
     with sqlite3.connect(db_path) as db:
         assert db.execute("SELECT value FROM settings WHERE key='ansible_enabled'").fetchone() == ('off',)
 
@@ -340,21 +347,23 @@ def main():
         with sqlite3.connect(db_path) as db:
             fixture = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','running')").lastrowid
         try:
-            assert request(MODULE, ACTIVATE_MODULE)[0] == 303
+            assert request(ROUTE, MODULE_ACTION)[0] == 303
             wait_for('busy', timeout=180)
-            assert 'Consulter le résultat de la dernière tentative'.encode() in request(MODULE)[1]
+            assert 'Voir la dernière tentative'.encode() in request(MODULE)[1]
         finally:
             with sqlite3.connect(db_path) as db:
                 db.execute('DELETE FROM init_jobs WHERE id=?', [fixture])
         worker = ('systemctl', 'show', 'pxe-tools-worker.service', '--property=InvocationID', '--value')
         previous = command(*worker, capture_output=True, text=True).stdout
-        assert request(MODULE, ACTIVATE_MODULE)[0] == 303
+        assert request(ROUTE, MODULE_ACTION)[0] == 303
         wait_for('installed', timeout=240)
         result = json.loads(request(ROUTE + '/status')[1])
         assert result['message'] == 'Le module Ansible est installé.'
         assert not result['available'] and result['installed']['pxe-tools-ansible'] == current
         assert result['installed']['pxe-tools'] == target
-        assert 's’installe automatiquement'.encode() not in request(MODULE)[1]
+        assert b'name="action" value="install-ansible"' not in request(MODULE)[1]
+        assert b'name="ansible_enabled" value="on">' in request(MODULE)[1]
+        assert request(MODULE, ACTIVATE_MODULE)[0] == 303
         assert b'name="ansible_enabled" value="on" checked' in request(MODULE)[1]
         assert request(MODULE, {})[0] == 303
         assert request(MODULE, ACTIVATE_MODULE)[0] == 303

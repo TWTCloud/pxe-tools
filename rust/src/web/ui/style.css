@@ -157,7 +157,11 @@ button:is(:disabled, [aria-disabled="true"]) { background: var(--control-disable
 .button--danger { border-color: var(--danger); background: var(--surface); color: var(--danger); }
 .button--danger:hover { background: var(--danger-bg); color: var(--danger); }
 form p, fieldset p { margin: var(--space-4) 0; }
-.check-label { display: flex; align-items: flex-start; gap: var(--space-2); }
+.check-label { display: flex; align-items: flex-start; gap: var(--space-3); }
+.check-label[hidden] { display: none; }
+.check-label > input:is([type="checkbox"], [type="radio"]) {
+  margin-block-start: max(0px, calc((1lh - 1.125rem) / 2));
+}
 .permission-form { margin-top: var(--space-4); }
 .permission-fields { display: grid; gap: var(--space-2); margin: 0; }
 .permission-fields:disabled .check-label, .permission-inheritance { color: var(--muted); }

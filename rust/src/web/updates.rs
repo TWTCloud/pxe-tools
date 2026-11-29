@@ -103,6 +103,7 @@ pub(super) fn serve(
             if apt_updates::module_installed() {
                 return Ok(redirect(StatusCode::SEE_OTHER, super::ansible_settings::ROUTE));
             }
+            super::onboarding::store(&tx, "ansible_enabled", "off")?;
             state.queue_module_install(false);
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;

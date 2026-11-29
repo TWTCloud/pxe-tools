@@ -541,11 +541,11 @@ pub(in crate::web) fn serve(
         }
         html.push_str(r#"</select></label>
 <p>WinPE vérifiera le numéro de série avant d’effacer le disque sélectionné.</p>
-<label><input type="checkbox" name="confirm" value="yes"> Confirmer l’effacement de ce disque</label></fieldset>
+<label class="check-label"><input type="checkbox" name="confirm" value="yes"> Confirmer l’effacement de ce disque</label></fieldset>
 <fieldset hidden disabled data-winpe-setup><legend>Configuration initiale de Windows</legend>
-<label><input type="radio" name="setup_mode" value="interactive" checked> Laisser l’assistant Windows configurer le poste</label>
+<label class="check-label"><input type="radio" name="setup_mode" value="interactive" checked> Laisser l’assistant Windows configurer le poste</label>
 <p>L’utilisateur choisira ses réglages et son compte sur le poste au premier démarrage.</p>
-<label><input type="radio" name="setup_mode" value="unattended"> Configurer Windows automatiquement</label>
+<label class="check-label"><input type="radio" name="setup_mode" value="unattended"> Configurer Windows automatiquement</label>
 <p>Windows créera le compte administrateur local et présentera l’écran de connexion.</p>
 <fieldset hidden disabled data-winpe-account><legend>Compte local et poste</legend>
 <label>Identifiant <input name="username" type="text" autocomplete="off" maxlength="20" pattern="[A-Za-z0-9._\-]{1,20}"></label>

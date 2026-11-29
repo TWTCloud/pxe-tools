@@ -175,7 +175,7 @@ fn form(
     }
     html.push_str(r#"<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128"></label>
 <label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"></label></fieldset>
-<p><label><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE UEFI</label></p>
+<p><label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE UEFI</label></p>
 <button>Programmer l’installation</button></form>"#);
     Ok(page(ConsoleSection::Devices, &title, &html))
 }

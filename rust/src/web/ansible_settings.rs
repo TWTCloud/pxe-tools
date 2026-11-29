@@ -38,19 +38,27 @@ pub(super) enum Activation {
 pub(super) const APT_BUSY: &str =
     "Une opération APT est en cours. Attendez sa fin, puis enregistrez à nouveau.";
 
+const MODULE_REQUIRED: &str = "Installez le module Ansible avant de configurer son exécution.";
+
+pub(super) fn module_available(db: &Connection) -> Result<bool, ErrorBox> {
+    if apt_updates::enabled() {
+        let state = apt_updates::State::read(db)?;
+        return Ok(apt_updates::module_installed() && !state.installing_module());
+    }
+    Ok(runtime_status(db)? == "prêt")
+}
+
 pub(super) fn configure_activation(db: &Connection, enabled: bool) -> Result<Activation, ErrorBox> {
     if apt_updates::enabled() {
         let mut state = apt_updates::State::read(db)?;
-        if state.activating_module() {
+        if state.installing_module() && state.activate_module {
             return Ok(if enabled {
                 Activation::Installing
             } else {
                 Activation::Busy
             });
         }
-        if enabled
-            && (!apt_updates::module_installed() || (state.install_module && state.phase.pending()))
-        {
+        if enabled && (!apt_updates::module_installed() || state.installing_module()) {
             if state.phase.pending() {
                 return Ok(Activation::Busy);
             }
@@ -87,6 +95,9 @@ pub(super) fn serve(
         }
     }
     if vault {
+        if !module_available(db)? {
+            return render(db, None, Some(MODULE_REQUIRED));
+        }
         let Some(password) = fields.get("vault_password").filter(|value| {
             fields.len() == 1 && (1..=1024).contains(&value.len()) && !value.contains('\0')
         }) else {
@@ -102,30 +113,31 @@ pub(super) fn serve(
     }
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (values, secret) = match settings(&tx, &fields)? {
+    let group = match fields.remove("section").as_deref() {
+        Some("git") => "git",
+        Some("module") => "module",
+        None => "",
+        _ => return Ok(invalid("Section de réglages invalide\n")),
+    };
+    if group != "git" && !module_available(&tx)? {
+        tx.rollback()?;
+        return render(&db, None, Some(MODULE_REQUIRED));
+    }
+    let mutation = if group == "git" {
+        git_settings(&tx, &fields)?
+    } else {
+        settings(&tx, &fields, group == "module")?
+    };
+    let (values, secret) = match mutation {
         Ok(settings) => settings,
         Err(message) => return Ok(invalid(message)),
     };
-    let mut installing = false;
     for (key, value) in values {
-        if key == "ansible_enabled" {
-            match configure_activation(&tx, value == "on")? {
-                Activation::Saved => {}
-                Activation::Installing => installing = true,
-                Activation::Busy => {
-                    tx.rollback()?;
-                    return render(&db, None, Some(APT_BUSY));
-                }
-            }
-        } else {
-            store(&tx, key, &value)?;
-        }
+        store(&tx, key, &value)?;
     }
     tx.commit()?;
     if let Some(secret) = secret {
         render(&db, Some(&secret), None)
-    } else if installing {
-        Ok(redirect(StatusCode::SEE_OTHER, super::updates::ROUTE))
     } else {
         Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
     }
@@ -136,93 +148,165 @@ fn render(
     issued: Option<&str>,
     feedback: Option<&str>,
 ) -> Result<Reply, ErrorBox> {
-    let apt = apt_updates::enabled()
-        .then(|| apt_updates::State::read(db))
-        .transpose()?;
-    let installing = apt
-        .as_ref()
-        .is_some_and(apt_updates::State::activating_module);
-    let checked = if installing || setting(db, "ansible_enabled")? == "on" {
-        " checked"
-    } else {
-        ""
-    };
-    let mut html = format!(
-        r#"<p><a href="/settings">Paramètres PXE</a></p><p>État du module · {}</p>"#,
-        runtime_status(db)?
+    let mut html = String::from(
+        r#"<nav class="page-links"><a href="/settings">Paramètres PXE</a></nav>
+<div class="panel-stack"><section class="panel panel--form" aria-labelledby="ansible-module-heading">
+<h2 id="ansible-module-heading">Module d’exécution</h2>"#,
     );
     if let Some(message) = feedback {
         html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
         escape(&mut html, message);
         html.push_str("</p>");
     }
-    if let Some(state) = apt.filter(|_| installing || !apt_updates::module_installed()) {
+    let installed = module_available(db)?;
+    if installed {
+        super::ui::status_badge(&mut html, "success", "Installé");
+        render_module(db, &mut html, issued)?;
+    } else if apt_updates::enabled() {
+        let state = apt_updates::State::read(db)?;
         let updates = super::updates::ROUTE;
-        if state.phase.pending() {
+        if state.installing_module() {
+            super::ui::status_badge(&mut html, "running", "Installation en cours");
             write!(
                 html,
-                r#"<p><a href="{updates}">Suivre l’opération APT en cours</a></p>"#
+                r#"<div class="form-actions permission-form"><a class="button button--quiet" href="{updates}">Suivre l’installation</a></div>"#
             )?;
         } else {
-            if state.install_module && state.activate_module {
+            super::ui::status_badge(&mut html, "neutral", "Non installé");
+            if state.phase.pending() {
                 write!(
                     html,
-                    r#"<p><a href="{updates}">Consulter le résultat de la dernière tentative</a></p>"#
+                    r#"<p>Une opération APT est en cours.</p><div class="form-actions"><a class="button button--quiet" href="{updates}">Suivre l’opération</a></div>"#
                 )?;
+            } else {
+                write!(
+                    html,
+                    r#"<form class="form-actions permission-form" method="post" action="{updates}">
+<button name="action" value="install-ansible">Installer le module Ansible</button>"#
+                )?;
+                if state.install_module {
+                    write!(
+                        html,
+                        r#"<a class="button button--quiet" href="{updates}">Voir la dernière tentative</a>"#
+                    )?;
+                }
+                html.push_str("</form>");
             }
-            html.push_str(r#"<p class="muted">Le module s’installe automatiquement quand vous l’activez et enregistrez.</p>"#);
         }
+    } else {
+        super::ui::status_badge(&mut html, "neutral", "Environnement indisponible");
+        html.push_str(
+            "<p>Préparez l’environnement Ansible de ce déploiement avant d’activer le module.</p>",
+        );
     }
-    write!(html,
-        r#"<form method="post" action="{ROUTE}"><p><label><input type="checkbox" name="ansible_enabled" value="on"{checked}> Activer le module</label></p>"#,
-    )?;
-    let git_enabled = crate::worker::schedule::git_sync_enabled(db)?;
-    write!(html, r#"<p><label for="preset-git-enabled">Synchronisation des modèles Git</label>
-<select id="preset-git-enabled" name="preset_git_enabled"><option value="off"{}>Désactivée</option><option value="on"{}>Activée</option></select></p>"#,
-        if !git_enabled { " selected" } else { "" },
-        if git_enabled { " selected" } else { "" },
-    )?;
-    for (label, field, key, fallback) in [
-        (
-            "Utilisateur technique",
-            "target_user",
-            "ansible_target_user",
-            "ansible",
-        ),
-        ("Dépôt Git (facultatif)", "repo_url", "ansible_repo_url", ""),
-        ("Branche", "repo_branch", "ansible_repo_branch", "main"),
-        (
-            "Manifeste JSON du profil",
-            "repo_profile",
-            "ansible_repo_profile",
-            "",
-        ),
-        (
-            "Répertoire des playbooks",
-            "playbooks_dir",
-            "ansible_playbooks_dir",
-            DEFAULT_WORKDIR,
-        ),
-        (
-            "Identifiant GitHub",
-            "github_push_user",
-            "github_push_user",
-            "",
-        ),
-    ] {
-        html.push_str(&format!(
-            r#"<p><label>{label} <input name="{field}" value=""#
-        ));
-        escape(&mut html, &with_default(db, key, fallback)?);
-        html.push_str(r#""></label></p>"#);
+    html.push_str("</section>");
+    render_git(db, &mut html)?;
+    if installed {
+        let pending = if vault_dir().join("unlock").is_file() {
+            "Déverrouillage en attente"
+        } else {
+            "En attente d’un mot de passe"
+        };
+        write!(
+            html,
+            r#"<section class="panel panel--form"><h2>Vault Ansible</h2><p>{pending}</p>
+<form class="form-stack" method="post" action="{VAULT}"><div class="field"><label for="vault-password">Mot de passe pour la prochaine exécution</label>
+<input id="vault-password" type="password" name="vault_password" autocomplete="off" maxlength="1024" required></div>
+<div class="form-actions"><button>Déverrouiller</button></div></form></section>"#
+        )?;
     }
+    html.push_str("</div>");
+    let mut reply = page(ConsoleSection::Ansible, "Module Ansible", &html);
+    if feedback.is_some() {
+        *reply.status_mut() = StatusCode::CONFLICT;
+    }
+    Ok(reply)
+}
+
+fn render_git(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
+    let enabled = crate::worker::schedule::git_sync_enabled(db)?;
+    let checked = if enabled { " checked" } else { "" };
+    write!(
+        html,
+        r#"<section class="panel panel--form" aria-labelledby="git-settings-heading">
+<h2 id="git-settings-heading">Synchronisation des modèles Git</h2>
+<form class="form-stack" method="post" action="{ROUTE}"><input type="hidden" name="section" value="git">
+<label class="check-label"><input type="checkbox" name="preset_git_enabled" value="on"{checked}> Synchroniser les modèles avec Git</label>"#
+    )?;
+    text_fields(
+        db,
+        html,
+        &[
+            ("URL du dépôt Git", "repo_url", "ansible_repo_url", ""),
+            ("Branche", "repo_branch", "ansible_repo_branch", "main"),
+            (
+                "Manifeste JSON du profil",
+                "repo_profile",
+                "ansible_repo_profile",
+                "",
+            ),
+            (
+                "Identifiant GitHub",
+                "github_push_user",
+                "github_push_user",
+                "",
+            ),
+        ],
+    )?;
+    let token = !setting(db, "github_push_token")?.is_empty();
+    write!(
+        html,
+        r#"<div class="field"><label for="git-token">Jeton GitHub</label>
+<input id="git-token" type="password" name="github_push_token" autocomplete="new-password" placeholder="{}"></div>"#,
+        if token {
+            "Jeton enregistré"
+        } else {
+            "Facultatif"
+        }
+    )?;
+    if token {
+        html.push_str(r#"<label class="check-label"><input type="checkbox" name="github_push_token_clear" value="1"> Supprimer le jeton enregistré</label>"#);
+    }
+    html.push_str(r#"<div class="form-actions"><button>Enregistrer les réglages Git</button></div></form></section>"#);
+    Ok(())
+}
+
+fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Result<(), ErrorBox> {
+    let checked = if setting(db, "ansible_enabled")? == "on" {
+        " checked"
+    } else {
+        ""
+    };
+    write!(
+        html,
+        r#"<form class="form-stack permission-form" method="post" action="{ROUTE}"><input type="hidden" name="section" value="module">
+<label class="check-label"><input type="checkbox" name="ansible_enabled" value="on"{checked}> Activer le module</label>"#
+    )?;
+    text_fields(
+        db,
+        html,
+        &[
+            (
+                "Utilisateur technique",
+                "target_user",
+                "ansible_target_user",
+                "ansible",
+            ),
+            (
+                "Répertoire des playbooks",
+                "playbooks_dir",
+                "ansible_playbooks_dir",
+                DEFAULT_WORKDIR,
+            ),
+        ],
+    )?;
     match super::preset_ansible::Choices::read(db)? {
         super::preset_ansible::Choices::Local => {}
-        super::preset_ansible::Choices::Pending => html.push_str("<p>Profil Git à vérifier. Synchronisez le dépôt depuis les modèles d’installation.</p>"),
+        super::preset_ansible::Choices::Pending => html.push_str("<small>Profil Git à vérifier. Synchronisez le dépôt depuis les modèles d’installation.</small>"),
         super::preset_ansible::Choices::Profile(roles) => {
-            html.push_str("<p>Playbooks autorisés par le profil · ");
-            escape(&mut html, &roles.join(", "));
-            html.push_str("</p>");
+            html.push_str("<small>Playbooks autorisés par le profil · ");
+            escape(html, &roles.join(", "));
+            html.push_str("</small>");
         }
     }
     let key_path = env::var_os("PXE_ANSIBLE_HOME")
@@ -239,66 +323,70 @@ fn render(
             }
         }
     }
-    html.push_str(r#"<p><label>Clé publique SSH <textarea name="ssh_pubkey">"#);
-    escape(&mut html, &public_key);
-    html.push_str("</textarea></label></p>");
+    html.push_str(r#"<div class="field"><label for="ansible-ssh-key">Clé publique SSH</label><textarea id="ansible-ssh-key" name="ssh_pubkey">"#);
+    escape(html, &public_key);
     let key_installed = if key_path.is_file() {
         "présente sur le worker"
     } else {
         "indisponible sur le worker"
     };
-    html.push_str(&format!("<p>Clé privée SSH · {key_installed}</p>"));
+    write!(
+        html,
+        "</textarea><small>Clé privée SSH · {key_installed}</small></div>"
+    )?;
     if !setting(db, "ansible_ssh_privkey")?.is_empty() {
-        html.push_str(r#"<p><label><input type="checkbox" name="ssh_privkey_clear" value="1"> Supprimer l’ancienne clé privée enregistrée en base</label></p>"#);
+        html.push_str(r#"<label class="check-label"><input type="checkbox" name="ssh_privkey_clear" value="1"> Supprimer l’ancienne clé privée enregistrée en base</label>"#);
     }
-    let token = if setting(db, "github_push_token")?.is_empty() {
-        "absent"
-    } else {
-        "enregistré"
-    };
     let webhook = if setting(db, "ansible_repo_webhook_enabled")? == "on" {
         " checked"
     } else {
         ""
     };
-    let webhook_secret = if setting(db, "ansible_repo_webhook_secret")?.is_empty() {
-        "absent"
-    } else {
-        "enregistré"
-    };
-    if let Some(secret) = issued {
-        html.push_str("<p>Copiez le nouveau secret du webhook GitHub <code id=\"webhook-secret\">");
-        escape(&mut html, secret);
-        html.push_str("</code></p>");
-    }
-    let pending = if vault_dir().join("unlock").is_file() {
-        "Déverrouillage en attente"
-    } else {
-        "En attente d’un mot de passe"
-    };
-    html.push_str(&format!(
-        r#"<p>Jeton GitHub · {token}</p>
-<p><label>Remplacer le jeton GitHub <input type="password" name="github_push_token" autocomplete="new-password"></label></p>
-<p><label><input type="checkbox" name="github_push_token_clear" value="1"> Supprimer le jeton enregistré</label></p>
-<h2>Webhook GitHub</h2>
-<p>Point d’entrée HTTPS <code>{}</code></p>
-<p><label><input type="checkbox" name="webhook_enabled" value="on"{webhook}> Activer les redéploiements automatiques</label></p>
-<p>Secret de signature · {webhook_secret}</p>
-<p><label>Remplacer le secret <input type="password" name="webhook_secret" autocomplete="new-password"></label></p>
-<p><label><input type="checkbox" name="webhook_secret_clear" value="1"> Supprimer le secret enregistré</label></p>
-<button name="webhook_action" value="regen_secret">Générer un secret de signature</button>
-<button>Enregistrer</button></form>
-<h2>Vault Ansible</h2><p>{pending}</p>
-<form method="post" action="{VAULT}"><p><label>Mot de passe pour la prochaine exécution
-<input type="password" name="vault_password" autocomplete="off" maxlength="1024" required></label></p>
-<button>Déverrouiller</button></form>"#,
+    let webhook_secret = !setting(db, "ansible_repo_webhook_secret")?.is_empty();
+    write!(
+        html,
+        r#"<fieldset class="form-stack"><legend>Webhook GitHub</legend>
+<small>Point d’entrée HTTPS <code>{}</code></small>
+<label class="check-label"><input type="checkbox" name="webhook_enabled" value="on"{webhook}> Activer les redéploiements automatiques</label>
+<div class="field"><label for="webhook-secret-input">Secret de signature</label>
+<input id="webhook-secret-input" type="password" name="webhook_secret" autocomplete="new-password" placeholder="{}"></div>"#,
         super::ansible_webhook::ROUTE,
-    ));
-    let mut reply = page(ConsoleSection::Ansible, "Module Ansible", &html);
-    if feedback.is_some() {
-        *reply.status_mut() = StatusCode::CONFLICT;
+        if webhook_secret {
+            "Secret enregistré"
+        } else {
+            ""
+        }
+    )?;
+    if webhook_secret {
+        html.push_str(r#"<label class="check-label"><input type="checkbox" name="webhook_secret_clear" value="1"> Supprimer le secret enregistré</label>"#);
     }
-    Ok(reply)
+    if let Some(secret) = issued {
+        html.push_str(
+            r#"<small>Copiez le nouveau secret du webhook GitHub <code id="webhook-secret">"#,
+        );
+        escape(html, secret);
+        html.push_str("</code></small>");
+    }
+    html.push_str(r#"<div class="form-actions"><button class="button--quiet" name="webhook_action" value="regen_secret">Générer un secret de signature</button></div></fieldset>
+<div class="form-actions"><button>Enregistrer le module</button></div></form>"#);
+    Ok(())
+}
+
+fn text_fields(
+    db: &Connection,
+    html: &mut String,
+    fields: &[(&str, &str, &str, &str)],
+) -> Result<(), ErrorBox> {
+    for (label, field, key, fallback) in fields {
+        write!(
+            html,
+            r#"<div class="field"><label for="integration-{field}">{label}</label>
+<input id="integration-{field}" name="{field}" value=""#
+        )?;
+        escape(html, &with_default(db, key, fallback)?);
+        html.push_str(r#""></div>"#);
+    }
+    Ok(())
 }
 
 pub(super) fn runtime_status(db: &Connection) -> rusqlite::Result<&'static str> {
@@ -319,10 +407,100 @@ pub(super) fn runtime_status(db: &Connection) -> rusqlite::Result<&'static str> 
 }
 
 type Mutation = (Vec<(&'static str, String)>, Option<String>);
+type Fields<'a> = HashMap<std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>>;
+
+fn git_settings(
+    db: &Connection,
+    fields: &Fields<'_>,
+) -> Result<Result<Mutation, &'static str>, ErrorBox> {
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_ref(),
+            "preset_git_enabled"
+                | "repo_url"
+                | "repo_branch"
+                | "repo_profile"
+                | "github_push_user"
+                | "github_push_token"
+                | "github_push_token_clear"
+        )
+    }) {
+        return Ok(Err("Formulaire Git invalide\n"));
+    }
+    let value = |key| fields.get(key).map(|value| value.trim());
+    let enabled = match value("preset_git_enabled") {
+        Some("on") => "on",
+        None | Some("off") => "off",
+        _ => return Ok(Err("Choix de synchronisation Git invalide\n")),
+    };
+    let current_repo = setting(db, "ansible_repo_url")?;
+    let current_branch = with_default(db, "ansible_repo_branch", "main")?;
+    let current_profile = setting(db, "ansible_repo_profile")?;
+    let repo = value("repo_url").unwrap_or(&current_repo);
+    let branch = value("repo_branch").unwrap_or(&current_branch);
+    let profile = value("repo_profile").unwrap_or(&current_profile);
+    let directory = with_default(db, "ansible_playbooks_dir", DEFAULT_WORKDIR)?;
+    if !valid_repository(repo) || (enabled == "on" && repo.is_empty()) {
+        return Ok(Err("URL du dépôt Git invalide\n"));
+    }
+    if !valid_branch(branch) {
+        return Ok(Err("Branche Git invalide\n"));
+    }
+    if !profile_allowed(profile, &directory) {
+        return Ok(Err("Profil Git invalide ou clone partiel encore actif\n"));
+    }
+    let mut values = vec![
+        ("preset_git_enabled", enabled.to_owned()),
+        ("ansible_repo_url", repo.to_owned()),
+        ("ansible_repo_branch", branch.to_owned()),
+        ("ansible_repo_profile", profile.to_owned()),
+    ];
+    if let Some(user) = value("github_push_user") {
+        values.push(("github_push_user", user.to_owned()));
+    }
+    if let Err(message) = save_secret(
+        fields,
+        "github_push_token",
+        "github_push_token_clear",
+        "github_push_token",
+        &mut values,
+    ) {
+        return Ok(Err(message));
+    }
+    Ok(Ok((values, None)))
+}
+
+fn profile_allowed(profile: &str, directory: &str) -> bool {
+    valid_profile(profile)
+        && (!profile.is_empty()
+            || fs::symlink_metadata(workdir(directory).join(".git/info/sparse-checkout")).is_err())
+}
+
+fn save_secret(
+    fields: &Fields<'_>,
+    name: &str,
+    clear: &str,
+    key: &'static str,
+    values: &mut Vec<(&'static str, String)>,
+) -> Result<(), &'static str> {
+    match fields.get(clear).map(|value| value.trim()) {
+        Some("1") => values.push((key, String::new())),
+        None | Some("") => {
+            if let Some(secret) = fields.get(name).filter(|secret| !secret.is_empty()) {
+                let ciphertext = instance_secrets::seal(secret.as_bytes())
+                    .map_err(|_| "Clé maître de l’instance ou chiffrement indisponible\n")?;
+                values.push((key, ciphertext));
+            }
+        }
+        _ => return Err("Formulaire invalide\n"),
+    }
+    Ok(())
+}
 
 fn settings(
     db: &Connection,
-    fields: &HashMap<std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>>,
+    fields: &Fields<'_>,
+    module_only: bool,
 ) -> Result<Result<Mutation, &'static str>, ErrorBox> {
     let get = |key| fields.get(key).map(|value| value.as_ref());
     let value = |key| get(key).unwrap_or_default().trim();
@@ -386,39 +564,42 @@ fn settings(
             Some(secret),
         )));
     }
-    let current_branch = with_default(db, "ansible_repo_branch", "main")?;
-    let branch = get("repo_branch").unwrap_or(&current_branch).trim();
-    if !valid_branch(branch) {
-        return Ok(Err("Branche Git invalide\n"));
-    }
-    let current_profile = setting(db, "ansible_repo_profile")?;
-    let profile = get("repo_profile").unwrap_or(&current_profile).trim();
     let current_directory = with_default(db, "ansible_playbooks_dir", DEFAULT_WORKDIR)?;
-    if !valid_profile(profile)
-        || profile.is_empty()
-            && fs::symlink_metadata(workdir(&current_directory).join(".git/info/sparse-checkout"))
-                .is_ok()
-    {
-        return Ok(Err("Profil Git invalide ou clone partiel encore actif\n"));
-    }
-    let mut values = vec![
-        (
-            "ansible_enabled",
-            if enabled { "on" } else { "off" }.to_owned(),
-        ),
-        ("ansible_repo_branch", branch.to_owned()),
-        ("ansible_repo_profile", profile.to_owned()),
-    ];
+    let mut values = vec![(
+        "ansible_enabled",
+        if enabled { "on" } else { "off" }.to_owned(),
+    )];
     if value("ssh_privkey_clear") == "1" {
         values.push(("ansible_ssh_privkey", String::new()));
     }
-    if let Some(git) = git {
-        values.push(("preset_git_enabled", git.to_owned()));
+    if !module_only {
+        let current_branch = with_default(db, "ansible_repo_branch", "main")?;
+        let branch = get("repo_branch").unwrap_or(&current_branch).trim();
+        if !valid_branch(branch) {
+            return Ok(Err("Branche Git invalide\n"));
+        }
+        let current_profile = setting(db, "ansible_repo_profile")?;
+        let profile = get("repo_profile").unwrap_or(&current_profile).trim();
+        if !profile_allowed(profile, &current_directory) {
+            return Ok(Err("Profil Git invalide ou clone partiel encore actif\n"));
+        }
+        values.extend([
+            ("ansible_repo_branch", branch.to_owned()),
+            ("ansible_repo_profile", profile.to_owned()),
+        ]);
+        if let Some(git) = git {
+            values.push(("preset_git_enabled", git.to_owned()));
+        }
+        if !enabled && git != Some("on") {
+            return Ok(Ok((values, None)));
+        }
     }
-    if !enabled && git != Some("on") {
-        return Ok(Ok((values, None)));
+    let repository = if module_only {
+        &current_repo
+    } else {
+        get("repo_url").unwrap_or(&current_repo)
     }
-    let repository = get("repo_url").unwrap_or(&current_repo).trim();
+    .trim();
     let current_user = with_default(db, "ansible_target_user", "ansible")?;
     let user = get("target_user").unwrap_or(&current_user).trim();
     let directory = get("playbooks_dir").unwrap_or(&current_directory).trim();
@@ -429,7 +610,9 @@ fn settings(
     };
     let current_key = setting(db, "ansible_ssh_pubkey")?;
     let public_key = get("ssh_pubkey").unwrap_or(&current_key).trim();
-    if !valid_repository(repository) || (git == Some("on") && repository.is_empty()) {
+    if !module_only
+        && (!valid_repository(repository) || (git == Some("on") && repository.is_empty()))
+    {
         return Ok(Err("URL du dépôt Git invalide\n"));
     }
     if webhook && repository.is_empty() {
@@ -449,37 +632,34 @@ fn settings(
         return Ok(Err("Clé publique SSH invalide\n"));
     }
     values.extend([
-        ("ansible_repo_url", repository.to_owned()),
         ("ansible_ssh_pubkey", public_key.to_owned()),
         ("ansible_playbooks_dir", directory.to_owned()),
         ("ansible_target_user", user.to_owned()),
         ("ansible_repo_webhook_enabled", webhook_value),
     ]);
-    if !value("github_push_user").is_empty() {
-        values.push(("github_push_user", value("github_push_user").to_owned()));
-    }
-    for (field, clear, key) in [
-        (
+    if !module_only {
+        values.push(("ansible_repo_url", repository.to_owned()));
+        if !value("github_push_user").is_empty() {
+            values.push(("github_push_user", value("github_push_user").to_owned()));
+        }
+        if let Err(message) = save_secret(
+            fields,
             "github_push_token",
             "github_push_token_clear",
             "github_push_token",
-        ),
-        (
-            "webhook_secret",
-            "webhook_secret_clear",
-            "ansible_repo_webhook_secret",
-        ),
-    ] {
-        if value(clear) == "1" {
-            values.push((key, String::new()));
-        } else if let Some(secret) = get(field).filter(|secret| !secret.is_empty()) {
-            let Ok(ciphertext) = instance_secrets::seal(secret.as_bytes()) else {
-                return Ok(Err(
-                    "Clé maître de l’instance ou chiffrement indisponible\n",
-                ));
-            };
-            values.push((key, ciphertext));
+            &mut values,
+        ) {
+            return Ok(Err(message));
         }
+    }
+    if let Err(message) = save_secret(
+        fields,
+        "webhook_secret",
+        "webhook_secret_clear",
+        "ansible_repo_webhook_secret",
+        &mut values,
+    ) {
+        return Ok(Err(message));
     }
     Ok(Ok((values, None)))
 }

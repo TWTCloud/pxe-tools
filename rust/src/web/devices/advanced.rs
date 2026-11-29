@@ -271,7 +271,7 @@ pub(super) fn submit(
                 r#"<form method="post" action="/admin/inventaire/{id}/install/advanced">
 <input type="hidden" name="preset" value="{preset}"><input type="hidden" name="image" value="{image}">
 <input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">
-<p><label><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement des disques indiqués</label></p>"#
+<p><label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement des disques indiqués</label></p>"#
             )?;
             if selection.replace_image == "yes" {
                 html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);

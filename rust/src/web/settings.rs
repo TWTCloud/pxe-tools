@@ -358,9 +358,10 @@ impl Route {
             ""
         };
         let mut html = format!(
-            r#"<p><a href="/settings">Paramètres PXE</a></p>
-<form method="post" action="/settings/ipxe"><label><input type="checkbox" name="ipxe_enabled"{checked}> Afficher l’entrée iPXE dans les menus de démarrage</label>
-<button>Enregistrer</button></form>"#
+            r#"<nav class="page-links"><a href="/settings">Paramètres PXE</a></nav>
+<section class="panel panel--form"><form class="form-stack" method="post" action="/settings/ipxe">
+<label class="check-label"><input type="checkbox" name="ipxe_enabled"{checked}> Afficher l’entrée iPXE dans les menus de démarrage</label>
+<div class="form-actions"><button type="submit">Enregistrer</button></div></form></section>"#
         );
         add_jobs(&mut html, db, IPXE_JOB_IDS, IPXE_TASKS, can_logs)?;
         Ok(page(ConsoleSection::Ipxe, "Démarrage iPXE", &html))

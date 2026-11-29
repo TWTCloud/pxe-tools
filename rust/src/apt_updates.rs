@@ -87,10 +87,8 @@ impl State {
         self.blockers.clear();
     }
 
-    pub(crate) fn activating_module(&self) -> bool {
-        matches!(self.phase, Phase::InstallQueued | Phase::Installing)
-            && self.install_module
-            && self.activate_module
+    pub(crate) fn installing_module(&self) -> bool {
+        matches!(self.phase, Phase::InstallQueued | Phase::Installing) && self.install_module
     }
 
     pub(crate) fn read(db: &Connection) -> Result<Self, ErrorBox> {

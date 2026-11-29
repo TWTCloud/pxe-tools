@@ -140,7 +140,7 @@ fn selection_form(db: &Connection, number: u32, query: &str) -> Result<Reply, Er
     }
     html.push_str("</select></label></p>");
     let next = device_checkboxes(db, number, query, &mut html)?;
-    html.push_str("<p><label><input type=\"checkbox\" name=\"wake_now\" value=\"1\"> Demander le redémarrage des appareils</label></p><button>Vérifier les cibles</button></form>");
+    html.push_str("<p><label class=\"check-label\"><input type=\"checkbox\" name=\"wake_now\" value=\"1\"> Demander le redémarrage des appareils</label></p><button>Vérifier les cibles</button></form>");
     pagination(&mut html, "/admin/inventaire/bulk", number, next)?;
     Ok(page(
         ConsoleSection::Devices,
@@ -185,7 +185,7 @@ fn device_checkboxes(db: &Connection, number: u32, query: &str, html: &mut Strin
         found += 1;
         write!(
             html,
-            "<p><label><input type=\"checkbox\" name=\"machine_ids[]\" value=\"{}\"{}> ",
+            "<p><label class=\"check-label\"><input type=\"checkbox\" name=\"machine_ids[]\" value=\"{}\"{}> ",
             row.get::<_, i64>(0)?, if restricted { " checked" } else { "" },
         )?;
         let hostname: String = row.get(1)?;

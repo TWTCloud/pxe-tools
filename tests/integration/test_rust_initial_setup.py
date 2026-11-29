@@ -245,7 +245,12 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
             return
 
     assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/options')
-    assert request('/init/options', form={'ansible':'on'})[:2] == (303, '/init/done')
+    if not packaged:
+        assert request('/init/options', form={'ansible':'on'})[0] == 409
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ansible_runtime_status',?)",
+                       [json.dumps({'state':'ready', 'checked_at':int(time.time())})])
+    assert request('/init/options', form={} if packaged else {'ansible':'on'})[:2] == (303, '/init/done')
     fields = ConfirmationInputs(request('/init/done')[2]).values
     assert request('/init/complete', form={**fields, 'plan':'old', 'confirmation':'yes'})[0] == 422
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/admin/inventaire')
@@ -253,10 +258,10 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     with closing(sqlite3.connect(database)) as db, db:
         values = dict(db.execute('SELECT key,value FROM settings'))
         assert values['wizard_completed']=='1' and values['pxe_enabled']=='off'
-        assert values['ansible_enabled']=='on' and values['preset_git_enabled']=='off'
+        assert values['ansible_enabled']==('off' if packaged else 'on') and values['preset_git_enabled']=='off'
         assert 'rust_wizard_network' not in values and 'rust_wizard_options' not in values
         db.execute("UPDATE settings SET value='off' WHERE key='ansible_enabled'")
-        db.execute("DELETE FROM settings WHERE key='preset_git_enabled'")
+        db.execute("DELETE FROM settings WHERE key IN ('preset_git_enabled','ansible_runtime_status')")
     print('Rust wizard finalized the console-only setup and refused a replay', flush=True)
 
 
@@ -2887,7 +2892,17 @@ def verify_ansible_settings(client, database, authorization, key, vault, workdir
     assert client.request('/settings/ansible')[0] == 401
     assert request(secure=False)[0] == 404
     assert request('/settings/ansible/vault-unlock')[0] == 405
-    assert b'Module Ansible' in request()[2]
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("DELETE FROM settings WHERE key='ansible_runtime_status'")
+    absent = request()[2]
+    assert b'Module Ansible' in absent and b'name="ansible_enabled"' not in absent
+    assert b'type="checkbox" name="preset_git_enabled"' in absent
+    assert request(form={'ansible_enabled':'on'})[0] == 409
+    assert request(form={'section':'git','repo_branch':'fixture/git'})[0] == 303
+    assert request(form={'section':'git','ansible_enabled':'on'})[0] == 422
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT INTO settings(key,value) VALUES('ansible_runtime_status',?)",
+                   [json.dumps({'state':'ready','checked_at':int(time.time())})])
     form = {
         'ansible_enabled':'on','repo_url':'git@example.test:team/provisioning.git',
         'repo_branch':'release/next','repo_profile':'pxe/profile.json',
