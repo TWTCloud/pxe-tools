@@ -234,6 +234,9 @@ if [[ "$variant" == apt ]]; then
     # Exercise the web updater with a signed package that pulls a new Debian dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg
+    if [[ -n "${PXE_GUIDED_ANSIBLE_DEB:-}" ]]; then
+        docker cp "$PXE_GUIDED_ANSIBLE_DEB" "$container:/var/tmp/pxe-tools-ansible.deb"
+    fi
     docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"
     docker exec "$container" python3 /var/tmp/test_apt_console_update.py "${PXE_TEST_APT_VERSION:-0.1.0~guided1}"
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
