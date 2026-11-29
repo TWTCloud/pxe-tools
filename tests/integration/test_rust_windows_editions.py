@@ -227,10 +227,47 @@ def check_catalog_selection(database, tls, auth, form_headers):
         assert f'type="checkbox" name="image" value="{identifier}"'.encode() not in page
 
 
+def check_model_systems(database, tls, auth, form_headers):
+    status, _, chooser = request('/presets/new', tls=tls, headers=auth)
+    systems = {
+        'debian': {'codename': 'bookworm', 'login': 'pxecheck'},
+        'ubuntu': {'version': '24.04.5', 'login': 'pxecheck'},
+        'fedora': {'login': 'pxecheck'},
+        'centos': {'login': 'pxecheck'},
+        'almalinux': {'login': 'pxecheck'},
+        'rocky': {'login': 'pxecheck'},
+        'rhel': {'version': '9', 'login': 'pxecheck'},
+        'proxmox': {'version': '9.2-1', 'email': 'pxe@example.test'},
+        'windows': {'version': 'windows11-professional'},
+    }
+    assert status == 200
+    for system, fields in systems.items():
+        route = f'/presets/new/{system}'
+        assert f'href="{route}"'.encode() in chooser
+        assert request(route, tls=tls, headers=auth)[0] == 200
+        name = f'Qualification {system}'
+        password = {} if system == 'windows' else {
+            'password': 'fixture-long-password', 'confirm': 'fixture-long-password',
+        }
+        status, detail, _ = request('/presets', tls=tls, headers=form_headers, form={
+            'system': system, 'name': name, **fields, **password,
+        })
+        assert status == 303, system
+        with sqlite3.connect(database) as db:
+            preset_id, distro, variant = db.execute(
+                "SELECT id,distro,variant FROM presets WHERE name=?", (name,),
+            ).fetchone()
+        assert distro == system and variant == ('debian' if system == 'debian' else 'netboot')
+        assert request(f'/presets/{preset_id}', tls=tls, headers=auth)[0] == 200
+        status, _, config = request(f'/presets/{preset_id}.json', tls=tls, headers=auth)
+        assert status == 200 and json.loads(config)['distro'] == system
+        assert b'fixture-long-password' not in config
+    status, _, listing = request('/presets', tls=tls, headers=auth)
+    assert status == 200 and all(f'Qualification {system}'.encode() in listing for system in systems)
+    print('Verified creation, persisted type, and retrieval of all nine installation model families.')
+
+
 def check_windows_model(database, tls, auth, form_headers):
-    _, _, chooser = request('/presets/new', tls=tls, headers=auth)
-    for system in ('debian', 'ubuntu', 'fedora', 'centos', 'almalinux', 'rocky', 'rhel', 'proxmox', 'windows'):
-        assert f'href="/presets/new/{system}"'.encode() in chooser
     status, _, page = request('/presets/new/windows', tls=tls, headers=auth)
     assert status == 200 and b'Windows 10 Famille' in page
     status, model, _ = request('/presets', tls=tls, form={
@@ -1128,7 +1165,7 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
                      'packages': {'tasksel': ['ssh-server', 'standard']}, 'apt': {'contrib': True},
                      'finish': {'eject_cdrom': False}}
     preset_list = request('/presets', **secure, headers=admin)[2]
-    assert re.search(rb'modele-guide</a></td><td>[^<]+</td><td>Compatible', preset_list)
+    assert re.search(rb'modele-guide</a></td><td>[^<]+</td><td>Debian guid\xc3\xa9</td>', preset_list)
     inventory = request('/admin/inventaire?' + urlencode({'q': 'SERVER_'}), **secure, headers=admin)[2]
     assert b'server_xyz' in inventory and b'server-xyz' not in inventory
     inventory = request('/admin/inventaire?status=discovered', **secure, headers=admin)[2]
@@ -1211,6 +1248,7 @@ def main(binary):
                         assert request(path, source=OTHER_CLIENT)[0] == 404
                     assert request(f'/pxe/windows/{profile}/case.json', source=WINDOWS_CLIENT)[0] == 404
                 assert request('/pxe/windows/boot.wim', source=WINDOWS_CLIENT)[0] == 404
+                check_model_systems(database, tls, auth, form_headers)
                 check_windows_model(database, tls, auth, form_headers)
                 check_linux(tls, auth, form_headers, root)
                 check_catalog_selection(database, tls, auth, form_headers)
