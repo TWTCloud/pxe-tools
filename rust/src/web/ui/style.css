@@ -858,6 +858,17 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   margin-bottom: var(--space-5);
 }
 .inventory-filters { grid-template-columns: minmax(0, 2fr) minmax(10rem, 1fr) auto; }
+.inventory-filters.fleet-filters { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); }
+.fleet-filters .form-actions { grid-column: 1 / -1; }
+.fleet-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); margin-block: var(--space-5) var(--space-3); }
+.fleet-summary > a { display: grid; gap: var(--space-1); color: var(--ink); text-decoration: none; padding: var(--space-3) var(--space-4); }
+.fleet-summary > a[aria-current="true"] { border-color: var(--focus); }
+.fleet-summary > a strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.fleet-summary > a span { color: var(--muted); font-size: .875rem; }
+.fleet-pagination, .fleet-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.fleet-pagination { margin-block: var(--space-4); }
+.fleet-table td time { font-variant-numeric: tabular-nums; }
+.fleet-table :is(td, th):first-child:has(input[type="checkbox"]) { width: 3rem; }
 .filter-form :is(input, select, button, .button) { height: var(--control-height); line-height: 1.32; }
 .filter-form .form-actions { align-items: flex-end; }
 .filter-form .form-actions > :is(button, .button) { white-space: nowrap; }
@@ -1434,6 +1445,15 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet {
   .inventory-host a::after { content: ""; position: absolute; inset: 0; }
   .inventory-row:focus-within { outline: 3px solid var(--focus); outline-offset: -3px; }
   .inventory-row .table-mac { grid-column: 1; color: var(--muted); font-size: .8rem; white-space: normal; }
+  .inventory-filters.fleet-filters, .fleet-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fleet-table .inventory-row { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
+  .fleet-table .inventory-row:has(.fleet-select) { grid-template-columns: auto minmax(0, 1fr) minmax(0, auto); }
+  .fleet-table .inventory-row > .fleet-select { width: auto; grid-column: 1; grid-row: 1 / span 3; z-index: 1; }
+  .fleet-table :is(.inventory-host, .fleet-ip, .fleet-observed) { grid-column: 1; }
+  .fleet-table .inventory-row:has(.fleet-select) :is(.inventory-host, .fleet-ip, .fleet-observed) { grid-column: 2; }
+  .fleet-table .inventory-state { grid-column: -2; grid-row: 1 / span 3; max-width: 9rem; }
+  .fleet-table .inventory-state a { position: relative; z-index: 1; }
+  .fleet-table :is(.fleet-ip, .fleet-observed) { color: var(--muted); font-size: .8rem; }
   .jobs-table > table { min-width: 0; }
   .jobs-table table:has(.job-row) thead {
     position: absolute;

@@ -909,6 +909,28 @@ document.addEventListener('DOMContentLoaded', () => {
       || (selection && !selection.isCollapsed && panel.contains(selection.anchorNode)));
   }
 
+  function updateSelection(form) {
+    if (!form) return;
+    const options = [...form.querySelectorAll('input[name="machine_ids[]"]')];
+    const count = options.filter(input => input.checked).length;
+    const all = form.querySelector('[data-fleet-all]');
+    all.closest('label').hidden = false;
+    all.checked = !!options.length && count === options.length;
+    all.indeterminate = count > 0 && count < options.length;
+    form.querySelector('[data-fleet-count]').textContent = count ? `${count} sélectionné(s)` : '';
+    for (const button of form.querySelectorAll('button[formaction]')) button.disabled = count === 0;
+  }
+
+  for (const part of panels) updateSelection(part.querySelector('[data-fleet-selection]'));
+  document.addEventListener('change', event => {
+    const form = event.target.closest('[data-fleet-selection]');
+    if (!form) return;
+    if (event.target.matches('[data-fleet-all]')) {
+      for (const input of form.querySelectorAll('input[name="machine_ids[]"]')) input.checked = event.target.checked;
+    }
+    updateSelection(form);
+  });
+
   async function refresh() {
     try {
       if (!document.hidden && !reading()) {
@@ -927,6 +949,12 @@ document.addEventListener('DOMContentLoaded', () => {
               if (!next) return panel;
               const expanded = Array.from(panel.querySelectorAll('details'), item => item.open);
               next.querySelectorAll('details').forEach((item, index) => { item.open = !!expanded[index]; });
+              const selected = new Set([...panel.querySelectorAll('input[name="machine_ids[]"]:checked')].map(input => input.value));
+              const nextSelection = next.querySelector('[data-fleet-selection]');
+              if (nextSelection) {
+                for (const input of nextSelection.querySelectorAll('input[name="machine_ids[]"]')) input.checked = selected.has(input.value);
+                updateSelection(nextSelection);
+              }
               const previousLog = panel.querySelector('[data-live-log]');
               const nextLog = next.querySelector('[data-live-log]');
               const previousTop = previousLog?.scrollTop;

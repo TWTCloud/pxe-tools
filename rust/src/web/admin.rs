@@ -17,7 +17,7 @@ use hyper::{
     http::request::Parts,
     Response, StatusCode,
 };
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, OpenFlags};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
@@ -27,8 +27,7 @@ use std::{
 };
 use tokio::{sync::Semaphore, task};
 
-const PAGE_SIZE: usize = 100;
-const DEVICE_STATES: &[(&str, &str)] = &[
+pub(super) const DEVICE_STATES: &[(&str, &str)] = &[
     ("unknown", "Inconnu"),
     ("inventorying", "Inventaire en cours"),
     ("discovered", "Détecté"),
@@ -474,7 +473,7 @@ impl Console {
                 }
                 if let Action::Bulk(route, form) = &action {
                     return route
-                        .serve(&db, &db_path, form.as_deref(), &username, page)
+                        .serve(&db, &db_path, form.as_deref(), &username, page, &query)
                         .ok();
                 }
                 if let Action::Activity(view, catalog) = &action {
@@ -531,7 +530,7 @@ impl Console {
                 if let Action::ConsolePort(visit) = action {
                     return visit.serve(&db, &username).ok();
                 }
-                render_devices(&db, page, &query).ok()
+                super::fleet::render(&db, &account, page, &query, path == super::fleet::FRAGMENT).ok()
             })();
             (reply, authenticated)
         })
@@ -635,122 +634,6 @@ pub(super) fn unauthorized() -> Reply {
         .header("Cache-Control", "no-store")
         .body(bytes("Authentication required\n"))
         .expect("valid challenge response")
-}
-
-fn render_devices(db: &Connection, page: u32, query: &str) -> rusqlite::Result<Reply> {
-    let mut search = String::new();
-    let mut state = "";
-    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-        if key == "q" {
-            search = value.trim().chars().take(120).collect();
-        } else if key == "status" {
-            state = DEVICE_STATES
-                .iter()
-                .find(|(key, _)| *key == value)
-                .map_or("", |(key, _)| *key);
-        }
-    }
-    let pattern = format!(
-        "%{}%",
-        search
-            .replace('!', "!!")
-            .replace('%', "!%")
-            .replace('_', "!_")
-    );
-    let mut rows = db.prepare(
-        "SELECT COALESCE(hostname,''), mac, status, id FROM machines
-         WHERE (?1='' OR status=?1) AND (?2='%%' OR hostname LIKE ?2 ESCAPE '!' OR mac LIKE ?2 ESCAPE '!')
-         ORDER BY id LIMIT ?3 OFFSET ?4",
-    )?;
-    let mut rows = rows.query(params![
-        state,
-        pattern,
-        PAGE_SIZE as u64 + 1,
-        u64::from(page - 1) * PAGE_SIZE as u64
-    ])?;
-    let mut html = String::from(
-        r#"<nav class="device-actions inventory-actions" aria-label="Actions de l’inventaire">
-<a class="button" href="/admin/inventaire/new">Ajouter un appareil</a>
-<a class="button button--quiet" href="/admin/inventaire/bulk">Déployer par lots</a>
-<a class="button button--quiet" href="/admin/inventaire/bulk-delete">Supprimer par lots</a></nav>"#,
-    );
-    if crate::setting(db, "wizard_completed")? != "1" {
-        html.push_str(r#"<p><a href="/init/network">Poursuivre la configuration initiale</a></p>"#);
-    }
-    html.push_str(r#"<form class="panel filter-form inventory-filters" method="get" action="/admin/inventaire" aria-label="Filtrer l’inventaire">
-<div class="field"><label for="inventory-search">Recherche</label><input id="inventory-search" name="q" type="search" maxlength="120" placeholder="Nom d’hôte ou adresse MAC" value=""#);
-    escape(&mut html, &search);
-    html.push_str(r#""></div><div class="field"><label for="inventory-filter">État</label><select id="inventory-filter" name="status"><option value="">Tous les états</option>"#);
-    for &(key, label) in DEVICE_STATES {
-        let selected = if key == state { " selected" } else { "" };
-        html.push_str(&format!(
-            r#"<option value="{key}"{selected}>{label}</option>"#
-        ));
-    }
-    html.push_str(r#"</select></div><div class="form-actions"><button>Filtrer</button><a class="button button--quiet" href="/admin/inventaire">Effacer les filtres</a></div></form>"#);
-    html.push_str(r#"<div class="table-region device-inventory" role="region" aria-label="Inventaire des appareils" tabindex="0"><table role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Nom d’hôte</th><th scope="col" role="columnheader">Adresse MAC</th><th scope="col" role="columnheader">État</th></tr></thead><tbody role="rowgroup">"#);
-    let mut count = 0;
-    let mut has_next = false;
-    while let Some(row) = rows.next()? {
-        if count == PAGE_SIZE {
-            has_next = true;
-            break;
-        }
-        let id = row.get::<_, i64>(3)?;
-        html.push_str(&format!(
-            r#"<tr class="inventory-row" role="row"><td class="inventory-host" role="cell"><a href="/admin/inventaire/{id}">"#
-        ));
-        let hostname = row.get::<_, String>(0)?;
-        escape(
-            &mut html,
-            if hostname.is_empty() {
-                "Ouvrir"
-            } else {
-                &hostname
-            },
-        );
-        html.push_str("</a></td>");
-        html.push_str(r#"<td class="table-mac" role="cell">"#);
-        escape(&mut html, &row.get::<_, String>(1)?);
-        html.push_str(
-            r#"</td><td class="inventory-state" role="cell"><span class="device-state">"#,
-        );
-        let status: String = row.get(2)?;
-        escape(&mut html, device_status_label(&status));
-        html.push_str("</span></td>");
-        html.push_str("</tr>");
-        count += 1;
-    }
-    if count == 0 {
-        html.push_str(if search.is_empty() && state.is_empty() {
-            r#"<tr role="row"><td colspan="3" class="table-empty" role="cell"><strong>Aucun appareil dans l’inventaire</strong>Les appareils détectés par PXE apparaîtront ici.</td></tr>"#
-        } else {
-            r#"<tr role="row"><td colspan="3" class="table-empty" role="cell">Aucun appareil ne correspond aux filtres.</td></tr>"#
-        });
-    }
-    html.push_str("</tbody></table></div>");
-    if page > 1 || has_next {
-        html.push_str(r#"<nav aria-label="Pagination">"#);
-        let link = |number: u32| {
-            form_urlencoded::Serializer::new(String::new())
-                .append_pair("page", &number.to_string())
-                .append_pair("q", &search)
-                .append_pair("status", state)
-                .finish()
-        };
-        if page > 1 {
-            html.push_str(r#"<a rel="prev" href="/admin/inventaire?"#);
-            escape(&mut html, &link(page - 1));
-            html.push_str(r#"">Précédente</a> "#);
-        }
-        if has_next && page < u32::MAX {
-            html.push_str(r#"<a rel="next" href="/admin/inventaire?"#);
-            escape(&mut html, &link(page + 1));
-            html.push_str(r#"">Suivante</a>"#);
-        }
-        html.push_str("</nav>");
-    }
-    Ok(ui::page(ConsoleSection::Devices, "Inventaire", &html))
 }
 
 pub(super) fn escape(output: &mut String, value: &str) {

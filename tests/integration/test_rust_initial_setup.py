@@ -939,7 +939,9 @@ def verify_activity(client, database, authorization):
                           authorization=authorization)[0] == 204
     detail = request(f'/tasks/{action}')[2]
     checklist = request(f'/tasks/{action}/checklist')[2]
-    assert checklist.startswith(b'<section id="checklist">') and checklist in detail
+    assert checklist.startswith(b'<section id="checklist" ')
+    assert f'data-live-fragment="/tasks/{action}/checklist"'.encode() in checklist
+    assert b'data-live-terminal' not in checklist and checklist in detail
     assert ' · Reçue</li>'.encode() in checklist and action_token.encode() not in checklist
     assert request(f'/tasks/install-{finished}')[:2] == (301, f'/tasks/{action}')
     assert request(f'/tasks/install-{legacy}')[0] == 404
@@ -1498,7 +1500,8 @@ def verify_inventory_detail(client, database, authorization):
         return body.decode()
 
     serial = 'FIXTURE-INVENTORY-SERIAL'
-    inventory = {'inventory': {'cpu_model': '<fixture-cpu>', 'memory_kb': 1048576, 'secure_boot': True},
+    inventory = {'inventory': {'cpu_model': '<fixture-cpu>', 'memory_kb': 1048576, 'secure_boot': True,
+                              'vendor': 'Fixture', 'product': '<inventory-model>'},
                  'discovery_ip': '192.0.2.15', 'memory_modules': [{'locator': 'DIMM-A1'}],
                  'interfaces': [{'name': 'eth0', 'ipv4': ['192.0.2.15/24']}],
                  'disks': [{'name': '/dev/vda', 'size_bytes': 1000000000, 'serial': serial,
@@ -1535,6 +1538,26 @@ def verify_inventory_detail(client, database, authorization):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("UPDATE disk_tests SET job_status='failed' WHERE id=?", (active,))
     assert 'data-live-terminal' in request(f'/disktests/{active}/log')
+    with closing(sqlite3.connect(database)) as db, db:
+        operation = db.execute("INSERT INTO actions(machine_id,type,status,token) VALUES(?,'disktest','running',?)",
+                               (device,secrets.token_hex(32))).lastrowid
+        unrelated = db.execute("INSERT INTO machines(mac,hostname,inventory_json) VALUES(?,?,'malformed')",
+                               ('02:00:00:00:09:40','other-fleet-device')).lastrowid
+    fleet = '/admin/inventaire'
+    parameters = urlencode({'q': '192.0.2.15', 'group': 'running', 'sort': 'recent', 'page': 9})
+    listing = request(fleet+'?'+parameters)
+    assert '1 résultat(s)' in listing and 'Page 1 sur 1' in listing
+    assert '&lt;inventory-model&gt;' in listing and f'href="/tasks/{operation}"' in listing
+    assert 'other-fleet-device' not in listing
+    assert not 'fleet-filters' in request(fleet+'/list-fragment?'+parameters)
+    assert 'Aucun appareil ne correspond' in request(fleet+'?q=192.0.2.15%25')
+    assert 'other-fleet-device' in request(fleet+'?q=other-fleet-device&sort=status')
+    for action in ('bulk', 'bulk-delete'):
+        selected = request(f'{fleet}/{action}?'+urlencode([('machine_ids[]',device)]))
+        assert f'name="machine_ids[]" value="{device}" checked' in selected
+        assert f'name="machine_ids[]" value="{unrelated}"' not in selected
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE actions SET status='success' WHERE id=?", (operation,))
     print('Rust detailed inventory, drive history and live fragments verified', flush=True)
 
 
