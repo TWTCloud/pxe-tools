@@ -690,8 +690,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
           for (const [index, row] of rows.entries()) {
             const current = existing[index];
-            const stateChanged = current.dataset.state !== row.dataset.state;
-            if (stateChanged && current.querySelector('[data-image-actions]')?.contains(document.activeElement)) {
+            if (current.contains(document.activeElement)) {
               setTimeout(poll, 2500);
               return;
             }
@@ -699,8 +698,9 @@ document.addEventListener('DOMContentLoaded', () => {
             for (const part of ['[data-download-status]', '[data-image-details]', '[data-image-actions]']) {
               const source = row.querySelector(part);
               const target = current.querySelector(part);
-              if (source && target && (part !== '[data-image-actions]' || stateChanged) &&
-                  source.innerHTML !== target.innerHTML) {
+              if (source && target && source.innerHTML !== target.innerHTML) {
+                const open = [...target.querySelectorAll('details')].map(details => details.open);
+                source.querySelectorAll('details').forEach((details, index) => { details.open = !!open[index]; });
                 target.replaceChildren(...source.childNodes);
               }
             }

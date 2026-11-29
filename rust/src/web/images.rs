@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     connect,
-    images::{BlockReason, Change, Changed},
+    images::{BlockReason, Change, Changed, Inspection, Library, UsageKind},
     iso_storage,
     media::{self, REDHAT_ROUTE},
     setting,
@@ -131,7 +131,7 @@ pub(super) fn serve(
 ) -> Reply {
     let can_edit = account.allows(Permission::ImagesEdit);
     let result = match (route, form) {
-        (Route::List, None) => list(db, number, can_edit, account.admin),
+        (Route::List, None) => list(db, number, account),
         (Route::Storage, None) => storage_page(db, None),
         (Route::Storage, Some(form)) => save_storage(path, form),
         (Route::Media(kind), None) => media_form(db, kind),
@@ -147,7 +147,7 @@ pub(super) fn serve(
                 &format!(r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>{html}"#),
             )
         }),
-        (Route::Status, None) => managed_images(db, number, can_edit)
+        (Route::Status, None) => managed_images(db, number, account)
             .map(|html| page(ConsoleSection::Images, "Images PXE", &html)),
         (Route::RefreshStatus, None) => {
             refresh_button(db).map(|html| page(ConsoleSection::Images, "Catalogue PXE", &html))
@@ -506,12 +506,7 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8]) -> Result<Rep
         match crate::images::change(&tx, id, operation)? {
             Changed::Unavailable => return Ok(plain(StatusCode::NOT_FOUND, "Image introuvable\n")),
             Changed::Blocked(reason) => {
-                let message = match reason {
-                    BlockReason::Transfer => "Un téléchargement de cette image est en attente ou en cours. Attendez sa fin.",
-                    BlockReason::InUse => "Une opération PXE utilise cette image. Attendez la fin de l’opération.",
-                    BlockReason::Rescue => RESCUE_IMAGE_HINT,
-                    BlockReason::Deleting => "La suppression de cette image est déjà programmée.",
-                };
+                let message = restriction(reason);
                 if *method == Method::DELETE {
                     return Ok(plain(StatusCode::CONFLICT, message));
                 }
@@ -660,20 +655,16 @@ pub(super) fn refresh_catalog(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn list(
-    db: &Connection,
-    number: u32,
-    can_edit: bool,
-    can_configure: bool,
-) -> Result<Reply, ErrorBox> {
+fn list(db: &Connection, number: u32, account: &Account) -> Result<Reply, ErrorBox> {
     let mut html = String::from(r#"<div class="panel-stack">"#);
-    if can_configure {
+    if account.admin {
         write!(
             html,
             r#"<nav class="page-links"><a href="{STORAGE}">Stockage des ISO</a></nav>"#
         )?;
     }
-    html.push_str(&managed_images(db, number, can_edit)?);
+    let can_edit = account.allows(Permission::ImagesEdit);
+    html.push_str(&managed_images(db, number, account)?);
     html.push_str(&catalog(db, can_edit)?);
     if can_edit {
         html.push_str(&refresh_settings(db)?);
@@ -718,7 +709,10 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
         escape(&mut html, message);
         html.push_str("</p>");
     }
-    write!(html, r#"<form class="form-stack permission-form" method="post" action="{STORAGE}">"#)?;
+    write!(
+        html,
+        r#"<form class="form-stack permission-form" method="post" action="{STORAGE}">"#
+    )?;
     storage_field(&mut html, &configured)?;
     html.push_str(r#"<div class="form-actions"><button type="submit">Enregistrer le répertoire</button></div></form></section>"#);
     let mut reply = page(ConsoleSection::Images, "Stockage des ISO", &html);
@@ -730,14 +724,20 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
 
 pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Result {
     let locations = iso_storage::mounted_locations();
-    html.push_str(r#"<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
-<input id="iso-storage-path" name="directory" value=""#);
+    html.push_str(
+        r#"<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
+<input id="iso-storage-path" name="directory" value=""#,
+    );
     escape(html, configured);
     write!(
         html,
         r#"" maxlength="1024" placeholder="Emplacement par défaut" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help"{}>
 <small id="iso-storage-help">Sélectionnez un volume autorisé ou saisissez le chemin d’un dossier préparé sur le serveur. Le champ vide utilise les emplacements par défaut.</small></div>"#,
-        if locations.is_empty() { "" } else { r#" list="iso-storage-volumes""# },
+        if locations.is_empty() {
+            ""
+        } else {
+            r#" list="iso-storage-volumes""#
+        },
     )?;
     if !locations.is_empty() {
         html.push_str(r#"<datalist id="iso-storage-volumes">"#);
@@ -878,7 +878,9 @@ fn heading(distro: &str, label: &str) -> String {
     html
 }
 
-fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String, ErrorBox> {
+fn managed_images(db: &Connection, number: u32, account: &Account) -> Result<String, ErrorBox> {
+    let can_edit = account.allows(Permission::ImagesEdit);
+    let library = Library::read(db, account.allows(Permission::PresetsRead))?;
     let mut html = String::from(
         r#"<section data-image-progress aria-labelledby="managed-images"><header class="section-heading"><h2 id="managed-images">Images sur ce serveur</h2><a class="button button--quiet" href="/settings/images#catalogue">Parcourir le catalogue</a></header>"#,
     );
@@ -890,7 +892,9 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
         "SELECT distro, COALESCE(NULLIF(version_full,''),version), arch, status, progress_percent,
                 enabled, id, error_msg,
                 EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
-                       AND status IN ('pending','running')), extract_method
+                       AND status IN ('pending','running')), downloaded_at, size_bytes, message,
+                COALESCE(updated_at,created_at),
+                COALESCE(unixepoch('now')-unixepoch(COALESCE(updated_at,created_at)),0)
          FROM os_images ORDER BY distro,major DESC,version_full DESC,arch,id LIMIT ? OFFSET ?",
     )?;
     let mut rows = query.query([PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
@@ -905,12 +909,9 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
         let enabled: bool = row.get(5)?;
         let id: i64 = row.get(6)?;
         let deleting: bool = row.get(8)?;
-        let rescue = distro == "debian"
-            && enabled
-            && status == "downloaded"
-            && !deleting
-            && row.get::<_, String>(9)? == "direct"
-            && crate::images::is_last_rescue(db, id).unwrap_or(false);
+        let Some(details) = library.inspect(db, id, deleting)? else {
+            continue;
+        };
         let (state, tone, status_label) = match (status.as_str(), enabled, deleting) {
             (_, _, true) => ("deleting", "running", "Suppression en cours"),
             ("pending", true, _) => ("pending", "pending", "Téléchargement en attente"),
@@ -944,6 +945,29 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
                 r#"<div class="image-progress"><progress value="{percent}" max="100" aria-label="Téléchargement"></progress><span class="record-meta">{percent} %</span></div>"#
             )?;
         }
+        if let Some(message) = row
+            .get::<_, Option<String>>(11)?
+            .filter(|value| !value.trim().is_empty())
+        {
+            html.push_str(r#"<p class="record-meta">"#);
+            escape(&mut html, &message);
+            html.push_str("</p>");
+        }
+        if matches!(state, "downloading" | "pending") {
+            html.push_str(r#"<p class="record-meta">Dernière activité (UTC) · "#);
+            escape(&mut html, &row.get::<_, String>(12)?);
+            if row.get::<_, i64>(13)? >= 20 * 60 {
+                html.push_str(" · Aucun changement enregistré depuis plus de 20 min");
+            }
+            html.push_str("</p>");
+        }
+        if status == "downloaded" {
+            let date = row.get::<_, Option<String>>(9)?;
+            let size = row
+                .get::<_, Option<i64>>(10)?
+                .and_then(|size| u64::try_from(size).ok());
+            image_files(&mut html, &details, date.as_deref(), size)?;
+        }
         if state == "failed" {
             if let Some(error) = row
                 .get::<_, Option<String>>(7)?
@@ -954,6 +978,7 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
                 html.push_str("</p>");
             }
         }
+        image_usages(&mut html, account, &details)?;
         html.push_str("</div>");
         if can_edit {
             let (next, label) = if enabled {
@@ -961,8 +986,23 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
             } else {
                 (1, "Activer")
             };
-            let busy = matches!(state, "pending" | "downloading" | "deleting");
-            let disabled = if busy || rescue { " disabled" } else { "" };
+            let disabled = if details.block.is_some() {
+                " disabled"
+            } else {
+                ""
+            };
+            let toggle_disabled = if match details.block {
+                Some(BlockReason::Deleting | BlockReason::Transfer) => true,
+                Some(BlockReason::InUse) => {
+                    enabled || matches!(status.as_str(), "pending" | "failed")
+                }
+                Some(BlockReason::Rescue) => enabled,
+                None => false,
+            } {
+                " disabled"
+            } else {
+                ""
+            };
             let download = if matches!(status.as_str(), "failed" | "error" | "downloaded") {
                 "Relancer le téléchargement"
             } else {
@@ -971,16 +1011,17 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
             write!(
                 html,
                 r#"<div class="image-actions" data-image-actions><div class="form-actions">
-<form method="post" action="{ROUTE}/{id}/toggle"><button class="button--quiet" name="enabled" value="{next}"{disabled}>{label}</button></form>
+<form method="post" action="{ROUTE}/{id}/toggle"><button class="button--quiet" name="enabled" value="{next}"{toggle_disabled}>{label}</button></form>
 <form method="post" action="{ROUTE}/{id}/download"><button class="button--quiet"{disabled}>{download}</button></form>
 </div>"#
             )?;
-            if rescue {
+            if let Some(reason) = details.block {
                 write!(
                     html,
-                    r#"<p class="record-meta image-protection">{RESCUE_IMAGE_HINT}</p>"#
+                    r#"<p class="record-meta image-protection">{}</p>"#,
+                    restriction(reason)
                 )?;
-            } else if !busy {
+            } else {
                 write!(
                     html,
                     r#"<details class="image-delete"><summary>Supprimer…</summary><form method="post" action="{ROUTE}/{id}"><p>Supprimer cette image et ses fichiers locaux&nbsp;?</p><button class="button--danger" name="_method" value="DELETE">Confirmer la suppression</button></form></details>"#
@@ -1015,6 +1056,100 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
     }
     html.push_str("</section>");
     Ok(html)
+}
+
+fn restriction(reason: BlockReason) -> &'static str {
+    match reason {
+        BlockReason::Transfer => {
+            "Un téléchargement de cette image est en attente ou en cours. Attendez sa fin."
+        }
+        BlockReason::InUse => {
+            "Une opération PXE utilise cette image. Attendez la fin de l’opération."
+        }
+        BlockReason::Rescue => RESCUE_IMAGE_HINT,
+        BlockReason::Deleting => "La suppression de cette image est déjà programmée.",
+    }
+}
+
+fn image_files(
+    html: &mut String,
+    details: &Inspection<'_>,
+    date: Option<&str>,
+    size: Option<u64>,
+) -> std::fmt::Result {
+    html.push_str(r#"<p class="record-meta">"#);
+    if let Some(date) = date {
+        html.push_str("Téléchargée le ");
+        escape(html, date);
+        html.push_str(" UTC · ");
+    }
+    if let Some(size) = size.filter(|size| *size > 0) {
+        let (unit, divisor) = if size >= 1 << 30 {
+            ("Gio", 1 << 30)
+        } else {
+            ("Mio", 1 << 20)
+        };
+        write!(
+            html,
+            "{} {unit} · ",
+            format!("{:.1}", size as f64 / divisor as f64).replace('.', ",")
+        )?;
+    }
+    html.push_str(if details.available {
+        "Noyau et initrd lisibles"
+    } else {
+        "Noyau ou initrd manquant ou illisible"
+    });
+    if let Some(iso) = details.iso {
+        html.push_str(if iso {
+            " · ISO d’installation lisible"
+        } else {
+            " · ISO d’installation indisponible"
+        });
+    }
+    html.push_str("</p>");
+    Ok(())
+}
+
+fn image_usages(
+    html: &mut String,
+    account: &Account,
+    details: &Inspection<'_>,
+) -> std::fmt::Result {
+    let visible: Vec<_> = details
+        .uses
+        .iter()
+        .filter(|usage| {
+            account.allows(match usage.kind {
+                UsageKind::Model => Permission::PresetsRead,
+                UsageKind::Target | UsageKind::AfterWipe => Permission::DevicesRead,
+            })
+        })
+        .collect();
+    if visible.is_empty() {
+        return Ok(());
+    }
+    write!(
+        html,
+        "<details><summary>Usages connus ({})</summary><ul>",
+        visible.len()
+    )?;
+    for usage in visible {
+        let (label, base) = match usage.kind {
+            UsageKind::Model => ("Modèle", "/presets"),
+            UsageKind::Target => ("Inventaire", "/admin/inventaire"),
+            UsageKind::AfterWipe => ("Installation après effacement", "/admin/inventaire"),
+        };
+        write!(html, r#"<li>{label} · <a href="{base}/{}">"#, usage.id)?;
+        escape(html, usage.name);
+        html.push_str(if usage.active {
+            "</a> · opération active</li>"
+        } else {
+            "</a></li>"
+        });
+    }
+    html.push_str("</ul></details>");
+    Ok(())
 }
 
 fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(), ErrorBox> {

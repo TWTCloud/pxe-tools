@@ -72,11 +72,125 @@ pub(crate) enum Changed {
     Queued(i64),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BlockReason {
     Transfer,
     InUse,
     Rescue,
     Deleting,
+}
+
+pub(crate) struct Library {
+    targets: Vec<Target>,
+    models: Vec<(i64, String, Value)>,
+    http: Option<PathBuf>,
+}
+
+pub(crate) struct Inspection<'a> {
+    pub available: bool,
+    pub iso: Option<bool>,
+    pub block: Option<BlockReason>,
+    pub uses: Vec<Usage<'a>>,
+}
+
+pub(crate) struct Usage<'a> {
+    pub id: i64,
+    pub name: &'a str,
+    pub kind: UsageKind,
+    pub active: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum UsageKind {
+    Model,
+    Target,
+    AfterWipe,
+}
+
+impl Library {
+    pub(crate) fn read(db: &Connection, show_models: bool) -> Result<Self, ErrorBox> {
+        let mut models = Vec::new();
+        if show_models {
+            let mut query =
+                db.prepare("SELECT id,name,distro,version_full FROM presets ORDER BY name,id")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                models.push((row.get(0)?, row.get(1)?, serde_json::json!({
+                    "distro":row.get::<_, String>(2)?, "version_full":row.get::<_, Option<String>>(3)?,
+                })));
+            }
+        }
+        Ok(Self {
+            targets: Target::all(db)?,
+            models,
+            http: http_root().ok(),
+        })
+    }
+
+    pub(crate) fn inspect(
+        &self,
+        db: &Connection,
+        id: i64,
+        deleting: bool,
+    ) -> Result<Option<Inspection<'_>>, ErrorBox> {
+        let Some(image) = Image::get(db, id)? else {
+            return Ok(None);
+        };
+        let mut uses: Vec<_> = self
+            .models
+            .iter()
+            .filter_map(|(id, name, config)| {
+                image.matches(config, None).then_some(Usage {
+                    id: *id,
+                    name,
+                    kind: UsageKind::Model,
+                    active: false,
+                })
+            })
+            .collect();
+        uses.extend(
+            self.targets
+                .iter()
+                .filter_map(|target| target.usage(&image)),
+        );
+        let active = uses.iter().any(|usage| usage.active);
+        let available = self
+            .http
+            .as_ref()
+            .is_some_and(|root| image.key.available(root).unwrap_or(false));
+        let iso = matches!(image.key.distro.as_str(), "ubuntu" | "proxmox").then(|| {
+            self.http
+                .as_ref()
+                .is_some_and(|root| image.key.retained_iso(root).unwrap_or(false))
+        });
+        let rescue = match &self.http {
+            Some(root) => last_rescue_image(db, &image, root).unwrap_or(false),
+            None => false,
+        };
+        let block = if deleting {
+            Some(BlockReason::Deleting)
+        } else {
+            blocked(transferring(&image), active, rescue)
+        };
+        Ok(Some(Inspection {
+            available,
+            iso,
+            block,
+            uses,
+        }))
+    }
+}
+
+fn blocked(transfer: bool, active: bool, rescue: bool) -> Option<BlockReason> {
+    if transfer {
+        Some(BlockReason::Transfer)
+    } else if active {
+        Some(BlockReason::InUse)
+    } else if rescue {
+        Some(BlockReason::Rescue)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Changed, ErrorBox> {
@@ -100,15 +214,7 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
     let transfer_active = transferring(&image);
     let active = active_operations(db, &image)?;
     let last_rescue = last_rescue_image(db, &image, &http)?;
-    let reason = if transfer_active {
-        Some(BlockReason::Transfer)
-    } else if active {
-        Some(BlockReason::InUse)
-    } else if last_rescue {
-        Some(BlockReason::Rescue)
-    } else {
-        None
-    };
+    let reason = blocked(transfer_active, active, last_rescue);
     match requested {
         Change::Enable(enabled) => {
             let enabled = enabled.unwrap_or(!image.enabled);
@@ -193,7 +299,10 @@ pub(crate) fn boot_summary(
         if preview.len() < 5 {
             preview.push(BootImage {
                 distro: key.distro,
-                version: key.version_full.filter(|value| !value.is_empty()).unwrap_or(key.version),
+                version: key
+                    .version_full
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(key.version),
                 arch: key.arch,
                 status,
                 enabled,
@@ -203,13 +312,6 @@ pub(crate) fn boot_summary(
         }
     }
     Ok((ready, preview))
-}
-
-pub(crate) fn is_last_rescue(db: &Connection, id: i64) -> Result<bool, ErrorBox> {
-    match Image::get(db, id)? {
-        Some(image) => last_rescue_image(db, &image, &http_root()?),
-        None => Ok(false),
-    }
 }
 
 fn http_root() -> Result<PathBuf, ErrorBox> {
@@ -319,59 +421,85 @@ fn last_rescue_image(db: &Connection, image: &Image, http: &Path) -> Result<bool
 }
 
 fn active_operations(db: &Connection, image: &Image) -> Result<bool, ErrorBox> {
-    let base = image.key.distro == "debian" && image.extract_method == "direct";
-    let mut assigned = db.prepare(
-        "WITH active AS (
+    Ok(Target::all(db)?
+        .iter()
+        .any(|target| target.usage(image).is_some_and(|usage| usage.active)))
+}
+
+struct Target {
+    id: i64,
+    label: String,
+    arch: Option<String>,
+    config: Value,
+    in_rescue: bool,
+    status: String,
+    active: bool,
+    after_wipe: bool,
+}
+
+impl Target {
+    fn all(db: &Connection) -> rusqlite::Result<Vec<Self>> {
+        let mut query = db.prepare(
+            "WITH active AS (
            SELECT machine_id FROM actions WHERE status IN ('pending','running')
            UNION
            SELECT machine_id FROM installations
              WHERE install_status IN ('pending','running','installing','in_progress')
                 OR ansible_status IN ('pending','running','in_progress')
          )
-         SELECT m.status, m.boot_arch, m.rescue_mode, m.install_config_json, a.machine_id IS NOT NULL
-         FROM machines m LEFT JOIN active a ON a.machine_id=m.id",
-    )?;
-    let mut rows = assigned.query([])?;
-    while let Some(row) = rows.next()? {
-        let status: String = row.get(0)?;
-        let arch: Option<String> = row.get(1)?;
-        let in_rescue: bool = row.get(2)?;
-        let raw: Option<String> = row.get(3)?;
-        let active: bool = row.get(4)?;
-        let config = parse_config(raw.as_deref());
-        let base_operation = matches!(status.as_str(), "inventorying" | "wiping" | "testing");
-        let uses_base = base
-            && arch
-                .as_deref()
-                .filter(|arch| !arch.is_empty())
-                .unwrap_or("amd64")
-                == image.key.arch
-            && (in_rescue || base_operation);
-        if uses_base
-            || (image.matches(&config, arch.as_deref())
-                && (active || base_operation || status == "installing"))
-        {
-            return Ok(true);
-        }
-    }
-    let mut chains = db.prepare(
-        "SELECT w.chain_install_config_json, m.boot_arch
+         SELECT m.id,COALESCE(NULLIF(m.hostname,''),m.mac),m.boot_arch,m.install_config_json,
+                m.rescue_mode,m.status,a.machine_id IS NOT NULL,0
+         FROM machines m LEFT JOIN active a ON a.machine_id=m.id
+         UNION ALL
+         SELECT m.id,COALESCE(NULLIF(m.hostname,''),m.mac),m.boot_arch,w.chain_install_config_json,
+                0,m.status,1,1
          FROM wipes w JOIN machines m ON m.id=w.machine_id
-         WHERE w.wipe_status IN ('pending','running') AND w.chain_install_config_json IS NOT NULL",
-    )?;
-    let mut rows = chains.query([])?;
-    while let Some(row) = rows.next()? {
-        let raw: String = row.get(0)?;
-        let arch: Option<String> = row.get(1)?;
-        let config = parse_config(Some(&raw));
-        let inner = config
-            .get("install_config")
-            .filter(|value| value.is_object());
-        if image.matches(inner.unwrap_or(&config), arch.as_deref()) {
-            return Ok(true);
-        }
+         WHERE w.wipe_status IN ('pending','running') AND w.chain_install_config_json IS NOT NULL
+         ORDER BY 1,8",
+        )?;
+        let rows = query.query_map([], |row| {
+            let raw: Option<String> = row.get(3)?;
+            Ok(Self {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                arch: row.get(2)?,
+                config: parse_config(raw.as_deref()),
+                in_rescue: row.get(4)?,
+                status: row.get(5)?,
+                active: row.get(6)?,
+                after_wipe: row.get(7)?,
+            })
+        })?;
+        rows.collect()
     }
-    Ok(false)
+
+    fn usage(&self, image: &Image) -> Option<Usage<'_>> {
+        let base_operation = matches!(self.status.as_str(), "inventorying" | "wiping" | "testing");
+        let arch = self.arch.as_deref().filter(|arch| !arch.is_empty());
+        let uses_base = !self.after_wipe
+            && (self.in_rescue || base_operation)
+            && image.key.distro == "debian"
+            && image.extract_method == "direct"
+            && arch.unwrap_or("amd64") == image.key.arch;
+        let config = if self.after_wipe {
+            self.config
+                .get("install_config")
+                .filter(|value| value.is_object())
+                .unwrap_or(&self.config)
+        } else {
+            &self.config
+        };
+        (uses_base || image.matches(config, arch)).then_some(Usage {
+            id: self.id,
+            name: &self.label,
+            active: uses_base || self.active || base_operation || self.status == "installing",
+            kind: if self.after_wipe {
+                UsageKind::AfterWipe
+            } else {
+                UsageKind::Target
+            },
+        })
+    }
 }
 
 fn parse_config(raw: Option<&str>) -> Value {
@@ -442,6 +570,22 @@ impl ImageKey {
                 .and_then(|file| file.metadata())
                 .is_ok_and(|info| info.is_file() && info.len() > 0)
         }))
+    }
+
+    fn retained_iso(&self, root: &Path) -> Result<bool, ErrorBox> {
+        let folder = self.path(root)?;
+        if crate::iso_storage::open_retained(root, &folder)?.is_some() {
+            return Ok(true);
+        }
+        let local = folder.join("source.iso");
+        let netboot = root.join("netboot");
+        Ok(netboot.canonicalize().is_ok_and(|netboot| {
+            local
+                .canonicalize()
+                .is_ok_and(|file| file.starts_with(netboot))
+        }) && local
+            .symlink_metadata()
+            .is_ok_and(|info| info.is_file() && info.len() > 0))
     }
 }
 

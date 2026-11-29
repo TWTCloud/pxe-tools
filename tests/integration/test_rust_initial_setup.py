@@ -739,6 +739,42 @@ def verify_image_console(client, database, authorization, http_root):
     print('Rust image console protects active downloads and the rescue image and reserves deletion once',flush=True)
 
 
+def verify_image_details(client, database, authorization, http_root):
+    folder = http_root/'netboot/ubuntu/24.04.98/amd64'
+    folder.mkdir(parents=True)
+    (folder/'linux').write_bytes(b'fixture')
+    (folder/'initrd.gz').write_bytes(b'fixture')
+    with closing(sqlite3.connect(database)) as db, db:
+        image = db.execute("""INSERT INTO os_images(distro,version,version_full,arch,enabled,status,downloaded_at,size_bytes)
+                             VALUES('ubuntu','24.04.98','24.04.98','amd64',1,'downloaded','2026-01-01 12:34:56',2097152)""").lastrowid
+        model = db.execute("""INSERT INTO presets(name,distro,version_full,admin_user_login)
+                             VALUES('<fixture-image-model>','ubuntu','24.04.98','fixture')""").lastrowid
+        target = db.execute("""INSERT INTO machines(mac,hostname,boot_arch,status,install_config_json)
+                              VALUES('02:00:00:00:08:44','<fixture-image-target>','amd64','installing',?)""",
+                            (json.dumps({'distro':'ubuntu','version_full':'24.04.98'}),)).lastrowid
+        db.execute("INSERT INTO users(username,password_hash,permissions) SELECT 'image-reader',password_hash,? FROM users WHERE is_admin=1 LIMIT 1",
+                   (1 << 14,))
+    endpoint = '/settings/images'
+    try:
+        status, _, html = client.request(endpoint, authorization=authorization)
+        assert status == 200 and f'data-image-id="{image}"'.encode() in html
+        for expected in ('Noyau et initrd lisibles', 'ISO d’installation indisponible', '2,0 Mio', '2026-01-01 12:34:56',
+                         '&lt;fixture-image-model&gt;', '&lt;fixture-image-target&gt;', 'Une opération PXE utilise cette image'):
+            assert expected.encode() in html, expected
+        assert client.request(f'{endpoint}/{image}', authorization=authorization, form={'_method':'DELETE'})[0] == 409
+        (folder/'source.iso').write_bytes(b'fixture')
+        status, _, html = client.request('/api/images-status', authorization='image-reader:fixture-password')
+        assert status == 200 and 'ISO d’installation lisible'.encode() in html
+        assert b'fixture-image-model' not in html and b'fixture-image-target' not in html
+    finally:
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("DELETE FROM users WHERE username='image-reader'")
+            db.execute('DELETE FROM machines WHERE id=?', (target,))
+            db.execute('DELETE FROM presets WHERE id=?', (model,))
+            db.execute('DELETE FROM os_images WHERE id=?', (image,))
+    print('Image details report readable artefacts, retained ISO and permitted dependency names', flush=True)
+
+
 def verify_job_console(client, database, authorization):
     with closing(sqlite3.connect(database)) as db, db:
         job = db.execute(
@@ -2903,6 +2939,7 @@ def local(binary):
         assert b'Certificat externe' in updated.request('/admin/certificates', authorization=authorization)[2]
         print('The imported TLS pair survived a restart', flush=True)
         verify_image_console(updated, database, authorization, public)
+        verify_image_details(updated, database, authorization, public)
         verify_job_console(updated, database, authorization)
         verify_preset_editor(updated, database, authorization)
         verify_manual_preset_import(updated, database, authorization)
