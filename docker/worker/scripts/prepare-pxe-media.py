@@ -404,6 +404,8 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
                 tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
             ))
             source = claim_upload(uploads, request["source"], workspace / "uploaded-media")
+            if kind == "windows-iso":
+                progress(85)
             if windows.fingerprint(source) != sha:
                 raise MediaError("Le fichier envoyé diffère de l’empreinte enregistrée. Importez-le de nouveau.")
         cache = directory(root, "media/windows-cache")
@@ -445,14 +447,18 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
             hosts = {host.strip().lower() for host in os.environ.get("PXE_MEDIA_DOWNLOAD_HOSTS", "").split(",")}
             url = request["source"]
             official = kind == "windows-iso" and urlsplit(url).hostname in windows_netboot.MICROSOFT_ISO_HOSTS
+            if windows_stock is not None:
+                progress(15)
             source = download(
                 url, download_stage / "download",
                 windows_netboot.MICROSOFT_ISO_HOSTS if official else hosts,
-                progress if official else None,
+                progress if windows_stock is not None else None,
                 validate_path=windows_netboot.microsoft_iso_path if official else None,
             )
         elif source is None:
             source = local_file(inbox, request["source"])
+        if windows_stock is not None and not uploaded:
+            progress(85)
         if not uploaded and windows.fingerprint(source) != sha:
             raise MediaError("L’empreinte SHA-256 ne correspond pas au média fourni.")
         if rhel is not None:
@@ -462,6 +468,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
         if profile_path is not None:
             return publish_winpe(source, stage, cache, profile_path, sha)
         if windows_stock is not None:
+            progress(95)
             data = windows.extract(source, sha, cache)
             result = windows_netboot.prepare(
                 source, data, stage, windows_stock, download, windows.fingerprint, MediaError,

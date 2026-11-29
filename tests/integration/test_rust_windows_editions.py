@@ -774,7 +774,8 @@ print(summary)
                 data['sha256'] = digest
                 db.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(data), key))
         queued = request(location, tls=tls, headers=auth)[2]
-        assert b'<progress' in queued and (location+'/status').encode() in queued
+        assert b'<progress' in queued
+        assert request(location+'/status', tls=tls, headers=auth)[0] == 200
         subprocess.run([binary, '--run-media-import', database, job, fixture_scripts], check=True, env=env)
         with sqlite3.connect(database) as db:
             assert db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone() is None
@@ -795,11 +796,15 @@ print(summary)
 def check_media(binary, root, public, database, tls, auth, headers, env):
     inbox = public / 'media/inbox'
     inbox.mkdir(mode=0o700, parents=True)
-    def submit(kind, source, digest, profile='', expected='success'):
+    def submit(kind, source, digest, profile='', expected='success', expected_progress=None):
         form = {'kind': kind, 'source': source, 'sha256': digest, 'profile': profile}
         status, location, _ = request(MEDIA, tls=tls, form=form, headers=headers)
         assert status == 303 and location.startswith('/jobs/')
         job = location.rsplit('/', 1)[1]
+        if kind == 'windows-iso':
+            page = request(location, tls=tls, headers=auth)[2]
+            assert b'<progress' in page
+            assert request(location+'/status', tls=tls, headers=auth)[0] == 200
         if source.startswith('https://'):
             with sqlite3.connect(database) as db:
                 saved = db.execute('SELECT value FROM settings WHERE key=?', (f'media_import_request_{job}',)).fetchone()[0]
@@ -807,8 +812,11 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
         subprocess.run([binary, '--run-media-import', database, job, ROOT/'docker/worker/scripts'],
                        check=True, env=env)
         with sqlite3.connect(database) as db:
-            state, message = db.execute('SELECT status,message FROM init_jobs WHERE id=?', (job,)).fetchone()
+            state, message, progress = db.execute(
+                'SELECT status,message,progress_percent FROM init_jobs WHERE id=?', (job,)).fetchone()
             assert state == expected, (state, message)
+            if expected_progress is not None:
+                assert progress == expected_progress
             assert 'opaque-proof' not in message
         return message
 
@@ -871,6 +879,7 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
             cdn.shutdown()
             thread.join()
     iso = create_iso(inbox/'windows.iso', root/'windows-tree', {'sources/install.wim': image})
+    assert 'SHA-256' in submit('windows-iso', 'windows.iso', 'a'*64, expected='failed', expected_progress=85)
     assert digest in submit('windows-iso', 'windows.iso', iso)
     assert digest in submit('windows-iso', 'missing.iso', iso)
     binaries = {name: name.encode() for name in ('wimboot','BCD','boot.sdi','boot.wim')}

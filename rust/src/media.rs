@@ -280,9 +280,9 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "UPDATE init_jobs SET status=?2,message=?3,
-         progress_percent=CASE WHEN ?4 AND ?2='failed' THEN progress_percent ELSE 100 END,
+         progress_percent=CASE WHEN ?2='failed' THEN progress_percent ELSE 100 END,
          ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
-        params![id, state, message, redhat],
+        params![id, state, message],
     )?;
     if state == "success" && !redhat {
         tx.execute("DELETE FROM settings WHERE key=?1", [&key])?;
@@ -347,12 +347,17 @@ fn prepare(
     let mut summary = None;
     for line in reader.lines() {
         let Ok(line) = line else { break };
-        if redhat {
+        if redhat || request.kind == "windows-iso" {
             if let Some(pct) = line
                 .strip_prefix("progress:")
                 .and_then(|value| value.parse().ok())
             {
-                if let Some(message) = redhat_progress(pct) {
+                let message = if redhat {
+                    redhat_progress(pct)
+                } else {
+                    windows_progress(pct)
+                };
+                if let Some(message) = message {
                     progress(pct, message);
                     continue;
                 }
@@ -382,6 +387,15 @@ fn redhat_progress(percent: u8) -> Option<&'static str> {
         15..=80 => "Téléchargement du DVD depuis Red Hat",
         85 => "Vérification de l’empreinte SHA-256 du DVD",
         95 => "Extraction des fichiers de démarrage et des dépôts RHEL",
+        _ => return None,
+    })
+}
+
+fn windows_progress(percent: u8) -> Option<&'static str> {
+    Some(match percent {
+        15..=80 => "Téléchargement de l’ISO Windows",
+        85 => "Vérification de l’empreinte SHA-256 de l’ISO",
+        95 => "Préparation de WinPE et lecture des éditions Windows",
         _ => return None,
     })
 }

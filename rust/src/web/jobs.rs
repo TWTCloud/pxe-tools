@@ -315,6 +315,23 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
                 media::REDHAT_ROUTE
             )?;
         }
+    } else if job.job_type == media::JOB {
+        let active = matches!(job.status.as_str(), "pending" | "running");
+        let poll = if active {
+            format!(
+                r#" data-rhel-job="/jobs/{id}/status" data-rhel-state="{}""#,
+                job.status
+            )
+        } else {
+            String::new()
+        };
+        write!(html, r#"</dd></dl><div{poll}><p role="status">"#)?;
+        escape(&mut html, job.message.as_deref().unwrap_or_default());
+        write!(
+            html,
+            r#"</p><div class="image-progress"><progress aria-label="Progression de la préparation" max="100" value="{0}"></progress><span>{0} %</span></div></div>"#,
+            job.progress_percent
+        )?;
     } else {
         write!(
             html,
