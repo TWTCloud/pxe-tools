@@ -96,7 +96,7 @@ fn form(
     )?;
     entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
     let disks: Vec<_> = serial_disks(device).collect();
-    if entries.is_empty() || disks.is_empty() {
+    if disks.is_empty() {
         return Ok(page(
             ConsoleSection::Devices,
             &title,
@@ -118,9 +118,7 @@ fn form(
     while let Some(row) = rows.next()? {
         let model_system: String = row.get(2)?;
         let version: String = row.get(3)?;
-        if entries
-            .iter()
-            .any(|entry| compatible(entry, &model_system, &version))
+        if system.is_empty() || system == model_system
         {
             write!(
                 html,
@@ -151,7 +149,9 @@ fn form(
         escape(&mut html, &entry.title);
         html.push_str("</option>");
     }
-    html.push_str(r#"</select></label><label>Disque à partitionner <select name="disk" required><option value="" selected disabled>Choisir</option>"#);
+    html.push_str("</select></label>");
+    super::image_recovery(&mut html, system)?;
+    html.push_str(r#"<label>Disque à partitionner <select name="disk" required><option value="" selected disabled>Choisir</option>"#);
     for (path, serial) in disks {
         html.push_str("<option value=\"");
         escape(&mut html, &format!("{path}:{serial}"));
@@ -199,6 +199,8 @@ struct Selection {
     #[serde(default)]
     password_confirm: String,
     confirm: String,
+    #[serde(default)]
+    replace_image: String,
 }
 
 fn selection(form: &[u8]) -> Option<Selection> {
@@ -305,13 +307,11 @@ pub(in crate::web) fn serve(
     else {
         return Ok(unavailable());
     };
-    let Some(entry) = linux_boot::available(&tx, root, repositories, arch, "127.0.0.1")?
-        .into_iter()
-        .find(|entry| selector(entry) == input.image)
-    else {
-        return Ok(unavailable());
+    let available = linux_boot::available(&tx, root, repositories, arch, "127.0.0.1")?;
+    let Some(entry) = available.iter().find(|entry| selector(entry) == input.image) else {
+        return super::missing_image(&input.system, "Le média sélectionné n’est plus disponible. Récupérez-le ou choisissez un autre média prêt.");
     };
-    let (distro, version) = identity(&entry);
+    let (distro, version) = identity(entry);
     if !input.system.is_empty() && input.system != distro {
         return Ok(invalid());
     }
@@ -329,13 +329,14 @@ pub(in crate::web) fn serve(
         let advanced = config
             .and_then(|config| serde_json::from_str::<Value>(&config).ok())
             .unwrap_or_default();
-        if !compatible(&entry, &system, &version)
+        let replacement = input.replace_image == "yes"
+            && system == distro
+            && !available.iter().any(|candidate| compatible(candidate, &system, &version));
+        if (!compatible(entry, &system, &version) && !replacement)
             || !deployment_model::valid(&system, &login, &hash, &version, &advanced)
         {
-            return Ok(plain(
-                StatusCode::CONFLICT,
-                "Le modèle ne correspond pas au média sélectionné.\n",
-            ));
+            return super::missing_image(&system, "Le modèle ne correspond pas au média sélectionné. Récupérez son image ou choisissez explicitement une image de remplacement.");
+
         }
         (
             login,

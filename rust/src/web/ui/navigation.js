@@ -21,6 +21,10 @@ try {
 } catch { /* Optional state. */ }
 
 document.addEventListener('DOMContentLoaded', () => {
+if (location.hash === '#suppression-modele') {
+  const deletion = document.getElementById('suppression-modele');
+  if (deletion) deletion.open = true;
+}
 (() => {
   const form = document.querySelector('[data-media-upload]');
   if (!form) return;
@@ -884,7 +888,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   list.addEventListener('scroll', updateArrows, { passive: true });
-  activate(0);
+  const linked = panels.findIndex(panel => '#' + panel.id === location.hash);
+  activate(Math.max(0, linked));
   rail.hidden = false;
   const observer = new ResizeObserver(() => {
     updateArrows();
@@ -900,9 +905,12 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!form) return;
   const submit = form.querySelector('button[type="submit"]');
   function update() {
-    const count = [...form.elements].filter(input => input.name === 'image' && input.checked).length;
+    const selection = [...form.elements].filter(input => ['image', 'remove'].includes(input.name) && input.checked);
+    const count = selection.length;
     submit.disabled = count === 0;
-    submit.textContent = count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
+    submit.textContent = selection.some(input => input.name === 'remove')
+      ? `Vérifier la sélection (${count})`
+      : count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
   }
   form.closest('#catalogue').addEventListener('change', update);
   window.addEventListener('pageshow', update);
@@ -941,7 +949,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const response = await consoleFetch('/settings/images/add', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!response.ok || response.redirected) return false;
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const image = 'input[name="image"]';
+    const image = ':is(input[name="image"], input[name="remove"])';
     const selection = new Set([...catalog.querySelectorAll(`${image}:checked`)]
       .map(input => input.getAttribute('aria-label')));
     const focused = catalog.contains(document.activeElement) && document.activeElement.matches(image)
@@ -1243,28 +1251,56 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   syncMode();
 })();
+for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
+  const manual = preset.form.querySelector('[data-deploy-manual]');
+  const imageSelect = preset.form.querySelector('[data-deploy-image]');
+  const notice = preset.form.querySelector('[data-deploy-media-notice]');
+  const message = notice.querySelector('[data-deploy-media-message]');
+  const recovery = notice.querySelector('[data-deploy-media-link]');
+  const choice = notice.querySelector('[data-deploy-replace]');
+  const replace = choice.querySelector('input');
+  const catalog = recovery.getAttribute('href');
+  const images = [...imageSelect.options].filter(option => option.value);
+  const update = () => {
+    const model = preset.selectedOptions[0];
+    const hasModel = !!model?.value;
+    if (manual) manual.hidden = manual.disabled = hasModel;
+    const sameSystem = image => !hasModel || image.dataset.system === model.dataset.system;
+    const compatible = image => sameSystem(image) &&
+      (!hasModel || ((!model.dataset.version || image.dataset.version === model.dataset.version) &&
+        (!model.dataset.series || image.dataset.series === model.dataset.series)));
+    const missing = !images.some(compatible);
+    const canReplace = missing && hasModel && images.some(sameSystem);
+    notice.hidden = !missing;
+    choice.hidden = replace.disabled = !canReplace;
+    if (!canReplace) replace.checked = false;
+    if (missing) {
+      const pin = hasModel && (model.dataset.version || model.dataset.series);
+      message.textContent = hasModel
+        ? (pin ? `L’image ${pin} du modèle est indisponible pour cette cible.` : 'Aucune image du modèle n’est prête pour cette cible.')
+        : 'Aucune image n’est prête pour cette cible.';
+      const system = hasModel && model.dataset.system;
+      recovery.href = system
+        ? '/settings/images#catalog-panel-' + (system === 'rhel' ? 'rhel9' : system)
+        : catalog;
+    }
+    for (const image of images) {
+      const allowed = compatible(image) || (canReplace && replace.checked && sameSystem(image));
+      image.disabled = image.hidden = !allowed;
+      if (image.selected && !allowed) imageSelect.value = '';
+    }
+  };
+  preset.addEventListener('change', () => {
+    replace.checked = false;
+    update();
+  });
+  replace.addEventListener('change', update);
+  update();
+}
+
 }, { once: true });
 })();
 
-
-for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
-  const manual = preset.form.querySelector('[data-deploy-manual]');
-  const images = preset.form.querySelector('[data-deploy-image]');
-  const update = () => {
-    manual.disabled = preset.value !== '';
-    manual.hidden = manual.disabled;
-    const model = preset.selectedOptions[0];
-    for (const image of images.options) {
-      if (!image.value) continue;
-      image.disabled = !!model.value && (image.dataset.system !== model.dataset.system
-        || (!!model.dataset.version && image.dataset.version !== model.dataset.version));
-      image.hidden = image.disabled;
-      if (image.selected && image.disabled) images.value = '';
-    }
-  };
-  preset.addEventListener('change', update);
-  update();
-}
 
 for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
   const disk = preset.form.querySelector('[data-winpe-disk]');

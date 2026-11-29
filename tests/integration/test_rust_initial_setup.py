@@ -748,13 +748,37 @@ def verify_image_console(client, database, authorization, http_root):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO os_images(distro,version,version_full,arch,status,enabled) "
                    "VALUES('debian','13.1-console','13.1-console','arm64','downloaded',1)")
+    with closing(sqlite3.connect(database)) as db, db:
+        model = db.execute(
+            "INSERT INTO presets(name,distro,version_full,admin_user_login) "
+            "VALUES('Test <ISO>','debian','13.0-console','fixture')",
+        ).lastrowid
+    usage = action(f'/{image}/usage')
+    assert usage[0] == 200 and b'Test &lt;ISO&gt;' in usage[2]
+    assert action('/add', form={'remove': image, 'confirm_remove': 'yes'})[0] == 409
+    assert action(f'/{image}', form={'_method': 'DELETE'})[0] == 409
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE presets SET version_full='13.1-console' WHERE id=?", [model])
+        candidate = db.execute(
+            "INSERT INTO catalog_entries(distro,version_full,arch) VALUES('debian','13.9-console','arm64')"
+        ).lastrowid
+    mixed = {'image': candidate, 'remove': image}
+    preview = action('/add', form=mixed)
+    assert preview[0] == 200 and b'13.9-console' in preview[2] and b'13.0-console' in preview[2]
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type=?", [f'image:delete:{image}']).fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM os_images WHERE version_full='13.9-console'").fetchone() == (0,)
     assert action(f'/{image}/toggle', form={'enabled':'0'})[0] == 303
+    assert action('/add', form={**mixed, 'confirm_remove':'yes'})[:2] == (303, endpoint)
     queued = action(f'/{image}',form={'_method':'DELETE'})
     assert queued[0] == 303 and queued[1].startswith('/jobs/'),queued
-    assert action(f'/{image}',form={'_method':'DELETE'})[:2] == queued[:2]
     assert action(f'/{image}/toggle',form={'enabled':'1'})[0] == 409
     assert (original_files/'linux').read_bytes() == b'fixture'
     with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT status FROM os_images WHERE version_full='13.9-console'").fetchone() == ('pending',)
+        db.execute("DELETE FROM os_images WHERE version_full='13.9-console'")
+        db.execute("DELETE FROM catalog_entries WHERE id=?", [candidate])
+        db.execute("DELETE FROM presets WHERE id=?", [model])
         record, = db.execute("SELECT log FROM init_jobs WHERE job_type=?",[f'image:delete:{image}']).fetchone()
         assert json.loads(record) == {'id':image,'distro':'debian','version':'13.0-console',
                                       'version_full':'13.0-console','arch':'arm64'}
@@ -1356,7 +1380,16 @@ def verify_authentik_proxy(server, client, env, registry, authorization):
     print('Rust accepted Authentik only from a trusted peer and verified forwarded HTTPS origin', flush=True)
 
 
-def verify_guided_install(client, database, authorization):
+def debian_boot_fixture(http_root, version, *arches):
+    for arch in arches:
+        folder = http_root / 'netboot' / 'debian' / version / arch
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ('linux', 'initrd.gz'):
+            (folder / name).write_bytes(b'debian boot fixture')
+
+
+def verify_guided_install(client, database, authorization, http_root):
+    debian_boot_fixture(http_root, '13.7.0', 'arm64')
     pull = '/presets/pull-github'
     assert client.request(pull,form={},authorization=authorization)[0]==409
     with closing(sqlite3.connect(database)) as db, db:
@@ -1452,7 +1485,8 @@ def verify_guided_install(client, database, authorization):
     print('Rust guided scheduling rejected stale identity and replay, and atomically queued the selected install', flush=True)
 
 
-def verify_debian_configurator(client, database, authorization):
+def verify_debian_configurator(client, database, authorization, http_root):
+    debian_boot_fixture(http_root, '12.14.9', 'amd64')
     def request(path, **kwargs):
         return client.request(path, authorization=authorization, **kwargs)
 
@@ -1738,7 +1772,8 @@ def verify_disk_wipe(client, database, authorization):
     print('Rust console required explicit wipe confirmation and bound both disk identities in one operation', flush=True)
 
 
-def verify_custom_partition_review(client, database, authorization):
+def verify_custom_partition_review(client, database, authorization, http_root):
+    debian_boot_fixture(http_root, '13.7.0', 'amd64')
     def request(path, **kwargs):
         return client.request(path, authorization=authorization, **kwargs)
 
@@ -1859,7 +1894,8 @@ def verify_custom_partition_review(client, database, authorization):
           flush=True)
 
 
-def verify_bulk_deployment(client, database, authorization):
+def verify_bulk_deployment(client, database, authorization, http_root):
+    debian_boot_fixture(http_root, '13.91.0', 'amd64', 'arm64')
     def post(path, form, **options):
         return client.request('/admin/inventaire/bulk-'+path, form=form, authorization=authorization, **options)
 
@@ -3037,10 +3073,10 @@ def local(binary):
         stack.callback(schedule_server.terminate)
         updated.ready(schedule_server)
         verify_device_settings(updated, database, authorization)
-        verify_guided_install(updated, database, authorization)
-        verify_custom_partition_review(updated, database, authorization)
-        verify_debian_configurator(updated, database, authorization)
-        verify_bulk_deployment(updated, database, authorization)
+        verify_guided_install(updated, database, authorization, public)
+        verify_custom_partition_review(updated, database, authorization, public)
+        verify_debian_configurator(updated, database, authorization, public)
+        verify_bulk_deployment(updated, database, authorization, public)
         verify_disk_diagnostics(updated, database, authorization)
         verify_inventory_detail(updated, database, authorization)
         verify_disk_wipe(updated, database, authorization)

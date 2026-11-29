@@ -4,7 +4,7 @@ use super::{advanced, escape, page, removal, Device, ErrorBox, Reply};
 use crate::web::ui::ConsoleSection;
 use crate::{connect, install, migrations, preseed, pxe, web::jobs::json_reply};
 use hyper::{Method, StatusCode};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{collections::HashMap, fmt::Write, path::Path};
 
@@ -283,16 +283,24 @@ fn make_plan(
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(Err(Rejection::block("Inventaire PXE requis.")));
     };
-    let image = db.query_row(
-        &format!("SELECT id,codename,version_full FROM os_images
+    let mut query = db.prepare(&format!("SELECT id,codename,version_full FROM os_images
          WHERE arch=?1 AND {} AND (?2='' OR version_full=?2) AND (?3='' OR codename=?3)
          ORDER BY CASE codename WHEN 'trixie' THEN 0 WHEN 'bookworm' THEN 1 ELSE 2 END,
-         extract_method!='direct',id DESC LIMIT 1", super::DEBIAN_IMAGES),
+         extract_method!='direct',id DESC", super::DEBIAN_IMAGES))?;
+    let choices = query.query_map(
         params![arch, snapshot["version_full"].as_str().unwrap_or_default(), snapshot["codename"].as_str().unwrap_or_default()],
         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
-    ).optional()?;
+    )?;
+    let mut image = None;
+    for candidate in choices {
+        let candidate = candidate?;
+        if crate::images::downloaded_assets_ready(db, candidate.0)? {
+            image = Some(candidate);
+            break;
+        }
+    }
     let Some((image_id, series, version)) = image else {
-        return Ok(Err(Rejection::block("Image Debian indisponible pour cet appareil.")));
+        return Ok(Err(Rejection::adapt("L’image Debian du modèle est indisponible. Récupérez-la dans Images PXE ou choisissez une autre image dans l’assistant individuel.")));
     };
     if selection.devices.len() > 1
         && pxe::array_values(&snapshot["network"]["interfaces"]).any(|nic| nic["mode"] == "static")

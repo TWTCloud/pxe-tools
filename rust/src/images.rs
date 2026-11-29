@@ -77,6 +77,69 @@ pub(crate) enum BlockReason {
     InUse,
     Rescue,
     Deleting,
+    Models(Vec<ModelReference>),
+}
+
+pub(crate) struct ModelReference {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+}
+
+pub(crate) fn model_references(db: &Connection, id: i64) -> rusqlite::Result<Vec<ModelReference>> {
+    let mut models = db.prepare(
+        "SELECT p.id,p.name,NULLIF(p.version_full,'') IS NOT NULL FROM presets p JOIN os_images i ON i.id=?1
+         WHERE (p.distro=i.distro OR (i.distro='debian' AND p.distro=i.codename))
+           AND (p.version_full=COALESCE(NULLIF(i.version_full,''),i.version)
+             OR (NULLIF(p.version_full,'') IS NULL AND COALESCE(NULLIF(p.codename,''),p.distro)=i.codename))
+         ORDER BY p.name,p.id",
+    )?;
+    let rows = models.query_map([id], |row| {
+        Ok((ModelReference { id: row.get(0)?, name: row.get(1)? }, row.get::<_, bool>(2)?))
+    })?;
+    let mut references = Vec::new();
+    let mut other_ready = None;
+    for model in rows {
+        let (model, exact) = model?;
+        if !exact {
+            if other_ready.is_none() {
+                other_ready = Some(replacement_in_series(db, id)?);
+            }
+            if other_ready == Some(true) {
+                continue;
+            }
+        }
+        references.push(model);
+    }
+    Ok(references)
+}
+
+fn replacement_in_series(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    let mut query = db.prepare(
+        "SELECT other.id FROM os_images i JOIN os_images other
+           ON other.id<>i.id AND other.distro=i.distro AND other.codename=i.codename AND other.arch=i.arch
+         WHERE i.id=?1 AND other.enabled=1 AND other.status='downloaded'
+           AND NOT EXISTS(SELECT 1 FROM init_jobs j WHERE j.job_type='image:delete:' || other.id
+                          AND j.status IN ('pending','running'))",
+    )?;
+    let candidates = query.query_map([id], |row| row.get(0))?;
+    for candidate in candidates {
+        if downloaded_assets_ready(db, candidate?).unwrap_or(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn saved_configurations(db: &Connection, id: i64) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT COUNT(*) FROM machines m JOIN os_images i ON i.id=?1
+         WHERE (NULLIF(m.boot_arch,'') IS NULL OR m.boot_arch=i.arch)
+         AND CASE WHEN json_valid(m.install_config_json) THEN
+             json_extract(m.install_config_json,'$.version_full')=COALESCE(NULLIF(i.version_full,''),i.version)
+             AND json_extract(m.install_config_json,'$.distro') IN (i.distro,i.codename,i.version)
+         ELSE 0 END",
+        [id], |row| row.get(0),
+    )
 }
 
 pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Changed, ErrorBox> {
@@ -139,6 +202,10 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
         Change::Delete => {
             if let Some(reason) = reason {
                 return Ok(Changed::Blocked(reason));
+            }
+            let references = model_references(db, id)?;
+            if !references.is_empty() {
+                return Ok(Changed::Blocked(BlockReason::Models(references)));
             }
             db.execute(
                 "INSERT INTO init_jobs(job_type,status,message,log)
@@ -212,6 +279,25 @@ pub(crate) fn is_last_rescue(db: &Connection, id: i64) -> Result<bool, ErrorBox>
     }
 }
 
+pub(crate) fn downloaded_assets_ready(db: &Connection, id: i64) -> Result<bool, ErrorBox> {
+    let Some(image) = Image::get(db, id)?.filter(|image| image.status == "downloaded") else {
+        return Ok(false);
+    };
+    let root = http_root()?;
+    if !image.key.available(&root).unwrap_or(false) {
+        return Ok(false);
+    }
+    if matches!(image.key.distro.as_str(), "ubuntu" | "proxmox") {
+        let path = image.key.path(&root)?;
+        return Ok(match crate::iso_storage::open_retained(&root, &path) {
+            Ok(Some(_)) => true,
+            Ok(None) => path.join("source.iso").metadata().is_ok_and(|file| file.is_file() && file.len() > 0),
+            Err(_) => false,
+        });
+    }
+    Ok(true)
+}
+
 fn http_root() -> Result<PathBuf, ErrorBox> {
     let http = std::env::var_os("PXE_HTTP_ROOT")
         .filter(|root| !root.is_empty())
@@ -280,7 +366,8 @@ fn can_delete(db: &Connection, image: &Image, http: &Path) -> Result<bool, Error
     image.key.path(http)?;
     Ok(!transferring(image)
         && !last_rescue_image(db, image, http)?
-        && !active_operations(db, image)?)
+        && !active_operations(db, image)?
+        && model_references(db, image.key.id)?.is_empty())
 }
 
 fn transferring(image: &Image) -> bool {

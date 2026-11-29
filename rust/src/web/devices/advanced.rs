@@ -4,7 +4,7 @@ use super::{escape, page, record_plan, redirect, Device, ErrorBox, Reply};
 use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
 use hyper::StatusCode;
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -36,6 +36,8 @@ struct Selection {
     #[serde(default)]
     confirm: String,
     #[serde(default)]
+    replace_image: String,
+    #[serde(default)]
     erase: String,
 }
 
@@ -55,20 +57,14 @@ pub(super) fn form(
     escape(&mut html, &device.hostname);
     html.push_str(
         r#""></div>
-<div class="field"><label for="review-image">Image Debian</label><select id="review-image" name="image" required><option value="">Sélectionner</option>"#,
+<div class="field"><label for="review-image">Image Debian</label><select id="review-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#,
     );
     super::image_options(db, &mut html, arch)?;
-    html.push_str(r#"</select></div><div class="field"><label for="review-preset">Modèle Debian</label><select id="review-preset" name="preset" required><option value="">Sélectionner</option>"#);
-    let mut statements = db.prepare(&format!(
-        "SELECT id,name FROM presets WHERE {MODELS} ORDER BY name,id"
-    ))?;
-    let mut rows = statements.query([])?;
-    while let Some(row) = rows.next()? {
-        write!(html, r#"<option value="{}">"#, row.get::<_, i64>(0)?)?;
-        escape(&mut html, &row.get::<_, String>(1)?);
-        html.push_str("</option>");
-    }
-    html.push_str(r#"</select></div><div class="field"><label for="review-disk">Disque pour le LVM guidé</label>
+    html.push_str(r#"</select></div><div class="field"><label for="review-preset">Modèle Debian</label><select id="review-preset" name="preset" data-deploy-preset required><option value="">Sélectionner</option>"#);
+    super::debian_model_options(db, &mut html, MODELS)?;
+    html.push_str("</select></div>");
+    super::image_recovery(&mut html, "debian")?;
+    html.push_str(r#"<div class="field"><label for="review-disk">Disque pour le LVM guidé</label>
 <select id="review-disk" name="disk"><option value="">Utiliser les disques de la recette</option>"#);
     for (path, serial, _) in device.disks() {
         write!(html, r#"<option value=""#)?;
@@ -133,25 +129,10 @@ pub(super) fn submit(
         return Ok(rejected(StatusCode::CONFLICT, "Inventaire PXE requis"));
     };
     let Some((series, version)) = super::image_version(&tx, selection.image, arch)? else {
-        return Ok(rejected(
-            StatusCode::CONFLICT,
-            "Image Debian indisponible pour cet appareil",
-        ));
+        return super::missing_image("debian", "L’image sélectionnée n’est plus disponible pour cet appareil.");
     };
-    let allowed: bool = tx.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM presets WHERE id=?1 AND {MODELS}
-           AND (NULLIF(version_full,'') IS NULL OR version_full=?2)
-           AND (NULLIF(codename,'') IS NULL OR codename=?3))"
-        ),
-        params![selection.preset, version, series],
-        |row| row.get(0),
-    )?;
-    if !allowed {
-        return Ok(rejected(
-            StatusCode::CONFLICT,
-            "Modèle de partition incompatible ou indisponible",
-        ));
+    if !super::debian_model_matches(&tx, selection.preset, MODELS, &series, &version, arch, selection.replace_image == "yes")? {
+        return super::missing_image("debian", "Le modèle ne correspond pas à cette image. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible.");
     }
     let Some(mut snapshot) = migrations::snapshot_for_preset(&tx, selection.preset)? else {
         return Ok(rejected(StatusCode::NOT_FOUND, "Modèle introuvable"));
@@ -292,6 +273,9 @@ pub(super) fn submit(
 <input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">
 <p><label><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement des disques indiqués</label></p>"#
             )?;
+            if selection.replace_image == "yes" {
+                html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);
+            }
             if !selection.disk.is_empty() {
                 html.push_str(r#"<input type="hidden" name="disk" value=""#);
                 escape(&mut html, &selection.disk);
@@ -345,7 +329,7 @@ fn selection(data: &[u8]) -> Option<Selection> {
     for (name, value) in form_urlencoded::parse(data) {
         let value = match name.as_ref() {
             "preset" | "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
-            "hostname" | "review" | "confirm" | "erase" | "disk" => json!(value),
+            "hostname" | "review" | "confirm" | "erase" | "disk" | "replace_image" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
         };
