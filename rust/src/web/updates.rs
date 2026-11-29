@@ -6,7 +6,8 @@ use crate::{
     connect,
 };
 use hyper::{body::Bytes, StatusCode};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::Serialize;
 use serde_json::json;
 use std::{collections::BTreeMap, env, fmt::Write, path::Path};
 
@@ -39,10 +40,10 @@ pub(super) fn serve(
             ));
         }
         let state = State::read(db)?;
-        return status(StatusCode::OK, &state);
+        return status(StatusCode::OK, db, &state);
     }
     let Some(form) = form else {
-        return page(&State::read(db)?);
+        return page(db, &State::read(db)?);
     };
     let fields: Vec<_> = form_urlencoded::parse(&form).collect();
     let mut database = connect(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -56,11 +57,12 @@ pub(super) fn serve(
                 state.install_module = false;
                 state.step = None;
                 state.progress = None;
+                state.blockers.clear();
                 super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             }
             tx.commit()?;
             if value == "auto" || wants_json {
-                return status(StatusCode::OK, &state);
+                return status(StatusCode::OK, db, &state);
             }
         }
         [(key, action), (plan_key, plan)]
@@ -72,7 +74,7 @@ pub(super) fn serve(
                 || plan.as_ref() != serde_json::to_string(&state.candidates)?
             {
                 if wants_json {
-                    return status(StatusCode::CONFLICT, &state);
+                    return status(StatusCode::CONFLICT, db, &state);
                 }
                 return Ok(plain(
                     StatusCode::CONFLICT,
@@ -82,16 +84,17 @@ pub(super) fn serve(
             state.phase = Phase::InstallQueued;
             state.step = None;
             state.progress = None;
+            state.blockers.clear();
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
             if wants_json {
-                return status(StatusCode::OK, &state);
+                return status(StatusCode::OK, db, &state);
             }
         }
         [(key, action)] if key == "action" && action == "install-ansible" => {
             if state.phase.pending() {
                 return if wants_json {
-                    status(StatusCode::CONFLICT, &state)
+                    status(StatusCode::CONFLICT, db, &state)
                 } else {
                     Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
                 };
@@ -104,16 +107,17 @@ pub(super) fn serve(
             state.candidates.clear();
             state.step = None;
             state.progress = None;
+            state.blockers.clear();
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
             if wants_json {
-                return status(StatusCode::OK, &state);
+                return status(StatusCode::OK, db, &state);
             }
         }
         [(key, action)] if key == "action" && action == "reboot" => {
             let Some(boot_id) = apt_updates::boot_id().filter(|_| can_reboot(&state)) else {
                 return if wants_json {
-                    status(StatusCode::CONFLICT, &state)
+                    status(StatusCode::CONFLICT, db, &state)
                 } else {
                     Ok(plain(
                         StatusCode::CONFLICT,
@@ -122,12 +126,13 @@ pub(super) fn serve(
                 };
             };
             state.phase = Phase::RebootQueued;
+            state.blockers.clear();
             state.reboot_boot_id = boot_id;
             state.reboot_requested_at = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
             if wants_json {
-                return status(StatusCode::OK, &state);
+                return status(StatusCode::OK, db, &state);
             }
         }
         _ => {
@@ -183,7 +188,160 @@ fn progress(state: &State) -> Option<u8> {
         .flatten()
 }
 
-fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
+#[derive(Serialize)]
+struct BlockingActivity {
+    title: String,
+    href: String,
+    detail: Option<String>,
+}
+
+fn blocked(state: &State) -> bool {
+    matches!(state.phase, Phase::Busy | Phase::RebootBusy)
+}
+
+fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingActivity>, ErrorBox> {
+    let mut activities = Vec::new();
+    if !blocked(state) {
+        return Ok(activities);
+    }
+
+    for activity in &state.blockers {
+        let id = activity.id;
+        let (title, href, detail) = match activity.source.as_str() {
+            "init_jobs" => {
+                let kind: Option<String> = db
+                    .query_row("SELECT job_type FROM init_jobs WHERE id=?1", [id], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
+                let label = super::jobs::title(kind.as_deref().unwrap_or_default());
+                (format!("{label} #{id}"), format!("/jobs/{id}"), None)
+            }
+            "machines" => {
+                let inventory = db
+                    .query_row(
+                        "SELECT COALESCE(NULLIF(TRIM(hostname), ''), mac), status,
+                                EXISTS(SELECT 1 FROM boot_sessions WHERE machine_id=?1)
+                                OR EXISTS(SELECT 1 FROM discoveries WHERE machine_id=?1)
+                         FROM machines WHERE id=?1",
+                        [id],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, bool>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let (title, detail) = match inventory {
+                    Some((name, status, false)) if status == "inventorying" => (
+                        format!("Inventaire #{id} · {name}"),
+                        Some("Détecté sur le réseau. Le serveur attend encore le démarrage du client de découverte.".to_owned()),
+                    ),
+                    Some((name, status, _)) => {
+                        let detail = match status.as_str() {
+                            "inventorying" => Some("Inventaire en cours"),
+                            "installing" => Some("Installation en cours"),
+                            "wiping" => Some("Effacement en cours"),
+                            "testing" => Some("Diagnostic des disques en cours"),
+                            _ => None,
+                        };
+                        (format!("Inventaire #{id} · {name}"), detail.map(str::to_owned))
+                    }
+                    None => (format!("Inventaire #{id}"), None),
+                };
+                (title, format!("/admin/inventaire/{id}"), detail)
+            }
+            "os_images" => {
+                let image = db
+                    .query_row(
+                        "SELECT distro, COALESCE(version_full, version), arch FROM os_images WHERE id=?1",
+                        [id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+                    )
+                    .optional()?;
+                let title = image.map_or_else(
+                    || format!("Téléchargement de l’image #{id}"),
+                    |(distro, version, arch)| {
+                        format!(
+                            "Téléchargement · {} {version} · {arch}",
+                            crate::deployment_model::label(&distro)
+                        )
+                    },
+                );
+                (title, "/settings/images".to_owned(), None)
+            }
+            "discoveries" => {
+                let machine: Option<i64> = db
+                    .query_row(
+                        "SELECT machine_id FROM discoveries WHERE id=?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let href = machine.map_or_else(
+                    || "/activity".to_owned(),
+                    |id| format!("/admin/inventaire/{id}"),
+                );
+                (format!("Découverte #{id}"), href, None)
+            }
+            "task_phases" => {
+                let task = db
+                    .query_row(
+                        "SELECT task_type, task_id FROM task_phases WHERE id=?1",
+                        [id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                    )
+                    .optional()?;
+                let (label, href) = match task {
+                    Some((kind, task_id)) if kind == "ansible" => (
+                        format!("Provisionnement Ansible #{task_id}"),
+                        format!("/installations/{task_id}"),
+                    ),
+                    Some((kind, task_id)) if kind == "install" => (
+                        format!("Phase de l’installation #{task_id}"),
+                        format!("/installations/{task_id}"),
+                    ),
+                    Some((kind, task_id)) if kind == "wipe" => (
+                        format!("Phase de l’effacement #{task_id}"),
+                        format!("/wipes/{task_id}"),
+                    ),
+                    _ => (
+                        format!("Phase d’une tâche PXE #{id}"),
+                        "/activity".to_owned(),
+                    ),
+                };
+                (label, href, None)
+            }
+            "actions" => (format!("Opération PXE #{id}"), format!("/tasks/{id}"), None),
+            "installations" => (
+                format!("Installation #{id}"),
+                format!("/installations/{id}"),
+                None,
+            ),
+            "wipes" => (
+                format!("Effacement des disques #{id}"),
+                format!("/wipes/{id}"),
+                None,
+            ),
+            "disk_tests" => (
+                format!("Test des disques #{id}"),
+                format!("/disktests/{id}"),
+                None,
+            ),
+            _ => continue,
+        };
+        activities.push(BlockingActivity {
+            title,
+            href,
+            detail,
+        });
+    }
+    Ok(activities)
+}
+
+fn status(code: StatusCode, db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     let installed = installed_versions(state);
     json_reply(
         code,
@@ -191,6 +349,7 @@ fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
             "phase": state.phase,
             "available": !state.install_module && !state.candidates.is_empty(),
             "message": message(state),
+            "blockers": blocking_activities(db, state)?,
             "progress": progress(state),
             "stage": stage(state),
             "reboot_required": can_reboot(state),
@@ -244,7 +403,7 @@ fn message(state: &State) -> &'static str {
     }
 }
 
-fn page(state: &State) -> Result<Reply, ErrorBox> {
+fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     let phase = serde_json::to_string(&state.phase)?;
     let pending = state.phase.pending();
     let disabled = if pending { " disabled" } else { "" };
@@ -297,12 +456,36 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
         html,
         r#"></progress><span class="update-percent" aria-hidden="true" data-update-percent>{}</span>
 </div></div>
-</header>
-<dl class="update-packages">"#,
+</header>"#,
         percent
             .map(|percent| format!("{percent} %"))
             .unwrap_or_default(),
     )?;
+    let blockers = blocking_activities(db, state)?;
+    write!(
+        html,
+        r#"<section class="update-blockers" data-update-blockers aria-labelledby="update-blockers-heading"{}>
+<h3 id="update-blockers-heading">Blocages à la dernière tentative</h3>
+<p class="update-blockers-empty" data-update-blockers-empty{}>Aucun détail n’a été enregistré. <a href="/activity">Consulter l’activité</a></p>
+<ul role="list" data-update-blockers-list{}>"#,
+        if blocked(state) { "" } else { " hidden" },
+        if blockers.is_empty() { "" } else { " hidden" },
+        if blockers.is_empty() { " hidden" } else { "" },
+    )?;
+    for blocker in blockers {
+        html.push_str(r#"<li><a href=""#);
+        escape(&mut html, &blocker.href);
+        html.push_str(r#"">"#);
+        escape(&mut html, &blocker.title);
+        html.push_str("</a>");
+        if let Some(detail) = blocker.detail {
+            html.push_str("<span>");
+            escape(&mut html, &detail);
+            html.push_str("</span>");
+        }
+        html.push_str("</li>");
+    }
+    html.push_str(r#"</ul></section><dl class="update-packages">"#);
     for (package, label) in PACKAGES {
         let installed = installed.get(package);
         let available = state.candidates.get(package);
@@ -374,4 +557,45 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
     }
     html.push_str("</section>");
     Ok(ui::page(ui::ConsoleSection::Updates, "Mises à jour", &html))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apt_updates::BlockerRef;
+
+    #[test]
+    fn apt_update_explains_a_dhcp_only_inventory_blocker() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO machines(id,mac,status) VALUES(2,'02:00:00:00:00:33','inventorying');
+             INSERT INTO init_jobs(id,job_type,status) VALUES(8,'bootstrap:refresh_catalog_v2','running');",
+        ).unwrap();
+        let mut state: State = serde_json::from_str(r#"{"phase":"busy"}"#).unwrap();
+        assert!(blocking_activities(&db, &state).unwrap().is_empty());
+        state.blockers = vec![
+            BlockerRef {
+                source: "init_jobs".to_owned(),
+                id: 8,
+            },
+            BlockerRef {
+                source: "machines".to_owned(),
+                id: 2,
+            },
+        ];
+        let entries = blocking_activities(&db, &state).unwrap();
+        assert_eq!(entries[0].href, "/jobs/8");
+        assert_eq!(entries[0].title, "Mise à jour de la liste des systèmes #8");
+        assert_eq!(entries[1].href, "/admin/inventaire/2");
+        assert_eq!(entries[1].title, "Inventaire #2 · 02:00:00:00:00:33");
+        assert!(entries[1]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("démarrage du client de découverte"));
+        state.phase = Phase::Available;
+        assert!(blocking_activities(&db, &state).unwrap().is_empty());
+    }
 }

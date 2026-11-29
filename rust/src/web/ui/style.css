@@ -1081,12 +1081,23 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .catalog-settings { margin: 0; }
 .catalog-settings form { margin-top: var(--space-4); }
 .panel.update-center { max-width: 52rem; padding: 0; }
-.update-status, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-5); }
+.update-status, .update-blockers, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-5); }
 .update-status { border-bottom: 1px solid var(--line); }
 .update-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); }
 .update-status h2 { margin: 0; }
 .update-message { margin: var(--space-2) 0 0; color: var(--muted); overflow-wrap: anywhere; }
 [data-update-phase="installed"] .update-message { color: var(--ink); font-weight: 650; }
+.update-blockers {
+  border-bottom: 1px solid var(--line);
+  background: var(--nav-surface);
+}
+.update-blockers h3 { margin: 0 0 var(--space-2); font-size: .95rem; }
+.update-blockers ul { margin: 0; padding: 0; list-style: none; }
+.update-blockers li { padding-block: var(--space-2); overflow-wrap: anywhere; }
+.update-blockers li + li { border-top: 1px solid var(--line); }
+.update-blockers li span { display: block; margin-top: var(--space-1); }
+.update-blockers li span, .update-blockers-empty { color: var(--muted); font-size: .88rem; }
+.update-blockers-empty { margin: 0; }
 .update-packages { margin: 0; }
 .update-package {
   display: grid;
@@ -1401,7 +1412,7 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet {
 
 @media (max-width: 560px) {
   .notification-row-heading { display: grid; }
-  .update-status, .update-package, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-4); }
+  .update-status, .update-blockers, .update-package, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-4); }
   .update-package { grid-template-columns: minmax(0, 1fr); }
   .update-actions { align-items: stretch; flex-direction: column; }
   .update-actions button { width: 100%; }

@@ -218,14 +218,15 @@ def set_state(db, state, **values):
     db.commit()
 
 
-def reboot(db, state, busy):
+def reboot(db, state, blockers):
+    active = []
     try:
         current = BOOT_ID.read_text(encoding='ascii').strip()
         if not REBOOT_REQUIRED.is_file() or current != state.get('reboot_boot_id'):
             phase = 'installed'
         elif not 0 <= time.time() - state.get('reboot_requested_at', 0) < 90:
             phase = 'reboot_failed'
-        elif busy(db):
+        elif (active := blockers(db)):
             phase = 'reboot_busy'
         else:
             subprocess.run(
@@ -236,15 +237,15 @@ def reboot(db, state, busy):
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f'PXE Tools reboot: {error}', file=sys.stderr)
         phase = 'reboot_failed'
-    set_state(db, state, phase=phase)
+    set_state(db, state, phase=phase, blockers=active)
 
 
-def process(db, apt, busy, *, recover=False):
+def process(db, apt, blockers, *, recover=False):
     db.execute('BEGIN IMMEDIATE')
     state = get_state(db)
     phase = state.get('phase')
     if phase == 'reboot_queued' and not recover:
-        reboot(db, state, busy)
+        reboot(db, state, blockers)
         return
     if phase in ('checking', 'installing'):
         installed = apt.installed() if apt else Apt.installed()
@@ -262,7 +263,8 @@ def process(db, apt, busy, *, recover=False):
     installing = phase == 'install_queued'
     install_module = installing and state.get('install_module') is True
     approved = state.get('candidates', {})
-    set_state(db, state, phase='installing' if installing else 'checking', step='verify', progress=None)
+    set_state(db, state, phase='installing' if installing else 'checking',
+              step='verify', progress=None, blockers=[])
     try:
         installed = apt.installed() if apt else Apt.installed()
         if CORE not in installed or apt is None:
@@ -290,10 +292,11 @@ def process(db, apt, busy, *, recover=False):
         if not install_module and (candidates != approved or not candidates):
             set_state(db, state, phase='changed' if candidates else 'up_to_date')
             return
-        active = busy(db)
+        active = blockers(db)
         if active:
-            print(f'Active PXE operations: {", ".join(active)}', file=sys.stderr)
-            set_state(db, state, phase='busy')
+            labels = ', '.join(f"{entry['source']} id={entry['id']}" for entry in active)
+            print(f'Active PXE operations: {labels}', file=sys.stderr)
+            set_state(db, state, phase='busy', blockers=active)
             return
         set_state(db, state, step='download', progress=None)
 
@@ -341,7 +344,7 @@ def main():
             elif legacy_source():
                 source = LEGACY_SOURCE
         apt = Apt(source, LISTS) if source else None
-        process(db, apt, lifecycle_class.busy, recover=bool(arguments))
+        process(db, apt, lifecycle_class.blockers, recover=bool(arguments))
 
 
 if __name__ == '__main__':

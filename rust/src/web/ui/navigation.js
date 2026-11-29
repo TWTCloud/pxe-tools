@@ -566,6 +566,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const message = panel.querySelector('[data-update-message]');
   const notes = panel.querySelector('[data-update-notes]');
   const diagnostic = panel.querySelector('[data-update-diagnostic]');
+  const blockers = panel.querySelector('[data-update-blockers]');
+  const blockersList = panel.querySelector('[data-update-blockers-list]');
+  const blockersEmpty = panel.querySelector('[data-update-blockers-empty]');
   const packages = panel.querySelectorAll('[data-update-package]');
   let phase = panel.dataset.updatePhase;
   let deadline = 0;
@@ -619,6 +622,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     restart.hidden = !update.reboot_required;
     diagnostic.hidden = !['failed', 'reboot_failed'].includes(update.phase);
+    const entries = update.blockers ?? [];
+    blockersList.replaceChildren(...entries.map(entry => {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = entry.href;
+      link.textContent = entry.title;
+      item.append(link);
+      if (entry.detail) {
+        const detail = document.createElement('span');
+        detail.textContent = entry.detail;
+        item.append(detail);
+      }
+      return item;
+    }));
+    blockersEmpty.hidden = entries.length > 0;
+    blockersList.hidden = entries.length === 0;
+    blockers.hidden = !['busy', 'reboot_busy'].includes(update.phase);
   }
 
   async function poll(body) {
@@ -677,6 +697,7 @@ document.addEventListener('DOMContentLoaded', () => {
     deadline = Date.now() + (operation === 'reboot' ? 3 : 26) * 60_000;
     setTracking(true);
     if (body) {
+      blockers.hidden = true;
       renderProgress(operation === 'install' ? 1 : null, null);
       announce({
         install: 'Préparation de l’installation…',
