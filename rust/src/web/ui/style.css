@@ -1218,6 +1218,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .wizard-panel h1 { margin-bottom: var(--space-4); font-size: clamp(1.65rem, 3vw, 2.15rem); text-wrap: wrap; }
 .wizard-intro { margin: 0 0 var(--space-5); color: var(--muted); }
 .wizard-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-5); }
+fieldset:has(#wizard-git:not(:checked)) .wizard-git-fields { display: none; }
 .wizard-grid .wizard-intro { margin: 0; }
 .wizard .wizard-footer {
   justify-content: flex-end;

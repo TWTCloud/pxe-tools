@@ -38,7 +38,7 @@ mod winpe;
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
-pub(crate) use onboarding::{finish_pxe_address, refresh_pxe_address};
+pub(crate) use onboarding::{activate_initial_network, finish_pxe_address, queue_initial_activation, refresh_pxe_address, ACTIVATE_PXE};
 pub(crate) use setup::adopt_existing_database;
 
 use crate::{configured_database, handle_request, monitoring, setting, PxeRequest, Routes};
@@ -1040,13 +1040,7 @@ async fn dispatch(
             if !admin_origin(&parts.headers, peer, site) {
                 return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
             }
-            let limit = if matches!(path, "/init/network" | "/init/complete") {
-                8192
-            } else if path == "/init/images" {
-                4096
-            } else {
-                2048
-            };
+            let limit = if path == "/init/complete" { 24 * 1024 } else { 8192 };
             match read_form(&parts.headers, body, limit).await {
                 Ok(form) => Some(form),
                 Err(reply) => return reply,

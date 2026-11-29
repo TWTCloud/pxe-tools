@@ -79,8 +79,8 @@ sélectionne l’image adaptée au serveur. Depuis la racine du dépôt sur un h
 Docker Linux, téléchargez l’image et démarrez l’appliance.
 
 ```sh
-docker pull ghcr.io/twtcloud/pxe-tools:v0.1.0-beta35
-export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta35
+docker pull ghcr.io/twtcloud/pxe-tools:v0.1.0-beta36
+export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta36
 docker compose -f compose/docker-compose.yml up -d
 ```
 
@@ -92,7 +92,7 @@ le conteneur.
 docker compose -f compose/docker-compose.yml exec pxe-tools cat /run/pxe-tools-rust-guided/setup-code
 ```
 
-Les offres de sources accompagnent la [release bêta 35](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta35).
+Les offres de sources accompagnent la [release bêta 35](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta36).
 
 Le paquet APT et l’image Docker utilisent le serveur HTTP et HTTPS intégré au
 binaire Rust. Les nouvelles configurations PXE utilisent
@@ -134,15 +134,28 @@ Sur une installation APT neuve, les médias préparés sont sous
 conteneur sur `/srv/http`. Les fichiers à importer sont déposés dans
 `media/inbox` sous cette racine par défaut. Debian et Ubuntu téléchargent
 leurs ISO dans `/var/tmp` avant l’extraction. Les ISO nécessaires à
-l’installation d’Ubuntu et de Proxmox restent sous `netboot`.
+l’installation d’Ubuntu et de Proxmox restent par défaut sous `netboot`.
 
 **Images PXE → Stockage des ISO** affiche les chemins actifs et permet de
-choisir un volume monté pour les fichiers à importer et les téléchargements
-temporaires. Sur l’hôte, préparez un dossier dédié et son sous-dossier
+choisir un volume monté pour les fichiers à importer, les téléchargements
+temporaires et les ISO conservées pour Ubuntu et Proxmox. Les nouvelles ISO
+préparées vont dans `pxe-netboot-iso` sur le volume choisi. Le chargeur utilise
+la même URL PXE. Les images déjà préparées restent utilisables à leur
+emplacement tant que leur volume est monté. Ce choix est aussi proposé dans
+l’assistant initial. Il affiche
+les dossiers autorisés détectés parmi les volumes montés et permet de saisir
+un autre dossier préparé sur le serveur. Sur l’hôte, préparez un dossier dédié
+et son sous-dossier
 `inbox`. Le dossier, ses parents et le fichier lisible
 `.pxe-iso-storage-v1` doivent appartenir à root et être protégés en écriture.
 Le fichier contient `pxe-iso-storage-v1` suivi d’un retour à la ligne.
 Avec Docker, renseignez le chemin tel qu’il apparaît dans le conteneur.
+
+Pendant la configuration initiale, vous pouvez activer le module Ansible et
+choisir un dépôt Git pour les modèles. Les deux réglages peuvent être utilisés
+séparément. La console ouvre dès validation. Pour un réseau PXE, la préparation
+d’Alpine et l’activation sont suivies dans **Tâches**. Ajoutez ensuite vos
+systèmes depuis **Images PXE**.
 
 Pour déporter aussi les médias prêts à servir, placez le volume à la racine
 HTTP affichée dans l’interface en y transférant le contenu existant pendant
