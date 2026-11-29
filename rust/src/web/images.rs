@@ -150,7 +150,7 @@ pub(super) fn serve(
         (Route::Status, None) => managed_images(db, number, can_edit, account.admin)
             .map(|html| page(ConsoleSection::Images, "Images PXE", &html)),
         (Route::RefreshStatus, None) => {
-            refresh_button(db).map(|html| page(ConsoleSection::Images, "Catalogue PXE", &html))
+            catalog_refresh_status(db).map(|html| page(ConsoleSection::Images, "Catalogue PXE", &html))
         }
         (_, Some(form)) => update(route, method, path, form),
         _ => Ok(plain(
@@ -822,9 +822,8 @@ fn refresh_settings(db: &Connection) -> Result<String, ErrorBox> {
     Ok(html)
 }
 
-fn refresh_button(db: &Connection) -> Result<String, ErrorBox> {
-    let mut html = String::new();
-    if let Some((status, percent)) = db
+fn catalog_refresh_status(db: &Connection) -> Result<String, ErrorBox> {
+    let (status, percent) = db
         .query_row(
             "SELECT status, progress_percent FROM init_jobs
          WHERE job_type IN ('bootstrap:refresh_catalog','bootstrap:refresh_catalog_v2','bootstrap:auto_refresh_catalog_v2')
@@ -833,23 +832,33 @@ fn refresh_button(db: &Connection) -> Result<String, ErrorBox> {
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
         )
         .optional()?
-    {
-        let (state, label) = match status.as_str() {
-            "pending" => ("pending", "Dans la file des tâches"),
-            "running" => ("running", "En cours"),
-            "success" => ("success", "Catalogue à jour"),
-            "failed" => ("failed", "Échec de l’actualisation"),
-            _ => ("neutral", super::activity::status_label(&status)),
-        };
-        write!(html, r#"<div data-catalog-refresh="{state}" role="status"><p class="record-meta">Actualisation du catalogue&nbsp; "#)?;
-        status_badge(&mut html, state, label);
-        html.push_str("</p>");
-        if state == "running" {
-            let percent = percent.clamp(0, 100);
-            write!(html, r#"<div class="image-progress"><progress value="{percent}" max="100" aria-label="Actualisation du catalogue"></progress><span class="record-meta">{percent} %</span></div>"#)?;
-        }
-        html.push_str("</div>");
-    }
+        .unwrap_or_else(|| ("idle".into(), 0));
+    let (state, label) = match status.as_str() {
+        "idle" => ("idle", "Aucune actualisation lancée"),
+        "pending" => ("pending", "Dans la file des tâches"),
+        "running" => ("running", "Actualisation en cours"),
+        "success" => ("success", "Catalogue à jour"),
+        "failed" => ("failed", "Échec de l’actualisation"),
+        _ => ("neutral", super::activity::status_label(&status)),
+    };
+    let hidden = if matches!(state, "pending" | "running") { "" } else { " hidden" };
+    let (value, percent_label) = if state == "running" {
+        let percent = percent.clamp(0, 100);
+        (format!(r#" value="{percent}""#), format!("{percent} %"))
+    } else {
+        (String::new(), String::new())
+    };
+    let mut html = format!(
+        r#"<div class="catalog-refresh-status" data-catalog-refresh="{state}">
+<span class="record-meta" data-catalog-refresh-label role="status">"#
+    );
+    escape(&mut html, label);
+    write!(
+        html,
+        r#"</span><div class="update-progress" data-catalog-refresh-progress{hidden}><div class="update-progress-row">
+<progress{value} max="100" aria-label="Actualisation du catalogue"></progress>
+<span aria-hidden="true" class="update-percent">{percent_label}</span></div></div></div>"#
+    )?;
     Ok(html)
 }
 
@@ -1131,11 +1140,11 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
     if can_edit {
         write!(
             html,
-            r#"<form class="image-heading-actions" method="post" action="{ROUTE}/refresh"><button class="button--quiet">Actualiser le catalogue</button></form>"#
+            r#"<form class="image-heading-actions" method="post" action="{ROUTE}/refresh" data-catalog-refresh-form><button class="button--quiet">Actualiser le catalogue</button></form>"#
         )?;
     }
     html.push_str("</header>");
-    html.push_str(&refresh_button(db)?);
+    html.push_str(&catalog_refresh_status(db)?);
     write!(
         html,
         r#"<div class="catalog-tabs" data-catalog-tabs hidden>

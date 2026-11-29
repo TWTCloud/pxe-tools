@@ -1051,6 +1051,24 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 #catalogue { min-inline-size: 0; scroll-margin-top: calc(var(--header-height) + var(--space-4)); }
 .images-section-heading { align-items: center; }
 .image-heading-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.catalog-refresh-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(34%, 14rem);
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 2.375rem;
+  margin-block-end: var(--space-2);
+}
+.catalog-refresh-status > .record-meta { line-height: 1.35; }
+.catalog-refresh-status[data-catalog-refresh="failed"] > .record-meta { color: var(--danger); }
+.catalog-refresh-status > .update-progress { margin-block-start: 0; }
+.catalog-refresh-status .update-progress-row { grid-template-columns: minmax(0, 1fr) 2.5rem; gap: var(--space-2); }
+[data-catalog-refresh-form] button[aria-disabled="true"] {
+  background: var(--surface);
+  border-color: var(--control-border);
+  color: var(--ink);
+  cursor: wait;
+}
 .image-list { display: grid; gap: var(--space-3); }
 .catalog-tabs {
   --catalog-tab-edge: 3rem;

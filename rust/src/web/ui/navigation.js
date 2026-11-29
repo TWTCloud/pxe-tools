@@ -908,16 +908,37 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
-  const status = document.querySelector('#catalogue [data-catalog-refresh]');
+  const catalog = document.getElementById('catalogue');
+  const status = catalog?.querySelector('[data-catalog-refresh]');
+  if (!status) return;
+  const form = catalog.querySelector('[data-catalog-refresh-form]');
+  const button = form?.querySelector('button');
+  const label = status.querySelector('[data-catalog-refresh-label]');
+  const meter = status.querySelector('[data-catalog-refresh-progress]');
+  const progress = meter.querySelector('progress');
+  const percent = meter.querySelector('.update-percent');
   const pending = state => state === 'pending' || state === 'running';
-  if (!status || !pending(status.dataset.catalogRefresh)) return;
+  let tracking = false;
+  let failures = 0;
+
+  function setTracking(active) {
+    tracking = active;
+    if (button) button.setAttribute('aria-disabled', String(active));
+  }
+
+  function render(state, message, value = null) {
+    status.dataset.catalogRefresh = state;
+    if (label.textContent !== message) label.textContent = message;
+    meter.hidden = state !== 'requesting' && !pending(state);
+    if (value === null) progress.removeAttribute('value');
+    else if (progress.getAttribute('value') !== value) progress.setAttribute('value', value);
+    percent.textContent = value === null ? '' : value + ' %';
+  }
 
   async function updateVersions() {
-    const response = await fetch('/settings/images/add', { cache: 'no-store' });
-    if (response.redirected || [401, 403, 404].includes(response.status)) return true;
-    if (!response.ok) return false;
+    const response = await fetch('/settings/images/add', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (!response.ok || response.redirected) return false;
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const catalog = document.getElementById('catalogue');
     const image = 'input[name="image"]';
     const selection = new Set([...catalog.querySelectorAll(`${image}:checked`)]
       .map(input => input.getAttribute('aria-label')));
@@ -942,25 +963,61 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function poll() {
     try {
-      const response = await fetch('/settings/images/refresh-button', { cache: 'no-store' });
-      if (response.redirected || [401, 403, 404].includes(response.status)) return;
-      if (response.ok) {
-        const next = new DOMParser().parseFromString(await response.text(), 'text/html')
-          .querySelector('[data-catalog-refresh]');
-        if (!next) return;
-        const state = next.dataset.catalogRefresh;
-        status.dataset.catalogRefresh = state;
-        if (status.innerHTML !== next.innerHTML) status.replaceChildren(...next.childNodes);
-        if (state === 'success' && await updateVersions()) return;
-        if (state !== 'success' && !pending(state)) return;
+      const response = await fetch('/settings/images/refresh-button', {
+        cache: 'no-store', signal: AbortSignal.timeout(8000),
+      });
+      if (response.redirected || [401, 403].includes(response.status)) {
+        setTracking(false);
+        render('failed', 'Reconnectez-vous pour actualiser.');
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const next = new DOMParser().parseFromString(await response.text(), 'text/html')
+        .querySelector('[data-catalog-refresh]');
+      const message = next?.querySelector('[data-catalog-refresh-label]')?.textContent;
+      if (!message) throw new Error();
+      const state = next.dataset.catalogRefresh;
+      if (state === 'success' && !(await updateVersions())) throw new Error();
+      render(state, message, next.querySelector('progress').getAttribute('value'));
+      failures = 0;
+      if (!pending(state)) {
+        setTracking(false);
+        return;
       }
     } catch {
-      // Retry while the console is temporarily unavailable.
+      if (++failures >= 3) {
+        setTracking(false);
+        render('failed', 'Suivi indisponible. Réessayez.');
+        return;
+      }
     }
     setTimeout(poll, 2000);
   }
 
-  setTimeout(poll, 1000);
+  form?.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (tracking) return;
+    failures = 0;
+    setTracking(true);
+    render('requesting', 'Actualisation demandée…');
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST', body: new URLSearchParams(new FormData(form)),
+        redirect: 'manual', signal: AbortSignal.timeout(8000),
+      });
+      // The regular form redirects to the catalogue. Follow the job instead.
+      if (!response.ok && response.type !== 'opaqueredirect') throw new Error();
+    } catch {
+      setTracking(false);
+      render('failed', 'Demande non confirmée. Réessayez.');
+      return;
+    }
+    poll();
+  });
+  if (pending(status.dataset.catalogRefresh)) {
+    setTracking(true);
+    setTimeout(poll, 1000);
+  }
 })();
 
 (() => {
