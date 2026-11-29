@@ -89,10 +89,22 @@ fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
         ""
     };
     let mut html = format!(
-        r#"<p><a href="/settings">Paramètres PXE</a></p><p>État du module · {}</p>
-<form method="post" action="{ROUTE}"><p><label><input type="checkbox" name="ansible_enabled" value="on"{checked}> Activer le module</label></p>"#,
+        r#"<p><a href="/settings">Paramètres PXE</a></p><p>État du module · {}</p>"#,
         runtime_status(db)?
     );
+    if crate::apt_updates::enabled() && !crate::apt_updates::module_installed() {
+        let state = crate::apt_updates::State::read(db)?;
+        let updates = super::updates::ROUTE;
+        if state.phase.pending() {
+            write!(html, r#"<p><a href="{updates}">Suivre l’opération APT en cours</a></p>"#)?;
+        } else {
+            write!(html, r#"<form method="post" action="{updates}">
+<button type="submit" name="action" value="install-ansible">Installer le module Ansible</button></form>"#)?;
+        }
+    }
+    write!(html,
+        r#"<form method="post" action="{ROUTE}"><p><label><input type="checkbox" name="ansible_enabled" value="on"{checked}> Activer le module</label></p>"#,
+    )?;
     let git_enabled = crate::worker::schedule::git_sync_enabled(db)?;
     write!(html, r#"<p><label for="preset-git-enabled">Synchronisation des modèles Git</label>
 <select id="preset-git-enabled" name="preset_git_enabled"><option value="off"{}>Désactivée</option><option value="on"{}>Activée</option></select></p>"#,

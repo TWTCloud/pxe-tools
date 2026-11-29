@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Apply a confirmed upgrade from the native, signed PXE Tools APT source."""
+"""Apply a confirmed package operation from the signed PXE Tools APT source."""
 
 from contextlib import closing
 import json
@@ -131,24 +131,36 @@ class Apt:
                 versions[package] = version
         return versions
 
-    def candidates(self, installed):
+    def refresh(self):
         subprocess.run(
             ['/usr/bin/apt-get', *self.options, '-o', 'APT::Update::Error-Mode=any', 'update'],
             env=ENVIRONMENT, check=True,
         )
-        held = set(subprocess.check_output(
+        return set(subprocess.check_output(
             ['/usr/bin/apt-mark', 'showhold'], env=ENVIRONMENT, text=True,
         ).splitlines())
+
+    def candidate(self, package):
+        policy = subprocess.check_output(
+            ['/usr/bin/apt-cache', *self.options, 'policy', package],
+            env=ENVIRONMENT, text=True,
+        )
+        return next((line.split(':', 1)[1].strip() for line in policy.splitlines()
+                     if line.startswith('  Candidate:')), '')
+
+    def module_candidate(self):
+        if MODULE in self.refresh():
+            return None
+        version = self.candidate(MODULE)
+        return version if VERSION.fullmatch(version) else None
+
+    def candidates(self, installed):
+        held = self.refresh()
         result = {}
         for package, current in installed.items():
             if package in held:
                 continue
-            policy = subprocess.check_output(
-                ['/usr/bin/apt-cache', *self.options, 'policy', package],
-                env=ENVIRONMENT, text=True,
-            )
-            candidate = next((line.split(':', 1)[1].strip() for line in policy.splitlines()
-                              if line.startswith('  Candidate:')), '')
+            candidate = self.candidate(package)
             if VERSION.fullmatch(candidate) and subprocess.run(
                 ['/usr/bin/dpkg', '--compare-versions', candidate, 'gt', current],
                 env=ENVIRONMENT, check=False,
@@ -156,7 +168,7 @@ class Apt:
                 result[package] = candidate
         return result
 
-    def install(self, candidates, report):
+    def install(self, candidates, report, *, module_core_version=None):
         # Authenticate the selected PXE Tools packages against the dedicated
         # signed repository, then resolve system dependencies with normal APT sources.
         with tempfile.TemporaryDirectory(prefix='packages-', dir=self.work) as directory:
@@ -178,11 +190,19 @@ class Apt:
             report('prepare', None)
             subprocess.run(['/usr/bin/apt-get', *APT_SECURITY, 'update'], env=ENVIRONMENT, check=True)
             report('apply', None)
+            if module_core_version is None:
+                policy = ['--only-upgrade']
+                pins = []
+            else:
+                if set(candidates) != {MODULE} or not VERSION.fullmatch(module_core_version):
+                    raise RuntimeError('Invalid optional module installation plan')
+                policy = []
+                pins = [f'{CORE}={module_core_version}']
             apt_progress(
                 ['/usr/bin/apt-get', *APT_SECURITY, '-o', 'DPkg::Lock::Timeout=60',
                  '-o', 'DPkg::Options::=--force-confdef', '-o', 'DPkg::Options::=--force-confold',
-                 '--no-remove', '--no-install-recommends', '--only-upgrade', '--assume-yes',
-                 'install', *packages],
+                 '--no-remove', '--no-install-recommends', *policy, '--assume-yes',
+                 'install', *packages, *pins],
                 'pmstatus', lambda value: report('apply', value),
             )
 
@@ -240,6 +260,7 @@ def process(db, apt, busy, *, recover=False):
         db.rollback()
         return
     installing = phase == 'install_queued'
+    install_module = installing and state.get('install_module') is True
     approved = state.get('candidates', {})
     set_state(db, state, phase='installing' if installing else 'checking', step='verify', progress=None)
     try:
@@ -248,12 +269,25 @@ def process(db, apt, busy, *, recover=False):
             set_state(db, state, phase='unavailable', installed=installed, candidates={},
                       checked_at=int(time.time()))
             return
-        candidates = apt.candidates(installed)
+        core_version = installed[CORE]
+        if install_module:
+            if MODULE in installed:
+                set_state(db, state, phase='installed', installed=installed, candidates={},
+                          step=None, progress=None, checked_at=int(time.time()))
+                return
+            version = apt.module_candidate()
+            if version is None:
+                set_state(db, state, phase='unavailable', installed=installed, candidates={},
+                          checked_at=int(time.time()))
+                return
+            candidates = {MODULE: version}
+        else:
+            candidates = apt.candidates(installed)
         set_state(db, state, installed=installed, candidates=candidates, checked_at=int(time.time()))
         if not installing:
             set_state(db, state, phase='available' if candidates else 'up_to_date')
             return
-        if candidates != approved or not candidates:
+        if not install_module and (candidates != approved or not candidates):
             set_state(db, state, phase='changed' if candidates else 'up_to_date')
             return
         active = busy(db)
@@ -273,10 +307,17 @@ def process(db, apt, busy, *, recover=False):
                 db.rollback()
                 print(f'PXE Tools APT progress: {error}', file=sys.stderr)
 
-        apt.install(candidates, report)
+        apt.install(candidates, report, module_core_version=core_version if install_module else None)
         installed = apt.installed()
         if any(installed.get(package) != version for package, version in candidates.items()):
             raise RuntimeError('APT did not configure the requested package versions')
+        if install_module:
+            if installed.get(CORE) != core_version:
+                raise RuntimeError('PXE Tools changed version while installing the optional module')
+            subprocess.run(
+                ['/usr/bin/systemctl', 'try-restart', '--no-block', 'pxe-tools-worker.service'],
+                env=ENVIRONMENT, check=True,
+            )
         set_state(db, state, phase='installed', installed=installed, candidates={}, step=None, progress=None)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f'PXE Tools APT update: {error}', file=sys.stderr)
