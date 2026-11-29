@@ -505,7 +505,12 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
         deletion=$(sqlite3 "$database" "UPDATE init_jobs SET status='running'
             WHERE job_type='image:delete:$rescue' AND status='pending' RETURNING id")
         [[ "$deletion" =~ ^[1-9][0-9]*$ ]]
-        if reservation=$(env -i LANG=C.UTF-8 PXE_HTTP_ROOT="$http" +            /usr/bin/setpriv --reuid=www-data --regid=www-data --clear-groups --no-new-privs -- +            /usr/lib/pxe-tools/pxe-tools-rust --reserve-image-deletion "$rescue" "$deletion" "$database" +            < /dev/null 2>"$fixture/reserve-error"); then
+        reserve_cmd=(
+            env -i LANG=C.UTF-8 "PXE_HTTP_ROOT=$http"
+            /usr/bin/setpriv --reuid=www-data --regid=www-data --clear-groups --no-new-privs --
+            /usr/lib/pxe-tools/pxe-tools-rust --reserve-image-deletion "$rescue" "$deletion" "$database"
+        )
+        if reservation=$("${reserve_cmd[@]}" < /dev/null 2>"$fixture/reserve-error"); then
             echo 'Deletion reservation unexpectedly committed without staging' >&2
             exit 1
         fi
