@@ -328,7 +328,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const status = menu.querySelector('[data-notification-status]');
   const list = menu.querySelector('[data-notification-list]');
   const read = menu.querySelector('[data-notification-read]');
-  const readIcon = menu.querySelector('[data-notification-read-icon]').content;
+  const filters = menu.querySelectorAll('[data-notification-filter]');
+  const markIcons = menu.querySelector('[data-notification-mark-icons]').content;
   const announcement = document.querySelector('[data-notification-announcement]');
   const key = 'pxe-notifications:' + menu.dataset.account;
   const date = new Intl.DateTimeFormat('fr', { dateStyle: 'short', timeStyle: 'short' });
@@ -336,24 +337,38 @@ document.addEventListener('DOMContentLoaded', () => {
   let snapshot = '';
   let loading = false;
   let expired = false;
-  let seen = loadSeen();
+  let error = '';
+  let filter = 'all';
+  let seen = loadSeen() ?? new Set();
+  let canStore = true;
 
   function loadSeen() {
     try {
       const values = JSON.parse(localStorage.getItem(key));
-      if (Array.isArray(values)) return new Set(values.slice(-100));
+      return new Set(Array.isArray(values) ? values.slice(-100) : []);
     } catch {
-      // Reading still works when browser storage is unavailable.
+      return null;
     }
-    return new Set();
   }
 
-  function unread() {
+  function update() {
     const pending = entries.filter(entry => !seen.has(entry.key)).length;
+    const active = document.activeElement;
+    let focusWasHidden = false;
     for (const row of list.children) {
       const marked = seen.has(row.dataset.key);
       row.classList.toggle('is-unread', !marked);
-      row.querySelector('[data-notification-read-item]').hidden = marked;
+      row.hidden = filter === 'unread' && marked;
+      focusWasHidden ||= row.hidden && row.contains(active);
+      const mark = row.querySelector('[data-notification-mark]');
+      const action = marked ? 'Marquer comme non lue' : 'Marquer comme lue';
+      mark.setAttribute('aria-label', action);
+      mark.title = action;
+      mark.children[0].toggleAttribute('hidden', marked);
+      mark.children[1].toggleAttribute('hidden', !marked);
+    }
+    for (const button of filters) {
+      button.setAttribute('aria-pressed', String(button.dataset.notificationFilter === filter));
     }
     const label = pending > 1 ? `${pending} notifications non lues` : '1 notification non lue';
     const message = pending ? label : '';
@@ -362,11 +377,25 @@ document.addEventListener('DOMContentLoaded', () => {
     count.textContent = pending;
     count.hidden = !pending;
     read.disabled = !pending;
+    if (panel.open && (focusWasHidden || (active === read && read.disabled))) {
+      menu.querySelector('[data-notification-filter][aria-pressed="true"]').focus({ preventScroll: true });
+    }
+    const visible = filter === 'all' ? entries.length : pending;
+    let feedback = error;
+    if (!feedback && !snapshot) feedback = 'Chargement des notifications…';
+    if (!feedback && !visible) {
+      feedback = filter === 'unread' ? 'Aucune notification non lue.' : 'Aucune notification récente.';
+    }
+    if (status.textContent !== feedback) status.textContent = feedback;
+    status.hidden = !feedback;
   }
 
   function render(items) {
     const version = JSON.stringify(items);
-    if (version === snapshot) return;
+    if (version === snapshot) {
+      update();
+      return;
+    }
     snapshot = version;
     entries = items;
     const active = document.activeElement;
@@ -398,19 +427,18 @@ document.addEventListener('DOMContentLoaded', () => {
       const mark = document.createElement('button');
       mark.type = 'button';
       mark.className = 'button button--quiet notification-mark';
-      mark.dataset.notificationReadItem = '';
-      mark.setAttribute('aria-label', 'Marquer comme lue');
-      mark.title = 'Marquer comme lue';
-      mark.append(readIcon.cloneNode(true));
+      mark.dataset.notificationMark = '';
+      mark.append(markIcons.cloneNode(true));
       body.append(heading, detail);
       row.append(body, mark);
       if (entry.key === focused) focusedRow = row;
       return row;
     }));
-    unread();
+    update();
     if (focused && panel.open) {
-      const mark = focusedRow?.querySelector('button:not([hidden])');
-      const target = (active.matches('button') && mark) || focusedRow?.querySelector('a') || panel.querySelector('form button');
+      const row = focusedRow?.hidden ? null : focusedRow;
+      const target = (active.matches('button') && row?.querySelector('button')) ||
+        row?.querySelector('a') || menu.querySelector('[data-notification-filter][aria-pressed="true"]');
       target.focus({ preventScroll: true });
     }
   }
@@ -427,13 +455,12 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       expired = response.redirected || [401, 403].includes(response.status);
       if (!response.ok || expired) throw new Error();
+      error = '';
       render(await response.json());
-      status.hidden = entries.length > 0;
-      if (!status.hidden) status.textContent = 'Aucune notification récente.';
     } catch {
+      error = expired ? 'Reconnectez-vous pour recevoir les notifications.' : 'Notifications indisponibles. Un nouvel essai aura lieu automatiquement.';
       if (expired) render([]);
-      status.hidden = false;
-      status.textContent = expired ? 'Reconnectez-vous pour recevoir les notifications.' : 'Notifications indisponibles. Un nouvel essai aura lieu automatiquement.';
+      else update();
     } finally {
       clearTimeout(timeout);
       loading = false;
@@ -441,27 +468,34 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function remember(keys) {
-    seen = new Set([...loadSeen(), ...seen, ...keys].slice(-100));
-    try { localStorage.setItem(key, JSON.stringify([...seen])); } catch { /* Keep this tab usable. */ }
-    unread();
+  function setRead(keys, marked) {
+    if (canStore) seen = loadSeen() ?? seen;
+    for (const key of keys) {
+      seen.delete(key);
+      if (marked) seen.add(key);
+    }
+    seen = new Set([...seen].slice(-100));
+    if (canStore) {
+      try { localStorage.setItem(key, JSON.stringify([...seen])); } catch { canStore = false; }
+    }
+    update();
   }
 
-  read.addEventListener('click', () => {
-    if (document.activeElement === read) panel.querySelector('form button').focus();
-    remember(entries.map(entry => entry.key));
-  });
+  for (const button of filters) {
+    button.addEventListener('click', () => {
+      filter = button.dataset.notificationFilter;
+      update();
+    });
+  }
+  read.addEventListener('click', () => setRead(entries.map(entry => entry.key), true));
   list.addEventListener('click', event => {
-    const action = event.target.closest('a, [data-notification-read-item]');
-    const row = action?.closest('li');
-    if (!row) return;
-    if (action.matches('button')) row.querySelector('a').focus();
-    remember([row.dataset.key]);
+    const row = event.target.closest('[data-notification-mark]')?.closest('li');
+    if (row) setRead([row.dataset.key], row.classList.contains('is-unread'));
   });
   window.addEventListener('storage', event => {
-    if (event.key === key) {
-      seen = loadSeen();
-      unread();
+    if (canStore && (event.key === key || event.key === null)) {
+      seen = loadSeen() ?? seen;
+      update();
     }
   });
   if (typeof panel.showModal !== 'function') return;
