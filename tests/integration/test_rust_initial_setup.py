@@ -2226,16 +2226,18 @@ def verify_worker_recovery(binary):
             db.executemany("INSERT INTO init_jobs(job_type,status,log) VALUES(?,?,?)", [
                 ('image:delete:17','running','fixture journal'),
                 ('bootstrap:render_templates','running','render log'),
+                ('bootstrap:generate_mok','running','key log'),
                 ('bootstrap:build_grub','success',None),
             ])
             db.execute("INSERT INTO os_images(distro,version,status,error_msg) VALUES('debian','13','downloading','prior')")
         first = subprocess.run(command, check=True, capture_output=True)
-        assert json.loads(first.stdout)=={'deletions':1,'failed':1,'downloads':1}
+        assert json.loads(first.stdout)=={'deletions':2,'failed':1,'downloads':1}
         repeat = subprocess.run(command, check=True, capture_output=True)
         assert json.loads(repeat.stdout)=={'deletions':0,'failed':0,'downloads':0}
         with closing(sqlite3.connect(database)) as db, db:
             assert db.execute('SELECT status,log,ended_at IS NOT NULL FROM init_jobs ORDER BY id').fetchall()==[
-                ('pending','fixture journal',False),('failed','render log',True),('success',None,False),
+                ('pending','fixture journal',False),('pending','render log',False),
+                ('failed','key log',True),('success',None,False),
             ]
             assert db.execute('SELECT status,error_msg FROM os_images').fetchone()==(
                 'pending','prior [reaper: worker redémarré]',
