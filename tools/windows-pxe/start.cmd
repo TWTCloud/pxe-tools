@@ -48,11 +48,11 @@ if not exist W:\Windows\System32\winload.efi goto :failed
 
 if "@EXPECT_ANSWER@"=="yes" (
   set "step=preparation du premier demarrage Windows"
-  if exist W:\Windows\Panther\Unattend\Unattend.xml goto :failed
-  if not exist W:\Windows\Panther\Unattend (
-    md W:\Windows\Panther\Unattend || goto :failed
+  if exist W:\Windows\Panther\Unattend.xml goto :failed
+  if not exist W:\Windows\Panther (
+    md W:\Windows\Panther || goto :failed
   )
-  copy /y "%SystemRoot%\System32\pxe-unattend.xml" W:\Windows\Panther\Unattend\Unattend.xml >nul || goto :failed
+  copy /y "%SystemRoot%\System32\pxe-unattend.xml" W:\Windows\Panther\Unattend.xml >nul || goto :failed
   copy /y "%helper%" W:\Windows\System32\pxe-winpe.exe >nul || goto :failed
 )
 
