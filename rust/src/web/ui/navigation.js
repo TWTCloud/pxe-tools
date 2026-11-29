@@ -562,7 +562,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const activity = panel.querySelector('[data-update-activity]');
   const progress = panel.querySelector('[data-update-progress]');
   const percent = panel.querySelector('[data-update-percent]');
-  const stages = panel.querySelector('[data-update-stages]');
   const message = panel.querySelector('[data-update-message]');
   const notes = panel.querySelector('[data-update-notes]');
   const diagnostic = panel.querySelector('[data-update-diagnostic]');
@@ -583,39 +582,39 @@ document.addEventListener('DOMContentLoaded', () => {
   function setTracking(active) {
     tracking = active;
     activity.hidden = !active;
+    if (!active) renderProgress(null);
     checkButton.setAttribute('aria-disabled', String(active));
     installButton.setAttribute('aria-disabled', String(active || pending(phase)));
     reboot.querySelector('button').disabled = active;
     checkButton.disabled = installButton.disabled = false;
   }
 
-  function renderProgress(stage, value) {
-    stages.hidden = stage == null;
-    Array.from(stages.children).forEach((item, index) => {
-      if (index + 1 === stage) item.setAttribute('aria-current', 'step');
-      else item.removeAttribute('aria-current');
-      item.toggleAttribute('data-done', index + 1 < stage);
-    });
+  function renderProgress(value) {
     if (value == null) progress.removeAttribute('value');
     else progress.value = value;
     percent.textContent = value == null ? '' : value + ' %';
   }
 
-  function renderResult(update) {
+  function renderPackages(update) {
     for (const row of packages) {
       const name = row.dataset.updatePackage;
       const installed = update.installed[name];
       const candidate = update.candidates[name];
-      row.querySelector('[data-update-installed]').textContent = installed ?? 'À vérifier';
+      row.querySelector('[data-update-installed]').textContent = installed ?? (name === 'pxe-tools' ? 'À vérifier' : '—');
       row.querySelector('[data-update-candidate]').textContent = candidate ?? '—';
-      row.hidden = name !== 'pxe-tools' && !installed && !candidate;
+      const hidden = name !== 'pxe-tools' && !update.install_module && !installed && !candidate;
+      if (hidden && row.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
+      row.hidden = hidden;
     }
+    notes.href = update.release_notes;
+  }
+
+  function renderResult(update) {
     install.elements.plan.value = update.plan;
     if (!update.available && install.contains(document.activeElement)) {
       checkButton.focus({ preventScroll: true });
     }
     install.hidden = !update.available;
-    notes.href = update.release_notes;
     if (!update.reboot_required) {
       if (restart.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
       restart.querySelector('details').open = false;
@@ -653,6 +652,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const requestUnconfirmed = unconfirmed && !body && update.phase === phase;
         phase = panel.dataset.updatePhase = update.phase;
         unconfirmed = false;
+        renderPackages(update);
         if (!pending(phase)) {
           setTracking(false);
           renderResult(update);
@@ -670,7 +670,7 @@ document.addEventListener('DOMContentLoaded', () => {
           restart.hidden = true;
           restart.querySelector('details').open = false;
         }
-        renderProgress(update.stage, update.progress);
+        renderProgress(update.progress);
         announce(update.message);
       } else if (body) {
         unconfirmed = true;
@@ -698,7 +698,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setTracking(true);
     if (body) {
       blockers.hidden = true;
-      renderProgress(operation === 'install' ? 1 : null, null);
+      renderProgress(null);
       announce({
         install: 'Préparation de l’installation…',
         reboot: 'Demande de redémarrage en cours…',

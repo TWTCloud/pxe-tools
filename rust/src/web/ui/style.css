@@ -1251,12 +1251,30 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 .catalog-settings { margin: 0; }
 .catalog-settings form { margin-top: var(--space-4); }
 .panel.update-center { max-width: 52rem; padding: 0; }
-.update-status, .update-blockers, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-5); }
+.update-status, .update-blockers, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-4) var(--space-5); }
 .update-status { border-bottom: 1px solid var(--line); }
-.update-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); }
-.update-status h2 { margin: 0; }
-.update-message { margin: var(--space-2) 0 0; color: var(--muted); overflow-wrap: anywhere; }
-[data-update-phase="installed"] .update-message { color: var(--ink); font-weight: 650; }
+.update-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-4); }
+.update-status h2 { margin: 0; font-size: 1.2rem; }
+.update-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+  max-width: 100%;
+  min-height: 1.75rem;
+  font-size: .875rem;
+  font-weight: 610;
+  text-decoration: none;
+}
+.update-link:hover { text-decoration: underline; }
+.update-link .nav-icon { width: 1.05rem; height: 1.05rem; }
+.update-state { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-2); }
+.update-message { margin: 0; color: var(--muted); font-size: .94rem; overflow-wrap: anywhere; }
+[data-update-phase="installed"] .update-message { color: var(--success-ink); }
+.update-center .update-percent { color: var(--accent-ink); }
+.update-center .update-progress { margin-block-start: var(--space-2); }
+.update-center .update-progress-row { grid-template-columns: minmax(0, 1fr); min-block-size: .5rem; }
+.update-center .update-progress-row > progress { display: block; }
 .update-blockers {
   border-bottom: 1px solid var(--line);
   background: var(--nav-surface);
@@ -1275,9 +1293,9 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
   gap: var(--space-2) var(--space-5);
   align-items: center;
   padding: var(--space-4) var(--space-5);
-  border-bottom: 1px solid var(--line);
 }
-.update-package dt { font-weight: 700; }
+.update-package + .update-package:not([hidden]) { border-top: 1px solid var(--line); }
+.update-package dt { display: grid; align-content: center; font-weight: 690; }
 .update-package dd {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1287,12 +1305,11 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 .update-package dd div { display: grid; min-width: 0; }
 .update-package dd span { color: var(--muted); font-size: .82rem; }
 .update-package strong { font-size: .93rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.update-package [data-update-candidate] { min-block-size: 1lh; }
 .update-package[hidden] { display: none; }
 .update-diagnostic { border-top: 1px solid var(--line); }
-.update-diagnostic summary { width: fit-content; }
+.update-diagnostic details { margin: 0; }
 .update-diagnostic pre { margin-bottom: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); }
+.update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); border-top: 1px solid var(--line); }
 .update-actions button:is(:disabled, [aria-disabled="true"]) {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1301,20 +1318,6 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 }
 .update-progress { display: grid; gap: var(--space-3); margin-block-start: var(--space-3); }
 .update-progress[hidden] { visibility: hidden; }
-.update-progress[hidden] .update-stages, .update-stages[hidden] { display: none; }
-.update-stages {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-3);
-  padding: 0;
-  margin: 0;
-  list-style: none;
-  color: var(--muted);
-  font-size: .82rem;
-}
-.update-stages li { border-top: 2px solid var(--line); padding-block-start: var(--space-2); }
-.update-stages li[data-done] { border-color: var(--muted); }
-.update-stages li[aria-current="step"] { border-color: var(--blue); color: var(--ink); font-weight: 700; }
 .update-progress-row { display: grid; grid-template-columns: minmax(0, 1fr) 3.75rem; align-items: center; gap: var(--space-3); min-block-size: 1.25rem; }
 .update-progress progress { grid-area: 1 / 1; width: 100%; height: .5rem; accent-color: var(--blue); }
 .update-progress-row:has(> progress:not([value])) > progress { opacity: 0; }
@@ -1355,6 +1358,8 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 .update-progress progress[value]::-webkit-progress-value { background: var(--blue); }
 .update-progress progress[value]::-moz-progress-bar { background: var(--blue); }
 .update-percent { grid-area: 1 / 2; font-size: .82rem; font-weight: 650; text-align: end; font-variant-numeric: tabular-nums; }
+.update-state .update-percent { flex: none; }
+.update-state .update-percent:empty { display: none; }
 .update-restart { border-top: 1px solid var(--line); }
 .update-restart h3 { margin-block: 0 var(--space-2); }
 .update-restart p { max-width: 65ch; margin-block: 0 var(--space-3); color: var(--muted); }
@@ -1580,16 +1585,15 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet {
 @media (max-width: 560px) {
   .notification-row-heading { display: grid; }
   .update-status, .update-blockers, .update-package, .update-diagnostic, .update-actions, .update-restart { padding: var(--space-4); }
+  .update-message { min-block-size: 2lh; }
   .update-package { grid-template-columns: minmax(0, 1fr); }
   .update-actions { align-items: stretch; flex-direction: column; }
   .update-actions button { width: 100%; }
-  .update-stages { gap: var(--space-2); font-size: .75rem; }
 }
 
 @media (max-width: 380px) {
   .notification-actions { display: grid; }
   .notification-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
-  .update-message { min-block-size: 3lh; }
 }
 
 @media (max-width: 440px) {

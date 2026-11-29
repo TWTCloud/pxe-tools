@@ -220,7 +220,7 @@ def main():
         assert code == 200 and json.loads(response)['message'] == 'Recherche des mises à jour…'
         code, page = request(ROUTE)
         assert code == 200 and b'data-update-phase="queued"' in page
-        assert b'<h2 id="update-heading">PXE Tools</h2>' in page
+        assert '<h2 id="update-heading">État des paquets</h2>'.encode() in page
         assert 'Vérifier les mises à jour'.encode() in page
         assert 'Actualiser l’état'.encode() not in page and 'planifiée'.encode() not in page
         assert b'data-update-progress>' in page
@@ -238,7 +238,10 @@ def main():
     assert request(ROUTE, MODULE_ACTION, origin='https://example.invalid')[0] == 403
     assert request(ROUTE, MODULE_ACTION)[0] == 303
     wait_for('unavailable')
-    assert 'dépôt APT signé'.encode() in request(ROUTE)[1]
+    code, page = request(ROUTE)
+    assert code == 200 and 'dépôt APT signé'.encode() in page
+    assert b'data-update-package="pxe-tools-ansible">' in page
+    assert 'href="/settings/ansible">Paramètres du module</a>'.encode() in page
     assert b'Installer le module Ansible' in request(MODULE)[1]
 
     signed_fixture(current, target)
