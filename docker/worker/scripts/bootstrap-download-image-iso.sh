@@ -307,9 +307,17 @@ fi
 retained_iso_bytes=0
 if [ "$keep_iso" = "on" ]; then
     mv "$iso_path" "$iso_stage_dir/source.iso"
-    python3 "$publisher" "$iso_stage_dir/source.iso" "$dest_dir/source.iso"
+    if [ "$distro" = ubuntu ] && [ -n "${PXE_ISO_STORAGE_PATH:-}" ]; then
+        python3 "$(dirname "$publisher")/retained_iso.py" \
+            "$iso_stage_dir/source.iso" "$HTTP_ROOT" "$distro" "$version_full" "$arch"
+        echo '[download-image-iso]   ISO conservée sur le volume configuré.'
+    else
+        python3 "$publisher" "$iso_stage_dir/source.iso" "$dest_dir/source.iso"
+        if [ "$distro" = ubuntu ]; then
+            python3 "$publisher" --remove "$dest_dir/.pxe-retained-iso-v1"
+        fi
+    fi
     retained_iso_bytes=$iso_real_size
-    echo "[download-image-iso]   keep_iso=on → ISO conservée à $dest_dir/source.iso"
 else
     rm -f "$iso_path"
     echo "[download-image-iso]   cleanup ISO (.tmp.iso supprimé)"

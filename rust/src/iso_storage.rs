@@ -5,12 +5,15 @@ use rusqlite::Connection;
 use std::{
     collections::BTreeSet,
     env, fs, io,
+    fs::{File, OpenOptions},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
 pub(crate) const KEY: &str = "iso_storage_path";
 pub(crate) const ENV: &str = "PXE_ISO_STORAGE_PATH";
 const MARKER: &str = ".pxe-iso-storage-v1";
+pub(crate) const RETAINED: &str = ".pxe-retained-iso-v1";
 
 pub(crate) fn validate(value: &str) -> io::Result<Option<&Path>> {
     if value.is_empty() {
@@ -44,6 +47,50 @@ pub(crate) fn inbox(configured: &str) -> PathBuf {
     } else {
         Path::new(configured).join("inbox")
     }
+}
+
+/// A root-owned record beside the kernel identifies the volume used to prepare
+/// this ISO. Changing the default does not change existing boot URLs.
+pub(crate) fn retained_directory(root: &Path, image: &Path) -> io::Result<Option<File>> {
+    retained_directory_for(root, image, RETAINED)
+}
+
+pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) -> io::Result<Option<File>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Emplacement de l’ISO invalide");
+    let relative = image.strip_prefix(root.join("netboot")).map_err(|_| invalid())?;
+    let mut components = relative.iter().map(|part| part.to_str().unwrap_or(""));
+    let identity = (components.next(), components.next(), components.next(), components.next());
+    if !matches!(identity, (Some("ubuntu" | "proxmox"), Some(version), Some("amd64" | "arm64"), None)
+        if crate::images::safe_netboot_component(version))
+    {
+        return Ok(None);
+    }
+    match fs::symlink_metadata(image.join(record)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => { other?; }
+    }
+    let image_directory = storage::directory(image, false)?.ok_or_else(invalid)?;
+    let marker = storage::marker(&image_directory, record)?;
+    let volume = std::str::from_utf8(&marker).map_err(|_| invalid())?;
+    let volume = validate(volume.strip_suffix('\n').ok_or_else(invalid)?)?.ok_or_else(invalid)?;
+    storage::directory(&volume.join("pxe-netboot-iso").join(relative), false)?
+        .map(Some)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ISO indisponible sur son volume"))
+}
+
+pub(crate) fn open_retained(root: &Path, image: &Path) -> io::Result<Option<File>> {
+    let Some(directory) = retained_directory(root, image)? else {
+        return Ok(None);
+    };
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(storage::descriptor_path(&directory).join("source.iso"))?;
+    let info = file.metadata()?;
+    if !storage::protected_file(&info) || info.len() == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "ISO conservée invalide"));
+    }
+    Ok(Some(file))
 }
 
 /// The mount namespace used by the console, including Docker bind mounts.

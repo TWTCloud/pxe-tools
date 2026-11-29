@@ -204,7 +204,19 @@ impl Assets {
         headers: &HeaderMap,
         head: bool,
     ) -> Option<Reply> {
-        let result = open(&self.root, base, path).await;
+        let result = if mime == "application/x-iso9660-image" {
+            let root = self.root.clone();
+            let image = base.join(path).parent()?.to_owned();
+            match tokio::task::spawn_blocking(move || crate::iso_storage::open_retained(&root, &image))
+                .await
+            {
+                Ok(Ok(Some(file))) => file.metadata().ok().map(|info| (File::from_std(file), info.len())),
+                Ok(Ok(None)) => open(&self.root, base, path).await,
+                _ => None,
+            }
+        } else {
+            open(&self.root, base, path).await
+        };
         let Some((mut file, size)) = result else {
             return Some(plain(StatusCode::NOT_FOUND, "Not found\n"));
         };

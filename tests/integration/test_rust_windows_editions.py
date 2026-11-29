@@ -73,6 +73,16 @@ RPM_REPOSITORIES = {
 
 
 def linux_media(root, db):
+    volume = root.parent/'iso-volume'
+    volume.mkdir()
+    (volume/'.pxe-iso-storage-v1').write_text('pxe-iso-storage-v1\n')
+
+    def retain(path, identity, data):
+        retained = volume/'pxe-netboot-iso'/identity
+        retained.mkdir(parents=True)
+        (retained/'source.iso').write_bytes(data)
+        (path/'.pxe-retained-iso-v1').write_text(f'{volume}\n')
+
     db.executemany("""INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
                       VALUES('ubuntu',?,?,?,'iso_extract',?,'downloaded')""", [
         ('24.04.5', '24.04.5', 'amd64', 1),
@@ -89,7 +99,9 @@ def linux_media(root, db):
         path.mkdir(parents=True)
         for asset in ('linux', 'initrd.gz'):
             (path/asset).write_bytes(b'fixture')
-        if version != '22.04.5':
+        if version == '24.04.5':
+            retain(path, f'ubuntu/{version}/{arch}', b'Ubuntu fixture ISO')
+        elif version != '22.04.5':
             (path/'source.iso').write_bytes(b'Ubuntu fixture ISO')
     for distro, (version, repo) in RPM_REPOSITORIES.items():
         db.execute("""INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
@@ -108,13 +120,16 @@ def linux_media(root, db):
     for arch in ('amd64', 'arm64'):
         path = root/'netboot'/'proxmox'/'9.2-1'/arch
         path.mkdir(parents=True)
-        for asset in ('linux', 'initrd.gz', 'source.iso'):
+        for asset in ('linux', 'initrd.gz'):
             (path/asset).write_bytes(b'Proxmox fixture')
         if arch == 'amd64':
+            retain(path, f'proxmox/9.2-1/{arch}', b'Proxmox fixture ISO')
             (path/'.external-answer').write_text('http\n')
+        else:
+            (path/'source.iso').write_bytes(b'Proxmox fixture ISO')
 
 
-def check_linux(tls, auth, form_headers):
+def check_linux(tls, auth, form_headers, root):
     menu = '/pxe/linux/amd64/grub.cfg'
     assert request(menu, source=OUTSIDE_CLIENT)[0] == 403
     assert request('/pxe/linux/i386/grub.cfg', source=WINDOWS_CLIENT)[0] == 404
@@ -139,6 +154,17 @@ def check_linux(tls, auth, form_headers):
     status, _, iso = request('/netboot/ubuntu/24.04.5/amd64/source.iso', source=WINDOWS_CLIENT,
                              headers={'Range': 'bytes=0-5'})
     assert status == 206 and iso == b'Ubuntu'
+    proxmox = '/netboot/proxmox/9.2-1/amd64/source.iso'
+    assert request(proxmox, source=WINDOWS_CLIENT, method='HEAD', response_header='Content-Length') == (200, '19', b'')
+    marker = root/'iso-volume/.pxe-iso-storage-v1'
+    marker.chmod(0o666)
+    try:
+        assert request(proxmox, source=WINDOWS_CLIENT)[0] == 404
+        assert request(menu, source=WINDOWS_CLIENT)[0] == 200
+        assert b'Ubuntu Server 24.04.5' not in request(menu, source=WINDOWS_CLIENT)[2]
+    finally:
+        marker.chmod(0o644)
+    assert request(proxmox, source=WINDOWS_CLIENT)[2] == b'Proxmox fixture ISO'
     assert b'Ubuntu Server 24.04.5' in request('/settings/images/add', tls=tls, headers=auth)[2]
     assert request('/settings/images', tls=tls, form={'image': '1'}, headers=form_headers)[0] == 303
     print('Ubuntu media selection, architecture-specific menus, ISO streaming and RHEL repository verified.')
@@ -1135,7 +1161,7 @@ def main(binary):
                         assert request(path, source=OTHER_CLIENT)[0] == 404
                     assert request(f'/pxe/windows/{profile}/case.json', source=WINDOWS_CLIENT)[0] == 404
                 assert request('/pxe/windows/boot.wim', source=WINDOWS_CLIENT)[0] == 404
-                check_linux(tls, auth, form_headers)
+                check_linux(tls, auth, form_headers, root)
                 check_catalog_selection(database, tls, auth, form_headers)
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)
                 check_automatic_linux(database, tls, auth, form_headers, rhel_sha)

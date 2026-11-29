@@ -134,11 +134,15 @@ Sur une installation APT neuve, les médias préparés sont sous
 conteneur sur `/srv/http`. Les fichiers à importer sont déposés dans
 `media/inbox` sous cette racine par défaut. Debian et Ubuntu téléchargent
 leurs ISO dans `/var/tmp` avant l’extraction. Les ISO nécessaires à
-l’installation d’Ubuntu et de Proxmox restent sous `netboot`.
+l’installation d’Ubuntu et de Proxmox restent par défaut sous `netboot`.
 
 **Images PXE → Stockage des ISO** affiche les chemins actifs et permet de
-choisir un volume monté pour les fichiers à importer et les téléchargements
-temporaires. Ce choix est aussi proposé dans l’assistant initial. Il affiche
+choisir un volume monté pour les fichiers à importer, les téléchargements
+temporaires et les ISO conservées pour Ubuntu et Proxmox. Les nouvelles ISO
+préparées vont dans `pxe-netboot-iso` sur le volume choisi. Le chargeur utilise
+la même URL PXE. Les images déjà préparées restent utilisables à leur
+emplacement tant que leur volume est monté. Ce choix est aussi proposé dans
+l’assistant initial. Il affiche
 les dossiers autorisés détectés parmi les volumes montés et permet de saisir
 un autre dossier préparé sur le serveur. Sur l’hôte, préparez un dossier dédié
 et son sous-dossier

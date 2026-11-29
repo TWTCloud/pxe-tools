@@ -687,7 +687,7 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
     let mut html = format!(
         r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>
 <section class="panel panel--form"><dl class="wizard-summary">
-<dt>Images préparées et servies</dt><dd><code>"#,
+<dt>Fichiers de démarrage PXE</dt><dd><code>"#,
     );
     escape(&mut html, &iso_storage::http_root().to_string_lossy());
     html.push_str("</code></dd><dt>Import de fichiers locaux</dt><dd><code>");
@@ -705,7 +705,14 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
         escape(&mut html, &configured);
         html.push_str("</code>");
     }
-    html.push_str("</dd></dl>");
+    html.push_str("</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
+    let retained = if configured.is_empty() {
+        iso_storage::http_root().join("netboot")
+    } else {
+        Path::new(&configured).join("pxe-netboot-iso")
+    };
+    escape(&mut html, &retained.to_string_lossy());
+    html.push_str("</code> · nouvelles préparations</dd></dl>");
     if let Some((_, message)) = feedback {
         html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
         escape(&mut html, message);
@@ -743,7 +750,7 @@ pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Re
     }
     html.push_str(r#"<details><summary>Préparer un dossier sur un autre volume</summary>
 <p>Montez le volume sur le serveur. Dans Docker, rendez aussi le dossier accessible dans le conteneur. Le dossier, ses parents et son fichier d’autorisation doivent appartenir à root et être protégés en écriture. Le fichier lisible <code>.pxe-iso-storage-v1</code> doit contenir <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne. Placez les fichiers à importer dans le sous-dossier <code>inbox</code>.</p>
-<p>Ce réglage s’applique aux fichiers à importer et aux téléchargements temporaires. Les médias préparés pour démarrer les clients utilisent le volume HTTP.</p>
+<p>Ce réglage s’applique aux fichiers à importer, aux téléchargements temporaires et aux ISO conservées après préparation d’Ubuntu et de Proxmox. Laissez montés les volumes utilisés par les images déjà prêtes.</p>
 </details>"#);
     Ok(())
 }
