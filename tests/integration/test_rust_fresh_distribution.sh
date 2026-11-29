@@ -231,6 +231,28 @@ docker exec "$container" bash -ec '
     fi
 ' _ "$variant" "$address" "$server_name.$search_domain" "$search_domain"
 if [[ "$variant" == apt ]]; then
+    docker exec -i "$container" bash -es <<'ANSIBLE_ONBOARDING'
+        set -euo pipefail
+        origin=https://127.0.0.1
+        client=(curl -ksS --max-time 8 --user setup-fixture:fixture-only-password)
+        post=(-H "Origin: $origin" -o /dev/null -w '%{http_code} %{redirect_url}')
+        db=(sqlite3 -batch /var/lib/pxe-tools/pxe-tools.sqlite)
+        systemctl stop pxe-tools-worker.service
+        trap 'systemctl start pxe-tools-worker.service' EXIT
+        test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/options"
+        page=$("${client[@]}" -f "$origin/init/options")
+        [[ "$page" == *'s’installe à la validation de l’assistant'* ]]
+        test "$("${client[@]}" "${post[@]}" -d ansible=on "$origin/init/options")" = "303 $origin/init/done"
+        test -z "$("${db[@]}" "SELECT value FROM settings WHERE key='apt_console_update'")"
+        plan=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_network'")
+        options=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_options'")
+        test "$("${client[@]}" "${post[@]}" --data-urlencode "plan=$plan" --data-urlencode "options=$options" \
+            -d confirmation=yes "$origin/init/complete")" = "303 $origin/settings/updates"
+        test "$("${db[@]}" "SELECT json_extract(value,'$.phase','$.install_module','$.activate_module') FROM settings WHERE key='apt_console_update'")" = '["install_queued",true,true]'
+        test "$("${db[@]}" "SELECT value FROM settings WHERE key='ansible_enabled'")" = off
+        # Reset the queue for the independent package installation test below.
+        "${db[@]}" "DELETE FROM settings WHERE key='apt_console_update'"
+ANSIBLE_ONBOARDING
     # Exercise the web updater with a signed package that pulls a new Debian dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg

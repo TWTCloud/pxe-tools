@@ -8,7 +8,7 @@ use super::{
     ui::{page, ConsoleSection},
     ErrorBox, Reply,
 };
-use crate::{connect, instance_secrets, preseed, setting};
+use crate::{apt_updates, connect, instance_secrets, preseed, setting};
 use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
     Engine,
@@ -29,6 +29,41 @@ pub(super) const ROUTE: &str = "/settings/ansible";
 pub(super) const VAULT: &str = "/settings/ansible/vault-unlock";
 const DEFAULT_WORKDIR: &str = "/home/ansible/ansible";
 
+pub(super) enum Activation {
+    Saved,
+    Installing,
+    Busy,
+}
+
+pub(super) const APT_BUSY: &str =
+    "Une opération APT est en cours. Attendez sa fin, puis enregistrez à nouveau.";
+
+pub(super) fn configure_activation(db: &Connection, enabled: bool) -> Result<Activation, ErrorBox> {
+    if apt_updates::enabled() {
+        let mut state = apt_updates::State::read(db)?;
+        if state.activating_module() {
+            return Ok(if enabled {
+                Activation::Installing
+            } else {
+                Activation::Busy
+            });
+        }
+        if enabled
+            && (!apt_updates::module_installed() || (state.install_module && state.phase.pending()))
+        {
+            if state.phase.pending() {
+                return Ok(Activation::Busy);
+            }
+            store(db, "ansible_enabled", "off")?;
+            state.queue_module_install(true);
+            store(db, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+            return Ok(Activation::Installing);
+        }
+    }
+    store(db, "ansible_enabled", if enabled { "on" } else { "off" })?;
+    Ok(Activation::Saved)
+}
+
 pub(super) fn serve(
     db: &Connection,
     path: &Path,
@@ -42,7 +77,7 @@ pub(super) fn serve(
                 "Method not allowed\n",
             ))
         } else {
-            render(db, None)
+            render(db, None, None)
         };
     };
     let mut fields = HashMap::new();
@@ -71,19 +106,43 @@ pub(super) fn serve(
         Ok(settings) => settings,
         Err(message) => return Ok(invalid(message)),
     };
+    let mut installing = false;
     for (key, value) in values {
-        store(&tx, key, &value)?;
+        if key == "ansible_enabled" {
+            match configure_activation(&tx, value == "on")? {
+                Activation::Saved => {}
+                Activation::Installing => installing = true,
+                Activation::Busy => {
+                    tx.rollback()?;
+                    return render(&db, None, Some(APT_BUSY));
+                }
+            }
+        } else {
+            store(&tx, key, &value)?;
+        }
     }
     tx.commit()?;
     if let Some(secret) = secret {
-        render(&db, Some(&secret))
+        render(&db, Some(&secret), None)
+    } else if installing {
+        Ok(redirect(StatusCode::SEE_OTHER, super::updates::ROUTE))
     } else {
         Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
     }
 }
 
-fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
-    let checked = if setting(db, "ansible_enabled")? == "on" {
+fn render(
+    db: &Connection,
+    issued: Option<&str>,
+    feedback: Option<&str>,
+) -> Result<Reply, ErrorBox> {
+    let apt = apt_updates::enabled()
+        .then(|| apt_updates::State::read(db))
+        .transpose()?;
+    let installing = apt
+        .as_ref()
+        .is_some_and(apt_updates::State::activating_module);
+    let checked = if installing || setting(db, "ansible_enabled")? == "on" {
         " checked"
     } else {
         ""
@@ -92,14 +151,26 @@ fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
         r#"<p><a href="/settings">Paramètres PXE</a></p><p>État du module · {}</p>"#,
         runtime_status(db)?
     );
-    if crate::apt_updates::enabled() && !crate::apt_updates::module_installed() {
-        let state = crate::apt_updates::State::read(db)?;
+    if let Some(message) = feedback {
+        html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
+        escape(&mut html, message);
+        html.push_str("</p>");
+    }
+    if let Some(state) = apt.filter(|_| installing || !apt_updates::module_installed()) {
         let updates = super::updates::ROUTE;
         if state.phase.pending() {
-            write!(html, r#"<p><a href="{updates}">Suivre l’opération APT en cours</a></p>"#)?;
+            write!(
+                html,
+                r#"<p><a href="{updates}">Suivre l’opération APT en cours</a></p>"#
+            )?;
         } else {
-            write!(html, r#"<form method="post" action="{updates}">
-<button type="submit" name="action" value="install-ansible">Installer le module Ansible</button></form>"#)?;
+            if state.install_module && state.activate_module {
+                write!(
+                    html,
+                    r#"<p><a href="{updates}">Consulter le résultat de la dernière tentative</a></p>"#
+                )?;
+            }
+            html.push_str(r#"<p class="muted">Le module s’installe automatiquement quand vous l’activez et enregistrez.</p>"#);
         }
     }
     write!(html,
@@ -223,7 +294,11 @@ fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
 <button>Déverrouiller</button></form>"#,
         super::ansible_webhook::ROUTE,
     ));
-    Ok(page(ConsoleSection::Ansible, "Module Ansible", &html))
+    let mut reply = page(ConsoleSection::Ansible, "Module Ansible", &html);
+    if feedback.is_some() {
+        *reply.status_mut() = StatusCode::CONFLICT;
+    }
+    Ok(reply)
 }
 
 pub(super) fn runtime_status(db: &Connection) -> rusqlite::Result<&'static str> {

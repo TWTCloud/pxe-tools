@@ -218,6 +218,16 @@ def set_state(db, state, **values):
     db.commit()
 
 
+def installation_complete(db, state, installed, **values):
+    if state.get('install_module') is True and state.get('activate_module') is True and MODULE in installed:
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('ansible_enabled','on') "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP"
+        )
+    set_state(db, state, phase='installed', installed=installed, candidates={},
+              step=None, progress=None, **values)
+
+
 def reboot(db, state, blockers):
     active = []
     try:
@@ -253,9 +263,11 @@ def process(db, apt, blockers, *, recover=False):
         finished = phase == 'installing' and candidates and all(
             installed.get(package) == version for package, version in candidates.items()
         )
-        set_state(db, state, phase='installed' if finished else 'failed', installed=installed,
-                  step=None if finished else state.get('step'), progress=None,
-                  candidates={} if finished else candidates, checked_at=int(time.time()))
+        if finished:
+            installation_complete(db, state, installed, checked_at=int(time.time()))
+        else:
+            set_state(db, state, phase='failed', installed=installed, progress=None,
+                      checked_at=int(time.time()))
         return
     if recover or phase not in ('queued', 'install_queued'):
         db.rollback()
@@ -274,8 +286,7 @@ def process(db, apt, blockers, *, recover=False):
         core_version = installed[CORE]
         if install_module:
             if MODULE in installed:
-                set_state(db, state, phase='installed', installed=installed, candidates={},
-                          step=None, progress=None, checked_at=int(time.time()))
+                installation_complete(db, state, installed, checked_at=int(time.time()))
                 return
             version = apt.module_candidate()
             if version is None:
@@ -321,7 +332,7 @@ def process(db, apt, blockers, *, recover=False):
                 ['/usr/bin/systemctl', 'try-restart', '--no-block', 'pxe-tools-worker.service'],
                 env=ENVIRONMENT, check=True,
             )
-        set_state(db, state, phase='installed', installed=installed, candidates={}, step=None, progress=None)
+        installation_complete(db, state, installed)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f'PXE Tools APT update: {error}', file=sys.stderr)
         set_state(db, state, phase='failed', checked_at=int(time.time()))

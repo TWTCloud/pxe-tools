@@ -55,6 +55,7 @@ pub(super) fn serve(
             if !state.phase.pending() && (value == "check" || now - state.checked_at >= 6 * 3600) {
                 state.phase = Phase::Queued;
                 state.install_module = false;
+                state.activate_module = false;
                 state.step = None;
                 state.progress = None;
                 state.blockers.clear();
@@ -102,12 +103,7 @@ pub(super) fn serve(
             if apt_updates::module_installed() {
                 return Ok(redirect(StatusCode::SEE_OTHER, super::ansible_settings::ROUTE));
             }
-            state.phase = Phase::InstallQueued;
-            state.install_module = true;
-            state.candidates.clear();
-            state.step = None;
-            state.progress = None;
-            state.blockers.clear();
+            state.queue_module_install(false);
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
             if wants_json {

@@ -176,11 +176,7 @@ pub(super) fn page(
         if crate::apt_updates::module_installed() {
             html.push_str("<p class=\"muted\">Le module Ansible est installé.</p>");
         } else {
-            write!(html,
-                r#"<p class="muted">Le module peut être installé pendant ou après la configuration.</p>
-<a href="{}" target="_blank" rel="noopener">Ouvrir l’installation du module Ansible</a>"#,
-                ansible_settings::ROUTE,
-            )?;
+            html.push_str(r#"<p class="muted">Si vous activez Ansible, le module s’installe à la validation de l’assistant. Vous pourrez suivre sa progression dans Mises à jour.</p>"#);
         }
     } else if ansible_settings::runtime_status(db)? == "prêt" {
         html.push_str("<p class=\"muted\">Le module est déjà disponible.</p>");
