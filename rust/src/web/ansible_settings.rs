@@ -16,6 +16,7 @@ use base64::{
 use hyper::{body::Bytes, StatusCode};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::Value;
+use std::fmt::Write as _;
 use std::{
     collections::HashMap,
     env, fs,
@@ -92,6 +93,12 @@ fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
 <form method="post" action="{ROUTE}"><p><label><input type="checkbox" name="ansible_enabled" value="on"{checked}> Activer le module</label></p>"#,
         runtime_status(db)?
     );
+    let git_enabled = crate::worker::schedule::git_sync_enabled(db)?;
+    write!(html, r#"<p><label for="preset-git-enabled">Synchronisation des modèles Git</label>
+<select id="preset-git-enabled" name="preset_git_enabled"><option value="off"{}>Désactivée</option><option value="on"{}>Activée</option></select></p>"#,
+        if !git_enabled { " selected" } else { "" },
+        if git_enabled { " selected" } else { "" },
+    )?;
     for (label, field, key, fallback) in [
         (
             "Utilisateur technique",
@@ -125,6 +132,15 @@ fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
         ));
         escape(&mut html, &with_default(db, key, fallback)?);
         html.push_str(r#""></label></p>"#);
+    }
+    match super::preset_ansible::Choices::read(db)? {
+        super::preset_ansible::Choices::Local => {}
+        super::preset_ansible::Choices::Pending => html.push_str("<p>Profil Git à vérifier. Synchronisez le dépôt depuis les modèles d’installation.</p>"),
+        super::preset_ansible::Choices::Profile(roles) => {
+            html.push_str("<p>Playbooks autorisés par le profil · ");
+            escape(&mut html, &roles.join(", "));
+            html.push_str("</p>");
+        }
     }
     let key_path = env::var_os("PXE_ANSIBLE_HOME")
         .filter(|path| !path.is_empty())
@@ -198,7 +214,7 @@ fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
     Ok(page(ConsoleSection::Ansible, "Module Ansible", &html))
 }
 
-fn runtime_status(db: &Connection) -> rusqlite::Result<&'static str> {
+pub(super) fn runtime_status(db: &Connection) -> rusqlite::Result<&'static str> {
     let raw = setting(db, "ansible_runtime_status")?;
     let state: Value = serde_json::from_str(&raw).unwrap_or_default();
     let now = crate::now();
@@ -227,6 +243,7 @@ fn settings(
         !matches!(
             name.as_ref(),
             "ansible_enabled"
+                | "preset_git_enabled"
                 | "repo_url"
                 | "repo_branch"
                 | "repo_profile"
@@ -256,6 +273,10 @@ fn settings(
         return Ok(Err("Formulaire invalide ou clé privée SSH fournie\n"));
     }
     let enabled = fields.contains_key("ansible_enabled");
+    let git = get("preset_git_enabled");
+    if git.is_some_and(|value| !matches!(value, "on" | "off")) {
+        return Ok(Err("Choix de synchronisation Git invalide\n"));
+    }
     let rotate = value("webhook_action") == "regen_secret";
     let webhook = fields.contains_key("webhook_enabled");
     let webhook_value = if webhook { "on" } else { "off" }.to_owned();
@@ -304,7 +325,10 @@ fn settings(
     if value("ssh_privkey_clear") == "1" {
         values.push(("ansible_ssh_privkey", String::new()));
     }
-    if !enabled {
+    if let Some(git) = git {
+        values.push(("preset_git_enabled", git.to_owned()));
+    }
+    if !enabled && git != Some("on") {
         return Ok(Ok((values, None)));
     }
     let repository = get("repo_url").unwrap_or(&current_repo).trim();
@@ -318,7 +342,7 @@ fn settings(
     };
     let current_key = setting(db, "ansible_ssh_pubkey")?;
     let public_key = get("ssh_pubkey").unwrap_or(&current_key).trim();
-    if !valid_repository(repository) {
+    if !valid_repository(repository) || (git == Some("on") && repository.is_empty()) {
         return Ok(Err("URL du dépôt Git invalide\n"));
     }
     if webhook && repository.is_empty() {
@@ -395,7 +419,7 @@ fn with_default(db: &Connection, key: &str, default: &str) -> rusqlite::Result<S
     })
 }
 
-fn valid_branch(branch: &str) -> bool {
+pub(super) fn valid_branch(branch: &str) -> bool {
     !branch.is_empty()
         && branch.len() <= 255
         && branch != "HEAD"
@@ -413,7 +437,7 @@ fn valid_branch(branch: &str) -> bool {
         })
 }
 
-fn valid_profile(profile: &str) -> bool {
+pub(super) fn valid_profile(profile: &str) -> bool {
     profile.is_empty()
         || profile.len() <= 512
             && profile.ends_with(".json")
@@ -428,7 +452,7 @@ fn valid_profile(profile: &str) -> bool {
             })
 }
 
-fn valid_repository(repo: &str) -> bool {
+pub(super) fn valid_repository(repo: &str) -> bool {
     repo.is_empty()
         || repo.ends_with(".git")
             && !repo.chars().any(char::is_whitespace)
