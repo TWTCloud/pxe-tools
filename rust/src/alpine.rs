@@ -2,7 +2,12 @@
 
 use rusqlite::{params, Connection};
 use serde::Deserialize;
-use std::{env, fs, net::Ipv4Addr, path::PathBuf, sync::LazyLock};
+use std::{
+    env, fs,
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 pub(crate) const JOB: &str = "bootstrap:prepare_alpine_service";
 
@@ -43,27 +48,30 @@ fn repository() -> String {
     )
 }
 
-pub(crate) fn ready(arch: &str) -> bool {
-    path(arch).is_some()
+fn http_root() -> PathBuf {
+    env::var_os("HTTP_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/srv/http".into())
 }
 
 pub(crate) fn all_ready() -> bool {
-    ready("amd64") && ready("arm64")
+    all_ready_at(&http_root())
 }
 
-pub(crate) fn menus_ready(db: &Connection) -> rusqlite::Result<bool> {
-    Ok(all_ready() && crate::setting(db, "alpine_boot_menus_version")? == version())
+pub(crate) fn all_ready_at(root: &Path) -> bool {
+    path(root, "amd64").is_some() && path(root, "arm64").is_some()
 }
 
-fn path(arch: &str) -> Option<String> {
+pub(crate) fn menus_ready(db: &Connection, root: &Path) -> rusqlite::Result<bool> {
+    Ok(all_ready_at(root) && crate::setting(db, "alpine_boot_menus_version")? == version())
+}
+
+fn path(root: &Path, arch: &str) -> Option<String> {
     if !matches!(arch, "amd64" | "arm64") {
         return None;
     }
     let path = format!("alpine-service/{}/{arch}", RELEASE.version);
-    let root = env::var_os("HTTP_ROOT")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/srv/http".into());
     let dir = root.join("netboot").join(&path);
     [
         ".alpine-ready",
@@ -105,7 +113,7 @@ pub(crate) fn grub(
         "wipe" => "Effacement des disques",
         _ => return None,
     };
-    let media = format!("/netboot/{}", path(arch)?);
+    let media = format!("/netboot/{}", path(&http_root(), arch)?);
     let address = format!("http://{server}{media}");
     let repository = repository();
     let console = kernel_opts
