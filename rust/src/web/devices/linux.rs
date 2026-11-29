@@ -2,9 +2,9 @@
 
 use super::{record_plan, schedule_allowed, Device};
 use crate::{
-    connect,
+    connect, deployment_model,
     linux_install::{Plan, Source},
-    preseed, pxe, setting,
+    preseed, pxe,
     web::{
         admin::escape,
         linux_boot::{self, Entry, RhelRepositories},
@@ -15,13 +15,13 @@ use crate::{
     },
 };
 use hyper::StatusCode;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fmt::Write, net::Ipv4Addr, path::Path};
 
 pub(in crate::web) fn route(path: &str) -> Option<i64> {
-    path.strip_prefix("/machines/")?
+    path.strip_prefix("/admin/inventaire/")?
         .strip_suffix("/install/linux")?
         .parse()
         .ok()
@@ -59,31 +59,95 @@ fn selector(entry: &Entry) -> String {
     }
 }
 
+fn identity(entry: &Entry) -> (&str, &str) {
+    let system = match &entry.source {
+        Source::Ubuntu(_) => "ubuntu",
+        Source::Proxmox(_) => "proxmox",
+        Source::Rpm { distro, .. } => distro,
+        Source::Rhel9(_) => "rhel",
+    };
+    (system, &entry.version)
+}
+
+fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
+    let (entry_system, entry_version) = identity(entry);
+    entry_system == system && (version.is_empty() || version == entry_version)
+}
+
 fn form(
     db: &Connection,
     root: &Path,
     repositories: &RhelRepositories,
     id: i64,
     device: &Device,
+    system: &str,
 ) -> Result<Reply, ErrorBox> {
-    let title = "Installation automatique Linux";
-    let entries = linux_boot::available(
+    let title = if system.is_empty() {
+        "Installation automatique Linux".to_owned()
+    } else {
+        format!("Installation · {}", deployment_model::label(system))
+    };
+    let mut entries = linux_boot::available(
         db,
         root,
         repositories,
         device.arch.as_deref().unwrap_or_default(),
         "127.0.0.1",
     )?;
+    entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
     let disks: Vec<_> = serial_disks(device).collect();
     if entries.is_empty() || disks.is_empty() {
-        return Ok(page(ConsoleSection::Devices, title, "<p>Une image de l’architecture de l’appareil et un disque avec un numéro de série unique sont nécessaires.</p>"));
+        return Ok(page(
+            ConsoleSection::Devices,
+            &title,
+            &format!(
+                r#"<p>Un média prêt pour cette architecture et un disque avec un numéro de série unique sont nécessaires.</p><nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a><a href="/settings/images">Ouvrir les images PXE</a></nav>"#
+            ),
+        ));
     }
     let mut html = format!(
-        r#"<form method="post" action="/machines/{id}/install/linux">
-<label>Image <select name="image" required><option value="" selected disabled>Choisir</option>"#
+        r#"<nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a></nav>
+<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install/linux">
+<input type="hidden" name="system" value="{system}">
+<label>Modèle d’installation <select name="preset" data-deploy-preset><option value="">Saisir les paramètres pour cette cible</option>"#
     );
+    let mut models = db.prepare(
+        "SELECT id,name,distro,COALESCE(version_full,'') FROM presets WHERE variant=?1 AND distro<>'windows' ORDER BY name,id",
+    )?;
+    let mut rows = models.query([deployment_model::VARIANT])?;
+    while let Some(row) = rows.next()? {
+        let model_system: String = row.get(2)?;
+        let version: String = row.get(3)?;
+        if entries
+            .iter()
+            .any(|entry| compatible(entry, &model_system, &version))
+        {
+            write!(
+                html,
+                r#"<option value="{}" data-system=""#,
+                row.get::<_, i64>(0)?
+            )?;
+            escape(&mut html, &model_system);
+            html.push_str(r#"" data-version=""#);
+            escape(&mut html, &version);
+            html.push_str(r#"">"#);
+            escape(&mut html, &row.get::<_, String>(1)?);
+            html.push_str("</option>");
+        }
+    }
+    html.push_str(r#"</select></label>
+<label>Image <select name="image" data-deploy-image required><option value="" selected disabled>Choisir</option>"#);
     for entry in entries {
-        write!(html, "<option value=\"{}\">", selector(&entry))?;
+        let (entry_system, entry_version) = identity(&entry);
+        write!(
+            html,
+            r#"<option value="{}" data-system=""#,
+            selector(&entry)
+        )?;
+        escape(&mut html, entry_system);
+        html.push_str(r#"" data-version=""#);
+        escape(&mut html, entry_version);
+        html.push_str(r#"">"#);
         escape(&mut html, &entry.title);
         html.push_str("</option>");
     }
@@ -97,27 +161,42 @@ fn form(
     }
     html.push_str(r#"</select></label><label>Nom d’hôte <input name="hostname" required maxlength="253" value=""#);
     escape(&mut html, &device.hostname);
-    html.push_str(r#""></label>
-<label>Compte administrateur Linux <input name="login" maxlength="32"></label>
-<p class="record-meta">Pour Proxmox VE, indiquez un nom complet (par exemple pve01.exemple.fr). Le compte est root.</p>
-<label>Adresse e-mail Proxmox VE <input name="proxmox_email" type="email" maxlength="254"></label>
-<label>Mot de passe <input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
-<label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password" required></label>
+    html.push_str(
+        r#""></label><fieldset data-deploy-manual><legend>Paramètres sans modèle</legend>"#,
+    );
+    if system != "proxmox" {
+        html.push_str(
+            r#"<label>Compte administrateur Linux <input name="login" maxlength="32"></label>"#,
+        );
+    }
+    if matches!(system, "" | "proxmox") {
+        html.push_str(r#"<p>Pour Proxmox VE, indiquez un nom DNS complet. Le compte est root.</p>
+<label>Adresse e-mail Proxmox VE <input name="proxmox_email" type="email" maxlength="254"></label>"#);
+    }
+    html.push_str(r#"<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128"></label>
+<label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"></label></fieldset>
 <p><label><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE UEFI</label></p>
 <button>Programmer l’installation</button></form>"#);
-    Ok(page(ConsoleSection::Devices, title, &html))
+    Ok(page(ConsoleSection::Devices, &title, &html))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
+    #[serde(default)]
+    system: String,
+    #[serde(default)]
+    preset: String,
     image: String,
     disk: String,
     hostname: String,
+    #[serde(default)]
     login: String,
     #[serde(default)]
     proxmox_email: String,
+    #[serde(default)]
     password: String,
+    #[serde(default)]
     password_confirm: String,
     confirm: String,
 }
@@ -143,6 +222,7 @@ pub(in crate::web) fn serve(
     repositories: &RhelRepositories,
     input: Option<&[u8]>,
     username: &str,
+    query: &str,
 ) -> Result<Reply, ErrorBox> {
     let missing = || plain(StatusCode::NOT_FOUND, "Appareil introuvable\n");
     let unavailable = || {
@@ -164,20 +244,32 @@ pub(in crate::web) fn serve(
         return Ok(unavailable());
     }
     let Some(input) = input else {
-        return form(read, root, repositories, id, &device);
+        let system = form_urlencoded::parse(query.as_bytes())
+            .find_map(|(name, value)| {
+                (name == "system")
+                    .then(|| deployment_model::system(&value))
+                    .flatten()
+            })
+            .unwrap_or_default();
+        if matches!(system, "debian" | "windows") {
+            return Ok(unavailable());
+        }
+        return form(read, root, repositories, id, &device, system);
     };
     let Some(input) = selection(input) else {
         return Ok(invalid());
     };
     let hostname = input.hostname.trim().to_ascii_lowercase();
-    if input.confirm != "yes"
-        || !(12..=128).contains(&input.password.len())
-        || input.password.chars().any(char::is_control)
-        || input.password != input.password_confirm
-    {
+    if input.confirm != "yes" {
         return Ok(invalid());
     }
-    let hash = preseed::hash_installation_password(&input.password)?;
+    let preset = if input.preset.is_empty() {
+        None
+    } else if let Ok(id) = input.preset.parse::<i64>() {
+        Some(id)
+    } else {
+        return Ok(invalid());
+    };
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(device) = Device::get(&tx, id)? else {
@@ -193,11 +285,15 @@ pub(in crate::web) fn serve(
     else {
         return Ok(unavailable());
     };
-    let subnet = setting(&tx, "pxe_subnet")?;
     let Some(client) = device.inventory["discovery_ip"]
         .as_str()
         .and_then(|value| value.parse::<Ipv4Addr>().ok())
-        .filter(|client| pxe::client_in_subnet(*client, &subnet))
+        .map(|client| {
+            crate::boot_networks::contains_client(&tx, client)
+                .map(|allowed| allowed.then_some(client))
+        })
+        .transpose()?
+        .flatten()
     else {
         return Ok(plain(
             StatusCode::CONFLICT,
@@ -215,11 +311,54 @@ pub(in crate::web) fn serve(
     else {
         return Ok(unavailable());
     };
-    let (distro, version) = match &entry.source {
-        Source::Ubuntu(version) => ("ubuntu", version.as_str()),
-        Source::Proxmox(version) => ("proxmox", version.as_str()),
-        Source::Rhel9(_) => ("rhel", "9"),
-        Source::Rpm { distro, version } => (distro.as_str(), version.as_str()),
+    let (distro, version) = identity(&entry);
+    if !input.system.is_empty() && input.system != distro {
+        return Ok(invalid());
+    }
+    let (login, hash, email) = if let Some(preset) = preset {
+        let record = tx.query_row(
+            "SELECT distro,COALESCE(version_full,''),admin_user_login,COALESCE(admin_user_pwhash,''),advanced_config_json
+             FROM presets WHERE id=?1 AND variant=?2",
+            params![preset, deployment_model::VARIANT],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?)),
+        ).optional()?;
+        let Some((system, version, login, hash, config)) = record else {
+            return Ok(unavailable());
+        };
+        let advanced = config
+            .and_then(|config| serde_json::from_str::<Value>(&config).ok())
+            .unwrap_or_default();
+        if !compatible(&entry, &system, &version)
+            || !deployment_model::valid(&system, &login, &hash, &version, &advanced)
+        {
+            return Ok(plain(
+                StatusCode::CONFLICT,
+                "Le modèle ne correspond pas au média sélectionné.\n",
+            ));
+        }
+        (
+            login,
+            hash,
+            advanced["deployment"]["proxmox_email"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    } else {
+        if !(12..=128).contains(&input.password.len())
+            || input.password.chars().any(char::is_control)
+            || input.password != input.password_confirm
+        {
+            return Ok(invalid());
+        }
+        let login = if distro == "proxmox" {
+            "root".into()
+        } else {
+            input.login
+        };
+        let hash = preseed::hash_installation_password(&input.password)?;
+        (login, hash, input.proxmox_email.trim().to_ascii_lowercase())
     };
     let plan = Plan {
         source: entry.source.clone(),
@@ -229,20 +368,16 @@ pub(in crate::web) fn serve(
         disk,
         serial,
         hostname,
-        login: if distro == "proxmox" {
-            "root".into()
-        } else {
-            input.login
-        },
+        login,
         password_hash: hash,
-        proxmox_email: input.proxmox_email.trim().to_ascii_lowercase(),
+        proxmox_email: email,
     };
     if !plan.valid() {
         return Ok(invalid());
     }
     let snapshot = json!({"distro": distro, "version_full": version, "hostname": plan.hostname,
                           "network_mode": "dhcp", "linux_deployment": plan});
-    let action = record_plan(&tx, id, username, None, snapshot, None)?;
+    let action = record_plan(&tx, id, username, preset, snapshot, None)?;
     tx.commit()?;
     Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
 }

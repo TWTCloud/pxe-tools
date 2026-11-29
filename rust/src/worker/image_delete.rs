@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::storage;
-use crate::{connect, images::ImageKey};
+use crate::{connect, images::ImageKey, iso_storage};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     env,
@@ -60,9 +60,18 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
         return Err("Chemin de l’image trop long".into());
     }
     let directory = storage::directory(&image, false)?;
+    let ubuntu = image.strip_prefix(http)?.starts_with("netboot/ubuntu");
+    let retained = if ubuntu {
+        match iso_storage::retained_directory(http, &image)? {
+            Some(directory) => Some(directory),
+            None => iso_storage::retained_directory_for(http, &image, &staged_name(iso_storage::RETAINED, job))?,
+        }
+    } else {
+        None
+    };
     let files = directory
         .as_ref()
-        .map(|directory| ImageFiles::new(directory, job));
+        .map(|directory| ImageFiles::new(directory, job, ubuntu, retained.as_ref()));
     if let Err(error) = remove_image(&db, database, id, job, http, &key, files.as_ref()) {
         if key.current(&db).is_ok_and(|matched| matched.is_some()) {
             if let Some(files) = files.as_ref() {
@@ -219,21 +228,34 @@ fn wait(child: &mut Child) -> Result<(), ErrorBox> {
 
 struct ImageFiles<'a> {
     directory: &'a File,
-    files: [(PathBuf, PathBuf); FILES.len()],
+    retained: Option<&'a File>,
+    files: Vec<(PathBuf, PathBuf)>,
+}
+
+fn staged_name(name: &str, job: i64) -> String {
+    format!("{name}.pxe-delete-{job}")
 }
 
 impl<'a> ImageFiles<'a> {
-    fn new(directory: &'a File, job: i64) -> Self {
+    fn new(directory: &'a File, job: i64, ubuntu: bool, retained: Option<&'a File>) -> Self {
         let root = storage::descriptor_path(directory);
-        Self {
-            directory,
-            files: FILES.map(|name| {
-                (
-                    root.join(name),
-                    root.join(format!("{name}.pxe-delete-{job}")),
-                )
-            }),
+        let pair = |root: &Path, name| (root.join(name), root.join(staged_name(name, job)));
+        let mut files: Vec<_> = FILES.into_iter().map(|name| pair(&root, name)).collect();
+        if ubuntu {
+            files.push(pair(&root, "source.iso"));
         }
+        if let Some(retained) = retained {
+            files.push(pair(&storage::descriptor_path(retained), "source.iso"));
+            files.push(pair(&root, iso_storage::RETAINED));
+        }
+        Self { directory, retained, files }
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        if let Some(retained) = self.retained {
+            retained.sync_all()?;
+        }
+        self.directory.sync_all()
     }
 
     fn restore(&self) -> io::Result<()> {
@@ -246,7 +268,7 @@ impl<'a> ImageFiles<'a> {
                 fs::rename(staged, target)?;
             }
         }
-        self.directory.sync_all()
+        self.sync()
     }
 
     fn stage(&self) -> io::Result<()> {
@@ -259,7 +281,7 @@ impl<'a> ImageFiles<'a> {
                 fs::rename(target, staged)?;
             }
         }
-        self.directory.sync_all()
+        self.sync()
     }
 
     fn cleanup(&self) -> io::Result<()> {
@@ -268,7 +290,7 @@ impl<'a> ImageFiles<'a> {
                 fs::remove_file(staged)?;
             }
         }
-        self.directory.sync_all()
+        self.sync()
     }
 
     fn entries(&self) -> io::Result<Vec<(bool, bool)>> {

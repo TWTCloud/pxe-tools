@@ -13,7 +13,7 @@ use crate::{configured_database, connect};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hyper::{
     body::Bytes,
-    header::{AUTHORIZATION, LOCATION, WWW_AUTHENTICATE},
+    header::{ACCEPT, AUTHORIZATION, LOCATION, WWW_AUTHENTICATE},
     http::request::Parts,
     Response, StatusCode,
 };
@@ -21,13 +21,12 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{sync::Semaphore, task};
 
-pub(super) const DEVICE_SETTINGS: &str = "/admin/settings/device-terminology";
 const PAGE_SIZE: usize = 100;
 const DEVICE_STATES: &[(&str, &str)] = &[
     ("unknown", "Inconnu"),
@@ -43,15 +42,14 @@ const DEVICE_STATES: &[(&str, &str)] = &[
     ("testing", "Diagnostic en cours"),
     ("tested", "Diagnostic terminé"),
 ];
-const DEVICE_TERMS: &[&str] = &["machine", "client", "ordinateur", "serveur"];
-
-pub(super) fn device_term(term: &str) -> Option<&'static str> {
-    DEVICE_TERMS.iter().copied().find(|key| *key == term)
-}
 
 pub(super) enum Action {
     Devices,
-    Overview(Option<Ipv4Addr>),
+    Overview(
+        Option<Ipv4Addr>,
+        Option<Vec<crate::boot_networks::Network>>,
+        PathBuf,
+    ),
     Device(super::devices::DeviceRoute, Option<Bytes>),
     Linux(
         i64,
@@ -62,25 +60,23 @@ pub(super) enum Action {
     Register(Option<Bytes>),
     Bulk(super::devices::bulk::Route, Option<Bytes>),
     Images(super::images::Route, Option<Bytes>, Option<String>),
-    Presets(Option<Bytes>),
-    Preset(super::presets::Route, Option<Bytes>),
+    Presets(Option<Bytes>, PathBuf),
+    Preset(super::presets::Route, Option<Bytes>, PathBuf),
     PullPresets,
     Jobs(super::jobs::View),
-    Windows(
-        Arc<super::winpe::Editions>,
-        std::path::PathBuf,
-        bool,
-        Option<Bytes>,
-    ),
+    Windows(Arc<super::winpe::Editions>, Option<Bytes>),
+    WindowsTarget(i64, Arc<super::winpe::Editions>, Option<Ipv4Addr>, Option<Bytes>),
     Activity(super::activity::View, Arc<crate::monitoring::Catalog>),
-    Terminology(&'static str, &'static str),
     Settings(super::settings::Route, Option<Bytes>),
+    ConsolePort(super::console_port::Visit),
     Setup(String, Option<Bytes>),
     Certificates(Arc<super::certificates::Certificates>, Option<Bytes>),
     Acme(Arc<super::certificates::Certificates>, Bytes),
     Users(Option<Bytes>),
     Tokens(Option<Bytes>, bool),
     Profile(Option<Bytes>),
+    Notifications,
+    MediaUpload,
 }
 
 impl Action {
@@ -94,23 +90,26 @@ impl Action {
         let select = |view, edit| if read { view } else { edit };
         Some(match self {
             Self::Devices => DevicesRead,
-            Self::Overview(_) => SettingsRead,
+            Self::Overview(..) => SettingsRead,
             Self::Device(route, form) => route.permission(method, form.as_deref()),
-            Self::Linux(..) => Deploy,
+            Self::Linux(..) | Self::WindowsTarget(..) => Deploy,
             Self::Register(..) => DevicesEdit,
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
-            Self::Images(super::images::Route::RedHat, ..) => ImagesEdit,
+            Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
+            Self::Images(super::images::Route::Storage, ..) => Admin,
             Self::Images(..) | Self::Windows(..) => select(ImagesRead, ImagesEdit),
             Self::Presets(..) => select(PresetsRead, PresetsEdit),
             Self::Preset(
                 Preset::New
+                | Preset::NewFor(_)
                 | Preset::Import
                 | Preset::Detail(_)
                 | Preset::Snapshot(_)
                 | Preset::Push(_)
                 | Preset::Duplicate(_)
                 | Preset::Options(_),
+                _,
                 _,
             )
             | Self::PullPresets => PresetsEdit,
@@ -137,16 +136,16 @@ impl Action {
                 | Activity::Checklist(_),
                 _,
             ) => ActivityRead,
-            Self::Terminology(..) => SettingsEdit,
             Self::Settings(Setting::General | Setting::Dns | Setting::Ipxe, _) => {
                 select(SettingsRead, SettingsEdit)
             }
             Self::Settings(..)
+            | Self::ConsolePort(..)
             | Self::Setup(..)
             | Self::Certificates(..)
             | Self::Acme(..)
             | Self::Users(..) => Admin,
-            Self::Tokens(..) | Self::Profile(_) => return None,
+            Self::Tokens(..) | Self::Profile(_) | Self::Notifications => return None,
         })
     }
 }
@@ -265,7 +264,7 @@ impl Console {
                 return Some(unauthorized());
             }
             let account = access::account(&db, &username, false).ok()??;
-            let next = if matches!(next.as_str(), "/admin/" | "/admin/devices") && !account.allows(Permission::DevicesRead) {
+            let next = if matches!(next.as_str(), "/admin/" | "/admin/inventaire") && !account.allows(Permission::DevicesRead) {
                 ui::home(&account)
             } else if !account.admin || crate::setting(&db, "wizard_completed").ok()? == "1" {
                 &next
@@ -316,7 +315,7 @@ impl Console {
         if request.uri.path() == "/admin/" {
             return Response::builder()
                 .status(StatusCode::FOUND)
-                .header(LOCATION, "/admin/devices")
+                .header(LOCATION, "/admin/inventaire")
                 .body(bytes(""))
                 .expect("valid admin redirect");
         }
@@ -376,6 +375,10 @@ impl Console {
         let path = request.uri.path().to_owned();
         let method = request.method.clone();
         let query = request.uri.query().unwrap_or_default().to_owned();
+        let wants_json = request
+            .headers
+            .get(ACCEPT)
+            .is_some_and(|value| value == "application/json");
         let reply = task::spawn_blocking(move || {
             let mut authenticated = false;
             let reply = (|| {
@@ -425,8 +428,16 @@ impl Console {
                 if let Action::Users(form) = &action {
                     return access::users(&db, &db_path, &account, form.as_deref()).ok();
                 }
-                if let Action::Overview(address) = &action {
-                    return super::overview::show(&db, &account, *address).ok();
+                if matches!(action, Action::Notifications) {
+                    return super::notifications::feed(&db, &account).ok();
+                }
+                if matches!(action, Action::MediaUpload) {
+                    return Some(plain(StatusCode::NO_CONTENT, ""));
+                }
+                if let Action::Overview(address, networks, http_root) = &action {
+                    return super::overview::show(
+                        &db, &account, *address, networks.as_deref(), http_root,
+                    ).ok();
                 }
                 if let Action::Tokens(form, personal) = &action {
                     return access::tokens(&db, &db_path, &account, form.as_deref(), *personal).ok();
@@ -441,7 +452,7 @@ impl Console {
                 }
                 if let Action::Device(route, form) = &action {
                     return route
-                        .serve(&db, &db_path, &method, form.as_deref(), &username)
+                        .serve(&db, &db_path, &method, form.as_deref(), &username, account.allows(Permission::Ansible))
                         .ok();
                 }
                 if let Action::Linux(id, root, repositories, form) = &action {
@@ -453,6 +464,7 @@ impl Console {
                         repositories,
                         form.as_deref(),
                         &username,
+                        &query,
                     )
                     .ok();
                 }
@@ -470,16 +482,17 @@ impl Console {
                 if let Action::Jobs(view) = &action {
                     return view.serve(&db, &db_path, page).ok();
                 }
-                if let Action::Windows(editions, root, preview_enabled, form) = &action {
-                    return editions
-                        .settings(&db, &db_path, root, form.as_deref(), *preview_enabled)
-                        .ok();
+                if let Action::WindowsTarget(id, editions, client, form) = &action {
+                    return super::devices::windows::serve(&db, &db_path, *id, editions, *client, form.as_deref()).ok();
                 }
-                if let Action::Presets(form) = &action {
-                    return super::presets::serve(&db, &db_path, form.as_deref(), page).ok();
+                if let Action::Windows(editions, form) = &action {
+                    return editions.settings(&db, &db_path, form.as_deref()).ok();
                 }
-                if let Action::Preset(route, form) = &action {
-                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref())
+                if let Action::Presets(form, winpe_root) = &action {
+                    return super::presets::serve(&db, &db_path, form.as_deref(), page, &account, winpe_root).ok();
+                }
+                if let Action::Preset(route, form, winpe_root) = &action {
+                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref(), &account, winpe_root)
                         .ok();
                 }
                 if let Action::PullPresets = &action {
@@ -493,7 +506,7 @@ impl Console {
                         &db_path,
                         page,
                         form.as_deref(),
-                        account.allows(Permission::ImagesEdit),
+                        &account,
                         proxmox.as_deref(),
                     ));
                 }
@@ -515,24 +528,10 @@ impl Console {
                     });
                 }
                 if let Action::Settings(route, form) = action {
-                    return route.serve(&db, &db_path, form).ok();
+                    return route.serve(&db, &db_path, form, wants_json).ok();
                 }
-                if let Action::Terminology(label, target) = action {
-                    let db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
-                    db.execute(
-                        "INSERT INTO settings(key, value) VALUES(?, ?)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        params!["ui_device_term", label],
-                    )
-                    .ok()?;
-                    return Some(
-                        Response::builder()
-                            .status(StatusCode::SEE_OTHER)
-                            .header(LOCATION, target)
-                            .header("Cache-Control", "no-store")
-                            .body(bytes(""))
-                            .expect("valid settings redirect"),
-                    );
+                if let Action::ConsolePort(visit) = action {
+                    return visit.serve(&db, &username).ok();
                 }
                 render_devices(&db, page, &query).ok()
             })();
@@ -673,14 +672,14 @@ fn render_devices(db: &Connection, page: u32, query: &str) -> rusqlite::Result<R
     ])?;
     let mut html = String::from(
         r#"<nav class="device-actions inventory-actions" aria-label="Actions de l’inventaire">
-<a class="button" href="/machines/new">Ajouter un appareil</a>
-<a class="button button--quiet" href="/machines/bulk">Déployer par lots</a>
-<a class="button button--quiet" href="/machines/bulk-delete">Supprimer par lots</a></nav>"#,
+<a class="button" href="/admin/inventaire/new">Ajouter un appareil</a>
+<a class="button button--quiet" href="/admin/inventaire/bulk">Déployer par lots</a>
+<a class="button button--quiet" href="/admin/inventaire/bulk-delete">Supprimer par lots</a></nav>"#,
     );
     if crate::setting(db, "wizard_completed")? != "1" {
         html.push_str(r#"<p><a href="/init/network">Poursuivre la configuration initiale</a></p>"#);
     }
-    html.push_str(r#"<form class="panel filter-form inventory-filters" method="get" action="/admin/devices" aria-label="Filtrer l’inventaire">
+    html.push_str(r#"<form class="panel filter-form inventory-filters" method="get" action="/admin/inventaire" aria-label="Filtrer l’inventaire">
 <div class="field"><label for="inventory-search">Recherche</label><input id="inventory-search" name="q" type="search" maxlength="120" placeholder="Nom d’hôte ou adresse MAC" value=""#);
     escape(&mut html, &search);
     html.push_str(r#""></div><div class="field"><label for="inventory-filter">État</label><select id="inventory-filter" name="status"><option value="">Tous les états</option>"#);
@@ -690,7 +689,7 @@ fn render_devices(db: &Connection, page: u32, query: &str) -> rusqlite::Result<R
             r#"<option value="{key}"{selected}>{label}</option>"#
         ));
     }
-    html.push_str(r#"</select></div><div class="form-actions"><button>Filtrer</button><a class="button button--quiet" href="/admin/devices">Effacer les filtres</a></div></form>"#);
+    html.push_str(r#"</select></div><div class="form-actions"><button>Filtrer</button><a class="button button--quiet" href="/admin/inventaire">Effacer les filtres</a></div></form>"#);
     html.push_str(r#"<div class="table-region device-inventory" role="region" aria-label="Inventaire des appareils" tabindex="0"><table role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Nom d’hôte</th><th scope="col" role="columnheader">Adresse MAC</th><th scope="col" role="columnheader">État</th></tr></thead><tbody role="rowgroup">"#);
     let mut count = 0;
     let mut has_next = false;
@@ -701,7 +700,7 @@ fn render_devices(db: &Connection, page: u32, query: &str) -> rusqlite::Result<R
         }
         let id = row.get::<_, i64>(3)?;
         html.push_str(&format!(
-            r#"<tr class="inventory-row" role="row"><td class="inventory-host" role="cell"><a href="/machines/{id}">"#
+            r#"<tr class="inventory-row" role="row"><td class="inventory-host" role="cell"><a href="/admin/inventaire/{id}">"#
         ));
         let hostname = row.get::<_, String>(0)?;
         escape(
@@ -748,12 +747,12 @@ fn render_devices(db: &Connection, page: u32, query: &str) -> rusqlite::Result<R
                 .finish()
         };
         if page > 1 {
-            html.push_str(r#"<a rel="prev" href="/admin/devices?"#);
+            html.push_str(r#"<a rel="prev" href="/admin/inventaire?"#);
             escape(&mut html, &link(page - 1));
             html.push_str(r#"">Précédente</a> "#);
         }
         if has_next && page < u32::MAX {
-            html.push_str(r#"<a rel="next" href="/admin/devices?"#);
+            html.push_str(r#"<a rel="next" href="/admin/inventaire?"#);
             escape(&mut html, &link(page + 1));
             html.push_str(r#"">Suivante</a>"#);
         }

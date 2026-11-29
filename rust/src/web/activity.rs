@@ -147,7 +147,11 @@ impl View {
             "/activity/list" => return Some(Self::Fragment),
             _ => {}
         }
-        let (section, rest) = path.strip_prefix('/')?.split_once('/')?;
+        let (section, rest) = if let Some(rest) = path.strip_prefix("/admin/inventaire/") {
+            ("admin/inventaire", rest)
+        } else {
+            path.strip_prefix('/')?.split_once('/')?
+        };
         let (id, endpoint) = rest.split_once('/').unwrap_or((rest, ""));
         if section == "tasks" && endpoint.is_empty() {
             if let Some((legacy, kind)) = Operation::from_segment(id) {
@@ -158,8 +162,8 @@ impl View {
         match (section, endpoint) {
             ("tasks", "") => Some(Self::Task(id)),
             ("tasks", "checklist") => Some(Self::Checklist(id)),
-            ("machines", "tasks") => Some(Self::DeviceTasks(id)),
-            ("machines", endpoint) => {
+            ("admin/inventaire", "tasks") => Some(Self::DeviceTasks(id)),
+            ("admin/inventaire", endpoint) => {
                 let (legacy, kind) = Operation::from_segment(endpoint.strip_prefix("tasks/")?)?;
                 Some(Self::Legacy(legacy, kind, Some(id)))
             }
@@ -297,7 +301,7 @@ fn close(path: &Path, id: i64, installation: bool) -> Result<Reply, ErrorBox> {
                 Some(id),
             )?;
         }
-        format!("/machines/{machine}")
+        format!("/admin/inventaire/{machine}")
     };
     tx.commit()?;
     Ok(redirect(StatusCode::SEE_OTHER, target))
@@ -346,7 +350,7 @@ fn download(db: &Connection, id: i64, journal: &Journal) -> Result<Reply, ErrorB
         .filter(|character| character.is_ascii_alphanumeric() || "._-".contains(*character))
         .collect();
     let host = if hostname.is_empty() {
-        "machine"
+        "appareil"
     } else {
         &hostname
     };
@@ -383,7 +387,7 @@ impl Filter {
                 "type" if TYPES.iter().any(|(key, _)| *key == value) => {
                     filter.kind = value.into_owned()
                 }
-                "machine" => filter.machine = value.parse::<i64>().unwrap_or_default().max(0),
+                "appareil" | "machine" => filter.machine = value.parse::<i64>().unwrap_or_default().max(0),
                 "sig" if value.len() == 16 => filter.signature = value.into_owned(),
                 _ => {}
             }
@@ -399,7 +403,7 @@ impl Filter {
                 ("q", self.search.as_str()),
                 ("status", &self.status),
                 ("type", &self.kind),
-                ("machine", &machine),
+                ("appareil", &machine),
                 ("page", &number),
             ])
             .finish()
@@ -415,6 +419,68 @@ fn label<'a>(values: &[(&str, &'a str)], key: &'a str) -> &'a str {
 
 pub(super) fn status_label(state: &str) -> &str {
     label(STATUSES, state)
+}
+
+fn entry_route(source: &str) -> &'static str {
+    match source {
+        "action" => "/tasks",
+        "job" => "/jobs",
+        "installation" => "/installations",
+        "wipe" => "/wipes",
+        _ => "/disktests",
+    }
+}
+
+fn entry_title<'a>(source: &str, kind: &'a str) -> &'a str {
+    match (source, kind) {
+        ("job", _) => super::jobs::title(kind),
+        (_, "install_only" | "reinstall") => "Installation",
+        (_, "wipe" | "wipe_only") => "Effacement des disques",
+        (_, "disktest") => "Test des disques",
+        _ => label(TYPES, kind),
+    }
+}
+
+pub(super) fn recent(db: &Connection, html: &mut String, can_logs: bool) -> Result<(), ErrorBox> {
+    let mut stmt = db.prepare(ACTIVITY)?;
+    let mut rows = stmt.query(params!["", "", 0, "", 5, 0])?;
+    let mut row = rows.next()?;
+    if row.is_none() {
+        html.push_str(r#"<p class="record-meta">Les dernières opérations apparaîtront ici.</p>"#);
+        return Ok(());
+    }
+    html.push_str(r#"<ul class="overview-list">"#);
+    while let Some(item) = row {
+        let id: i64 = item.get(0)?;
+        let source: String = item.get(1)?;
+        let kind: String = item.get(2)?;
+        let status: String = item.get(3)?;
+        let target: String = item.get(5)?;
+        let updated: Option<String> = item.get(7)?;
+        html.push_str("<li><div>");
+        if can_logs || source == "action" {
+            write!(html, r#"<a class="overview-entry" href="{}/{id}">"#, entry_route(&source))?;
+            escape(html, entry_title(&source, &kind));
+            html.push_str("</a>");
+        } else {
+            html.push_str("<strong>");
+            escape(html, entry_title(&source, &kind));
+            html.push_str("</strong>");
+        }
+        html.push_str(r#"<span class="record-meta">"#);
+        escape(html, &target);
+        if let Some(updated) = updated.as_deref().filter(|date| !date.is_empty()) {
+            html.push_str(" · ");
+            escape(html, updated);
+            html.push_str(" UTC");
+        }
+        html.push_str("</span></div>");
+        status_badge(html, &status, status_label(&status));
+        html.push_str("</li>");
+        row = rows.next()?;
+    }
+    html.push_str("</ul>");
+    Ok(())
 }
 
 fn list(db: &Connection, filter: &Filter, number: u32, fragment: bool) -> Result<Reply, ErrorBox> {
@@ -454,20 +520,8 @@ fn list(db: &Connection, filter: &Filter, number: u32, fragment: bool) -> Result
         let author: Option<String> = row.get(6)?;
         let updated: Option<String> = row.get(7)?;
         let message: Option<String> = row.get(8)?;
-        let route = match source.as_str() {
-            "action" => "/tasks",
-            "job" => "/jobs",
-            "installation" => "/installations",
-            "wipe" => "/wipes",
-            _ => "/disktests",
-        };
-        let title = match (source.as_str(), kind.as_str()) {
-            ("job", _) => super::jobs::title(&kind),
-            (_, "install_only" | "reinstall") => "Installation",
-            (_, "wipe" | "wipe_only") => "Effacement des disques",
-            (_, "disktest") => "Test des disques",
-            _ => label(TYPES, &kind),
-        };
+        let route = entry_route(&source);
+        let title = entry_title(&source, &kind);
         write!(
             output,
             r#"<li class="activity-row"><div><a class="operation-name" href="{route}/{id}">"#
@@ -567,7 +621,7 @@ fn list(db: &Connection, filter: &Filter, number: u32, fragment: bool) -> Result
     let utc: String = db.query_row("SELECT strftime('%H:%M:%S', 'now')", [], |row| row.get(0))?;
     write!(
         form,
-        r#"<input type="hidden" name="machine" value="{}"><div class="form-actions"><button>Filtrer</button><a class="button button--quiet" href="/activity">Effacer les filtres</a></div></form><p class="record-meta activity-refresh" role="status" data-activity-refresh>Dernière actualisation à {utc} UTC</p>{section}"#,
+        r#"<input type="hidden" name="appareil" value="{}"><div class="form-actions"><button>Filtrer</button><a class="button button--quiet" href="/activity">Effacer les filtres</a></div></form><p class="record-meta activity-refresh" role="status" data-activity-refresh>Dernière actualisation à {utc} UTC</p>{section}"#,
         filter.machine
     )?;
     Ok(page(ConsoleSection::Activity, "Activité", &form))

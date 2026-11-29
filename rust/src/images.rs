@@ -68,8 +68,15 @@ pub(crate) enum Change {
 pub(crate) enum Changed {
     Updated,
     Unavailable,
-    Blocked,
+    Blocked(BlockReason),
     Queued(i64),
+}
+
+pub(crate) enum BlockReason {
+    Transfer,
+    InUse,
+    Rescue,
+    Deleting,
 }
 
 pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Changed, ErrorBox> {
@@ -85,22 +92,33 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
         return Ok(if matches!(requested, Change::Delete) {
             Changed::Queued(job)
         } else {
-            Changed::Blocked
+            Changed::Blocked(BlockReason::Deleting)
         });
     }
     let http = http_root()?;
     image.key.path(&http)?;
     let transfer_active = transferring(&image);
     let active = active_operations(db, &image)?;
-    let available = image.key.available(&http)?;
     let last_rescue = last_rescue_image(db, &image, &http)?;
-    let blocked = transfer_active || last_rescue || active;
+    let reason = if transfer_active {
+        Some(BlockReason::Transfer)
+    } else if active {
+        Some(BlockReason::InUse)
+    } else if last_rescue {
+        Some(BlockReason::Rescue)
+    } else {
+        None
+    };
     match requested {
         Change::Enable(enabled) => {
             let enabled = enabled.unwrap_or(!image.enabled);
             let requeue = enabled && matches!(image.status.as_str(), "pending" | "failed");
-            if !enabled && blocked || requeue && active {
-                return Ok(Changed::Blocked);
+            if !enabled {
+                if let Some(reason) = reason {
+                    return Ok(Changed::Blocked(reason));
+                }
+            } else if requeue && active {
+                return Ok(Changed::Blocked(BlockReason::InUse));
             }
             db.execute(
                 "UPDATE os_images SET enabled=?2,
@@ -110,8 +128,8 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
             )?;
         }
         Change::Download => {
-            if active || transfer_active || (image.status == "downloaded" && available && blocked) {
-                return Ok(Changed::Blocked);
+            if let Some(reason) = reason {
+                return Ok(Changed::Blocked(reason));
             }
             db.execute(
                 "UPDATE os_images SET enabled=1,status='pending',error_msg=NULL WHERE id=?1",
@@ -119,8 +137,8 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
             )?;
         }
         Change::Delete => {
-            if blocked {
-                return Ok(Changed::Blocked);
+            if let Some(reason) = reason {
+                return Ok(Changed::Blocked(reason));
             }
             db.execute(
                 "INSERT INTO init_jobs(job_type,status,message,log)
@@ -131,6 +149,67 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
         }
     }
     Ok(Changed::Updated)
+}
+
+pub(crate) struct BootImage {
+    pub(crate) distro: String,
+    pub(crate) version: String,
+    pub(crate) arch: String,
+    pub(crate) status: String,
+    pub(crate) enabled: bool,
+    pub(crate) available: bool,
+    pub(crate) deleting: bool,
+}
+
+pub(crate) fn boot_summary(
+    db: &Connection,
+    root: &Path,
+) -> rusqlite::Result<(usize, Vec<BootImage>)> {
+    let mut stmt = db.prepare(
+        "SELECT id,distro,version,version_full,arch,status,enabled,
+                EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
+                       AND status IN ('pending','running'))
+         FROM os_images ORDER BY enabled DESC,COALESCE(updated_at,created_at) DESC,id DESC",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut ready = 0;
+    let mut preview = Vec::new();
+    while let Some(row) = rows.next()? {
+        let status: String = row.get(5)?;
+        let enabled: bool = row.get(6)?;
+        if !(enabled && status == "downloaded") && preview.len() >= 5 {
+            continue;
+        }
+        let key = ImageKey {
+            id: row.get(0)?,
+            distro: row.get(1)?,
+            version: row.get(2)?,
+            version_full: row.get(3)?,
+            arch: row.get(4)?,
+        };
+        let deleting: bool = row.get(7)?;
+        let available = status == "downloaded" && !deleting && key.available(root).unwrap_or(false);
+        ready += usize::from(enabled && available);
+        if preview.len() < 5 {
+            preview.push(BootImage {
+                distro: key.distro,
+                version: key.version_full.filter(|value| !value.is_empty()).unwrap_or(key.version),
+                arch: key.arch,
+                status,
+                enabled,
+                available,
+                deleting,
+            });
+        }
+    }
+    Ok((ready, preview))
+}
+
+pub(crate) fn is_last_rescue(db: &Connection, id: i64) -> Result<bool, ErrorBox> {
+    match Image::get(db, id)? {
+        Some(image) => last_rescue_image(db, &image, &http_root()?),
+        None => Ok(false),
+    }
 }
 
 fn http_root() -> Result<PathBuf, ErrorBox> {
@@ -210,7 +289,12 @@ fn transferring(image: &Image) -> bool {
 
 fn last_rescue_image(db: &Connection, image: &Image, http: &Path) -> Result<bool, ErrorBox> {
     let base = image.key.distro == "debian" && image.extract_method == "direct";
-    if base && image.enabled && image.status == "downloaded" && image.key.available(http)? {
+    if base
+        && image.enabled
+        && image.status == "downloaded"
+        && !crate::alpine::menus_ready(db)?
+        && image.key.available(http)?
+    {
         let mut replacements = db.prepare(
             "SELECT id,distro,version,version_full,arch FROM os_images
              WHERE distro='debian' AND arch=? AND extract_method='direct'

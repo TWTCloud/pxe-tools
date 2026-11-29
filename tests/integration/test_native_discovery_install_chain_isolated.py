@@ -8,6 +8,7 @@ The test adds a serial console to observe the first boot of the installed OS.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import gzip
 import hashlib
 import json
@@ -281,7 +282,7 @@ def check_installed_guest(lan, identity, fixture, log, raid_level, raid_lvm, sec
 
 
 def run_rust_guests(lan,client,root,log, *, screen_login=False, access_log=None, uefi_image=None,
-                    raid_level=None, raid_lvm=False, installer_syslog=None):
+                    raid_level=None, raid_lvm=False, installer_syslog=None, provision_app=None):
     machine_arch='aarch64' if client_arch=='arm64' else 'x86_64'
     use_kvm=os.uname().machine==machine_arch and Path('/dev/kvm').is_char_device()
     if client_arch=='arm64' and os.uname().machine!=machine_arch:
@@ -403,6 +404,8 @@ def run_rust_guests(lan,client,root,log, *, screen_login=False, access_log=None,
                 print(f"Custom GPT/RAID{raid_level}{'/LVM' if raid_lvm else ''} partition recipe verified from the installed guest",flush=True)
             if uefi_image:
                 print('UEFI Secure Boot verified in discovery and the installed guest',flush=True)
+            if provision_app:
+                verify_ansible_provisioning(provision_app, lan_identity, root)
         docker('rm','-f',client)
         if uefi_image and name=='Discovery':
             # A fresh GRUB 2.12 starts again at the same TCP source port.
@@ -510,7 +513,7 @@ def verify_packaged_rust_setup(name, boot_tree=None):
         docker('rm','-fv',name,check=False)
 
 
-def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template):
+def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template, provision):
     native=backend=='rust-apt'
     amd64=os.environ.get('PXE_NATIVE_PXE_ARCH')=='amd64'
     boot_tree=root/f'http/netboot/debian/13.0/{client_arch}'
@@ -567,6 +570,7 @@ def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template)
             mounts.extend(('--mount',f'type=bind,src={windows.parent},dst={http_root}/winpe,readonly'))
 
     if native:
+        app_image=module_image(root,image,'0.1.0~guided1') if provision else image
         env.extend(('PXE_TOOLS_DATA_DIR=/var/lib/pxe-tools-native/rendered','MOK_DIR='+mok_root))
         runtime=root/'runtime.env'
         runtime.write_text('\n'.join(item if ' ' not in item else
@@ -574,12 +578,17 @@ def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template)
         docker('run','-d','--name',app,'--network','none','--privileged','--cgroupns','private',
                '--tmpfs','/run','--tmpfs','/run/lock','--tmpfs','/tmp','--entrypoint','/lib/systemd/systemd',
                '--mount',f'type=bind,src={runtime},dst=/var/lib/pxe-tools-native/runtime.env,readonly',
-               *mounts,image,'--unit=basic.target')
+               *mounts,app_image,'--unit=basic.target')
         wait_for(lambda:docker('exec',app,'systemctl','list-units','--no-legend',check=False).returncode==0,
                  60,'native systemd')
         package=docker('exec',app,'dpkg-query','-W','-f=${Status}|${Version}','pxe-tools').stdout
         if package.strip()!='install ok installed|0.1.0~guided1':
             raise RuntimeError('Expected the packaged Rust APT candidate')
+        if provision:
+            module=docker('exec',app,'dpkg-query','-W','-f=${Status}','pxe-tools-ansible').stdout
+            if module != 'install ok installed':
+                raise RuntimeError('Expected the optional native Ansible package')
+            prepare_playbook(app,root/'ssh')
         docker('exec',app,'install','-d','-m','0755','/var/lib/pxe-tools-native/rendered')
         docker('exec',app,'systemctl','mask','--now','php8.4-fpm.service','pxe-tools-php.service','nginx.service')
     else:
@@ -647,28 +656,27 @@ def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template)
     redirect=request(pxe_url+'/')
     if not redirect.startswith('HTTP/1.1 302 ') or 'location: https://192.0.2.1/admin/' not in redirect.lower():
         raise RuntimeError('Expected the root redirect to the HTTPS console')
-    if not request(pxe_url+'/admin/devices').startswith('HTTP/1.1 404 '):
+    if not request(pxe_url+'/admin/inventaire').startswith('HTTP/1.1 404 '):
         raise RuntimeError('The admin console should require HTTPS')
     redirect=request(tls_url+'/admin/')
-    if not redirect.startswith('HTTP/1.1 302 ') or 'location: /admin/devices' not in redirect.lower():
+    if not redirect.startswith('HTTP/1.1 302 ') or 'location: /admin/inventaire' not in redirect.lower():
         raise RuntimeError('Expected the canonical devices URL')
-    if not request(tls_url+'/admin/devices').startswith('HTTP/1.1 401 '):
+    if not request(tls_url+'/admin/inventaire').startswith('HTTP/1.1 401 '):
         raise RuntimeError('Expected the devices list to require authentication')
     login=('--user','fixture-admin:fixture-login-password')
-    devices=request(tls_url+'/admin/devices',*login)
+    devices=request(tls_url+'/admin/inventaire',*login)
     if not devices.startswith('HTTP/1.1 200 ') or '<h1>Inventaire</h1>' not in devices:
         raise RuntimeError('The Rust console did not display the stable inventory title')
-    settings_url=tls_url+'/admin/settings/device-terminology'
-    change=(*login,'--data','ui_device_term=serveur')
-    # Basic credentials are attached automatically by browsers. Require a
-    # same-origin HTTPS form before authorizing a write.
-    if not request(settings_url,*change,'--header','Origin: https://external.example').startswith('HTTP/1.1 403 '):
-        raise RuntimeError('A cross-origin request changed the device label')
-    saved=request(settings_url,*change,'--header','Origin: '+tls_url)
-    if not saved.startswith('HTTP/1.1 303 ') or 'location: /admin/devices' not in saved.lower():
-        raise RuntimeError('Expected the label form to redirect to the canonical devices list')
-    if '<h1>Inventaire</h1>' not in request(tls_url+'/admin/devices',*login):
-        raise RuntimeError('The legacy terminology setting changed the stable inventory title')
+    for old_path in ('/machines', '/admin/devices'):
+        alias=request(tls_url+old_path+'?page=2',*login)
+        if not alias.startswith('HTTP/1.1 302 ') or 'location: /admin/inventaire?page=2' not in alias.lower():
+            raise RuntimeError('An old inventory link did not preserve its query')
+    settings=request(tls_url+'/settings',*login)
+    if not settings.startswith('HTTP/1.1 200 ') or 'ui_device_term' in settings:
+        raise RuntimeError('The retired terminology selector is still present')
+    discovery=request(pxe_url+'/discover.sh')
+    if not discovery.startswith('HTTP/1.1 200 ') or 'CONSOLE_URL="http://$ORCH_IP/"' not in discovery:
+        raise RuntimeError('The discovery script did not link to the console redirect')
     if amd64:
         windows=pxe_url+'/pxe/windows/'
         boot=request(windows+'boot.ipxe')
@@ -747,6 +755,8 @@ else:
         check_env+=f'export PXE_FIXTURE_RAID_LEVEL={raid_level}; '
         if raid_lvm:
             check_env+='export PXE_FIXTURE_RAID_LVM=1; '
+    if provision:
+        check_env+='export PXE_FIXTURE_PROVISION=1; '
     uefi_image=None
     if secure_boot:
         check_env+='export PXE_FIXTURE_SECURE_BOOT=1; '
@@ -766,7 +776,8 @@ else:
     status=fixture/'native-status.log'
     wait_for(lambda:status.is_file() and 'PXE_NATIVE_READY' in status.read_text(),30,'packaged Rust fixture ready')
     run_rust_guests(lan,client,root,status,screen_login=True,uefi_image=uefi_image,raid_level=raid_level,
-                    raid_lvm=raid_lvm,installer_syslog=dhcp if client_arch=='arm64' else None)
+                    raid_lvm=raid_lvm,installer_syslog=dhcp if client_arch=='arm64' else None,
+                    provision_app=app if provision else None)
     if native:
         logs=docker('exec',app,'journalctl','--no-pager','-u','pxe-tools-pxe-http.service','-o','cat').stdout
     else:
@@ -774,7 +785,7 @@ else:
         logs=result.stdout+result.stderr
     for marker in (
         'PXE request peer=192.0.2.100 route=/api/discovery status=200',
-        'PXE request peer=192.0.2.100 route=/preseed.php status=200',
+        'PXE request peer=192.0.2.100 route=/pxe/preseed.cfg status=200',
         'PXE request peer=192.0.2.100 route=/api/install-end status=200',
         'PXE first boot peer=192.0.2.100 status=200 bytes=9',
     ):
@@ -827,10 +838,48 @@ cat > "$work/playbooks/base.yml" <<'PLAYBOOK'
       ansible.builtin.shell: "echo one >> /var/tmp/pxe-fixture-playbook"
       changed_when: true
 PLAYBOOK
-chown pxe-tools-ansible:pxe-tools-ansible "$work/ansible.cfg" "$work/inventory.ini" "$work/playbooks/base.yml"
+cat > "$work/playbooks/verify-install.yml" <<'PLAYBOOK'
+- hosts: pxe-fixture
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Record the selected deployment variable
+      ansible.builtin.raw: 'printf "%s\n" {{ fixture_stage | quote }} >> /var/tmp/pxe-fixture-playbook'
+      changed_when: true
+PLAYBOOK
+chown pxe-tools-ansible:pxe-tools-ansible "$work/ansible.cfg" "$work/inventory.ini" "$work/playbooks/"*.yml
 """
     docker('exec',app,'/bin/sh','-ec',setup)
     write_ansible_ssh_file(app,'ansible_automation',(fixture/'client-key').read_text())
+
+
+def verify_ansible_provisioning(app, identity, root):
+    fixture=root/'ssh'
+    write_ansible_ssh_file(app,'known_hosts',(fixture/'known_hosts').read_text())
+    docker('exec',app,'/bin/sh','-ec',
+           'install -d -m 0700 /dev/shm/pxe-vault; umask 077; printf "%s" fixture-vault-password > /dev/shm/pxe-vault/unlock')
+
+    def succeeded():
+        with closing(sqlite3.connect(root/'data/chosen.sqlite')) as db:
+            state = db.execute("""SELECT a.status,i.ansible_status,m.status,i.action_id FROM installations i
+                                   JOIN actions a ON a.id=i.action_id JOIN machines m ON m.id=i.machine_id""").fetchone()
+            if state[1] == 'failed':
+                log, = db.execute('SELECT substr(ansible_log,-2800) FROM installations WHERE action_id=?', (state[3],)).fetchone()
+                raise RuntimeError(f'The packaged Ansible module failed: {log}')
+            if state[:3] != ('success','success','provisioned'):
+                return False
+            phases = db.execute("""SELECT checkpoint FROM machine_events WHERE action_id=? AND checkpoint IN
+                                    ('os_first_boot','os_first_boot_assumed','ansible_started','ansible_finished')
+                                    ORDER BY id""", (state[3],)).fetchall()
+            if phases != [('os_first_boot',),('ansible_started',),('ansible_finished',)]:
+                raise RuntimeError(f'Unexpected first-boot and Ansible sequence: {phases}')
+            return True
+
+    wait_for(succeeded,180,'APT Ansible provisioning after confirmed first boot')
+    result=guest_command(app,identity,fixture,'fixture','cat /var/tmp/pxe-fixture-playbook')
+    if result.returncode or result.stdout.splitlines() != ['after-first-boot']:
+        raise RuntimeError('The selected Ansible playbook and variable did not run exactly once on the installed system')
+    print('APT Ansible verified the selected playbook and extra variable on Debian after first boot',flush=True)
 
 
 def guest_command(app, identity, fixture, user, command):
@@ -846,10 +895,13 @@ def guest_command(app, identity, fixture, user, command):
 
 
 def main():
-    scenario = os.environ.get('PXE_NATIVE_PXE_SCENARIO','plain')
+    native_ansible=backend=='rust-apt' and client_arch=='amd64'
+    scenario = os.environ.get('PXE_NATIVE_PXE_SCENARIO','ansible' if native_ansible else 'plain')
     if scenario not in ('plain','ansible'):
         raise SystemExit('Choose the plain or ansible disposable fixture.')
     provision = scenario == 'ansible'
+    if provision and rust_lab and not native_ansible:
+        raise SystemExit('The packaged Rust Ansible fixture requires APT amd64.')
     suffix=secrets.token_hex(5)
     app='pxe-l2-app-'+suffix; dhcp='pxe-l2-dhcp-'+suffix; client='pxe-l2-client-'+suffix
     mirror='pxe-l2-mirror-'+suffix
@@ -969,7 +1021,7 @@ done
                 empty_cpio += b'TRAILER!!!\0'
                 empty_cpio += b'\0' * (-len(empty_cpio) % 4)
                 (netboot/'firmware.cpio.gz').write_bytes(gzip.compress(empty_cpio, mtime=0))
-                run_packaged_rust(app,lan,dhcp,client,root,fixture,discovery_template)
+                run_packaged_rust(app,lan,dhcp,client,root,fixture,discovery_template,provision)
                 return
             mounts += ['--mount',f'type=bind,src={fixture},dst=/fixture-data']
             # The image already contains the locally built .deb installed with
@@ -1069,7 +1121,7 @@ done
                 raise RuntimeError('preseed did not reject an address outside the configured client subnet')
             allowed=docker('exec',dhcp,'curl','-sS','-w','\\n%{http_code}',
                            'http://192.0.2.1/preseed.php?mac=02:00:00:00:00:ff',check=False)
-            if allowed.returncode!=0 or not allowed.stdout.endswith('\n404') or 'machine introuvable' not in allowed.stdout:
+            if allowed.returncode!=0 or not allowed.stdout.endswith('\n404') or 'appareil introuvable' not in allowed.stdout:
                 raise RuntimeError('preseed did not accept the isolated client subnet before machine lookup')
             # Discovery runs on the same isolated virtual hardware and blank
             # disk later used by the installation; it must supply the serial.
@@ -1114,7 +1166,7 @@ if sys.argv[1]=='checklist':
         raise RuntimeError('The completed action did not show the confirmed first boot')
     print('The task page shows the confirmed first boot')
     sys.exit(0)
-page=opener.open(base+'/machines/1/install',timeout=10).read().decode()
+page=opener.open(base+'/admin/inventaire/1/install',timeout=10).read().decode()
 token=re.search(r'name="csrf_token" value="([^"]+)"',page).group(1)
 values={'csrf_token':token,'hostname':'pxe-fixture','domain':'example.test','distro':'debian',
  'codename':'trixie','version_full':'13.0','network_mode':'dhcp','partition_mode':'default',
@@ -1129,9 +1181,9 @@ if sys.argv[1]=='ansible':
     values['ansible_role']='base'
 else:
     values['admin_user_pubkeys']=sys.argv[2]
-preview=json.load(post('/machines/1/install-preview',values))
+preview=json.load(post('/admin/inventaire/1/install-preview',values))
 if preview.get('errors'): raise RuntimeError('Preflight refused fixture: '+str(preview['errors']))
-response=post('/machines/1/install',values)
+response=post('/admin/inventaire/1/install',values)
 if not re.fullmatch(re.escape(base)+r'/tasks/[0-9]+',response.geturl()):
     raise RuntimeError('Install submission did not redirect to activity')
 response.read()
@@ -1141,9 +1193,9 @@ while time.monotonic()<deadline:
     if menu.is_file() and 'DEFAULT install' in menu.read_text(): break
     time.sleep(1)
 else: raise RuntimeError('Install menu not generated')
-page=opener.open(base+'/machines/1',timeout=10).read().decode()
+page=opener.open(base+'/admin/inventaire/1',timeout=10).read().decode()
 token=re.search(r'name="csrf_token" value="([^"]+)"',page).group(1)
-post('/machines/1/reboot',{'csrf_token':token}).read()
+post('/admin/inventaire/1/reboot',{'csrf_token':token}).read()
 print('Authenticated UI scheduled installation and requested reboot after menu generation')
 '''
             docker('exec',app,'python3','-c',ui,scenario,client_pubkey)
@@ -1187,7 +1239,7 @@ print('Authenticated UI scheduled installation and requested reboot after menu g
                 access=docker('exec',app,'tail','-n','80','/var/lib/pxe-tools-native/log/nginx-access.log',
                               check=False).stdout
                 for path, status in re.findall(r'"(?:GET|POST|HEAD) (/[^ ?"\\]*)(?:\?[^ "]+)? HTTP/[\d.]+" (\d{3}) ',access):
-                    if path.startswith(('/preseed.php','/netboot/','/debian/dists/','/api/')):
+                    if path.startswith(('/pxe/preseed.cfg','/preseed.php','/netboot/','/debian/dists/','/api/')):
                         receipt=(path,status)
                         if receipt not in http_reported:
                             print('Isolated HTTP:',*receipt,flush=True)
@@ -1354,6 +1406,8 @@ uname -r
             raise
         finally:
             for name in names:docker('rm','-f',name,check=False)
+            if provision:
+                docker('image','rm',image.replace(':local','-ansible:local'),check=False)
             if backend=='rust-docker':
                 docker('image','rm',image.replace('pxe-native-e2e-','pxe-uefi-e2e-'),check=False)
 

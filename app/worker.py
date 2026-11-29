@@ -354,8 +354,9 @@ def run_image_delete(job: dict) -> None:
             if os.environ.get('PXE_RUST_GUIDED') == '1':
                 command = ['/usr/lib/pxe-tools/pxe-tools-rust', '--reserve-image-deletion']
             else:
-                cli = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'cli', 'delete-image.php')
-                command = ['/usr/bin/php', cli]
+                from worker_legacy import image_deletion_command
+
+                command = image_deletion_command()
             env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8',
                    'PXE_HTTP_ROOT': HTTP_ROOT, 'HTTP_ROOT': HTTP_ROOT}
             process = subprocess.Popen([*command, str(image_id), str(job_id), DB_PATH],
@@ -419,13 +420,13 @@ def run_bootstrap_job(job: dict) -> None:
         run_image_delete(job)
         return
 
-    optional_repo_job = (job_type == "ansible_repo:pull"
-                         or job_type.startswith(("machine:ansible_redeploy:", "action:ansible_retry:",
-                                                 "preset:push_github:", "preset:delete_github:",
-                                                 "preset:pull_github")))
-    if optional_repo_job and not is_ansible_enabled():
-        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
-                        message="Module Ansible désactivé ; aucune synchronisation ou exécution.")
+    preset_job = job_type.startswith(("preset:push_github:", "preset:delete_github:", "preset:pull_github"))
+    optional_ansible_job = (job_type == "ansible_repo:pull"
+                            or job_type.startswith(("machine:ansible_redeploy:", "action:ansible_retry:")))
+    if (preset_job and not preset_git_enabled()) or (optional_ansible_job and not is_ansible_enabled()):
+        message = ("Synchronisation Git désactivée ou dépôt absent."
+                   if preset_job else "Module Ansible désactivé ; aucune synchronisation ou exécution.")
+        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(), message=message)
         return
 
     # Handlers Python (jobs sans script shell associé).
@@ -479,7 +480,9 @@ def run_bootstrap_job(job: dict) -> None:
         run_ansible_repo_pull_job(job)
         return
     if job_type == "system:nginx_reload":
-        run_nginx_reload_job(job)
+        from worker_legacy import run_nginx_reload_job
+
+        run_nginx_reload_job(job, update_init_job, now)
         return
 
     entry = next(((s, e) for t, s, _, e in BOOTSTRAP_JOBS if t == job_type), None)
@@ -1027,9 +1030,10 @@ def run_preset_pull_github(job: dict) -> None:
         flush_log()
 
         rust_guided = os.environ.get("PXE_RUST_GUIDED") == "1"
-        cli_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli", "preset-import.php")
-        if not rust_guided and not os.path.isfile(cli_script):
-            raise RuntimeError(f"CLI introuvable : {cli_script}")
+        if not rust_guided:
+            from worker_legacy import prepare_preset_import
+
+            import_preset = prepare_preset_import()
 
         created = 0
         updated = 0
@@ -1088,10 +1092,7 @@ def run_preset_pull_github(job: dict) -> None:
                 else:
                     r = subprocess.CompletedProcess(command, 2, stderr="Modèle JSON invalide.")
             else:
-                r = subprocess.run(
-                    ["php", cli_script, f"--json-file={path}"],
-                    capture_output=True, text=True, timeout=30,
-                )
+                r = import_preset(path)
             if r.returncode == 0:
                 try:
                     out = json.loads(r.stdout.strip())
@@ -1683,14 +1684,14 @@ def run_ansible_redeploy_job(job: dict) -> None:
         ).fetchone()
     if not row:
         update_init_job(job_id, status="failed",
-                        message=f"machine {machine_id} introuvable",
+                        message=f"Appareil {machine_id} introuvable",
                         ended_at=now(), updated_at=now())
         return
 
     hostname = (row["hostname"] or "").strip()
     if hostname == "":
         update_init_job(job_id, status="failed",
-                        message=f"Hostname manquant pour machine {machine_id}",
+                        message=f"Nom d’hôte manquant pour l’appareil {machine_id}",
                         ended_at=now(), updated_at=now())
         return
 
@@ -1706,7 +1707,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
         return
     if role == "":
         update_init_job(job_id, status="failed",
-                        message=f"ansible_role manquant pour machine {machine_id} ({hostname})",
+                        message=f"Rôle Ansible manquant pour l’appareil {machine_id} ({hostname})",
                         ended_at=now(), updated_at=now())
         _log_machine_event(machine_id, None, "warning",
                            "Redéploiement Ansible refusé : aucun rôle configuré pour cette machine.")
@@ -1877,6 +1878,15 @@ def is_ansible_enabled() -> bool:
         return False  # DB neuve / setting absente → pas d'ansible
 
 
+def preset_git_enabled() -> bool:
+    if os.environ.get("PXE_RUST_GUIDED") != "1":
+        return is_ansible_enabled()
+    option = db_setting("preset_git_enabled", "")
+    return bool(db_setting("ansible_repo_url", "").strip()) and (
+        option == "on" or (not option and is_ansible_enabled())
+    )
+
+
 def fetch_pending_ansible(installation_id: int | None = None) -> dict | None:
     # Même si Ansible est désactivé, les installations terminées doivent être
     # consommées pour sortir de ansible_status='pending' et clôturer l'action.
@@ -1887,7 +1897,7 @@ def fetch_pending_ansible(installation_id: int | None = None) -> dict | None:
     # run_playbook skip les checkpoints (cf. log warning).
     # POURQUOI lire ansible_role/extra_vars depuis le snapshot
     # machines.install_config_json (et plus depuis presets) :
-    # - L'install via wizard per-machine (/machines/{id}/install) laisse
+    # - L'install via wizard per-machine (/admin/inventaire/{id}/install) laisse
     #   m.preset_id = NULL → p.ansible_role retournait NULL → 'no_role'
     #   → playbook skip alors que le snapshot contient bien le role.
     # - bulkInstall depuis preset copie aussi le role dans le snapshot via
@@ -2160,7 +2170,19 @@ def publish_ansible_runtime_status() -> None:
             state = 'ready'
         except RuntimeError:
             state = 'unavailable'
-    db_set_setting('ansible_runtime_status', json.dumps({'state':state, 'checked_at':int(time.time())}))
+    status = {'state': state, 'checked_at': int(time.time())}
+    scope = [db_setting(key, '') for key in (
+        'ansible_repo_url', 'ansible_repo_branch', 'ansible_repo_profile', 'ansible_playbooks_dir'
+    )]
+    if scope[2].strip():
+        status['profile_fingerprint'] = hashlib.sha256('\0'.join(scope).encode()).hexdigest()
+        try:
+            _verify_repository_remote()
+            profile = _repository_profile(scope[2].strip())
+            status['playbooks'] = sorted(profile['playbooks'])
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+    db_set_setting('ansible_runtime_status', json.dumps(status))
 
 
 def ansible_needs_vault(job: dict) -> bool:
@@ -2629,7 +2651,7 @@ def run_reboot_job(job: dict) -> None:
         )
         _log_machine_event(
             machine_id, action_id, "action",
-            f"Reboot SSH déclenché vers {ip} via worker — la machine va redémarrer",
+            f"Reboot SSH déclenché vers {ip} via worker — l’appareil va redémarrer",
         )
         return
 
@@ -2722,7 +2744,7 @@ def run_machine_power_job(job: dict, verb: str) -> None:
     with db_connect() as db:
         row = db.execute("SELECT mac FROM machines WHERE id = ?", (machine_id,)).fetchone()
     if not row:
-        update_init_job(job_id, status="failed", message=f"machine {machine_id} introuvable", ended_at=now(), updated_at=now())
+        update_init_job(job_id, status="failed", message=f"Appareil {machine_id} introuvable", ended_at=now(), updated_at=now())
         return
 
     mac = str(row["mac"])
@@ -2752,97 +2774,6 @@ def run_machine_power_job(job: dict, verb: str) -> None:
     else:
         update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(), message=f"SSH KO ({ssh_error or 'IP inconnue'})")
         _log_machine_event(machine_id, None, "warning", f"Échec arrêt SSH via worker ({ssh_error or 'IP inconnue'})")
-
-
-def run_nginx_reload_job(job: dict) -> None:
-    """Handler init_job 'system:nginx_reload' — hot-reload de la conf nginx
-    admin après changement de la setting `https_enabled` côté UI.
-
-    Pipeline :
-      1. Re-exécute /opt/pxe-tools/init/render-nginx-conf.sh (re-render des
-         fichiers admin-https.conf + admin-http.conf selon la setting actuelle)
-      2. `nginx -t` valide la conf rendue
-      3. `nginx -s reload` applique sans downtime (sockets actifs conservés)
-      4. Si validation échoue, on ne reload pas — la conf précédente reste
-         active (état nginx non touché). Le job est marqué failed.
-
-    Le worker tourne root → accès direct aux scripts shell et signaux nginx,
-    pas besoin de docker exec.
-    """
-    job_id = job["id"]
-    update_init_job(job_id, status="running", started_at=now(), updated_at=now())
-
-    log_buffer: list[str] = []
-
-    def _log(msg: str) -> None:
-        log_buffer.append(msg)
-
-    # Native installation can use a separate nginx master and configuration.
-    # The default remains the appliance's existing nginx process.
-    nginx_config = os.environ.get("PXE_NGINX_CONFIG", "").strip()
-    if nginx_config and not os.path.isabs(nginx_config):
-        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
-                        message="Chemin de configuration nginx absolu requis.")
-        return
-    nginx_config_args = ["-c", nginx_config] if nginx_config else []
-
-    # 1. Re-render
-    try:
-        rr = subprocess.run(
-            ["/opt/pxe-tools/init/render-nginx-conf.sh"],
-            capture_output=True, text=True, timeout=10,
-        )
-    except Exception as e:
-        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
-                        message=f"render-nginx-conf exception : {e}",
-                        log="".join(log_buffer))
-        return
-    _log(f"[render-nginx-conf rc={rr.returncode}]\n{rr.stdout}{rr.stderr}\n")
-    if rr.returncode != 0:
-        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
-                        message=f"render-nginx-conf KO (rc={rr.returncode})",
-                        log="".join(log_buffer))
-        return
-
-    # 2. Validation conf
-    try:
-        nt = subprocess.run(
-            ["nginx", "-t", *nginx_config_args],
-            capture_output=True, text=True, timeout=10,
-        )
-    except Exception as e:
-        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
-                        message=f"nginx -t exception : {e}",
-                        log="".join(log_buffer))
-        return
-    _log(f"[nginx -t rc={nt.returncode}]\n{nt.stdout}{nt.stderr}\n")
-    if nt.returncode != 0:
-        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
-                        message=f"nginx -t KO (rc={nt.returncode}) — reload annulé, conf précédente conservée",
-                        log="".join(log_buffer))
-        return
-
-    # 3. Reload (SIGHUP-like, zero downtime)
-    try:
-        rl = subprocess.run(
-            ["nginx", "-s", "reload", *nginx_config_args],
-            capture_output=True, text=True, timeout=10,
-        )
-    except Exception as e:
-        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
-                        message=f"nginx -s reload exception : {e}",
-                        log="".join(log_buffer))
-        return
-    _log(f"[nginx -s reload rc={rl.returncode}]\n{rl.stdout}{rl.stderr}\n")
-    if rl.returncode != 0:
-        update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
-                        message=f"nginx -s reload KO (rc={rl.returncode})",
-                        log="".join(log_buffer))
-        return
-
-    update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
-                    message="Conf nginx admin re-rendue et reload appliqué (zero downtime)",
-                    log="".join(log_buffer))
 
 
 def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str) -> str | None:
@@ -2939,7 +2870,7 @@ def run_playbook(job: dict) -> None:
         # configurée avec succès. L'OS est installé, mais la machine n'est pas
         # provisionnée. Le log est écrit avant la transition terminale.
         reason = "Ansible désactivé" if not ansible_enabled else "Aucun rôle Ansible défini"
-        append_install_log(install_id, f"[worker] {reason} — configuration ignorée. OS installé, machine non provisionnée.\n")
+        append_install_log(install_id, f"[worker] {reason} — configuration ignorée. Système installé. Configuration Ansible non appliquée.\n")
         update_machine_status(job["machine_id"], "installed")
         update_install(install_id, ansible_status="no_role")
         return
@@ -3239,7 +3170,8 @@ def bootstrap_ansible_workspace() -> None:
 
     Idempotent et fail-soft : log les erreurs sans crash le worker.
     """
-    if not is_ansible_enabled():
+    sync_presets = preset_git_enabled()
+    if not (sync_presets or is_ansible_enabled()):
         return
     deploy_key = os.environ.get("PXE_GIT_SSH_KEY", "").strip()
     git_ssh_cmd = _git_ssh_cmd()
@@ -3262,15 +3194,20 @@ def bootstrap_ansible_workspace() -> None:
                     env={**os.environ, "GIT_SSH_COMMAND": git_ssh_cmd})
                 rc = None
             else:
+                branch = db_setting("ansible_repo_branch", "").strip()
+                branch_option = ["--branch", branch] if branch else []
                 rc = subprocess.run(
-                    ["git", "clone", repo_url, WORKDIR],
-                    env={**os.environ, "GIT_SSH_COMMAND": git_ssh_cmd},
-                    capture_output=True, text=True,
+                    ["git", "clone", *branch_option, "--", repo_url, WORKDIR],
+                    env={**os.environ, "GIT_SSH_COMMAND": git_ssh_cmd, "GIT_TERMINAL_PROMPT": "0"},
+                    capture_output=True, text=True, timeout=90,
                 )
             if rc is None or rc.returncode == 0:
                 print("[worker] git clone OK", flush=True)
             else:
                 print(f"[worker] git clone failed (rc={rc.returncode})", flush=True)
+
+    if not sync_presets:
+        return
 
     # 2. Autoseed disaster-recovery : si la table presets est vide ET le flag
     #    presets_seeded n'est pas posé, enqueue un job pull_github:autoseed.

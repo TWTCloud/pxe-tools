@@ -1,111 +1,264 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{
-    connect, device_operations, escape, page, plain, redirect, setting, Device, ErrorBox, Reply,
-};
+use super::{connect, device_operations, escape, page, redirect, setting, Device, ErrorBox, Reply};
 use crate::pxe::{log_event, set_machine_status};
 use crate::web::ui::ConsoleSection;
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fmt::Write,
     path::Path,
 };
 
-pub(super) fn form(device: &Device, id: i64) -> Result<Reply, ErrorBox> {
-    let mut html = String::new();
-    write!(
-        html,
-        r#"<p>L’effacement détruit les données des disques sélectionnés.</p>
-<form method="post" action="/machines/{id}/wipe-disks">"#
-    )?;
-    for (path, serial, _) in device
-        .disks()
-        .filter(|(_, _, proof)| proof["kind"] == "serial")
-    {
-        html.push_str(r#"<p><label><input type="checkbox" name="targets[]" value=""#);
-        escape(&mut html, &format!("{path}:{serial}"));
-        html.push_str(r#""> "#);
-        escape(&mut html, &format!("{path} · {serial}"));
-        html.push_str(r#"</label> <label>Mode <select name="mode["#);
-        escape(&mut html, &path);
-        html.push_str(r#"]"><option value="partial">Partiel</option><option value="full">Complet</option></select></label></p>"#);
-    }
-    html.push_str(r#"<p><label>Après l’effacement <select name="post_action">
-<option value="poweroff">Arrêter</option><option value="reboot">Redémarrer</option></select></label></p>
-<p><label>Saisissez EFFACER pour confirmer <input name="confirm" autocomplete="off" required></label></p>
-<button>Programmer l’effacement</button></form>"#);
-    Ok(page(ConsoleSection::Devices, "Effacer les disques", &html))
+#[derive(Default)]
+struct Selection<'a> {
+    targets: Vec<Cow<'a, str>>,
+    modes: HashMap<String, Cow<'a, str>>,
+    after: Option<Cow<'a, str>>,
 }
 
-pub(super) fn submit(path: &Path, id: i64, data: &[u8], username: &str) -> Result<Reply, ErrorBox> {
-    let mut targets = Vec::new();
-    let mut modes = HashMap::new();
-    let mut after = None;
+impl Selection<'_> {
+    fn after(&self) -> &str {
+        self.after.as_deref().unwrap_or("poweroff")
+    }
+}
+
+fn parse(data: &[u8]) -> Option<(Selection<'_>, bool)> {
+    let mut selection = Selection::default();
     let mut confirmed = None;
     for (key, value) in form_urlencoded::parse(data) {
         match key.as_ref() {
-            "targets[]" if targets.len() < 64 => targets.push(value),
-            "post_action" if after.is_none() => after = Some(value),
-            "confirm" if confirmed.is_none() => confirmed = Some(value),
+            "targets[]" if selection.targets.len() < 64 => selection.targets.push(value),
+            "post_action" if selection.after.is_none() => selection.after = Some(value),
+            "confirm" if confirmed.is_none() => confirmed = Some(value == "EFFACER"),
             field if field.starts_with("mode[") && field.ends_with(']') => {
-                if modes
+                if selection
+                    .modes
                     .insert(field[5..field.len() - 1].to_owned(), value)
                     .is_some()
                 {
-                    return Ok(invalid());
+                    return None;
                 }
             }
-            _ => return Ok(invalid()),
+            _ => return None,
         }
     }
-    let after = after.as_deref().unwrap_or("poweroff");
-    if targets.is_empty()
-        || confirmed.as_deref() != Some("EFFACER")
-        || !matches!(after, "poweroff" | "reboot")
-    {
-        return Ok(invalid());
+    Some((selection, confirmed == Some(true)))
+}
+
+pub(super) fn form(device: &Device, id: i64) -> Result<Reply, ErrorBox> {
+    render(device, id, &Selection::default(), None)
+}
+
+pub(super) fn missing() -> Reply {
+    let mut response = page(
+        ConsoleSection::Devices,
+        "Appareil introuvable",
+        r#"<section class="panel panel--form form-stack">
+<p class="profile-feedback profile-feedback--error" role="alert">Cette fiche n’est plus disponible dans l’inventaire.</p>
+<div class="form-actions"><a class="button button--quiet" href="/admin/inventaire">Revenir à l’inventaire</a></div>
+</section>"#,
+    );
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    response
+}
+
+fn render(
+    device: &Device,
+    id: i64,
+    selection: &Selection<'_>,
+    problem: Option<(StatusCode, &str)>,
+) -> Result<Reply, ErrorBox> {
+    let mut html = format!(
+        r#"<nav class="page-links"><a href="/admin/inventaire/{id}">Retour à la fiche</a></nav>
+<section class="panel panel--form form-stack">"#
+    );
+    if let Some((_, message)) = problem {
+        html.push_str(r#"<p id="wipe-error" class="profile-feedback profile-feedback--error wipe-feedback" role="alert" tabindex="-1" autofocus>"#);
+        escape(&mut html, message);
+        html.push_str("</p>");
     }
+    let mut disks = device
+        .disks()
+        .filter(|(_, _, proof)| proof["kind"] == "serial")
+        .peekable();
+    if disks.peek().is_some() {
+        html.push_str("<p>L’effacement détruit les données des disques sélectionnés.</p>");
+        let described = if problem.is_some() {
+            r#" aria-describedby="wipe-error""#
+        } else {
+            ""
+        };
+        write!(
+            html,
+            r#"<form class="form-stack" method="post" action="/admin/inventaire/{id}/wipe-disks"{described}>
+<fieldset class="form-stack"><legend>Disques à effacer</legend>"#
+        )?;
+        for (index, (path, serial, _)) in disks.enumerate() {
+            let target = format!("{path}:{serial}");
+            html.push_str(r#"<div class="panel-grid"><label class="check-label"><input type="checkbox" name="targets[]" value=""#);
+            escape(&mut html, &target);
+            let checked = if selection
+                .targets
+                .iter()
+                .any(|value| value == target.as_str())
+            {
+                " checked"
+            } else {
+                ""
+            };
+            write!(html, r#""{checked}><span>"#)?;
+            escape(&mut html, &path);
+            html.push_str(" · ");
+            escape(&mut html, &serial);
+            write!(
+                html,
+                r#"</span></label><div class="field"><label for="wipe-mode-{index}">Mode d’effacement</label>
+<select id="wipe-mode-{index}" name="mode["#
+            )?;
+            escape(&mut html, &path);
+            let full = if selection
+                .modes
+                .get(&path)
+                .is_some_and(|mode| mode == "full")
+            {
+                " selected"
+            } else {
+                ""
+            };
+            write!(
+                html,
+                r#"]"><option value="partial">Partiel</option><option value="full"{full}>Complet</option></select></div></div>"#
+            )?;
+        }
+        let reboot = if selection.after() == "reboot" {
+            " selected"
+        } else {
+            ""
+        };
+        write!(
+            html,
+            r#"</fieldset>
+<div class="field"><label for="wipe-after">Après l’effacement</label><select id="wipe-after" name="post_action">
+<option value="poweroff">Arrêter</option><option value="reboot"{reboot}>Redémarrer</option></select></div>
+<div class="field"><label for="wipe-confirm">Saisissez EFFACER pour confirmer</label>
+<input id="wipe-confirm" name="confirm" autocomplete="off" spellcheck="false" required></div>
+<div class="form-actions"><button type="submit" class="button--danger">Programmer l’effacement</button></div></form>"#
+        )?;
+    } else {
+        html.push_str("<p>Aucun disque avec un numéro de série vérifié. Relancez la découverte pour mettre à jour l’inventaire.</p>");
+    }
+    html.push_str("</section>");
+    let mut response = page(ConsoleSection::Devices, "Effacer les disques", &html);
+    if let Some((status, _)) = problem {
+        *response.status_mut() = status;
+    }
+    Ok(response)
+}
+
+fn invalid(
+    db: &Connection,
+    id: i64,
+    selection: &Selection<'_>,
+    message: &str,
+) -> Result<Reply, ErrorBox> {
+    match Device::get(db, id)? {
+        Some(device) => render(
+            &device,
+            id,
+            selection,
+            Some((StatusCode::UNPROCESSABLE_ENTITY, message)),
+        ),
+        None => Ok(missing()),
+    }
+}
+
+pub(super) fn submit(path: &Path, id: i64, data: &[u8], username: &str) -> Result<Reply, ErrorBox> {
+    let request = parse(data);
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let Some((selection, confirmed)) = request else {
+        return invalid(
+            &db,
+            id,
+            &Selection::default(),
+            "Le formulaire n’a pas pu être lu. Sélectionnez à nouveau les disques.",
+        );
+    };
+    let after = selection.after();
+    let problem = if selection.targets.is_empty() {
+        Some("Sélectionnez au moins un disque à effacer.")
+    } else if !confirmed {
+        Some("Saisissez EFFACER en majuscules pour confirmer.")
+    } else if !matches!(after, "poweroff" | "reboot") {
+        Some("Choisissez ce que l’appareil doit faire après l’effacement.")
+    } else {
+        None
+    };
+    if let Some(problem) = problem {
+        return invalid(&db, id, &selection, problem);
+    }
+
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(device) = Device::get(&tx, id)? else {
-        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+        return Ok(missing());
     };
-    if setting(&tx, "pxe_enabled")? != "on"
-        || device.rescue
-        || device_operations::running(&device.status)
-        || device_operations::busy(&tx, id, false)?
+    let conflict = if setting(&tx, "pxe_enabled")? != "on" {
+        Some("Le serveur PXE est désactivé. Activez-le avant de programmer un effacement.")
+    } else if device.rescue {
+        Some("L’appareil est en mode secours. Quittez ce mode avant de programmer un effacement.")
+    } else if device_operations::running(&device.status) || device_operations::busy(&tx, id, false)?
     {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Appareil ou serveur PXE indisponible\n",
-        ));
+        Some("Une opération est déjà en cours pour cet appareil. Attendez qu’elle se termine.")
+    } else {
+        None
+    };
+    if let Some(conflict) = conflict {
+        return render(
+            &device,
+            id,
+            &selection,
+            Some((StatusCode::CONFLICT, conflict)),
+        );
     }
     let mut chosen = Vec::new();
     let mut used = HashSet::new();
-    for selected in targets {
+    for selected in &selection.targets {
         let Some((name, proof)) = device
-            .serial_target(&selected)
+            .serial_target(selected)
             .filter(|(name, _)| used.insert(*name))
         else {
-            return Ok(plain(
+            let refreshed = Selection {
+                after: selection.after.clone(),
+                ..Selection::default()
+            };
+            return render(&device, id, &refreshed, Some((
                 StatusCode::CONFLICT,
-                "Un disque n’a plus l’identité confirmée\n",
-            ));
+                "Un disque sélectionné a changé ou figure plusieurs fois. Vérifiez les numéros de série et sélectionnez à nouveau les disques.",
+            )));
         };
         let path = if name.starts_with("/dev/") {
             name.to_owned()
         } else {
             format!("/dev/{name}")
         };
-        let Some(mode) = modes
+        let Some(mode) = selection
+            .modes
             .get(&path)
-            .map(|mode| mode.as_ref())
+            .map(Cow::as_ref)
             .filter(|mode| matches!(*mode, "partial" | "full"))
         else {
-            return Ok(invalid());
+            return render(
+                &device,
+                id,
+                &selection,
+                Some((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Choisissez un mode d’effacement pour chaque disque sélectionné.",
+                )),
+            );
         };
         chosen.push(json!({"name":name,"mode":mode,"identity":proof}));
     }
@@ -150,11 +303,4 @@ pub(super) fn track(
                 VALUES(?1,?2,?3,'pending',?4,?5,CURRENT_TIMESTAMP,?6)",
                params![id,json!(disks).to_string(),aggregate,after,action,chain.map(Value::to_string)])?;
     Ok(())
-}
-
-fn invalid() -> Reply {
-    plain(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Vérifiez les disques, leur mode et la confirmation d’effacement\n",
-    )
 }

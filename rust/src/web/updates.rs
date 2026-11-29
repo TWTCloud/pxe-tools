@@ -8,16 +8,22 @@ use crate::{
 use hyper::{body::Bytes, StatusCode};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::json;
-use std::{env, fmt::Write, path::Path};
+use std::{collections::BTreeMap, env, fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/settings/updates";
 pub(super) const STATUS: &str = "/settings/updates/status";
+const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases";
+const PACKAGES: [(&str, &str); 2] = [
+    ("pxe-tools", "PXE Tools"),
+    (apt_updates::ANSIBLE, "Module Ansible"),
+];
 
 pub(super) fn serve(
     status_only: bool,
     db: &Connection,
     db_path: &Path,
     form: Option<Bytes>,
+    wants_json: bool,
 ) -> Result<Reply, ErrorBox> {
     if !apt_updates::enabled() {
         return Ok(plain(
@@ -33,7 +39,7 @@ pub(super) fn serve(
             ));
         }
         let state = State::read(db)?;
-        return status(&state);
+        return status(StatusCode::OK, &state);
     }
     let Some(form) = form else {
         return page(&State::read(db)?);
@@ -47,21 +53,27 @@ pub(super) fn serve(
             let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
             if !state.phase.pending() && (value == "check" || now - state.checked_at >= 6 * 3600) {
                 state.phase = Phase::Queued;
+                state.install_module = false;
                 state.step = None;
+                state.progress = None;
                 super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             }
             tx.commit()?;
-            if value == "auto" {
-                return status(&state);
+            if value == "auto" || wants_json {
+                return status(StatusCode::OK, &state);
             }
         }
         [(key, action), (plan_key, plan)]
             if key == "action" && action == "install" && plan_key == "plan" =>
         {
             if state.phase.pending()
+                || state.install_module
                 || state.candidates.is_empty()
                 || plan.as_ref() != serde_json::to_string(&state.candidates)?
             {
+                if wants_json {
+                    return status(StatusCode::CONFLICT, &state);
+                }
                 return Ok(plain(
                     StatusCode::CONFLICT,
                     "La mise à jour a changé. Rechargez la page.\n",
@@ -69,8 +81,54 @@ pub(super) fn serve(
             }
             state.phase = Phase::InstallQueued;
             state.step = None;
+            state.progress = None;
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
+            if wants_json {
+                return status(StatusCode::OK, &state);
+            }
+        }
+        [(key, action)] if key == "action" && action == "install-ansible" => {
+            if state.phase.pending() {
+                return if wants_json {
+                    status(StatusCode::CONFLICT, &state)
+                } else {
+                    Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
+                };
+            }
+            if apt_updates::module_installed() {
+                return Ok(redirect(StatusCode::SEE_OTHER, super::ansible_settings::ROUTE));
+            }
+            state.phase = Phase::InstallQueued;
+            state.install_module = true;
+            state.candidates.clear();
+            state.step = None;
+            state.progress = None;
+            super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+            tx.commit()?;
+            if wants_json {
+                return status(StatusCode::OK, &state);
+            }
+        }
+        [(key, action)] if key == "action" && action == "reboot" => {
+            let Some(boot_id) = apt_updates::boot_id().filter(|_| can_reboot(&state)) else {
+                return if wants_json {
+                    status(StatusCode::CONFLICT, &state)
+                } else {
+                    Ok(plain(
+                        StatusCode::CONFLICT,
+                        "Le redémarrage du serveur est indisponible.\n",
+                    ))
+                };
+            };
+            state.phase = Phase::RebootQueued;
+            state.reboot_boot_id = boot_id;
+            state.reboot_requested_at = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+            super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+            tx.commit()?;
+            if wants_json {
+                return status(StatusCode::OK, &state);
+            }
         }
         _ => {
             return Ok(plain(
@@ -82,180 +140,238 @@ pub(super) fn serve(
     Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
 }
 
-fn status(state: &State) -> Result<Reply, ErrorBox> {
+fn installed_versions(state: &State) -> BTreeMap<String, String> {
+    let mut versions = state.installed.clone();
+    if let Ok(version) = env::var("PXE_APT_PACKAGE_VERSION") {
+        versions.insert("pxe-tools".into(), version);
+    }
+    versions
+}
+
+fn release_notes(state: &State, installed: &BTreeMap<String, String>) -> String {
+    state
+        .candidates
+        .get("pxe-tools")
+        .or_else(|| state.candidates.get("pxe-tools-ansible"))
+        .or_else(|| installed.get("pxe-tools"))
+        .map(|version| format!("{RELEASES}/tag/v{}", version.replace('~', "-")))
+        .unwrap_or_else(|| RELEASES.to_owned())
+}
+
+fn can_reboot(state: &State) -> bool {
+    matches!(
+        state.phase,
+        Phase::Installed | Phase::UpToDate | Phase::RebootBusy | Phase::RebootFailed
+    ) && apt_updates::reboot_required()
+}
+
+fn stage(state: &State) -> Option<u8> {
+    match state.phase {
+        Phase::InstallQueued => Some(1),
+        Phase::Installing => match state.step {
+            Some(Step::Download) => Some(2),
+            Some(Step::Prepare | Step::Apply) => Some(3),
+            _ => Some(1),
+        },
+        _ => None,
+    }
+}
+
+fn progress(state: &State) -> Option<u8> {
+    (state.phase == Phase::Installing)
+        .then_some(state.progress.filter(|value| *value <= 100))
+        .flatten()
+}
+
+fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
+    let installed = installed_versions(state);
     json_reply(
-        StatusCode::OK,
+        code,
         json!({
             "phase": state.phase,
-            "available": !state.candidates.is_empty(),
-            "message": progress_message(state),
+            "available": !state.install_module && !state.candidates.is_empty(),
+            "message": message(state),
+            "progress": progress(state),
+            "stage": stage(state),
+            "reboot_required": can_reboot(state),
+            "release_notes": release_notes(state, &installed),
+            "installed": installed,
+            "candidates": state.candidates,
+            "plan": serde_json::to_string(&state.candidates)?,
         }),
     )
 }
 
-fn progress_message(state: &State) -> &'static str {
+fn message(state: &State) -> &'static str {
+    if state.install_module {
+        match state.phase {
+            Phase::InstallQueued => return "Préparation de l’installation du module Ansible…",
+            Phase::Installed => return "Le module Ansible est installé.",
+            Phase::Unavailable => return "Le module Ansible est introuvable dans le dépôt APT signé de PXE Tools.",
+            Phase::Failed if matches!(state.step, None | Some(Step::Verify)) => {
+                return "Impossible de préparer l’installation du module Ansible.";
+            }
+            _ => {}
+        }
+    }
     match state.phase {
-        Phase::Queued => "Vérification planifiée…",
-        Phase::Checking => "Consultation du dépôt APT signé…",
-        Phase::InstallQueued => "Installation planifiée…",
+        Phase::Idle => "Recherchez les nouvelles versions pour cette instance.",
+        Phase::Queued | Phase::Checking => "Recherche des mises à jour…",
+        Phase::InstallQueued => "Préparation de l’installation…",
         Phase::Installing => match state.step {
-            Some(Step::Download) => "Téléchargement des paquets et préparation des dépendances…",
-            Some(Step::Apply) => "Installation des paquets et redémarrage des services…",
-            _ => "Vérification de la version sélectionnée…",
+            Some(Step::Download) => "Téléchargement des paquets…",
+            Some(Step::Prepare) => "Vérification des dépendances…",
+            Some(Step::Apply) => "Installation des paquets…",
+            _ => "Vérification de la version à installer…",
         },
-        _ => "",
+        Phase::Available => "Une mise à jour est disponible.",
+        Phase::UpToDate => "PXE Tools est à jour.",
+        Phase::Installed => "Mise à jour terminée.",
+        Phase::Busy => "Des tâches PXE sont en cours. Réessayez lorsqu’elles sont terminées.",
+        Phase::Changed => "La version proposée a changé. Vérifiez-la avant de l’installer.",
+        Phase::Failed => match state.step {
+            Some(Step::Download) => "Le téléchargement des paquets a échoué.",
+            Some(Step::Prepare | Step::Apply) => "L’installation a échoué. Consultez le journal.",
+            _ => "Impossible de vérifier les mises à jour. Réessayez.",
+        },
+        Phase::Unavailable => "Dépôt APT de PXE Tools indisponible. Vérifiez sa configuration.",
+        Phase::RebootQueued => "Demande de redémarrage en cours…",
+        Phase::Rebooting => "Redémarrage du serveur…",
+        Phase::RebootBusy => {
+            "Des tâches PXE sont en cours. Réessayez le redémarrage lorsqu’elles sont terminées."
+        }
+        Phase::RebootFailed => "Le serveur n’a pas redémarré. Réessayez ou consultez le journal.",
     }
 }
 
 fn page(state: &State) -> Result<Reply, ErrorBox> {
-    let (title, description, tone) = match state.phase {
-        Phase::Idle => (
-            "Vérifier les mises à jour",
-            "Recherchez la dernière version de PXE Tools et des modules installés.",
-            "neutral",
-        ),
-        Phase::Queued | Phase::Checking => (
-            "Vérification en cours",
-            "La recherche se fait auprès du dépôt officiel de PXE Tools.",
-            "info",
-        ),
-        Phase::InstallQueued | Phase::Installing => (
-            "Installation en cours",
-            "La console se reconnecte automatiquement après le redémarrage des services.",
-            "info",
-        ),
-        Phase::Available => (
-            "Une mise à jour est disponible",
-            "L’installation peut interrompre brièvement l’accès à la console.",
-            "info",
-        ),
-        Phase::UpToDate => (
-            "PXE Tools est à jour",
-            "Vous utilisez la dernière version proposée pour vos paquets installés.",
-            "success",
-        ),
-        Phase::Installed => (
-            "Mise à jour terminée",
-            "La console est de nouveau disponible. Les versions installées sont indiquées ci-dessous.",
-            "success",
-        ),
-        Phase::Busy => (
-            "Installation reportée",
-            "Des opérations PXE sont en cours. Relancez l’installation lorsqu’elles sont terminées.",
-            "warning",
-        ),
-        Phase::Changed => (
-            "La version proposée a changé",
-            "Vérifiez les versions ci-dessous avant de relancer l’installation.",
-            "warning",
-        ),
-        Phase::Failed => (
-            match state.step {
-                Some(Step::Download | Step::Apply) => "Échec de l’installation",
-                _ => "Mise à jour interrompue",
-            },
-            match state.step {
-                Some(Step::Download) => "La préparation des paquets ou des dépendances a échoué.",
-                Some(Step::Apply) => "APT n’a pas terminé l’installation des paquets.",
-                _ => "Vérifiez la connexion au dépôt et réessayez.",
-            },
-            "error",
-        ),
-        Phase::Unavailable => (
-            "Dépôt PXE Tools indisponible",
-            "Vérifiez que le dépôt APT officiel et sa clé de signature sont configurés.",
-            "error",
-        ),
-    };
     let phase = serde_json::to_string(&state.phase)?;
     let pending = state.phase.pending();
-    let candidate = !state.candidates.is_empty();
+    let disabled = if pending { " disabled" } else { "" };
+    let installed = installed_versions(state);
     let mut html = format!(
         r#"<section class="panel update-center" aria-labelledby="update-heading" data-update-phase="{}">
-<header class="update-status" data-update-tone="{tone}">
-<h2 id="update-heading" data-update-title>{title}</h2><p data-update-description>{description}</p>
-<div class="update-progress" data-update-progress{}>
-<p data-update-message role="status">{}</p><div class="update-loading" role="progressbar" aria-label="Progression de la mise à jour"></div>
-</div></header>
-<dl class="update-packages">"#,
+<header class="update-status">
+<div class="update-header"><h2 id="update-heading">{}</h2><a data-update-notes href=""#,
         phase.trim_matches('"'),
-        if pending { "" } else { " hidden" },
-        progress_message(state),
+        if state.install_module { "Module Ansible" } else { "PXE Tools" },
     );
-    for (package, label) in [
-        ("pxe-tools", "PXE Tools"),
-        ("pxe-tools-ansible", "Module Ansible"),
-    ] {
-        let installed = state.installed.get(package).cloned();
-        let installed = if package == "pxe-tools" {
-            env::var("PXE_APT_PACKAGE_VERSION").ok().or(installed)
+    escape(&mut html, &release_notes(state, &installed));
+    write!(
+        html,
+        r#"">Notes de version</a></div>
+<p class="update-message" id="update-message" data-update-message role="status">{}</p>
+<div class="update-progress" data-update-activity{}>
+<ol class="update-stages" aria-label="Étapes de la mise à jour" data-update-stages{}>"#,
+        message(state),
+        if pending { "" } else { " hidden" },
+        if stage(state).is_some() {
+            ""
         } else {
-            installed
+            " hidden"
+        },
+    )?;
+    for (number, label) in [
+        (1, "Vérification"),
+        (2, "Téléchargement"),
+        (3, "Installation"),
+    ] {
+        let current = match stage(state) {
+            Some(active) if active == number => r#" aria-current="step""#,
+            Some(active) if active > number => r#" data-done="true""#,
+            _ => "",
         };
+        write!(html, "<li{current}>{label}</li>")?;
+    }
+    let percent = progress(state);
+    write!(
+        html,
+        r#"</ol>
+<div class="update-progress-row">
+<progress id="update-progress" max="100" aria-labelledby="update-message" data-update-progress"#,
+    )?;
+    if let Some(percent) = percent {
+        write!(html, r#" value="{percent}""#)?;
+    }
+    write!(
+        html,
+        r#"></progress><span class="update-percent" aria-hidden="true" data-update-percent>{}</span>
+</div></div>
+</header>
+<dl class="update-packages">"#,
+        percent
+            .map(|percent| format!("{percent} %"))
+            .unwrap_or_default(),
+    )?;
+    for (package, label) in PACKAGES {
+        let installed = installed.get(package);
         let available = state.candidates.get(package);
-        if installed.is_none() && available.is_none() && package != "pxe-tools" {
-            continue;
-        }
-        write!(
-            html,
-            r#"<div class="update-package"><dt>{label}</dt><dd><div><span>Installée</span> <strong>"#
-        )?;
-        escape(&mut html, installed.as_deref().unwrap_or("À vérifier"));
-        html.push_str("</strong></div>");
-        if let Some(version) = available {
-            html.push_str("<div><span>Disponible</span> <strong>");
-            escape(&mut html, version);
-            html.push_str("</strong></div>");
-        }
-        html.push_str("</dd></div>");
-    }
-    html.push_str("</dl>");
-    if state.phase == Phase::Failed {
-        html.push_str(r#"<details class="update-diagnostic"><summary>Consulter les détails sur le serveur</summary>
-<p>Sur le serveur PXE Tools, ouvrez le journal de la mise à jour.</p>
-<pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details>"#);
-    }
-    html.push_str(r#"<footer class="update-actions">"#);
-    if pending {
-        write!(
-            html,
-            r#"<a href="{ROUTE}" data-update-reload>Actualiser l’état</a>"#
-        )?;
-    } else {
-        if candidate {
-            write!(
-                html,
-                r#"<form method="post" action="{ROUTE}" data-update-action="install">
-<input type="hidden" name="action" value="install"><input type="hidden" name="plan" value=""#
-            )?;
-            escape(&mut html, &serde_json::to_string(&state.candidates)?);
-            let action = match state.phase {
-                Phase::Failed | Phase::Busy => "Relancer l’installation",
-                _ => "Installer la mise à jour",
-            };
-            write!(html, r#""><button>{action}</button></form>"#)?;
-        }
-        let button_class = if candidate {
-            r#" class="button--quiet""#
+        let hidden = if package != "pxe-tools" && installed.is_none() && available.is_none() {
+            " hidden"
         } else {
             ""
         };
         write!(
             html,
-            r#"<form method="post" action="{ROUTE}" data-update-action="check">
-<input type="hidden" name="action" value="check"><button{button_class}>Vérifier les mises à jour</button></form>"#
+            r#"<div class="update-package" data-update-package="{package}"{hidden}><dt>{label}</dt>
+<dd><div><span>Version installée</span> <strong data-update-installed>"#
         )?;
-        if let Some(version) = state
-            .candidates
-            .get("pxe-tools")
-            .or_else(|| state.candidates.get("pxe-tools-ansible"))
-        {
-            let version = version.replace('~', "-");
-            html.push_str(r#"<a href="https://github.com/TWTCloud/pxe-tools/releases/tag/v"#);
-            escape(&mut html, &version);
-            html.push_str(r#"">Notes de version</a>"#);
-        }
+        escape(&mut html, installed.map_or("À vérifier", String::as_str));
+        html.push_str(
+            r#"</strong></div><div><span>Version disponible</span> <strong data-update-candidate>"#,
+        );
+        escape(&mut html, available.map_or("—", String::as_str));
+        html.push_str("</strong></div></dd></div>");
     }
-    html.push_str("</footer></section>");
+    write!(
+        html,
+        r#"</dl>
+<footer class="update-actions">
+<form method="post" action="{ROUTE}" data-update-action="check">
+<input type="hidden" name="action" value="check"><button class="button--quiet"{disabled}>Vérifier les mises à jour</button></form>
+<form method="post" action="{ROUTE}" data-update-action="install"{}>
+<input type="hidden" name="action" value="install"><input type="hidden" name="plan" value=""#,
+        if state.install_module || state.candidates.is_empty() {
+            " hidden"
+        } else {
+            ""
+        },
+    )?;
+    escape(&mut html, &serde_json::to_string(&state.candidates)?);
+    write!(
+        html,
+        r#""><button{disabled}>Installer la mise à jour</button></form>
+</footer>
+<details class="update-diagnostic" data-update-diagnostic{}>
+<summary>Consulter le journal sur le serveur</summary>
+<pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details>"#,
+        if matches!(state.phase, Phase::Failed | Phase::RebootFailed) {
+            ""
+        } else {
+            " hidden"
+        },
+    )?;
+    write!(
+        html,
+        r#"<section class="update-restart" data-update-restart{} aria-labelledby="update-restart-heading">
+<h3 id="update-restart-heading">Redémarrage du serveur requis</h3>
+<p>Le système demande un redémarrage pour appliquer les changements. La console et le démarrage PXE seront temporairement indisponibles.</p>
+<details>
+<summary>Redémarrer le serveur</summary>
+<form method="post" action="{ROUTE}" data-update-action="reboot">
+<input type="hidden" name="action" value="reboot"><button>Confirmer le redémarrage</button></form>
+</details></section>"#,
+        if can_reboot(state) { "" } else { " hidden" },
+    )?;
+    if pending {
+        write!(
+            html,
+            r#"<noscript><p class="update-diagnostic"><a href="{ROUTE}">Recharger la page pour consulter le résultat</a></p></noscript>"#
+        )?;
+    }
+    if state.install_module {
+        write!(html, r#"<p><a href="{}">Ouvrir les paramètres du module Ansible</a></p>"#, super::ansible_settings::ROUTE)?;
+    }
+    html.push_str("</section>");
     Ok(ui::page(ui::ConsoleSection::Updates, "Mises à jour", &html))
 }

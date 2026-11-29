@@ -17,14 +17,21 @@ from urllib.parse import urlencode
 
 ORIGIN = 'https://127.0.0.1'
 ROUTE = '/settings/updates'
+MODULE = '/settings/ansible'
+MODULE_DEB = Path('/var/tmp/pxe-tools-ansible.deb')
+MODULE_ACTION = {'action': 'install-ansible'}
+NOTIFICATIONS = '/admin/notifications'
+RELEASES = 'https://github.com/TWTCloud/pxe-tools/releases/tag/v'
 WORK = Path('/var/tmp/apt-update-fixture')
 UPDATER = '/usr/lib/pxe-tools/native/apt-console-update.py'
 AUTH = 'Basic ' + base64.b64encode(b'setup-fixture:fixture-only-password').decode()
 CONTEXT = ssl._create_unverified_context()
 
 
-def request(path, form=None, *, authenticate=True, origin=ORIGIN):
-    options = {'Authorization': AUTH} if authenticate else {}
+def request(path, form=None, *, authenticate=True, origin=ORIGIN, as_json=False, authorization=AUTH):
+    options = {'Authorization': authorization} if authenticate else {}
+    if as_json:
+        options['Accept'] = 'application/json'
     if form is not None:
         options.update({'Origin': origin, 'Content-Type': 'application/x-www-form-urlencoded'})
     conn = HTTPSConnection('127.0.0.1', context=CONTEXT, timeout=6)
@@ -47,7 +54,7 @@ def wait_for(expected, timeout=100):
                 latest = json.loads(body)['phase']
                 if latest == expected:
                     return
-                if latest not in ('queued', 'checking', 'install_queued', 'installing'):
+                if latest not in ('queued', 'checking', 'install_queued', 'installing', 'reboot_queued', 'rebooting'):
                     break
         except (OSError, TimeoutError):
             pass  # the console restarts during the actual upgrade
@@ -57,6 +64,55 @@ def wait_for(expected, timeout=100):
 
 def command(*args, **options):
     return subprocess.run(args, check=True, **options)
+
+
+def notifications(db_path):
+    assert request(NOTIFICATIONS, authenticate=False)[0] == 401
+    assert request(NOTIFICATIONS, {'action': 'read'})[0] == 405
+    mac = '02:00:00:00:00:98'
+    with sqlite3.connect(db_path) as db:
+        db.execute('PRAGMA foreign_keys=ON')
+        machine = db.execute(
+            "INSERT INTO machines(mac,hostname) VALUES(?, 'console-test-device')", [mac],
+        ).lastrowid
+        for _ in range(2):
+            db.execute(
+                "INSERT INTO machine_events(machine_id,message,checkpoint) "
+                "VALUES(?, 'internal boot data', 'pxe_boot_observed')", [machine],
+            )
+        db.execute(
+            "INSERT INTO discoveries(machine_id,discovery_status,ended_at) "
+            "VALUES(?, 'success', CURRENT_TIMESTAMP)", [machine],
+        )
+        db.execute(
+            "INSERT INTO disk_tests(machine_id,job_status,jobs_json,ended_at) "
+            "VALUES(?, 'failed', '[]', CURRENT_TIMESTAMP)", [machine],
+        )
+        task = db.execute(
+            "INSERT INTO actions(machine_id,type,status,token,ended_at) "
+            "VALUES(?, 'install_only','success', 'private-action-token', CURRENT_TIMESTAMP)", [machine],
+        ).lastrowid
+        db.execute("""INSERT INTO users(username,password_hash,managed_password_hash,is_admin,permissions)
+                   SELECT 'notification-inventory',password_hash,managed_password_hash,0,1
+                   FROM users WHERE username='setup-fixture'""")
+    try:
+        code, body = request(NOTIFICATIONS)
+        assert code == 200 and b'internal boot data' not in body and b'private-action-token' not in body
+        items = {row['title']: row for row in json.loads(body)}
+        assert len(json.loads(body)) == len(items) == 4
+        assert items['Provisionnement terminé']['href'] == f'/tasks/{task}'
+        assert items['Inventaire reçu']['href'] == f'/admin/inventaire/{machine}'
+        assert items['Échec du test disque']['tone'] == 'error'
+        reader = 'Basic ' + base64.b64encode(b'notification-inventory:fixture-only-password').decode()
+        assert request(ROUTE, MODULE_ACTION, authorization=reader)[0] == 403
+        status, restricted = request(NOTIFICATIONS, authorization=reader)
+        assert status == 200
+        assert {item['title'] for item in json.loads(restricted)} == {'Inventaire reçu', 'Démarrage PXE détecté'}
+    finally:
+        with sqlite3.connect(db_path) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute("DELETE FROM users WHERE username='notification-inventory'")
+            db.execute('DELETE FROM machines WHERE id=?', [machine])
 
 
 def signed_fixture(current, target):
@@ -81,6 +137,8 @@ def signed_fixture(current, target):
     fields[depends] += ', hello'  # A new dependency available only from the system's repositories.
     control.write_text('\n'.join(fields) + '\n')
     command('dpkg-deb', '--root-owner-group', '-Zgzip', '-b', str(unpack), str(repo / 'pxe-tools.deb'))
+    if MODULE_DEB.is_file():
+        (repo / 'pxe-tools-ansible.deb').write_bytes(MODULE_DEB.read_bytes())
     packages = command('apt-ftparchive', 'packages', '.', cwd=repo, capture_output=True).stdout
     (repo / 'Packages').write_bytes(packages)
     release = command('apt-ftparchive', 'release', '.', cwd=repo, capture_output=True).stdout
@@ -141,27 +199,47 @@ def main():
     code, page = request(ROUTE)
     assert code == 200 and current.encode() in page
     assert 'Vérifier les mises à jour'.encode() in page
-    assert b'data-update-progress hidden' in page
+    assert b'data-update-activity hidden' in page
+    assert b'data-update-action="install" hidden' in page
+    assert (RELEASES + current.replace('~', '-')).encode() in page
     assert page.count(b'<details class="profile-menu">') == 1
+    assert b'data-notifications="/admin/notifications"' in page
+    assert b'data-check-updates' in page and b'data-update-notice' not in page
     assert b'<span class="profile-name">setup-fixture</span>' in page
     assert b'href="/admin/profile/tokens"' in page and b'action="/logout"' in page
     assert request(ROUTE + '/status', authenticate=False)[0] == 401
     assert request(ROUTE, {'action': 'auto'}, origin='https://example.invalid')[0] == 403
+    db_path = json.loads(Path('/etc/pxe-tools/db.conf').read_text())['path']
+    notifications(db_path)
 
     command('systemctl', 'stop', 'pxe-tools-worker.service')
     try:
         code, response = request(ROUTE, {'action': 'auto'})
         assert code == 200 and json.loads(response)['phase'] == 'queued'
+        code, response = request(ROUTE, {'action': 'check'}, as_json=True)
+        assert code == 200 and json.loads(response)['message'] == 'Recherche des mises à jour…'
         code, page = request(ROUTE)
         assert code == 200 and b'data-update-phase="queued"' in page
+        assert b'<h2 id="update-heading">PXE Tools</h2>' in page
+        assert 'Vérifier les mises à jour'.encode() in page
+        assert 'Actualiser l’état'.encode() not in page and 'planifiée'.encode() not in page
         assert b'data-update-progress>' in page
-        assert b'role="progressbar"' in page and b'aria-valuenow' not in page
+        assert b'<progress id="update-progress" max="100"' in page
+        assert b'data-update-progress value=' not in page
     finally:
         command('systemctl', 'start', 'pxe-tools-worker.service')
     wait_for('unavailable')
     code, response = request(ROUTE, {'action': 'auto'})
     assert code == 200 and json.loads(response)['phase'] == 'unavailable'
     command('systemctl', 'is-active', '--quiet', 'dbus.socket')
+
+    assert request(MODULE)[0] == 200 and b'Installer le module Ansible' in request(MODULE)[1]
+    assert request(ROUTE, MODULE_ACTION, authenticate=False)[0] == 401
+    assert request(ROUTE, MODULE_ACTION, origin='https://example.invalid')[0] == 403
+    assert request(ROUTE, MODULE_ACTION)[0] == 303
+    wait_for('unavailable')
+    assert 'dépôt APT signé'.encode() in request(ROUTE)[1]
+    assert b'Installer le module Ansible' in request(MODULE)[1]
 
     signed_fixture(current, target)
     query = subprocess.run(['dpkg-query', '-W', '-f=${db:Status-Status}', 'hello'],
@@ -172,21 +250,35 @@ def main():
     code, page = request(ROUTE)
     assert code == 200 and target.encode() in page and b'Installer la mise' in page
     assert b'data-update-action="install"' in page and b'type="checkbox"' not in page
-    install = {'action': 'install', 'plan': json.dumps({'pxe-tools': target}, separators=(',', ':'))}
+    success, body = request(ROUTE + '/status')
+    status = json.loads(body)
+    assert success == 200 and status['installed']['pxe-tools'] == current
+    assert status['candidates'] == {'pxe-tools': target}
+    assert status['release_notes'] == RELEASES + target.replace('~', '-')
+    assert status['release_notes'].encode() in page
+    code, body = request(NOTIFICATIONS)
+    assert code == 200
+    update, = json.loads(body)
+    assert update['title'] == 'Mise à jour disponible' and update['href'] == ROUTE and target in update['detail']
+    install = {'action': 'install', 'plan': status['plan']}
     assert request(ROUTE, {**install, 'plan': '{}'})[0] == 409
-    db_path = json.loads(Path('/etc/pxe-tools/db.conf').read_text())['path']
+    code, body = request(ROUTE, {**install, 'plan': '{}'}, as_json=True)
+    assert code == 409 and json.loads(body)['plan'] == status['plan']
     with sqlite3.connect(db_path) as db:
         fixture = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','running')").lastrowid
     assert request(ROUTE, install)[0] == 303
     wait_for('busy')
-    assert 'Installation reportée'.encode() in request(ROUTE)[1]
+    assert 'Des tâches PXE sont en cours'.encode() in request(ROUTE)[1]
     with sqlite3.connect(db_path) as db:
         db.execute('DELETE FROM init_jobs WHERE id=?', (fixture,))
 
     key = Path('/etc/pxe-tools/master.key')
     cert = Path('/var/lib/pxe-tools-native/tls/cert.pem')
     before = [sha256(file.read_bytes()).hexdigest() for file in (key, cert)]
-    assert request(ROUTE, install)[0] == 303
+    code, body = request(ROUTE, install, as_json=True)
+    queued = json.loads(body)
+    assert code == 200 and queued['phase'] == 'install_queued'
+    assert queued['message'] == 'Préparation de l’installation…'
     wait_for('installed', timeout=220)
     assert command('dpkg-query', '-W', '-f=${Version}', 'pxe-tools',
                    capture_output=True, text=True).stdout == target
@@ -194,9 +286,62 @@ def main():
                    capture_output=True, text=True).stdout == 'installed'
     assert [sha256(file.read_bytes()).hexdigest() for file in (key, cert)] == before
     code, page = request(ROUTE)
-    assert code == 200 and target.encode() in page and b'Installer la mise' not in page
+    assert code == 200 and target.encode() in page and b'data-update-action="install" hidden' in page
     assert 'Mise à jour terminée'.encode() in page
+    assert json.loads(request(NOTIFICATIONS)[1]) == []
+    marker = Path('/run/reboot-required')
+    existed = marker.exists()
+    if not existed:
+        assert b'data-update-restart hidden' in page
+        assert request(ROUTE, {'action': 'reboot'}, as_json=True)[0] == 409
+        marker.touch()
+    try:
+        with sqlite3.connect(db_path) as db:
+            fixture = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','running')").lastrowid
+        try:
+            assert json.loads(request(ROUTE + '/status')[1])['reboot_required'] is True
+            assert b'data-update-restart hidden' not in request(ROUTE)[1]
+            assert request(ROUTE, {'action': 'reboot'}, origin='https://example.invalid')[0] == 403
+            code, body = request(ROUTE, {'action': 'reboot'}, as_json=True)
+            assert code == 200 and json.loads(body)['phase'] == 'reboot_queued'
+            wait_for('reboot_busy')
+        finally:
+            with sqlite3.connect(db_path) as db:
+                db.execute('DELETE FROM init_jobs WHERE id=?', (fixture,))
+    finally:
+        if not existed:
+            marker.unlink()
     command('systemctl', 'is-active', '--quiet', 'pxe-tools-worker.service')
+    if MODULE_DEB.is_file():
+        with sqlite3.connect(db_path) as db:
+            fixture = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','running')").lastrowid
+        try:
+            assert request(ROUTE, MODULE_ACTION)[0] == 303
+            wait_for('busy', timeout=180)
+            assert b'Installer le module Ansible' in request(MODULE)[1]
+        finally:
+            with sqlite3.connect(db_path) as db:
+                db.execute('DELETE FROM init_jobs WHERE id=?', [fixture])
+        worker = ('systemctl', 'show', 'pxe-tools-worker.service', '--property=InvocationID', '--value')
+        previous = command(*worker, capture_output=True, text=True).stdout
+        code, body = request(ROUTE, MODULE_ACTION, as_json=True)
+        assert code == 200 and json.loads(body)['phase'] == 'install_queued'
+        wait_for('installed', timeout=240)
+        result = json.loads(request(ROUTE + '/status')[1])
+        assert result['message'] == 'Le module Ansible est installé.'
+        assert not result['available'] and result['installed']['pxe-tools-ansible'] == current
+        assert result['installed']['pxe-tools'] == target
+        assert b'Installer le module Ansible' not in request(MODULE)[1]
+        assert request(ROUTE, MODULE_ACTION)[0] == 303
+        assert json.loads(request(ROUTE + '/status')[1])['phase'] == 'installed'
+        deadline = time.monotonic() + 15
+        while command(*worker, capture_output=True, text=True).stdout == previous:
+            assert time.monotonic() < deadline, 'Ansible package did not restart the PXE worker'
+            time.sleep(0.5)
+        command('systemctl', 'is-active', '--quiet', 'pxe-tools-worker.service')
+        with sqlite3.connect(db_path) as db:
+            assert db.execute("SELECT COUNT(*) FROM actions WHERE status IN ('queued','running')").fetchone() == (0,)
+        print('Installed the optional module from signed APT in the console, restarted the worker and preserved the core version.')
     print('Native web-triggered signed APT update restored HTTPS, SQLite, the master key and TLS.')
 
 

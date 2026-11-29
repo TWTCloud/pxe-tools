@@ -4,15 +4,17 @@ mod advanced;
 pub(super) mod bulk;
 mod diagnostics;
 pub(super) mod linux;
+pub(super) mod windows;
 mod removal;
 mod wipe;
 
 use super::{
     admin::escape,
     device_ansible,
+    preset_ansible,
     device_operations::{self, Operation},
     plain,
-    presets::GUIDED,
+    presets::{valid_playbook, GUIDED},
     setup::redirect,
     ui::{page, ConsoleSection},
     ErrorBox, Reply,
@@ -32,10 +34,10 @@ pub(super) fn register(path: &Path, form: Option<&[u8]>) -> Result<Reply, ErrorB
             ConsoleSection::Devices,
             "Ajouter un appareil",
             r#"
-<form class="panel panel--form form-stack" method="post" action="/machines">
+<form class="panel panel--form form-stack" method="post" action="/admin/inventaire">
 <div class="field"><label for="device-mac">Adresse MAC</label><input id="device-mac" name="mac" required autocapitalize="none" spellcheck="false" aria-describedby="device-mac-help"><small id="device-mac-help">Exemple : 02:00:00:00:00:01</small></div>
 <div class="field"><label for="device-hostname">Nom d’hôte (facultatif)</label><input id="device-hostname" name="hostname" autocapitalize="none" spellcheck="false"></div>
-<div class="form-actions"><button>Ajouter l’appareil</button><a class="button button--quiet" href="/admin/devices">Annuler</a></div>
+<div class="form-actions"><button>Ajouter l’appareil</button><a class="button button--quiet" href="/admin/inventaire">Annuler</a></div>
 </form>
 "#,
         ));
@@ -68,7 +70,7 @@ pub(super) fn register(path: &Path, form: Option<&[u8]>) -> Result<Reply, ErrorB
         )
         .optional()?;
     Ok(match created {
-        Some(id) => redirect(StatusCode::SEE_OTHER, format!("/machines/{id}")),
+        Some(id) => redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}")),
         None => plain(
             StatusCode::CONFLICT,
             "Cette adresse MAC est déjà enregistrée\n",
@@ -83,6 +85,7 @@ pub(super) struct DeviceRoute {
 
 enum Section {
     Detail,
+    DeployChoice,
     Install,
     Status,
     HardwareContext,
@@ -94,11 +97,12 @@ enum Section {
 }
 
 pub(super) fn route(path: &str) -> Option<DeviceRoute> {
-    let rest = path.strip_prefix("/machines/")?;
+    let rest = path.strip_prefix("/admin/inventaire/")?;
     let (id, section) = rest.split_once('/').unwrap_or((rest, ""));
     let id = id.parse().ok().filter(|id| *id > 0)?;
     let section = match section {
         "" => Section::Detail,
+        "deploy" => Section::DeployChoice,
         "install" => Section::Install,
         "install/advanced" => Section::Advanced(advanced::Route::Form),
         "install-preview" => Section::Advanced(advanced::Route::Review),
@@ -136,7 +140,7 @@ impl DeviceRoute {
             }
             Section::Detail | Section::Status if form.is_some() => DevicesEdit,
             Section::Detail | Section::Status | Section::HardwareContext => DevicesRead,
-            Section::Install | Section::Advanced(_) => Deploy,
+            Section::DeployChoice | Section::Install | Section::Advanced(_) => Deploy,
             Section::Command(Operation::Rescue | Operation::ExitRescue) => Admin,
             Section::Command(_) => Power,
             Section::Ansible(_) => Ansible,
@@ -156,11 +160,13 @@ impl DeviceRoute {
     pub(super) fn form_limit(&self, method: &hyper::Method) -> Option<usize> {
         match (&self.section, method) {
             (
-                Section::Install
-                | Section::Status
+                Section::Install | Section::Advanced(_),
+                &hyper::Method::POST,
+            ) => Some(28 * 1024),
+            (
+                Section::Status
                 | Section::Command(_)
                 | Section::Ansible(_)
-                | Section::Advanced(_)
                 | Section::Diagnostics(_)
                 | Section::Wipe,
                 &hyper::Method::POST,
@@ -178,21 +184,22 @@ impl DeviceRoute {
         method: &hyper::Method,
         form: Option<&[u8]>,
         username: &str,
+        can_ansible: bool,
     ) -> Result<Reply, ErrorBox> {
         if let Some(form) = form {
             return match &self.section {
                 Section::Detail if removal::requested(method, form) => {
                     removal::remove(path, self.id, method, form)
                 }
-                Section::Install => schedule(path, self.id, form, username),
+                Section::Install => schedule(path, self.id, form, username, can_ansible),
                 Section::Wipe => wipe::submit(path, self.id, form, username),
                 Section::Diagnostics(route) => {
                     diagnostics::submit(route, path, self.id, form, username)
                 }
-                Section::Advanced(route) => advanced::submit(route, path, self.id, form, username),
+                Section::Advanced(route) => advanced::submit(route, path, self.id, form, username, can_ansible),
                 Section::Command(operation) => operation.run(path, self.id, form),
                 Section::Ansible(action) => action.run(path, self.id, form),
-                Section::HardwareContext => Ok(plain(
+                Section::DeployChoice | Section::HardwareContext => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Method not allowed\n",
                 )),
@@ -214,13 +221,26 @@ impl DeviceRoute {
             );
         }
         let Some(device) = device else {
-            return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+            return Ok(if matches!(self.section, Section::Wipe) {
+                wipe::missing()
+            } else {
+                plain(StatusCode::NOT_FOUND, "Appareil introuvable\n")
+            });
         };
         match self.section {
-            Section::Install => install_form(db, self.id, &device),
+            Section::DeployChoice => {
+                let base = format!("/admin/inventaire/{}", self.id);
+                let uefi = linux::supports(&device);
+                let mut html = format!(r#"<nav class="page-links"><a href="{base}">Retour à la fiche</a></nav><p>Cible · "#);
+                escape(&mut html, if device.hostname.is_empty() { &device.mac } else { &device.hostname });
+                html.push_str("</p>");
+                html.push_str(&super::presets::system_choices(&base, uefi, uefi && device.arch.as_deref() == Some("amd64"))?);
+                Ok(page(ConsoleSection::Devices, "Programmer une installation", &html))
+            }
+            Section::Install => install_form(db, self.id, &device, can_ansible),
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id),
-            Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device),
+            Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible),
             Section::Detail => detail(db, self.id, &device),
             Section::Status => super::device_settings::badge(db, self.id, &device.status),
             Section::HardwareContext
@@ -310,41 +330,38 @@ fn detail(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> 
         escape(&mut output, &serial);
         output.push_str("</li>");
     }
-    write!(output, "</ul><nav class=\"device-actions\" aria-label=\"Actions de l’appareil\"><a class=\"button\" href=\"/machines/{id}/install\">Programmer une installation Debian</a><a class=\"button button--quiet\" href=\"/activity?machine={id}\">Activité</a>")?;
-    if linux::supports(device) {
-        write!(output, "<a class=\"button button--quiet\" href=\"/machines/{id}/install/linux\">Programmer une installation Linux</a>")?;
-    }
-    output.push_str(r#"<a class="button button--quiet" href="/admin/devices">Inventaire</a></nav><h2>Opérations PXE</h2><div class="form-actions">"#);
+    write!(output, r#"</ul><nav class="device-actions" aria-label="Actions de l’appareil"><a class="button" href="/admin/inventaire/{id}/deploy">Programmer une installation</a><a class="button button--quiet" href="/activity?appareil={id}">Activité</a>"#)?;
+    output.push_str(r#"<a class="button button--quiet" href="/admin/inventaire">Inventaire</a></nav><h2>Opérations PXE</h2><div class="form-actions">"#);
     write!(
         output,
-        r#"<a class="button button--danger" href="/machines/{id}/wipe-disks">Effacer des disques</a>"#
+        r#"<a class="button button--danger" href="/admin/inventaire/{id}/wipe-disks">Effacer des disques</a>"#
     )?;
     if device.status == "testing" {
         write!(
             output,
-            r#"<form method="post" action="/machines/{id}/disktest-cancel"><button class="button--quiet">Annuler le diagnostic</button></form>"#
+            r#"<form method="post" action="/admin/inventaire/{id}/disktest-cancel"><button class="button--quiet">Annuler le diagnostic</button></form>"#
         )?;
     } else {
         write!(
             output,
-            r#"<a class="button button--quiet" href="/machines/{id}/disktest">Programmer un diagnostic de disque</a>"#
+            r#"<a class="button button--quiet" href="/admin/inventaire/{id}/disktest">Programmer un diagnostic de disque</a>"#
         )?;
     }
     write!(
         output,
-        r#"<form method="post" action="/machines/{id}/reboot"><button class="button--quiet">Redémarrer</button></form>
-<form method="post" action="/machines/{id}/shutdown"><button class="button--quiet">Arrêter</button></form>"#
+        r#"<form method="post" action="/admin/inventaire/{id}/reboot"><button class="button--quiet">Redémarrer</button></form>
+<form method="post" action="/admin/inventaire/{id}/shutdown"><button class="button--quiet">Arrêter</button></form>"#
     )?;
     if device.rescue {
         write!(
             output,
-            r#"<form method="post" action="/machines/{id}/rescue/exit"><button class="button--quiet">Quitter le mode récupération</button></form>"#
+            r#"<form method="post" action="/admin/inventaire/{id}/rescue/exit"><button class="button--quiet">Quitter le mode récupération</button></form>"#
         )?;
     } else {
         write!(
             output,
-            r#"<form method="post" action="/machines/{id}/rediscover"><button class="button--quiet">Redémarrer pour refaire l’inventaire</button></form>
-<form method="post" action="/machines/{id}/rescue"><button class="button--quiet">Redémarrer en mode récupération</button></form>"#
+            r#"<form method="post" action="/admin/inventaire/{id}/rediscover"><button class="button--quiet">Redémarrer pour refaire l’inventaire</button></form>
+<form method="post" action="/admin/inventaire/{id}/rescue"><button class="button--quiet">Redémarrer en mode récupération</button></form>"#
         )?;
     }
     output.push_str("</div>");
@@ -352,7 +369,7 @@ fn detail(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> 
     write!(
         output,
         r#"<details><summary>Supprimer cet appareil</summary>
-<form method="post" action="/machines/{id}">
+<form method="post" action="/admin/inventaire/{id}">
 <input type="hidden" name="_method" value="DELETE">
 <p>La suppression efface la fiche et son historique. Une opération déjà lancée peut continuer sur l’appareil.</p>
 <label>Saisissez SUPPRIMER <input name="confirm" required autocomplete="off"></label>
@@ -361,7 +378,7 @@ fn detail(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> 
     device_ansible::form(db, id, &mut output)?;
     write!(
         output,
-        "<p><a href=\"/activity?machine={id}\">Historique de l’appareil</a></p>"
+        "<p><a href=\"/activity?appareil={id}\">Historique de l’appareil</a></p>"
     )?;
     if let Some(progress) = super::activity::progress::render(db, id)? {
         output.push_str(&progress);
@@ -380,12 +397,12 @@ fn detail(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> 
     Ok(page(ConsoleSection::Devices, "Appareil", &output))
 }
 
-fn install_form(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> {
+fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) -> Result<Reply, ErrorBox> {
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(plain(StatusCode::CONFLICT, "Inventaire PXE requis\n"));
     };
     let mut output = format!(
-        r#"<form class="panel panel--form form-stack" method="post" action="/machines/{id}/install">
+        r#"<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install">
 <div class="field"><label for="install-hostname">Nom d’hôte</label><input id="install-hostname" name="hostname" maxlength="63" required value=""#
     );
     escape(&mut output, &device.hostname);
@@ -400,18 +417,8 @@ fn install_form(db: &Connection, id: i64, device: &Device) -> Result<Reply, Erro
         output.push_str("</option>");
     }
     output.push_str(r#"</select></div><div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" required><option value="">Sélectionner</option>"#);
-    let mut images = db.prepare(
-        "SELECT id,version_full FROM os_images WHERE enabled=1 AND status='downloaded'
-         AND arch=? AND distro='debian' AND codename='trixie' AND version_full IS NOT NULL
-         AND extract_method='direct' ORDER BY id DESC",
-    )?;
-    let mut rows = images.query([arch])?;
-    while let Some(row) = rows.next()? {
-        write!(output, "<option value=\"{}\">", row.get::<_, i64>(0)?)?;
-        escape(&mut output, &row.get::<_, String>(1)?);
-        write!(output, " · {arch}</option>")?;
-    }
-    output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle DHCP</label><select id="install-preset" name="preset" required><option value="">Sélectionner</option>"#);
+    image_options(db, &mut output, arch)?;
+    output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle Debian</label><select id="install-preset" name="preset" required><option value="">Sélectionner</option>"#);
     let mut presets = db.prepare(&format!(
         "SELECT id,name FROM presets WHERE {GUIDED} ORDER BY name"
     ))?;
@@ -422,7 +429,7 @@ fn install_form(db: &Connection, id: i64, device: &Device) -> Result<Reply, Erro
         output.push_str("</option>");
     }
     output.push_str(r#"</select><small><a href="/presets">Gérer les modèles</a></small></div>
-<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"><option value="dhcp">DHCP</option><option value="static">IPv4 statique</option></select></div>
+<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"><option value="">Utiliser le modèle</option><option value="dhcp">DHCP</option><option value="static">IPv4 statique</option></select></div>
 <details><summary>Paramètres IPv4 statiques</summary>
 <p><label>Adresse IPv4 <input name="static_ip"></label></p>
 <p><label>Préfixe réseau <input name="static_cidr" type="number" min="1" max="32" value="24"></label></p>
@@ -431,13 +438,16 @@ fn install_form(db: &Connection, id: i64, device: &Device) -> Result<Reply, Erro
     let defaults = crate::migrations::dns_list(&Value::String(setting(db, "default_dns")?));
     escape(&mut output, &defaults.join(" "));
     output.push_str(r#""></label></p></details>"#);
+    if can_ansible {
+        preset_ansible::deployment(db, &mut output)?;
+    }
     if device.status == "testing" {
         output.push_str(r#"<label class="check-label"><input type="checkbox" name="after_diagnostic" value="yes" required> Attendre la qualification du disque avant d’autoriser le prochain démarrage PXE</label>"#);
     }
     output.push_str(r#"<label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE</label><div class="form-actions"><button>Programmer l’installation</button></div></form>"#);
     write!(
         output,
-        r#"<p><a href="/machines/{id}/install/advanced">Utiliser un modèle de partition personnalisée</a></p>"#
+        r#"<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#
     )?;
     Ok(page(
         ConsoleSection::Devices,
@@ -465,6 +475,8 @@ struct Selection {
     static_gateway: String,
     #[serde(default)]
     static_dns: String,
+    #[serde(flatten)]
+    ansible: preset_ansible::Override,
 }
 
 impl Selection {
@@ -517,21 +529,27 @@ fn static_pxe_address(
     cidr: u8,
     gateway: Option<Ipv4Addr>,
 ) -> rusqlite::Result<bool> {
-    let Some((network, mask)) = pxe::parse_subnet(&setting(db, "pxe_subnet")?) else {
-        return Ok(false);
-    };
-    let Ok(server) = setting(db, "pxe_ip")?.parse::<Ipv4Addr>() else {
-        return Ok(false);
-    };
-    Ok(
+    let validate = |network: &str, server: Ipv4Addr| {
+        let Some((network, mask)) = pxe::parse_subnet(network) else {
+            return false;
+        };
         static_ipv4_host(address, Ipv4Addr::from(network), mask.count_ones() as u8)
             && address != server
             && static_ipv4_host(address, address, cidr)
             && match gateway {
                 Some(gateway) => gateway != address && static_ipv4_host(gateway, address, cidr),
                 None => static_ipv4_host(server, address, cidr),
-            },
-    )
+            }
+    };
+    if let Some(networks) = crate::boot_networks::configured(db)? {
+        return Ok(networks
+            .iter()
+            .any(|item| validate(&item.subnet, item.address)));
+    }
+    let Ok(server) = setting(db, "pxe_ip")?.parse::<Ipv4Addr>() else {
+        return Ok(false);
+    };
+    Ok(validate(&setting(db, "pxe_subnet")?, server))
 }
 
 fn selection(form: &[u8]) -> Option<Selection> {
@@ -541,6 +559,7 @@ fn selection(form: &[u8]) -> Option<Selection> {
             "image" | "preset" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
             "hostname" | "disk" | "confirm" | "after_diagnostic" | "network_mode" | "static_ip"
             | "static_cidr" | "static_dns" | "static_gateway" => json!(value),
+            key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
         };
         if fields.insert(key.into_owned(), value).is_some() {
@@ -550,7 +569,7 @@ fn selection(form: &[u8]) -> Option<Selection> {
     serde_json::from_value(Value::Object(fields)).ok()
 }
 
-fn schedule(path: &Path, id: i64, form: &[u8], username: &str) -> Result<Reply, ErrorBox> {
+fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool) -> Result<Reply, ErrorBox> {
     let Some(selection) = selection(form) else {
         return Ok(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -598,52 +617,72 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str) -> Result<Reply, 
             "Appareil ou PXE indisponible, ou le disque sélectionné n’est pas couvert par le diagnostic actif\n",
         ));
     }
-    let Some(version) = image_version(&tx, selection.image, arch)? else {
+    let Some((series, version)) = image_version(&tx, selection.image, arch)? else {
         return Ok(plain(
             StatusCode::CONFLICT,
             "Image Debian indisponible pour cet appareil\n",
         ));
     };
-    let Some((login, password, fullname, keys, advanced)) = tx.query_row(
-        &format!("SELECT admin_user_login,admin_user_pwhash,admin_user_fullname,admin_user_pubkeys,advanced_config_json FROM presets
-                 WHERE id=? AND {GUIDED} AND (version_full IS NULL OR version_full='' OR version_full=?)"),
-        params![selection.preset, version],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-                   row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?,
-                   row.get::<_, Option<String>>(4)?)),
-    ).optional()? else {
+    let model_matches = tx.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM presets WHERE id=?1 AND {GUIDED}
+          AND (NULLIF(codename,'') IS NULL OR codename=?2) AND (NULLIF(version_full,'') IS NULL OR version_full=?3))"),
+        params![selection.preset, series, version], |row| row.get::<_, bool>(0),
+    )?;
+    if !model_matches {
+        return Ok(plain(StatusCode::CONFLICT, "Modèle incompatible ou indisponible\n"));
+    }
+    let Some(mut snapshot) = crate::migrations::snapshot_for_preset(&tx, selection.preset)? else {
         return Ok(plain(StatusCode::CONFLICT, "Modèle incompatible ou indisponible\n"));
     };
-    if !preseed::technical_account(&login)
-        || !password.starts_with("$6$")
-        || preseed::sanitized_hash(&password).is_none()
-    {
+    if !valid_install_account(&snapshot) {
+        return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Compte d’installation du modèle invalide\n"));
+    }
+    let role = snapshot["ansible_role"].as_str();
+    let role = role
+        .as_deref()
+        .map(str::trim)
+        .filter(|role| !role.is_empty());
+    if role.is_some_and(|role| !valid_playbook(role)) {
         return Ok(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Compte d’installation du modèle invalide\n",
+            "Playbook Ansible du modèle invalide\n",
         ));
     }
-
     let Some(Value::Object(network)) = selection.network(&tx)? else {
         return Ok(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Adresse, préfixe ou DNS IPv4 invalides pour le réseau PXE\n",
         ));
     };
-    let mut snapshot = json!({
-        "distro":"debian", "codename":"trixie", "version_full":version, "variant":"debian",
-        "hostname":hostname, "domain":device.domain, "partition_mode":"default",
-        "system_disk_path":disk, "system_disk_identity":proof, "root_login_mode":"disabled",
-        "admin_user_login":login,"admin_user_pwhash":password,"admin_user_fullname":fullname,
-        "admin_user_pubkeys":keys,"admin_user_groups":"sudo",
-    });
-    if let Some(advanced) = advanced.filter(|raw| !matches!(raw.as_str(), "" | "{}" | "[]")) {
-        snapshot["advanced_config_json"] = json!(advanced);
+    let advanced: Option<String> = tx.query_row(
+        "SELECT advanced_config_json FROM presets WHERE id=?1", [selection.preset], |row| row.get(0),
+    )?;
+    if let Some(raw) = advanced.filter(|raw| !matches!(raw.as_str(), "" | "{}" | "[]")) {
+        snapshot["advanced_config_json"] = json!(raw);
     }
-    snapshot
-        .as_object_mut()
-        .expect("installation object")
-        .extend(network);
+    snapshot["codename"] = json!(series);
+    snapshot["version_full"] = json!(version);
+    snapshot["hostname"] = json!(hostname);
+    if let Some(domain) = device.domain.as_ref() {
+        snapshot["domain"] = json!(domain);
+    }
+    snapshot["system_disk_path"] = json!(disk);
+    snapshot["system_disk_identity"] = proof;
+    if !selection.network_mode.is_empty() {
+        // A single-interface override takes precedence over the saved plan.
+        snapshot["network"] = Value::Null;
+        snapshot.as_object_mut().expect("installation object").extend(network);
+    } else if snapshot["network_mode"] == "static" && !advanced::bind_network(&tx, &device, &mut snapshot["network"])? {
+        return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Le plan réseau du modèle ne correspond pas à l’inventaire.\n"));
+    }
+    if let Err(reason) = selection.ansible.apply(&tx, &mut snapshot, can_ansible) {
+        return Ok(advanced::rejected(StatusCode::UNPROCESSABLE_ENTITY, &reason.to_string()));
+    }
+    let candidate =
+        crate::install::machine(&tx, &device.mac, false)?.ok_or("Missing device for plan")?;
+    if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
+        return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, reason));
+    }
     let action = record_plan(
         &tx,
         id,
@@ -656,7 +695,7 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str) -> Result<Reply, 
     Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
 }
 
-fn valid_hostname(name: &str) -> bool {
+pub(super) fn valid_hostname(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 63
         && !name.starts_with('-')
@@ -666,15 +705,46 @@ fn valid_hostname(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn image_version(db: &Connection, id: i64, arch: &str) -> rusqlite::Result<Option<String>> {
+pub(super) const DEBIAN_IMAGES: &str =
+    "distro='debian' AND codename IN ('bullseye','bookworm','trixie','forky')
+     AND extract_method IN ('direct','iso_extract') AND enabled=1 AND status='downloaded'
+     AND NULLIF(version_full,'') IS NOT NULL";
+
+fn image_options(db: &Connection, html: &mut String, arch: &str) -> Result<(), ErrorBox> {
+    let mut images = db.prepare(&format!(
+        "SELECT id,version_full,codename FROM os_images WHERE arch=?1 AND {DEBIAN_IMAGES}
+         ORDER BY codename,id DESC"
+    ))?;
+    let mut rows = images.query([arch])?;
+    while let Some(row) = rows.next()? {
+        write!(html, r#"<option value="{}">"#, row.get::<_, i64>(0)?)?;
+        escape(html, &row.get::<_, String>(1)?);
+        html.push_str(" · ");
+        escape(html, &row.get::<_, String>(2)?);
+        write!(html, " · {arch}</option>")?;
+    }
+    Ok(())
+}
+
+fn image_version(db: &Connection, id: i64, arch: &str) -> rusqlite::Result<Option<(String, String)>> {
     db.query_row(
-        "SELECT version_full FROM os_images WHERE id=? AND arch=? AND distro='debian'
-         AND codename='trixie' AND extract_method='direct' AND enabled=1 AND status='downloaded'
-         AND version_full IS NOT NULL",
+        &format!("SELECT codename,version_full FROM os_images WHERE id=?1 AND arch=?2 AND {DEBIAN_IMAGES}"),
         params![id, arch],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()
+}
+
+fn valid_install_account(config: &Value) -> bool {
+    let hash = config["admin_user_pwhash"].as_str().unwrap_or_default();
+    let keys = config["admin_user_pubkeys"].as_str().unwrap_or_default();
+    config["admin_user_login"].as_str().is_some_and(preseed::technical_account)
+        && if hash.is_empty() {
+            !keys.trim().is_empty() && keys.lines().filter(|key| !key.trim().is_empty())
+                .all(|key| preseed::public_key(key.trim()))
+        } else {
+            hash.starts_with("$6$") && preseed::sanitized_hash(hash).is_some()
+        }
 }
 
 fn active_disk_diagnostic(
@@ -740,6 +810,7 @@ fn record_plan(
     mut snapshot: Value,
     diagnostic: Option<(i64, i64)>,
 ) -> Result<i64, ErrorBox> {
+    windows::revoke(tx, id)?;
     let token = crate::random_hex::<32>()?;
     tx.execute("INSERT INTO actions(machine_id,type,status,token,created_by) VALUES(?,'install_only','pending',?,?)",
                params![id, token, username])?;

@@ -19,21 +19,44 @@ static STYLE_VERSION: LazyLock<String> =
     LazyLock::new(|| URL_SAFE_NO_PAD.encode(&Sha256::digest(STYLE)[..9]));
 const NAVIGATION_SCRIPT: &str = include_str!("ui/navigation.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
-const WIZARD_IMAGES_SCRIPT: &str = include_str!("ui/wizard-images.js");
+const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
+const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
-static CONSOLE_POLICY: LazyLock<String> =
-    LazyLock::new(|| format!("{}; connect-src 'self'", script_policy(NAVIGATION_SCRIPT)));
-static SETUP_POLICY: LazyLock<String> = LazyLock::new(|| script_policy(SETUP_COMMAND_SCRIPT));
-static WIZARD_IMAGES_POLICY: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "{}; connect-src 'self'",
-        script_policy(WIZARD_IMAGES_SCRIPT)
-    )
+static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(None, false));
+static CONSOLE_SCRIPT: LazyLock<PageScript> =
+    LazyLock::new(|| PageScript::with_source(format!("{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}"), true));
+static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::with_source(format!(
+        "{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}\ndocument.addEventListener('DOMContentLoaded', () => {{\n{DEBIAN_CONFIGURATOR}\n}}, {{once: true}});"
+    ), true)
 });
+static SETUP_SCRIPT: LazyLock<PageScript> =
+    LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
 
-fn script_policy(script: &str) -> String {
-    let digest = STANDARD.encode(Sha256::digest(script.as_bytes()));
-    format!("{POLICY}; script-src 'sha256-{digest}'")
+struct PageScript {
+    source: String,
+    policy: String,
+}
+
+impl PageScript {
+    fn new(behavior: Option<&str>, connect: bool) -> Self {
+        let mut source = THEME_SCRIPT.to_owned();
+        if let Some(behavior) = behavior {
+            write!(
+                source,
+                "\ndocument.addEventListener('DOMContentLoaded', () => {{\n{behavior}\n}}, {{ once: true }});"
+            )
+            .expect("write to String");
+        }
+        Self::with_source(source, connect)
+    }
+
+    fn with_source(source: String, connect: bool) -> Self {
+        let digest = STANDARD.encode(Sha256::digest(source.as_bytes()));
+        let network = if connect { "; connect-src 'self'" } else { "" };
+        let policy = format!("{POLICY}; script-src 'sha256-{digest}'{network}");
+        Self { source, policy }
+    }
 }
 
 const MENU: &str = "M4 6h16M4 12h16M4 18h16";
@@ -42,19 +65,25 @@ const PERSON: &str = "M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M14 7a4 4 0 1 1-8
 const KEY: &str = "M21 7a5 5 0 0 1-6.4 4.8L7 19H3v-4l7.2-7.6A5 5 0 1 1 21 7zm-5 0h.01";
 const LOGOUT: &str = "M10 4H4v16h6m-1-8h11m-4-4 4 4-4 4";
 const CHEVRON: &str = "m6 9 6 6 6-6";
+const BELL: &str = "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0";
+const SIDEBAR: &str =
+    "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.5 0v16";
+const SETTINGS_ICON: &str = "M4 6h5m4 0h7M4 12h11m4 0h1M4 18h2m4 0h10M9 4v4m6 2v4m-9 2v4";
+const CHECK: &str = "m5 12 4 4L19 6";
+const ENVELOPE: &str = "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm-1 2 9 6 9-6";
 
 fn brand() -> String {
     format!(
-        r#"<span class="brand"><img src="{MARK}" width="32" height="32" alt="">PXE Tools</span>"#
+        r#"<span class="brand"><img src="{MARK}" width="32" height="32" alt=""><span class="brand-name">PXE Tools</span></span>"#
     )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WizardStep {
-    Storage,
+    Code,
     Account,
     Network,
-    Images,
+    Options,
     Confirmation,
 }
 
@@ -67,16 +96,6 @@ pub(super) fn wizard(
     wizard_document(step, title, content, status, None)
 }
 
-pub(super) fn wizard_images(content: &str) -> Reply {
-    wizard_document(
-        Some(WizardStep::Images),
-        "Images de démarrage",
-        content,
-        StatusCode::OK,
-        Some((WIZARD_IMAGES_SCRIPT, WIZARD_IMAGES_POLICY.as_str())),
-    )
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum SetupCodeHelp {
     Host,
@@ -84,10 +103,9 @@ pub(super) enum SetupCodeHelp {
 }
 
 pub(super) fn wizard_with_setup_code(
-    step: WizardStep,
-    title: &str,
     help: SetupCodeHelp,
-    form: &str,
+    fields: &str,
+    status: StatusCode,
 ) -> Reply {
     let (command, terminal) = match help {
         SetupCodeHelp::Host => ("sudo pxe-tools setup", "sur le serveur PXE Tools"),
@@ -97,22 +115,40 @@ pub(super) fn wizard_with_setup_code(
         ),
     };
     let content = format!(
-        r#"<div class="setup-help">
-<label for="setup-command">Récupérer le code de configuration</label>
+        r#"<form class="form-stack" method="post" action="/init/code">
+<div class="wizard-grid">
+<div class="form-stack">
+<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
+{fields}
+</div>
+<aside class="setup-help" aria-labelledby="setup-help-title">
+<h2 id="setup-help-title">Où trouver le code ?</h2>
 <p id="setup-command-help">Exécutez cette commande dans un terminal {terminal}, puis saisissez le code affiché.</p>
 <div class="setup-command-row">
-<input id="setup-command" type="text" value="{command}" readonly spellcheck="false" aria-describedby="setup-command-help">
+<input id="setup-command" type="text" value="{command}" readonly spellcheck="false" aria-label="Commande pour récupérer le code" aria-describedby="setup-command-help">
 <button id="copy-setup-command" class="button--quiet" type="button" aria-label="Copier la commande" hidden>Copier</button>
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
-</div>{form}"#
+</aside></div>
+<div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>"#
     );
     wizard_document(
-        Some(step),
-        title,
+        Some(WizardStep::Code),
+        "Code de configuration",
         &content,
+        status,
+        Some(&SETUP_SCRIPT),
+    )
+}
+
+pub(super) fn wizard_welcome() -> Reply {
+    wizard_document(
+        None,
+        "Bienvenue dans PXE Tools",
+        r#"<p class="wizard-intro">Créez votre compte d’administration. Vous pourrez ensuite choisir le réseau, le stockage des ISO et les intégrations de votre serveur.</p>
+<div class="form-actions"><a class="button" id="setup-continue" href="/init/code">Commencer</a></div>"#,
         StatusCode::OK,
-        Some((SETUP_COMMAND_SCRIPT, SETUP_POLICY.as_str())),
+        Some(&SETUP_SCRIPT),
     )
 }
 
@@ -121,19 +157,24 @@ fn wizard_document(
     title: &str,
     content: &str,
     status: StatusCode,
-    script: Option<(&str, &str)>,
+    script: Option<&PageScript>,
 ) -> Reply {
+    let size = match step {
+        Some(WizardStep::Network | WizardStep::Options) => r#" data-wizard-layout="wide""#,
+        Some(WizardStep::Account | WizardStep::Code) => r#" data-wizard-layout="split""#,
+        _ => "",
+    };
     let mut layout = format!(
-        r#"<header class="wizard-header">{}</header><main class="wizard-main">"#,
+        r#"<header class="wizard-header">{}</header><main class="wizard-main"{size}>"#,
         brand()
     );
     if let Some(step) = step {
         layout.push_str(r#"<ol class="wizard-steps" aria-label="Étapes de configuration">"#);
         for (phase, label) in [
-            (WizardStep::Storage, "Stockage"),
+            (WizardStep::Code, "Code"),
             (WizardStep::Account, "Compte"),
             (WizardStep::Network, "Réseau"),
-            (WizardStep::Images, "Images"),
+            (WizardStep::Options, "Options"),
             (WizardStep::Confirmation, "Validation"),
         ] {
             let current = if step == phase {
@@ -206,6 +247,10 @@ pub(super) enum ConsoleSection {
     Profile,
     Overview,
     Updates,
+    Network,
+    Ipxe,
+    Ansible,
+    Console,
 }
 
 impl ConsoleSection {
@@ -217,8 +262,10 @@ impl ConsoleSection {
             Self::Jobs => account.allows(JobsRead),
             Self::Presets => account.allows(PresetsRead),
             Self::Images => account.allows(ImagesRead),
-            Self::Settings | Self::Overview => account.allows(SettingsRead),
-            Self::Certificates | Self::Accounts => account.admin,
+            Self::Settings | Self::Ipxe | Self::Overview => account.allows(SettingsRead),
+            Self::Certificates | Self::Accounts | Self::Network | Self::Ansible | Self::Console => {
+                account.admin
+            }
             Self::Updates => account.admin && crate::apt_updates::enabled(),
             Self::Tokens | Self::Profile => true,
         }
@@ -231,21 +278,21 @@ impl ConsoleSection {
 
 type NavLink = (&'static str, &'static str, ConsoleSection, &'static str);
 
-const NAVIGATION: [(&str, &[NavLink]); 3] = [
+const NAVIGATION: [(&str, &[NavLink]); 2] = [
     (
         "Opérations",
         &[
-            (
-                "/admin/devices",
-                "Inventaire",
-                ConsoleSection::Devices,
-                "M3 4h18v12H3zM8 20h8m-4-4v4",
-            ),
             (
                 super::overview::ROUTE,
                 "Vue d’ensemble",
                 ConsoleSection::Overview,
                 "M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z",
+            ),
+            (
+                "/admin/inventaire",
+                "Inventaire",
+                ConsoleSection::Devices,
+                "M3 4h18v12H3zM8 20h8m-4-4v4",
             ),
             (
                 "/activity",
@@ -263,49 +310,66 @@ const NAVIGATION: [(&str, &[NavLink]); 3] = [
     ),
     (
         "Configuration",
-        &[
-            (
-                "/presets",
-                "Modèles d’installation",
-                ConsoleSection::Presets,
-                "M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8",
-            ),
-            (
-                "/settings/images",
-                "Images PXE",
-                ConsoleSection::Images,
-                "m12 3 9 5-9 5-9-5zm-9 9 9 5 9-5m-18 4 9 5 9-5",
-            ),
-            (
-                "/settings",
-                "Paramètres PXE",
-                ConsoleSection::Settings,
-                "M4 6h5m4 0h7M4 12h11m4 0h1M4 18h2m4 0h10M9 4v4m6 2v4m-9 2v4",
-            ),
-            (
-                "/admin/certificates",
-                "Certificats TLS",
-                ConsoleSection::Certificates,
-                "m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6zm-3 9 2 2 4-4",
-            ),
-            (
-                super::updates::ROUTE,
-                "Mises à jour",
-                ConsoleSection::Updates,
-                "M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4",
-            ),
-        ],
-    ),
-    (
-        "Accès",
         &[(
-            super::access::USERS,
-            "Comptes et droits",
-            ConsoleSection::Accounts,
-            "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm5-4a4 4 0 0 1 0 8",
+            "/presets",
+            "Modèles d’installation",
+            ConsoleSection::Presets,
+            "M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8",
         )],
     ),
 ];
+
+const SETTINGS_LINKS: &[(&str, &str, ConsoleSection)] = &[
+    ("/settings", "Général", ConsoleSection::Settings),
+    (
+        super::settings::NETWORK,
+        "Réseau PXE",
+        ConsoleSection::Network,
+    ),
+    (
+        super::settings::IPXE,
+        "Démarrage iPXE",
+        ConsoleSection::Ipxe,
+    ),
+    (super::images::ROUTE, "Images PXE", ConsoleSection::Images),
+    (
+        super::ansible_settings::ROUTE,
+        "Module Ansible",
+        ConsoleSection::Ansible,
+    ),
+    (
+        super::console_port::ROUTE,
+        "Accès à la console",
+        ConsoleSection::Console,
+    ),
+    (
+        "/admin/certificates",
+        "Certificats TLS",
+        ConsoleSection::Certificates,
+    ),
+    (
+        super::updates::ROUTE,
+        "Mises à jour",
+        ConsoleSection::Updates,
+    ),
+    (
+        super::access::USERS,
+        "Comptes et droits",
+        ConsoleSection::Accounts,
+    ),
+    (super::profile::ROUTE, "Mon compte", ConsoleSection::Profile),
+];
+
+fn navigation_destinations() -> impl Iterator<Item = (&'static str, ConsoleSection)> {
+    NAVIGATION
+        .iter()
+        .flat_map(|(_, links)| links.iter().map(|&(path, _, section, _)| (path, section)))
+        .chain(
+            SETTINGS_LINKS
+                .iter()
+                .map(|&(path, _, section)| (path, section)),
+        )
+}
 
 struct Navigation {
     mask: u16,
@@ -327,11 +391,9 @@ impl Drop for NavigationGuard {
 }
 
 pub(super) fn navigation_for(account: &Account) -> NavigationGuard {
-    let mask = NAVIGATION
-        .iter()
-        .flat_map(|(_, links)| *links)
-        .filter(|(_, _, section, _)| section.visible_to(account))
-        .fold(0, |mask, (_, _, section, _)| mask | section.bit());
+    let mask = navigation_destinations()
+        .filter(|(_, section)| section.visible_to(account))
+        .fold(0, |mask, (_, section)| mask | section.bit());
     NavigationGuard(NAVIGATION_CONTEXT.replace(Some(Navigation {
         mask,
         account: account.clone(),
@@ -339,28 +401,94 @@ pub(super) fn navigation_for(account: &Account) -> NavigationGuard {
 }
 
 pub(super) fn home(account: &Account) -> &'static str {
-    NAVIGATION
-        .iter()
-        .flat_map(|(_, links)| *links)
-        .find(|(_, _, section, _)| section.visible_to(account))
-        .map_or(super::profile::ROUTE, |(path, ..)| *path)
+    visible_home(|section| section.visible_to(account))
 }
 
-fn profile_menu(account: &Account, section: ConsoleSection) -> String {
+fn visible_home(show: impl Fn(ConsoleSection) -> bool) -> &'static str {
+    if show(ConsoleSection::Devices) {
+        return "/admin/inventaire";
+    }
+    navigation_destinations()
+        .find(|(_, section)| show(*section))
+        .map_or(super::profile::ROUTE, |(path, _)| path)
+}
+
+fn profile_menu(account: &Account, links: &str, drawer: bool) -> String {
+    let (menu, options) = if drawer {
+        ("drawer-account", "drawer-profile-options")
+    } else {
+        ("profile-menu", "profile-options")
+    };
+    let initials: String = account
+        .username
+        .split(|character: char| !character.is_alphanumeric())
+        .filter_map(|part| part.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .take(2)
+        .collect();
     let mut html = format!(
-        r#"<details class="profile-menu"><summary class="button button--quiet">{}<span class="profile-name">"#,
-        icon(PERSON),
+        r#"<details class="{menu}"><summary class="button button--quiet"><span class="profile-avatar" aria-hidden="true">"#
     );
+    if initials.is_empty() {
+        html.push_str(&icon(PERSON));
+    } else {
+        escape(&mut html, &initials);
+    }
+    html.push_str(r#"</span><span class="profile-name">"#);
     escape(&mut html, &account.username);
-    write!(
-        html,
-        r#"</span>{}</summary><div class="profile-options">"#,
+    html.push_str("</span>");
+    if drawer {
+        html.push_str(&icon(CHEVRON));
+    }
+    write!(html, r#"</summary><div class="{options}">"#).expect("write to String");
+    if !drawer {
+        html.push_str(r#"<p class="profile-account">"#);
+        escape(&mut html, &account.username);
+        html.push_str(if account.admin {
+            "<small>Administrateur</small></p>"
+        } else {
+            "<small>Accès personnalisé</small></p>"
+        });
+    }
+    html.push_str(links);
+    html.push_str(&appearance(drawer));
+    if !account.is_external() {
+        write!(html, r#"<form method="post" action="/logout"><button type="submit" class="profile-option">{}<span>Se déconnecter</span></button></form>"#, icon(LOGOUT))
+            .expect("write to String");
+    }
+    html.push_str("</div></details>");
+    html
+}
+
+fn appearance(drawer: bool) -> String {
+    let group = if drawer {
+        "theme-drawer"
+    } else {
+        "theme-header"
+    };
+    let mut html = format!(
+        r#"<details class="profile-appearance"><summary class="profile-option"><span>Apparence</span><span class="theme-label" data-theme-label>Système</span>{}</summary><fieldset class="theme-options" aria-label="Apparence">"#,
         icon(CHEVRON)
-    )
-    .expect("write to String");
-    html.push_str(r#"<p class="profile-account">"#);
-    escape(&mut html, &account.username);
-    html.push_str("</p>");
+    );
+    for (value, label, selected) in [
+        ("light", "Mode clair", ""),
+        ("dark", "Mode sombre", ""),
+        ("auto", "Système", " checked"),
+    ] {
+        write!(
+            html,
+            r#"<label><input type="radio" name="{group}" value="{value}" data-theme-choice{selected}><span>{label}</span>{}</label>"#,
+            icon(CHECK),
+        )
+        .expect("write to String");
+    }
+    html.push_str("</fieldset></details>");
+    html
+}
+
+fn profile_links(account: &Account, section: ConsoleSection) -> String {
+    let mut html = String::new();
     let mut link = |path, label, item, glyph| {
         let current = if section == item {
             r#" aria-current="page""#
@@ -388,45 +516,78 @@ fn profile_menu(account: &Account, section: ConsoleSection) -> String {
             KEY,
         );
     }
-    if !account.is_external() {
-        write!(html, r#"<form method="post" action="/logout"><button type="submit" class="profile-option">{}<span>Se déconnecter</span></button></form>"#, icon(LOGOUT))
-            .expect("write to String");
-    }
-    html.push_str("</div></details>");
     html
 }
 
+fn notification_menu(account: &Account) -> String {
+    let identity = format!(
+        "{:?}:{}:{}",
+        account.id,
+        account.is_external(),
+        account.username
+    );
+    let key = URL_SAFE_NO_PAD.encode(&Sha256::digest(identity)[..12]);
+    let check = if super::notifications::updates_for(account) {
+        " data-check-updates"
+    } else {
+        ""
+    };
+    let route = super::notifications::ROUTE;
+    format!(
+        r#"<div class="notification-menu" data-notifications="{route}" data-account="{key}"{check}>
+<button type="button" class="button button--quiet" data-notification-bell aria-label="Notifications" aria-haspopup="dialog" aria-controls="notification-panel" aria-expanded="false" disabled>{}<span data-notification-count aria-hidden="true" hidden></span></button>
+<dialog class="notification-panel" id="notification-panel" aria-labelledby="notifications-heading">
+<header class="notification-heading"><h2 id="notifications-heading">Notifications</h2>
+<form method="dialog"><button type="submit" class="button button--quiet notification-close" aria-label="Fermer les notifications" title="Fermer les notifications" autofocus>{}</button></form></header>
+<div class="notification-actions">
+<div class="notification-filters" role="group" aria-label="Filtrer les notifications">
+<button type="button" class="button button--quiet" data-notification-filter="all" aria-pressed="true">Toutes</button>
+<button type="button" class="button button--quiet" data-notification-filter="unread" aria-pressed="false">Non lues</button></div>
+<button type="button" class="button button--quiet" data-notification-refresh>Actualiser</button>
+<button type="button" class="button button--quiet" data-notification-read disabled>Tout marquer comme lu</button></div>
+<p class="notification-status" data-notification-status role="status">Chargement des notifications…</p>
+<ul class="notification-list" data-notification-list></ul>
+<template data-notification-mark-icons>{}{}</template>
+</dialog></div><span class="notification-announcement" data-notification-announcement role="status"></span>"#,
+        icon(BELL),
+        icon(CLOSE),
+        icon(CHECK),
+        icon(ENVELOPE),
+    )
+}
+
 pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply {
+    console(section, title, content, &CONSOLE_SCRIPT)
+}
+
+pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
+    console(ConsoleSection::Presets, title, content, &DEBIAN_SCRIPT)
+}
+
+fn console(section: ConsoleSection, title: &str, content: &str, script: &PageScript) -> Reply {
     let brand = brand();
-    let (mask, profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
+    let (mask, actions, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
         context.as_ref().map_or_else(
-            || (u16::MAX, String::new()),
-            |nav| (nav.mask, profile_menu(&nav.account, section)),
+            || (u16::MAX, String::new(), String::new()),
+            |nav| {
+                let notices = super::notifications::available_to(&nav.account)
+                    .then(|| notification_menu(&nav.account))
+                    .unwrap_or_default();
+                let links = profile_links(&nav.account, section);
+                let profile = profile_menu(&nav.account, &links, false);
+                let drawer = profile_menu(&nav.account, &links, true);
+                (nav.mask, format!("{notices}{profile}"), drawer)
+            },
         )
     });
     let show = |section: ConsoleSection| section.bit() & mask != 0;
-    let home = NAVIGATION
-        .iter()
-        .flat_map(|(_, links)| *links)
-        .find(|(_, _, section, _)| show(*section))
-        .map_or(super::profile::ROUTE, |(path, ..)| *path);
-    let mut layout = String::from(
-        r##"<a class="skip-link" href="#main">Aller au contenu</a><header class="masthead">"##,
-    );
-    write!(
-        layout,
-        r#"<a class="brand-link" href="{home}">{brand}</a><span class="masthead-label">Console d’administration</span>
-<button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}<span>Menu</span></button>"#,
-        icon(MENU),
-    )
-    .expect("write to String");
-    layout.push_str(&profile);
+    let home = visible_home(show);
     let mut navigation = String::new();
     for (group, links) in NAVIGATION {
         if !links.iter().any(|(_, _, item, _)| show(*item)) {
             continue;
         }
-        write!(navigation, r#"<div class="rail-group"><p>{group}</p>"#).expect("write to String");
+        write!(navigation, r#"<div class="rail-group" role="group" aria-label="{group}"><p class="rail-group-title" aria-hidden="true"><span>{group}</span></p>"#).expect("write to String");
         for &(path, name, item, glyph) in links {
             if !show(item) {
                 continue;
@@ -438,39 +599,65 @@ pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply
             };
             write!(
                 navigation,
-                r#"<a href="{path}"{current}>{}<span>{name}</span></a>"#,
+                r#"<a href="{path}" aria-label="{name}"{current}>{}<span>{name}</span></a>"#,
                 icon(glyph)
             )
             .expect("write to String");
         }
         navigation.push_str("</div>");
     }
-    write!(
-        layout,
-        r#"</header><dialog id="mobile-navigation" class="mobile-drawer" aria-label="Navigation PXE Tools">
+    let mut settings = SETTINGS_LINKS
+        .iter()
+        .filter(|(_, _, item)| show(*item))
+        .peekable();
+    if settings.peek().is_some() {
+        let current = SETTINGS_LINKS
+            .iter()
+            .any(|(_, _, item)| *item == section && show(*item));
+        let active = if current { " open data-active" } else { "" };
+        write!(
+            navigation,
+            r#"<details class="rail-settings"{active}><summary class="rail-settings-toggle" aria-label="Paramètres">{}<span>Paramètres</span>{}</summary><div class="rail-submenu">"#,
+            icon(SETTINGS_ICON), icon(CHEVRON),
+        )
+        .expect("write to String");
+        for &(path, name, item) in settings {
+            let current = if item == section {
+                r#" aria-current="page""#
+            } else {
+                ""
+            };
+            write!(navigation, r#"<a href="{path}"{current}>{name}</a>"#).expect("write to String");
+        }
+        navigation.push_str("</div></details>");
+    }
+    let mut layout = format!(
+        r##"<a class="skip-link" href="#main">Aller au contenu</a>
+<div class="workspace"><aside class="sidebar" data-sidebar>
+<a class="brand-link" href="{home}" aria-label="PXE Tools">{brand}</a>
+<nav class="rail" id="desktop-navigation" aria-label="Navigation principale">{navigation}</nav>
+<footer class="sidebar-footer"><button type="button" class="button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}<span class="sidebar-toggle-label">Replier le panneau</span></button></footer>
+</aside><div class="console-body">
+<header class="masthead"><a class="brand-link" href="{home}">{brand}</a><span class="masthead-label">Console d’administration</span>
+<div class="masthead-actions">{actions}<button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button></div></header>
+<dialog id="mobile-navigation" class="mobile-drawer" aria-label="Navigation PXE Tools">
 <div class="drawer-body"><div class="drawer-header">{brand}<form method="dialog"><button type="submit" class="button button--quiet drawer-close" aria-label="Fermer le menu" autofocus>{}</button></form></div>
-<nav class="rail" aria-label="Navigation principale">{navigation}</nav>"#,
-        icon(CLOSE)
-    )
-    .expect("write to String");
-    write!(
-        layout,
-        r#"</div></dialog><div class="workspace"><nav class="rail" aria-label="Navigation principale">{navigation}</nav><main id="main" class="console-main" tabindex="-1"><h1>"#
-    )
-    .expect("write to String");
+{drawer_profile}<nav class="rail" aria-label="Navigation principale">{navigation}</nav></div></dialog>
+<main id="main" class="console-main" tabindex="-1"><h1>"##,
+        icon(SIDEBAR),
+        icon(MENU),
+        icon(CLOSE),
+    );
     escape(&mut layout, title);
     layout.push_str("</h1>");
-    if show(ConsoleSection::Updates) && section != ConsoleSection::Updates {
-        layout.push_str(r#"<p data-update-notice role="status"><a href="/settings/updates" hidden>Une mise à jour de PXE Tools est disponible</a></p>"#);
-    }
     layout.push_str(content);
-    layout.push_str("</main></div>");
+    layout.push_str("</main></div></div>");
     document(
         "console",
         title,
         &layout,
         StatusCode::OK,
-        Some((NAVIGATION_SCRIPT, CONSOLE_POLICY.as_str())),
+        Some(script),
     )
 }
 
@@ -494,7 +681,7 @@ fn document(
     title: &str,
     layout: &str,
     status: StatusCode,
-    script: Option<(&str, &str)>,
+    script: Option<&PageScript>,
 ) -> Reply {
     let mut html = String::from(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8">
@@ -502,18 +689,15 @@ fn document(
     );
     escape(&mut html, title);
     let style_version = STYLE_VERSION.as_str();
+    let script = script.unwrap_or(&GUEST_SCRIPT);
+    let source = &script.source;
     write!(
         html,
-        r#" · PXE Tools</title><link rel="icon" type="image/svg+xml" href="{MARK}">
+        r#" · PXE Tools</title><meta name="color-scheme" content="light dark"><script>{source}</script>
+<link rel="icon" type="image/svg+xml" href="{MARK}">
 <link rel="stylesheet" href="/console-assets/style.css?v={style_version}"></head><body class="{class}">{layout}"#
     )
     .expect("write to String");
-    let policy = if let Some((source, policy)) = script {
-        write!(html, "<script>{source}</script>").expect("write to String");
-        policy
-    } else {
-        POLICY
-    };
     html.push_str("</body></html>");
     Response::builder()
         .status(status)
@@ -523,7 +707,7 @@ fn document(
         // browser form submissions checked by the console.
         .header(header::REFERRER_POLICY, "same-origin")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header("Content-Security-Policy", policy)
+        .header("Content-Security-Policy", &script.policy)
         .body(bytes(html))
         .expect("valid console page")
 }

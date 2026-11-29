@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """Prepare an approved media file in the root-owned PXE store."""
 from configparser import ConfigParser, Error as ConfigError
-from contextlib import closing
+from contextlib import ExitStack, closing
 import fcntl
 from http.client import HTTPException, HTTPSConnection
 import importlib.util
@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import socket
@@ -19,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlencode, urljoin, urlsplit
-from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 
@@ -34,6 +34,7 @@ def load(name, filename):
 
 native = load("native_media", "validate-native-runtime.py")
 windows = load("windows_media", "cache-windows-image.py")
+windows_netboot = load("windows_netboot", "windows-netboot.py")
 SHA256 = windows.SHA256
 CHUNK = 1024 * 1024
 MAX_MEDIA = 64 * 1024**3
@@ -45,10 +46,6 @@ RHEL_FILES = {".treeinfo", ".discinfo", "media.repo", "RPM-GPG-KEY-redhat-releas
 RHEL_PREFIXES = ("BaseOS/", "AppStream/")
 REDHAT_CDN_HOSTS = {"access.cdn.redhat.com", "cdn.redhat.com"}
 REDHAT_JSON_LIMIT = 64 * 1024
-WINDOWS_CDN = {"software.download.prss.microsoft.com"}
-WIMBOOT_URL = "https://github.com/ipxe/wimboot/releases/download/v2.9.0/wimboot"
-WIMBOOT_SHA = "5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3"
-WIMBOOT_HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 RHEL_BOOT = ("images/install.img", "images/pxeboot/vmlinuz", "images/pxeboot/initrd.img")
 
 
@@ -104,7 +101,7 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_pat
                 or parsed.hostname not in hosts or not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname)
                 or parsed.username is not None or parsed.password is not None
                 or parsed.port not in (None, 443) or parsed.fragment or "\\" in url
-                or (validate_path is not None and not validate_path(parsed.path))):
+                or validate_path is not None and not validate_path(parsed.path)):
             raise MediaError("L’hôte HTTPS de la source ou de sa redirection est refusé.")
         resource = parsed.path or "/"
         if parsed.query:
@@ -115,8 +112,6 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_pat
             if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
                 url = urljoin(url, response.getheader("Location"))
                 continue
-            if response.status in (401, 403, 404) and hosts == WINDOWS_CDN:
-                raise MediaError("Le lien Microsoft est expiré ou indisponible. Générez un nouveau lien.")
             if response.status != 200:
                 raise MediaError("La source HTTPS ne fournit pas le média demandé.")
             length = response.getheader("Content-Length")
@@ -198,6 +193,37 @@ def local_file(inbox, name):
             or info.st_mode & 0o022 or not 0 < info.st_size <= MAX_MEDIA):
         raise MediaError("Le média local doit être un fichier ordinaire protégé appartenant à root.")
     return source
+
+
+def claim_upload(directory, name, target):
+    if (not directory.is_absolute() or directory.name != "media-uploads"
+            or ".." in directory.parts or not re.fullmatch(r"upload-[0-9a-f]{32}", name)):
+        raise MediaError("Envoi de média invalide.")
+    web_uid = pwd.getpwnam("www-data").pw_uid
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    parent = os.open("/", flags)
+    try:
+        for part in directory.parts[1:]:
+            child = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+            info = os.fstat(parent)
+            if info.st_uid not in (0, web_uid) or info.st_mode & 0o022:
+                raise MediaError("Le dossier d’envoi n’est pas protégé.")
+        if info.st_uid != web_uid or stat.S_IMODE(info.st_mode) != 0o700:
+            raise MediaError("Le dossier d’envoi n’est pas privé.")
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as uploaded:
+            info = os.fstat(uploaded.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != web_uid or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= MAX_MEDIA):
+                raise MediaError("Le fichier envoyé n’est pas un média privé valide.")
+            with target.open("xb") as output:
+                copy_bounded(uploaded, output, MAX_MEDIA)
+        os.unlink(name, dir_fd=parent)
+        return target
+    finally:
+        os.close(parent)
 
 
 def rhel_members(iso):
@@ -346,146 +372,57 @@ def publish_winpe(archive, stage, cache, destination, bundle_sha):
     return f"Édition Windows {destination.name} prête dans la console."
 
 
-def windows_editions(image, stage):
-    xml = stage / "wim.xml"
-    subprocess.run(
-        ["wimlib-imagex", "info", image, f"--extract-xml={xml}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-    )
-    if not 0 < xml.stat().st_size <= 1024 * 1024:
-        raise MediaError("Les métadonnées de l’image Windows sont invalides.")
-    payload = xml.read_bytes()
-    if b"<!DOCTYPE" in payload.replace(b"\x00", b"").upper():
-        raise MediaError("Les métadonnées de l’image Windows sont invalides.")
-    try:
-        data = ElementTree.fromstring(payload)
-    except ElementTree.ParseError:
-        raise MediaError("Les métadonnées de l’image Windows sont illisibles.") from None
-    editions = {}
-    for item in data.findall("IMAGE"):
-        edition = item.findtext("WINDOWS/EDITIONID") or item.findtext("FLAGS")
-        if edition not in {"Core", "Professional"}:
-            continue
-        index = item.get("INDEX", "")
-        if (item.findtext("WINDOWS/ARCH") != "9" or not re.fullmatch(r"[1-9][0-9]{0,2}", index)
-                or int(index) > 128 or edition in editions or int(index) in editions.values()):
-            raise MediaError("Les éditions de l’image Windows x64 sont ambiguës.")
-        editions[edition] = int(index)
-    if not editions:
-        raise MediaError("Cette image ne contient aucune édition Windows Famille ou Pro x64.")
-    return [{"edition": edition, "index": editions[edition]}
-            for edition in ("Core", "Professional") if edition in editions]
-
-
-def prepare_official_windows(request, root, stage, cache, progress, local_iso=None):
-    sha = request["sha256"]
-    destination = directory(root, "media/windows") / sha
-    if destination.exists() or destination.is_symlink():
-        record = destination / "media.json"
-        if destination.is_symlink() or not record.is_file() or record.is_symlink():
-            raise MediaError("Le dossier de ce média Windows doit être vérifié.")
-        data = json.loads(record.read_text())
-        if data["iso_sha256"] != sha or data["language"] != request["profile"]:
-            raise MediaError("Le média Windows en cache ne correspond pas à la demande.")
-        image = data["install_image"]
-        if (image in {"install.wim", "install.esd"}
-                and all((destination / name).is_file() and not (destination / name).is_symlink()
-                        for name in ("boot.wim", "wimboot", image))):
-            return "Média Windows 11 déjà préparé dans le cache PXE."
-        raise MediaError("Le média Windows en cache est incomplet.")
-    source = local_iso
-    if source is None:
-        progress(15)
-        source = download(
-            request["source"], stage / "windows.iso", WINDOWS_CDN, progress,
-            validate_path=lambda path: path.startswith("/dbazure/") and path.endswith(".iso"),
-        )
-    progress(85)
-    if windows.fingerprint(source) != sha:
-        raise MediaError("L’ISO ne correspond pas à l’empreinte Microsoft de cette langue.")
-    progress(95)
-    if shutil.disk_usage(stage).free < source.stat().st_size:
-        raise MediaError("Espace insuffisant pour extraire les fichiers Windows.")
-    installation = windows.extract(source, sha, cache)
-    image = Path(installation["path"])
-    editions = windows_editions(image, stage)
-    prepared = stage / "windows"
-    prepared.mkdir()
-    listing = subprocess.check_output(["7z", "l", "-slt", source], text=True)
-    entries = [line.removeprefix("Path = ") for line in listing.splitlines()
-               if line.lower() == "path = sources/boot.wim"]
-    if len(entries) != 1:
-        raise MediaError("L’ISO ne contient pas de fichier WinPE unique.")
-    boot = prepared / "boot.wim"
-    with boot.open("xb") as output:
-        subprocess.run(["7z", "x", "-so", source, entries[0]], stdout=output, check=True)
-    with boot.open("rb") as stream:
-        if stream.read(8) != b"MSWIM\0\0\0":
-            raise MediaError("Le fichier de démarrage WinPE est invalide.")
-    loader = download(WIMBOOT_URL, prepared / "wimboot", WIMBOOT_HOSTS, limit=2 * 1024**2)
-    if windows.fingerprint(loader) != WIMBOOT_SHA:
-        raise MediaError("Le chargeur iPXE ne correspond pas à sa révision vérifiée.")
-    os.link(image, prepared / image.name)
-    boot.chmod(0o444)
-    loader.chmod(0o444)
-    record = {
-        "iso_sha256": sha,
-        "language": request["profile"],
-        "arch": "amd64",
-        "editions": editions,
-        "install_image": image.name,
-        "install_sha256": installation["install_sha256"],
-        "install_size": installation["size"],
-        "boot_sha256": windows.fingerprint(boot),
-    }
-    manifest = prepared / "media.json"
-    manifest.write_text(json.dumps(record) + "\n", encoding="utf-8")
-    manifest.chmod(0o444)
-    prepared.chmod(0o755)
-    prepared.rename(destination)
-    return "Windows 11 x64 préparé · WinPE partagé et éditions détectées."
-
-
-def prepare(request, root, progress):
+def prepare(request, root, progress, iso_storage=None, uploads=None):
     kind, sha, profile = request["kind"], request["sha256"], request["profile"]
     if kind == "proxmox":
         media = directory(root, "media")
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return load("proxmox_media", "proxmox-media.py").prepare(
-                request, root, download, windows.fingerprint, directory, MediaError,
+                request, root, download, windows.fingerprint, directory, MediaError, iso_storage,
             )
-    if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe", "windows-official")
+    if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
             or not SHA256.fullmatch(sha)
-            or (not re.fullmatch(r"[a-z0-9-]{1,40}", profile)
-                if kind in ("winpe", "windows-official") else profile != "")):
+            or (not re.fullmatch(r"[a-z0-9-]{1,40}", profile) if kind == "winpe" else profile != "")):
         raise MediaError("Le type, l’identifiant ou l’empreinte du média est invalide.")
     offline_token = request.get("redhat_token")
     if offline_token is not None and (kind != "rhel9" or request["remote"] or request["source"]
                                       or not re.fullmatch(r"[A-Za-z0-9._~-]{1,4096}", offline_token)):
         raise MediaError("Le jeton API Red Hat est invalide.")
     media = directory(root, "media")
-    inbox = directory(root, "media/inbox")
+    inbox = directory(root, "media/inbox") if iso_storage is None else directory(iso_storage, "inbox")
     inbox.chmod(0o700)
-    with (media / ".import-lock").open("a+b") as lock, tempfile.TemporaryDirectory(prefix=".prepare-", dir=media) as tmp:
+    with (media / ".import-lock").open("a+b") as lock, ExitStack() as temporary:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        stage = Path(tmp)
+        stage = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix=".prepare-", dir=media)))
+        uploaded = request.get("uploaded", False)
+        source = None
+        if uploaded:
+            if uploads is None or kind == "rhel9" or offline_token is not None or request["remote"]:
+                raise MediaError("Envoi de média invalide.")
+            workspace = stage if iso_storage is None else Path(temporary.enter_context(
+                tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
+            ))
+            source = claim_upload(uploads, request["source"], workspace / "uploaded-media")
+            if kind == "windows-iso":
+                progress(85)
+            if windows.fingerprint(source) != sha:
+                raise MediaError("Le fichier envoyé diffère de l’empreinte enregistrée. Importez-le de nouveau.")
         cache = directory(root, "media/windows-cache")
-        if kind == "windows-official":
-            if profile not in {"fr-fr", "en-us", "en-gb"}:
-                raise MediaError("La sélection du média officiel Windows est invalide.")
-            local_iso = None
-            if not request["remote"]:
-                if not request["source"].lower().endswith(".iso"):
-                    raise MediaError("Sélectionnez un fichier ISO dans le dossier privé.")
-                local_iso = local_file(inbox, request["source"])
-            return prepare_official_windows(request, root, stage, cache, progress, local_iso)
         rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" else None
         if rhel is not None and (rhel / ".pxe-media.json").is_file():
             return "DVD RHEL déjà préparé dans le cache PXE."
-        if kind == "windows-iso" and (cache / f"iso-{sha}.json").is_file():
-            data = windows.extract(None, sha, cache)
-            return f"Image Windows déjà en cache · {data['install_image']} · SHA-256 {data['install_sha256']}"
+        windows_stock = directory(root, "media/windows") / sha if kind == "windows-iso" else None
+        no_winpe = cache / f"iso-{sha}.no-winpe"
+        if windows_stock is not None:
+            if windows_netboot.ready(windows_stock, sha):
+                windows_netboot.prepare_ipxe(
+                    directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
+                )
+                return "Média Windows x64 déjà prêt · WinPE partagé et éditions détectées."
+            if no_winpe.is_file():
+                data = windows.extract(None, sha, cache)
+                return f"Image Windows déjà en cache · {data['install_image']} · SHA-256 {data['install_sha256']}"
         name = {"windows-wim": "install.wim", "windows-esd": "install.esd"}.get(kind)
         if name and (cache / sha / name).is_file() and windows.fingerprint(cache / sha / name) == sha:
             return f"Image Windows déjà en cache · {name} · SHA-256 {sha}"
@@ -495,18 +432,34 @@ def prepare(request, root, progress):
             if marker.is_file() and marker.read_text(encoding="ascii").strip() == sha:
                 return f"Édition Windows {profile} déjà prête."
             raise MediaError("Cet identifiant Windows est déjà utilisé. Choisissez un autre identifiant.")
+        download_stage = stage
+        if iso_storage is not None and (offline_token is not None or request["remote"]):
+            download_stage = Path(temporary.enter_context(
+                tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
+            ))
         if offline_token is not None:
             progress(10)
             url = redhat_download_url(sha, offline_token)
             progress(15)
-            source = download(url, stage / "download", REDHAT_CDN_HOSTS, progress)
+            source = download(url, download_stage / "download", REDHAT_CDN_HOSTS, progress)
             progress(85)
         elif request["remote"]:
             hosts = {host.strip().lower() for host in os.environ.get("PXE_MEDIA_DOWNLOAD_HOSTS", "").split(",")}
-            source = download(request["source"], stage / "download", hosts)
-        else:
+            url = request["source"]
+            official = kind == "windows-iso" and urlsplit(url).hostname in windows_netboot.MICROSOFT_ISO_HOSTS
+            if windows_stock is not None:
+                progress(15)
+            source = download(
+                url, download_stage / "download",
+                windows_netboot.MICROSOFT_ISO_HOSTS if official else hosts,
+                progress if windows_stock is not None else None,
+                validate_path=windows_netboot.microsoft_iso_path if official else None,
+            )
+        elif source is None:
             source = local_file(inbox, request["source"])
-        if windows.fingerprint(source) != sha:
+        if windows_stock is not None and not uploaded:
+            progress(85)
+        if not uploaded and windows.fingerprint(source) != sha:
             raise MediaError("L’empreinte SHA-256 ne correspond pas au média fourni.")
         if rhel is not None:
             if offline_token is not None:
@@ -514,9 +467,19 @@ def prepare(request, root, progress):
             return prepare_rhel(source, stage, rhel)
         if profile_path is not None:
             return publish_winpe(source, stage, cache, profile_path, sha)
-        if kind == "windows-iso":
+        if windows_stock is not None:
+            progress(95)
             data = windows.extract(source, sha, cache)
-            return f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']}"
+            result = windows_netboot.prepare(
+                source, data, stage, windows_stock, download, windows.fingerprint, MediaError,
+            )
+            if result is not None:
+                windows_netboot.prepare_ipxe(
+                    directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
+                )
+                return result
+            no_winpe.touch()
+            return f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']} · Aucun WinPE dans l’ISO."
         assert name is not None
         prepare_image(source, stage, cache, name, sha)
         return f"Image Windows préparée · {name} · SHA-256 {sha}"
@@ -526,9 +489,13 @@ if __name__ == "__main__":
     try:
         if os.geteuid() != 0:
             raise MediaError("La préparation doit être exécutée par le worker PXE Tools.")
+        iso_storage = os.environ.get("PXE_ISO_STORAGE_PATH")
+        uploads = os.environ.get("PXE_MEDIA_UPLOAD_DIR")
         print(prepare(
             json.loads(sys.stdin.buffer.read(16384)), Path(os.environ["HTTP_ROOT"]),
             lambda percent: print(f"progress:{percent}", flush=True),
+            Path(iso_storage) if iso_storage else None,
+            Path(uploads) if uploads else None,
         ))
     except MediaError as error:
         print(error)

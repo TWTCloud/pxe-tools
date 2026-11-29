@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """Prepare verified upstream Proxmox VE media with the vendor's assistant."""
 
+from contextlib import ExitStack
 from ipaddress import IPv4Address
 import json
 import os
@@ -9,6 +10,8 @@ import platform
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+
+from retained_iso import RECORD, retain, volume_path
 
 VERSION = "9.2-1"
 ASSISTANT = "9.2.13"
@@ -22,7 +25,7 @@ ASSISTANT_HASH = {
 }
 
 
-def prepare(request, root, download, fingerprint, directory, error):
+def prepare(request, root, download, fingerprint, directory, error, iso_storage=None):
     arch = request["source"]
     address, port, pin = request["profile"].split(":")
     ip = IPv4Address(address)
@@ -37,23 +40,36 @@ def prepare(request, root, download, fingerprint, directory, error):
     target = parent / arch
     marker = target / ".managed-answer"
     metadata = json.dumps({"pin": pin, "authority": f"{ip}:{port}"}, sort_keys=True)
+    identity = ("proxmox", VERSION, arch)
+    cached_iso = (target / "source.iso" if iso_storage is None
+                  else volume_path(iso_storage, identity, directory))
     if target.is_dir() and not target.is_symlink():
+        record = target / RECORD
+        on_selected_volume = (not record.exists() and not record.is_symlink() if iso_storage is None
+                              else record.is_file() and not record.is_symlink()
+                              and record.read_bytes() == os.fsencode(iso_storage) + b"\n")
         if (marker.is_file() and not marker.is_symlink() and marker.read_text() == metadata
-                and all((target / name).is_file() and (target / name).stat().st_size
-                        for name in ("linux", "initrd.gz", "source.iso"))):
+                and on_selected_volume
+                and all(asset.is_file() and not asset.is_symlink() and asset.stat().st_size
+                        for asset in (target / "linux", target / "initrd.gz", cached_iso))):
             return f"Proxmox VE {VERSION} {arch} est déjà prêt."
         # Do not overwrite externally prepared media under the same version and architecture.
         if not marker.is_file() or marker.is_symlink():
             raise error("Ce média Proxmox existe déjà. Retirez le média préparé manuellement avant de réessayer.")
     expected_size = 8 * 1024**3
-    if shutil.disk_usage(parent).free < expected_size:
+    if shutil.disk_usage(parent if iso_storage is None else iso_storage).free < expected_size:
         raise error("Prévoyez au moins 8 Gio libres pour préparer l’installateur Proxmox.")
     # Stage privately on the same filesystem as the serving tree.
-    with TemporaryDirectory(prefix=".proxmox-", dir=parent) as temporary:
-        stage = Path(temporary)
+    with ExitStack() as temporary:
+        stage = Path(temporary.enter_context(TemporaryDirectory(prefix=".proxmox-", dir=parent)))
+        download_stage = stage
+        if iso_storage is not None:
+            download_stage = Path(temporary.enter_context(
+                TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
+            ))
         iso_name = f"proxmox-ve_{VERSION}{'-arm64' if arch == 'arm64' else ''}.iso"
         iso = download("https://enterprise.proxmox.com/iso/" + iso_name,
-                       stage / iso_name, {"enterprise.proxmox.com"})
+                       download_stage / iso_name, {"enterprise.proxmox.com"})
         if fingerprint(iso) != ISO_HASH[arch]:
             raise error("L’empreinte de l’ISO Proxmox diffère de celle publiée par l’éditeur.")
         pkg = f"proxmox-auto-install-assistant_{ASSISTANT}_{host_arch}.deb"
@@ -65,7 +81,7 @@ def prepare(request, root, download, fingerprint, directory, error):
             raise error("L’empreinte de l’assistant Proxmox est invalide.")
         extract = stage / "assistant"
         subprocess.run(["dpkg-deb", "-x", package, extract], check=True, capture_output=True)
-        output = stage / "output"
+        output = download_stage / "output"
         output.mkdir()
         subprocess.run([
             extract / "usr/bin/proxmox-auto-install-assistant", "prepare-iso", iso,
@@ -75,17 +91,26 @@ def prepare(request, root, download, fingerprint, directory, error):
         prepared = list(output.glob("*.iso"))
         if len(prepared) != 1:
             raise error("L’assistant Proxmox a produit un média incomplet.")
+        publication = output if iso_storage is None else stage / "publication"
+        publication.mkdir(exist_ok=True)
         for original, name in [(output / "vmlinuz", "linux"), (output / "initrd.img", "initrd.gz"),
                                (prepared[0], "source.iso")]:
             if not original.is_file() or original.is_symlink() or not original.stat().st_size:
                 raise error("L’assistant Proxmox a produit un fichier de démarrage invalide.")
-            original.rename(output / name)
-            (output / name).chmod(0o444)
-        (output / ".managed-answer").write_text(metadata)
+            if name == "source.iso" and iso_storage is not None:
+                continue
+            if publication == output:
+                original.rename(publication / name)
+            else:
+                shutil.copyfile(original, publication / name)
+            (publication / name).chmod(0o444)
+        (publication / ".managed-answer").write_text(metadata)
+        if iso_storage is not None:
+            retain(prepared[0], iso_storage, identity, publication / RECORD, directory)
         if target.exists():
             target.rename(stage / "previous")
         try:
-            output.rename(target)
+            publication.rename(target)
         except OSError:
             if (stage / "previous").exists():
                 (stage / "previous").rename(target)

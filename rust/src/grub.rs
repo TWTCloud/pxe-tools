@@ -7,12 +7,12 @@ use serde_json::{json, Value};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 
-const DISCOVERY: &str = include_str!(concat!(env!("OUT_DIR"), "/grub-discovery.cfg"));
-const INSTALL: &str = include_str!(concat!(env!("OUT_DIR"), "/grub-install.cfg"));
-const LOCAL: &str = include_str!(concat!(env!("OUT_DIR"), "/grub-local.cfg"));
-const RESCUE: &str = include_str!(concat!(env!("OUT_DIR"), "/grub-rescue.cfg"));
-const DISK_TEST: &str = include_str!(concat!(env!("OUT_DIR"), "/grub-disktest.cfg"));
-const WIPE: &str = include_str!(concat!(env!("OUT_DIR"), "/grub-wipe.cfg"));
+const DISCOVERY: &str = include_str!("../assets/pxe/grub-discovery.cfg").trim_ascii_end();
+const INSTALL: &str = include_str!("../assets/pxe/grub-install.cfg").trim_ascii_end();
+const LOCAL: &str = include_str!("../assets/pxe/grub-local.cfg").trim_ascii_end();
+const RESCUE: &str = include_str!("../assets/pxe/grub-rescue.cfg").trim_ascii_end();
+const DISK_TEST: &str = include_str!("../assets/pxe/grub-disktest.cfg").trim_ascii_end();
+const WIPE: &str = include_str!("../assets/pxe/grub-wipe.cfg").trim_ascii_end();
 
 struct Machine {
     mac: String,
@@ -32,8 +32,11 @@ pub fn serve(
     peer: Option<IpAddr>,
     raw_mac: &str,
     boot_arch: &str,
+    link: Option<&crate::boot_networks::Network>,
 ) -> rusqlite::Result<HttpResponse> {
-    let Some((network, mask)) = parse_subnet(&setting(db, "pxe_subnet")?) else {
+    let Some((network, mask)) = parse_subnet(
+        &link.map_or_else(|| setting(db, "pxe_subnet"), |item| Ok(item.subnet.clone()))?,
+    ) else {
         return Ok(reply(
             503,
             "# PXE network configuration missing or invalid\n",
@@ -44,7 +47,13 @@ pub fn serve(
     else {
         return Ok(reply(403, "# accès refusé : hôte hors subnet PXE\n"));
     };
-    let Ok(server) = setting(db, "pxe_ip")?.parse::<Ipv4Addr>() else {
+    let Ok(server) = link
+        .map_or_else(
+            || setting(db, "pxe_ip"),
+            |item| Ok(item.address.to_string()),
+        )?
+        .parse::<Ipv4Addr>()
+    else {
         return Ok(reply(503, "# PXE address unavailable\n"));
     };
     let mac = normalize_mac(raw_mac).or_else(|| arp_mac(peer));
@@ -182,6 +191,11 @@ pub fn serve(
     };
     let proto = if proto == "tftp" { "tftp" } else { "http" };
     let mut body = format!("set timeout=3\nset default=0\nset net_default_server={server}\n\n");
+    if let Some(service) = crate::alpine::grub(server, arch, menu, proto, &signal(menu), kernel) {
+        body.push_str(&service);
+        tx.commit()?;
+        return Ok(reply(200, &body));
+    }
     let linux = machine.as_ref().and_then(|machine| {
         serde_json::from_str::<Value>(machine.config.as_deref().unwrap_or_default())
             .ok()
@@ -203,6 +217,16 @@ pub fn serve(
             .and_then(|m| normalize_mac(&m.mac))
             .unwrap_or_default();
         let distro = machine.and_then(machine_codename).unwrap_or(default_distro);
+        let install_image = machine
+            .filter(|_| selected == "install")
+            .and_then(|machine| {
+                let config: Value = serde_json::from_str(machine.config.as_deref()?).ok()?;
+                config["version_full"].as_str()
+                    .filter(|version| version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        && crate::images::safe_netboot_component(version))
+                    .map(|version| format!("debian/{version}"))
+            })
+            .unwrap_or_else(|| distro.to_owned());
         template
             .replace("\\$", "$")
             .replace(
@@ -218,6 +242,7 @@ pub fn serve(
             .replace("$hostname", hostname)
             .replace("$default_distro", default_distro)
             .replace("$distro", distro)
+            .replace("$install_image", &install_image)
             .replace("$default_arch", arch)
             .replace("$proto", proto)
             .replace(
@@ -309,7 +334,7 @@ fn codename(raw: &str) -> Option<&'static str> {
 fn machine_codename(machine: &Machine) -> Option<&'static str> {
     let config: Value =
         serde_json::from_str(machine.config.as_deref().unwrap_or_default()).unwrap_or_default();
-    let name = machine.codename.as_deref().or(config["codename"].as_str());
+    let name = config["codename"].as_str().filter(|name| !name.trim().is_empty()).or(machine.codename.as_deref());
     name.and_then(|name| codename(&name.trim().to_ascii_lowercase()))
         .or_else(
             || match config["version_full"].as_str()?.split('.').next()? {

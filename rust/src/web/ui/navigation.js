@@ -1,4 +1,88 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+
+(() => {
+const root = document.documentElement;
+const sidebarPreference = 'pxe-sidebar-compact';
+const sidebarNavigation = 'pxe-sidebar-navigation';
+const desktop = matchMedia('(min-width: 921px) and (hover: hover)');
+// Apply the stored preference before layout, including when following a sidebar link.
+try {
+  root.toggleAttribute('data-sidebar-compact', localStorage.getItem(sidebarPreference) === '1');
+} catch { /* Open by default. */ }
+try {
+  const previous = sessionStorage.getItem(sidebarNavigation);
+  if (previous !== null) sessionStorage.removeItem(sidebarNavigation);
+  const navigation = JSON.parse(previous);
+  const age = Date.now() - navigation?.at;
+  if (root.hasAttribute('data-sidebar-compact') && desktop.matches
+      && navigation?.target === location.pathname + location.search && age >= 0 && age < 10_000) {
+    root.setAttribute('data-sidebar-peek', '');
+  }
+} catch { /* Optional state. */ }
+
+document.addEventListener('DOMContentLoaded', () => {
+(() => {
+  const form = document.querySelector('[data-media-upload]');
+  if (!form) return;
+  const button = form.querySelector('button[type="submit"]');
+  const status = form.querySelector('[data-media-upload-status]');
+  const progress = form.querySelector('progress');
+  button.disabled = false;
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const data = new FormData(form);
+    const file = data.get('file');
+    if (!file?.size) return;
+    const url = new URL(form.getAttribute('action'), location.href);
+    for (const name of ['kind', 'profile', 'sha256']) {
+      if (data.get(name)) url.searchParams.set(name, data.get(name));
+    }
+    const finish = message => {
+      status.textContent = message;
+      progress.hidden = true;
+      button.disabled = false;
+    };
+    button.disabled = true;
+    progress.value = 0;
+    progress.hidden = false;
+    status.textContent = 'Envoi du fichier…';
+    const upload = new XMLHttpRequest();
+    upload.open('POST', url);
+    upload.setRequestHeader('Content-Type', 'application/octet-stream');
+    upload.setRequestHeader('Accept', 'application/json');
+    upload.upload.addEventListener('progress', ({lengthComputable, loaded, total}) => {
+      if (lengthComputable) {
+        progress.value = Math.floor(100 * loaded / total);
+      }
+    });
+    upload.upload.addEventListener('load', () => {
+      status.textContent = 'Fichier envoyé. Enregistrement de la tâche…';
+    });
+    upload.addEventListener('load', () => {
+      if (upload.status === 201) {
+        try {
+          const {job} = JSON.parse(upload.responseText);
+          if (/^\/jobs\/[1-9][0-9]*$/.test(job)) {
+            const link = document.createElement('a');
+            link.href = job;
+            link.textContent = 'Suivre la préparation';
+            finish('Import envoyé au worker.');
+            status.append(' ', link);
+            form.reset();
+            return;
+          }
+        } catch { /* Report the unexpected response below. */ }
+      }
+      const text = (upload.getResponseHeader('Content-Type') || '').startsWith('text/plain')
+        ? upload.responseText.trim().slice(0, 300) : '';
+      finish(text || 'Le fichier n’a pas pu être importé. Vérifiez votre session et réessayez.');
+    });
+    upload.addEventListener('error', () => finish('Connexion interrompue. Réessayez l’envoi du fichier.'));
+    upload.send(file);
+  });
+})();
+
 (() => {
   const drawer = document.getElementById('mobile-navigation');
   const trigger = document.querySelector('.mobile-toggle');
@@ -13,10 +97,7 @@
     trigger.setAttribute('aria-expanded', 'false');
   });
   drawer.addEventListener('click', event => {
-    if (event.target === drawer) drawer.close();
-  });
-  drawer.querySelector('nav').addEventListener('click', event => {
-    if (event.target.closest('a')) drawer.close();
+    if (event.target === drawer || event.target.closest('a')) drawer.close();
   });
   compact.addEventListener('change', () => {
     if (!compact.matches && drawer.open) drawer.close();
@@ -25,12 +106,114 @@
 })();
 
 (() => {
-  const menus = document.querySelectorAll('.profile-menu');
+  const sidebar = document.querySelector('[data-sidebar]');
+  const toggle = sidebar?.querySelector('[data-sidebar-toggle]');
+  if (!toggle) return;
+  const footer = toggle.parentElement;
+  const label = toggle.querySelector('.sidebar-toggle-label');
+  let compact = root.hasAttribute('data-sidebar-compact');
+  let peek = root.hasAttribute('data-sidebar-peek');
+  let suppress = false;
+
+  function apply() {
+    root.toggleAttribute('data-sidebar-compact', compact);
+    root.toggleAttribute('data-sidebar-peek', compact && peek);
+    const text = compact ? 'Déplier le panneau' : 'Replier le panneau';
+    label.textContent = text;
+    toggle.title = text;
+    toggle.setAttribute('aria-label', text);
+    toggle.setAttribute('aria-expanded', String(!compact || peek));
+  }
+
+  apply();
+  document.documentElement.classList.add('sidebar-enabled');
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.documentElement.classList.add('sidebar-motion');
+  }));
+  toggle.addEventListener('click', () => {
+    suppress = sidebar.matches(':hover');
+    peek = false;
+    compact = !compact;
+    try { localStorage.setItem(sidebarPreference, compact ? '1' : '0'); } catch { /* Apply for this page. */ }
+    apply();
+  });
+  const openOnHover = event => {
+    if (!compact || peek || suppress || !desktop.matches || event.pointerType === 'touch'
+        || event.clientY >= footer.getBoundingClientRect().top) return;
+    peek = true;
+    apply();
+  };
+  function closePeek() {
+    suppress = false;
+    if (!peek) return;
+    peek = false;
+    apply();
+  }
+  // Desktop links load a new page. Carry a pointer preview to that destination once.
+  sidebar.addEventListener('click', event => {
+    if (!compact || !peek || !desktop.matches || !event.detail || event.defaultPrevented
+        || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest('a[href]');
+    if (!link || link.origin !== location.origin || link.target || link.hasAttribute('download')) return;
+    const target = link.pathname + link.search;
+    if (target === location.pathname + location.search) return;
+    try { sessionStorage.setItem(sidebarNavigation, JSON.stringify({ target, at: Date.now() })); } catch { /* Links still navigate normally. */ }
+  });
+  sidebar.addEventListener('pointerenter', openOnHover);
+  sidebar.addEventListener('pointermove', openOnHover);
+  sidebar.addEventListener('pointerleave', event => {
+    if (event.pointerType === 'touch') return;
+    if (event.relatedTarget) clearNavigation();
+    closePeek();
+  });
+  sidebar.querySelector('.rail-settings-toggle')?.addEventListener('click', () => {
+    if (compact && !peek && !desktop.matches) {
+      peek = true;
+      apply();
+    }
+  });
+  document.addEventListener('focusout', event => {
+    if (peek && !desktop.matches && sidebar.contains(event.target) && !sidebar.contains(event.relatedTarget)) {
+      closePeek();
+    }
+  });
+  const closeOutside = event => {
+    if (peek && !sidebar.contains(event.target)) {
+      clearNavigation();
+      closePeek();
+    }
+  };
+  function clearNavigation() {
+    try { sessionStorage.removeItem(sidebarNavigation); } catch { /* Optional state. */ }
+  }
+  // A new document may not receive pointerleave before its first mouse movement.
+  document.addEventListener('pointermove', closeOutside);
+  document.addEventListener('pointerdown', closeOutside);
+  window.addEventListener('blur', closePeek);
+  desktop.addEventListener('change', closePeek);
+  window.addEventListener('storage', event => {
+    if (event.key !== sidebarPreference && event.key !== null) return;
+    compact = event.newValue === '1';
+    closePeek();
+    apply();
+  });
+})();
+
+(() => {
+  const menus = document.querySelectorAll('.profile-menu, .drawer-account');
   for (const menu of menus) {
+    const appearance = menu.querySelector('.profile-appearance');
+    menu.addEventListener('toggle', () => { if (!menu.open) appearance.open = false; });
     menu.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !menu.open) return;
+      // Let Escape close the mobile drawer when focus is outside the profile.
       event.preventDefault();
       event.stopPropagation();
+      if (appearance.open && appearance.contains(event.target)) {
+        appearance.open = false;
+        appearance.querySelector('summary').focus();
+        return;
+      }
       menu.open = false;
       menu.querySelector('summary').focus();
     });
@@ -40,84 +223,477 @@
   }
   document.addEventListener('pointerdown', event => {
     for (const menu of menus) {
-      if (!menu.contains(event.target)) menu.open = false;
+      if (menu.classList.contains('profile-menu') && !menu.contains(event.target)) menu.open = false;
     }
   });
 })();
 
 (() => {
-  const notice = document.querySelector('[data-update-notice] a');
+  for (const fields of document.querySelectorAll('[data-account-rights]')) {
+    const form = fields.form;
+    const admin = form.elements.namedItem('admin');
+    const scopes = Array.from(fields.querySelectorAll('input[name="scope"]'));
+    const initial = scopes.map(scope => admin.defaultChecked
+      ? scope.hasAttribute('data-assigned') : scope.defaultChecked);
+    let assigned = initial;
+
+    function applyRole() {
+      if (admin.checked && !fields.disabled) assigned = scopes.map(scope => scope.checked);
+      fields.disabled = admin.checked;
+      scopes.forEach((scope, index) => { scope.checked = admin.checked || assigned[index]; });
+    }
+
+    applyRole();
+    admin.addEventListener('change', applyRole);
+    form.addEventListener('reset', () => {
+      queueMicrotask(() => {
+        assigned = initial;
+        fields.disabled = admin.defaultChecked;
+        applyRole();
+      });
+    });
+  }
+})();
+
+(() => {
+  for (const trigger of document.querySelectorAll('[data-account-open]')) {
+    const dialog = document.getElementById(trigger.hash.slice(1));
+    if (typeof dialog?.showModal !== 'function') continue;
+    const form = dialog.querySelector('form');
+    const body = dialog.querySelector('.account-dialog-body');
+    const cancel = dialog.querySelector('[data-account-close]');
+    const submit = form.querySelector('button[type="submit"]');
+    const error = form.querySelector('.account-dialog-error');
+    const submitLabel = submit.textContent;
+
+    trigger.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      dialog.showModal();
+    });
+    cancel.addEventListener('click', event => {
+      if (!dialog.open) return;
+      event.preventDefault();
+      if (!submit.disabled) dialog.close();
+    });
+    dialog.addEventListener('cancel', event => {
+      if (submit.disabled) event.preventDefault();
+    });
+    dialog.addEventListener('close', () => {
+      form.reset();
+      error.hidden = true;
+      body.scrollTop = 0;
+    });
+    form.addEventListener('submit', async event => {
+      if (!dialog.open) return;
+      event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = true;
+      submit.textContent = 'Enregistrement…';
+      error.hidden = true;
+      let message = 'Impossible d’enregistrer le compte. Réessayez.';
+      try {
+        const response = await fetch(form.getAttribute('action'), {
+          method: 'POST',
+          body: new URLSearchParams(new FormData(form)),
+        });
+        if (response.redirected) {
+          location.reload();
+          return;
+        }
+        if (response.status === 422 || response.status === 409) {
+          message = (await response.text()).trim() || message;
+        } else if (response.status === 401 || response.status === 403) {
+          message = 'Accès refusé. Vérifiez votre connexion et vos droits.';
+        }
+      } catch {
+        // Keep the form open so it can be submitted again.
+      }
+      submit.disabled = false;
+      submit.textContent = submitLabel;
+      error.textContent = message;
+      error.hidden = false;
+      error.focus();
+    });
+  }
+})();
+
+(() => {
+  const menu = document.querySelector('[data-notifications]');
+  if (!menu) return;
+  const trigger = menu.querySelector('[data-notification-bell]');
+  const panel = menu.querySelector('dialog');
+  const refreshButton = menu.querySelector('[data-notification-refresh]');
+  const count = menu.querySelector('[data-notification-count]');
+  const status = menu.querySelector('[data-notification-status]');
+  const list = menu.querySelector('[data-notification-list]');
+  const read = menu.querySelector('[data-notification-read]');
+  const filters = menu.querySelectorAll('[data-notification-filter]');
+  const markIcons = menu.querySelector('[data-notification-mark-icons]').content;
+  const announcement = document.querySelector('[data-notification-announcement]');
+  const key = 'pxe-notifications:' + menu.dataset.account;
+  const date = new Intl.DateTimeFormat('fr', { dateStyle: 'short', timeStyle: 'short' });
+  let entries = [];
+  let snapshot = '';
+  let loading = false;
+  let expired = false;
+  let error = '';
+  let filter = 'all';
+  let seen = loadSeen() ?? new Set();
+  let canStore = true;
+
+  function loadSeen() {
+    try {
+      const values = JSON.parse(localStorage.getItem(key));
+      return new Set(Array.isArray(values) ? values.slice(-100) : []);
+    } catch {
+      return null;
+    }
+  }
+
+  function update() {
+    const pending = entries.filter(entry => !seen.has(entry.key)).length;
+    const active = document.activeElement;
+    let focusWasHidden = false;
+    for (const row of list.children) {
+      const marked = seen.has(row.dataset.key);
+      row.classList.toggle('is-unread', !marked);
+      row.hidden = filter === 'unread' && marked;
+      focusWasHidden ||= row.hidden && row.contains(active);
+      const mark = row.querySelector('[data-notification-mark]');
+      const action = marked ? 'Marquer comme non lue' : 'Marquer comme lue';
+      mark.setAttribute('aria-label', action);
+      mark.title = action;
+      mark.children[0].toggleAttribute('hidden', marked);
+      mark.children[1].toggleAttribute('hidden', !marked);
+    }
+    for (const button of filters) {
+      button.setAttribute('aria-pressed', String(button.dataset.notificationFilter === filter));
+    }
+    const label = pending > 1 ? `${pending} notifications non lues` : '1 notification non lue';
+    const message = pending ? label : '';
+    if (announcement.textContent !== message) announcement.textContent = message;
+    trigger.setAttribute('aria-label', pending ? 'Notifications, ' + label : 'Notifications');
+    count.textContent = pending;
+    count.hidden = !pending;
+    read.disabled = !pending;
+    if (panel.open && (focusWasHidden || (active === read && read.disabled))) {
+      menu.querySelector('[data-notification-filter][aria-pressed="true"]').focus({ preventScroll: true });
+    }
+    const visible = filter === 'all' ? entries.length : pending;
+    let feedback = error;
+    if (!feedback && !snapshot) feedback = 'Chargement des notifications…';
+    if (!feedback && !visible) {
+      feedback = filter === 'unread' ? 'Aucune notification non lue.' : 'Aucune notification récente.';
+    }
+    if (status.textContent !== feedback) status.textContent = feedback;
+    status.hidden = !feedback;
+  }
+
+  function render(items) {
+    const version = JSON.stringify(items);
+    if (version === snapshot) {
+      update();
+      return;
+    }
+    snapshot = version;
+    entries = items;
+    const active = document.activeElement;
+    const focused = list.contains(active) ? active.closest('li')?.dataset.key : null;
+    let focusedRow;
+    list.replaceChildren(...items.map(entry => {
+      const row = document.createElement('li');
+      row.dataset.key = entry.key;
+      row.className = 'notification-row notification-row--' + entry.tone;
+      const body = document.createElement('div');
+      body.className = 'notification-row-content';
+      const heading = document.createElement('div');
+      heading.className = 'notification-row-heading';
+      const link = document.createElement('a');
+      link.className = 'notification-title';
+      link.href = entry.href;
+      link.textContent = entry.title;
+      heading.append(link);
+      if (entry.at !== null) {
+        const timestamp = new Date(entry.at * 1000);
+        const time = document.createElement('time');
+        time.dateTime = timestamp.toISOString();
+        time.textContent = date.format(timestamp);
+        heading.append(time);
+      }
+      const detail = document.createElement('p');
+      detail.textContent = entry.detail;
+      detail.hidden = !entry.detail;
+      const mark = document.createElement('button');
+      mark.type = 'button';
+      mark.className = 'button button--quiet notification-mark';
+      mark.dataset.notificationMark = '';
+      mark.append(markIcons.cloneNode(true));
+      body.append(heading, detail);
+      row.append(body, mark);
+      if (entry.key === focused) focusedRow = row;
+      return row;
+    }));
+    update();
+    if (focused && panel.open) {
+      const row = focusedRow?.hidden ? null : focusedRow;
+      const target = (active.matches('button') && row?.querySelector('button')) ||
+        row?.querySelector('a') || menu.querySelector('[data-notification-filter][aria-pressed="true"]');
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  async function refresh() {
+    if (loading || expired || document.hidden) return;
+    loading = true;
+    refreshButton.disabled = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(menu.dataset.notifications, {
+        headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller.signal,
+      });
+      expired = response.redirected || [401, 403].includes(response.status);
+      if (!response.ok || expired) throw new Error();
+      error = '';
+      render(await response.json());
+    } catch {
+      error = expired ? 'Reconnectez-vous pour recevoir les notifications.' : 'Notifications indisponibles. Un nouvel essai aura lieu automatiquement.';
+      if (expired) render([]);
+      else update();
+    } finally {
+      clearTimeout(timeout);
+      loading = false;
+      refreshButton.disabled = expired;
+    }
+  }
+
+  function setRead(keys, marked) {
+    if (canStore) seen = loadSeen() ?? seen;
+    for (const key of keys) {
+      seen.delete(key);
+      if (marked) seen.add(key);
+    }
+    seen = new Set([...seen].slice(-100));
+    if (canStore) {
+      try { localStorage.setItem(key, JSON.stringify([...seen])); } catch { canStore = false; }
+    }
+    update();
+  }
+
+  for (const button of filters) {
+    button.addEventListener('click', () => {
+      filter = button.dataset.notificationFilter;
+      update();
+    });
+  }
+  read.addEventListener('click', () => setRead(entries.map(entry => entry.key), true));
+  list.addEventListener('click', event => {
+    const row = event.target.closest('[data-notification-mark]')?.closest('li');
+    if (row) setRead([row.dataset.key], row.classList.contains('is-unread'));
+  });
+  window.addEventListener('storage', event => {
+    if (canStore && (event.key === key || event.key === null)) {
+      seen = loadSeen() ?? seen;
+      update();
+    }
+  });
+  if (typeof panel.showModal !== 'function') return;
+  trigger.disabled = false;
+  trigger.addEventListener('click', () => {
+    panel.showModal();
+    trigger.setAttribute('aria-expanded', 'true');
+    refresh();
+  });
+  panel.addEventListener('close', () => {
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.focus({ preventScroll: true });
+  });
+  refreshButton.addEventListener('click', refresh);
+  document.addEventListener('visibilitychange', refresh);
+  setInterval(refresh, 15_000);
+  refresh();
+
+  if (menu.hasAttribute('data-check-updates') && !document.querySelector('[data-update-phase]')) {
+    const checkUpdates = () => {
+      if (expired || document.hidden) return;
+      fetch('/settings/updates', {
+        method: 'POST', headers: { Accept: 'application/json' },
+        body: new URLSearchParams({ action: 'auto' }), cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => {});
+    };
+    checkUpdates();
+    setInterval(checkUpdates, 15 * 60_000);
+  }
+})();
+
+(() => {
   const panel = document.querySelector('[data-update-phase]');
-  if (!notice && !panel) return;
-  const pending = ['queued', 'checking', 'install_queued', 'installing'];
+  if (!panel) return;
+  const pending = phase => ['queued', 'checking', 'install_queued', 'installing', 'reboot_queued', 'rebooting'].includes(phase);
   const route = '/settings/updates';
-  const actions = panel?.querySelectorAll('[data-update-action]') ?? [];
-  const progress = panel?.querySelector('[data-update-progress]');
-  const message = panel?.querySelector('[data-update-message]');
-  const deadline = Date.now() + (panel ? 26 * 60_000 : 90_000);
-  let phase = panel?.dataset.updatePhase;
-  let submitting = false;
+  const authenticationLost = response => response.redirected || [401, 403].includes(response.status);
+
+  async function request(body) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(body ? route : route + '/status', {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal: controller.signal,
+        ...(body && { method: 'POST', body }),
+      });
+      const hasStatus = !authenticationLost(response) && (response.ok || response.status === 409);
+      const update = hasStatus ? await response.json() : null;
+      return { response, update };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  const check = panel.querySelector('[data-update-action="check"]');
+  const install = panel.querySelector('[data-update-action="install"]');
+  const reboot = panel.querySelector('[data-update-action="reboot"]');
+  const restart = panel.querySelector('[data-update-restart]');
+  const checkButton = check.querySelector('button');
+  const installButton = install.querySelector('button');
+  const activity = panel.querySelector('[data-update-activity]');
+  const progress = panel.querySelector('[data-update-progress]');
+  const percent = panel.querySelector('[data-update-percent]');
+  const stages = panel.querySelector('[data-update-stages]');
+  const message = panel.querySelector('[data-update-message]');
+  const notes = panel.querySelector('[data-update-notes]');
+  const diagnostic = panel.querySelector('[data-update-diagnostic]');
+  const packages = panel.querySelectorAll('[data-update-package]');
+  let phase = panel.dataset.updatePhase;
+  let deadline = 0;
+  let tracking = false;
+  let operation;
+  let unconfirmed = false;
 
   function announce(text) {
-    progress.hidden = false;
     if (message.textContent !== text) message.textContent = text;
   }
 
-  for (const action of actions) {
-    action.addEventListener('submit', event => {
-      if (submitting || pending.includes(phase)) {
-        event.preventDefault();
-        return;
-      }
-      submitting = true;
-      for (const form of actions) form.querySelector('button').disabled = true;
-      const installing = action.dataset.updateAction === 'install';
-      panel.querySelector('[data-update-title]').textContent =
-        installing ? 'Installation en cours' : 'Vérification en cours';
-      panel.querySelector('[data-update-description]').textContent =
-        installing ? 'La console se reconnecte après le redémarrage des services.' : '';
-      announce(installing ? 'Installation planifiée…' : 'Vérification planifiée…');
+  function setTracking(active) {
+    tracking = active;
+    activity.hidden = !active;
+    checkButton.setAttribute('aria-disabled', String(active));
+    installButton.setAttribute('aria-disabled', String(active || pending(phase)));
+    reboot.querySelector('button').disabled = active;
+    checkButton.disabled = installButton.disabled = false;
+  }
+
+  function renderProgress(stage, value) {
+    stages.hidden = stage == null;
+    Array.from(stages.children).forEach((item, index) => {
+      if (index + 1 === stage) item.setAttribute('aria-current', 'step');
+      else item.removeAttribute('aria-current');
+      item.toggleAttribute('data-done', index + 1 < stage);
     });
+    if (value == null) progress.removeAttribute('value');
+    else progress.value = value;
+    percent.textContent = value == null ? '' : value + ' %';
   }
 
-  function stop(messageText) {
-    if (!panel || !pending.includes(phase)) return;
-    progress.querySelector('[role=progressbar]').hidden = true;
-    announce(messageText);
+  function renderResult(update) {
+    for (const row of packages) {
+      const name = row.dataset.updatePackage;
+      const installed = update.installed[name];
+      const candidate = update.candidates[name];
+      row.querySelector('[data-update-installed]').textContent = installed ?? 'À vérifier';
+      row.querySelector('[data-update-candidate]').textContent = candidate ?? '—';
+      row.hidden = name !== 'pxe-tools' && !installed && !candidate;
+    }
+    install.elements.plan.value = update.plan;
+    if (!update.available && install.contains(document.activeElement)) {
+      checkButton.focus({ preventScroll: true });
+    }
+    install.hidden = !update.available;
+    notes.href = update.release_notes;
+    if (!update.reboot_required) {
+      if (restart.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
+      restart.querySelector('details').open = false;
+    }
+    restart.hidden = !update.reboot_required;
+    diagnostic.hidden = !['failed', 'reboot_failed'].includes(update.phase);
   }
 
-  async function poll(automatic) {
-    if (submitting) return;
+  async function poll(body) {
     try {
-      const response = automatic
-        ? await fetch(route, { method: 'POST', body: new URLSearchParams({ action: 'auto' }) })
-        : await fetch(route + '/status', { cache: 'no-store' });
-      if (response.redirected || [401, 403].includes(response.status)) {
-        stop('Reconnectez-vous pour consulter le résultat de la mise à jour.');
+      const { response, update } = await request(body);
+      if (authenticationLost(response)) {
+        setTracking(false);
+        announce('Rechargez la page pour vous reconnecter.');
         return;
       }
-      if (response.ok) {
-        const update = await response.json();
-        if (notice) notice.hidden = !update.available || pending.includes(update.phase);
-        if (panel && pending.includes(phase)) {
-          if (!pending.includes(update.phase)) {
-            location.reload();
-            return;
-          }
-          phase = update.phase;
-          announce(update.message);
+      if (update) {
+        const requestUnconfirmed = unconfirmed && !body && update.phase === phase;
+        phase = panel.dataset.updatePhase = update.phase;
+        unconfirmed = false;
+        if (!pending(phase)) {
+          setTracking(false);
+          renderResult(update);
+          if (response.status === 409) announce(operation === 'reboot'
+            ? 'Le redémarrage du serveur est indisponible.'
+            : 'La version proposée a changé. Vérifiez-la avant de l’installer.');
+          else if (requestUnconfirmed) announce('La demande a échoué. Réessayez.');
+          else announce(update.message);
+          return;
         }
-        if (!pending.includes(update.phase)) return;
+        if (['install_queued', 'installing'].includes(phase)) operation = 'install';
+        if (['reboot_queued', 'rebooting'].includes(phase)) {
+          operation = 'reboot';
+          if (restart.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
+          restart.hidden = true;
+          restart.querySelector('details').open = false;
+        }
+        renderProgress(update.stage, update.progress);
+        announce(update.message);
+      } else if (body) {
+        unconfirmed = true;
       }
     } catch {
-      // The HTTP service can be temporarily unavailable while APT replaces it.
-      if (panel && phase === 'installing') announce('Reconnexion à la console…');
+      if (body) unconfirmed = true;
+      if (operation === 'reboot') announce('Redémarrage demandé. Reconnexion à la console…');
+      if (operation === 'install') announce('Reconnexion à la console…');
     }
-    if (Date.now() < deadline) setTimeout(() => poll(false), 5000);
-    else stop('La console attend encore une réponse. Actualisez l’état pour reprendre le suivi.');
+    if (Date.now() < deadline) {
+      setTimeout(poll, 3000);
+    } else {
+      setTracking(false);
+      announce('La console ne répond pas. Vérifiez les mises à jour pour reprendre le suivi.');
+    }
   }
 
-  if (notice || pending.includes(phase)) poll(Boolean(notice));
+  function follow(form) {
+    const body = form && !pending(phase) ? new URLSearchParams(new FormData(form)) : undefined;
+    operation = body?.get('action')
+      ?? (['install_queued', 'installing'].includes(phase) ? 'install'
+        : ['reboot_queued', 'rebooting'].includes(phase) ? 'reboot' : 'check');
+    unconfirmed = false;
+    deadline = Date.now() + (operation === 'reboot' ? 3 : 26) * 60_000;
+    setTracking(true);
+    if (body) {
+      renderProgress(operation === 'install' ? 1 : null, null);
+      announce({
+        install: 'Préparation de l’installation…',
+        reboot: 'Demande de redémarrage en cours…',
+        check: 'Recherche des mises à jour…',
+      }[operation]);
+    }
+    poll(body);
+  }
+
+  for (const form of [check, install, reboot]) {
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!tracking && (form === check || !pending(phase))) follow(form);
+    });
+  }
+  if (pending(phase)) follow();
 })();
 
 (() => {
@@ -245,13 +821,69 @@
   if (!form) return;
   const submit = form.querySelector('button[type="submit"]');
   function update() {
-    const count = form.querySelectorAll('input[name="image"]:checked').length;
+    const count = [...form.elements].filter(input => input.name === 'image' && input.checked).length;
     submit.disabled = count === 0;
     submit.textContent = count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
   }
-  form.addEventListener('change', update);
+  form.closest('#catalogue').addEventListener('change', update);
   window.addEventListener('pageshow', update);
   update();
+})();
+
+(() => {
+  const status = document.querySelector('#catalogue [data-catalog-refresh]');
+  const pending = state => state === 'pending' || state === 'running';
+  if (!status || !pending(status.dataset.catalogRefresh)) return;
+
+  async function updateVersions() {
+    const response = await fetch('/settings/images/add', { cache: 'no-store' });
+    if (response.redirected || [401, 403, 404].includes(response.status)) return true;
+    if (!response.ok) return false;
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const catalog = document.getElementById('catalogue');
+    const image = 'input[name="image"]';
+    const selection = new Set([...catalog.querySelectorAll(`${image}:checked`)]
+      .map(input => input.getAttribute('aria-label')));
+    const focused = catalog.contains(document.activeElement) && document.activeElement.matches(image)
+      ? document.activeElement.getAttribute('aria-label') : null;
+    const tables = page.querySelectorAll('[data-catalog-versions]');
+    if (!tables.length) return false;
+    for (const table of tables) {
+      const current = catalog.querySelector(`[data-catalog-versions="${table.dataset.catalogVersions}"]`);
+      if (!current) return false;
+      for (const group of [...current.tBodies]) group.remove();
+      current.append(...table.tBodies);
+      for (const input of current.querySelectorAll(image)) {
+        const label = input.getAttribute('aria-label');
+        input.checked = selection.has(label);
+        if (label === focused) input.focus({ preventScroll: true });
+      }
+    }
+    catalog.dispatchEvent(new Event('change'));
+    return true;
+  }
+
+  async function poll() {
+    try {
+      const response = await fetch('/settings/images/refresh-button', { cache: 'no-store' });
+      if (response.redirected || [401, 403, 404].includes(response.status)) return;
+      if (response.ok) {
+        const next = new DOMParser().parseFromString(await response.text(), 'text/html')
+          .querySelector('[data-catalog-refresh]');
+        if (!next) return;
+        const state = next.dataset.catalogRefresh;
+        status.dataset.catalogRefresh = state;
+        if (status.innerHTML !== next.innerHTML) status.replaceChildren(...next.childNodes);
+        if (state === 'success' && await updateVersions()) return;
+        if (state !== 'success' && !pending(state)) return;
+      }
+    } catch {
+      // Retry while the console is temporarily unavailable.
+    }
+    setTimeout(poll, 2000);
+  }
+
+  setTimeout(poll, 1000);
 })();
 
 (() => {
@@ -317,3 +949,65 @@
 
   setTimeout(refresh, 1000);
 })();
+
+(() => {
+  const mode = document.querySelector('[data-acme-mode]');
+  const privateFields = document.querySelector('[data-acme-private]');
+  if (!mode || !privateFields) return;
+
+  function syncMode() {
+    const active = mode.value === 'private';
+    for (const field of privateFields.querySelectorAll('input, textarea')) field.disabled = !active;
+  }
+  mode.addEventListener('change', () => {
+    syncMode();
+    privateFields.open = mode.value === 'private';
+  });
+  syncMode();
+})();
+}, { once: true });
+})();
+
+
+for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
+  const manual = preset.form.querySelector('[data-deploy-manual]');
+  const images = preset.form.querySelector('[data-deploy-image]');
+  const update = () => {
+    manual.disabled = preset.value !== '';
+    manual.hidden = manual.disabled;
+    const model = preset.selectedOptions[0];
+    for (const image of images.options) {
+      if (!image.value) continue;
+      image.disabled = !!model.value && (image.dataset.system !== model.dataset.system
+        || (!!model.dataset.version && image.dataset.version !== model.dataset.version));
+      image.hidden = image.disabled;
+      if (image.selected && image.disabled) images.value = '';
+    }
+  };
+  preset.addEventListener('change', update);
+  update();
+}
+
+for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
+  const disk = preset.form.querySelector('[data-winpe-disk]');
+  const setup = preset.form.querySelector('[data-winpe-setup]');
+  const account = preset.form.querySelector('[data-winpe-account]');
+  const update = () => {
+    const stock = preset.selectedOptions[0]?.hasAttribute('data-winpe-stock') === true;
+    const automatic = stock && setup.querySelector('[value="unattended"]').checked;
+    disk.hidden = !stock;
+    disk.disabled = !stock;
+    setup.hidden = !stock;
+    setup.disabled = !stock;
+    account.hidden = !automatic;
+    account.disabled = !automatic;
+    for (const input of disk.elements ?? disk.querySelectorAll('select, input')) input.required = stock;
+    for (const input of account.querySelectorAll('input, select')) input.required = automatic;
+    if (!automatic) account.querySelector('[name="password"]').value = '';
+  };
+  preset.addEventListener('change', update);
+  setup.addEventListener('change', event => {
+    if (event.target.name === 'setup_mode') update();
+  });
+  update();
+}

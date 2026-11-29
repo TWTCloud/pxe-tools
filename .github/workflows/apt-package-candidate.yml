@@ -90,15 +90,20 @@ jobs:
           binary=rust/target/release/pxe-tools-rust
           strip "$binary"
           rustup run 1.96.0 python3 packaging/ci/collect-rust-notices.py "$RUNNER_TEMP/rust-notices"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64-posix
+          helper="$RUNNER_TEMP/pxe-winpe.exe"
+          bash tools/windows-pxe/build.sh "$helper"
           package="$RUNNER_TEMP/package/pxe-tools_${asset_version}_$ARCH.deb"
           python3 packaging/native/build-apt-package-candidate.py "$package" --version "$version" --architecture "$ARCH" \
-            --rust-binary "$binary" --rust-notices "$RUNNER_TEMP/rust-notices" --maintainer 'PXE Tools <security@pxetools.com>'
+            --rust-binary "$binary" --rust-notices "$RUNNER_TEMP/rust-notices" --windows-helper "$helper" --maintainer 'PXE Tools <security@pxetools.com>'
           [[ "$(dpkg-deb --field "$package" Package)" == pxe-tools ]]
           [[ "$(dpkg-deb --field "$package" Version)" == "$version" ]]
           [[ "$(dpkg-deb --field "$package" Architecture)" == "$ARCH" ]]
           [[ "$(stat -c %s "$package")" -le 26214400 ]]
           dpkg-deb --contents "$package" > "$RUNNER_TEMP/package-content.txt"
           awk '$NF == "./usr/lib/pxe-tools/pxe-tools-rust" && $1 == "-rwxr-xr-x" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
+          awk '$NF == "./usr/lib/pxe-tools/static-bin/pxe-winpe.exe" && $1 == "-rw-r--r--" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
           stat -c 'Rust .deb: %s bytes' "$package"
           {
             echo "PXE_GUIDED_DEB=$package"

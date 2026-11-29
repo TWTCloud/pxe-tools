@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod alpine;
 mod apt_updates;
+mod boot_networks;
 mod catalog;
 mod discovery;
 mod disk_identity;
 mod grub;
 mod images;
 mod install;
+mod iso_storage;
 mod instance_secrets;
+mod deployment_model;
 mod linux_install;
 mod media;
 mod menu_store;
@@ -35,6 +39,11 @@ use tiny_http::{Header, Method, Response, Server};
 
 const MONITORING: &str = "/api/monitoring/installs";
 const BOOT_SELECTED: &str = "/api/boot-selected";
+const PRESEED: &str = "/pxe/preseed.cfg";
+const GRUB_CONFIG: &str = "/pxe/grub.cfg";
+// Already deployed firmware and menus can contain these paths.
+const LEGACY_PRESEED: &str = "/preseed.php";
+const LEGACY_GRUB_CONFIG: &str = "/grub.php";
 const CLIENT_IP: &str = "X-Pxe-Client-Ip";
 const JSON: &str = "application/json; charset=utf-8";
 const TEXT: &str = "text/plain; charset=utf-8";
@@ -46,6 +55,16 @@ struct PxeRequest<'a> {
     method: Method,
     headers: Vec<(String, String)>,
     body: &'a mut dyn Read,
+    network: Option<&'a boot_networks::Network>,
+}
+
+impl PxeRequest<'_> {
+    fn subnet(&self, db: &Connection) -> rusqlite::Result<String> {
+        self.network.map_or_else(
+            || setting(db, "pxe_subnet"),
+            |network| Ok(network.subnet.clone()),
+        )
+    }
 }
 
 enum Routes<'a> {
@@ -95,8 +114,36 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             }
             return Ok(());
         }
+        if flag == "--admin-hostnames" {
+            for name in web::admin_hostnames() {
+                println!("{name}");
+            }
+            return Ok(());
+        }
     }
     if let [flag, config] = args.as_slice() {
+        if (flag == "--pxe-networks" || flag == "--active-pxe-networks")
+            && Path::new(config).is_absolute()
+        {
+            let networks =
+                boot_networks::active(Path::new(config), flag == "--active-pxe-networks")?;
+            println!("{}", serde_json::to_string(&networks)?);
+            return Ok(());
+        }
+        if flag == "--console-https-port" && Path::new(config).is_absolute() {
+            println!("{}", web::configured_console_port(Path::new(config))?);
+            return Ok(());
+        }
+        if flag == "--refresh-pxe-address" && Path::new(config).is_absolute() {
+            println!("{}", web::refresh_pxe_address(Path::new(config))?);
+            return Ok(());
+        }
+        if flag == "--active-pxe-address" && Path::new(config).is_absolute() {
+            if let Some(address) = web::active_pxe_address(Path::new(config))? {
+                println!("{address}");
+            }
+            return Ok(());
+        }
         if flag == "--migrate-schema" && Path::new(config).is_absolute() {
             return migrations::schema(Path::new(config));
         }
@@ -132,6 +179,18 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     }
     if let [flag, config, path] = args.as_slice() {
+        if flag == "--set-console-https-port" && Path::new(config).is_absolute() {
+            return web::set_console_port(
+                Path::new(config),
+                path.to_str().ok_or("Invalid HTTPS console port")?,
+            );
+        }
+        if flag == "--finish-pxe-address" && Path::new(config).is_absolute() {
+            return web::finish_pxe_address(
+                Path::new(config),
+                path.to_str().ok_or("Invalid IPv4 address")?.parse()?,
+            );
+        }
         if flag == "--work-guided" {
             return worker::service::run(Path::new(config), Path::new(path));
         }
@@ -236,6 +295,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                         method: request.method().clone(),
                         headers,
                         body: request.as_reader(),
+                        network: None,
                     };
                     // This legacy listener only accepts requests on its private
                     // Unix socket. nginx supplies the original client address.
@@ -295,7 +355,7 @@ fn handle(
     match (method, path) {
         (Method::Get, MONITORING) => {
             let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let subnet = setting(&db, "pxe_subnet")?;
+            let subnet = request.subnet(&db)?;
             let result = if matches!(ip, Some(IpAddr::V4(ip)) if ip.is_loopback())
                 || in_subnet(ip, &subnet)
             {
@@ -316,7 +376,7 @@ fn handle(
         }
         (Method::Get, BOOT_SELECTED) => {
             let db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            if !in_subnet(ip, &setting(&db, "pxe_subnet")?) {
+            if !in_subnet(ip, &request.subnet(&db)?) {
                 return Ok(response(404, TEXT, "# boot signal unavailable\n"));
             }
             let args = parse_query(query.as_bytes());
@@ -418,7 +478,7 @@ fn handle(
                     mac,
                 ),
                 "/api/install-end" => {
-                    let allowed = in_subnet(ip, &setting(&db, "pxe_subnet")?);
+                    let allowed = in_subnet(ip, &request.subnet(&db)?);
                     install::end(
                         &mut db,
                         allowed,
@@ -498,7 +558,7 @@ fn handle(
                 let Some(ip) = ip.filter(|ip| {
                     ip.is_loopback()
                         || is_mapped_loopback(*ip)
-                        || in_subnet(Some(*ip), &setting(&db, "pxe_subnet").unwrap_or_default())
+                        || in_subnet(Some(*ip), &request.subnet(&db).unwrap_or_default())
                         || in_subnet(
                             Some(*ip),
                             &setting(&db, "docker_internal_cidr").unwrap_or_default(),
@@ -543,7 +603,7 @@ fn handle(
         }
         (Method::Post, "/api/internal/install-log") => {
             let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let allowed = in_subnet(ip, &setting(&db, "pxe_subnet")?);
+            let allowed = in_subnet(ip, &request.subnet(&db)?);
             let args = parse_query(query.as_bytes());
             let body = read_body(request, install::LOG_CHUNK_MAX + 1).unwrap_or_default();
             let result = install::append_log(
@@ -598,23 +658,29 @@ fn handle(
             }
             Ok(internal_reply(response(200, TEXT, "")))
         }
-        (Method::Get, "/preseed.php") => {
+        (Method::Get, PRESEED | LEGACY_PRESEED) => {
             let args = parse_query(query.as_bytes());
             let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let source = match ip {
                 Some(IpAddr::V4(ip)) => Some(ip),
                 _ => None,
             };
-            preseed::serve(&mut db, source, param(&args, "mac"))
+            preseed::serve(&mut db, source, param(&args, "mac"), request.network)
         }
-        (Method::Get, "/grub.php") => {
+        (Method::Get, GRUB_CONFIG | LEGACY_GRUB_CONFIG) => {
             let args = parse_query(query.as_bytes());
             let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            grub::serve(&mut db, ip, param(&args, "mac"), param(&args, "arch"))
+            grub::serve(
+                &mut db,
+                ip,
+                param(&args, "mac"),
+                param(&args, "arch"),
+                request.network,
+            )
         }
         (Method::Get, path) if path.starts_with("/pxe/postboot/") => {
             let db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            serve_postboot(&db, ip, path)
+            serve_postboot(&db, ip, path, request.network, &request.subnet(&db)?)
         }
         (method, path) => Ok(not_found(&method, path)),
     }
@@ -628,6 +694,8 @@ fn serve_postboot(
     db: &Connection,
     ip: Option<IpAddr>,
     path: &str,
+    network: Option<&boot_networks::Network>,
+    subnet: &str,
 ) -> rusqlite::Result<HttpResponse> {
     let not_found = || response(404, "text/plain", "Not found\n");
     let Some((id, name)) = path.trim_start_matches("/pxe/postboot/").split_once('/') else {
@@ -639,10 +707,7 @@ fn serve_postboot(
         _ => return Ok(not_found()),
     };
     let id = decimal(id);
-    if id <= 0
-        || !in_subnet(ip, &setting(db, "pxe_subnet")?)
-        || !install::application_file_allowed(db, id)?
-    {
+    if id <= 0 || !in_subnet(ip, subnet) || !install::application_file_allowed(db, id)? {
         return Ok(not_found());
     }
     let root = std::env::var_os("POSTBOOT_OUTPUT_DIR")
@@ -657,9 +722,27 @@ fn serve_postboot(
     if !file.starts_with(&root) || !file.is_file() {
         return Ok(not_found());
     }
-    let Ok(data) = fs::read(file) else {
+    let Ok(mut data) = fs::read(file) else {
         return Ok(not_found());
     };
+    if let Some(network) = network.filter(|_| name == "postboot.sh") {
+        let Ok(script) = std::str::from_utf8(&data) else {
+            return Ok(not_found());
+        };
+        data = script
+            .lines()
+            .map(|line| {
+                if line.starts_with("PXE_IP=\"") {
+                    format!("PXE_IP=\"{}\"", network.address)
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into_bytes();
+        data.push(b'\n');
+    }
     Ok(internal_reply(
         Response::from_data(data).with_header(header("Content-Type", mime)),
     ))

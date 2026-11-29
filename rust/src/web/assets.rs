@@ -43,25 +43,11 @@ impl Assets {
         &self.root
     }
 
-    pub(super) async fn serve_shared_windows(
-        &self,
-        media: &super::winpe::SharedMedia,
-        name: &str,
-        headers: &HeaderMap,
-        head: bool,
-    ) -> Option<Reply> {
-        if !media.allows_asset(name) {
-            return None;
-        }
-        let directory = self.root.join("media/windows").join(&media.iso_sha256);
+    pub(super) async fn windows_helper(&self, headers: &HeaderMap, head: bool) -> Reply {
         self.serve_file(
-            &directory,
-            Path::new(name),
-            "application/octet-stream",
-            headers,
-            head,
-        )
-        .await
+            &self.root.join("static-bin"), Path::new(super::winpe::HELPER),
+            "application/octet-stream", headers, head,
+        ).await.unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not found\n"))
     }
 
     pub(super) async fn serve_rhel(
@@ -125,6 +111,7 @@ impl Assets {
         headers: &HeaderMap,
         head: bool,
         winpe: Option<&super::winpe::Editions>,
+        network: Option<&crate::boot_networks::Network>,
     ) -> Option<Reply> {
         let segments = path
             .strip_prefix('/')?
@@ -144,6 +131,8 @@ impl Assets {
             .collect::<Option<Vec<_>>>()?;
         let names: Vec<&str> = segments.iter().map(|value| value.as_ref()).collect();
 
+        let script_root =
+            || network.map_or_else(|| self.root.clone(), |link| link.directory(&self.root));
         let (base, path, mime) = match names.as_slice() {
             ["pxe", "windows", name]
                 if matches!(winpe, Some(super::winpe::Editions::Legacy))
@@ -155,12 +144,26 @@ impl Assets {
                     "application/octet-stream",
                 )
             }
+            ["pxe", "windows", "media", id, name]
+                if winpe.is_some_and(|editions| editions.allows_stock(id, name)) =>
+            {
+                (self.root.join("media/windows").join(id), PathBuf::from(name), "application/octet-stream")
+            }
             ["pxe", "windows", id, name]
                 if winpe.is_some_and(|editions| editions.allows_asset(id, name)) =>
             {
                 (
                     self.winpe_root().join(id),
                     PathBuf::from(name),
+                    "application/octet-stream",
+                )
+            }
+            ["netboot", "alpine-service", version, arch, name @ ("modloop" | "service.apkovl.tar.gz")]
+                if *version == crate::alpine::version() && matches!(*arch, "amd64" | "arm64") =>
+            {
+                (
+                    self.root.join("netboot/alpine-service"),
+                    [version, arch, name].iter().collect::<PathBuf>(),
                     "application/octet-stream",
                 )
             }
@@ -188,12 +191,12 @@ impl Assets {
             | "disktest-preseed.cfg"
             | "wipe-preseed.cfg"
             | "boot.ipxe")] => (
-                self.root.clone(),
+                script_root(),
                 PathBuf::from(name),
                 "text/plain; charset=utf-8",
             ),
             [name @ ("discover.sh" | "disktest.sh")] => {
-                (self.root.clone(), PathBuf::from(name), "text/x-shellscript")
+                (script_root(), PathBuf::from(name), "text/x-shellscript")
             }
             ["MOK.der"] => (
                 self.root.clone(),
@@ -213,7 +216,19 @@ impl Assets {
         headers: &HeaderMap,
         head: bool,
     ) -> Option<Reply> {
-        let result = open(&self.root, base, path).await;
+        let result = if mime == "application/x-iso9660-image" {
+            let root = self.root.clone();
+            let image = base.join(path).parent()?.to_owned();
+            match tokio::task::spawn_blocking(move || crate::iso_storage::open_retained(&root, &image))
+                .await
+            {
+                Ok(Ok(Some(file))) => file.metadata().ok().map(|info| (File::from_std(file), info.len())),
+                Ok(Ok(None)) => open(&self.root, base, path).await,
+                _ => None,
+            }
+        } else {
+            open(&self.root, base, path).await
+        };
         let Some((mut file, size)) = result else {
             return Some(plain(StatusCode::NOT_FOUND, "Not found\n"));
         };

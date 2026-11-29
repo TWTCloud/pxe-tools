@@ -23,6 +23,22 @@ pub(super) fn preset(
     roles: Option<&[String]>,
 ) -> Result<(), ErrorBox> {
     let fail = |message: &'static str| -> ErrorBox { message.into() };
+    if payload["variant"] == crate::deployment_model::VARIANT {
+        let advanced = decode(&payload["advanced_config_json"]);
+        let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
+        if text("name").is_empty()
+            || payload["network_mode"] != "dhcp"
+            || payload["partition_mode"] != "default"
+            || !text("ansible_role").is_empty()
+            || !crate::deployment_model::valid(
+                text("distro"), text("admin_user_login"), text("admin_user_pwhash"),
+                text("version_full"), &advanced,
+            )
+        {
+            return Err(fail("Configuration du modèle d’installation réseau invalide"));
+        }
+        return Ok(());
+    }
     if ["name", "distro", "admin_user_login"]
         .into_iter()
         .any(|key| payload[key] == "")
@@ -101,9 +117,11 @@ pub(super) fn preset(
         return Err(fail("Configuration avancée : objet JSON valide requis"));
     }
     if payload["partition_mode"] == "custom" {
-        let plan = partition_plan(&decode(&payload["partition_custom_json"]));
-        partition::validate(&plan, &inventory)?;
-        validate_constraints(&advanced["disk_target_constraints"], &plan)?;
+        validated_partition(
+            &decode(&payload["partition_custom_json"]),
+            &inventory,
+            &advanced["disk_target_constraints"],
+        )?;
     } else if !advanced["disk_target_constraints"].is_null()
         && advanced["disk_target_constraints"] != serde_json::json!([])
     {
@@ -122,6 +140,17 @@ fn decode(value: &Value) -> Value {
         .as_str()
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default()
+}
+
+pub(crate) fn validated_partition(
+    recipe: &Value,
+    inventory: &Value,
+    constraints: &Value,
+) -> Result<Value, ErrorBox> {
+    let plan = partition_plan(recipe);
+    partition::validate(&plan, inventory)?;
+    validate_constraints(constraints, &plan)?;
+    Ok(plan)
 }
 
 fn validate_constraints(constraints: &Value, plan: &Value) -> Result<(), ErrorBox> {
@@ -178,7 +207,7 @@ fn validated_static_address(data: &Value) -> bool {
             .all(|address| address.parse::<Ipv4Addr>().is_ok())
 }
 
-fn network(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> {
+pub(crate) fn network(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> {
     if !is_php_array(plan) {
         return Err("Réseau : objet de configuration requis".into());
     }

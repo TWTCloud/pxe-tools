@@ -448,8 +448,11 @@ pub(super) fn users(
                         return Ok(conflict("Conservez au moins un administrateur actif\n"));
                     }
                 }
+                // An administrator inherits every scope. The disabled rights
+                // fields are omitted from the browser's form submission.
                 tx.execute(
-                    "UPDATE users SET is_admin=?2,enabled=?3,permissions=?4,
+                    "UPDATE users SET is_admin=?2,enabled=?3,
+                       permissions=CASE WHEN ?2 THEN permissions ELSE ?4 END,
                        managed_password_hash=COALESCE(?5,managed_password_hash,password_hash),password_hash='!',
                        session_epoch=session_epoch+CASE WHEN NOT ?3 OR ?5 IS NOT NULL THEN 1 ELSE 0 END
                      WHERE id=?1",
@@ -583,24 +586,80 @@ pub(super) fn tokens(
     ))
 }
 
-fn checkboxes(html: &mut String, offered: i64, selected: i64) -> std::fmt::Result {
-    html.push_str(r#"<fieldset class="permission-fields"><legend>Droits</legend>"#);
+fn checkboxes(
+    html: &mut String,
+    offered: i64,
+    selected: i64,
+    account_admin: Option<bool>,
+) -> std::fmt::Result {
+    let attributes = match account_admin {
+        Some(true) => " data-account-rights disabled",
+        Some(false) => " data-account-rights",
+        None => "",
+    };
+    let inherited = account_admin == Some(true);
+    write!(
+        html,
+        r#"<fieldset class="permission-fields"{attributes}><legend>Droits</legend>"#
+    )?;
+    if account_admin.is_some() {
+        html.push_str(r#"<p class="permission-inheritance">Le rôle administrateur donne tous les droits. Décochez « Administrateur » pour choisir les droits individuellement.</p>"#);
+    }
     for (scope, code, label, _) in SCOPES {
         if offered & scope.bit() == 0 {
             continue;
         }
-        let checked = if selected & scope.bit() != 0 {
+        let assigned = selected & scope.bit() != 0;
+        let fallback = if inherited && assigned {
+            " data-assigned"
+        } else {
+            ""
+        };
+        let checked = if inherited || assigned {
             " checked"
         } else {
             ""
         };
         write!(
             html,
-            r#"<label class="check-label"><input type="checkbox" name="scope" value="{code}"{checked}> {label}</label>"#
+            r#"<label class="check-label"><input type="checkbox" name="scope" value="{code}"{fallback}{checked}> {label}</label>"#
         )?;
     }
     html.push_str("</fieldset>");
     Ok(())
+}
+
+fn account_dialog(
+    html: &mut String,
+    id: &str,
+    account: Option<&str>,
+    fields: &str,
+) -> std::fmt::Result {
+    let (title, action, submit) = if account.is_some() {
+        ("Modifier le compte", "update", "Enregistrer")
+    } else {
+        ("Ajouter un compte", "create", "Créer le compte")
+    };
+    write!(
+        html,
+        r##"<dialog class="account-dialog" id="{id}" aria-labelledby="{id}-title">
+<form method="post" action="{USERS}">
+<input type="hidden" name="action" value="{action}">
+<header class="account-dialog-header"><h2 id="{id}-title" tabindex="-1" autofocus>{title}</h2>"##
+    )?;
+    if let Some(account) = account {
+        html.push_str(r#"<p class="muted">"#);
+        escape(html, account);
+        html.push_str("</p>");
+    }
+    write!(
+        html,
+        r##"</header><div class="account-dialog-body form-stack">
+<p class="account-dialog-error" role="alert" tabindex="-1" hidden></p>
+{fields}</div>
+<footer class="account-dialog-actions"><a class="button button--quiet" href="#accounts-list" data-account-close>Annuler</a>
+<button type="submit">{submit}</button></footer></form></dialog>"##
+    )
 }
 
 fn users_page(db: &Connection, actor: &Account) -> Result<Reply, ErrorBox> {
@@ -627,20 +686,23 @@ fn users_page(db: &Connection, actor: &Account) -> Result<Reply, ErrorBox> {
     };
     write!(
         html,
-        r#"<nav class="page-links" aria-label="Administration des accès"><a href="{TOKENS}">Jetons de tous les comptes</a></nav>"#
+        r##"<div class="accounts-toolbar">
+<a class="button" href="#add-account" aria-haspopup="dialog" data-account-open>Ajouter un compte</a>
+<a href="{TOKENS}">Jetons de tous les comptes</a>
+</div><ul class="accounts-list" id="accounts-list" aria-label="Comptes">"##
     )?;
+    let mut fields = String::new();
     write!(
-        html,
-        r#"<details class="panel panel--form"><summary>Ajouter un compte</summary>
-<form class="form-stack permission-form" method="post" action="{USERS}">
-<div class="field"><label for="new-account">{username_label}</label><input id="new-account" name="username" required maxlength="256" autocomplete="off"></div>"#
+        fields,
+        r#"<div class="field"><label for="new-account">{username_label}</label><input id="new-account" name="username" required maxlength="256" autocomplete="off"></div>"#
     )?;
     if !actor.external {
-        html.push_str(r#"<div class="field"><label for="new-password">Mot de passe initial</label><input id="new-password" type="password" name="password" minlength="12" maxlength="72" autocomplete="new-password" required></div>"#);
+        fields.push_str(r#"<div class="field"><label for="new-password">Mot de passe initial</label><input id="new-password" type="password" name="password" minlength="12" maxlength="72" autocomplete="new-password" required><small>12 caractères minimum.</small></div>"#);
     }
-    html.push_str(r#"<label class="check-label"><input type="checkbox" name="admin" value="1"> Administrateur</label>"#);
-    checkboxes(&mut html, offered, 0)?;
-    html.push_str(r#"<div class="form-actions"><button name="action" value="create">Créer le compte</button></div></form></details>"#);
+    fields.push_str(r#"<label class="check-label"><input type="checkbox" name="admin" value="1"> Administrateur</label>"#);
+    checkboxes(&mut fields, offered, 0, Some(false))?;
+    let mut dialogs = String::new();
+    account_dialog(&mut dialogs, "add-account", None, &fields)?;
     let mut rows = db.prepare(
         "SELECT id,username,is_admin,enabled,permissions
                               FROM users WHERE external=?1 ORDER BY username",
@@ -649,48 +711,55 @@ fn users_page(db: &Connection, actor: &Account) -> Result<Reply, ErrorBox> {
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
         let name: String = row.get(1)?;
-        let admin = if row.get::<_, bool>(2)? {
-            " checked"
+        let name = if actor.external {
+            name.strip_prefix("sso:").unwrap_or(&name)
         } else {
-            ""
+            &name
         };
-        let enabled = if row.get::<_, bool>(3)? {
-            " checked"
+        let is_admin: bool = row.get(2)?;
+        let admin = if is_admin { " checked" } else { "" };
+        let active: bool = row.get(3)?;
+        let enabled = if active { " checked" } else { "" };
+        let (status, tone) = if active {
+            ("Actif", " status-badge--success")
         } else {
-            ""
+            ("Désactivé", "")
         };
-        let state = if enabled.is_empty() {
-            "désactivé"
-        } else if admin.is_empty() {
-            "accès personnalisé"
+        let role = if is_admin {
+            "Administrateur"
         } else {
-            "administrateur"
+            "Accès personnalisé"
         };
-        html.push_str(r#"<details class="panel panel--form"><summary>"#);
-        escape(
-            &mut html,
-            if actor.external {
-                name.strip_prefix("sso:").unwrap_or(&name)
-            } else {
-                &name
-            },
-        );
+        let dialog_id = format!("edit-account-{id}");
         write!(
             html,
-            r#" <span class="muted">· {state}</span></summary>
-<form class="form-stack permission-form" method="post" action="{USERS}"><input type="hidden" name="id" value="{id}">
+            r#"<li class="account-row"><div class="account-identity"><strong id="account-name-{id}">"#
+        )?;
+        escape(&mut html, name);
+        write!(
+            html,
+            r##"</strong><span class="muted">{role}</span></div>
+<span class="status-badge{tone}">{status}</span>
+<a class="button button--quiet" href="#{dialog_id}" aria-haspopup="dialog" aria-labelledby="account-edit-{id} account-name-{id}" id="account-edit-{id}" data-account-open>Modifier</a></li>"##
+        )?;
+        fields.clear();
+        write!(
+            fields,
+            r#"<input type="hidden" name="id" value="{id}">
 <label class="check-label"><input type="checkbox" name="enabled" value="1"{enabled}> Compte actif</label>
 <label class="check-label"><input type="checkbox" name="admin" value="1"{admin}> Administrateur</label>"#
         )?;
         if !actor.external {
             write!(
-                html,
+                fields,
                 r#"<div class="field"><label for="account-password-{id}">Nouveau mot de passe (facultatif)</label><input id="account-password-{id}" type="password" name="password" minlength="12" maxlength="72" autocomplete="new-password"></div>"#
             )?;
         }
-        checkboxes(&mut html, offered, row.get(4)?)?;
-        html.push_str(r#"<div class="form-actions"><button name="action" value="update">Enregistrer les droits</button></div></form></details>"#);
+        checkboxes(&mut fields, offered, row.get(4)?, Some(is_admin))?;
+        account_dialog(&mut dialogs, &dialog_id, Some(name), &fields)?;
     }
+    html.push_str("</ul>");
+    html.push_str(&dialogs);
     let mut events = db.prepare(
         "SELECT datetime(created_at,'unixepoch'),actor,operation,target
                                  FROM access_events ORDER BY id DESC LIMIT 30",
@@ -739,7 +808,7 @@ fn tokens_page(
 <div class="field"><label for="token-name">Nom du jeton</label><input id="token-name" name="name" maxlength="100" required></div>
 <div class="field"><label for="token-days">Durée de validité en jours</label><input id="token-days" name="days" type="number" min="1" max="365" value="30" required></div>"#
         )?;
-        checkboxes(&mut html, offered, 0)?;
+        checkboxes(&mut html, offered, 0, None)?;
         html.push_str(r#"<div class="form-actions"><button name="action" value="create">Créer le jeton</button></div></form></details>"#);
     }
     let mut rows = db.prepare(
@@ -789,7 +858,7 @@ fn tokens_page(
                 r#"<form class="form-stack permission-form" method="post" action="{route}">
 <input type="hidden" name="id" value="{id}"><p>La rotation invalide le secret précédent et applique les droits sélectionnés. La date d’expiration est conservée.</p>"#
             )?;
-            checkboxes(&mut html, offered, rights)?;
+            checkboxes(&mut html, offered, rights, None)?;
             html.push_str(r#"<div class="form-actions"><button name="action" value="rotate">Faire tourner le jeton</button></div></form>"#);
         }
         if !revoked && !expired {

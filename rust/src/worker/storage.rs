@@ -10,11 +10,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(super) fn descriptor_path(directory: &File) -> PathBuf {
+pub(crate) fn descriptor_path(directory: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
 }
 
-pub(super) fn directory(path: &Path, allow_pxe_shared: bool) -> io::Result<Option<File>> {
+pub(crate) fn directory(path: &Path, allow_pxe_shared: bool) -> io::Result<Option<File>> {
     if !path.is_absolute() {
         return Err(invalid("Le répertoire PXE doit être absolu"));
     }
@@ -50,7 +50,7 @@ pub(super) fn directory(path: &Path, allow_pxe_shared: bool) -> io::Result<Optio
     Ok(Some(directory))
 }
 
-pub(super) fn marker(directory: &File, name: &str) -> io::Result<Vec<u8>> {
+pub(crate) fn marker(directory: &File, name: &str) -> io::Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -67,7 +67,7 @@ pub(super) fn marker(directory: &File, name: &str) -> io::Result<Vec<u8>> {
     Ok(content)
 }
 
-pub(super) fn protected_file(info: &fs::Metadata) -> bool {
+pub(crate) fn protected_file(info: &fs::Metadata) -> bool {
     info.is_file() && info.nlink() == 1 && info.uid() == 0 && info.mode() & 0o022 == 0
 }
 

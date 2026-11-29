@@ -22,10 +22,13 @@ migration), ou si la table os_images n'existe pas encore.
 Usage : render_template.py <template_path> <output_path>
 """
 import json
-from atomic_publish import publish
 import os
 import sqlite3
 import sys
+
+sys.dont_write_bytecode = True
+from atomic_publish import publish
+from alpine_service import media as alpine_media
 import urllib.parse
 from contextlib import closing
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -201,12 +204,33 @@ def main() -> int:
         fetch_default_netboot_path_from_db(arch_default) or f"debian/{arch_default}"
     )
     # Lot 3 Spec B : settings DB en priorité (avec env vars en fallback compat).
-    orch_ip = db_setting("pxe_ip", os.environ.get("ORCHESTRATOR_IP", ""))
+    orch_ip = os.environ.get("PXE_PROFILE_ADDRESS") or db_setting("pxe_ip", os.environ.get("ORCHESTRATOR_IP", ""))
     root_pwd_hash = db_setting("root_password_hash", os.environ.get("ROOT_PASSWORD_HASH", ""))
     ansible_pubkey = db_setting("ansible_ssh_pubkey", "") if db_setting("ansible_enabled", "off") == "on" else ""
     # Spec H : toggle iPXE chainload (off par défaut). Quand on, pxelinux et grub
     # exposent un menuentry "Chainload iPXE" qui charge ipxe.lkrn / ipxe.efi.
     ipxe_enabled = db_setting("ipxe_enabled", "off") == "on"
+
+    rust_guided = os.environ.get("PXE_RUST_GUIDED") == "1"
+    alpine = {}
+    alpine_repository = ""
+    if rust_guided:
+        for arch in ("amd64", "arm64"):
+            path, repository = alpine_media(os.environ.get("HTTP_ROOT", "/srv/http"), arch)
+            if path:
+                alpine[arch], alpine_repository = path, repository
+    admin_port = os.environ.get("ADMIN_PORT", "8443")
+    console_https = not rust_guided and db_setting("https_enabled", "off") != "off"
+    if rust_guided:
+        console_port = os.environ.get("PXE_HTTP_PORT", "80")
+    elif console_https:
+        console_port = admin_port
+    else:
+        console_port = os.environ.get("ADMIN_HTTP_PORT", "8080")
+    default_port = "443" if console_https else "80"
+    console_port_suffix = ""
+    if console_port.isascii() and console_port.isdecimal() and console_port != default_port:
+        console_port_suffix = f":{console_port}"
 
     ctx = {
         "ansible_managed": "Géré par pxe-tools-worker bootstrap (NE PAS éditer)",
@@ -247,11 +271,18 @@ def main() -> int:
         "ansible_ssh_pubkey": ansible_pubkey,
         # Port admin (Spec A.10) — utilisé dans grub.php.j2 pour afficher l'URL
         # admin aux machines en status=discovered sans preset.
-        "pxe_admin_port": os.environ.get("ADMIN_PORT", "8443"),
+        "pxe_admin_port": admin_port,
+        "pxe_console_scheme": "https" if console_https else "http",
+        "pxe_console_port_suffix": console_port_suffix,
+        "pxe_console_path": "/" if rust_guided else "/admin/inventaire",
         # Spec H : toggle iPXE chainload — pxelinux/grub conditionnent leurs
         # menuentries "Chainload iPXE" sur ce flag.
         "pxe_ipxe_enabled": ipxe_enabled,
-        "pxe_rust_guided": os.environ.get("PXE_RUST_GUIDED") == "1",
+        "pxe_rust_guided": rust_guided,
+        "pxe_alpine": alpine,
+        "pxe_alpine_repository": alpine_repository,
+        "pxe_preseed_route": "/pxe/preseed.cfg" if rust_guided else "/preseed.php",
+        "pxe_grub_route": "/pxe/grub.cfg" if rust_guided else "/grub.php",
         # Spec D : architecture par défaut pour les paths netboot (/<version>/<arch>/).
         # Utilisé par grub.cfg.j2, pxelinux-default.j2, grub.php.j2, boot.ipxe.j2.
         # En multi-arch full (Spec D.4), preseed.php fera un lookup machine.boot_arch

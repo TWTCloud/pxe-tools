@@ -38,7 +38,7 @@ pub(super) fn remove(
         }
     }
     match remove_selected(path, &[id]) {
-        Ok(_) => Ok(redirect(StatusCode::SEE_OTHER, "/admin/devices")),
+        Ok(_) => Ok(redirect(StatusCode::SEE_OTHER, "/admin/inventaire")),
         Err(error) => Ok(conflict(error)),
     }
 }
@@ -77,7 +77,7 @@ pub(super) fn bulk(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
             ConsoleSection::Devices,
             "Suppression par lots",
             &format!(
-                r#"<p>{} appareil(s) supprimé(s), dont {} en cours d’opération. {} appareil(s) déjà absent(s).</p><a href="/admin/devices">Revenir aux appareils</a>"#,
+                r#"<p>{} appareil(s) supprimé(s), dont {} en cours d’opération. {} appareil(s) déjà absent(s).</p><a href="/admin/inventaire">Revenir à l’inventaire</a>"#,
                 result.deleted,
                 result.active,
                 ids.len() - result.deleted,
@@ -125,7 +125,9 @@ fn remove_selected(path: &Path, ids: &[i64]) -> Result<Removal, ErrorBox> {
         let Some((mac, status)) = device else {
             continue;
         };
-        targets.push(menus.path_for(&mac)?);
+        for menu in &menus {
+            targets.push(menu.path_for(&mac)?);
+        }
         if tx.execute(
             "DELETE FROM machines WHERE id=?1 AND mac=?2",
             params![id, mac],

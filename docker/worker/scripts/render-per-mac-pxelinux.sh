@@ -39,6 +39,10 @@ if [ -e /etc/pxe-tools/db.conf ] && [ ! -f "$DB_PATH" ]; then
     exit 1
 fi
 PXELINUX_DIR="$TFTP_ROOT/pxelinux.cfg"
+PRESEED_ROUTE=/preseed.php
+if [ "${PXE_RUST_GUIDED:-0}" = 1 ]; then
+    PRESEED_ROUTE=/pxe/preseed.cfg
+fi
 
 # Lecture ORCHESTRATOR_IP : une valeur vide enregistrée reste vide.
 ORCH_IP="${ORCHESTRATOR_IP:-}"
@@ -49,6 +53,7 @@ if [ -f "$DB_PATH" ]; then
     fi
     case "$db_ip" in present:*) ORCH_IP="${db_ip#present:}" ;; esac
 fi
+ORCH_IP="${PXE_PROFILE_ADDRESS:-$ORCH_IP}"
 if [ -z "$ORCH_IP" ]; then
     echo "[render-per-mac] ORCHESTRATOR_IP absent (DB + env) → skip"
     exit 0
@@ -63,6 +68,33 @@ except ValueError:
 PY
 
 KERNEL_OPTS="${KERNEL_OPTS:-language=fr country=FR locale=fr_FR.UTF-8 keymap=fr ipv6.disable=1}"
+ALPINE_BOOT=
+if [ "${PXE_RUST_GUIDED:-0}" = 1 ]; then
+    ALPINE_BOOT=$(python3 "$SCRIPT_DIR/alpine_service.py" "${HTTP_ROOT:-/srv/http}" amd64)
+fi
+
+service_boot() {
+    mode="$1"
+    fallback="$2"
+    if [ -n "$ALPINE_BOOT" ]; then
+        alpine_path=${ALPINE_BOOT%% *}
+        repository=${ALPINE_BOOT#* }
+        base="http://$ORCH_IP/netboot/$alpine_path"
+        printf '  KERNEL %s/linux\n  APPEND initrd=%s/initrd.gz ip=dhcp modules=loop,squashfs,sd_mod,usb-storage,nvme,virtio_blk,ahci,vmbus,hv_storvsc alpine_repo=%s modloop=%s/modloop apkovl=%s/service.apkovl.tar.gz pxe_server=%s pxe_service=%s' \
+            "$base" "$base" "$repository" "$base" "$base" "$ORCH_IP" "$mode"
+        set -f
+        for option in $KERNEL_OPTS; do
+            case "$option" in console=*) printf ' %s' "$option" ;; esac
+        done
+        printf '\n'
+    else
+        base="http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH"
+        printf '  KERNEL %s/linux\n  APPEND vga=788 initrd=%s/initrd.gz %s %s\n' \
+            "$base" "$base" "$KERNEL_OPTS" "$fallback"
+    fi
+    printf '  IPAPPEND 2\n'
+}
+
 # DEBIAN_DEFAULT_VERSION is a codename (e.g. trixie), not an os_images.distro.
 # Discovery paths use the same Debian distribution key as the static menu.
 DEFAULT_DISTRO="debian"
@@ -179,10 +211,8 @@ DEFAULT rescue
 PROMPT 0
 TIMEOUT 30
 LABEL rescue
-  MENU LABEL Rescue (Debian Installer rescue mode)
-  KERNEL http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH/linux
-  APPEND vga=788 initrd=http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH/initrd.gz $KERNEL_OPTS rescue/enable=true
-  IPAPPEND 2
+  MENU LABEL Mode de recuperation
+$(service_boot rescue 'rescue/enable=true')
 EOF
         count=$((count + 1))
         continue
@@ -206,9 +236,7 @@ PROMPT 0
 TIMEOUT 30
 LABEL wipe
   MENU LABEL Wipe disques (avant installation)
-  KERNEL http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH/linux
-  APPEND vga=788 initrd=http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH/initrd.gz $KERNEL_OPTS auto=true priority=critical url=http://$ORCH_IP/wipe-preseed.cfg?mac=$mac interface=$mac netcfg/dhcp_timeout=30
-  IPAPPEND 2
+$(service_boot wipe "auto=true priority=critical url=http://$ORCH_IP/wipe-preseed.cfg?mac=$mac interface=$mac netcfg/dhcp_timeout=30")
 EOF
             ;;
         testing)
@@ -220,9 +248,7 @@ PROMPT 0
 TIMEOUT 30
 LABEL disktest
   MENU LABEL Tests disque (smartctl + badblocks)
-  KERNEL http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH/linux
-  APPEND vga=788 initrd=http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH/initrd.gz $KERNEL_OPTS auto=true priority=critical url=http://$ORCH_IP/disktest-preseed.cfg?mac=$mac interface=$mac netcfg/dhcp_timeout=30
-  IPAPPEND 2
+$(service_boot disktest "auto=true priority=critical url=http://$ORCH_IP/disktest-preseed.cfg?mac=$mac interface=$mac netcfg/dhcp_timeout=30")
 EOF
             ;;
         configured|installing)
@@ -237,7 +263,7 @@ TIMEOUT 30
 LABEL install
   MENU LABEL Installation Debian ${m_distro:-$DEFAULT_DISTRO} ${m_version_full} (auto)
   KERNEL http://$ORCH_IP/netboot/$machine_netboot_path/linux
-  APPEND vga=788 initrd=http://$ORCH_IP/netboot/$machine_netboot_path/initrd.gz $KERNEL_OPTS auto=true priority=critical url=http://$ORCH_IP/preseed.php?mac=$mac interface=$mac netcfg/dhcp_timeout=30 hostname=${hostname:-unassigned}
+  APPEND vga=788 initrd=http://$ORCH_IP/netboot/$machine_netboot_path/initrd.gz $KERNEL_OPTS auto=true priority=critical url=http://$ORCH_IP${PRESEED_ROUTE}?mac=$mac interface=$mac netcfg/dhcp_timeout=30 hostname=${hostname:-unassigned}
   IPAPPEND 2
 EOF
             ;;
@@ -264,7 +290,7 @@ LABEL localboot
 LABEL reinstall
   MENU LABEL Forcer la réinstallation
   KERNEL http://$ORCH_IP/netboot/$machine_netboot_path/linux
-  APPEND vga=788 initrd=http://$ORCH_IP/netboot/$machine_netboot_path/initrd.gz $KERNEL_OPTS auto=true priority=critical url=http://$ORCH_IP/preseed.php?mac=$mac interface=$mac netcfg/dhcp_timeout=30 hostname=${hostname:-unassigned}
+  APPEND vga=788 initrd=http://$ORCH_IP/netboot/$machine_netboot_path/initrd.gz $KERNEL_OPTS auto=true priority=critical url=http://$ORCH_IP${PRESEED_ROUTE}?mac=$mac interface=$mac netcfg/dhcp_timeout=30 hostname=${hostname:-unassigned}
   IPAPPEND 2
 EOF
             ;;
@@ -279,9 +305,7 @@ PROMPT 0
 TIMEOUT 30
 LABEL discovery
   MENU LABEL Hardware Discovery
-  KERNEL http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH/linux
-  APPEND vga=788 initrd=http://$ORCH_IP/netboot/$DEFAULT_NETBOOT_PATH/initrd.gz $KERNEL_OPTS auto=true priority=critical url=http://$ORCH_IP/discovery-preseed.cfg interface=$mac netcfg/dhcp_timeout=30
-  IPAPPEND 2
+$(service_boot discovery "auto=true priority=critical url=http://$ORCH_IP/discovery-preseed.cfg interface=$mac netcfg/dhcp_timeout=30")
 EOF
             ;;
     esac

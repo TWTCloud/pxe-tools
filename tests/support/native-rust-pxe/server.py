@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -33,6 +34,9 @@ RAID_LEVEL = int(os.environ.get("PXE_FIXTURE_RAID_LEVEL", "0"))
 RAID_LVM = os.environ.get("PXE_FIXTURE_RAID_LVM") == "1"
 RAID_DISKS = {0: {}, 1: {"vda":"ONE", "vdb":"TWO"}, 5: {"vda":"ONE", "vdb":"TWO", "vdc":"THREE"}}[RAID_LEVEL]
 USE_WORKER_QUEUE = os.environ.get("PXE_FIXTURE_USE_WORKER") == "1"
+PROVISION = os.environ.get("PXE_FIXTURE_PROVISION") == "1"
+PLAYBOOK = "verify-install"
+PLAYBOOK_VARS = {"fixture_stage": "after-first-boot"}
 
 
 def create_db(path, schema, settings):
@@ -151,6 +155,51 @@ def inventory():
         return db.execute("SELECT id,inventory_json FROM machines WHERE mac=? AND status='discovered'", (MAC,)).fetchone()
 
 
+def schedule_through_console(db, machine, config):
+    with db:
+        model = db.execute(
+            """INSERT INTO presets(name,distro,codename,version_full,partition_mode,partition_custom_json,
+               admin_user_login,admin_user_pwhash,admin_user_pubkeys,advanced_config_json,domain,ansible_role)
+               VALUES('Fixture RAID','debian','trixie','13.0',?1,?2,?3,?4,?5,?6,'example.test','base')""",
+            (config["partition_mode"], config.get("partition_custom_json"), config["admin_user_login"],
+             config["admin_user_pwhash"], config["admin_user_pubkeys"], json.dumps(config["advanced"])),
+        ).lastrowid
+        image, = db.execute("SELECT id FROM os_images WHERE distro='debian' AND version_full='13.0' AND arch='amd64'").fetchone()
+
+    def submit(path, fields, expected):
+        encoded = [arg for field, value in fields.items() for arg in ("--data-urlencode", f"{field}={value}")]
+        response = subprocess.check_output(
+            ["curl", "--silent", "--show-error", "--max-time", "20", "--cacert", "/fixture-data/rust-cert.pem",
+             "--header", f"Origin: https://{PXE_IP}",
+             "--user", "fixture-admin:fixture-login-password", "--write-out", "\n%{http_code}\n%header{location}",
+             *encoded, f"https://{PXE_IP}{path}"], text=True,
+        )
+        body, status, location = response.rsplit("\n", 2)
+        if status != str(expected):
+            raise RuntimeError(f"The Debian deployment form {path} returned HTTP {status}")
+        return body, location
+
+    target = f"/admin/inventaire/{machine}/install"
+    form = {"preset": model, "image": image, "hostname": "pxe-fixture", "ansible_mode": "override",
+            "ansible_role": PLAYBOOK, "ansible_extra_vars": json.dumps(PLAYBOOK_VARS)}
+    preview, _ = submit(target + "-preview", form, 200)
+    review = re.search(r'name="review" value="([a-f0-9]{64})"', preview)
+    if review is None or PLAYBOOK not in preview:
+        raise RuntimeError("The review did not include the selected playbook and confirmation")
+    _, location = submit(target + "/advanced", {**form, "review": review[1], "confirm": "yes"}, 303)
+    action = re.fullmatch(r"/tasks/([0-9]+)", location.strip())
+    if not action:
+        raise RuntimeError(f"The deployment did not redirect to the scheduled task: {location!r}")
+    raw, = db.execute("SELECT install_config_json FROM machines WHERE id=?", (machine,)).fetchone()
+    snapshot = json.loads(raw)
+    if (snapshot["ansible_role"] != PLAYBOOK or json.loads(snapshot["ansible_extra_vars"]) != PLAYBOOK_VARS
+            or db.execute("SELECT ansible_role FROM presets WHERE id=?", (model,)).fetchone() != ("base",)):
+        raise RuntimeError("The deployment override was lost or modified the stored model")
+    job, = db.execute("SELECT MAX(id) FROM init_jobs WHERE job_type='bootstrap:render_templates'").fetchone()
+    print("Debian console scheduled the confirmed disks and the per-installation Ansible playbook", flush=True)
+    return int(action[1]), job
+
+
 def schedule(machine, report, root):
     observed = json.loads(report)
     if SECURE_BOOT and (observed["inventory"]["boot_mode"] != "UEFI"
@@ -169,11 +218,9 @@ def schedule(machine, report, root):
         ["openssl", "passwd", "-6", "-salt", "pxe-native-lab", "fixture-password"], text=True
     ).strip()
     with closing(sqlite3.connect(DATABASE)) as db, db:
-        action = db.execute("INSERT INTO actions(machine_id,type,status,token) VALUES(?,'install_only','pending',?)",
-                            (machine, token)).lastrowid
         config = {
             "distro": "debian", "codename": "trixie", "version_full": "13.0",
-            "_pending_action_id": action, "network_mode": "dhcp", "partition_mode": "default",
+            "network_mode": "dhcp", "partition_mode": "default",
             "root_login_mode": "disabled", "admin_user_login": "fixture", "admin_user_pwhash": fixture_hash,
             "system_disk_path": "/dev/" + target["name"].removeprefix("/dev/"),
             "system_disk_identity": target["identity"],
@@ -223,10 +270,16 @@ def schedule(machine, report, root):
                 plan["vgs"] = [{"name":"vg_pxe","pvs":["md1"]}]
                 plan["logical_volumes"] = [{"vg":"vg_pxe","name":"root","fs":"ext4","mount":"/","fill":True}]
             config["partition_custom_json"] = json.dumps(plan)
-        db.execute("UPDATE machines SET status='configured',hostname='pxe-fixture',domain='example.test',"
-                   " install_config_json=? WHERE id=?", (json.dumps(config), machine))
-        if USE_WORKER_QUEUE:
-            job = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('bootstrap:render_templates','pending')").lastrowid
+        if PROVISION:
+            action, job = schedule_through_console(db, machine, config)
+        else:
+            action = db.execute("INSERT INTO actions(machine_id,type,status,token) VALUES(?,'install_only','pending',?)",
+                                (machine, token)).lastrowid
+            config["_pending_action_id"] = action
+            db.execute("UPDATE machines SET status='configured',hostname='pxe-fixture',domain='example.test',"
+                       " install_config_json=? WHERE id=?", (json.dumps(config), machine))
+            if USE_WORKER_QUEUE:
+                job = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('bootstrap:render_templates','pending')").lastrowid
     if USE_WORKER_QUEUE:
         def rendered():
             with closing(sqlite3.connect(DATABASE)) as db:
@@ -253,6 +306,9 @@ def successful_install(action):
             return False
         if state[3] != "pending":
             raise RuntimeError("The worker handled the installation before the first boot")
+        if PROVISION and db.execute("SELECT 1 FROM machine_events WHERE action_id=? AND checkpoint='ansible_started'",
+                                    (action,)).fetchone():
+            raise RuntimeError("Ansible started before Debian's first boot")
         expected = db.execute("""SELECT COUNT(*) FROM machine_events
                                  WHERE action_id=? AND checkpoint='os_first_boot_expected'""", (action,)).fetchone()
         if expected != (1,):
@@ -269,7 +325,7 @@ def first_boot(action):
     with closing(sqlite3.connect(DATABASE)) as db:
         receipts = db.execute("SELECT message FROM machine_events WHERE action_id=? AND checkpoint='os_first_boot'",
                               (action,)).fetchall()
-        ready = db.execute("SELECT 1 FROM machine_events WHERE message LIKE 'Machine signalée online%'").fetchone()
+        ready = db.execute("SELECT 1 FROM machine_events WHERE message LIKE 'Appareil signalé en ligne%'").fetchone()
         guard = db.execute("SELECT 1 FROM task_phases WHERE phase_key='disk-guard' AND status='success'").fetchone()
     if ready or len(receipts) > 1:
         raise RuntimeError("The installed guest reported an unexpected legacy or duplicate boot callback")
@@ -316,7 +372,7 @@ def follow(root):
                 if "code=os_first_boot&ack=1" in entry:
                     print("First-boot HTTP status and bytes:", entry.split('"')[2].strip(), flush=True)
         raise
-    if USE_WORKER_QUEUE:
+    if USE_WORKER_QUEUE and not PROVISION:
         def worker_finalized():
             with closing(sqlite3.connect(DATABASE)) as db:
                 return db.execute(

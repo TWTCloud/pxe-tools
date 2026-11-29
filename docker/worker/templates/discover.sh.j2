@@ -11,6 +11,7 @@
 # access.log + le terminal d'événements de la machine.
 
 ORCH_IP="{{ pxe_ip }}"
+CONSOLE_URL="{{ pxe_console_scheme }}://$ORCH_IP{{ pxe_console_port_suffix }}{{ pxe_console_path | default('/admin/inventaire') }}"
 API="http://$ORCH_IP/api/discovery"
 STATIC_BIN_BASE="http://$ORCH_IP/static-bin"
 
@@ -89,8 +90,8 @@ BOARD_NAME=$(read_dmi board_name)
 # on le télécharge depuis /static-bin/ (pattern identique à smartctl/badblocks
 # pour disktest.sh). Si le binaire n'est pas servi (404) ou échoue à exécuter,
 # DMIDECODE reste vide et on tombe sur les fallbacks sysfs.
-DMIDECODE=""
-if wget -q -O /tmp/dmidecode "$STATIC_BIN_BASE/dmidecode" 2>/dev/null; then
+DMIDECODE=$(command -v dmidecode || true)
+if [ -z "$DMIDECODE" ] && wget -q -O /tmp/dmidecode "$STATIC_BIN_BASE/dmidecode" 2>/dev/null; then
     chmod +x /tmp/dmidecode 2>/dev/null
     if /tmp/dmidecode --version >/dev/null 2>&1; then
         DMIDECODE=/tmp/dmidecode
@@ -310,8 +311,8 @@ ping_phase "blockdevs_$BLK_LIST" "$MAC"
 # ---- smartctl static : best-effort fetch -----------------------------------
 # Si le binaire est servi par le serveur PXE, on l'utilise pour collecter
 # verdict + attributs SMART. Sinon, fallback sysfs (mode='sysfs', verdict='unknown').
-SMARTCTL=""
-if wget -q -O /tmp/smartctl "$STATIC_BIN_BASE/smartctl" 2>/dev/null; then
+SMARTCTL=$(command -v smartctl || true)
+if [ -z "$SMARTCTL" ] && wget -q -O /tmp/smartctl "$STATIC_BIN_BASE/smartctl" 2>/dev/null; then
     chmod +x /tmp/smartctl 2>/dev/null
     if /tmp/smartctl --version >/dev/null 2>&1; then
         SMARTCTL=/tmp/smartctl
@@ -1257,7 +1258,7 @@ render_status() {
         echo
         echo "                  ================================================================"
         if [ "$posted" -eq 1 ]; then
-            echo "                                     HARDWARE DISCOVERY TERMINE"
+            echo "                                     INVENTAIRE TERMINE"
         else
             echo "                              ENVOI DE L'INVENTAIRE NON CONFIRME"
         fi
@@ -1266,7 +1267,7 @@ render_status() {
         echo
         echo
         if [ "$posted" -eq 1 ]; then
-            echo "                    Machine identifiee et enregistree sur le serveur PXE :"
+            echo "                    Appareil ajoute a l'inventaire PXE :"
         else
             echo "                    L'inventaire n'a pas pu etre confirme par le serveur."
         fi
@@ -1275,14 +1276,14 @@ render_status() {
         echo "                      IP  : $IP_ADDR"
         echo
         if [ "$posted" -eq 1 ]; then
-            echo "                    En attente d'une action depuis l'interface admin :"
+            echo "                    En attente d'une action depuis la console :"
         else
             echo "                    Verifiez le reseau et relancez la decouverte."
         fi
         echo
-        echo "                      http://$ORCH_IP/machines"
+        echo "                      $CONSOLE_URL"
         echo
-        printf "                    Arret automatique de la machine dans : %02d:%02d\n" "$MM" "$SS"
+        printf "                    Arret automatique de l'appareil dans : %02d:%02d\n" "$MM" "$SS"
         echo
         echo
         echo

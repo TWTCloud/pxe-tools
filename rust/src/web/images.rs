@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
+    access::{Account, Permission},
     admin::escape,
     plain,
     setup::redirect,
@@ -9,8 +10,9 @@ use super::{
 };
 use crate::{
     connect,
-    images::{Change, Changed},
-    media::{self, REDHAT_ROUTE, WINDOWS_ROUTE},
+    images::{BlockReason, Change, Changed},
+    iso_storage,
+    media::{self, REDHAT_ROUTE},
     setting,
 };
 use hyper::{Method, StatusCode};
@@ -18,8 +20,15 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/settings/images";
+const STORAGE: &str = "/settings/images/storage";
+pub(super) const MAX_CATALOG_FORM: usize = 16 * 1024;
 const PAGE_SIZE: u64 = 100;
 const CATALOG_PER_DISTRIBUTION: usize = 50;
+const SELECTABLE_CATALOG_IMAGE: &str = "c.arch IN ('amd64','arm64')
+    AND ((c.distro='debian' AND (c.extract_method='direct'
+          OR (c.extract_method='iso_extract' AND NULLIF(c.iso_url,'') IS NOT NULL)))
+      OR (c.distro='ubuntu' AND c.extract_method='iso_extract')
+      OR (c.distro IN ('fedora','centos','almalinux','rocky') AND c.extract_method='direct'))";
 const DISTRIBUTIONS: [(&str, &str); 6] = [
     ("debian", "Debian"),
     ("ubuntu", "Ubuntu Server"),
@@ -28,6 +37,11 @@ const DISTRIBUTIONS: [(&str, &str); 6] = [
     ("almalinux", "AlmaLinux"),
     ("rocky", "Rocky Linux"),
 ];
+const INSTALLATION_MEDIA: [(&str, &str); 3] = [
+    ("windows", "Windows"),
+    ("proxmox", "Proxmox VE"),
+    ("rhel9", "Red Hat"),
+];
 
 #[derive(Clone, Copy)]
 pub(super) enum Route {
@@ -35,12 +49,13 @@ pub(super) enum Route {
     Add,
     Media(Option<&'static str>),
     RedHat,
-    Windows,
     Proxmox,
     Refresh,
     RefreshStatus,
     AutoRefresh,
+    PrepareService,
     Status,
+    Storage,
     Toggle(i64),
     Download(i64),
     Delete(i64),
@@ -50,6 +65,7 @@ impl Route {
     pub(super) fn for_path(path: &str, query: &str) -> Option<Self> {
         Some(match path {
             ROUTE => Self::List,
+            STORAGE => Self::Storage,
             "/settings/images/add" => Self::Add,
             "/settings/images/media" => Self::Media(
                 form_urlencoded::parse(query.as_bytes())
@@ -57,15 +73,18 @@ impl Route {
                     .and_then(|(_, value)| match value.as_ref() {
                         "rhel9" => Some("rhel9"),
                         "windows-iso" => Some("windows-iso"),
+                        "windows-wim" => Some("windows-wim"),
+                        "windows-esd" => Some("windows-esd"),
+                        "winpe" => Some("winpe"),
                         _ => None,
                     }),
             ),
             REDHAT_ROUTE => Self::RedHat,
-            WINDOWS_ROUTE => Self::Windows,
             "/settings/images/proxmox" => Self::Proxmox,
             "/settings/images/refresh" => Self::Refresh,
             "/settings/images/refresh-button" => Self::RefreshStatus,
             "/settings/images/auto-refresh" => Self::AutoRefresh,
+            "/settings/images/prepare-service" => Self::PrepareService,
             "/api/images-status" => Self::Status,
             _ => {
                 let route = path.strip_prefix("/settings/images/")?;
@@ -89,9 +108,9 @@ impl Route {
                     | Self::Add
                     | Self::Media(_)
                     | Self::RedHat
-                    | Self::Windows
                     | Self::RefreshStatus
                     | Self::Status
+                    | Self::Storage
             ),
             Method::POST => !matches!(self, Self::RefreshStatus | Self::Status),
             Method::DELETE => matches!(self, Self::Delete(_)),
@@ -107,20 +126,20 @@ pub(super) fn serve(
     path: &Path,
     number: u32,
     form: Option<&[u8]>,
-    can_edit: bool,
+    account: &Account,
     proxmox: Option<&str>,
 ) -> Reply {
+    let can_edit = account.allows(Permission::ImagesEdit);
     let result = match (route, form) {
-        (Route::List, None) => list(db, number, can_edit),
+        (Route::List, None) => list(db, number, can_edit, account.admin),
+        (Route::Storage, None) => storage_page(db, None),
+        (Route::Storage, Some(form)) => save_storage(path, form),
         (Route::Media(kind), None) => media_form(db, kind),
-        (Route::Media(_), Some(form)) => queue_media(path, form),
+        (Route::Media(kind), Some(form)) => queue_media(path, kind, form),
         (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(path, form, proxmox),
         (Route::RedHat, None) if can_edit => redhat_form(None),
         (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
         (Route::RedHat, _) => Ok(plain(StatusCode::FORBIDDEN, "Accès refusé\n")),
-        (Route::Windows, None) if can_edit => windows_form(None),
-        (Route::Windows, Some(form)) if can_edit => queue_windows(path, form),
-        (Route::Windows, _) => Ok(plain(StatusCode::FORBIDDEN, "Accès refusé\n")),
         (Route::Add, None) => catalog(db, can_edit).map(|html| {
             page(
                 ConsoleSection::Images,
@@ -146,6 +165,9 @@ pub(super) fn serve(
 }
 
 fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, ErrorBox> {
+    if let Some(kind) = selected_kind.filter(|kind| media::windows_kind(kind)) {
+        return windows_media_form(db, kind);
+    }
     let mut html = String::from(
         r#"<nav class="page-links" aria-label="Images PXE"><a href="/settings/images">Images PXE</a></nav>
 <form class="panel panel--form form-stack" method="post" action="/settings/images/media">
@@ -158,6 +180,9 @@ fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, Err
         ("windows-esd", "Fichier install.esd"),
         ("winpe", "Archive WinPE préparée"),
     ] {
+        if selected_kind == Some("rhel9") && kind != "rhel9" {
+            continue;
+        }
         let selected = if selected_kind == Some(kind) {
             " selected"
         } else {
@@ -176,8 +201,13 @@ fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, Err
 <small id="media-profile-help">Pour une archive WinPE uniquement.</small></div>
 <div class="form-actions"><button>Préparer le média</button></div>
 </form>
-<p>Les fichiers locaux se placent dans le dossier privé <code>media/inbox</code> du stockage HTTP PXE. Importez le fichier Windows avant l’archive WinPE de l’édition.</p>"#,
+<p>Placez les fichiers locaux dans le dossier privé <code>"#,
     );
+    escape(
+        &mut html,
+        &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy(),
+    );
+    html.push_str("</code>. Importez le fichier Windows avant l’archive WinPE de l’édition.</p>");
     let hosts = crate::media::download_hosts();
     if !hosts.is_empty() {
         html.push_str("<p>Hôtes de téléchargement autorisés&nbsp;: ");
@@ -211,7 +241,64 @@ fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, Err
     Ok(page(ConsoleSection::Images, "Préparer un média PXE", &html))
 }
 
-fn queue_media(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
+fn windows_media_form(db: &Connection, kind: &str) -> Result<Reply, ErrorBox> {
+    let (title, accept) = match kind {
+        "windows-iso" => ("Importer une ISO Windows", ".iso"),
+        "windows-wim" => ("Importer un fichier install.wim", ".wim"),
+        "windows-esd" => ("Importer un fichier install.esd", ".esd"),
+        _ => ("Importer une archive WinPE", ".zip"),
+    };
+    let profile = if kind == "winpe" {
+        r#"<div class="field"><label for="upload-profile">Identifiant de l’édition</label>
+<input id="upload-profile" name="profile" pattern="[a-z0-9-]{1,40}" maxlength="40" required>
+<small>Utilisez l’identifiant prévu par l’archive. Importez d’abord l’ISO ou le fichier install.wim ou install.esd associé.</small></div>"#
+    } else {
+        ""
+    };
+    let mut html = format!(
+        r#"<nav class="page-links"><a href="{ROUTE}/add">Catalogue des images</a> · <a href="/presets">Modèles d’installation</a></nav>
+<section class="panel panel--form"><form class="form-stack" data-media-upload method="post" action="{}">
+<input name="kind" type="hidden" value="{kind}">
+<div class="field"><label for="upload-file">Fichier depuis cet ordinateur</label>
+<input id="upload-file" name="file" type="file" accept="{accept}" required></div>
+{profile}
+<details><summary>Vérifier une empreinte SHA-256</summary>
+<div class="field"><label for="upload-sha256">Empreinte officielle (facultative)</label>
+<input id="upload-sha256" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false"></div></details>
+<progress class="media-upload-progress" max="100" value="0" aria-label="Envoi du fichier" hidden></progress>
+<p data-media-upload-status role="status" class="muted"></p>
+<div class="form-actions"><button type="submit" disabled>Importer le fichier</button></div>
+<noscript><p>L’envoi depuis cet ordinateur nécessite JavaScript.</p></noscript>
+</form></section>"#,
+        super::media_upload::ROUTE
+    );
+    if kind == "windows-iso" {
+        write!(
+            html,
+            r#"<section class="panel panel--form"><details><summary>Importer un fichier déjà sur le serveur ou un lien Microsoft</summary>
+<form class="form-stack" method="post" action="{ROUTE}/media?kind={kind}">
+<input type="hidden" name="kind" value="{kind}">
+<div class="field"><label for="windows-source">Nom du fichier sur le serveur ou lien HTTPS Microsoft</label>
+<input id="windows-source" name="source" maxlength="4096" required>
+<small>Sur Microsoft, choisissez la langue, puis copiez l’adresse du bouton de téléchargement. Collez l’adresse complète du fichier ISO dans ce champ.</small></div>
+<div class="field"><label for="windows-sha">Empreinte SHA-256</label>
+<input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" required></div>
+<div class="form-actions"><button>Préparer le média</button></div></form>
+<p>Dossier d’import sur le serveur <code>"#,
+        )?;
+        escape(
+            &mut html,
+            &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy(),
+        );
+        html.push_str("</code></p></details></section>");
+    }
+    html.push_str(r#"<p class="form-actions"><a href="/settings/images/media?kind=windows-wim">Fichier install.wim</a>
+<a href="/settings/images/media?kind=windows-esd">Fichier install.esd</a>
+<a href="/settings/images/media?kind=winpe">Archive WinPE</a></p>"#);
+    Ok(page(ConsoleSection::Images, title, &html))
+}
+
+fn queue_media(path: &Path, expected_kind: Option<&str>, form: &[u8]) -> Result<Reply, ErrorBox> {
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
         if !matches!(name.as_ref(), "kind" | "source" | "sha256" | "profile")
@@ -234,8 +321,9 @@ fn queue_media(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         profile: value("profile").into(),
         remote: source.starts_with("https://"),
         redhat_token: None,
+        uploaded: false,
     };
-    if !request.valid() {
+    if expected_kind.is_some_and(|kind| kind != request.kind) || !request.valid() {
         return Ok(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Type de média, source ou empreinte invalide\n",
@@ -321,125 +409,12 @@ fn queue_redhat(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         profile: String::new(),
         remote: false,
         redhat_token: token.map(|token| token.trim().to_owned()),
+        uploaded: false,
     };
     if !request.valid() {
         return redhat_form(Some(
             "Collez le jeton complet généré dans le portail Red Hat.",
         ));
-    }
-    enqueue_media(path, request)
-}
-
-fn windows_form(error: Option<&str>) -> Result<Reply, ErrorBox> {
-    let download = media::WINDOWS_DOWNLOAD_PAGE;
-    let mut html = format!(
-        r#"<nav class="page-links" aria-label="Images PXE"><a href="{ROUTE}/add">Ajouter une image</a></nav>
-<form class="panel panel--form form-stack" method="post" action="{WINDOWS_ROUTE}">
-<p>Le serveur télécharge une fois le média officiel. PXE Tools vérifie l’ISO, met WinPE en cache et détecte les éditions Famille et Pro.</p>
-<ol>
-<li>Ouvrez la <a href="{download}" target="_blank" rel="noopener noreferrer">page Microsoft de téléchargement de Windows 11</a>.</li>
-<li>Choisissez l’ISO multi-édition x64 et sa langue, puis confirmez sur le site de Microsoft.</li>
-<li>Faites un clic droit sur le bouton de téléchargement 64 bits, choisissez <strong>Copier l’adresse du lien</strong>, puis collez-la ci-dessous.</li>
-</ol>"#,
-    );
-    if let Some(error) = error {
-        html.push_str(r#"<p class="wizard-error" role="alert">"#);
-        escape(&mut html, error);
-        html.push_str("</p>");
-    }
-    html.push_str(
-        r#"<div class="field"><label for="windows-url">Adresse du lien de téléchargement Microsoft</label>
-<input id="windows-url" type="url" name="url" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="windows-link-help" required>
-<small id="windows-link-help">Microsoft délivre un lien valable 24 heures.</small></div>
-<div class="field"><label for="windows-language">Langue de l’ISO</label>
-<select id="windows-language" name="language">
-<option value="">Détecter depuis le lien</option>"#,
-    );
-    for (language, label, _) in media::WINDOWS_ISOS {
-        write!(html, r#"<option value="{language}">{label}</option>"#)?;
-    }
-    write!(
-        html,
-        r#"</select></div>
-<div class="form-actions"><button>Télécharger et préparer Windows</button></div>
-</form>
-<details class="panel panel--form"><summary>Réutiliser un ISO déjà téléchargé</summary>
-<form class="form-stack" method="post" action="{WINDOWS_ROUTE}">
-<p>Placez le fichier sur le serveur PXE dans le dossier privé <code>media/inbox</code> du stockage HTTP, avec des droits réservés à root. Le serveur vérifie la même empreinte Microsoft avant l’extraction.</p>
-<div class="field"><label for="windows-local-language">Langue de l’ISO</label>
-<select id="windows-local-language" name="language" required>"#,
-    )?;
-    for (language, label, _) in media::WINDOWS_ISOS {
-        write!(html, r#"<option value="{language}">{label}</option>"#)?;
-    }
-    html.push_str(
-        r#"</select></div>
-<div class="field"><label for="windows-filename">Nom du fichier ISO sur le serveur</label>
-<input id="windows-filename" name="filename" maxlength="200" autocomplete="off" spellcheck="false" required></div>
-<div class="form-actions"><button>Préparer l’ISO local</button></div></form></details>"#,
-    );
-    let mut reply = page(ConsoleSection::Images, "Préparer Windows 11 x64", &html);
-    if error.is_some() {
-        *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-    }
-    Ok(reply)
-}
-
-fn queue_windows(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
-    let mut language = None;
-    let mut source = None;
-    for (name, value) in form_urlencoded::parse(form) {
-        match name.as_ref() {
-            "language" if language.is_none() => language = Some(value),
-            "url" | "filename" if source.is_none() => source = Some((name == "url", value)),
-            _ => return Ok(invalid()),
-        }
-    }
-    let Some((remote, source)) = source else {
-        return Ok(invalid());
-    };
-    let source = source.trim();
-    let detected = source
-        .parse::<hyper::Uri>()
-        .ok()
-        .and_then(|uri| {
-            let (_, filename) = uri.path().rsplit_once('/')?;
-            let filename = filename.to_ascii_lowercase();
-            let (language, _) = filename
-                .strip_prefix("windows11_client_x64_")?
-                .split_once('_')?;
-            media::WINDOWS_ISOS
-                .iter()
-                .find(|(code, _, _)| *code == language)
-                .map(|(code, _, _)| *code)
-        })
-        .filter(|_| remote);
-    let language = language
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .or(detected);
-    let Some((language, _, sha256)) = media::WINDOWS_ISOS
-        .into_iter()
-        .find(|(offered, _, _)| language == Some(*offered))
-    else {
-        return windows_form(Some(
-            "Choisissez la langue exacte de l’ISO sélectionnée chez Microsoft.",
-        ));
-    };
-    let request = media::Import {
-        kind: "windows-official".into(),
-        source: source.into(),
-        sha256: sha256.into(),
-        profile: language.into(),
-        remote,
-        redhat_token: None,
-    };
-    if !request.valid() {
-        return windows_form(Some(if remote {
-            "Collez le lien HTTPS direct de l’ISO fourni par Microsoft."
-        } else {
-            "Saisissez le nom du fichier ISO dans le dossier privé, sans chemin."
-        }));
     }
     enqueue_media(path, request)
 }
@@ -469,6 +444,7 @@ fn queue_proxmox(path: &Path, form: &[u8], configuration: Option<&str>) -> Resul
         profile: configuration.into(),
         remote: false,
         redhat_token: None,
+        uploaded: false,
     };
     enqueue_media(path, request)
 }
@@ -509,6 +485,10 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8]) -> Result<Rep
             refresh_catalog(&tx)?;
             None
         }
+        Route::PrepareService if form.is_empty() => {
+            crate::alpine::queue(&tx, true)?;
+            None
+        }
         Route::AutoRefresh => {
             if !auto_refresh(&tx, input)? {
                 return Ok(invalid());
@@ -524,19 +504,39 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8]) -> Result<Rep
         _ => return Ok(invalid()),
     };
     if let Some((id, operation)) = operation {
-        match crate::images::change(&tx,id,operation)? {
-            Changed::Unavailable => return Ok(plain(StatusCode::NOT_FOUND,"Image introuvable\n")),
-            Changed::Blocked => return Ok(plain(StatusCode::CONFLICT,
-                "Image en cours de transfert, utilisée par une opération, ou requise pour le secours PXE\n")),
+        match crate::images::change(&tx, id, operation)? {
+            Changed::Unavailable => return Ok(plain(StatusCode::NOT_FOUND, "Image introuvable\n")),
+            Changed::Blocked(reason) => {
+                let message = match reason {
+                    BlockReason::Transfer => "Un téléchargement de cette image est en attente ou en cours. Attendez sa fin.",
+                    BlockReason::InUse => "Une opération PXE utilise cette image. Attendez la fin de l’opération.",
+                    BlockReason::Rescue => RESCUE_IMAGE_HINT,
+                    BlockReason::Deleting => "La suppression de cette image est déjà programmée.",
+                };
+                if *method == Method::DELETE {
+                    return Ok(plain(StatusCode::CONFLICT, message));
+                }
+                let content = format!(
+                    r#"<div class="panel"><p>{message}</p><a class="button button--quiet" href="{ROUTE}">Revenir aux images PXE</a></div>"#
+                );
+                let mut reply = page(ConsoleSection::Images, "Action indisponible", &content);
+                *reply.status_mut() = StatusCode::CONFLICT;
+                return Ok(reply);
+            }
             Changed::Queued(job) => {
                 tx.commit()?;
-                return Ok(redirect(StatusCode::SEE_OTHER,format!("/jobs/{job}")));
+                return Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}")));
             }
             Changed::Updated => {}
         }
     }
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
+    let destination = if matches!(route, Route::Refresh) {
+        "/settings/images#catalogue"
+    } else {
+        ROUTE
+    };
+    Ok(redirect(StatusCode::SEE_OTHER, destination))
 }
 
 fn invalid() -> Reply {
@@ -552,7 +552,7 @@ fn queue_form(
     let mut rows = Vec::new();
     for (name, value) in fields {
         match name.as_ref() {
-            "image" if images.len() < DISTRIBUTIONS.len() * CATALOG_PER_DISTRIBUTION => {
+            "image" if images.len() < 2 * DISTRIBUTIONS.len() * CATALOG_PER_DISTRIBUTION => {
                 match value.parse::<i64>() {
                     Ok(id) if id > 0 => images.push(id),
                     _ => return Ok(Some(invalid())),
@@ -661,8 +661,19 @@ pub(super) fn refresh_catalog(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn list(db: &Connection, number: u32, can_edit: bool) -> Result<Reply, ErrorBox> {
+fn list(
+    db: &Connection,
+    number: u32,
+    can_edit: bool,
+    can_configure: bool,
+) -> Result<Reply, ErrorBox> {
     let mut html = String::from(r#"<div class="panel-stack">"#);
+    if can_configure {
+        write!(
+            html,
+            r#"<nav class="page-links"><a href="{STORAGE}">Stockage des ISO</a></nav>"#
+        )?;
+    }
     html.push_str(&managed_images(db, number, can_edit)?);
     html.push_str(&catalog(db, can_edit)?);
     if can_edit {
@@ -670,6 +681,115 @@ fn list(db: &Connection, number: u32, can_edit: bool) -> Result<Reply, ErrorBox>
     }
     html.push_str("</div>");
     Ok(page(ConsoleSection::Images, "Images PXE", &html))
+}
+
+fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result<Reply, ErrorBox> {
+    let configured = iso_storage::configured(db)?;
+    let mut html = format!(
+        r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>
+<section class="panel panel--form"><dl class="wizard-summary">
+<dt>Fichiers de démarrage PXE</dt><dd><code>"#,
+    );
+    escape(&mut html, &iso_storage::http_root().to_string_lossy());
+    html.push_str("</code></dd><dt>Import de fichiers locaux</dt><dd><code>");
+    escape(
+        &mut html,
+        &iso_storage::inbox(&configured).to_string_lossy(),
+    );
+    html.push_str("</code></dd><dt>Téléchargements temporaires</dt><dd>");
+    if configured.is_empty() {
+        html.push_str(
+            "<code>/var/tmp</code> pour Debian et Ubuntu, stockage HTTP pour les autres médias.",
+        );
+    } else {
+        html.push_str("<code>");
+        escape(&mut html, &configured);
+        html.push_str("</code>");
+    }
+    html.push_str("</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
+    let retained = if configured.is_empty() {
+        iso_storage::http_root().join("netboot")
+    } else {
+        Path::new(&configured).join("pxe-netboot-iso")
+    };
+    escape(&mut html, &retained.to_string_lossy());
+    html.push_str("</code> · nouvelles préparations</dd></dl>");
+    if let Some((_, message)) = feedback {
+        html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
+        escape(&mut html, message);
+        html.push_str("</p>");
+    }
+    write!(html, r#"<form class="form-stack permission-form" method="post" action="{STORAGE}">"#)?;
+    storage_field(&mut html, &configured)?;
+    html.push_str(r#"<div class="form-actions"><button type="submit">Enregistrer le répertoire</button></div></form></section>"#);
+    let mut reply = page(ConsoleSection::Images, "Stockage des ISO", &html);
+    if let Some((status, _)) = feedback {
+        *reply.status_mut() = status;
+    }
+    Ok(reply)
+}
+
+pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Result {
+    let locations = iso_storage::mounted_locations();
+    html.push_str(r#"<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
+<input id="iso-storage-path" name="directory" value=""#);
+    escape(html, configured);
+    write!(
+        html,
+        r#"" maxlength="1024" placeholder="Emplacement par défaut" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help"{}>
+<small id="iso-storage-help">Sélectionnez un volume autorisé ou saisissez le chemin d’un dossier préparé sur le serveur. Le champ vide utilise les emplacements par défaut.</small></div>"#,
+        if locations.is_empty() { "" } else { r#" list="iso-storage-volumes""# },
+    )?;
+    if !locations.is_empty() {
+        html.push_str(r#"<datalist id="iso-storage-volumes">"#);
+        for location in locations {
+            html.push_str(r#"<option value=""#);
+            escape(html, &location);
+            html.push_str(r#""></option>"#);
+        }
+        html.push_str("</datalist>");
+    }
+    html.push_str(r#"<details><summary>Préparer un dossier sur un autre volume</summary>
+<p>Montez le volume sur le serveur. Dans Docker, rendez aussi le dossier accessible dans le conteneur. Le dossier, ses parents et son fichier d’autorisation doivent appartenir à root et être protégés en écriture. Le fichier lisible <code>.pxe-iso-storage-v1</code> doit contenir <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne. Placez les fichiers à importer dans le sous-dossier <code>inbox</code>.</p>
+<p>Ce réglage s’applique aux fichiers à importer, aux téléchargements temporaires et aux ISO conservées après préparation d’Ubuntu et de Proxmox. Laissez montés les volumes utilisés par les images déjà prêtes.</p>
+</details>"#);
+    Ok(())
+}
+
+fn save_storage(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
+    let mut fields = form_urlencoded::parse(form);
+    let (Some((name, value)), None) = (fields.next(), fields.next()) else {
+        return Ok(invalid());
+    };
+    if name != "directory" {
+        return Ok(invalid());
+    }
+    let value = value.trim();
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    if iso_storage::validate(value).is_err() {
+        return storage_page(&db, Some((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Ce répertoire est inaccessible ou l’hôte ne l’a pas autorisé. Vérifiez le montage et le fichier d’autorisation.",
+        )));
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if value != iso_storage::configured(&tx)? {
+        if iso_storage::busy(&tx)? {
+            return storage_page(
+                &tx,
+                Some((
+                    StatusCode::CONFLICT,
+                    "Une préparation de média est en cours ou en attente. Réessayez après sa fin.",
+                )),
+            );
+        }
+        super::onboarding::store(&tx, iso_storage::KEY, value)?;
+    }
+    tx.commit()?;
+    Ok(redirect(StatusCode::SEE_OTHER, STORAGE))
 }
 
 fn refresh_settings(db: &Connection) -> Result<String, ErrorBox> {
@@ -710,19 +830,31 @@ fn refresh_settings(db: &Connection) -> Result<String, ErrorBox> {
 
 fn refresh_button(db: &Connection) -> Result<String, ErrorBox> {
     let mut html = String::new();
-    if let Some(status) = db
+    if let Some((status, percent)) = db
         .query_row(
-            "SELECT status FROM init_jobs
+            "SELECT status, progress_percent FROM init_jobs
          WHERE job_type IN ('bootstrap:refresh_catalog','bootstrap:refresh_catalog_v2','bootstrap:auto_refresh_catalog_v2')
-         ORDER BY id DESC LIMIT 1",
+         ORDER BY status IN ('pending','running') DESC,id DESC LIMIT 1",
             [],
-            |row| row.get::<_, String>(0),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
         )
         .optional()?
     {
-        html.push_str(r#"<p class="record-meta">Dernière actualisation du catalogue&nbsp; "#);
-        status_badge(&mut html, &status, super::activity::status_label(&status));
+        let (state, label) = match status.as_str() {
+            "pending" => ("pending", "Dans la file des tâches"),
+            "running" => ("running", "En cours"),
+            "success" => ("success", "Catalogue à jour"),
+            "failed" => ("failed", "Échec de l’actualisation"),
+            _ => ("neutral", super::activity::status_label(&status)),
+        };
+        write!(html, r#"<div data-catalog-refresh="{state}" role="status"><p class="record-meta">Actualisation du catalogue&nbsp; "#)?;
+        status_badge(&mut html, state, label);
         html.push_str("</p>");
+        if state == "running" {
+            let percent = percent.clamp(0, 100);
+            write!(html, r#"<div class="image-progress"><progress value="{percent}" max="100" aria-label="Actualisation du catalogue"></progress><span class="record-meta">{percent} %</span></div>"#)?;
+        }
+        html.push_str("</div>");
     }
     Ok(html)
 }
@@ -733,9 +865,12 @@ fn distro_icon(code: &str) -> String {
             r#"<img class="distro-icon" src="/console-assets/{code}.svg" width="28" height="28" alt="">"#
         ),
         "rhel9" => r#"<img class="distro-icon" src="/console-assets/red-hat-enterprise-linux.png" width="28" height="28" alt="">"#.into(),
+        "windows" => r#"<span class="distro-icon windows-mark"><img src="/console-assets/windows-11.png" width="1000" height="404" alt=""></span>"#.into(),
         _ => icon("M4 4h16v16H4zM8 8h8m-8 4h8m-8 4h4"),
     }
 }
+
+const RESCUE_IMAGE_HINT: &str = "Dernière image de découverte et de secours pour cette architecture. Conservez une image Debian de démarrage réseau active pour ces opérations.";
 
 fn heading(distro: &str, label: &str) -> String {
     let mut html = format!(r#"<h3 class="image-name">{}<span>"#, distro_icon(distro));
@@ -746,13 +881,17 @@ fn heading(distro: &str, label: &str) -> String {
 
 fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String, ErrorBox> {
     let mut html = String::from(
-        r#"<section data-image-progress aria-labelledby="managed-images"><header class="section-heading"><h2 id="managed-images">Images sur ce serveur</h2><a class="button button--quiet" href="/settings/images#catalogue">Parcourir le catalogue</a></header><div class="image-list">"#,
+        r#"<section data-image-progress aria-labelledby="managed-images"><header class="section-heading"><h2 id="managed-images">Images sur ce serveur</h2><a class="button button--quiet" href="/settings/images#catalogue">Parcourir le catalogue</a></header>"#,
     );
+    if setting(db, "pxe_enabled")? == "on" || crate::alpine::all_ready() {
+        service_image(&mut html, db, can_edit)?;
+    }
+    html.push_str(r#"<div class="image-list">"#);
     let mut query = db.prepare(
         "SELECT distro, COALESCE(NULLIF(version_full,''),version), arch, status, progress_percent,
                 enabled, id, error_msg,
                 EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
-                       AND status IN ('pending','running'))
+                       AND status IN ('pending','running')), extract_method
          FROM os_images ORDER BY distro,major DESC,version_full DESC,arch,id LIMIT ? OFFSET ?",
     )?;
     let mut rows = query.query([PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
@@ -767,6 +906,12 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
         let enabled: bool = row.get(5)?;
         let id: i64 = row.get(6)?;
         let deleting: bool = row.get(8)?;
+        let rescue = distro == "debian"
+            && enabled
+            && status == "downloaded"
+            && !deleting
+            && row.get::<_, String>(9)? == "direct"
+            && crate::images::is_last_rescue(db, id).unwrap_or(false);
         let (state, tone, status_label) = match (status.as_str(), enabled, deleting) {
             (_, _, true) => ("deleting", "running", "Suppression en cours"),
             ("pending", true, _) => ("pending", "pending", "Téléchargement en attente"),
@@ -818,7 +963,7 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
                 (1, "Activer")
             };
             let busy = matches!(state, "pending" | "downloading" | "deleting");
-            let disabled = if busy { " disabled" } else { "" };
+            let disabled = if busy || rescue { " disabled" } else { "" };
             let download = if matches!(status.as_str(), "failed" | "error" | "downloaded") {
                 "Relancer le téléchargement"
             } else {
@@ -831,7 +976,12 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
 <form method="post" action="{ROUTE}/{id}/download"><button class="button--quiet"{disabled}>{download}</button></form>
 </div>"#
             )?;
-            if !busy {
+            if rescue {
+                write!(
+                    html,
+                    r#"<p class="record-meta image-protection">{RESCUE_IMAGE_HINT}</p>"#
+                )?;
+            } else if !busy {
                 write!(
                     html,
                     r#"<details class="image-delete"><summary>Supprimer…</summary><form method="post" action="{ROUTE}/{id}"><p>Supprimer cette image et ses fichiers locaux&nbsp;?</p><button class="button--danger" name="_method" value="DELETE">Confirmer la suppression</button></form></details>"#
@@ -868,7 +1018,45 @@ fn managed_images(db: &Connection, number: u32, can_edit: bool) -> Result<String
     Ok(html)
 }
 
-fn architecture(arch: &str) -> &str {
+fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(), ErrorBox> {
+    let job: Option<(i64, String)> = db
+        .query_row(
+            "SELECT id,status FROM init_jobs WHERE job_type=?1 ORDER BY id DESC LIMIT 1",
+            [crate::alpine::JOB],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let ready = crate::alpine::all_ready();
+    let (tone, status) = match (ready, job.as_ref().map(|(_, state)| state.as_str())) {
+        (true, _) => ("success", "Prête"),
+        (_, Some("running")) => ("running", "Préparation en cours"),
+        (_, Some("failed")) => ("failed", "Préparation échouée"),
+        _ => ("pending", "En attente"),
+    };
+    write!(
+        html,
+        r#"<article class="panel"><h3>Image de service · Alpine {}</h3><p class="record-meta">Découverte, secours et opérations disque · amd64 et ARM64</p>"#,
+        crate::alpine::version()
+    )?;
+    status_badge(html, tone, status);
+    if let Some((id, state)) = job.filter(|_| !ready) {
+        write!(
+            html,
+            r#"<div class="form-actions"><a class="button button--quiet" href="/jobs/{id}">Voir la préparation</a>"#
+        )?;
+        if can_edit && state == "failed" {
+            write!(
+                html,
+                r#"<form method="post" action="{ROUTE}/prepare-service"><button>Relancer la préparation</button></form>"#
+            )?;
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</article>");
+    Ok(())
+}
+
+pub(super) fn architecture(arch: &str) -> &str {
     match arch {
         "amd64" => "Intel / AMD 64 bits",
         "arm64" => "ARM 64 bits",
@@ -878,31 +1066,26 @@ fn architecture(arch: &str) -> &str {
 
 pub(super) fn queue_image(db: &Connection, id: i64, resume: bool) -> rusqlite::Result<Option<i64>> {
     db.execute(
-        "INSERT INTO os_images(distro,version,version_full,arch,codename,major,channel,
+        &format!(
+            "INSERT INTO os_images(distro,version,version_full,arch,codename,major,channel,
                     kernel_url,initrd_url,firmware_url,iso_url,extract_method,enabled,status)
                 SELECT distro,version_full,version_full,arch,codename,major,channel,
                     kernel_url,initrd_url,firmware_url,iso_url,extract_method,1,'pending'
-                FROM catalog_entries WHERE id=?1 AND arch IN ('amd64','arm64')
-                    AND ((distro='debian' AND extract_method='direct')
-                      OR (distro='ubuntu' AND extract_method='iso_extract')
-                      OR (distro IN ('fedora','centos','almalinux','rocky') AND extract_method='direct'))
+                FROM catalog_entries c WHERE c.id=?1 AND {SELECTABLE_CATALOG_IMAGE}
                 ON CONFLICT(distro,version_full,arch) WHERE version_full IS NOT NULL
                 DO UPDATE SET enabled=1,
                     status=CASE WHEN os_images.status IN ('downloaded','downloading')
                                 THEN os_images.status ELSE 'pending' END,
                     error_msg=CASE WHEN os_images.status IN ('downloaded','downloading')
                                    THEN os_images.error_msg ELSE NULL END
-                WHERE os_images.extract_method=excluded.extract_method AND ?2",
+                WHERE os_images.extract_method=excluded.extract_method AND ?2"
+        ),
         rusqlite::params![id, resume],
     )?;
     db.query_row(
-        "SELECT i.id FROM os_images i JOIN catalog_entries c
+        &format!("SELECT i.id FROM os_images i JOIN catalog_entries c
                      ON i.distro=c.distro AND i.version_full=c.version_full AND i.arch=c.arch
-                  WHERE c.id=?1 AND c.arch IN ('amd64','arm64')
-                    AND i.extract_method=c.extract_method
-                    AND ((c.distro='debian' AND c.extract_method='direct')
-                      OR (c.distro='ubuntu' AND c.extract_method='iso_extract')
-                      OR (c.distro IN ('fedora','centos','almalinux','rocky') AND c.extract_method='direct'))",
+                  WHERE c.id=?1 AND i.extract_method=c.extract_method AND {SELECTABLE_CATALOG_IMAGE}"),
         [id],
         |row| row.get(0),
     )
@@ -926,12 +1109,6 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
     }
     html.push_str("</header>");
     html.push_str(&refresh_button(db)?);
-    if can_edit {
-        write!(
-            html,
-            r#"<form class="catalog-selection" method="post" action="{ROUTE}/add" data-catalog-selection>"#,
-        )?;
-    }
     write!(
         html,
         r#"<div class="catalog-tabs" data-catalog-tabs hidden>
@@ -939,7 +1116,12 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
 <div class="catalog-tab-list" role="tablist" aria-label="Distributions">"#,
         icon("M15 18l-6-6 6-6")
     )?;
-    for (code, title) in DISTRIBUTIONS {
+    let tabs = DISTRIBUTIONS[..2]
+        .iter()
+        .chain(&INSTALLATION_MEDIA)
+        .chain(&DISTRIBUTIONS[2..])
+        .copied();
+    for (code, title) in tabs.clone() {
         write!(
             html,
             r#"<button type="button" class="catalog-tab" role="tab" id="catalog-tab-{code}" aria-controls="catalog-panel-{code}" aria-selected="false" tabindex="-1">{}<span>{title}</span></button>"#,
@@ -951,43 +1133,79 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
         r#"</div><button type="button" class="catalog-tab-arrow" data-tab-scroll="1" aria-label="Afficher les onglets suivants" hidden>{}</button></div>"#,
         icon("M9 18l6-6-6-6")
     )?;
-    let mut query = db.prepare(
+    let mut query = db.prepare(&format!(
         "WITH entries AS (
-            SELECT c.id,c.version_full,c.arch,c.major, EXISTS(
+            SELECT c.id,c.version_full,c.arch,c.major,c.extract_method,c.codename,c.channel,c.iso_url, EXISTS(
                 SELECT 1 FROM os_images i WHERE i.distro=c.distro AND i.arch=c.arch
                     AND COALESCE(NULLIF(i.version_full,''),i.version)=c.version_full
             ) AS managed FROM catalog_entries c
-            WHERE c.distro=?1 AND c.arch IN ('amd64','arm64')
-               AND ((c.distro='debian' AND c.extract_method='direct')
-                 OR (c.distro='ubuntu' AND c.extract_method='iso_extract')
-                 OR (c.distro IN ('fedora','centos','almalinux','rocky') AND c.extract_method='direct'))
-            ORDER BY c.major DESC,c.version_full DESC,c.arch,c.id LIMIT ?2
-         )
+            WHERE c.distro=?1 AND {SELECTABLE_CATALOG_IMAGE}
+         ), versions AS (
          SELECT version_full,
                 MAX(CASE WHEN arch='amd64' THEN id END),
                 MAX(arch='amd64' AND managed),
                 MAX(CASE WHEN arch='arm64' THEN id END),
-                MAX(arch='arm64' AND managed)
+                MAX(arch='arm64' AND managed),
+                (?1='debian' AND MIN(extract_method='iso_extract' AND COALESCE(channel,'') NOT IN ('testing','unstable')))
+                    OR (?1='ubuntu' AND MIN(COALESCE(iso_url,'') LIKE 'https://old-releases.ubuntu.com/%')) AS archived,
+                COALESCE(MAX(major),0) AS major, COALESCE(MAX(codename),''),
+                COALESCE(MAX(channel),''), substr(version_full,instr(version_full,'.')+1) AS tail
          FROM entries GROUP BY version_full
-         ORDER BY MAX(major) DESC,version_full DESC",
-    )?;
+         )
+         SELECT * FROM versions
+         ORDER BY major DESC, CAST(tail AS INTEGER) DESC,
+                  CASE WHEN instr(tail,'.')>0 THEN CAST(substr(tail,instr(tail,'.')+1) AS INTEGER) ELSE 0 END DESC,
+                  version_full DESC LIMIT ?2",
+    ))?;
     let mut available = false;
-    for (code, title) in DISTRIBUTIONS {
+    for (code, title) in tabs {
+        if matches!(code, "windows" | "proxmox" | "rhel9") {
+            catalog_media(&mut html, code, can_edit)?;
+            continue;
+        }
         let mut rows = query.query(rusqlite::params![code, CATALOG_PER_DISTRIBUTION as i64])?;
         let mut row = rows.next()?;
         write!(
             html,
             r#"<section id="catalog-panel-{code}" class="catalog-panel" aria-labelledby="catalog-heading-{code}">
 <h3 id="catalog-heading-{code}">{title}</h3>
-<div class="table-region catalog-table"><table class="catalog-versions" aria-labelledby="catalog-heading-{code}">
+<div class="table-region catalog-table"><table class="catalog-versions" data-catalog-versions="{code}" aria-labelledby="catalog-heading-{code}">
 <thead><tr><th scope="col">Version</th><th scope="col">Intel / AMD<br><small>amd64</small></th>
-<th scope="col">ARM 64 bits<br><small>arm64</small></th></tr></thead><tbody>"#,
+<th scope="col">ARM 64 bits<br><small>arm64</small></th></tr></thead>"#,
         )?;
         if row.is_none() {
-            html.push_str(r#"<tr><td colspan="3"><span class="record-meta">Aucune version disponible</span></td></tr>"#);
+            html.push_str(r#"<tbody><tr><td colspan="3"><span class="record-meta">Aucune version disponible</span></td></tr>"#);
         }
+        let mut series = None;
+        let mut latest_shown = false;
         while let Some(version) = row {
-            catalog_version(&mut html, title, version, can_edit, &mut available)?;
+            let major: i64 = version.get(6)?;
+            let channel: String = version.get(8)?;
+            if series != Some(major) {
+                if series.is_some() {
+                    html.push_str("</tbody>");
+                }
+                html.push_str("<tbody>");
+                if major > 0 {
+                    let codename: String = version.get(7)?;
+                    let number: String = version.get(0)?;
+                    let series_name = if code == "ubuntu" {
+                        number
+                            .rsplit_once('.')
+                            .filter(|(base, _)| base.contains('.'))
+                            .map_or(number.as_str(), |(base, _)| base)
+                            .to_owned()
+                    } else {
+                        major.to_string()
+                    };
+                    catalog_series(&mut html, title, &series_name, &codename, &channel)?;
+                }
+                series = Some(major);
+            }
+            let archived: bool = version.get(5)?;
+            let latest = channel == "stable" && !archived && !latest_shown;
+            latest_shown |= latest;
+            catalog_version(&mut html, title, version, latest, can_edit, &mut available)?;
             row = rows.next()?;
         }
         html.push_str("</tbody></table></div></section>");
@@ -996,48 +1214,108 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
         let disabled = if available { "" } else { " disabled" };
         write!(
             html,
-            r#"<div class="catalog-submit form-actions"><button type="submit"{disabled}>Télécharger la sélection</button></div></form>"#,
-        )?;
-        write!(
-            html,
-            r#"<section class="catalog-media" aria-labelledby="catalog-media-title">
-<header class="section-heading"><h2 id="catalog-media-title">Médias d’installation</h2></header>
-<div class="table-region catalog-table"><table class="catalog-media-table" aria-labelledby="catalog-media-title">
-<thead><tr><th scope="col">Système</th><th scope="col">Préparation</th></tr></thead><tbody>
-<tr><th scope="row"><span class="image-name"><a class="catalog-vendor" href="https://www.proxmox.com/" aria-label="Site officiel de Proxmox">{}</a><span>Proxmox VE {}</span></span></th>
-<td><form method="post" action="{ROUTE}/proxmox" class="catalog-media-form">
-<div class="form-actions"><select name="arch" aria-label="Architecture de Proxmox VE" aria-describedby="proxmox-requirements" required>
-<option value="amd64">Intel / AMD</option><option value="arm64">ARM64</option></select>
-<button aria-describedby="proxmox-requirements">Préparer l’ISO</button></div>
-</form></td></tr>
-<tr><th scope="row"><span class="image-name">{}<span>Red Hat Enterprise Linux 9</span></span></th>
-<td><div class="form-actions"><a class="button" href="{REDHAT_ROUTE}" aria-label="Télécharger depuis Red Hat">Télécharger</a>
-<a class="button button--quiet" href="{ROUTE}/media?kind=rhel9">Importer le DVD</a></div></td></tr>
-<tr><th scope="row"><span class="windows-wordmark"><img src="/console-assets/windows-11.png" width="1000" height="404" alt="Windows 11"></span></th>
-<td><div class="form-actions"><a class="button" href="{WINDOWS_ROUTE}">Préparer Windows</a>
-<a class="button button--quiet" href="/settings/windows">Gérer les éditions</a></div></td></tr>
-</tbody></table></div>
-<p class="record-meta catalog-media-note" id="proxmox-requirements">Proxmox VE requiert 8 Gio libres sur le serveur et au moins 6 Gio de RAM sur le client PXE.</p>
-</section>"#,
-            distro_icon("proxmox"),
-            media::PROXMOX_VERSION,
-            distro_icon("rhel9")
+            r#"<form id="catalog-selection" class="catalog-submit form-actions" method="post" action="{ROUTE}/add" data-catalog-selection>
+<button type="submit"{disabled}>Télécharger la sélection</button></form>"#,
         )?;
     }
     html.push_str("</section>");
     Ok(html)
 }
 
+fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), ErrorBox> {
+    let (name, description) = match code {
+        "windows" => ("Windows", "Importez une ISO de Windows 10 ou 11 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média."),
+        "proxmox" => ("Proxmox VE", "Téléchargez et préparez l’ISO officielle pour une installation automatisée par le réseau."),
+        "rhel9" => ("Red Hat Enterprise Linux 9", "Téléchargez le DVD avec votre compte Red Hat ou importez un média déjà téléchargé."),
+        _ => unreachable!(),
+    };
+    write!(
+        html,
+        r#"<section id="catalog-panel-{code}" class="catalog-panel catalog-media-panel" aria-labelledby="catalog-heading-{code}">
+<div class="panel catalog-media-body"><h3 id="catalog-heading-{code}">{name}"#,
+    )?;
+    if code == "proxmox" {
+        write!(html, " {}", media::PROXMOX_VERSION)?;
+    }
+    write!(html, r#"</h3><p class="record-meta">{description}</p>"#)?;
+    if can_edit {
+        match code {
+            "windows" => write!(
+                html,
+                r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Importer une ISO Windows</a>
+<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a></div>"#,
+            )?,
+            "proxmox" => write!(
+                html,
+                r#"<p class="record-meta" id="proxmox-requirements">8 Gio libres sur le serveur et au moins 6 Gio de RAM sur le client PXE.</p>
+<form method="post" action="{ROUTE}/proxmox" class="catalog-media-form form-actions">
+<label class="field"><span>Architecture</span><select name="arch" aria-describedby="proxmox-requirements" required>
+<option value="amd64">Intel / AMD</option><option value="arm64">ARM64</option></select></label>
+<button type="submit" aria-describedby="proxmox-requirements">Préparer l’ISO</button>
+<a class="button button--quiet" href="https://www.proxmox.com/">Site officiel</a></form>"#,
+            )?,
+            "rhel9" => write!(
+                html,
+                r#"<div class="form-actions"><a class="button" href="{REDHAT_ROUTE}">Télécharger depuis Red Hat</a>
+<a class="button button--quiet" href="{ROUTE}/media?kind=rhel9">Importer le DVD</a></div>"#,
+            )?,
+            _ => unreachable!(),
+        }
+    }
+    html.push_str("</div></section>");
+    Ok(())
+}
+
+fn catalog_series(
+    html: &mut String,
+    title: &str,
+    series: &str,
+    codename: &str,
+    channel: &str,
+) -> Result<(), ErrorBox> {
+    write!(
+        html,
+        r#"<tr class="catalog-series"><th scope="rowgroup" colspan="3">{title} "#
+    )?;
+    escape(html, series);
+    if !codename.is_empty() {
+        html.push_str(" · ");
+        escape(html, codename);
+    }
+    if let Some((tone, label)) = catalog_channel(channel) {
+        status_badge(html, tone, label);
+    }
+    html.push_str("</th></tr>");
+    Ok(())
+}
+
+pub(super) fn catalog_channel(channel: &str) -> Option<(&'static str, &'static str)> {
+    match channel {
+        "stable" => Some(("success", "Stable")),
+        "oldstable" => Some(("neutral", "Oldstable")),
+        "testing" => Some(("running", "Testing")),
+        "unstable" => Some(("neutral", "Unstable")),
+        _ => None,
+    }
+}
+
 fn catalog_version(
     html: &mut String,
     title: &str,
     row: &rusqlite::Row<'_>,
+    latest: bool,
     can_edit: bool,
     available: &mut bool,
 ) -> Result<(), ErrorBox> {
     let version: String = row.get(0)?;
     html.push_str(r#"<tr><th scope="row" class="catalog-version">"#);
     escape(html, &version);
+    if row.get(5)? {
+        html.push_str(" <small>Archive</small>");
+    }
+    if latest {
+        status_badge(html, "running", "Latest");
+    }
     html.push_str("</th>");
     for (arch, column) in [("amd64", 1), ("arm64", 3)] {
         let id: Option<i64> = row.get(column)?;
@@ -1048,7 +1326,7 @@ fn catalog_version(
                 *available = true;
                 write!(
                     html,
-                    r#"<label class="catalog-choice"><input type="checkbox" name="image" value="{id}" aria-label=""#
+                    r#"<label class="catalog-choice"><input type="checkbox" form="catalog-selection" name="image" value="{id}" aria-label=""#
                 )?;
                 escape(html, &format!("{title} {version} · {}", architecture(arch)));
                 html.push_str(r#""></label>"#);

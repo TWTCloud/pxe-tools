@@ -10,16 +10,21 @@ mod api;
 mod assets;
 mod auth_proxy;
 mod certificates;
+mod console_port;
 mod device_ansible;
 mod device_operations;
 mod device_settings;
 mod devices;
 mod hardware_context;
+mod hostnames;
 mod images;
 mod jobs;
 mod linux_boot;
+mod media_upload;
+mod notifications;
 mod onboarding;
 mod overview;
+mod preset_ansible;
 mod presets;
 mod profile;
 mod proxmox;
@@ -30,6 +35,10 @@ mod ui;
 mod updates;
 mod winpe;
 
+pub(crate) use console_port::{
+    configured as configured_console_port, set_configured as set_console_port,
+};
+pub(crate) use onboarding::{activate_initial_network, finish_pxe_address, queue_initial_activation, refresh_pxe_address, ACTIVATE_PXE};
 pub(crate) use setup::adopt_existing_database;
 
 use crate::{configured_database, handle_request, monitoring, setting, PxeRequest, Routes};
@@ -38,8 +47,8 @@ use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
     header::{
-        HeaderMap, HeaderName, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HOST, LOCATION, ORIGIN,
-        USER_AGENT,
+        HeaderMap, HeaderName, HeaderValue, CONNECTION, CONTENT_LENGTH, CONTENT_RANGE,
+        CONTENT_TYPE, HOST, LOCATION, ORIGIN, USER_AGENT,
     },
     server::conn::http1,
     service::service_fn,
@@ -53,10 +62,13 @@ use std::{
     error::Error,
     fs::File,
     io::{self, BufReader, Cursor},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
     path::{Path, PathBuf},
     str::FromStr,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Weak,
+    },
     time::Duration,
 };
 use tokio::{
@@ -66,28 +78,73 @@ use tokio::{
     task,
     time::timeout,
 };
-use tokio_rustls::{rustls::ServerConfig, TlsAcceptor};
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
+
+pub(crate) fn windows_boot_target(
+    db: &rusqlite::Connection,
+) -> Result<Option<(Ipv4Addr, String)>, ErrorBox> {
+    devices::windows::boot_target(db)
+}
 
 struct Site {
     database: PathBuf,
     assets: assets::Assets,
     catalog: Arc<monitoring::Catalog>,
     pxe_ip: Option<Ipv4Addr>,
+    boot_networks: Option<Vec<crate::boot_networks::Network>>,
     addresses: Vec<Ipv4Addr>,
-    https_port: u16,
+    local_names: Vec<String>,
+    console_port: console_port::ConsolePort,
     http_port: u16,
     winpe_client: Option<Ipv4Addr>,
     rhel_repositories: linux_boot::RhelRepositories,
     public_host: Option<String>,
     requests: Semaphore,
+    connections: Arc<Semaphore>,
     admin: admin::Console,
     setup: setup::Wizard,
     tls: Arc<certificates::Certificates>,
     acme_challenge: Arc<acme::ChallengeResponse>,
+}
+
+impl Site {
+    fn boot_network(
+        &self,
+        address: Ipv4Addr,
+        peer: IpAddr,
+    ) -> Option<&crate::boot_networks::Network> {
+        self.boot_networks.as_ref()?.iter().find(|network| {
+            (address == network.address || (address.is_loopback() && peer.is_loopback()))
+                && (peer.is_loopback() || network.contains(peer))
+        })
+    }
+
+    fn is_pxe_address(&self, address: Ipv4Addr) -> bool {
+        self.boot_networks
+            .as_ref()
+            .map_or(self.pxe_ip == Some(address), |networks| {
+                networks.iter().any(|network| network.address == address)
+            })
+    }
+
+    fn pxe_peer(
+        &self,
+        db: &rusqlite::Connection,
+        address: Ipv4Addr,
+        peer: IpAddr,
+    ) -> rusqlite::Result<bool> {
+        if self.boot_networks.is_some() {
+            return Ok(self
+                .boot_network(address, peer)
+                .is_some_and(|network| network.contains(peer)));
+        }
+        Ok(
+            matches!(peer, IpAddr::V4(peer) if crate::pxe::client_in_subnet(peer, &setting(db, "pxe_subnet")?)),
+        )
+    }
 }
 
 pub fn serve(config: &Path) -> Result<(), ErrorBox> {
@@ -100,13 +157,19 @@ pub fn serve(config: &Path) -> Result<(), ErrorBox> {
 }
 
 async fn run(config: &Path) -> Result<(), ErrorBox> {
-    let pxe_ip = active_pxe_address(config)?;
+    let boot_networks = crate::boot_networks::active(config, true)?;
+    let pxe_ip = match &boot_networks {
+        Some(networks) => networks.first().map(|network| network.address),
+        None => active_pxe_address(config)?,
+    };
     let mut addresses = admin_addresses()?;
-    if let Some(address) = pxe_ip {
-        if !addresses.contains(&address) {
-            addresses.push(address);
-        }
+    if let Some(networks) = &boot_networks {
+        addresses.extend(networks.iter().map(|network| network.address));
+    } else {
+        addresses.extend(pxe_ip);
     }
+    addresses.sort_unstable();
+    addresses.dedup();
     let public_host = env::var("PXE_PUBLIC_HOST")
         .ok()
         .filter(|name| !name.is_empty())
@@ -119,12 +182,10 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         })
         .transpose()?;
     let http_port = port("PXE_HTTP_PORT", 80)?;
-    let https_port = port("PXE_HTTPS_PORT", 443)?;
-    let (default_tls, certificate_pin) =
-        tls_config().map_err(|error| format!("TLS configuration: {error}"))?;
+    let https_port = console_port::configured(config)?;
+    let default_tls = tls_config().map_err(|error| format!("TLS configuration: {error}"))?;
     let tls = Arc::new(certificates::Certificates::new(
         default_tls,
-        certificate_pin,
         public_host.clone(),
     )?);
     let acme_challenge = Arc::new(acme::ChallengeResponse::default());
@@ -138,13 +199,16 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         assets,
         catalog: Arc::new(serde_json::from_str(include_str!("checkpoints.json"))?),
         pxe_ip,
+        boot_networks,
         addresses,
-        https_port,
+        local_names: admin_hostnames(),
+        console_port: console_port::ConsolePort::new(https_port),
         http_port,
         winpe_client: winpe::configured_client()?,
         rhel_repositories: linux_boot::RhelRepositories::from_environment(),
         public_host,
         requests: Semaphore::new(8),
+        connections: Arc::new(Semaphore::new(64)),
         admin: admin::Console::new(),
         setup: setup::Wizard::new(),
         tls,
@@ -152,22 +216,19 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
     });
     let mut listeners = Vec::new();
     for &address in &site.addresses {
-        for (port, tls) in [(http_port, false), (https_port, true)] {
-            let listener = TcpListener::bind((address, port))
-                .await
-                .map_err(|error| format!("Unable to listen on {address}:{port}: {error}"))?;
-            listeners.push((listener, address, tls));
-        }
+        let listener = TcpListener::bind((address, http_port))
+            .await
+            .map_err(|error| format!("Unable to listen on {address}:{http_port}: {error}"))?;
+        listeners.push(listener);
     }
-    let connections = Arc::new(Semaphore::new(64));
+    site.console_port.start(&site)?;
     let mut servers = task::JoinSet::new();
-    for (listener, address, tls) in listeners {
+    for listener in listeners {
         servers.spawn(accept(
             listener,
-            address,
-            tls,
-            site.clone(),
-            connections.clone(),
+            false,
+            Arc::downgrade(&site),
+            site.connections.clone(),
         ));
     }
     let tls = site.tls.clone();
@@ -183,6 +244,10 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         result = servers.join_next() => result.ok_or("HTTP listeners unavailable")??,
         signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
     }
+}
+
+pub(crate) fn admin_hostnames() -> Vec<String> {
+    hostnames::local()
 }
 
 pub(crate) fn admin_addresses() -> Result<Vec<Ipv4Addr>, ErrorBox> {
@@ -224,7 +289,7 @@ pub(crate) fn admin_addresses() -> Result<Vec<Ipv4Addr>, ErrorBox> {
     Ok(addresses)
 }
 
-fn active_pxe_address(config: &Path) -> Result<Option<Ipv4Addr>, ErrorBox> {
+pub(crate) fn active_pxe_address(config: &Path) -> Result<Option<Ipv4Addr>, ErrorBox> {
     match std::fs::symlink_metadata(config) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -243,12 +308,23 @@ fn active_pxe_address(config: &Path) -> Result<Option<Ipv4Addr>, ErrorBox> {
     if !matches!(enabled.as_str(), "" | "on") {
         return Err("Invalid PXE activation setting".into());
     }
-    let ip: Ipv4Addr = address.parse()?;
+    if !setting(&db, onboarding::PENDING_PXE_ADDRESS)?.is_empty() {
+        eprintln!("PXE démarrage suspendu : les fichiers de démarrage doivent être régénérés.");
+        return Ok(None);
+    }
+    let Ok(ip) = address.parse::<Ipv4Addr>() else {
+        eprintln!("PXE démarrage suspendu : adresse invalide.");
+        return Ok(None);
+    };
     if ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
-        return Err("Invalid PXE address".into());
+        eprintln!("PXE démarrage suspendu : adresse invalide.");
+        return Ok(None);
     }
     #[cfg(target_os = "linux")]
-    validate_interface(ip, &setting(&db, "pxe_interface")?)?;
+    if let Err(error) = validate_interface(ip, &setting(&db, "pxe_interface")?) {
+        eprintln!("PXE démarrage suspendu : {error}");
+        return Ok(None);
+    }
     Ok(Some(ip))
 }
 
@@ -268,7 +344,7 @@ fn validate_interface(ip: Ipv4Addr, interface: &str) -> Result<(), ErrorBox> {
         return Err("Invalid PXE interface or address".into());
     }
     let output = Command::new("/usr/bin/ip")
-        .args(["-j", "-4", "addr", "show", "dev", interface])
+        .args(["-j", "-4", "addr", "show", "up", "dev", interface])
         .output()
         .map_err(|error| format!("PXE interface inspection: {error}"))?;
     if output.status.success() {
@@ -305,7 +381,7 @@ fn certificate_pin(der: &[u8]) -> String {
         .collect()
 }
 
-fn tls_config() -> Result<(TlsAcceptor, String), ErrorBox> {
+fn tls_config() -> Result<certificates::Endpoint, ErrorBox> {
     let directory = credential_directory()?;
     let open = |name| {
         let path = directory.join(name);
@@ -316,11 +392,7 @@ fn tls_config() -> Result<(TlsAcceptor, String), ErrorBox> {
     let certs = rustls_pemfile::certs(&mut open("cert.pem")?).collect::<Result<Vec<_>, _>>()?;
     let private_key =
         rustls_pemfile::private_key(&mut open("key.pem")?)?.ok_or("TLS private key missing")?;
-    let pin = certificate_pin(certs.first().ok_or("TLS certificate leaf missing")?);
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, private_key)?;
-    Ok((TlsAcceptor::from(Arc::new(config)), pin))
+    certificates::Endpoint::new(certs, private_key)
 }
 
 fn credential_directory() -> Result<PathBuf, ErrorBox> {
@@ -357,17 +429,21 @@ fn notify_ready() -> io::Result<()> {
 
 async fn accept(
     listener: TcpListener,
-    local: Ipv4Addr,
     tls: bool,
-    site: Arc<Site>,
+    site: Weak<Site>,
     connections: Arc<Semaphore>,
 ) -> Result<(), ErrorBox> {
+    let SocketAddr::V4(local) = listener.local_addr()? else {
+        return Err("Expected an IPv4 listening socket".into());
+    };
     loop {
         let (stream, peer) = listener.accept().await?;
         let Ok(permit) = connections.clone().try_acquire_owned() else {
             continue;
         };
-        let site = site.clone();
+        let Some(site) = site.upgrade() else {
+            return Ok(());
+        };
         task::spawn(async move {
             let _permit = permit;
             if tls {
@@ -382,11 +458,18 @@ async fn accept(
     }
 }
 
-async fn connection<S>(stream: S, peer: SocketAddr, local: Ipv4Addr, secure: bool, site: Arc<Site>)
-where
+async fn connection<S>(
+    stream: S,
+    peer: SocketAddr,
+    local: SocketAddrV4,
+    secure: bool,
+    site: Arc<Site>,
+) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    let media_upload_active = AtomicBool::new(false);
     let service = service_fn(|request: Request<Incoming>| {
+        let media_upload_active = &media_upload_active;
         let site = site.clone();
         async move {
             let grub = !secure
@@ -407,7 +490,21 @@ where
                 && winpe::allowed(site.winpe_client, peer.ip())
                 && winpe::logs_request(path))
             .then(|| path.to_owned());
-            let reply = dispatch(request, peer.ip(), local, secure, &site).await;
+            let upload = path == media_upload::ROUTE;
+            let mut reply = dispatch(
+                request,
+                peer.ip(),
+                local,
+                secure,
+                &site,
+                media_upload_active,
+            )
+            .await;
+            if upload {
+                reply
+                    .headers_mut()
+                    .insert(CONNECTION, HeaderValue::from_static("close"));
+            }
             if let Some(asset) = asset {
                 let length = single(reply.headers(), CONTENT_LENGTH.as_str()).unwrap_or("-");
                 println!(
@@ -434,12 +531,21 @@ where
         .header_read_timeout(Duration::from_secs(10))
         .max_buf_size(32 * 1024)
         .serve_connection(TokioIo::new(stream), service);
-    // A stalled receiver can keep at most one connection slot for this period.
-    let _ = timeout(Duration::from_secs(300), connection).await;
+    // Only the authenticated upload can extend its connection; it has its own idle limit.
+    let deadline = async {
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        if media_upload_active.load(Ordering::Relaxed) {
+            tokio::time::sleep(media_upload::MAX_DURATION).await;
+        }
+    };
+    tokio::select! {
+        _ = connection => {},
+        _ = deadline => {},
+    }
 }
 
 async fn windows_editions(site: &Site) -> Arc<winpe::Editions> {
-    let root = site.assets.winpe_root();
+    let root = site.assets.http_root().to_owned();
     Arc::new(
         task::spawn_blocking(move || {
             winpe::Editions::load(&root).unwrap_or_else(|error| {
@@ -455,13 +561,83 @@ async fn windows_editions(site: &Site) -> Arc<winpe::Editions> {
 async fn dispatch(
     request: Request<Incoming>,
     peer: IpAddr,
-    local: Ipv4Addr,
+    listener: SocketAddrV4,
     secure: bool,
     site: &Arc<Site>,
+    media_upload_active: &AtomicBool,
 ) -> Reply {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
     let readable = matches!(parts.method, Method::GET | Method::HEAD);
+    let local = *listener.ip();
+    let (https_port, testing_port) = site.console_port.access(listener.port());
+    if secure && listener.port() != https_port {
+        if !testing_port {
+            return plain(StatusCode::GONE, "Ce port de console a été fermé.\n");
+        }
+        if !matches!(path, console_port::ROUTE | "/login") && !path.starts_with("/console-assets/")
+        {
+            return setup::redirect(StatusCode::SEE_OTHER, console_port::ROUTE);
+        }
+    }
+    if path == console_port::ROUTE {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        let host = admin_authority(&parts.headers, HOST.as_str(), site)
+            .filter(|authority| authority.port_u16().unwrap_or(443) == listener.port())
+            .map(|authority| authority.host().to_owned());
+        let form = if readable {
+            None
+        } else if parts.method == Method::POST {
+            if host.is_none()
+                || !admin_origin_on(&parts.headers, HOST.as_str(), site, Some(listener.port()))
+            {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+            match read_form(&parts.headers, body, 256).await {
+                Ok(form) => Some(form),
+                Err(reply) => return reply,
+            }
+        } else {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        };
+        return site
+            .admin
+            .serve(
+                &parts,
+                peer,
+                &site.database,
+                admin::Action::ConsolePort(console_port::Visit {
+                    site: site.clone(),
+                    port: listener.port(),
+                    host,
+                    form,
+                }),
+            )
+            .await;
+    }
+    let canonical_path;
+    let path = if let Some(suffix) = ["/machines", "/admin/devices"]
+        .into_iter()
+        .filter_map(|prefix| path.strip_prefix(prefix))
+        .find(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+    {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        canonical_path = format!("/admin/inventaire{suffix}");
+        if readable {
+            let target = match parts.uri.query() {
+                Some(query) => format!("{canonical_path}?{query}"),
+                None => canonical_path,
+            };
+            return setup::redirect(StatusCode::FOUND, target);
+        }
+        &canonical_path
+    } else {
+        path
+    };
     if secure && readable && path.starts_with("/console-assets/") {
         return ui::asset(path, parts.method == Method::HEAD)
             .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not found\n"));
@@ -500,24 +676,25 @@ async fn dispatch(
             let requested_host = single(&parts.headers, HOST.as_str())
                 .filter(|value| !value.contains('@'))
                 .and_then(|value| value.parse::<Authority>().ok());
+            let issued_host = site.tls.issued_host();
+            let public_host = issued_host.as_deref().or(site.public_host.as_deref());
             let host = site
-                .pxe_ip
-                .filter(|address| *address == local)
-                .and(site.public_host.as_deref())
+                .is_pxe_address(local)
+                .then_some(())
+                .and(public_host)
                 .or_else(|| {
                     requested_host.as_ref().map(Authority::host).filter(|name| {
                         (local.is_loopback() && name.eq_ignore_ascii_case("localhost"))
-                            || site
-                                .public_host
-                                .as_deref()
-                                .is_some_and(|host| host.eq_ignore_ascii_case(name))
+                            || public_host.is_some_and(|host| host.eq_ignore_ascii_case(name))
+                            || (!name.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+                                && known_dns_name(site, name))
                     })
                 })
                 .map_or_else(|| local.to_string(), str::to_owned);
-            let port = if site.https_port == 443 {
+            let port = if https_port == 443 {
                 String::new()
             } else {
-                format!(":{}", site.https_port)
+                format!(":{https_port}")
             };
             format!("https://{host}{port}/admin/")
         };
@@ -538,14 +715,18 @@ async fn dispatch(
             return reply;
         }
     }
-    if matches!(path, "/init" | "/init/welcome" | "/init/db" | "/init/admin") {
+    if matches!(
+        path,
+        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin"
+    ) {
         if !secure || !setup_allowed {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
         if readable {
-            return site.setup.page(path, &site.database).await;
+            return site.setup.page(path, &site.database, &parts.headers).await;
         }
-        if parts.method == Method::POST && matches!(path, "/init/db" | "/init/admin") {
+        if parts.method == Method::POST && matches!(path, "/init/code" | "/init/db" | "/init/admin")
+        {
             if !admin_origin(&parts.headers, peer, site) {
                 return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
             }
@@ -553,7 +734,10 @@ async fn dispatch(
                 Ok(form) => form,
                 Err(reply) => return reply,
             };
-            return site.setup.submit(path, &site.database, &form).await;
+            return site
+                .setup
+                .submit(path, &site.database, &parts.headers, &form)
+                .await;
         }
         return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
     }
@@ -567,7 +751,12 @@ async fn dispatch(
         if parts.method != Method::POST {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
         }
-        if !admin_origin(&parts.headers, peer, site) {
+        let valid_origin = if listener.port() == https_port {
+            admin_origin(&parts.headers, peer, site)
+        } else {
+            admin_origin_on(&parts.headers, HOST.as_str(), site, Some(listener.port()))
+        };
+        if !valid_origin {
             return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
         }
         if path == "/logout" {
@@ -609,7 +798,19 @@ async fn dispatch(
         };
         return site.admin.serve(&parts, peer, &site.database, action).await;
     }
-    if matches!(path, "/admin/" | "/admin/devices") && readable {
+    if path == notifications::ROUTE {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        if !readable {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        }
+        return site
+            .admin
+            .serve(&parts, peer, &site.database, admin::Action::Notifications)
+            .await;
+    }
+    if matches!(path, "/admin/" | "/admin/inventaire") && readable {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
@@ -628,15 +829,13 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Overview(site.pxe_ip),
+                admin::Action::Overview(
+                    site.pxe_ip,
+                    site.boot_networks.clone(),
+                    site.assets.http_root().to_owned(),
+                ),
             )
             .await;
-    }
-    if path == "/machines" && readable {
-        if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
-        }
-        return setup::redirect(StatusCode::FOUND, "/admin/devices");
     }
     if path == "/presets/pull-github" && parts.method == Method::POST {
         if !secure {
@@ -678,12 +877,12 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Preset(route, form),
+                admin::Action::Preset(route, form, site.assets.http_root().to_owned()),
             )
             .await;
     }
-    if (path == "/machines/new" && readable)
-        || (path == "/machines" && parts.method == Method::POST)
+    if (path == "/admin/inventaire/new" && readable)
+        || (path == "/admin/inventaire" && parts.method == Method::POST)
     {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
@@ -746,6 +945,26 @@ async fn dispatch(
             .admin
             .serve(&parts, peer, &site.database, admin::Action::Jobs(view))
             .await;
+    }
+    if let Some(id) = devices::windows::route(path) {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        let form = if readable {
+            None
+        } else if parts.method == Method::POST {
+            if !admin_origin(&parts.headers, peer, site) {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+            match read_form(&parts.headers, body, 4096).await {
+                Ok(form) => Some(form),
+                Err(reply) => return reply,
+            }
+        } else {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        };
+        let action = admin::Action::WindowsTarget(id, windows_editions(site).await, site.winpe_client, form);
+        return site.admin.serve(&parts, peer, &site.database, action).await;
     }
     if let Some(id) = devices::linux::route(path) {
         if !secure {
@@ -847,7 +1066,7 @@ async fn dispatch(
             if !admin_origin(&parts.headers, peer, site) {
                 return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
             }
-            let limit = if path == "/init/images" { 4096 } else { 2048 };
+            let limit = if path == "/init/complete" { 24 * 1024 } else { 8192 };
             match read_form(&parts.headers, body, limit).await {
                 Ok(form) => Some(form),
                 Err(reply) => return reply,
@@ -867,6 +1086,18 @@ async fn dispatch(
             )
             .await;
     }
+    if path == media_upload::ROUTE {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        if parts.method != Method::POST {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        }
+        if !admin_origin(&parts.headers, peer, site) {
+            return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+        }
+        return media_upload::receive(site, &parts, peer, body, media_upload_active).await;
+    }
     if let Some(route) = images::Route::for_path(path, parts.uri.query().unwrap_or_default()) {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
@@ -883,7 +1114,11 @@ async fn dispatch(
             if parts.method == Method::DELETE {
                 Some(Bytes::new())
             } else {
-                match read_form(&parts.headers, body, 8192).await {
+                let limit = match route {
+                    images::Route::List | images::Route::Add => images::MAX_CATALOG_FORM,
+                    _ => 8192,
+                };
+                match read_form(&parts.headers, body, limit).await {
                     Ok(form) => Some(form),
                     Err(reply) => return reply,
                 }
@@ -899,7 +1134,7 @@ async fn dispatch(
                     route,
                     form,
                     site.pxe_ip
-                        .map(|address| format!("{address}:{}:{}", site.https_port, site.tls.pin())),
+                        .map(|address| format!("{address}:{https_port}:{}", site.tls.pin())),
                 ),
             )
             .await;
@@ -915,7 +1150,7 @@ async fn dispatch(
             if !admin_origin(&parts.headers, peer, site) {
                 return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
             }
-            let limit = if path == certificates::ROUTE {
+            let limit = if matches!(path, certificates::ROUTE | certificates::ACME_ROUTE) {
                 certificates::MAX_FORM
             } else if path == presets::ROUTE {
                 2048
@@ -937,13 +1172,8 @@ async fn dispatch(
             (certificates::ACME_ROUTE, None) => {
                 return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n")
             }
-            (presets::ROUTE, form) => admin::Action::Presets(form),
-            (winpe::SETTINGS, form) => admin::Action::Windows(
-                windows_editions(site).await,
-                site.assets.http_root().to_path_buf(),
-                site.winpe_client.is_some(),
-                form,
-            ),
+            (presets::ROUTE, form) => admin::Action::Presets(form, site.assets.http_root().to_owned()),
+            (winpe::SETTINGS, form) => admin::Action::Windows(windows_editions(site).await, form),
             _ => unreachable!("matched settings path"),
         };
         return site.admin.serve(&parts, peer, &site.database, action).await;
@@ -975,42 +1205,6 @@ async fn dispatch(
                 peer,
                 &site.database,
                 admin::Action::Settings(route, form),
-            )
-            .await;
-    }
-    if matches!(path, admin::DEVICE_SETTINGS | "/settings/terminology")
-        && parts.method == Method::POST
-        && secure
-    {
-        if !admin_origin(&parts.headers, peer, site) {
-            return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
-        }
-        let data = match read_form(&parts.headers, body, 256).await {
-            Ok(data) => data,
-            Err(reply) => return reply,
-        };
-        let mut fields = form_urlencoded::parse(&data);
-        let update = match (fields.next(), fields.next()) {
-            (Some((key, value)), None) if key == "ui_device_term" => admin::device_term(&value),
-            _ => None,
-        };
-        let Some(update) = update else {
-            return plain(StatusCode::BAD_REQUEST, "Invalid device label\n");
-        };
-        return site
-            .admin
-            .serve(
-                &parts,
-                peer,
-                &site.database,
-                admin::Action::Terminology(
-                    update,
-                    if path == admin::DEVICE_SETTINGS {
-                        "/admin/devices"
-                    } else {
-                        "/settings"
-                    },
-                ),
             )
             .await;
     }
@@ -1054,27 +1248,25 @@ async fn dispatch(
         };
     }
 
-    let Some(server) = site
-        .pxe_ip
-        .filter(|address| local.is_loopback() || local == *address)
-    else {
+    let network = site.boot_network(local, peer);
+    let server = if site.boot_networks.is_some() {
+        network.map(|network| network.address)
+    } else {
+        site.pxe_ip
+            .filter(|address| local.is_loopback() || local == *address)
+    };
+    let Some(server) = server else {
         return plain(StatusCode::NOT_FOUND, "Not found\n");
     };
     if readable && path.starts_with(crate::media::RHEL_PREFIX) {
         let Ok(permit) = site.requests.try_acquire() else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
         };
-        let config = site.database.clone();
+        let site_for_check = site.clone();
         let allowed = task::spawn_blocking(move || -> Option<bool> {
-            let IpAddr::V4(peer) = peer else {
-                return Some(false);
-            };
-            let path = configured_database(&config)?;
+            let path = configured_database(&site_for_check.database)?;
             let db = crate::connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-            Some(crate::pxe::client_in_subnet(
-                peer,
-                &setting(&db, "pxe_subnet").ok()?,
-            ))
+            site_for_check.pxe_peer(&db, server, peer).ok()
         })
         .await
         .ok()
@@ -1113,50 +1305,99 @@ async fn dispatch(
             _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Menu Linux indisponible\n"),
         };
     }
-    let winpe = winpe::allowed(site.winpe_client, peer);
-    if winpe && readable {
-        if path == winpe::BOOT || path.starts_with(winpe::SHARED_PREFIX) {
-            let root = site.assets.http_root().to_path_buf();
+    let winpe = if site.winpe_client.is_some() {
+        winpe::allowed(site.winpe_client, peer)
+    } else if matches!(path, "/boot.ipxe" | winpe::BOOT)
+        || path.starts_with(winpe::STOCK)
+        || path.starts_with(winpe::LAUNCHER)
+    {
+        let config = site.database.clone();
+        let path = path.to_owned();
+        task::spawn_blocking(move || winpe::scheduled(&config, peer, &path))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    if winpe && parts.method == Method::POST {
+        let report = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| {
+            let (key, name) = tail.split_once('/')?;
+            let stage = match name {
+                "installed" => devices::windows::Report::Applied,
+                "first-boot" => devices::windows::Report::FirstBoot,
+                _ => return None,
+            };
+            Some((key.to_owned(), stage))
+        });
+        if let Some((key, stage)) = report {
             let config = site.database.clone();
-            let shared = task::spawn_blocking(move || winpe::SharedMedia::selected(&root, &config))
-                .await
-                .ok()
-                .flatten();
-            if let Some(asset) = path.strip_prefix(winpe::SHARED_PREFIX) {
-                if let Some((id, name)) = asset.split_once('/') {
-                    if let Some(media) = shared.filter(|media| media.iso_sha256 == id) {
-                        if let Some(reply) = site
-                            .assets
-                            .serve_shared_windows(
-                                &media,
-                                name,
-                                &parts.headers,
-                                parts.method == Method::HEAD,
-                            )
-                            .await
-                        {
-                            return reply;
-                        }
-                    }
-                }
+            let success = task::spawn_blocking(move || winpe::report(&config, &key, peer, stage))
+                .await.ok().and_then(Result::ok).unwrap_or(false);
+            return if success {
+                plain(StatusCode::NO_CONTENT, "")
+            } else {
+                plain(StatusCode::NOT_FOUND, "Not found\n")
+            };
+        }
+    }
+    if winpe && readable {
+        if let Some((key, winpe::SECURE_ANSWER)) =
+            path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
+        {
+            if !secure || parts.method != Method::GET {
                 return plain(StatusCode::NOT_FOUND, "Not found\n");
             }
-            if let Some(media) = shared {
-                return winpe::shared_script(server, site.http_port, &media);
-            }
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let port = site.http_port;
+            return match task::spawn_blocking(move || winpe::secure_answer(&config, &key, peer, server, port)).await {
+                Ok(Ok(Some(reply))) => reply,
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Not found\n"),
+                _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows answer file unavailable\n"),
+            };
+        }
+        if let Some((key, name @ ("pxe-start.cmd" | "winpeshl.ini" | winpe::HELPER | winpe::ANSWER))) =
+            path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
+        {
+            let root = site.assets.http_root().to_owned();
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let port = site.http_port;
+            let pin = site.tls.pin();
+            let authorized = task::spawn_blocking(move || winpe::installer(&config, &root, &key, peer, server, port, (https_port, &pin)))
+                .await.ok().and_then(Result::ok).flatten();
+            let Some(installer) = authorized else {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
+            };
+            return match name {
+                "pxe-start.cmd" => winpe::response(installer.commands),
+                winpe::ANSWER => installer.answer.map_or_else(
+                    || plain(StatusCode::NOT_FOUND, "Not found\n"), winpe::response,
+                ),
+                "winpeshl.ini" => winpe::response(winpe::startup_settings()),
+                _ => site.assets.windows_helper(&parts.headers, parts.method == Method::HEAD).await,
+            };
         }
         if path == winpe::BOOT {
             let editions = windows_editions(site).await;
-            if matches!(editions.as_ref(), winpe::Editions::Legacy) {
-                return winpe::script(server, site.http_port, None);
-            }
             let config = site.database.clone();
-            let selected = task::spawn_blocking(move || editions.selected(&config))
+            let mac = form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
+                .find_map(|(key, value)| (key == "mac").then(|| value.into_owned()));
+            let head = parts.method == Method::HEAD;
+            let selected = task::spawn_blocking(move || editions.selected(&config, mac.as_deref(), peer, head))
                 .await
                 .ok()
+                .and_then(Result::ok)
                 .flatten();
             return match selected {
-                Some(edition) => winpe::script(server, site.http_port, Some(&edition)),
+                Some(winpe::BootEdition::Legacy) => winpe::script(server, site.http_port, None),
+                Some(winpe::BootEdition::Disk { label }) => winpe::disk_script(&label),
+                Some(winpe::BootEdition::Imported(edition)) => winpe::script(server, site.http_port, Some(&edition)),
+                Some(winpe::BootEdition::Stock { edition, key, interactive_answer }) => {
+                    winpe::stock_script(server, site.http_port, &edition, &key, interactive_answer)
+                }
                 None => plain(
                     StatusCode::CONFLICT,
                     "Choisissez une édition Windows dans la console\n",
@@ -1180,14 +1421,21 @@ async fn dispatch(
                 &parts.headers,
                 parts.method == Method::HEAD,
                 editions.as_deref(),
+                network,
             )
             .await
         {
             return reply;
         }
     }
-    let dynamic = matches!(path, "/preseed.php" | "/grub.php" | "/wipe.sh")
-        || path.starts_with("/api/")
+    let dynamic = matches!(
+        path,
+        crate::PRESEED
+            | crate::LEGACY_PRESEED
+            | crate::GRUB_CONFIG
+            | crate::LEGACY_GRUB_CONFIG
+            | "/wipe.sh"
+    ) || path.starts_with("/api/")
         || path.starts_with("/pxe/postboot/");
     if !dynamic {
         return plain(StatusCode::NOT_FOUND, "Not found\n");
@@ -1226,6 +1474,7 @@ async fn dispatch(
             )
         })
         .collect();
+    let network = network.cloned();
     let site = site.clone();
     let result = task::spawn_blocking(move || {
         let mut body = Cursor::new(data);
@@ -1234,6 +1483,7 @@ async fn dispatch(
             method,
             headers,
             body: &mut body,
+            network: network.as_ref(),
         };
         handle_request(
             &mut request,
@@ -1256,7 +1506,7 @@ async fn dispatch(
     let body = result.into_reader().into_inner();
     let route = match path {
         "/api/discovery" => Some("/api/discovery"),
-        "/preseed.php" => Some("/preseed.php"),
+        crate::PRESEED | crate::LEGACY_PRESEED => Some(path),
         "/api/install-end" => Some("/api/install-end"),
         "/api/machine-ready" => Some("/api/machine-ready"),
         path if path.starts_with("/pxe/postboot/") => Some("/pxe/postboot/"),
@@ -1300,31 +1550,49 @@ async fn read_form(headers: &HeaderMap, body: Incoming, max: usize) -> Result<By
     }
 }
 
+fn known_dns_name(site: &Site, name: &str) -> bool {
+    hostnames::contains(&site.local_names, name) || site.tls.covers_dns_name(name)
+}
+
 fn admin_origin(headers: &HeaderMap, peer: IpAddr, site: &Site) -> bool {
     let forwarded = site.admin.trusted_proxy(peer) && headers.contains_key("x-forwarded-host");
-    let header = if forwarded {
-        "x-forwarded-host"
+    if forwarded {
+        admin_origin_on(headers, "x-forwarded-host", site, None)
     } else {
-        HOST.as_str()
-    };
-    let Some(host) = single(headers, header)
+        admin_origin_on(
+            headers,
+            HOST.as_str(),
+            site,
+            Some(site.console_port.active()),
+        )
+    }
+}
+
+fn admin_authority(headers: &HeaderMap, header: &str, site: &Site) -> Option<Authority> {
+    let host = single(headers, header)
         .filter(|raw| !raw.contains('@'))
-        .and_then(|raw| raw.parse::<Authority>().ok())
-    else {
+        .and_then(|raw| raw.parse::<Authority>().ok())?;
+    let name = host.host();
+    (name
+        .parse::<Ipv4Addr>()
+        .is_ok_and(|ip| site.addresses.contains(&ip))
+        || name.eq_ignore_ascii_case("localhost")
+        || known_dns_name(site, name)
+        || site.tls.allowed_acme_host(name)
+        || site
+            .public_host
+            .as_ref()
+            .is_some_and(|value| value.eq_ignore_ascii_case(name)))
+    .then_some(host)
+}
+
+fn admin_origin_on(headers: &HeaderMap, header: &str, site: &Site, port: Option<u16>) -> bool {
+    let Some(host) = admin_authority(headers, header, site) else {
         return false;
     };
     let name = host.host();
     let external_port = host.port_u16().unwrap_or(443);
-    if (!forwarded && external_port != site.https_port)
-        || !(name
-            .parse::<Ipv4Addr>()
-            .is_ok_and(|ip| site.addresses.contains(&ip))
-            || name.eq_ignore_ascii_case("localhost")
-            || site
-                .public_host
-                .as_ref()
-                .is_some_and(|v| v.eq_ignore_ascii_case(name)))
-    {
+    if port.is_some_and(|port| external_port != port) {
         return false;
     }
     let expected = if external_port == 443 {

@@ -15,10 +15,10 @@ use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
 
 const BASE: &str = include_str!("../../docker/worker/templates/preseed-base.cfg.j2");
-const DISK_GUARD: &str = include_str!(concat!(env!("OUT_DIR"), "/disk-guard.sh"));
-const FIRST_BOOT: &str = include_str!(concat!(env!("OUT_DIR"), "/first-boot.sh"));
-const INSTALL_LOG: &str = include_str!(concat!(env!("OUT_DIR"), "/install-log.sh"));
-const TARGET_HOSTNAME: &str = include_str!(concat!(env!("OUT_DIR"), "/target-hostname.sh"));
+const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
+const FIRST_BOOT: &str = include_str!("../assets/pxe/first-boot.sh").trim_ascii_end();
+const INSTALL_LOG: &str = include_str!("../assets/pxe/install-log.sh").trim_ascii_end();
+const TARGET_HOSTNAME: &str = include_str!("../assets/pxe/target-hostname.sh").trim_ascii_end();
 
 pub(crate) fn first_boot_script(pxe: Ipv4Addr, port: u16, mac: &str, token: &str) -> String {
     let script = FIRST_BOOT
@@ -36,8 +36,9 @@ pub fn serve(
     db: &mut Connection,
     source: Option<Ipv4Addr>,
     raw_mac: &str,
+    link: Option<&crate::boot_networks::Network>,
 ) -> rusqlite::Result<HttpResponse> {
-    let subnet = setting(db, "pxe_subnet")?;
+    let subnet = link.map_or_else(|| setting(db, "pxe_subnet"), |item| Ok(item.subnet.clone()))?;
     let Some((network, mask)) = parse_subnet(&subnet) else {
         return Ok(reply(
             503,
@@ -57,7 +58,7 @@ pub fn serve(
     let Some(machine) = install::machine(&tx, raw_mac, false)? else {
         return Ok(reply(
             404,
-            format!("# ERREUR : machine introuvable pour MAC {mac}\n"),
+            format!("# ERREUR : appareil introuvable pour MAC {mac}\n"),
         ));
     };
     let Some(raw) = machine
@@ -65,7 +66,7 @@ pub fn serve(
         .as_deref()
         .filter(|raw| !matches!(*raw, "" | "0"))
     else {
-        return Ok(reply(404, format!("# ERREUR : machine {mac} sans config d'install (passer par /machines/{{id}}/install d'abord)\n")));
+        return Ok(reply(404, format!("# ERREUR : appareil {mac} sans config d'installation (passer par /admin/inventaire/{{id}}/install d'abord)\n")));
     };
     let config: Value = match serde_json::from_str(raw) {
         Ok(config) if is_php_array(&config) => config,
@@ -87,7 +88,10 @@ pub fn serve(
         return Ok(reply(404, ""));
     }
 
-    let pxe_server = setting(&tx, "pxe_ip")?;
+    let pxe_server = link.map_or_else(
+        || setting(&tx, "pxe_ip"),
+        |item| Ok(item.address.to_string()),
+    )?;
     let Ok(pxe_server) = pxe_server.parse::<Ipv4Addr>() else {
         return Ok(reply(
             503,
@@ -636,7 +640,9 @@ impl Profile {
         .into_iter()
         .map(|(path, key, default)| format!("d-i {path} boolean {}", on(apt, key, default)))
         .collect();
-        if is_php_array(&apt["services_select"]) {
+        if php_truthy(&apt["disable_services"]) {
+            block.push("d-i apt-setup/services-select multiselect".into());
+        } else if is_php_array(&apt["services_select"]) {
             block.push(format!(
                 "d-i apt-setup/services-select multiselect {}",
                 list(&apt["services_select"], &[]).join(", ")
@@ -658,17 +664,20 @@ impl Profile {
 
     fn finish_block(&self) -> String {
         let f = &self.advanced["finish"];
-        let mut block = format!(
-            "d-i finish-install/reboot_in_progress {}",
-            fallback(&f["reboot"], "note")
-        );
+        let mut directives = Vec::new();
+        if f["reboot"] != "prompt" {
+            directives.push("d-i finish-install/reboot_in_progress note".to_owned());
+        }
+        if f["reboot"] == "none" {
+            directives.push("d-i debian-installer/exit/halt boolean true".to_owned());
+        }
         if !f["eject_cdrom"].is_null() {
-            block.push_str(&format!(
-                "\nd-i cdrom-detect/eject boolean {}",
+            directives.push(format!(
+                "d-i cdrom-detect/eject boolean {}",
                 php_truthy(&f["eject_cdrom"])
             ));
         }
-        block
+        directives.join("\n")
     }
 }
 
@@ -824,7 +833,7 @@ fn valid_disk(path: &str) -> bool {
     })
 }
 
-fn public_key(key: &str) -> bool {
+pub(crate) fn public_key(key: &str) -> bool {
     let mut parts = key.split_ascii_whitespace();
     let (Some(kind), Some(bytes)) = (parts.next(), parts.next()) else {
         return false;

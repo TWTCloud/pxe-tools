@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod answer;
+mod stock;
+
+pub(in crate::web) use answer::{Unattended, LOCALES};
+
 use super::{
     admin::escape,
     bytes, plain,
@@ -9,7 +14,7 @@ use super::{
 };
 use crate::{configured_database, connect, setting};
 use hyper::{Response, StatusCode};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::Deserialize;
 use std::{
     fmt::Write,
@@ -22,126 +27,11 @@ use std::{
 
 pub(super) const PREFIX: &str = "/pxe/windows/";
 pub(super) const BOOT: &str = "/pxe/windows/boot.ipxe";
-pub(super) const SHARED_PREFIX: &str = "/pxe/windows/media/";
+pub(super) const STOCK: &str = "/pxe/windows/media/";
 pub(super) const SETTINGS: &str = "/settings/windows";
 pub(super) const FILES: [&str; 4] = ["wimboot", "BCD", "boot.sdi", "boot.wim"];
 const SELECTION: &str = "winpe_edition";
-const SHARED_SELECTION: &str = "winpe_shared_media";
 const MANIFEST_LIMIT: u64 = 32768;
-
-#[derive(Deserialize)]
-pub(super) struct SharedMedia {
-    pub(super) iso_sha256: String,
-    language: String,
-    arch: String,
-    editions: Vec<InstallEdition>,
-    install_image: String,
-    install_sha256: String,
-    install_size: u64,
-    boot_sha256: String,
-}
-
-#[derive(Deserialize)]
-struct InstallEdition {
-    edition: String,
-    index: u8,
-}
-
-impl SharedMedia {
-    pub(super) fn read(root: &Path, id: &str) -> Option<Self> {
-        if !crate::media::digest(id) {
-            return None;
-        }
-        let base = root.join("media");
-        let library = base.join("windows");
-        let directory = library.join(id);
-        if [&base, &library, &directory]
-            .into_iter()
-            .any(|path| !fs::symlink_metadata(path).is_ok_and(|info| info.is_dir()))
-        {
-            return None;
-        }
-        let manifest = directory.join("media.json");
-        let media: Self = read_manifest(&manifest).ok()?;
-        if media.iso_sha256 != id
-            || media.arch != "amd64"
-            || !crate::media::WINDOWS_ISOS
-                .iter()
-                .any(|(language, _, _)| *language == media.language)
-            || !matches!(media.install_image.as_str(), "install.wim" | "install.esd")
-            || !crate::media::digest(&media.install_sha256)
-            || !crate::media::digest(&media.boot_sha256)
-            || media.install_size == 0
-            || media.editions.is_empty()
-            || media.editions.len() > 2
-            || media
-                .editions
-                .iter()
-                .any(|edition| !(1..=128).contains(&edition.index) || edition.label().is_none())
-            || matches!(media.editions.as_slice(), [a, b] if a.index == b.index || a.edition == b.edition)
-            || !fs::symlink_metadata(directory.join(&media.install_image))
-                .is_ok_and(|info| info.is_file() && info.len() == media.install_size)
-            || ["wimboot", "boot.wim"].iter().any(|file| {
-                !fs::symlink_metadata(directory.join(file))
-                    .is_ok_and(|info| info.is_file() && info.len() > 0)
-            })
-        {
-            return None;
-        }
-        Some(media)
-    }
-
-    fn collection(root: &Path) -> Vec<Self> {
-        let Ok(entries) = fs::read_dir(root.join("media/windows")) else {
-            return Vec::new();
-        };
-        let mut media: Vec<_> = entries
-            .flatten()
-            .filter_map(|entry| Self::read(root, entry.file_name().to_str()?))
-            .take(64)
-            .collect();
-        media.sort_by(|left, right| {
-            left.language
-                .cmp(&right.language)
-                .then(left.iso_sha256.cmp(&right.iso_sha256))
-        });
-        media
-    }
-
-    pub(super) fn allows_asset(&self, file: &str) -> bool {
-        matches!(file, "wimboot" | "boot.wim") || file == self.install_image
-    }
-
-    pub(super) fn selected(root: &Path, config: &Path) -> Option<Self> {
-        let database = configured_database(config)?;
-        let db = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        Self::read(root, &setting(&db, SHARED_SELECTION).ok()?)
-    }
-
-    fn description(&self) -> String {
-        let language = crate::media::WINDOWS_ISOS
-            .iter()
-            .find(|(language, _, _)| *language == self.language)
-            .map_or(self.language.as_str(), |(_, label, _)| *label);
-        let editions = self
-            .editions
-            .iter()
-            .filter_map(InstallEdition::label)
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("Windows 11 x64 · {language} · {editions}")
-    }
-}
-
-impl InstallEdition {
-    fn label(&self) -> Option<&'static str> {
-        match self.edition.as_str() {
-            "Core" => Some("Famille"),
-            "Professional" => Some("Pro"),
-            _ => None,
-        }
-    }
-}
 
 pub(super) struct Edition {
     id: String,
@@ -159,6 +49,13 @@ struct PreparedMedia {
     install_sha256: Option<String>,
 }
 
+pub(super) enum BootEdition {
+    Legacy,
+    Imported(String),
+    Stock { edition: String, key: String, interactive_answer: bool },
+    Disk { label: String },
+}
+
 pub(super) enum Editions {
     Legacy,
     Imported(Vec<Edition>),
@@ -167,16 +64,20 @@ pub(super) enum Editions {
 
 impl Editions {
     pub(super) fn load(root: &Path) -> Result<Self, ErrorBox> {
-        let entries = match fs::read_dir(root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::Legacy),
+        let legacy = root.join("winpe/amd64");
+        let entries = match fs::read_dir(&legacy) {
+            Ok(entries) => Some(entries),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
         let mut editions = Vec::new();
-        for entry in entries {
+        for entry in entries.into_iter().flatten() {
             let entry = entry?;
             let name = entry.file_name();
-            let Some(id) = name.to_str().filter(|name| valid_id(name)) else {
+            let Some(id) = name
+                .to_str()
+                .filter(|name| crate::deployment_model::edition(name))
+            else {
                 continue;
             };
             if !entry.file_type()?.is_dir() {
@@ -235,6 +136,16 @@ impl Editions {
                 installation_image: media.install_image,
             });
         }
+        for media in stock::collection(root) {
+            for image in media.editions {
+                editions.push(Edition {
+                    id: format!("iso:{}:{}", media.iso_sha256, image.index),
+                    label: image.label,
+                    image_index: image.index,
+                    installation_image: Some(media.install_image.clone()),
+                });
+            }
+        }
         if editions.is_empty() {
             return Ok(Self::Legacy);
         }
@@ -242,8 +153,13 @@ impl Editions {
         Ok(Self::Imported(editions))
     }
 
+    pub(super) fn label(&self, id: &str) -> Option<&str> {
+        let Self::Imported(editions) = self else { return None; };
+        editions.iter().find(|edition| edition.id == id).map(|edition| edition.label.as_str())
+    }
+
     pub(super) fn contains(&self, id: &str) -> bool {
-        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| edition.id == id))
+        self.label(id).is_some()
     }
 
     pub(super) fn allows_asset(&self, id: &str, asset: &str) -> bool {
@@ -252,132 +168,144 @@ impl Editions {
         }))
     }
 
-    pub(super) fn selected(&self, config: &Path) -> Option<String> {
-        let database = configured_database(config)?;
-        let db = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        let selected = setting(&db, SELECTION).ok()?;
-        self.contains(&selected).then_some(selected)
+    pub(super) fn allows_stock(&self, identifier: &str, asset: &str) -> bool {
+        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| {
+            crate::deployment_model::windows_iso_edition(&edition.id).is_some_and(|(source, _)| source == identifier)
+                && (matches!(asset, "wimboot" | "boot.wim") || edition.installation_image.as_deref() == Some(asset))
+        }))
+    }
+
+    pub(super) fn is_imported(&self) -> bool {
+        matches!(self, Self::Imported(_))
+    }
+
+    pub(super) fn write_options(
+        &self,
+        html: &mut String,
+        selected: &str,
+        legacy_only: bool,
+    ) -> std::fmt::Result {
+        if !selected.is_empty() && !self.contains(selected) {
+            html.push_str(r#"<option value=""#);
+            escape(html, selected);
+            html.push_str(r#"" selected>"#);
+            escape(html, selected);
+            html.push_str(" · média indisponible</option>");
+        }
+        if let Self::Imported(editions) = self {
+            for edition in editions {
+                if legacy_only
+                    && crate::deployment_model::windows_iso_edition(&edition.id).is_some()
+                {
+                    continue;
+                }
+                let checked = if edition.id == selected {
+                    " selected"
+                } else {
+                    ""
+                };
+                write!(html, r#"<option value="{}"{checked}>"#, edition.id)?;
+                escape(html, &edition.label);
+                write!(html, " (index {})</option>", edition.image_index)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn selected(
+        &self,
+        config: &Path,
+        mac: Option<&str>,
+        peer: IpAddr,
+        head: bool,
+    ) -> Result<Option<BootEdition>, ErrorBox> {
+        let Some(database) = configured_database(config) else {
+            return Ok(None);
+        };
+        let mut db = connect(
+            &database,
+            if head {
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+            },
+        )?;
+        let tx = db.transaction_with_behavior(if head {
+            TransactionBehavior::Deferred
+        } else {
+            TransactionBehavior::Immediate
+        })?;
+        let raw = super::devices::windows::binding(&tx)?;
+        let selected = if !raw.is_empty() {
+            super::devices::windows::selected(&tx, self, &raw, peer, mac, head)?
+        } else if matches!(self, Self::Legacy) {
+            Some(BootEdition::Legacy)
+        } else {
+            let edition = setting(&tx, SELECTION)?;
+            self.contains(&edition)
+                .then_some(BootEdition::Imported(edition))
+        };
+        tx.commit()?;
+        Ok(selected)
     }
 
     pub(super) fn settings(
         &self,
         db: &Connection,
         path: &Path,
-        root: &Path,
         form: Option<&[u8]>,
-        preview_enabled: bool,
     ) -> Result<Reply, ErrorBox> {
+        let Self::Imported(_) = self else {
+            if form.is_some() {
+                return Ok(plain(
+                    StatusCode::CONFLICT,
+                    "Éditions Windows indisponibles\n",
+                ));
+            }
+            let message = if matches!(self, Self::Invalid) {
+                "<p>Le manifeste des éditions Windows est invalide.</p>"
+            } else {
+                "<p>Préparez un média WinPE et son manifeste pour chaque édition à proposer.</p>"
+            };
+            return Ok(page(
+                ConsoleSection::Images,
+                "Installation Windows",
+                message,
+            ));
+        };
         if let Some(form) = form {
             let mut fields = form_urlencoded::parse(form);
-            let (key, value) = match (fields.next(), fields.next()) {
-                (Some((key, value)), None) if key == "edition" && self.contains(&value) => {
-                    (SELECTION, value)
-                }
-                (Some((key, value)), None)
-                    if key == "media"
-                        && preview_enabled
-                        && SharedMedia::read(root, &value).is_some() =>
+            let id = match (fields.next(), fields.next()) {
+                (Some((key, id)), None)
+                    if key == "edition"
+                        && self.contains(&id)
+                        && crate::deployment_model::windows_iso_edition(&id).is_none() =>
                 {
-                    (SHARED_SELECTION, value)
+                    id
                 }
-                _ => {
-                    return Ok(plain(
-                        StatusCode::BAD_REQUEST,
-                        "Média ou édition Windows invalide\\n",
-                    ))
-                }
+                _ => return Ok(plain(StatusCode::BAD_REQUEST, "Édition Windows invalide\n")),
             };
             let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let tx = db.transaction()?;
             tx.execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
-                params![key, value.as_ref()],
+                params![SELECTION, id.as_ref()],
             )?;
-            if key == SELECTION {
-                tx.execute("DELETE FROM settings WHERE key=?1", [SHARED_SELECTION])?;
-            }
+            super::devices::windows::clear(&tx)?;
             tx.commit()?;
             return Ok(redirect(StatusCode::SEE_OTHER, SETTINGS));
         }
-        let shared = SharedMedia::collection(root);
-        let mut html = format!(
-            r#"<div class="panel-stack"><section class="panel">
-<h2>Médias officiels en cache</h2><p><a href="{}">Préparer Windows 11 x64</a></p>"#,
-            crate::media::WINDOWS_ROUTE
+        let selected = setting(db, SELECTION)?;
+        let mut html = String::from(
+            r#"<form method="post" action="/settings/windows"><label>Édition pour le client PXE Windows<select name="edition" required>"#,
         );
-        if shared.is_empty() {
-            html.push_str("<p>Aucun média officiel préparé.</p>");
-        } else if preview_enabled {
-            let selected = setting(db, SHARED_SELECTION)?;
-            write!(
-                html,
-                r#"<form class="form-stack" method="post" action="{SETTINGS}">
-<div class="field"><label for="winpe-media">Média WinPE pour le client de test</label>
-<select id="winpe-media" name="media" required>"#
-            )?;
-            if !shared.iter().any(|media| media.iso_sha256 == selected) {
-                html.push_str(r#"<option value="" selected disabled>Choisir un média</option>"#);
-            }
-            for media in &shared {
-                let option = if media.iso_sha256 == selected {
-                    " selected"
-                } else {
-                    ""
-                };
-                write!(html, r#"<option value="{}"{option}>"#, media.iso_sha256)?;
-                escape(&mut html, &media.description());
-                html.push_str("</option>");
-            }
-            html.push_str(r#"</select></div><p>Ce mode prépare le démarrage réseau de WinPE sur le client de test configuré.</p>
-<div class="form-actions"><button>Choisir le média de test</button></div></form>"#);
-        } else {
-            html.push_str("<ul>");
-            for media in &shared {
-                html.push_str("<li>");
-                escape(&mut html, &media.description());
-                html.push_str("</li>");
-            }
-            html.push_str("</ul>");
+        if !self.contains(&selected) {
+            html.push_str(r#"<option value="" selected disabled>Choisir une édition</option>"#);
         }
-        html.push_str(r#"</section><section class="panel"><h2>Archives WinPE importées</h2>"#);
-        match self {
-            Self::Imported(editions) => {
-                let selected = setting(db, SELECTION)?;
-                write!(
-                    html,
-                    r#"<form class="form-stack" method="post" action="{SETTINGS}">
-<div class="field"><label for="winpe-edition">Édition pour le client PXE Windows</label>
-<select id="winpe-edition" name="edition" required>"#
-                )?;
-                if !self.contains(&selected) {
-                    html.push_str(
-                        r#"<option value="" selected disabled>Choisir une édition</option>"#,
-                    );
-                }
-                for edition in editions {
-                    let checked = if edition.id == selected {
-                        " selected"
-                    } else {
-                        ""
-                    };
-                    write!(html, r#"<option value="{}"{checked}>"#, edition.id)?;
-                    escape(&mut html, &edition.label);
-                    write!(html, " (index {})</option>", edition.image_index)?;
-                }
-                html.push_str(r#"</select></div><div class="form-actions"><button>Enregistrer</button></div></form>"#);
-            }
-            Self::Invalid => {
-                html.push_str("<p>Le manifeste des éditions Windows est invalide.</p>")
-            }
-            Self::Legacy => html.push_str("<p>Aucune archive WinPE importée.</p>"),
-        }
-        html.push_str("</section></div>");
-        Ok(page(
-            ConsoleSection::Settings,
-            "Installation Windows",
-            &html,
-        ))
+        self.write_options(&mut html, &selected, true)?;
+        html.push_str(r#"</select></label><button>Enregistrer</button></form><p><a href="/settings/images">Images PXE</a></p>"#);
+        Ok(page(ConsoleSection::Images, "Installation Windows", &html))
     }
 }
 
@@ -385,19 +313,9 @@ pub(super) fn logs_request(path: &str) -> bool {
     if matches!(path, "/boot.ipxe" | BOOT) {
         return true;
     }
-    if let Some((id, asset)) = path
-        .strip_prefix(SHARED_PREFIX)
-        .and_then(|path| path.split_once('/'))
-    {
-        return crate::media::digest(id)
-            && matches!(
-                asset,
-                "wimboot" | "boot.wim" | "install.wim" | "install.esd"
-            );
-    }
     match path.strip_prefix(PREFIX).map(|path| path.split_once('/')) {
         Some(Some((id, asset))) => {
-            valid_id(id)
+            crate::deployment_model::edition(id)
                 && (FILES.contains(&asset) || matches!(asset, "install.wim" | "install.esd"))
         }
         Some(None) => FILES.contains(&path.trim_start_matches(PREFIX)),
@@ -414,8 +332,9 @@ fn read_manifest<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err("Le manifeste Windows doit être un fichier ordinaire".into());
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MANIFEST_LIMIT {
+        return Err("Le manifeste Windows est invalide ou trop volumineux".into());
     }
     let mut data = Vec::new();
     file.take(MANIFEST_LIMIT + 1).read_to_end(&mut data)?;
@@ -423,14 +342,6 @@ fn read_manifest<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error
         return Err("Le manifeste Windows est trop volumineux".into());
     }
     Ok(serde_json::from_slice(&data)?)
-}
-
-fn valid_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 40
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 pub(super) fn configured_client() -> Result<Option<Ipv4Addr>, ErrorBox> {
@@ -456,15 +367,24 @@ pub(super) fn allowed(client: Option<Ipv4Addr>, peer: IpAddr) -> bool {
     matches!(peer, IpAddr::V4(peer) if client == Some(peer))
 }
 
+pub(super) fn scheduled(config: &Path, peer: IpAddr, path: &str) -> Result<bool, ErrorBox> {
+    let Some(database) = configured_database(config) else {
+        return Ok(false);
+    };
+    let db = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    super::devices::windows::stock_access(&db, peer, path)
+}
+
 pub(super) fn menu(server: Ipv4Addr, port: u16) -> Reply {
     let origin = origin(server, port);
     response(format!(
         r#"#!ipxe
 iseq ${{platform}} efi || goto debian
 iseq ${{buildarch}} x86_64 || goto debian
-chain {origin}{BOOT} || goto debian
+chain --autofree --replace {origin}{BOOT}?mac=${{net0/mac}} || goto debian
+exit 1
 :debian
-chain {origin}/boot.ipxe?menu=debian || exit
+chain {origin}/boot.ipxe?menu=debian || exit 1
 "#
     ))
 }
@@ -487,27 +407,144 @@ initrd --name boot.wim ${{base}}boot.wim || goto refused
 boot || goto refused
 :refused
 echo WinPE requiert un amorcage UEFI x86-64 et les fichiers du banc.
-exit
+exit 1
 "#
     ))
 }
 
-pub(super) fn shared_script(server: Ipv4Addr, port: u16, media: &SharedMedia) -> Reply {
-    let origin = origin(server, port);
-    let id = &media.iso_sha256;
+pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
+pub(super) const HELPER: &str = "pxe-winpe.exe";
+pub(super) const ANSWER: &str = "pxe-unattend.xml";
+pub(super) const SECURE_ANSWER: &str = "unattend-secure.xml";
+
+pub(super) fn esp_label(key: &str) -> String {
+    let suffix = key
+        .get(..8)
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .unwrap_or("00000000");
+    format!("PXE{}", suffix.to_ascii_uppercase())
+}
+
+pub(super) fn disk_script(label: &str) -> Reply {
     response(format!(
         r#"#!ipxe
-iseq ${{platform}} efi || goto refused
-iseq ${{buildarch}} x86_64 || goto refused
-set base {origin}{SHARED_PREFIX}{id}/
-kernel ${{base}}wimboot || goto refused
-initrd --name boot.wim ${{base}}boot.wim || goto refused
-boot || goto refused
-:refused
-echo Ce media WinPE requiert un demarrage UEFI x86-64.
-exit
+sanboot --drive 0 --no-describe --label {label} --filename \EFI\Microsoft\Boot\bootmgfw.efi || exit 1
 "#
     ))
+}
+
+pub(super) struct LaunchFiles {
+    pub commands: String,
+    pub answer: Option<String>,
+}
+
+pub(super) fn stock_script(server: Ipv4Addr, port: u16, edition: &str, key: &str, interactive_answer: bool) -> Reply {
+    let Some((media, index)) = crate::deployment_model::windows_iso_edition(edition) else {
+        return plain(StatusCode::NOT_FOUND, "Not found\n");
+    };
+    let origin = origin(server, port);
+    let answer = interactive_answer.then_some("initrd --name pxe-unattend.xml ${launcher}pxe-unattend.xml || exit 1\n").unwrap_or("");
+    response(format!(
+        r#"#!ipxe
+iseq ${{platform}} efi || exit 1
+iseq ${{buildarch}} x86_64 || exit 1
+set base {origin}{STOCK}{media}/
+set launcher {origin}{LAUNCHER}{key}/
+echo Windows edition {index}
+kernel ${{base}}wimboot || exit 1
+initrd --name boot.wim ${{base}}boot.wim || exit 1
+initrd --name winpeshl.ini ${{launcher}}winpeshl.ini || exit 1
+initrd --name pxe-start.cmd ${{launcher}}pxe-start.cmd || exit 1
+initrd --name {HELPER} ${{launcher}}{HELPER} || exit 1
+{answer}boot || exit 1
+"#
+    ))
+}
+
+pub(super) fn installer(
+    config: &Path,
+    root: &Path,
+    key: &str,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    port: u16,
+    tls: (u16, &str),
+) -> Result<Option<LaunchFiles>, ErrorBox> {
+    let Some(plan) = launch_plan(config, key, peer)? else {
+        return Ok(None);
+    };
+    let (tls_port, pin) = tls;
+    let endpoint = plan.unattended.as_ref().map(|_| {
+        format!("https://{server}:{tls_port}{LAUNCHER}{key}/{SECURE_ANSWER}")
+    });
+    Ok(stock::installer(
+        root,
+        &plan.edition,
+        &plan.serial,
+        key,
+        plan.first_boot_key.as_deref(),
+        &origin(server, port),
+        endpoint.as_deref().map(|url| (url, pin)),
+    ))
+}
+
+fn launch_plan(
+    config: &Path,
+    key: &str,
+    peer: IpAddr,
+) -> Result<Option<super::devices::windows::LaunchPlan>, ErrorBox> {
+    if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let Some(database) = configured_database(config) else {
+        return Ok(None);
+    };
+    let connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    super::devices::windows::launcher(&connection, key, peer)
+}
+
+pub(super) fn secure_answer(
+    config: &Path,
+    key: &str,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    http_port: u16,
+) -> Result<Option<Reply>, ErrorBox> {
+    let Some(plan) = launch_plan(config, key, peer)? else {
+        return Ok(None);
+    };
+    let (Some(settings), Some(report_key)) = (plan.unattended, plan.first_boot_key) else {
+        return Ok(None);
+    };
+    let report_url = format!("{}{LAUNCHER}{report_key}/first-boot", origin(server, http_port));
+    Ok(settings.xml(&report_url)?.map(|answer| {
+        let mut reply = response(answer);
+        reply.headers_mut().insert(
+            hyper::header::CONTENT_TYPE,
+            hyper::header::HeaderValue::from_static("application/xml; charset=utf-8"),
+        );
+        reply
+    }))
+}
+
+pub(super) fn report(
+    config: &Path,
+    key: &str,
+    peer: IpAddr,
+    report: super::devices::windows::Report,
+) -> Result<bool, ErrorBox> {
+    if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let Some(database) = configured_database(config) else {
+        return Ok(false);
+    };
+    let mut connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::devices::windows::report(&mut connection, key, peer, report)
+}
+
+pub(super) fn startup_settings() -> String {
+    include_str!("../../../tools/windows-pxe/winpeshl.ini").replace('\n', "\r\n")
 }
 
 fn origin(server: Ipv4Addr, port: u16) -> String {
@@ -518,7 +555,7 @@ fn origin(server: Ipv4Addr, port: u16) -> String {
     }
 }
 
-fn response(body: String) -> Reply {
+pub(super) fn response(body: String) -> Reply {
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "text/plain; charset=utf-8")

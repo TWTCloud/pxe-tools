@@ -64,6 +64,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     };
     super::recover(&database)?;
     enqueue_initial(&database, &worker.tftp)?;
+    super::windows_boot::watch(config.to_path_buf(), database.clone(), &worker.scripts)?;
     if let Err(error) =
         crate::apt_updates::dispatch(&open(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?, true)
     {
@@ -73,7 +74,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     let mut last_runtime = None;
     let mut last_catalog = None;
     let mut last_presets = None;
-    let mut workspace_ready = false;
+    let mut last_git_workspace = None;
     let mut paused = false;
     loop {
         if configured_database(config).as_ref() != Some(&database) {
@@ -91,28 +92,34 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
                 return Ok(false);
             }
             let ansible_enabled = setting(&db, "ansible_enabled")? == "on";
-            if ansible_enabled && !workspace_ready {
+            let git_enabled = schedule::git_sync_enabled(&db)?;
+            let workspace_enabled = git_enabled || ansible_enabled;
+            if workspace_enabled && due(&mut last_git_workspace, 60) {
                 if let Err(error) = worker.python("startup", Some(&database), None) {
-                    eprintln!("[worker] Préparation de l’espace de travail Ansible : {error}");
+                    eprintln!("[worker] Préparation du dépôt Git : {error}");
                 }
-                workspace_ready = true;
-            }
-            if !ansible_enabled {
-                workspace_ready = false;
+            } else if !workspace_enabled {
+                last_git_workspace = None;
             }
             if due(&mut last_runtime, 60) {
                 worker.runtime(&database)?;
+                if setting(&db, "pxe_enabled")? == "on" && !crate::alpine::all_ready() {
+                    crate::alpine::queue(
+                        &open(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
+                        false,
+                    )?;
+                }
             }
             if due(&mut last_catalog, 60) {
                 schedule::run(&database, "catalog", &worker.workspace)?;
             }
-            if ansible_enabled && due(&mut last_presets, 300) {
+            if git_enabled && due(&mut last_presets, 300) {
                 schedule::run(&database, "presets", &worker.workspace)?;
             }
             let unlocked = worker.unlock.is_file();
             if let Some((id, kind)) = next_init(&db, ansible_enabled && !unlocked)? {
                 println!("[worker] Tâche #{id} ({kind})");
-                if let Err(error) = worker.dispatch(&database, id, &kind, ansible_enabled) {
+                if let Err(error) = worker.dispatch(&database, id, &kind, ansible_enabled, git_enabled) {
                     eprintln!("[worker] La tâche #{id} a échoué : {error}");
                     fail_job(&database, id, "Exécution du worker interrompue.")?;
                 }
@@ -245,11 +252,18 @@ fn next_init(db: &Connection, vault_locked: bool) -> rusqlite::Result<Option<(i6
     db.query_row(
         "SELECT id,job_type FROM init_jobs WHERE status='pending'
          AND NOT (?1 AND job_type GLOB 'machine:ansible_redeploy:*')
-         AND NOT (?2 AND job_type=?3)
+         AND NOT (?2 AND job_type IN (?3, ?4))
+         AND NOT (job_type=?4 AND EXISTS(
+             SELECT 1 FROM init_jobs WHERE job_type IN ('bootstrap:generate_mok','bootstrap:regen_mok')
+               AND status IN ('pending','running')
+         ))
          AND NOT (job_type='bootstrap:build_grub' AND EXISTS(
              SELECT 1 FROM init_jobs WHERE job_type='bootstrap:generate_mok' AND status IN ('pending','running')
+         ))
+         AND NOT (job_type=?5 AND EXISTS(
+             SELECT 1 FROM init_jobs WHERE job_type=?4 AND status IN ('pending','running')
          )) ORDER BY id LIMIT 1",
-        params![vault_locked, catalog_blocked, schedule::AUTO_CATALOG],
+        params![vault_locked, catalog_blocked, schedule::AUTO_CATALOG, crate::alpine::JOB, crate::web::ACTIVATE_PXE],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()
 }
@@ -264,7 +278,7 @@ fn fail_job(database: &Path, id: i64, message: &str) -> rusqlite::Result<()> {
 }
 
 fn cleanup_per_mac(database: &Path, id: i64, tftp: &Path) -> Result<(), ErrorBox> {
-    let menus = Menus::lock(tftp)?;
+    let menus = Menus::lock_all(tftp)?;
     let mut db = open(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.execute(
@@ -280,7 +294,10 @@ fn cleanup_per_mac(database: &Path, id: i64, tftp: &Path) -> Result<(), ErrorBox
         let rows = devices.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let removed = menus.remove_obsolete(macs.iter().map(String::as_str))?;
+    let mut removed = 0;
+    for menu in menus {
+        removed += menu.remove_obsolete(macs.iter().map(String::as_str))?;
+    }
     tx.execute(
         "UPDATE init_jobs SET status='success',message=?2,progress_percent=100,
              ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
@@ -297,6 +314,7 @@ impl Worker<'_> {
         id: i64,
         kind: &str,
         ansible_enabled: bool,
+        git_enabled: bool,
     ) -> Result<(), ErrorBox> {
         if matches!(kind, "system:nginx_reload" | "system:release_nginx_port") {
             fail_job(
@@ -304,6 +322,8 @@ impl Worker<'_> {
                 id,
                 "Tâche historique Nginx. Consultez l’état du serveur Rust.",
             )?;
+        } else if kind == crate::web::ACTIVATE_PXE {
+            return crate::web::activate_initial_network(database, id);
         } else if bootstrap::supports(kind) {
             return bootstrap::run(database, id, &self.scripts);
         } else if kind.starts_with("action:render_postboot:") {
@@ -331,25 +351,18 @@ impl Worker<'_> {
                 )?;
                 return Err(error);
             }
-        } else if matches!(
-            kind,
-            "ansible_repo:pull" | "preset:pull_github" | "preset:pull_github:autoseed"
-        ) || [
-            "machine:ansible_redeploy:",
-            "preset:push_github:",
-            "preset:delete_github:",
-        ]
-        .iter()
-        .any(|prefix| kind.starts_with(prefix))
+        } else if matches!(kind, "preset:pull_github" | "preset:pull_github:autoseed")
+            || kind.starts_with("preset:push_github:") || kind.starts_with("preset:delete_github:")
         {
+            if git_enabled {
+                return self.python("job", Some(database), Some(id));
+            }
+            fail_job(database, id, "Synchronisation Git désactivée ou dépôt absent.")?;
+        } else if kind == "ansible_repo:pull" || kind.starts_with("machine:ansible_redeploy:") {
             if ansible_enabled {
                 return self.python("job", Some(database), Some(id));
             }
-            fail_job(
-                database,
-                id,
-                "Module Ansible désactivé ; aucune synchronisation ou exécution.",
-            )?;
+            fail_job(database, id, "Module Ansible désactivé ; aucune synchronisation ou exécution.")?;
         } else {
             fail_job(database, id, "Type de tâche inconnu ou non disponible.")?;
         }
@@ -423,6 +436,7 @@ impl Worker<'_> {
     fn runtime(&self, database: &Path) -> Result<(), ErrorBox> {
         if env::var("PXE_ANSIBLE_MODE").as_deref().unwrap_or("volume") != "volume"
             || env::var_os("PXE_ANSIBLE_RUNTIME").is_some_and(|runtime| !runtime.is_empty())
+            || !setting(&open(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?, "ansible_repo_profile")?.trim().is_empty()
         {
             return self.python("runtime", Some(database), None);
         }

@@ -76,8 +76,48 @@ case "$PXE_ENABLED" in
     *) fail_config "état du réseau PXE invalide" ;;
 esac
 
+prepare_log() {
+    case "$PXE_DNSMASQ_LOG" in /*) ;; *) fail_config "chemin de journal dnsmasq absolu requis" ;; esac
+    mkdir -p "$(dirname "$PXE_DNSMASQ_LOG")"
+    if [ -L "$PXE_DNSMASQ_LOG" ] || { [ -e "$PXE_DNSMASQ_LOG" ] && [ ! -f "$PXE_DNSMASQ_LOG" ]; }; then
+        fail_config "journal dnsmasq invalide"
+    fi
+    if [ ! -e "$PXE_DNSMASQ_LOG" ]; then
+        touch "$PXE_DNSMASQ_LOG"
+        chmod 644 "$PXE_DNSMASQ_LOG"
+    fi
+}
+
+# Multi-interface mode uses the same ready addresses as the Rust listener.
+if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ] && [ -e /etc/pxe-tools/db.conf ]; then
+    networks=$(/usr/lib/pxe-tools/pxe-tools-rust --active-pxe-networks /etc/pxe-tools/db.conf) ||
+        fail_config "impossible de vérifier les réseaux PXE"
+    if [ "$networks" != null ]; then
+        proxy=$(get_setting 'dhcp_proxy_enabled' off) || read_error
+        : "${TFTP_ROOT:=/srv/tftp}"
+        : "${PXE_DNSMASQ_LOG:=/var/log/dnsmasq/dnsmasq.log}"
+        prepare_log
+        if ! printf '%s\n' "$networks" | python3 /opt/pxe-tools/scripts/boot-network-files.py \
+            dnsmasq "$proxy" "$TFTP_ROOT" "$PXE_DNSMASQ_LOG" > "$CONFIG_TMP"; then
+            fail_config "interfaces PXE indisponibles"
+        fi
+        if ! dnsmasq --test -C "$CONFIG_TMP" >/dev/null 2>&1; then
+            fail_config "configuration dnsmasq générée invalide"
+        fi
+        publish_config
+        exit 0
+    fi
+fi
+
 PXE_INTERFACE=$(get_setting 'pxe_interface' "${PXE_INTERFACE:-}") || read_error
 PXE_IP=$(get_setting 'pxe_ip' "${PXE_IP:-${ORCHESTRATOR_IP:-}}") || read_error
+if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ] && [ -e /etc/pxe-tools/db.conf ]; then
+    active_ip=$(/usr/lib/pxe-tools/pxe-tools-rust --active-pxe-address /etc/pxe-tools/db.conf) ||
+        fail_config "impossible de vérifier l’adresse PXE"
+    if [ -z "$active_ip" ] || [ "$active_ip" != "$PXE_IP" ]; then
+        fail_config "adresse PXE indisponible ou fichiers de démarrage en attente"
+    fi
+fi
 case "${DHCP_MODE:-tftp_only}" in
     tftp_only) LEGACY_PROXY=off ;;
     proxy) LEGACY_PROXY=on ;;
@@ -144,11 +184,16 @@ PYCODE
         UEFI_DHCP_BOOT=""
         UEFI_PXE_SERVICES=""
         if [ "$UEFI_ENABLED" = "true" ]; then
-            UEFI_DHCP_BOOT="dhcp-boot=tag:efi-x86,${UEFI_BOOTLOADER},,${PXE_IP}
+            if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ]; then
+                UEFI_DHCP_BOOT=$(python3 /opt/pxe-tools/scripts/boot-network-files.py windows-proxy \
+                    "$PXE_IP" "$UEFI_BOOTLOADER") || fail_config "règles de démarrage Windows invalides"
+            else
+                UEFI_DHCP_BOOT="dhcp-boot=tag:efi-x86,${UEFI_BOOTLOADER},,${PXE_IP}
 dhcp-boot=tag:efi-x86-ebc,${UEFI_BOOTLOADER},,${PXE_IP}
-dhcp-boot=tag:efi-arm64,${UEFI_ARM64_BOOTLOADER},,${PXE_IP}"
-            UEFI_PXE_SERVICES="pxe-service=x86-64_EFI,\"Install reseau (UEFI x86_64)\",${UEFI_BOOTLOADER},${PXE_IP}
-pxe-service=BC_EFI,\"Install reseau (UEFI BC)\",${UEFI_BOOTLOADER},${PXE_IP}
+pxe-service=x86-64_EFI,\"Install reseau (UEFI x86_64)\",${UEFI_BOOTLOADER},${PXE_IP}
+pxe-service=BC_EFI,\"Install reseau (UEFI BC)\",${UEFI_BOOTLOADER},${PXE_IP}"
+            fi
+            UEFI_PXE_SERVICES="dhcp-boot=tag:efi-arm64,${UEFI_ARM64_BOOTLOADER},,${PXE_IP}
 pxe-service=ARM64_EFI,\"Install reseau (UEFI ARM64)\",${UEFI_ARM64_BOOTLOADER},${PXE_IP}"
         fi
 
@@ -183,14 +228,7 @@ esac
 # défini dans pxe.conf.tmpl). Le fichier est touché ici pour que le sidecar
 # dnsmasq-tail puisse `tail -F` immédiatement au démarrage, sans attendre que
 # dnsmasq ait reçu son 1er event.
-mkdir -p "$(dirname "$PXE_DNSMASQ_LOG")"
-if [ -L "$PXE_DNSMASQ_LOG" ] || { [ -e "$PXE_DNSMASQ_LOG" ] && [ ! -f "$PXE_DNSMASQ_LOG" ]; }; then
-    fail_config "journal dnsmasq invalide"
-fi
-if [ ! -e "$PXE_DNSMASQ_LOG" ]; then
-    touch "$PXE_DNSMASQ_LOG"
-    chmod 644 "$PXE_DNSMASQ_LOG"
-fi
+prepare_log
 
 export PXE_INTERFACE TFTP_ROOT DHCP_MODE PROXY_DHCP_BLOCK PXE_DNSMASQ_LOG
 envsubst '${PXE_INTERFACE} ${TFTP_ROOT} ${DHCP_MODE} ${PROXY_DHCP_BLOCK} ${PXE_DNSMASQ_LOG}' \

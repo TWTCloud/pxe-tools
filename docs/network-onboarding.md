@@ -1,5 +1,19 @@
 # Configuration réseau au premier démarrage
 
+## Choisir plusieurs réseaux
+
+Dans l’assistant ou dans **Paramètres → Réseau**, cochez les interfaces qui
+desservent les appareils. Choisissez une IPv4 par interface et des sous-réseaux
+distincts. La liste indique l’adresse PXE que les clients utiliseront sur
+chaque réseau. Avec un DHCP externe déjà configuré pour PXE, annoncez sur chaque
+réseau l’adresse indiquée pour ce réseau, dans les options de démarrage du DHCP.
+
+Les installations déjà configurées conservent leur sélection à la mise à niveau.
+L’adresse peut être redétectée au démarrage dans le sous-réseau associé.
+
+L’ISO automatique Proxmox VE embarque une adresse HTTPS et l’empreinte du
+certificat. Ce média est utilisable sur le réseau pour lequel il a été préparé.
+
 Ce parcours est un candidat de développement ; il ne modifie pas une installation existante tant que les réglages ne sont pas enregistrés et appliqués. Sa validation et sa publication dans une nouvelle version APT sont deux étapes distinctes.
 
 ## Parcours courant
@@ -16,9 +30,36 @@ Le mode de démarrage distingue :
 
 Les deux réglages avancés de réseau ont des usages distincts : `pxe_subnet` délimite les clients autorisés à certains endpoints PXE ; `dhcp_proxy_network` et `dhcp_proxy_netmask` définissent la portée du proxy dnsmasq. Le cas courant utilise le même réseau détecté, mais une configuration existante peut avoir des valeurs différentes.
 
+Au démarrage, PXE Tools retrouve l’IPv4 de l’interface choisie. Si l’ancienne
+adresse a disparu, le service reprend une adresse de remplacement unique sur
+le même réseau et dans la portée du proxy DHCP lorsqu’il est activé. Il
+reconstruit les chargeurs et les menus avant d’annoncer la nouvelle adresse.
+Si l’interface est absente ou si plusieurs adresses sont possibles, la console
+reste disponible et indique que le démarrage PXE est suspendu.
+
 ## Console et services de démarrage
 
-La console native utilise normalement le port TCP 8080. Le service HTTP de démarrage utilise le port TCP 80 ; TFTP utilise UDP 69 et le proxy DHCP peut utiliser UDP 67/4011. Une console accessible ne prouve pas que le réseau PXE est prêt.
+Sur une instance neuve, `sudo pxe-tools setup` fournit un lien HTTPS vers
+l’assistant. Le code se trouve dans le fragment du lien (`#code=…`) et reste
+dans le navigateur jusqu’à la validation du formulaire. Vous pouvez aussi
+saisir le code manuellement. Après validation, créez le compte puis
+connectez-vous avec son identifiant et son mot de passe.
+
+La console Rust en APT et Docker utilise le port HTTPS TCP 443 par défaut.
+Le démarrage utilise TCP 80 en HTTP, UDP 69 pour TFTP et UDP 67/4011 pour le proxy DHCP.
+
+Dans **Paramètres → Accès à la console**, autorisez le nouveau port dans votre
+pare-feu, puis cliquez sur **Tester le port**. Ouvrez le lien proposé et
+confirmez sur le nouveau port dans les deux minutes. Si le lien est
+inaccessible, l’ancien port reste utilisable et l’essai expire.
+Préparez de nouveau les médias Proxmox VE qui incorporent l’ancienne URL HTTPS.
+
+Si le port 443 est occupé lors d’une installation APT, le paquet déballé permet
+d’enregistrer un autre port avec `sudo pxe-tools web-port 8443` lorsque le
+service web est arrêté ou en échec. Reprenez ensuite la configuration du paquet
+avec `sudo dpkg --configure pxe-tools`. Sur Docker, définissez
+`PXE_HTTPS_PORT=8443` avant le premier démarrage. Le port confirmé dans la
+console est conservé dans le volume de configuration et devient prioritaire.
 
 Le réglage `pxe_enabled` sépare l'activation des services de démarrage de la configuration conservée. Il utilise la table `settings` existante, sans migration de schéma :
 

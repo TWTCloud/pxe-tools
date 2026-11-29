@@ -4,7 +4,7 @@ use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
     configured_database, connect, install,
     linux_install::{self, Plan, Source},
-    pxe::{client_in_subnet, log_event},
+    pxe::log_event,
     setting,
 };
 use hyper::{header, Response, StatusCode, Uri};
@@ -102,6 +102,7 @@ fn repository(value: &str) -> Option<Uri> {
 pub(super) struct Entry {
     pub(super) title: String,
     pub(super) source: Source,
+    pub(super) version: String,
     authority: String,
     kernel: String,
     initrd: String,
@@ -121,6 +122,14 @@ fn ready(root: &Path, folder: &Path, names: &[&str]) -> bool {
         file.canonicalize().is_ok_and(|file| file.starts_with(root))
             && fs::symlink_metadata(file).is_ok_and(|file| file.is_file() && file.len() > 0)
     })
+}
+
+fn iso_ready(root: &Path, netboot: &Path, folder: &Path) -> bool {
+    match crate::iso_storage::open_retained(root, folder) {
+        Ok(Some(_)) => true,
+        Ok(None) => ready(netboot, folder, &["source.iso"]),
+        Err(_) => false,
+    }
 }
 
 fn ubuntu(
@@ -158,10 +167,13 @@ fn ubuntu(
         }
         let tag = format!("ubuntu/{version}/{arch}");
         let folder = netboot.join(&tag);
-        if ready(&canonical, &folder, &["linux", "initrd.gz", "source.iso"]) {
+        if ready(&canonical, &folder, &["linux", "initrd.gz"])
+            && iso_ready(root, &canonical, &folder)
+        {
             let base = format!("/netboot/{tag}");
             entries.push(Entry {
                 title: format!("Ubuntu Server {version}"),
+                version: version.clone(),
                 source: Source::Ubuntu(version),
                 authority: authority.to_owned(),
                 kernel: format!("{base}/linux"),
@@ -208,6 +220,7 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
         let base = format!("/netboot/{tag}");
         entries.push(Entry {
             title: format!("{label} {version}"),
+            version: version.clone(),
             source: Source::Rpm { distro, version },
             authority: authority.to_owned(),
             kernel: format!("{base}/linux"),
@@ -229,7 +242,7 @@ pub(super) fn menu(
         return Ok(plain(StatusCode::SERVICE_UNAVAILABLE, "PXE indisponible\n"));
     };
     let db = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if !matches!(peer, IpAddr::V4(peer) if client_in_subnet(peer, &setting(&db, "pxe_subnet")?)) {
+    if !site.pxe_peer(&db, server, peer)? {
         return Ok(plain(
             StatusCode::FORBIDDEN,
             "Client hors du sous-réseau PXE\n",
@@ -269,9 +282,10 @@ fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
         }) else {
             continue;
         };
-        let folder = item.path().join(arch);
+        let folder = path.join(version).join(arch);
         if !item.file_type()?.is_dir()
-            || !ready(&canonical, &folder, &["linux", "initrd.gz", "source.iso"])
+            || !ready(&canonical, &folder, &["linux", "initrd.gz"])
+            || !iso_ready(root, &canonical, &folder)
         {
             continue;
         }
@@ -312,6 +326,7 @@ pub(super) fn available(
     {
         entries.push(Entry {
             title: format!("Proxmox VE {}", media.version),
+            version: media.version.clone(),
             source: Source::Proxmox(media.version),
             authority: authority.into(),
             kernel: format!("{}/linux", media.base),
@@ -327,6 +342,7 @@ fn rhel_entry(version: &str, authority: &str, base: &str, url: String) -> Entry 
     Entry {
         title: format!("Red Hat Enterprise Linux {version}"),
         arguments: format!("ip=dhcp inst.repo={url}"),
+        version: version.to_owned(),
         source: Source::Rhel9(url),
         authority: authority.to_owned(),
         kernel: format!("{base}/images/pxeboot/vmlinuz"),
@@ -417,8 +433,7 @@ pub(super) fn automatic(
     };
     let mut db = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if setting(&tx, "pxe_enabled")? != "on" || !client_in_subnet(peer, &setting(&tx, "pxe_subnet")?)
-    {
+    if setting(&tx, "pxe_enabled")? != "on" || !site.pxe_peer(&tx, server, IpAddr::V4(peer))? {
         return Ok(missing());
     }
     let session = tx.query_row(
@@ -455,6 +470,22 @@ pub(super) fn automatic(
         return Ok(missing());
     }
     let authority = linux_install::authority(server, site.http_port);
+    if let Source::Proxmox(version) = &plan.source {
+        if site.boot_networks.is_some()
+            && !super::proxmox::media_matches(
+                site.assets.http_root(),
+                version,
+                &plan.arch,
+                &format!("{server}:{}", site.console_port.active()),
+                &site.tls.pin(),
+            )
+        {
+            return Ok(plain(
+                StatusCode::CONFLICT,
+                "Le média Proxmox automatique n’est pas préparé pour ce réseau PXE.\n",
+            ));
+        }
+    }
     let Some(mut entry) = available(
         &tx,
         site.assets.http_root(),

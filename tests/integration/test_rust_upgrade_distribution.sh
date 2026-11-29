@@ -11,6 +11,9 @@ previous=$(jq -er .version "$manifest")
 [[ "$tag" == "v${previous//\~/-}" ]]
 release="https://github.com/TWTCloud/pxe-tools/releases/download/$tag"
 name="pxe-rust-upgrade-$variant-$$"
+server_name=pxe-upgrade-fixture
+search_domain=lan.example.test
+hostname_args=(--hostname "$server_name" --dns-search "$search_domain")
 work=$(mktemp -d)
 volumes=()
 cleanup() {
@@ -63,7 +66,7 @@ case "$variant" in
         cp -- "$PXE_GUIDED_DEB" "$work/rust.deb"
         cp -- "${PXE_GUIDED_ANSIBLE_DEB:?}" "$work/rust-ansible.deb"
         chmod 0755 "$work"
-        docker run -d --name "$name" --privileged --cgroupns private \
+        docker run -d --name "$name" --privileged --cgroupns private "${hostname_args[@]}" \
             --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
             --mount "type=bind,src=$work,dst=/mnt/pxe-fixture,readonly" \
             "${PXE_FRESH_APT_IMAGE:?}" /lib/systemd/systemd --unit=basic.target >/dev/null
@@ -76,6 +79,26 @@ case "$variant" in
             apt-get install -y --no-install-recommends "/mnt/pxe-fixture/$1" "/mnt/pxe-fixture/$2"
             test "$(dpkg-query -W -f='${Version}' pxe-tools)" = "$3"
             systemctl stop pxe-tools-worker.service
+            # Reproduce the failed unit left by a legacy watcher even when the
+            # current published baseline has already removed its PHP files.
+            unit=pxe-tools-php.service
+            fixture=
+            if [[ $(systemctl show -p LoadState --value "$unit") == not-found ]]; then
+                fixture="/run/systemd/system/$unit"
+                printf '[Service]\nExecStart=/bin/false\n' > "$fixture"
+                systemctl daemon-reload
+            fi
+            systemctl start "$unit" || true
+            for _ in {1..12}; do
+                if systemctl is-failed --quiet "$unit"; then break; fi
+                sleep 1
+            done
+            if [[ -n "$fixture" ]]; then
+                rm -- "$fixture"
+                systemctl daemon-reload
+                test -z "$(systemctl show -p FragmentPath --value "$unit")"
+            fi
+            systemctl is-failed --quiet "$unit"
 APT_LEGACY
         schema=/usr/lib/pxe-tools/app/db/schema.sqlite.sql
         cert=/var/lib/pxe-tools-native/tls/cert.pem
@@ -95,7 +118,7 @@ APT_LEGACY
             mounts+=(--mount "type=volume,src=$volume,dst=$location")
         done
         docker network create --internal "$name" >/dev/null
-        docker run -d --name "$name" --network "$name" "${mounts[@]}" "$prior" >/dev/null
+        docker run -d --name "$name" --network "$name" "${hostname_args[@]}" "${mounts[@]}" "$prior" >/dev/null
         if [ "$(docker image inspect --format '{{json .Config.Env}}' "$prior" | jq -r 'index("PXE_RUST_DIRECT_HTTP=1") != null')" = true ]; then
             wait_https 443
         else
@@ -143,32 +166,49 @@ fingerprint=$(docker exec "$name" openssl x509 -in "$cert" -noout -fingerprint -
 
 if [ "$variant" = apt ]; then
     docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "${PXE_TEST_APT_VERSION:?}" <<'APT_UPGRADE'
-        apt-get install -y --no-install-recommends /mnt/pxe-fixture/rust.deb /mnt/pxe-fixture/rust-ansible.deb
+        set -o pipefail
+        # Pull requests can build the same version string as the released package.
+        # Reinstall so this fixture always runs the candidate binary.
+        apt-get install -y --reinstall --no-install-recommends /mnt/pxe-fixture/rust.deb /mnt/pxe-fixture/rust-ansible.deb
         for package in pxe-tools pxe-tools-ansible; do
             test "$(dpkg-query -W -f='${Version}' "$package")" = "$1"
         done
+        candidate_sha=$(dpkg-deb --fsys-tarfile /mnt/pxe-fixture/rust.deb \
+            | tar -xOf - ./usr/lib/pxe-tools/pxe-tools-rust | sha256sum)
+        installed_sha=$(sha256sum /usr/lib/pxe-tools/pxe-tools-rust)
+        test "${candidate_sha%% *}" = "${installed_sha%% *}"
         systemctl start pxe-tools-admin.target
         systemctl is-active --quiet pxe-tools-worker.service
         for unit in pxe-tools-php.service pxe-tools-nginx.service pxe-tools-dnsmasq.service; do
-            if systemctl is-active --quiet "$unit"; then exit 1; fi
+            if systemctl is-active --quiet "$unit" || systemctl is-failed --quiet "$unit"; then exit 1; fi
         done
+        for unit in pxe-tools-php.service pxe-tools-nginx.service; do
+            test "$(systemctl show --property=LoadState --value "$unit")" = not-found
+            test ! -e "/usr/lib/systemd/system/$unit"
+        done
+        test -z "$(find /usr/lib/pxe-tools /opt/pxe-tools -type f \( -name '*.php' -o -name '*.php.j2' \) -print -quit)"
         ansible --version
 APT_UPGRADE
 else
     docker rm -fv "$name" >/dev/null
-    docker run -d --name "$name" --network "$name" "${mounts[@]}" "${PXE_RUST_GUIDED_DOCKER_IMAGE:?}" >/dev/null
+    docker run -d --name "$name" --network "$name" "${hostname_args[@]}" \
+        "${mounts[@]}" "${PXE_RUST_GUIDED_DOCKER_IMAGE:?}" >/dev/null
 fi
 
 wait_https 443
 address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
 test -n "$address"
-docker exec "$name" curl -kfsS -u fixture-admin:fixture-login-password "https://$address/admin/devices" > "$work/admin.html"
+docker exec "$name" curl -kfsS -u fixture-admin:fixture-login-password "https://$address/admin/inventaire" > "$work/admin.html"
 grep -Fq '<h1>Inventaire</h1>' "$work/admin.html"
 test "$(docker exec "$name" sha256sum /etc/pxe-tools/master.key | cut -d ' ' -f 1)" = "$key"
 served=$(docker exec "$name" bash -o pipefail -c 'openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256')
 test "$served" = "$fingerprint"
+dns_name="$server_name.$search_domain"
+test "$(docker exec "$name" curl -ksS --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' \
+    --resolve "$dns_name:443:$address" -H "Origin: https://$dns_name" \
+    --data 'username=fixture-admin&password=fixture-login-password' "https://$dns_name/login")" = 303
 test -z "$(docker exec "$name" ss -Hlun '( sport = :67 or sport = :4011 )')"
-printf 'Rust %s upgrade from %s preserved SQLite, the account, the master key and TLS.\n' "$variant" "$previous"
+printf 'Rust %s upgrade from %s preserved SQLite, the account, the master key and TLS. DNS login works.\n' "$variant" "$previous"
 
 if [[ "$variant" == apt ]]; then
     # Use the candidate public script against the upgraded official APT instance.

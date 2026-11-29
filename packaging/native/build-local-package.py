@@ -21,6 +21,11 @@ if _inventory_spec is None or _inventory_spec.loader is None:
     raise RuntimeError('Package source inventory unavailable')
 source_inventory = importlib.util.module_from_spec(_inventory_spec)
 _inventory_spec.loader.exec_module(source_inventory)
+_runtime_spec = importlib.util.spec_from_file_location('pxe_rust_runtime', ROOT/'rust/packaging/stage-runtime.py')
+if _runtime_spec is None or _runtime_spec.loader is None:
+    raise RuntimeError('Rust runtime staging unavailable')
+rust_runtime = importlib.util.module_from_spec(_runtime_spec)
+_runtime_spec.loader.exec_module(rust_runtime)
 GRUB_DEPENDENCIES = {
     'amd64': 'grub-efi-amd64-bin, grub-efi-amd64-signed',
     'arm64': 'grub-efi-arm64-bin',
@@ -36,7 +41,7 @@ Version: {version}
 Architecture: {architecture}
 Maintainer: {maintainer}
 Pre-Depends: python3 (>= 3.11)
-Depends: adduser, ca-certificates, cpio, curl, debian-archive-keyring, {guided_dependencies}dnsmasq-base, gettext-base, git, gpgv, {grub_dependencies}, iproute2, ipxe, mokutil, {nginx_dependency}openssh-client, openssl, {php_dependencies}pxelinux, python3-jinja2, python3-nacl, sbsigntool, {shim_dependency}sqlite3, sshpass, syslinux-common, syslinux-efi, systemd, util-linux, wget, wimtools, xorriso, xz-utils, 7zip | p7zip-full
+Depends: adduser, ca-certificates, cpio, curl, debian-archive-keyring, {guided_dependencies}dnsmasq-base, gettext-base, git, gpgv, {grub_dependencies}, iproute2, ipxe, mokutil, {nginx_dependency}openssh-client, openssl, {php_dependencies}pxelinux, python3-jinja2, python3-nacl, sbsigntool, {shim_dependency}sqlite3, sshpass, syslinux-common, syslinux-efi, systemd, util-linux, wget, xorriso, xz-utils, 7zip | p7zip-full
 Section: admin
 Priority: optional
 Description: {description}
@@ -90,10 +95,21 @@ if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     fi
     # Dependencies are configured before us and may have started stock nginx.
     # Preserve any preexisting/custom service unless ownership is proven.
-    python3 /usr/lib/pxe-tools/native/reconcile-nginx.py --configure
+    python3 /usr/lib/pxe-tools/native/reconcile-stock.py --configure
     # The incoming code is now installed. The preinst snapshot precedes all
     # init/schema work; failed configure retains its journal for a safe retry.
     python3 /usr/lib/pxe-tools/native/upgrade-lifecycle.py configure
+    if grep -qx 'PXE_RUST_DIRECT_HTTP=1' /usr/lib/pxe-tools/native/default.env; then
+        # Old watchers could start these compatibility units on Rust installs.
+        # Clear cached failures of the removed units while preserving local overrides.
+        for unit in pxe-tools-php.service pxe-tools-nginx.service; do
+            if systemctl is-failed --quiet "$unit" &&
+               [ -z "$(systemctl show --property=FragmentPath --value "$unit")" ] &&
+               [ -z "$(systemctl show --property=DropInPaths --value "$unit")" ]; then
+                systemctl reset-failed "$unit" || true
+            fi
+        done
+    fi
     # Existing instance data may contain queued jobs or an enabled DHCP setup.
     # Leave its startup under the administrator's control.
     if [ "$recovered" = recovered ]; then
@@ -125,15 +141,16 @@ if [ "$1" = purge ]; then echo 'PXE Tools: instance data, native runtime and con
 '''
 
 
-def copy_tree(source: Path, destination: Path, tracked: set[str]) -> None:
+def copy_tree(source: Path, destination: Path, tracked: set[str], *, exclude: tuple[str, ...] = ()) -> None:
+    patterns = shutil.ignore_patterns('.DS_Store', '__pycache__', '*.pyc', *exclude)
     for item in [source, *source.rglob('*')]:
-        if any(part == '__pycache__' for part in item.relative_to(source).parts) or item.name == '.DS_Store' or item.suffix == '.pyc':
+        if any(part in patterns('', [part]) for part in item.relative_to(source).parts):
             continue
         if item.is_symlink() or not (item.is_file() or item.is_dir()):
             raise ValueError('Unsupported source item: ' + str(item.relative_to(ROOT)))
         if item.is_file():
             source_inventory.checked_file(ROOT, item, tracked)
-    shutil.copytree(source, destination, ignore=shutil.ignore_patterns('.DS_Store', '__pycache__', '*.pyc'))
+    shutil.copytree(source, destination, ignore=patterns)
 
 
 def replace_exact(text: str, old: str, new: str) -> str:
@@ -151,6 +168,7 @@ def native_php_routes(config: str) -> str:
 def configure_guided_units(units: Path) -> None:
     for name, php, guided in (
         ('pxe-tools-worker.service', 'pxe-tools-nginx.service', 'pxe-tools-init.service'),
+        ('pxe-tools-dnsmasq-tail.service', 'pxe-tools-nginx.service', 'pxe-tools-pxe-http.service'),
         ('pxe-tools.target', 'pxe-tools-php.service pxe-tools-nginx.service ', ''),
         ('pxe-tools-admin.target', 'pxe-tools-nginx.service pxe-tools-worker.service',
          'pxe-tools-pxe-http.service pxe-tools-worker.service'),
@@ -163,7 +181,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
           architecture: str = 'amd64',
           maintainer: str = 'PXE Tools local test <maintainers@example.invalid>',
           rust_binary: Path | None = None, rust_guided: bool = False,
-          rust_notices: Path | None = None,
+          rust_notices: Path | None = None, windows_helper: Path | None = None,
           upgrade_fixture: bool = False) -> None:
     if package_name not in ('pxe-tools-local-test', 'pxe-tools'):
         raise ValueError('unsupported package name')
@@ -186,6 +204,16 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         if (len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01'
                 or int.from_bytes(header[18:20], 'little') != machine):
             raise ValueError('The Rust binary must be a Linux ELF for the package architecture')
+    if windows_helper is not None:
+        if (not rust_guided or windows_helper.is_symlink() or not windows_helper.is_file()
+                or not 64 <= windows_helper.stat().st_size <= 512 * 1024):
+            raise ValueError('Use the compiled Windows x64 helper with the guided package')
+        with windows_helper.open('rb') as helper:
+            header = helper.read(64)
+            helper.seek(int.from_bytes(header[60:64], 'little'))
+            signature = helper.read(6)
+        if not header.startswith(b'MZ') or signature != b'PE\0\0\x64\x86':
+            raise ValueError('The helper must be a Windows x64 PE executable')
     if not re.fullmatch(r'[^<>\r\n]{1,100} <[A-Za-z0-9._+\-]+@[A-Za-z0-9.\-]+>', maintainer):
         raise ValueError('maintainer must be a single name and email address')
     if not destination.is_absolute() or not destination.parent.is_dir():
@@ -206,7 +234,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         (control/'control').write_text(CONTROL.format(
             version=version, package_name=package_name, architecture=architecture,
             grub_dependencies=GRUB_DEPENDENCIES[architecture],
-            guided_dependencies='default-dbus-system-bus | dbus-system-bus, ' if rust_guided else '',
+            guided_dependencies='default-dbus-system-bus | dbus-system-bus, wimtools, ' if rust_guided else '',
             nginx_dependency='' if rust_guided else 'nginx, ',
             php_dependencies='' if rust_guided else PHP_DEPENDENCIES,
             shim_dependency='shim-signed, ' if architecture == 'amd64' else '',
@@ -218,15 +246,24 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         preinst = PREINST.replace('@@PXE_CACHE_CLEANUP@@', cleanup)
         postinst = POSTINST
         if rust_guided:
-            postinst = replace_exact(postinst, '    python3 /usr/lib/pxe-tools/native/reconcile-nginx.py --configure\n', '')
+            postinst = replace_exact(postinst, '    python3 /usr/lib/pxe-tools/native/reconcile-stock.py --configure\n', '')
         for name, text in [('preinst',preinst),('postinst',postinst),('prerm',PRERM),('postrm',POSTRM)]:
             text = text.replace('@@PXE_UPGRADE_LIFECYCLE@@', lifecycle).replace('@@PXE_PACKAGE_VERSION@@', version)
             p=control/name; p.write_text(text.replace('pxe-tools-local-test', package_name)); p.chmod(0o755)
-        copy_tree(ROOT/'app', root/'usr/lib/pxe-tools/app', tracked)
-        (root/'usr/lib/pxe-tools/app/src/native-build-version.txt').write_text(version + '\n', encoding='utf-8')
-        copy_tree(ROOT/'docker/worker/scripts', root/'opt/pxe-tools/scripts', tracked)
-        copy_tree(ROOT/'docker/worker/templates', root/'opt/pxe-tools/templates', tracked)
-        copy_tree(ROOT/'docker/pxe-tools/init', root/'opt/pxe-tools/init', tracked)
+        app = root/'usr/lib/pxe-tools/app'
+        runtime = root/'opt/pxe-tools'
+        if rust_guided:
+            def copy_runtime_tree(source, target, *, exclude):
+                copy_tree(source, target, tracked, exclude=exclude)
+
+            rust_runtime.stage(ROOT, app, runtime, copy_tree=copy_runtime_tree,
+                               copy_file=lambda source, target: shutil.copy2(checked(source), target))
+        else:
+            copy_tree(ROOT/'app', app, tracked)
+            (app/'src/native-build-version.txt').write_text(version + '\n', encoding='utf-8')
+            copy_tree(ROOT/'docker/worker/scripts', runtime/'scripts', tracked)
+            copy_tree(ROOT/'docker/worker/templates', runtime/'templates', tracked)
+            copy_tree(ROOT/'docker/pxe-tools/init', runtime/'init', tracked)
         copy_tree(ROOT/'docker/pxe-tools/static-bin', root/'usr/lib/pxe-tools/static-bin', tracked)
         copy_tree(ROOT/'docker/pxe-tools/keyrings', root/'usr/lib/pxe-tools/keyrings', tracked)
         # Carry the selected core licence and the currently verified upstream
@@ -240,15 +277,34 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
                 raise ValueError('Rust notices require a binary and the crate source inventory')
             shutil.copytree(rust_notices, docs/'rust')
         native=root/'usr/lib/pxe-tools/native'; native.mkdir(parents=True)
-        for name in ('default.env','init.sh','start-php-fpm.sh','start-worker.py','configure-secure-tftp.py','php-fpm.conf','nginx.conf','pxe-nginx.conf','render-pxe-http.py','upgrade-lifecycle.py','reconcile-nginx.py','ownership-provenance.py','uninstall-apt.py'):
+        legacy_native = () if rust_guided else ('start-php-fpm.sh', 'php-fpm.conf', 'nginx.conf', 'pxe-nginx.conf',
+                                                'render-pxe-http.py')
+        for name in ('default.env','init.sh','start-worker.py','configure-secure-tftp.py','upgrade-lifecycle.py',
+                     'reconcile-nginx.py','ownership-provenance.py','uninstall-apt.py', *legacy_native):
             shutil.copy2(checked(ROOT/'packaging/native'/name), native/name)
+        if rust_guided:
+            init = native/'init.sh'
+            init.write_text(replace_exact(init.read_text(), 'php-init', 'sqlite-init'))
+            environment = native/'default.env'
+            environment.write_text(''.join(line for line in environment.read_text().splitlines(keepends=True)
+                                           if not line.startswith('PXE_NGINX_')))
+        if not rust_guided:
+            shutil.copy2(checked(ROOT/'tests/support/legacy-appliance/reconcile-stock.py'), native)
+            worker = native/'start-worker.py'
+            worker.write_text(replace_exact(
+                worker.read_text(),
+                "    environment['PXE_RUST_GUIDED'] = '1'\n"
+                "    os.execve(RUST_WORKER, [RUST_WORKER, '--work-guided', '/etc/pxe-tools/db.conf', WORKER], environment)",
+                "    os.execve('/usr/bin/python3', ['/usr/bin/python3', WORKER], environment)",
+            ))
         copy_tree(ROOT/'packaging/native/keyrings', native/'keyrings', tracked)
         units=root/'usr/lib/systemd/system'; units.mkdir(parents=True)
         for unit in (sorted((ROOT/'packaging/native').glob('pxe-tools.*'))
                      + sorted((ROOT/'packaging/native').glob('pxe-tools-*.service'))
                      + sorted((ROOT/'packaging/native').glob('pxe-tools-*.target'))):
+            if rust_guided and unit.name in ('pxe-tools-php.service', 'pxe-tools-nginx.service'):
+                continue
             shutil.copy2(checked(unit), units/unit.name)
-        templates=root/'opt/pxe-tools/nginx'; templates.mkdir(parents=True)
         rust_assets = ROOT/'rust/packaging'
         if rust_binary is not None:
             binary = root/'usr/lib/pxe-tools/pxe-tools-rust'
@@ -270,6 +326,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
                 environment.write('PXE_RUST_GUIDED=1\nPXE_RUST_DIRECT_HTTP=1\n')
                 environment.write(f'PXE_APT_CONSOLE_UPDATES=1\nPXE_APT_PACKAGE_VERSION={version}\n')
         else:
+            templates=root/'opt/pxe-tools/nginx'; templates.mkdir(parents=True)
             php_routes = checked(ROOT/'docker/pxe-tools/nginx/pxe-php.conf').read_text()
             (templates/'pxe-routes.conf').write_text(native_php_routes(php_routes))
         if rust_binary is not None and not rust_guided:
@@ -280,21 +337,22 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             routing = templates/'rust-monitor.d'
             routing.mkdir()
             (routing/'monitor.conf').write_text(native_php_routes(checked(rust_assets/'monitor.conf').read_text()))
-        for name in ('admin-http-serve.conf.tmpl','admin-http-redirect.conf.tmpl','admin-https.conf.tmpl'):
-            data=checked(ROOT/'docker/pxe-tools/nginx'/name).read_text()
-            data=data.replace('/app/public','/usr/lib/pxe-tools/app/public')
-            data=data.replace('/run/php/php8.4-fpm.sock','/run/pxe-tools-php/fpm.sock')
-            data=data.replace('/var/log/nginx/','/var/lib/pxe-tools-native/log/')
-            data=data.replace('include fastcgi_params;', 'include /etc/nginx/fastcgi_params;')
-            if name == 'admin-https.conf.tmpl':
-                data = replace_exact(data, '/var/lib/pxe-tools/tls/', '/var/lib/pxe-tools-native/tls/')
-            (templates/name).write_text(data)
-        pxe=checked(ROOT/'docker/pxe-tools/nginx/pxe.conf').read_text()
-        pxe=replace_exact(pxe,'listen 80 default_server;', 'listen @@PXE_IPV4@@:80 default_server;\n    listen 127.0.0.1:80;')
-        pxe=replace_exact(pxe,'    listen [::]:80 default_server;\n', '')
-        pxe=replace_exact(pxe,'    root /srv/http;', '    root @@HTTP_ROOT@@;')
-        pxe=pxe.replace('/var/log/nginx/','/var/lib/pxe-tools-native/log/')
-        (native/'pxe.conf').write_text(pxe)
+        if not rust_guided:
+            for name in ('admin-http-serve.conf.tmpl','admin-http-redirect.conf.tmpl','admin-https.conf.tmpl'):
+                data=checked(ROOT/'docker/pxe-tools/nginx'/name).read_text()
+                data=data.replace('/app/public','/usr/lib/pxe-tools/app/public')
+                data=data.replace('/run/php/php8.4-fpm.sock','/run/pxe-tools-php/fpm.sock')
+                data=data.replace('/var/log/nginx/','/var/lib/pxe-tools-native/log/')
+                data=data.replace('include fastcgi_params;', 'include /etc/nginx/fastcgi_params;')
+                if name == 'admin-https.conf.tmpl':
+                    data = replace_exact(data, '/var/lib/pxe-tools/tls/', '/var/lib/pxe-tools-native/tls/')
+                (templates/name).write_text(data)
+            pxe=checked(ROOT/'docker/pxe-tools/nginx/pxe.conf').read_text()
+            pxe=replace_exact(pxe,'listen 80 default_server;', 'listen @@PXE_IPV4@@:80 default_server;\n    listen 127.0.0.1:80;')
+            pxe=replace_exact(pxe,'    listen [::]:80 default_server;\n', '')
+            pxe=replace_exact(pxe,'    root /srv/http;', '    root @@HTTP_ROOT@@;')
+            pxe=pxe.replace('/var/log/nginx/','/var/lib/pxe-tools-native/log/')
+            (native/'pxe.conf').write_text(pxe)
         dns=root/'opt/pxe-tools/dnsmasq'; dns.mkdir(parents=True)
         text=checked(ROOT/'docker/dnsmasq/pxe.conf.tmpl').read_text()
         text=replace_exact(text,'dhcp-script=/usr/local/bin/dhcp-hook.sh','dhcp-script=/opt/pxe-tools/native/dhcp-hook.sh')
@@ -306,6 +364,10 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             for path in folder.glob('*.sh'): path.chmod(0o755)
         for path in (root/'usr/lib/pxe-tools/static-bin').iterdir():
             if path.is_file() and path.suffix != '.md': path.chmod(0o755)
+        if windows_helper is not None:
+            staged_helper = root/'usr/lib/pxe-tools/static-bin/pxe-winpe.exe'
+            shutil.copyfile(windows_helper, staged_helper)
+            staged_helper.chmod(0o644)
         # Normalize only the staging tree, not the checkout. copytree and
         # copy2 preserve source modes regardless of the builder's umask.
         for path in (root, *root.rglob('*')):
@@ -325,9 +387,10 @@ if __name__ == '__main__':
     parser.add_argument('destination',type=Path)
     parser.add_argument('--version',default='0.0.1~local2')
     parser.add_argument('--architecture', choices=GRUB_DEPENDENCIES, default='amd64')
-    parser.add_argument('--rust-binary', type=Path, help='include the local experimental Rust backend')
-    parser.add_argument('--rust-guided', action='store_true', help='serve guided PXE using Rust without PHP-FPM')
+    parser.add_argument('--rust-binary', type=Path, required=True, help='path to the native Rust binary')
+    parser.add_argument('--windows-helper', type=Path, help='compiled Windows x64 WinPE helper')
+    parser.add_argument('--rust-guided', action='store_true', help=argparse.SUPPRESS)
     args=parser.parse_args()
     build(args.destination, args.version, architecture=args.architecture, rust_binary=args.rust_binary,
-          rust_guided=args.rust_guided)
+          rust_guided=True, windows_helper=args.windows_helper)
     print('Experimental local package built:',args.destination)
