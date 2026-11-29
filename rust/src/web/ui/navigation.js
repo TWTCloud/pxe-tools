@@ -982,7 +982,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 (() => {
   function initialize() {
-  const journal = document.querySelector('[data-job-journal]');
+    const journal = document.querySelector('[data-job-journal]');
     const tools = journal?.querySelector('[data-journal-tools]');
     if (!tools || journal.hasAttribute('data-journal-ready')) return;
     journal.setAttribute('data-journal-ready', '');
