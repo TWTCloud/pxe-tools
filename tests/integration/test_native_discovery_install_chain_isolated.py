@@ -687,7 +687,8 @@ def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template,
             if entry not in boot:
                 raise RuntimeError('Incomplete WinPE iPXE script')
         menu=request(pxe_url+'/boot.ipxe')
-        if not menu.startswith('HTTP/1.1 200 ') or f'chain {windows}boot.ipxe' not in menu:
+        windows_chain = f'chain --autofree --replace {windows}boot.ipxe?mac=${{net0/mac}} || goto debian'
+        if not menu.startswith('HTTP/1.1 200 ') or windows_chain not in menu:
             raise RuntimeError('The reserved client did not receive the WinPE chain from the iPXE entry')
         fallback=request(pxe_url+'/boot.ipxe?menu=debian')
         if not fallback.startswith('HTTP/1.1 200 ') or 'item debian-' not in fallback or '/pxe/windows/' in fallback:
