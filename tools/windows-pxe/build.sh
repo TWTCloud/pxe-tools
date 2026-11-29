@@ -10,4 +10,4 @@ fi
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 compiler=${PXE_WINDOWS_CC:-x86_64-w64-mingw32-gcc}
 "$compiler" -std=c17 -municode -Os -s -static -Wall -Wextra -Werror \
-    -Wl,--no-insert-timestamp -o "$1" "$source_dir/pxe-winpe.c" -lwinhttp -lbcrypt
+    -Wl,--no-insert-timestamp -o "$1" "$source_dir/pxe-winpe.c" -lwinhttp -lbcrypt -ladvapi32

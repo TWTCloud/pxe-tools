@@ -270,6 +270,24 @@ finish:
     return success ? 0 : 1;
 }
 
+static int report_first_boot(const wchar_t *url)
+{
+    HKEY winpe;
+    LSTATUS status = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                                  L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                                  0, KEY_QUERY_VALUE, &winpe);
+    if (status == ERROR_SUCCESS)
+        RegCloseKey(winpe);
+    if (status != ERROR_FILE_NOT_FOUND)
+        return 1;
+    for (unsigned int attempt = 0; attempt < 12; ++attempt) {
+        if (transfer(url, 0, NULL, NULL, 1) == 0)
+            return 0;
+        Sleep(5000);
+    }
+    return 1;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     if (argc == 4 && wcscmp(argv[1], L"locate") == 0) {
@@ -289,6 +307,8 @@ int wmain(int argc, wchar_t **argv)
     }
     if (argc == 3 && wcscmp(argv[1], L"report") == 0)
         return transfer(argv[2], 0, NULL, NULL, 1);
+    if (argc == 3 && wcscmp(argv[1], L"first-boot") == 0)
+        return report_first_boot(argv[2]);
     if ((argc == 4 && wcscmp(argv[1], L"probe") == 0) ||
         (argc == 6 && wcscmp(argv[1], L"download") == 0)) {
         uint64_t size;

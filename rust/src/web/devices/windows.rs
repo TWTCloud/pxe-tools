@@ -41,6 +41,16 @@ struct StockPlan {
     expires: i64,
     #[serde(default)]
     applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_boot_key: Option<String>,
+    #[serde(default)]
+    first_boot: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::web) enum Report {
+    Applied,
+    FirstBoot,
 }
 
 fn disks(device: &Device) -> impl Iterator<Item = (String, String)> {
@@ -54,15 +64,23 @@ fn disks(device: &Device) -> impl Iterator<Item = (String, String)> {
     })
 }
 
-fn active_binding(db: &Connection, key: &str, peer: IpAddr) -> Result<Option<Binding>, ErrorBox> {
+fn active_binding(
+    db: &Connection,
+    key: &str,
+    peer: IpAddr,
+    report: Report,
+) -> Result<Option<Binding>, ErrorBox> {
     let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
         return Ok(None);
     };
-    let Some(plan) = binding
-        .plan
-        .as_ref()
-        .filter(|plan| plan.key == key && plan.expires >= crate::now())
-    else {
+    let Some(plan) = binding.plan.as_ref().filter(|plan| match report {
+        Report::Applied => plan.key == key && plan.expires >= crate::now(),
+        Report::FirstBoot => {
+            plan.applied
+                && plan.first_boot_key.as_deref() == Some(key)
+                && plan.expires.saturating_add(5 * 3600) >= crate::now()
+        }
+    }) else {
         return Ok(None);
     };
     if !binding.served || peer != IpAddr::V4(binding.client) {
@@ -83,36 +101,34 @@ pub(in crate::web) fn launcher(
     db: &Connection,
     key: &str,
     peer: IpAddr,
-) -> Result<Option<(String, String)>, ErrorBox> {
-    Ok(active_binding(db, key, peer)?.and_then(|binding| {
+) -> Result<Option<(String, String, Option<String>)>, ErrorBox> {
+    Ok(active_binding(db, key, peer, Report::Applied)?.and_then(|binding| {
         let plan = binding.plan?;
-        (!plan.applied).then_some((binding.edition, plan.serial))
+        (!plan.applied).then_some((binding.edition, plan.serial, plan.first_boot_key))
     }))
 }
 
-pub(in crate::web) fn applied(
+pub(in crate::web) fn report(
     db: &mut Connection,
     key: &str,
     peer: IpAddr,
+    report: Report,
 ) -> Result<bool, ErrorBox> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(mut binding) = active_binding(&tx, key, peer)? else {
+    let Some(mut binding) = active_binding(&tx, key, peer, report)? else {
         return Ok(false);
     };
     let Some(plan) = binding.plan.as_mut() else {
         return Ok(false);
     };
-    if !plan.applied {
-        plan.applied = true;
+    let (recorded, message) = match report {
+        Report::Applied => (&mut plan.applied, "Image Windows appliquée. Redémarrage sur disque demandé."),
+        Report::FirstBoot => (&mut plan.first_boot, "Premier démarrage de Windows sur disque confirmé."),
+    };
+    if !*recorded {
+        *recorded = true;
         crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
-        pxe::log_event(
-            &tx,
-            binding.device,
-            "info",
-            "Image Windows appliquée. Redémarrage sur disque demandé.",
-            None,
-            None,
-        )?;
+        pxe::log_event(&tx, binding.device, "info", message, None, None)?;
     }
     tx.commit()?;
     Ok(true)
@@ -181,6 +197,7 @@ pub(in crate::web) fn selected(
         BootEdition::Stock {
             edition: binding.edition.clone(),
             key: plan.key.clone(),
+            first_boot: plan.first_boot_key.is_some(),
         }
     } else {
         BootEdition::Imported(binding.edition.clone())
@@ -295,6 +312,8 @@ pub(in crate::web) fn serve(
                     key: crate::random_token()?,
                     expires: crate::now() + 3600,
                     applied: false,
+                    first_boot_key: Some(crate::random_token()?),
+                    first_boot: false,
                 })
             } else {
                 None
@@ -324,7 +343,9 @@ pub(in crate::web) fn serve(
     let mut html = String::new();
     if let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) {
         if binding.device == id {
-            html.push_str(if binding.plan.as_ref().is_some_and(|plan| plan.applied) {
+            html.push_str(if binding.plan.as_ref().is_some_and(|plan| plan.first_boot) {
+                "<p>Premier démarrage sur disque confirmé · <strong>"
+            } else if binding.plan.as_ref().is_some_and(|plan| plan.applied) {
                 "<p>Image appliquée. Redémarrage sur disque demandé · <strong>"
             } else if binding.served {
                 "<p>Dernière édition WinPE servie · <strong>"
@@ -332,7 +353,7 @@ pub(in crate::web) fn serve(
                 "<p>Édition WinPE affectée à cette cible · <strong>"
             });
 
-            escape(&mut html, &binding.edition);
+            escape(&mut html, editions.label(&binding.edition).unwrap_or(&binding.edition));
             html.push_str("</strong></p>");
             if !binding.served {
                 write!(

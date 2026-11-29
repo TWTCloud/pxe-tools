@@ -49,7 +49,7 @@ struct PreparedMedia {
 pub(super) enum BootEdition {
     Legacy,
     Imported(String),
-    Stock { edition: String, key: String },
+    Stock { edition: String, key: String, first_boot: bool },
     Disk,
 }
 
@@ -150,8 +150,13 @@ impl Editions {
         Ok(Self::Imported(editions))
     }
 
+    pub(super) fn label(&self, id: &str) -> Option<&str> {
+        let Self::Imported(editions) = self else { return None; };
+        editions.iter().find(|edition| edition.id == id).map(|edition| edition.label.as_str())
+    }
+
     pub(super) fn contains(&self, id: &str) -> bool {
-        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| edition.id == id))
+        self.label(id).is_some()
     }
 
     pub(super) fn allows_asset(&self, id: &str, asset: &str) -> bool {
@@ -398,12 +403,19 @@ exit 1
 
 pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
 pub(super) const HELPER: &str = "pxe-winpe.exe";
+pub(super) const ANSWER: &str = "pxe-unattend.xml";
 
-pub(super) fn stock_script(server: Ipv4Addr, port: u16, edition: &str, key: &str) -> Reply {
+pub(super) struct LaunchFiles {
+    pub commands: String,
+    pub answer: Option<String>,
+}
+
+pub(super) fn stock_script(server: Ipv4Addr, port: u16, edition: &str, key: &str, first_boot: bool) -> Reply {
     let Some((media, index)) = crate::deployment_model::windows_iso_edition(edition) else {
         return plain(StatusCode::NOT_FOUND, "Not found\n");
     };
     let origin = origin(server, port);
+    let answer = first_boot.then_some("initrd --name pxe-unattend.xml ${launcher}pxe-unattend.xml || exit 1\n").unwrap_or("");
     response(format!(
         r#"#!ipxe
 iseq ${{platform}} efi || exit 1
@@ -416,7 +428,7 @@ initrd --name boot.wim ${{base}}boot.wim || exit 1
 initrd --name winpeshl.ini ${{launcher}}winpeshl.ini || exit 1
 initrd --name pxe-start.cmd ${{launcher}}pxe-start.cmd || exit 1
 initrd --name {HELPER} ${{launcher}}{HELPER} || exit 1
-boot || exit 1
+{answer}boot || exit 1
 "#
     ))
 }
@@ -428,7 +440,7 @@ pub(super) fn installer(
     peer: IpAddr,
     server: Ipv4Addr,
     port: u16,
-) -> Result<Option<String>, ErrorBox> {
+) -> Result<Option<LaunchFiles>, ErrorBox> {
     if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Ok(None);
     }
@@ -436,13 +448,19 @@ pub(super) fn installer(
         return Ok(None);
     };
     let connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let Some((edition, serial)) = super::devices::windows::launcher(&connection, key, peer)? else {
+    let Some((edition, serial, first_boot_key)) = super::devices::windows::launcher(&connection, key, peer)? else {
         return Ok(None);
     };
-    Ok(stock::installer(root, &edition, &serial, key, server, port))
+    let origin = origin(server, port);
+    Ok(stock::installer(root, &edition, &serial, key, first_boot_key.as_deref(), &origin))
 }
 
-pub(super) fn applied(config: &Path, key: &str, peer: IpAddr) -> Result<bool, ErrorBox> {
+pub(super) fn report(
+    config: &Path,
+    key: &str,
+    peer: IpAddr,
+    report: super::devices::windows::Report,
+) -> Result<bool, ErrorBox> {
     if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Ok(false);
     }
@@ -450,7 +468,7 @@ pub(super) fn applied(config: &Path, key: &str, peer: IpAddr) -> Result<bool, Er
         return Ok(false);
     };
     let mut connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    super::devices::windows::applied(&mut connection, key, peer)
+    super::devices::windows::report(&mut connection, key, peer, report)
 }
 
 pub(super) fn startup_settings() -> String {

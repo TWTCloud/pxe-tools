@@ -95,9 +95,9 @@ pub(super) fn installer(
     edition: &str,
     serial: &str,
     key: &str,
-    server: std::net::Ipv4Addr,
-    port: u16,
-) -> Option<String> {
+    first_boot_key: Option<&str>,
+    origin: &str,
+) -> Option<super::LaunchFiles> {
     if !(1..=128).contains(&serial.len())
         || !serial
             .bytes()
@@ -110,11 +110,13 @@ pub(super) fn installer(
     if !media.editions.iter().any(|image| image.index == index) {
         return None;
     }
-    let origin = super::origin(server, port);
     let media_url = format!("{origin}{STOCK}{digest}/{}", media.install_image);
     let report_url = format!("{origin}{}{key}/installed", super::LAUNCHER);
-    Some(
-        include_str!("../../../../tools/windows-pxe/start.cmd")
+    let answer = first_boot_key.map(|key| {
+        let url = format!("{origin}{}{key}/first-boot", super::LAUNCHER);
+        include_str!("../../../../tools/windows-pxe/unattend.xml").replace("@FIRST_BOOT_URL@", &url)
+    });
+    let commands = include_str!("../../../../tools/windows-pxe/start.cmd")
             .replace("@MEDIA_URL@", &media_url)
             .replace("@REPORT_URL@", &report_url)
             .replace("@MEDIA_SIZE@", &media.install_size.to_string())
@@ -123,8 +125,9 @@ pub(super) fn installer(
             .replace("@IMAGE_NAME@", &media.install_image)
             .replace("@DISK_SERIAL@", serial)
             .replace("@DISK_MINIMUM@", "64000000000")
-            .replace("\n", "\r\n"),
-    )
+            .replace("@EXPECT_ANSWER@", if answer.is_some() { "yes" } else { "no" })
+            .replace("\n", "\r\n");
+    Some(super::LaunchFiles { commands, answer })
 }
 
 use super::STOCK;

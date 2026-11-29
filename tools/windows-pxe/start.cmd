@@ -8,6 +8,7 @@ set "step=verification reseau"
 
 wpeinit.exe
 wpeutil.exe WaitForNetwork
+if "@EXPECT_ANSWER@"=="yes" if not exist "%SystemRoot%\System32\pxe-unattend.xml" goto :failed
 "%helper%" probe "@MEDIA_URL@" @MEDIA_SIZE@ || goto :failed
 
 set "step=verification du disque"
@@ -43,6 +44,16 @@ md "%stage%\Scratch" || goto :failed
 set "step=application de Windows"
 dism.exe /Apply-Image /ImageFile:"%stage%\@IMAGE_NAME@" /Index:@IMAGE_INDEX@ /ApplyDir:W:\ /ScratchDir:"%stage%\Scratch" /LogPath:"%work%\dism.log" || goto :failed
 if not exist W:\Windows\System32\winload.efi goto :failed
+
+if "@EXPECT_ANSWER@"=="yes" (
+  set "step=preparation du premier demarrage Windows"
+  if exist W:\Windows\Panther\Unattend\Unattend.xml goto :failed
+  if not exist W:\Windows\Panther\Unattend (
+    md W:\Windows\Panther\Unattend || goto :failed
+  )
+  copy /y "%SystemRoot%\System32\pxe-unattend.xml" W:\Windows\Panther\Unattend\Unattend.xml >nul || goto :failed
+  copy /y "%helper%" W:\Windows\System32\pxe-winpe.exe >nul || goto :failed
+)
 
 set "step=demarrage UEFI"
 W:\Windows\System32\bcdboot.exe W:\Windows /s S: /f UEFI || goto :failed

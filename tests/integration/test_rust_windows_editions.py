@@ -349,7 +349,16 @@ def check_windows_iso_models(public, database, tls, auth, form_headers):
     assert request(image, source=WINDOWS_CLIENT, headers={'Range': 'bytes=0-2'})[2] == b'Ins'
     assert request(image, source=OTHER_CLIENT)[0] == 404
     assert request(f'/pxe/windows/media/{digest}/media.json', source=WINDOWS_CLIENT)[0] == 404
+    answer_route = launcher + 'pxe-unattend.xml'
+    assert b'pxe-unattend.xml' in answer
+    assert request(answer_route, source=OTHER_CLIENT)[0] == 404
+    status, _, answer_file = request(answer_route, source=WINDOWS_CLIENT)
+    assert status == 200 and b'<settings pass="specialize">' in answer_file
+    first_boot = re.search(rb'(/pxe/windows/start/[a-f0-9]{32}/first-boot)', answer_file)[1].decode()
+    assert not first_boot.startswith(launcher)
     applied = launcher + 'installed'
+    assert request(first_boot, source=WINDOWS_CLIENT, form={})[0] == 404
+    assert request(launcher + 'first-boot', source=WINDOWS_CLIENT, form={})[0] == 404
     assert request(applied, source=WINDOWS_CLIENT)[0] == 404
     assert request(applied, source=OTHER_CLIENT, form={})[0] == 404
     assert request(applied, source=WINDOWS_CLIENT, form={})[0] == 204
@@ -357,10 +366,19 @@ def check_windows_iso_models(public, database, tls, auth, form_headers):
     assert request(launcher + 'pxe-start.cmd', source=WINDOWS_CLIENT)[0] == 404
     assert request(boot, source=WINDOWS_CLIENT)[2] == b'#!ipxe\nexit\n'
     assert 'Image appliquée'.encode() in request(route, tls=tls, headers=auth)[2]
+    assert request(answer_route, source=WINDOWS_CLIENT)[0] == 404
+    assert request(first_boot, source=WINDOWS_CLIENT)[0] == 404
+    assert request(first_boot, source=OTHER_CLIENT, form={})[0] == 404
+    assert request(first_boot, source=WINDOWS_CLIENT, form={})[0] == 204
+    assert request(first_boot, source=WINDOWS_CLIENT, form={})[0] == 204
+    page = request(route, tls=tls, headers=auth)[2]
+    assert 'Premier démarrage sur disque confirmé'.encode() in page
+    assert b'Windows 11 Professionnel' in page
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT COUNT(*) FROM machine_events WHERE machine_id=? AND message LIKE 'Image Windows appliquée%'", (device,)).fetchone() == (1,)
+        assert db.execute("SELECT COUNT(*) FROM machine_events WHERE machine_id=? AND message LIKE 'Premier démarrage de Windows sur disque%'", (device,)).fetchone() == (1,)
     assert request(SETTINGS, tls=tls, form={'edition': 'windows11-professional'}, headers=form_headers)[0] == 303
-    print('Verified two ISO editions in the Windows model editor and shared WinPE/image access.')
+    print('Verified Windows ISO edition selection, WinPE image application and separate first-boot callback.')
 
 
 def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):

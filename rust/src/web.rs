@@ -1301,10 +1301,18 @@ async fn dispatch(
     }
     let winpe = winpe::allowed(site.winpe_client, peer);
     if winpe && parts.method == Method::POST {
-        if let Some(key) = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.strip_suffix("/installed")) {
+        let report = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| {
+            let (key, name) = tail.split_once('/')?;
+            let stage = match name {
+                "installed" => devices::windows::Report::Applied,
+                "first-boot" => devices::windows::Report::FirstBoot,
+                _ => return None,
+            };
+            Some((key.to_owned(), stage))
+        });
+        if let Some((key, stage)) = report {
             let config = site.database.clone();
-            let key = key.to_owned();
-            let success = task::spawn_blocking(move || winpe::applied(&config, &key, peer))
+            let success = task::spawn_blocking(move || winpe::report(&config, &key, peer, stage))
                 .await.ok().and_then(Result::ok).unwrap_or(false);
             return if success {
                 plain(StatusCode::NO_CONTENT, "")
@@ -1314,7 +1322,7 @@ async fn dispatch(
         }
     }
     if winpe && readable {
-        if let Some((key, name @ ("pxe-start.cmd" | "winpeshl.ini" | winpe::HELPER))) =
+        if let Some((key, name @ ("pxe-start.cmd" | "winpeshl.ini" | winpe::HELPER | winpe::ANSWER))) =
             path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
         {
             let root = site.assets.http_root().to_owned();
@@ -1327,7 +1335,10 @@ async fn dispatch(
                 return plain(StatusCode::NOT_FOUND, "Not found\n");
             };
             return match name {
-                "pxe-start.cmd" => winpe::response(installer),
+                "pxe-start.cmd" => winpe::response(installer.commands),
+                winpe::ANSWER => installer.answer.map_or_else(
+                    || plain(StatusCode::NOT_FOUND, "Not found\n"), winpe::response,
+                ),
                 "winpeshl.ini" => winpe::response(winpe::startup_settings()),
                 _ => site.assets.windows_helper(&parts.headers, parts.method == Method::HEAD).await,
             };
@@ -1347,7 +1358,9 @@ async fn dispatch(
                 Some(winpe::BootEdition::Legacy) => winpe::script(server, site.http_port, None),
                 Some(winpe::BootEdition::Disk) => winpe::response("#!ipxe\nexit\n".into()),
                 Some(winpe::BootEdition::Imported(edition)) => winpe::script(server, site.http_port, Some(&edition)),
-                Some(winpe::BootEdition::Stock { edition, key }) => winpe::stock_script(server, site.http_port, &edition, &key),
+                Some(winpe::BootEdition::Stock { edition, key, first_boot }) => {
+                    winpe::stock_script(server, site.http_port, &edition, &key, first_boot)
+                }
                 None => plain(
                     StatusCode::CONFLICT,
                     "Choisissez une édition Windows dans la console\n",
