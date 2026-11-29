@@ -126,6 +126,15 @@ fn render(db: &Connection, issued: Option<&str>) -> Result<Reply, ErrorBox> {
         escape(&mut html, &with_default(db, key, fallback)?);
         html.push_str(r#""></label></p>"#);
     }
+    match super::preset_ansible::Choices::read(db)? {
+        super::preset_ansible::Choices::Local => {}
+        super::preset_ansible::Choices::Pending => html.push_str("<p>Profil Git à vérifier. Synchronisez le dépôt depuis les modèles d’installation.</p>"),
+        super::preset_ansible::Choices::Profile(roles) => {
+            html.push_str("<p>Playbooks autorisés par le profil · ");
+            escape(&mut html, &roles.join(", "));
+            html.push_str("</p>");
+        }
+    }
     let key_path = env::var_os("PXE_ANSIBLE_HOME")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)

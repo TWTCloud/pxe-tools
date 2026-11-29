@@ -20,11 +20,17 @@ static STYLE_VERSION: LazyLock<String> =
 const NAVIGATION_SCRIPT: &str = include_str!("ui/navigation.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
 const WIZARD_IMAGES_SCRIPT: &str = include_str!("ui/wizard-images.js");
+const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
 const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(None, false));
 static CONSOLE_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::with_source(format!("{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}"), true));
+static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::with_source(format!(
+        "{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}\ndocument.addEventListener('DOMContentLoaded', () => {{\n{DEBIAN_CONFIGURATOR}\n}}, {{once: true}});"
+    ), true)
+});
 static SETUP_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
 static IMAGE_SELECTION_SCRIPT: LazyLock<PageScript> =
@@ -559,6 +565,14 @@ fn notification_menu(account: &Account) -> String {
 }
 
 pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply {
+    console(section, title, content, &CONSOLE_SCRIPT)
+}
+
+pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
+    console(ConsoleSection::Presets, title, content, &DEBIAN_SCRIPT)
+}
+
+fn console(section: ConsoleSection, title: &str, content: &str, script: &PageScript) -> Reply {
     let brand = brand();
     let (mask, actions, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
         context.as_ref().map_or_else(
@@ -651,7 +665,7 @@ pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply
         title,
         &layout,
         StatusCode::OK,
-        Some(&CONSOLE_SCRIPT),
+        Some(script),
     )
 }
 

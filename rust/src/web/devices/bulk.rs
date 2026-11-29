@@ -120,7 +120,7 @@ impl Selection {
 }
 
 const MODELS: &str = "distro='debian' AND variant='debian' AND root_login_mode='disabled'
-    AND partition_mode IN ('default','custom') AND COALESCE(NULLIF(codename,''),'trixie')='trixie'";
+    AND partition_mode IN ('default','custom')";
 
 fn selection_form(db: &Connection, number: u32) -> Result<Reply, ErrorBox> {
     let mut html = String::from(
@@ -266,21 +266,16 @@ fn make_plan(
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(Err(Rejection::block("Inventaire PXE requis.")));
     };
-    let image = db
-        .query_row(
-            "SELECT id,version_full FROM os_images
-         WHERE arch=?1 AND distro='debian' AND codename='trixie' AND extract_method='direct'
-           AND enabled=1 AND status='downloaded' AND version_full IS NOT NULL AND version_full<>''
-           AND (?2='' OR version_full=?2)
-         ORDER BY id DESC LIMIT 1",
-            params![arch, snapshot["version_full"].as_str().unwrap_or_default()],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    let Some((image_id, version)) = image else {
-        return Ok(Err(Rejection::block(
-            "Image Debian indisponible pour cet appareil.",
-        )));
+    let image = db.query_row(
+        &format!("SELECT id,codename,version_full FROM os_images
+         WHERE arch=?1 AND {} AND (?2='' OR version_full=?2) AND (?3='' OR codename=?3)
+         ORDER BY CASE codename WHEN 'trixie' THEN 0 WHEN 'bookworm' THEN 1 ELSE 2 END,
+         extract_method!='direct',id DESC LIMIT 1", super::DEBIAN_IMAGES),
+        params![arch, snapshot["version_full"].as_str().unwrap_or_default(), snapshot["codename"].as_str().unwrap_or_default()],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+    ).optional()?;
+    let Some((image_id, series, version)) = image else {
+        return Ok(Err(Rejection::block("Image Debian indisponible pour cet appareil.")));
     };
     if selection.devices.len() > 1
         && pxe::array_values(&snapshot["network"]["interfaces"]).any(|nic| nic["mode"] == "static")
@@ -335,7 +330,7 @@ fn make_plan(
     if let Some(domain) = device.domain.as_ref() {
         snapshot["domain"] = json!(domain);
     }
-    snapshot["codename"] = json!("trixie");
+    snapshot["codename"] = json!(series);
     snapshot["version_full"] = json!(version);
     snapshot["review_boot_mode"] = device.inventory["inventory"]["boot_mode"].clone();
     if let Err(reason) = preseed::validate_plan(db, &machine, &snapshot)? {

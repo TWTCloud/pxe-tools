@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{escape, page, plain, record_plan, redirect, Device, ErrorBox, Reply};
-use crate::web::ui::ConsoleSection;
+use super::{escape, page, record_plan, redirect, Device, ErrorBox, Reply};
+use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
@@ -18,15 +18,19 @@ pub(super) enum Route {
     Review,
 }
 
-const MODELS: &str = "distro='debian' AND variant='debian' AND partition_mode='custom'
-    AND root_login_mode='disabled' AND COALESCE(admin_user_pwhash,'')<>''
-    AND COALESCE(NULLIF(codename,''),'trixie')='trixie'";
+const MODELS: &str =
+    "distro='debian' AND variant='debian' AND partition_mode IN ('custom','default')
+    AND (COALESCE(admin_user_pwhash,'')<>'' OR COALESCE(admin_user_pubkeys,'')<>'')";
 
 #[derive(serde::Deserialize)]
 struct Selection {
     preset: i64,
     image: i64,
     hostname: String,
+    #[serde(default)]
+    disk: String,
+    #[serde(flatten)]
+    ansible: preset_ansible::Override,
     #[serde(default)]
     review: String,
     #[serde(default)]
@@ -35,32 +39,26 @@ struct Selection {
     erase: String,
 }
 
-pub(super) fn form(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> {
+pub(super) fn form(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+    can_ansible: bool,
+) -> Result<Reply, ErrorBox> {
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(rejected(StatusCode::CONFLICT, "Inventaire PXE requis"));
     };
     let mut html = format!(
-        r#"<form method="post" action="/admin/inventaire/{id}/install-preview">
-<p><label>Nom d’hôte <input name="hostname" required maxlength="63" value=""#
+        r#"<form class="panel form-stack panel--form" method="post" action="/admin/inventaire/{id}/install-preview">
+<div class="field"><label for="review-hostname">Nom d’hôte</label><input id="review-hostname" name="hostname" required maxlength="63" value=""#
     );
     escape(&mut html, &device.hostname);
     html.push_str(
-        r#""></label></p>
-<p><label>Image Debian 13 <select name="image" required><option value="">Sélectionner</option>"#,
+        r#""></div>
+<div class="field"><label for="review-image">Image Debian</label><select id="review-image" name="image" required><option value="">Sélectionner</option>"#,
     );
-    let mut statements = db.prepare(
-        "SELECT id,version_full FROM os_images WHERE arch=?1 AND distro='debian' AND codename='trixie'
-         AND extract_method='direct' AND enabled=1 AND status='downloaded' AND version_full IS NOT NULL
-         ORDER BY id DESC"
-    )?;
-    let mut rows = statements.query([arch])?;
-    while let Some(row) = rows.next()? {
-        write!(html, r#"<option value="{}">"#, row.get::<_, i64>(0)?)?;
-        escape(&mut html, &row.get::<_, String>(1)?);
-        html.push_str("</option>");
-    }
-    html.push_str(r#"</select></label></p>
-<p><label>Modèle de partition <select name="preset" required><option value="">Sélectionner</option>"#);
+    super::image_options(db, &mut html, arch)?;
+    html.push_str(r#"</select></div><div class="field"><label for="review-preset">Modèle Debian</label><select id="review-preset" name="preset" required><option value="">Sélectionner</option>"#);
     let mut statements = db.prepare(&format!(
         "SELECT id,name FROM presets WHERE {MODELS} ORDER BY name,id"
     ))?;
@@ -70,10 +68,23 @@ pub(super) fn form(db: &Connection, id: i64, device: &Device) -> Result<Reply, E
         escape(&mut html, &row.get::<_, String>(1)?);
         html.push_str("</option>");
     }
-    html.push_str("</select></label></p><button>Vérifier les disques</button></form>");
+    html.push_str(r#"</select></div><div class="field"><label for="review-disk">Disque pour le LVM guidé</label>
+<select id="review-disk" name="disk"><option value="">Utiliser les disques de la recette</option>"#);
+    for (path, serial, _) in device.disks() {
+        write!(html, r#"<option value=""#)?;
+        escape(&mut html, &format!("{path}:{serial}"));
+        html.push_str(r#"">"#);
+        escape(&mut html, &format!("{path} · {serial}"));
+        html.push_str("</option>");
+    }
+    html.push_str("</select><small>Sélectionnez un disque pour un modèle en LVM guidé. Une recette personnalisée fixe ses propres disques.</small></div>");
+    if can_ansible {
+        preset_ansible::deployment(db, &mut html)?;
+    }
+    html.push_str("<button>Vérifier l’installation</button></form>");
     Ok(page(
         ConsoleSection::Devices,
-        "Installation Debian avec partition personnalisée",
+        "Installation Debian avancée",
         &html,
     ))
 }
@@ -84,6 +95,7 @@ pub(super) fn submit(
     id: i64,
     data: &[u8],
     username: &str,
+    can_ansible: bool,
 ) -> Result<Reply, ErrorBox> {
     let Some(selection) = selection(data) else {
         return Ok(rejected(
@@ -120,7 +132,7 @@ pub(super) fn submit(
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(rejected(StatusCode::CONFLICT, "Inventaire PXE requis"));
     };
-    let Some(version) = super::image_version(&tx, selection.image, arch)? else {
+    let Some((series, version)) = super::image_version(&tx, selection.image, arch)? else {
         return Ok(rejected(
             StatusCode::CONFLICT,
             "Image Debian indisponible pour cet appareil",
@@ -129,9 +141,10 @@ pub(super) fn submit(
     let allowed: bool = tx.query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM presets WHERE id=?1 AND {MODELS}
-           AND COALESCE(NULLIF(version_full,''),?2)=?2)"
+           AND (NULLIF(version_full,'') IS NULL OR version_full=?2)
+           AND (NULLIF(codename,'') IS NULL OR codename=?3))"
         ),
-        params![selection.preset, version],
+        params![selection.preset, version, series],
         |row| row.get(0),
     )?;
     if !allowed {
@@ -143,11 +156,36 @@ pub(super) fn submit(
     let Some(mut snapshot) = migrations::snapshot_for_preset(&tx, selection.preset)? else {
         return Ok(rejected(StatusCode::NOT_FOUND, "Modèle introuvable"));
     };
-    let Ok((plan, review)) = bind(&device, &snapshot) else {
-        return Ok(rejected(
-            StatusCode::CONFLICT,
-            "Les disques, leur capacité ou le firmware ne correspondent pas au modèle",
-        ));
+    let review = if snapshot["partition_mode"] == "custom" {
+        let Ok((plan, review)) = bind(&device, &snapshot) else {
+            return Ok(rejected(
+                StatusCode::CONFLICT,
+                "Les disques, leur capacité ou le firmware ne correspondent pas au modèle",
+            ));
+        };
+        snapshot["partition_custom_json"] = json!(plan.to_string());
+        review
+    } else {
+        let Some((disk, serial, identity)) = device
+            .disks()
+            .find(|(path, serial, _)| selection.disk == format!("{path}:{serial}"))
+        else {
+            return Ok(rejected(
+                StatusCode::CONFLICT,
+                "Sélectionnez un disque vérifié pour le LVM guidé",
+            ));
+        };
+        let capacity = pxe::array_values(&device.inventory["disks"])
+            .find_map(|entry| {
+                let name = entry["name"].as_str()?;
+                (disk.trim_start_matches("/dev/") == name.trim_start_matches("/dev/")).then(|| {
+                    migrations::integer(&entry["size_bytes"]).unwrap_or_default() / 1_000_000
+                })
+            })
+            .unwrap_or_default();
+        snapshot["system_disk_path"] = json!(disk);
+        snapshot["system_disk_identity"] = identity;
+        vec![(disk, serial, capacity)]
     };
     if !bind_network(&tx, &device, &mut snapshot["network"])? {
         return Ok(rejected(
@@ -155,16 +193,16 @@ pub(super) fn submit(
             "Vérifiez le plan IPv4 et la correspondance des interfaces réseau du modèle",
         ));
     }
-    if !snapshot["admin_user_login"]
-        .as_str()
-        .is_some_and(preseed::technical_account)
-        || !snapshot["admin_user_pwhash"]
-            .as_str()
-            .is_some_and(|hash| hash.starts_with("$6$") && preseed::sanitized_hash(hash).is_some())
-    {
+    if !super::valid_install_account(&snapshot) {
         return Ok(rejected(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Compte d’installation du modèle invalide",
+        ));
+    }
+    if let Err(reason) = selection.ansible.apply(&tx, &mut snapshot, can_ansible) {
+        return Ok(rejected(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &reason.to_string(),
         ));
     }
     let Some(wipe) = wipe_targets(&device, &snapshot) else {
@@ -174,11 +212,18 @@ pub(super) fn submit(
         ));
     };
     let candidate = install::machine(&tx, &device.mac, false)?.ok_or("Missing device for plan")?;
+    if snapshot["root_login_mode"] != "disabled"
+        && !candidate
+            .root_hash
+            .as_deref()
+            .is_some_and(|hash| hash.starts_with('$') && preseed::sanitized_hash(hash).is_some())
+    {
+        return Ok(rejected(StatusCode::UNPROCESSABLE_ENTITY, "Ce modèle autorise root, mais aucun mot de passe root n’est enregistré pour cet appareil. Désactivez l’accès root dans le modèle pour installer avec le compte administrateur."));
+    }
     snapshot["hostname"] = json!(hostname);
-    snapshot["codename"] = json!("trixie");
+    snapshot["codename"] = json!(series);
     snapshot["version_full"] = json!(version);
     snapshot["review_boot_mode"] = device.inventory["inventory"]["boot_mode"].clone();
-    snapshot["partition_custom_json"] = json!(plan.to_string());
     if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
         return Ok(rejected(StatusCode::UNPROCESSABLE_ENTITY, reason));
     }
@@ -200,6 +245,15 @@ pub(super) fn submit(
             }
             html.push_str("</ul>");
             network_review(&snapshot["network"], &mut html);
+            if let Some(role) = snapshot["ansible_role"]
+                .as_str()
+                .filter(|role| !role.is_empty())
+            {
+                html.push_str("<h2>Provisionnement Ansible</h2><p>Playbook · ");
+                escape(&mut html, role);
+                html.push_str("</p>");
+            }
+
             if !wipe.is_empty() {
                 html.push_str("<h2>Disques à effacer avant l’installation</h2><ul>");
                 for target in &wipe {
@@ -227,6 +281,12 @@ pub(super) fn submit(
 <input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">
 <p><label><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement des disques indiqués</label></p>"#
             )?;
+            if !selection.disk.is_empty() {
+                html.push_str(r#"<input type="hidden" name="disk" value=""#);
+                escape(&mut html, &selection.disk);
+                html.push_str(r#"">"#);
+            }
+            selection.ansible.hidden_fields(&mut html)?;
             if !wipe.is_empty() {
                 html.push_str(r#"<p><label>Saisissez EFFACER pour confirmer le pré-effacement <input name="erase" autocomplete="off" required></label></p>"#);
             }
@@ -274,7 +334,8 @@ fn selection(data: &[u8]) -> Option<Selection> {
     for (name, value) in form_urlencoded::parse(data) {
         let value = match name.as_ref() {
             "preset" | "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
-            "hostname" | "review" | "confirm" | "erase" => json!(value),
+            "hostname" | "review" | "confirm" | "erase" | "disk" => json!(value),
+            key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
         };
         if fields.insert(name.into_owned(), value).is_some() {
@@ -552,6 +613,15 @@ pub(super) fn network_review(plan: &Value, html: &mut String) {
     html.push_str("</ul>");
 }
 
-fn rejected(status: StatusCode, message: &'static str) -> Reply {
-    plain(status, message)
+pub(super) fn rejected(status: StatusCode, message: &str) -> Reply {
+    let mut html = String::from(r#"<section class="panel" role="alert"><p>"#);
+    escape(&mut html, message);
+    html.push_str("</p><p>Revenez au formulaire avec le bouton Précédent pour reprendre votre saisie.</p></section>");
+    let mut response = page(
+        ConsoleSection::Devices,
+        "Installation Debian à vérifier",
+        &html,
+    );
+    *response.status_mut() = status;
+    response
 }
