@@ -247,11 +247,15 @@ if [[ "$variant" == apt ]]; then
     docker exec -i "$container" bash -es <<'ANSIBLE_ONBOARDING'
         set -euo pipefail
         origin=https://127.0.0.1
-        client=(curl -ksS --max-time 8 --user setup-fixture:fixture-only-password)
+        session=$(mktemp)
+        client=(curl -ksS --max-time 8 --cookie "$session")
         post=(-H "Origin: $origin" -o /dev/null -w '%{http_code} %{redirect_url}')
         db=(sqlite3 -batch /var/lib/pxe-tools/pxe-tools.sqlite)
         systemctl stop pxe-tools-worker.service
-        trap 'systemctl start pxe-tools-worker.service' EXIT
+        trap 'rm -f "$session"; systemctl start pxe-tools-worker.service' EXIT
+        trap 'printf "APT onboarding failed at line %s\n" "$LINENO" >&2' ERR
+        test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
+            -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
         test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/options"
         page=$("${client[@]}" -f "$origin/init/options")
         [[ "$page" == *'s’installe à la validation de l’assistant'* ]]
