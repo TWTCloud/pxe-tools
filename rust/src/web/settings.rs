@@ -6,7 +6,7 @@ use super::{
     ui::{page, ConsoleSection},
     updates, ErrorBox, Reply,
 };
-use crate::{connect, setting, worker::factory_reset as reset_job};
+use crate::{connect, setting, worker::{bootstrap, factory_reset as reset_job}};
 use hyper::{body::Bytes, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{collections::HashMap, net::Ipv4Addr, path::Path};
@@ -93,7 +93,7 @@ impl Route {
         let Some(form) = form else {
             return match self {
                 Self::General => self.general(db),
-                Self::Network => self.network(db),
+                Self::Network => self.network(db, None),
                 Self::Ipxe => self.ipxe(db),
                 _ => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
@@ -128,6 +128,12 @@ impl Route {
                 "/settings"
             }
             Self::Network => {
+                let rejected = || {
+                    self.network(
+                        &tx,
+                        Some((StatusCode::UNPROCESSABLE_ENTITY, "Sélectionnez une IPv4 par interface et des sous-réseaux distincts. Le sous-réseau DHCP personnalisé est réservé à une seule interface.")),
+                    )
+                };
                 let mut fields = HashMap::new();
                 for (key, value) in input {
                     if !matches!(
@@ -140,28 +146,30 @@ impl Route {
                             | "dhcp_proxy_cidr"
                     ) && !onboarding::network_address_field(&key)
                     {
-                        return Ok(invalid());
+                        return rejected();
                     }
                     if fields
                         .insert(key.into_owned(), value.into_owned())
                         .is_some()
                     {
-                        return Ok(invalid());
+                        return rejected();
                     }
                 }
                 let Some(plan) = onboarding::Network::parse(&fields) else {
-                    return Ok(plain(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "Sélectionnez une IPv4 attribuée par interface, sur des sous-réseaux distincts. Le sous-réseau DHCP personnalisé est réservé à une seule interface.\n",
-                    ));
+                    return rejected();
                 };
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
+                    [bootstrap::APPLY_NETWORK], |row| row.get::<_, bool>(0),
+                )? {
+                    return self.network(&tx, Some((StatusCode::CONFLICT, "Une application du réseau est déjà en cours. Réessayez quand elle est terminée.")));
+                }
                 plan.save(&tx)?;
-                let jobs = if plan.enabled() {
-                    APPLY_NETWORK
-                } else {
-                    &APPLY_NETWORK[2..]
-                };
-                enqueue(&tx, jobs, "appliance_last_job_ids")?;
+                enqueue(
+                    &tx,
+                    &[(bootstrap::APPLY_NETWORK, "Application des réglages réseau enregistrés")],
+                    "appliance_last_job_ids",
+                )?;
                 NETWORK
             }
             Self::Dns => {
@@ -227,19 +235,32 @@ impl Route {
         Ok(redirect(StatusCode::SEE_OTHER, target))
     }
 
-    fn network(self, db: &Connection) -> Result<Reply, ErrorBox> {
+    fn network(
+        self,
+        db: &Connection,
+        error: Option<(StatusCode, &str)>,
+    ) -> Result<Reply, ErrorBox> {
         let mut html = String::from(
-            r#"<nav class="page-links"><a href="/settings">Paramètres PXE</a></nav>
-<section class="panel panel--form">"#,
+            r#"<nav class="page-links"><a href="/settings">Paramètres PXE</a></nav>"#,
         );
+        if let Some((_, message)) = error {
+            html.push_str(r#"<p class="network-form-error" role="alert">"#);
+            admin::escape(&mut html, message);
+            html.push_str("</p>");
+        }
+        super::jobs::network_feedback(db, &mut html)?;
+        html.push_str(r#"<section class="panel panel--form">"#);
         html.push_str(&onboarding::network_form(
             Some(&onboarding::Network::current(db)?),
             NETWORK,
             "Enregistrer et appliquer",
         ));
-        add_jobs(&mut html, db, "appliance_last_job_ids")?;
         html.push_str("</section>");
-        Ok(page(ConsoleSection::Network, "Réseau PXE", &html))
+        let mut response = page(ConsoleSection::Network, "Réseau PXE", &html);
+        if let Some((code, _)) = error {
+            *response.status_mut() = code;
+        }
+        Ok(response)
     }
 
     fn general(self, db: &Connection) -> Result<Reply, ErrorBox> {
@@ -408,18 +429,10 @@ fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<(),
 }
 
 fn add_jobs(html: &mut String, db: &Connection, tracking: &str) -> Result<(), ErrorBox> {
-    use std::fmt::Write;
     let jobs = serde_json::from_str::<Vec<i64>>(&setting(db, tracking)?).unwrap_or_default();
     if jobs.is_empty() {
         return Ok(());
     }
-    html.push_str("<ul>");
-    for job in jobs.into_iter().filter(|id| *id > 0).take(16) {
-        write!(
-            html,
-            r#"<li><a href="/jobs/{job}">Suivre la tâche {job}</a></li>"#
-        )?;
-    }
-    html.push_str("</ul>");
+    super::jobs::task_links(html, db, &jobs)?;
     Ok(())
 }
