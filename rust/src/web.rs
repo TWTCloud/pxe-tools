@@ -950,7 +950,7 @@ async fn dispatch(
             if !admin_origin(&parts.headers, peer, site) {
                 return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
             }
-            match read_form(&parts.headers, body, 512).await {
+            match read_form(&parts.headers, body, 4096).await {
                 Ok(form) => Some(form),
                 Err(reply) => return reply,
             }
@@ -1337,6 +1337,21 @@ async fn dispatch(
         }
     }
     if winpe && readable {
+        if let Some((key, winpe::SECURE_ANSWER)) =
+            path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
+        {
+            if !secure || parts.method != Method::GET {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
+            }
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let port = site.http_port;
+            return match task::spawn_blocking(move || winpe::secure_answer(&config, &key, peer, server, port)).await {
+                Ok(Ok(Some(reply))) => reply,
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Not found\n"),
+                _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows answer file unavailable\n"),
+            };
+        }
         if let Some((key, name @ ("pxe-start.cmd" | "winpeshl.ini" | winpe::HELPER | winpe::ANSWER))) =
             path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
         {
@@ -1344,7 +1359,8 @@ async fn dispatch(
             let config = site.database.clone();
             let key = key.to_owned();
             let port = site.http_port;
-            let authorized = task::spawn_blocking(move || winpe::installer(&config, &root, &key, peer, server, port))
+            let pin = site.tls.pin();
+            let authorized = task::spawn_blocking(move || winpe::installer(&config, &root, &key, peer, server, port, (https_port, &pin)))
                 .await.ok().and_then(Result::ok).flatten();
             let Some(installer) = authorized else {
                 return plain(StatusCode::NOT_FOUND, "Not found\n");
@@ -1373,8 +1389,8 @@ async fn dispatch(
                 Some(winpe::BootEdition::Legacy) => winpe::script(server, site.http_port, None),
                 Some(winpe::BootEdition::Disk { label }) => winpe::disk_script(&label),
                 Some(winpe::BootEdition::Imported(edition)) => winpe::script(server, site.http_port, Some(&edition)),
-                Some(winpe::BootEdition::Stock { edition, key, first_boot }) => {
-                    winpe::stock_script(server, site.http_port, &edition, &key, first_boot)
+                Some(winpe::BootEdition::Stock { edition, key, interactive_answer }) => {
+                    winpe::stock_script(server, site.http_port, &edition, &key, interactive_answer)
                 }
                 None => plain(
                     StatusCode::CONFLICT,

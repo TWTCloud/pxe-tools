@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod answer;
 mod stock;
+
+pub(in crate::web) use answer::{Unattended, LOCALES};
 
 use super::{
     admin::escape,
@@ -49,7 +52,7 @@ struct PreparedMedia {
 pub(super) enum BootEdition {
     Legacy,
     Imported(String),
-    Stock { edition: String, key: String, first_boot: bool },
+    Stock { edition: String, key: String, interactive_answer: bool },
     Disk { label: String },
 }
 
@@ -412,6 +415,7 @@ exit 1
 pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
 pub(super) const HELPER: &str = "pxe-winpe.exe";
 pub(super) const ANSWER: &str = "pxe-unattend.xml";
+pub(super) const SECURE_ANSWER: &str = "unattend-secure.xml";
 
 pub(super) fn esp_label(key: &str) -> String {
     let suffix = key
@@ -434,12 +438,12 @@ pub(super) struct LaunchFiles {
     pub answer: Option<String>,
 }
 
-pub(super) fn stock_script(server: Ipv4Addr, port: u16, edition: &str, key: &str, first_boot: bool) -> Reply {
+pub(super) fn stock_script(server: Ipv4Addr, port: u16, edition: &str, key: &str, interactive_answer: bool) -> Reply {
     let Some((media, index)) = crate::deployment_model::windows_iso_edition(edition) else {
         return plain(StatusCode::NOT_FOUND, "Not found\n");
     };
     let origin = origin(server, port);
-    let answer = first_boot.then_some("initrd --name pxe-unattend.xml ${launcher}pxe-unattend.xml || exit 1\n").unwrap_or("");
+    let answer = interactive_answer.then_some("initrd --name pxe-unattend.xml ${launcher}pxe-unattend.xml || exit 1\n").unwrap_or("");
     response(format!(
         r#"#!ipxe
 iseq ${{platform}} efi || exit 1
@@ -464,7 +468,31 @@ pub(super) fn installer(
     peer: IpAddr,
     server: Ipv4Addr,
     port: u16,
+    tls: (u16, &str),
 ) -> Result<Option<LaunchFiles>, ErrorBox> {
+    let Some(plan) = launch_plan(config, key, peer)? else {
+        return Ok(None);
+    };
+    let (tls_port, pin) = tls;
+    let endpoint = plan.unattended.as_ref().map(|_| {
+        format!("https://{server}:{tls_port}{LAUNCHER}{key}/{SECURE_ANSWER}")
+    });
+    Ok(stock::installer(
+        root,
+        &plan.edition,
+        &plan.serial,
+        key,
+        plan.first_boot_key.as_deref(),
+        &origin(server, port),
+        endpoint.as_deref().map(|url| (url, pin)),
+    ))
+}
+
+fn launch_plan(
+    config: &Path,
+    key: &str,
+    peer: IpAddr,
+) -> Result<Option<super::devices::windows::LaunchPlan>, ErrorBox> {
     if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Ok(None);
     }
@@ -472,11 +500,31 @@ pub(super) fn installer(
         return Ok(None);
     };
     let connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let Some((edition, serial, first_boot_key)) = super::devices::windows::launcher(&connection, key, peer)? else {
+    super::devices::windows::launcher(&connection, key, peer)
+}
+
+pub(super) fn secure_answer(
+    config: &Path,
+    key: &str,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    http_port: u16,
+) -> Result<Option<Reply>, ErrorBox> {
+    let Some(plan) = launch_plan(config, key, peer)? else {
         return Ok(None);
     };
-    let origin = origin(server, port);
-    Ok(stock::installer(root, &edition, &serial, key, first_boot_key.as_deref(), &origin))
+    let (Some(settings), Some(report_key)) = (plan.unattended, plan.first_boot_key) else {
+        return Ok(None);
+    };
+    let report_url = format!("{}{LAUNCHER}{report_key}/first-boot", origin(server, http_port));
+    Ok(settings.xml(&report_url)?.map(|answer| {
+        let mut reply = response(answer);
+        reply.headers_mut().insert(
+            hyper::header::CONTENT_TYPE,
+            hyper::header::HeaderValue::from_static("application/xml; charset=utf-8"),
+        );
+        reply
+    }))
 }
 
 pub(super) fn report(

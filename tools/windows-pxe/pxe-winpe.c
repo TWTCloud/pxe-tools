@@ -9,7 +9,9 @@
 #include <windows.h>
 #include <winioctl.h>
 #include <winhttp.h>
+#include <wincrypt.h>
 #include <bcrypt.h>
+#include <sddl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -192,8 +194,37 @@ static int parse_size(const wchar_t *input, uint64_t *value)
     return *value > 0 && *value <= UINT64_C(68719476736);
 }
 
+static int matches_certificate(HINTERNET request, const unsigned char *pin)
+{
+    PCCERT_CONTEXT certificate = NULL;
+    DWORD length = sizeof(certificate);
+    if (!WinHttpQueryOption(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, &certificate, &length)
+        || !certificate)
+        return 0;
+    unsigned char digest[32];
+    length = sizeof(digest);
+    int matches = CryptHashCertificate2(BCRYPT_SHA256_ALGORITHM, 0, NULL,
+                                        certificate->pbCertEncoded, certificate->cbCertEncoded,
+                                        digest, &length)
+        && length == sizeof(digest) && memcmp(digest, pin, sizeof(digest)) == 0;
+    CertFreeCertificateContext(certificate);
+    return matches;
+}
+
+static int protect_answer(const wchar_t *path)
+{
+    PSECURITY_DESCRIPTOR security = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;;FA;;;SY)(A;;FA;;;BA)", SDDL_REVISION_1, &security, NULL))
+        return 1;
+    BOOL secured = SetFileSecurityW(path,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, security);
+    LocalFree(security);
+    return secured ? 0 : 1;
+}
+
 static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destination,
-                    const unsigned char *expected, int report)
+                    const unsigned char *expected, int report, const unsigned char *pin)
 {
     HINTERNET session = NULL, connection = NULL, request = NULL;
     BCRYPT_ALG_HANDLE algorithm = NULL;
@@ -215,6 +246,7 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     components.dwExtraInfoLength = (DWORD)-1;
     if (!WinHttpCrackUrl(url, 0, 0, &components) ||
         (components.nScheme != INTERNET_SCHEME_HTTP && components.nScheme != INTERNET_SCHEME_HTTPS) ||
+        (pin && components.nScheme != INTERNET_SCHEME_HTTPS) ||
         components.dwUserNameLength != 0 || components.dwPasswordLength != 0 ||
         components.dwHostNameLength == 0 || components.dwHostNameLength >= ARRAYSIZE(host) ||
         components.dwUrlPathLength == 0 || components.dwUrlPathLength >= ARRAYSIZE(resource) ||
@@ -237,9 +269,17 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
                                   NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                   components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
     DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    if (!request || !WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)) ||
-        !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    if (!request || !WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)))
+        goto finish;
+    if (pin) {
+        /* The instance can use a self-signed certificate or one named for its console DNS. */
+        DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
+        if (!WinHttpSetOption(request, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags)))
+            goto finish;
+    }
+    if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request, NULL) ||
+        (pin && !matches_certificate(request, pin)) ||
         !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              NULL, &status, &status_size, WINHTTP_NO_HEADER_INDEX) ||
         status != (report ? 204 : HTTP_STATUS_OK))
@@ -252,8 +292,10 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     DWORD length_size = sizeof(length);
     uint64_t announced;
     if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, NULL, length, &length_size,
-                             WINHTTP_NO_HEADER_INDEX) || !parse_size(length, &announced) || announced != size)
+                             WINHTTP_NO_HEADER_INDEX) || !parse_size(length, &announced)
+        || (pin ? announced > 16384 : announced != size))
         goto finish;
+    size = announced;
     if (!destination) {
         success = 1;
         goto finish;
@@ -266,23 +308,23 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     if (file == INVALID_HANDLE_VALUE)
         goto finish;
     created = 1;
-    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
-        BCryptCreateHash(algorithm, &hash, NULL, 0, NULL, 0, 0) < 0)
+    if (expected && (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
+        BCryptCreateHash(algorithm, &hash, NULL, 0, NULL, 0, 0) < 0))
         goto finish;
 
     uint64_t received = 0;
     while (received < size) {
         DWORD chunk = 0, written = 0;
         if (!WinHttpReadData(request, buffer, sizeof(buffer), &chunk) || chunk == 0 ||
-            chunk > size - received || BCryptHashData(hash, buffer, chunk, 0) < 0 ||
+            chunk > size - received || (hash && BCryptHashData(hash, buffer, chunk, 0) < 0) ||
             !WriteFile(file, buffer, chunk, &written, NULL) || written != chunk)
             goto finish;
         received += chunk;
     }
     DWORD extra = 0;
     if (!WinHttpReadData(request, buffer, 1, &extra) || extra ||
-        BCryptFinishHash(hash, checksum, sizeof(checksum), 0) < 0 ||
-        memcmp(checksum, expected, sizeof(checksum)) != 0 || !FlushFileBuffers(file))
+        (hash && (BCryptFinishHash(hash, checksum, sizeof(checksum), 0) < 0 ||
+            memcmp(checksum, expected, sizeof(checksum)) != 0)) || !FlushFileBuffers(file))
         goto finish;
     BOOL closed = CloseHandle(file);
     file = INVALID_HANDLE_VALUE;
@@ -294,6 +336,8 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     success = 1;
 
 finish:
+    if (pin)
+        SecureZeroMemory(buffer, sizeof(buffer));
     if (file != INVALID_HANDLE_VALUE)
         CloseHandle(file);
     if (created)
@@ -322,7 +366,7 @@ static int report_first_boot(const wchar_t *url)
     if (status != ERROR_FILE_NOT_FOUND)
         return 1;
     for (unsigned int attempt = 0; attempt < 12; ++attempt) {
-        if (transfer(url, 0, NULL, NULL, 1) == 0)
+        if (transfer(url, 0, NULL, NULL, 1, NULL) == 0)
             return 0;
         Sleep(5000);
     }
@@ -347,16 +391,24 @@ int wmain(int argc, wchar_t **argv)
         return number < 256 ? volume_on_disk(argv[2][0], number) : 1;
     }
     if (argc == 3 && wcscmp(argv[1], L"report") == 0)
-        return transfer(argv[2], 0, NULL, NULL, 1);
+        return transfer(argv[2], 0, NULL, NULL, 1, NULL);
     if (argc == 3 && wcscmp(argv[1], L"first-boot") == 0)
         return report_first_boot(argv[2]);
+    if (argc == 3 && wcscmp(argv[1], L"protect-answer") == 0)
+        return protect_answer(argv[2]);
+    if (argc == 5 && wcscmp(argv[1], L"answer") == 0) {
+        unsigned char pin[32];
+        if (!parse_hex(argv[3], pin, sizeof(pin)))
+            return 1;
+        return transfer(argv[2], 0, argv[4], NULL, 0, pin);
+    }
     if ((argc == 4 && wcscmp(argv[1], L"probe") == 0) ||
         (argc == 6 && wcscmp(argv[1], L"download") == 0)) {
         uint64_t size;
         unsigned char digest[32];
         if (!parse_size(argv[3], &size) || (argc == 6 && !parse_hex(argv[5], digest, sizeof(digest))))
             return 1;
-        return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, digest, 0);
+        return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, argc == 6 ? digest : NULL, 0, NULL);
     }
     return 2;
 }

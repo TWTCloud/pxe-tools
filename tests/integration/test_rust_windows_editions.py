@@ -19,6 +19,7 @@ from threading import Thread
 import time
 import tomllib
 from urllib.parse import urlencode
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
@@ -354,6 +355,8 @@ def check_windows_iso_models(public, database, tls, auth, form_headers):
     assert request(answer_route, source=OTHER_CLIENT)[0] == 404
     status, _, answer_file = request(answer_route, source=WINDOWS_CLIENT)
     assert status == 200 and b'<settings pass="specialize">' in answer_file
+    assert b'oobeSystem' not in answer_file
+    assert request(launcher + 'unattend-secure.xml', tls=tls, host=SERVER, source=WINDOWS_CLIENT)[0] == 404
     first_boot = re.search(rb'(/pxe/windows/start/[a-f0-9]{32}/first-boot)', answer_file)[1].decode()
     assert not first_boot.startswith(launcher)
     applied = launcher + 'installed'
@@ -380,8 +383,61 @@ def check_windows_iso_models(public, database, tls, auth, form_headers):
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT COUNT(*) FROM machine_events WHERE machine_id=? AND message LIKE 'Image Windows appliquée%'", (device,)).fetchone() == (1,)
         assert db.execute("SELECT COUNT(*) FROM machine_events WHERE machine_id=? AND message LIKE 'Premier démarrage de Windows sur disque%'", (device,)).fetchone() == (1,)
+    check_windows_unattended(route, assignment, boot, tls, auth, form_headers, database)
     assert request(SETTINGS, tls=tls, form={'edition': 'windows11-professional'}, headers=form_headers)[0] == 303
-    print('Verified Windows ISO edition selection, WinPE image application and separate first-boot callback.')
+    print('Verified Windows ISO edition selection, interactive and unattended answer files, and first-boot callback.')
+
+
+def check_windows_unattended(route, assignment, boot, tls, auth, form_headers, database):
+    page = request(route, tls=tls, headers=auth)[2]
+    assert b'name="setup_mode" value="interactive" checked' in page
+    assert b'name="setup_mode" value="unattended"' in page
+    setup = {**assignment, 'setup_mode': 'unattended', 'username': 'pxe-local',
+             'computer_name': 'PXE-WIN11-01', 'locale': 'fr-FR'}
+    password = 'Fixture <&"\' A-é-🔑'
+    assert request(route, tls=tls, headers=form_headers, form=setup)[0] == 422
+    setup['password'] = password
+    assert request(route, tls=tls, headers=form_headers, form={**setup, 'username': 'defaultuser0'})[0] == 422
+    assert request(route, tls=tls, headers=form_headers, form={**setup, 'setup_mode': 'interactive'})[0] == 422
+    assert request(route, tls=tls, headers=form_headers, form=setup)[0] == 303
+
+    with sqlite3.connect(database) as db:
+        raw = db.execute("SELECT value FROM settings WHERE key='winpe_model_target'").fetchone()[0]
+        plan = json.loads(raw)['plan']
+        assert plan['unattended']['sealed_password'] and password not in raw
+    launcher = f"/pxe/windows/start/{plan['key']}/"
+    answer_path = launcher + 'unattend-secure.xml'
+    https_client = {'tls': tls, 'host': SERVER, 'source': WINDOWS_CLIENT}
+    assert request(answer_path, **https_client)[0] == 404
+    status, _, boot_script = request(boot, source=WINDOWS_CLIENT)
+    assert status == 200 and launcher.encode() in boot_script and b'pxe-unattend.xml' not in boot_script
+    status, _, script = request(launcher + 'pxe-start.cmd', source=WINDOWS_CLIENT)
+    assert status == 200 and password.encode() not in script
+    cert = ssl.PEM_cert_to_DER_cert((database.parent/'cert.pem').read_text())
+    assert sha256(cert).hexdigest().encode() in script
+    assert f'https://{SERVER}:{HTTPS}{answer_path}'.encode() in script
+    assert script.index(b' answer ') < script.index(b'echo clean')
+    assert request(launcher + 'pxe-unattend.xml', source=WINDOWS_CLIENT)[0] == 404
+    assert request(answer_path, source=WINDOWS_CLIENT)[0] == 404
+    assert request(answer_path, tls=tls, host=SERVER, source=OTHER_CLIENT)[0] == 404
+    assert request(answer_path, method='HEAD', **https_client)[0] == 404
+    status, cache_control, xml = request(answer_path, **https_client, response_header='Cache-Control')
+    assert (status, cache_control) == (200, 'no-store')
+    assert b'<AutoLogon>' not in xml and b'<SkipMachineOOBE>' not in xml
+    assert plan['first_boot_key'].encode() in xml
+    namespaces = {'u': 'urn:schemas-microsoft-com:unattend'}
+    root = ElementTree.fromstring(xml)
+    for field, value in [('Name', 'pxe-local'), ('Password/u:Value', password), ('Group', 'Administrators')]:
+        assert root.findtext(f'.//u:LocalAccount/u:{field}', namespaces=namespaces) == value
+    assert root.findtext('.//u:ComputerName', namespaces=namespaces) == 'PXE-WIN11-01'
+    assert root.findtext('.//u:UILanguage', namespaces=namespaces) == 'fr-FR'
+    assert root.findtext('.//u:HideOnlineAccountScreens', namespaces=namespaces) == 'true'
+    assert request(launcher + 'installed', source=WINDOWS_CLIENT, form={})[0] == 204
+    assert request(answer_path, **https_client)[0] == 404
+    with sqlite3.connect(database) as db:
+        raw = db.execute("SELECT value FROM settings WHERE key='winpe_model_target'").fetchone()[0]
+        assert 'sealed_password' not in json.loads(raw)['plan']['unattended']
+    assert 'Configuration Windows automatique'.encode() in request(route, tls=tls, headers=auth)[2]
 
 
 def check_scheduled_windows(binary, config, env, database, tls, auth, form_headers):

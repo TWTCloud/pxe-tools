@@ -5,10 +5,16 @@ set "stage=W:\PXE-STAGE"
 set "work=%TEMP%\pxe-install"
 set "disk="
 set "step=verification reseau"
+set "answer=%SystemRoot%\System32\pxe-unattend.xml"
 
 wpeinit.exe
 wpeutil.exe WaitForNetwork
-if "@EXPECT_ANSWER@"=="yes" if not exist "%SystemRoot%\System32\pxe-unattend.xml" goto :failed
+if not "@ANSWER_URL@"=="" (
+  set "step=reception securisee de la configuration Windows"
+  "%helper%" answer "@ANSWER_URL@" "@TLS_PIN@" "%TEMP%\pxe-unattend.xml" || goto :failed
+  set "answer=%TEMP%\pxe-unattend.xml"
+)
+if "@EXPECT_ANSWER@"=="yes" if not exist "%answer%" goto :failed
 "%helper%" probe "@MEDIA_URL@" @MEDIA_SIZE@ || goto :failed
 
 set "step=verification du disque"
@@ -52,7 +58,14 @@ if "@EXPECT_ANSWER@"=="yes" (
   if not exist W:\Windows\Panther (
     md W:\Windows\Panther || goto :failed
   )
-  copy /y "%SystemRoot%\System32\pxe-unattend.xml" W:\Windows\Panther\Unattend.xml >nul || goto :failed
+  copy /y "%answer%" W:\Windows\Panther\Unattend.xml >nul || goto :failed
+  if not "@ANSWER_URL@"=="" (
+    "%helper%" protect-answer W:\Windows\Panther\Unattend.xml || (
+      del /q W:\Windows\Panther\Unattend.xml >nul 2>&1
+      goto :failed
+    )
+    del /q "%answer%" || goto :failed
+  )
   copy /y "%helper%" W:\Windows\System32\pxe-winpe.exe >nul || goto :failed
 )
 

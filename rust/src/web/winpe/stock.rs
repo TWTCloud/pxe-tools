@@ -97,6 +97,7 @@ pub(super) fn installer(
     key: &str,
     first_boot_key: Option<&str>,
     origin: &str,
+    secure_answer: Option<(&str, &str)>,
 ) -> Option<super::LaunchFiles> {
     if !(1..=128).contains(&serial.len())
         || !serial
@@ -112,10 +113,11 @@ pub(super) fn installer(
     }
     let media_url = format!("{origin}{STOCK}{digest}/{}", media.install_image);
     let report_url = format!("{origin}{}{key}/installed", super::LAUNCHER);
-    let answer = first_boot_key.map(|key| {
+    let answer = first_boot_key.filter(|_| secure_answer.is_none()).map(|key| {
         let url = format!("{origin}{}{key}/first-boot", super::LAUNCHER);
-        include_str!("../../../../tools/windows-pxe/unattend.xml").replace("@FIRST_BOOT_URL@", &url)
+        super::answer::interactive(&url)
     });
+    let (answer_url, cert_pin) = secure_answer.unwrap_or_default();
     let commands = include_str!("../../../../tools/windows-pxe/start.cmd")
             .replace("@MEDIA_URL@", &media_url)
             .replace("@REPORT_URL@", &report_url)
@@ -126,7 +128,9 @@ pub(super) fn installer(
             .replace("@DISK_SERIAL@", serial)
             .replace("@ESP_LABEL@", &super::esp_label(key))
             .replace("@DISK_MINIMUM@", "64000000000")
-            .replace("@EXPECT_ANSWER@", if answer.is_some() { "yes" } else { "no" })
+            .replace("@EXPECT_ANSWER@", if answer.is_some() || secure_answer.is_some() { "yes" } else { "no" })
+            .replace("@ANSWER_URL@", answer_url)
+            .replace("@TLS_PIN@", cert_pin)
             .replace("\n", "\r\n");
     Some(super::LaunchFiles { commands, answer })
 }

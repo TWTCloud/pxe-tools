@@ -7,7 +7,7 @@ use crate::{
         admin::escape,
         setup::redirect,
         ui::{page, ConsoleSection},
-        winpe::{BootEdition, Editions},
+        winpe::{BootEdition, Editions, Unattended, LOCALES},
         ErrorBox, Reply,
     },
 };
@@ -45,6 +45,15 @@ struct StockPlan {
     first_boot_key: Option<String>,
     #[serde(default)]
     first_boot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unattended: Option<Unattended>,
+}
+
+pub(in crate::web) struct LaunchPlan {
+    pub edition: String,
+    pub serial: String,
+    pub first_boot_key: Option<String>,
+    pub unattended: Option<Unattended>,
 }
 
 #[derive(Clone, Copy)]
@@ -101,10 +110,15 @@ pub(in crate::web) fn launcher(
     db: &Connection,
     key: &str,
     peer: IpAddr,
-) -> Result<Option<(String, String, Option<String>)>, ErrorBox> {
+) -> Result<Option<LaunchPlan>, ErrorBox> {
     Ok(active_binding(db, key, peer, Report::Applied)?.and_then(|binding| {
         let plan = binding.plan?;
-        (!plan.applied).then_some((binding.edition, plan.serial, plan.first_boot_key))
+        (!plan.applied).then_some(LaunchPlan {
+            edition: binding.edition,
+            serial: plan.serial,
+            first_boot_key: plan.first_boot_key,
+            unattended: plan.unattended,
+        })
     }))
 }
 
@@ -127,6 +141,11 @@ pub(in crate::web) fn report(
     };
     if !*recorded {
         *recorded = true;
+        if matches!(report, Report::Applied) {
+            if let Some(settings) = plan.unattended.as_mut() {
+                settings.forget_password();
+            }
+        }
         crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
         pxe::log_event(&tx, binding.device, "info", message, None, None)?;
     }
@@ -233,7 +252,7 @@ pub(in crate::web) fn selected(
         BootEdition::Stock {
             edition: binding.edition.clone(),
             key: plan.key.clone(),
-            first_boot: plan.first_boot_key.is_some(),
+            interactive_answer: plan.first_boot_key.is_some() && plan.unattended.is_none(),
         }
     } else {
         BootEdition::Imported(binding.edition.clone())
@@ -280,24 +299,38 @@ pub(in crate::web) fn serve(
         let invalid = || {
             render(
                 id,
-                "<p>Vérifiez le modèle, le disque et la confirmation d’effacement.</p>",
+                "<p>Vérifiez le modèle, le mode d’installation, le disque et la confirmation d’effacement.</p>",
                 StatusCode::UNPROCESSABLE_ENTITY,
             )
         };
         let (mut preset, mut disk, mut confirm) = (None, None, None);
+        let (mut mode, mut username, mut computer, mut locale, mut password) =
+            (None, None, None, None, None);
         for (key, value) in form_urlencoded::parse(form) {
             let slot = match key.as_ref() {
                 "preset" => &mut preset,
                 "disk" => &mut disk,
                 "confirm" => &mut confirm,
+                "setup_mode" => &mut mode,
+                "username" => &mut username,
+                "computer_name" => &mut computer,
+                "locale" => &mut locale,
+                "password" => &mut password,
                 _ => return Ok(invalid()),
             };
             if slot.replace(value).is_some() {
                 return Ok(invalid());
             }
         }
+        let has_account_fields = [&username, &computer, &locale, &password]
+            .iter()
+            .any(|field| field.is_some());
         let selection = match preset.as_deref() {
-            Some("clear") if disk.is_none() && confirm.is_none() => None,
+            Some("clear")
+                if disk.is_none() && confirm.is_none() && mode.is_none() && !has_account_fields =>
+            {
+                None
+            }
             Some(value) => match value.parse::<i64>() {
                 Ok(value) if value > 0 => Some(value),
                 _ => return Ok(invalid()),
@@ -346,6 +379,25 @@ pub(in crate::web) fn serve(
                 if confirm.as_deref() != Some("yes") {
                     return Ok(invalid());
                 }
+                let unattended = match mode.as_deref() {
+                    None | Some("interactive") if !has_account_fields => None,
+                    Some("unattended") => {
+                        let Some(settings) = Unattended::new(
+                            username.as_deref().unwrap_or_default(),
+                            computer.as_deref().unwrap_or_default(),
+                            locale.as_deref().unwrap_or_default(),
+                            password.as_deref().unwrap_or_default(),
+                        )? else {
+                            return Ok(render(
+                                id,
+                                "<p>Vérifiez le nom du compte, le nom du poste, la langue et le mot de passe de la configuration automatique.</p>",
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                            ));
+                        };
+                        Some(settings)
+                    }
+                    _ => return Ok(invalid()),
+                };
                 Some(StockPlan {
                     serial,
                     key: crate::random_token()?,
@@ -353,8 +405,12 @@ pub(in crate::web) fn serve(
                     applied: false,
                     first_boot_key: Some(crate::random_token()?),
                     first_boot: false,
+                    unattended,
                 })
             } else {
+                if mode.is_some() || has_account_fields {
+                    return Ok(invalid());
+                }
                 None
             };
             let binding = Binding {
@@ -394,6 +450,13 @@ pub(in crate::web) fn serve(
 
             escape(&mut html, editions.label(&binding.edition).unwrap_or(&binding.edition));
             html.push_str("</strong></p>");
+            if let Some(plan) = &binding.plan {
+                html.push_str(if plan.unattended.is_some() {
+                    "<p>Mode · Configuration Windows automatique</p>"
+                } else {
+                    "<p>Mode · Assistant Windows interactif</p>"
+                });
+            }
             if !binding.served {
                 write!(
                     html,
@@ -452,7 +515,22 @@ pub(in crate::web) fn serve(
         html.push_str(r#"</select></label>
 <p>WinPE vérifiera le numéro de série avant d’effacer le disque sélectionné.</p>
 <label><input type="checkbox" name="confirm" value="yes"> Confirmer l’effacement de ce disque</label></fieldset>
-<p>Le média sera proposé au prochain démarrage iPXE compatible. Terminez ensuite la configuration initiale dans Windows.</p>
+<fieldset hidden disabled data-winpe-setup><legend>Configuration initiale de Windows</legend>
+<label><input type="radio" name="setup_mode" value="interactive" checked> Laisser l’assistant Windows configurer le poste</label>
+<p>L’utilisateur choisira ses réglages et son compte sur le poste au premier démarrage.</p>
+<label><input type="radio" name="setup_mode" value="unattended"> Configurer Windows automatiquement</label>
+<p>Windows créera le compte administrateur local et présentera l’écran de connexion.</p>
+<fieldset hidden disabled data-winpe-account><legend>Compte local et poste</legend>
+<label>Identifiant <input name="username" type="text" autocomplete="off" maxlength="20" pattern="[A-Za-z0-9._\-]{1,20}"></label>
+<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
+<label>Nom du poste <input name="computer_name" type="text" maxlength="15" pattern="[A-Za-z0-9\-]{1,15}"></label>
+<label>Langue du média Windows <select name="locale"><option value="">Choisir la langue de l’ISO</option>"#);
+        for (code, label) in LOCALES {
+            write!(html, r#"<option value="{code}">{label}</option>"#)?;
+        }
+        html.push_str(r#"</select></label>
+</fieldset></fieldset>
+<p>Le média sera proposé au prochain démarrage iPXE compatible.</p>
 <button>Affecter le modèle à cette cible</button></form>"#);
     }
     Ok(render(id, &html, StatusCode::OK))
