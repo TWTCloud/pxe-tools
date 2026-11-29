@@ -189,7 +189,7 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert b'data-tab-scroll="-1"' in page and b'data-tab-scroll="1"' in page
     assert b'<th scope="col">Version</th>' in page
     assert b'Intel / AMD<br><small>amd64</small>' in page
-    assert b'ARM 64 bits<br><small>arm64</small>' in page
+    assert b'ARM<br><small>arm64</small>' in page
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
@@ -200,16 +200,16 @@ def check_catalog_selection(database, tls, auth, form_headers):
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
         panel = page.split(f'<section id="catalog-panel-{distro}"'.encode(), 1)[1].split(b'</section>', 1)[0]
         assert all(action in panel for action in actions), distro
-    for asset in ('windows-11.png', 'red-hat-enterprise-linux.png'):
+    windows_logo = '/console-assets/windows-11.png'
+    assert windows_logo.encode() in page
+    response = request(windows_logo, tls=tls, response_header='Content-Type')
+    assert response[:2] == (200, 'image/png') and response[2].startswith(b'\x89PNG\r\n\x1a\n')
+    for asset, file in (('proxmox.svg', 'proxmox-brandmark.svg'), ('red-hat.svg', 'red-hat.svg')):
         path = '/console-assets/' + asset
         assert path.encode() in page
-        response = request(path, tls=tls, response_header='Content-Type')
-        assert response[:2] == (200, 'image/png') and response[2].startswith(b'\x89PNG\r\n\x1a\n')
-    proxmox_logo = '/console-assets/proxmox.svg'
-    assert proxmox_logo.encode() in page
-    assert request(proxmox_logo, tls=tls, response_header='Content-Type') == (
-        200, 'image/svg+xml', (ROOT/'rust/src/web/ui/proxmox-brandmark.svg').read_bytes()
-    )
+        assert request(path, tls=tls, response_header='Content-Type') == (
+            200, 'image/svg+xml', (ROOT/'rust/src/web/ui'/file).read_bytes()
+        )
     for identifier in ids:
         assert f'type="checkbox" form="catalog-selection" name="image" value="{identifier}"'.encode() in page
     selection = [('image', str(identifier)) for identifier in ids]

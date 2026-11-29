@@ -858,7 +858,7 @@ fn distro_icon(code: &str) -> String {
         "almalinux" | "centos" | "debian" | "fedora" | "proxmox" | "rocky" | "ubuntu" => format!(
             r#"<img class="distro-icon" src="/console-assets/{code}.svg" width="28" height="28" alt="">"#
         ),
-        "rhel9" => r#"<img class="distro-icon" src="/console-assets/red-hat-enterprise-linux.png" width="28" height="28" alt="">"#.into(),
+        "rhel9" => r#"<img class="distro-icon red-hat-mark" src="/console-assets/red-hat.svg" width="24" height="18" alt="">"#.into(),
         "windows" => r#"<span class="distro-icon windows-mark"><img src="/console-assets/windows-11.png" width="1000" height="404" alt=""></span>"#.into(),
         _ => icon("M4 4h16v16H4zM8 8h8m-8 4h8m-8 4h4"),
     }

@@ -1089,6 +1089,7 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 }
 .catalog-tab:focus-visible { outline-offset: -3px; }
 .catalog-tab .distro-icon { width: 1.25rem; height: 1.25rem; }
+.catalog-tab .distro-icon.red-hat-mark { width: 1.5rem; height: 1.5rem; }
 .catalog-tab-arrow {
   --catalog-arrow-background: linear-gradient(var(--catalog-arrow-direction), rgb(var(--shadow-ink) / .14), transparent);
   position: absolute;
