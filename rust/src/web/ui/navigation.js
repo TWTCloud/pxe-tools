@@ -811,7 +811,7 @@ document.addEventListener('DOMContentLoaded', () => {
       tab.tabIndex = selected ? 0 : -1;
       panels[position].hidden = !selected;
     });
-    if (reveal) tabs[index].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (reveal && tabs[index].hasAttribute('data-clipped')) revealTab(tabs[index]);
   }
 
   function updateArrows() {
@@ -819,6 +819,16 @@ document.addEventListener('DOMContentLoaded', () => {
     previous.hidden = next.hidden = !overflow;
     previous.disabled = list.scrollLeft <= 1;
     next.disabled = list.scrollLeft + list.clientWidth >= list.scrollWidth - 1;
+    const viewport = list.getBoundingClientRect();
+    for (const tab of tabs) {
+      const bounds = tab.getBoundingClientRect();
+      tab.toggleAttribute('data-clipped', bounds.left < viewport.left - 1 || bounds.right > viewport.right + 1);
+    }
+  }
+
+  function revealTab(tab) {
+    list.scrollLeft += tab.getBoundingClientRect().left - list.getBoundingClientRect().left;
+    updateArrows();
   }
 
   tabs.forEach((tab, index) => {
@@ -845,15 +855,23 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   for (const arrow of [previous, next]) {
     arrow.addEventListener('click', () => {
-      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      list.scrollBy({ left: Number(arrow.dataset.tabScroll) * list.clientWidth,
-        behavior: reducedMotion ? 'auto' : 'smooth' });
+      const viewport = list.getBoundingClientRect();
+      const clipped = tabs.filter(tab => {
+        const bounds = tab.getBoundingClientRect();
+        return arrow === next ? bounds.right > viewport.right + 1 : bounds.left < viewport.left - 1;
+      });
+      const target = arrow === next ? clipped[0] : clipped.at(-1);
+      if (target) revealTab(target);
     });
   }
   list.addEventListener('scroll', updateArrows, { passive: true });
   activate(0);
   rail.hidden = false;
-  const observer = new ResizeObserver(updateArrows);
+  const observer = new ResizeObserver(() => {
+    updateArrows();
+    const selected = list.querySelector('[aria-selected="true"][data-clipped]');
+    if (selected) revealTab(selected);
+  });
   observer.observe(rail);
   tabs.forEach(tab => observer.observe(tab));
   updateArrows();

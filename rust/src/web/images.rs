@@ -1198,7 +1198,7 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
 <h3 id="catalog-heading-{code}">{title}</h3>
 <div class="table-region catalog-table"><table class="catalog-versions" data-catalog-versions="{code}" aria-labelledby="catalog-heading-{code}">
 <thead><tr><th scope="col">Version</th><th scope="col">Intel / AMD<br><small>amd64</small></th>
-<th scope="col">ARM 64 bits<br><small>arm64</small></th></tr></thead>"#,
+<th scope="col">ARM<br><small>arm64</small></th></tr></thead>"#,
         )?;
         if row.is_none() {
             html.push_str(r#"<tbody><tr><td colspan="3"><span class="record-meta">Aucune version disponible</span></td></tr>"#);

@@ -1065,19 +1065,22 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
   gap: var(--space-1);
   overflow-x: auto;
   overscroll-behavior-inline: contain;
+  scroll-snap-type: x mandatory;
   scrollbar-width: none;
 }
 .catalog-tab-list::-webkit-scrollbar { display: none; }
 .catalog-tab {
   flex: none;
+  scroll-snap-align: start;
   border: 1px solid var(--line);
   border-block-start: 2px solid var(--line);
   border-block-end: 0;
   border-radius: var(--radius) var(--radius) 0 0;
   background: var(--nav-surface);
   color: var(--ink);
-  white-space: nowrap;
 }
+.catalog-tab > span { min-width: 0; overflow-wrap: anywhere; }
+.catalog-tab[data-clipped] { opacity: 0; pointer-events: none; }
 .catalog-tab:hover { background: var(--blue-pale); color: var(--ink); }
 .catalog-tab[aria-selected="true"] {
   border-block-start-color: var(--blue);
@@ -1151,9 +1154,13 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 @media (max-width: 560px) {
   .catalog-table :is(th, td) { padding-inline: var(--space-2); }
   .catalog-versions .record-meta, .catalog-version { font-size: .8rem; }
-  .catalog-tab { padding-inline: var(--space-3); }
+  .catalog-tab { gap: var(--space-1); padding-inline: var(--space-2); }
+  .catalog-tab .distro-icon { width: 1.125rem; height: 1.125rem; }
   .catalog-submit button { width: 100%; }
   .catalog-media-form .field { flex-basis: 100%; }
+}
+@media (max-width: 22rem) {
+  .catalog-tab { flex-basis: 100%; }
 }
 .image-card { min-width: 0; padding-block: var(--space-4); }
 .image-card > header {
