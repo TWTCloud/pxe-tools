@@ -15,7 +15,7 @@ pub(super) const STATUS: &str = "/settings/updates/status";
 const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases";
 const PACKAGES: [(&str, &str); 2] = [
     ("pxe-tools", "PXE Tools"),
-    ("pxe-tools-ansible", "Module Ansible"),
+    (apt_updates::ANSIBLE, "Module Ansible"),
 ];
 
 pub(super) fn serve(
@@ -53,6 +53,7 @@ pub(super) fn serve(
             let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
             if !state.phase.pending() && (value == "check" || now - state.checked_at >= 6 * 3600) {
                 state.phase = Phase::Queued;
+                state.install_module = false;
                 state.step = None;
                 state.progress = None;
                 super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
@@ -66,6 +67,7 @@ pub(super) fn serve(
             if key == "action" && action == "install" && plan_key == "plan" =>
         {
             if state.phase.pending()
+                || state.install_module
                 || state.candidates.is_empty()
                 || plan.as_ref() != serde_json::to_string(&state.candidates)?
             {
@@ -78,6 +80,28 @@ pub(super) fn serve(
                 ));
             }
             state.phase = Phase::InstallQueued;
+            state.step = None;
+            state.progress = None;
+            super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+            tx.commit()?;
+            if wants_json {
+                return status(StatusCode::OK, &state);
+            }
+        }
+        [(key, action)] if key == "action" && action == "install-ansible" => {
+            if state.phase.pending() {
+                return if wants_json {
+                    status(StatusCode::CONFLICT, &state)
+                } else {
+                    Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
+                };
+            }
+            if apt_updates::module_installed() {
+                return Ok(redirect(StatusCode::SEE_OTHER, super::ansible_settings::ROUTE));
+            }
+            state.phase = Phase::InstallQueued;
+            state.install_module = true;
+            state.candidates.clear();
             state.step = None;
             state.progress = None;
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
@@ -165,7 +189,7 @@ fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
         code,
         json!({
             "phase": state.phase,
-            "available": !state.candidates.is_empty(),
+            "available": !state.install_module && !state.candidates.is_empty(),
             "message": message(state),
             "progress": progress(state),
             "stage": stage(state),
@@ -179,6 +203,17 @@ fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
 }
 
 fn message(state: &State) -> &'static str {
+    if state.install_module {
+        match state.phase {
+            Phase::InstallQueued => return "Préparation de l’installation du module Ansible…",
+            Phase::Installed => return "Le module Ansible est installé.",
+            Phase::Unavailable => return "Le module Ansible est introuvable dans le dépôt APT signé de PXE Tools.",
+            Phase::Failed if matches!(state.step, None | Some(Step::Verify)) => {
+                return "Impossible de préparer l’installation du module Ansible.";
+            }
+            _ => {}
+        }
+    }
     match state.phase {
         Phase::Idle => "Recherchez les nouvelles versions pour cette instance.",
         Phase::Queued | Phase::Checking => "Recherche des mises à jour…",
@@ -217,8 +252,9 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
     let mut html = format!(
         r#"<section class="panel update-center" aria-labelledby="update-heading" data-update-phase="{}">
 <header class="update-status">
-<div class="update-header"><h2 id="update-heading">PXE Tools</h2><a data-update-notes href=""#,
+<div class="update-header"><h2 id="update-heading">{}</h2><a data-update-notes href=""#,
         phase.trim_matches('"'),
+        if state.install_module { "Module Ansible" } else { "PXE Tools" },
     );
     escape(&mut html, &release_notes(state, &installed));
     write!(
@@ -295,7 +331,7 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
 <input type="hidden" name="action" value="check"><button class="button--quiet"{disabled}>Vérifier les mises à jour</button></form>
 <form method="post" action="{ROUTE}" data-update-action="install"{}>
 <input type="hidden" name="action" value="install"><input type="hidden" name="plan" value=""#,
-        if state.candidates.is_empty() {
+        if state.install_module || state.candidates.is_empty() {
             " hidden"
         } else {
             ""
@@ -332,6 +368,9 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
             html,
             r#"<noscript><p class="update-diagnostic"><a href="{ROUTE}">Recharger la page pour consulter le résultat</a></p></noscript>"#
         )?;
+    }
+    if state.install_module {
+        write!(html, r#"<p><a href="{}">Ouvrir les paramètres du module Ansible</a></p>"#, super::ansible_settings::ROUTE)?;
     }
     html.push_str("</section>");
     Ok(ui::page(ui::ConsoleSection::Updates, "Mises à jour", &html))
