@@ -945,7 +945,7 @@ fn managed_images(
         let title = format!("{title} {version}");
         write!(
             html,
-            r#"<article class="panel image-card" data-image-id="{id}" data-state="{state}">"#,
+            r#"<article class="panel image-card" id="image-{id}" data-image-id="{id}" data-state="{state}">"#,
         )?;
         image_header(&mut html, &distro, &title, architecture(&arch), tone, status_label)?;
         html.push_str(r#"<div data-image-details>"#);
@@ -995,7 +995,20 @@ fn managed_images(
             } else if !busy {
                 write!(
                     html,
-                    r#"<details class="image-delete"><summary>Supprimer…</summary><form method="post" action="{ROUTE}/{id}"><p>Supprimer cette image et ses fichiers locaux&nbsp;?</p><button class="button--danger" name="_method" value="DELETE">Confirmer la suppression</button></form></details>"#
+                    r##"<a class="button button--quiet image-delete-trigger" href="#delete-image-{id}" aria-haspopup="dialog" data-image-delete-open>Supprimer…</a>
+<dialog class="image-delete-dialog" id="delete-image-{id}" aria-labelledby="delete-image-{id}-title" aria-describedby="delete-image-{id}-description">
+<form method="post" action="{ROUTE}/{id}">
+<div class="image-delete-content"><h2 id="delete-image-{id}-title">Supprimer l’image&nbsp;?</h2>
+<p id="delete-image-{id}-description"><strong>"##
+                )?;
+                escape(&mut html, &title);
+                write!(
+                    html,
+                    r##"</strong> et ses fichiers locaux seront supprimés.</p></div>
+<footer class="image-delete-actions">
+<a class="button button--quiet" href="#image-{id}" data-image-delete-close autofocus>Annuler</a>
+<button type="submit" class="button--danger" name="_method" value="DELETE">Supprimer l’image</button>
+</footer></form></dialog>"##
                 )?;
             }
             html.push_str("</div>");
@@ -1185,7 +1198,7 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
 <h3 id="catalog-heading-{code}">{title}</h3>
 <div class="table-region catalog-table"><table class="catalog-versions" data-catalog-versions="{code}" aria-labelledby="catalog-heading-{code}">
 <thead><tr><th scope="col">Version</th><th scope="col">Intel / AMD<br><small>amd64</small></th>
-<th scope="col">ARM 64 bits<br><small>arm64</small></th></tr></thead>"#,
+<th scope="col">ARM<br><small>arm64</small></th></tr></thead>"#,
         )?;
         if row.is_none() {
             html.push_str(r#"<tbody><tr><td colspan="3"><span class="record-meta">Aucune version disponible</span></td></tr>"#);
