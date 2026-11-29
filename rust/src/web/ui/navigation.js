@@ -718,6 +718,28 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
+  if (!document.querySelector('[data-image-progress]')) return;
+
+  document.addEventListener('click', event => {
+    const link = event.target.closest('[data-image-delete-open], [data-image-delete-close]');
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+
+    if (link.hasAttribute('data-image-delete-open')) {
+      const dialog = document.getElementById(link.hash.slice(1));
+      if (typeof dialog?.showModal !== 'function') return;
+      event.preventDefault();
+      link.focus({ preventScroll: true });
+      dialog.showModal();
+    } else {
+      const dialog = link.closest('dialog[open]');
+      if (!dialog) return;
+      event.preventDefault();
+      dialog.close();
+    }
+  });
+})();
+
+(() => {
   let section = document.querySelector('[data-image-progress]');
   const active = '[data-state="pending"], [data-state="downloading"], [data-state="deleting"]';
   if (!section?.querySelector(active)) return;

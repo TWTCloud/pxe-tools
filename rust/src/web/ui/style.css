@@ -904,7 +904,7 @@ a.settings-task-row:focus-visible { outline-offset: -2px; }
 .account-row + .account-row { border-block-start: 1px solid var(--line); }
 .account-identity { display: grid; gap: var(--space-1); }
 .account-identity .muted { font-size: .875rem; }
-.account-dialog {
+:is(.account-dialog, .image-delete-dialog) {
   width: min(44rem, calc(100% - var(--space-5)));
   max-block-size: min(49rem, calc(100dvh - var(--space-5)));
   padding: 0;
@@ -915,14 +915,14 @@ a.settings-task-row:focus-visible { outline-offset: -2px; }
   color: var(--ink);
   box-shadow: 0 16px 52px rgb(var(--shadow-ink) / .24);
 }
-.account-dialog::backdrop { background: var(--drawer-backdrop); }
-body:has(.account-dialog[open]) { overflow: hidden; }
+:is(.account-dialog, .image-delete-dialog)::backdrop { background: var(--drawer-backdrop); }
+body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 .account-dialog > form {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   max-block-size: inherit;
 }
-.account-dialog-header, .account-dialog-body, .account-dialog-actions {
+.account-dialog-header, .account-dialog-body, .account-dialog-actions, .image-delete-content, .image-delete-actions {
   padding: var(--space-4) clamp(var(--space-4), 4vw, var(--space-5));
 }
 .account-dialog-header { border-block-end: 1px solid var(--line); }
@@ -937,14 +937,14 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   color: var(--danger);
   font-size: .875rem;
 }
-.account-dialog-actions {
+:is(.account-dialog-actions, .image-delete-actions) {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
   border-block-start: 1px solid var(--line);
 }
-.account-dialog:target:not([open]) {
+:is(.account-dialog, .image-delete-dialog):target:not([open]) {
   position: static;
   display: block;
   width: min(100%, 44rem);
@@ -1196,18 +1196,12 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   transform: translate(-13.4%, -33.168%);
 }
 .image-protection { flex-basis: 100%; max-width: 66ch; margin: 0; }
-.image-delete { max-width: 100%; margin: 0; padding: 0; border-color: var(--control-border); }
-.image-delete > summary {
-  min-height: calc(var(--control-height) - 2px);
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-2) var(--space-4);
-  border-radius: var(--radius);
-  font-size: .9375rem;
-}
-.image-delete > summary:hover { background: var(--canvas); }
-.image-delete > form { padding: var(--space-3); border-block-start: 1px solid var(--line); }
-.image-delete > form p { margin: 0 0 var(--space-3); }
+.image-delete-dialog { width: min(25rem, calc(100% - var(--space-5))); overflow: auto; }
+.image-delete-dialog:not([open], :target) { display: none; }
+.image-delete-dialog:target:not([open]) { flex-basis: 100%; width: min(100%, 25rem); margin: 0; }
+.image-delete-content h2 { margin: 0; font-size: 1.2rem; }
+.image-delete-content p { margin: var(--space-2) 0 0; overflow-wrap: anywhere; text-wrap: balance; }
+.image-delete-content strong { display: inline-block; max-inline-size: 100%; }
 .image-progress { display: flex; align-items: center; gap: var(--space-2); font-variant-numeric: tabular-nums; }
 .image-progress { margin-top: var(--space-3); }
 .image-progress progress { flex: 1; min-width: 0; max-width: 24rem; accent-color: var(--blue); }
@@ -1656,7 +1650,7 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet {
     grid-template-columns: minmax(0, 1fr);
   }
   .image-heading-actions { display: grid; }
-  .image-heading-actions > :is(.button, button), .image-actions button { width: 100%; }
+  .image-heading-actions > :is(.button, button), .image-actions > .form-actions button, .image-delete-trigger { width: 100%; }
   .image-card > header { grid-template-columns: minmax(0, 1fr); }
   .image-card-status { justify-self: start; margin-inline-start: calc(1.75rem + var(--space-2)); }
   .catalog-submit { position: static; }
