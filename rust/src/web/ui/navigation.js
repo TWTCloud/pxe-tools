@@ -953,3 +953,15 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   preset.addEventListener('change', update);
   update();
 }
+
+for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
+  const disk = preset.form.querySelector('[data-winpe-disk]');
+  const update = () => {
+    const stock = preset.selectedOptions[0].hasAttribute('data-winpe-stock');
+    disk.hidden = !stock;
+    disk.disabled = !stock;
+    for (const input of disk.elements ?? disk.querySelectorAll('select, input')) input.required = stock;
+  };
+  preset.addEventListener('change', update);
+  update();
+}

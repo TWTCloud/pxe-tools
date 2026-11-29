@@ -82,7 +82,7 @@ pub(super) fn form(
 <a class="button" href="/settings/images/media?kind=windows-iso">Ouvrir les images Windows</a></section>"#.into());
         }
         html.push_str(r#"<div class="field"><label for="preset-version">Édition Windows</label><select id="preset-version" name="version" required><option value="">Choisir une édition</option>"#);
-        editions.write_options(&mut html, version)?;
+        editions.write_options(&mut html, version, false)?;
         html.push_str(r#"</select><small>L’édition et le scénario d’installation sont définis par le média WinPE préparé.</small></div>"#);
     } else {
         html.push_str(r#"<div class="field"><label for="preset-version">Version du système</label><input id="preset-version" name="version" maxlength="24" placeholder="Toutes les versions compatibles" value=""#);

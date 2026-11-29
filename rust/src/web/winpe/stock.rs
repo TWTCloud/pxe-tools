@@ -10,8 +10,8 @@ pub(super) struct Media {
     arch: String,
     pub(super) editions: Vec<Image>,
     pub(super) install_image: String,
-    install_sha256: String,
-    install_size: u64,
+    pub(super) install_sha256: String,
+    pub(super) install_size: u64,
     boot_sha256: String,
     boot_size: u64,
     wimboot_size: u64,
@@ -25,7 +25,7 @@ pub(super) struct Image {
 }
 
 impl Media {
-    fn read(root: &Path, identifier: &str) -> Option<Self> {
+    pub(super) fn read(root: &Path, identifier: &str) -> Option<Self> {
         if !digest(identifier) {
             return None;
         }
@@ -89,3 +89,39 @@ pub(super) fn collection(root: &Path) -> Vec<Media> {
         .take(32)
         .collect()
 }
+
+pub(super) fn installer(
+    root: &Path,
+    edition: &str,
+    serial: &str,
+    server: std::net::Ipv4Addr,
+    port: u16,
+) -> Option<String> {
+    if !(1..=128).contains(&serial.len())
+        || !serial
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        return None;
+    }
+    let (digest, index) = crate::deployment_model::windows_iso_edition(edition)?;
+    let media = Media::read(root, digest)?;
+    if !media.editions.iter().any(|image| image.index == index) {
+        return None;
+    }
+    let origin = super::origin(server, port);
+    let media_url = format!("{origin}{STOCK}{digest}/{}", media.install_image);
+    Some(
+        include_str!("../../../../tools/windows-pxe/start.cmd")
+            .replace("@MEDIA_URL@", &media_url)
+            .replace("@MEDIA_SIZE@", &media.install_size.to_string())
+            .replace("@MEDIA_SHA256@", &media.install_sha256)
+            .replace("@IMAGE_INDEX@", &index.to_string())
+            .replace("@IMAGE_NAME@", &media.install_image)
+            .replace("@DISK_SERIAL@", serial)
+            .replace("@DISK_MINIMUM@", "64000000000")
+            .replace("\n", "\r\n"),
+    )
+}
+
+use super::STOCK;

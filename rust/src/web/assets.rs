@@ -43,6 +43,13 @@ impl Assets {
         &self.root
     }
 
+    pub(super) async fn windows_helper(&self, headers: &HeaderMap, head: bool) -> Reply {
+        self.serve_file(
+            &self.root.join("static-bin"), Path::new(super::winpe::HELPER),
+            "application/octet-stream", headers, head,
+        ).await.unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not found\n"))
+    }
+
     pub(super) async fn serve_rhel(
         &self,
         route: &str,

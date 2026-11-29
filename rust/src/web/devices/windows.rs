@@ -7,7 +7,7 @@ use crate::{
         admin::escape,
         setup::redirect,
         ui::{page, ConsoleSection},
-        winpe::Editions,
+        winpe::{BootEdition, Editions},
         ErrorBox, Reply,
     },
 };
@@ -30,6 +30,54 @@ struct Binding {
     edition: String,
     #[serde(default)]
     served: bool,
+    #[serde(default)]
+    plan: Option<StockPlan>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StockPlan {
+    serial: String,
+    key: String,
+    expires: i64,
+}
+
+fn disks(device: &Device) -> impl Iterator<Item = (String, String)> {
+    device.disks().filter_map(|(path, serial, identity)| {
+        (identity["kind"] == "serial"
+            && (1..=128).contains(&serial.len())
+            && serial
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)))
+        .then_some((path, serial))
+    })
+}
+
+pub(in crate::web) fn launcher(
+    db: &Connection,
+    key: &str,
+    peer: IpAddr,
+) -> Result<Option<(String, String)>, ErrorBox> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(None);
+    };
+    let Some(plan) = binding
+        .plan
+        .filter(|plan| plan.key == key && plan.expires >= crate::now())
+    else {
+        return Ok(None);
+    };
+    if !binding.served || peer != IpAddr::V4(binding.client) {
+        return Ok(None);
+    }
+    let Some(device) = Device::get(db, binding.device)? else {
+        return Ok(None);
+    };
+    Ok((target(&device, Some(binding.client))
+        .is_some_and(|(_, current)| current == binding.boot_mac)
+        && schedule_allowed(db, binding.device, &device, None)?
+        && crate::boot_networks::contains_client(db, binding.client)?
+        && disks(&device).any(|(_, serial)| serial == plan.serial))
+    .then_some((binding.edition, plan.serial)))
 }
 
 pub(in crate::web) fn route(path: &str) -> Option<i64> {
@@ -60,7 +108,7 @@ pub(in crate::web) fn selected(
     peer: IpAddr,
     mac: Option<&str>,
     head: bool,
-) -> Result<Option<String>, ErrorBox> {
+) -> Result<Option<BootEdition>, ErrorBox> {
     let Ok(mut binding) = serde_json::from_str::<Binding>(raw) else {
         return Ok(None);
     };
@@ -81,6 +129,19 @@ pub(in crate::web) fn selected(
     {
         return Ok(None);
     }
+    let selection = if deployment_model::windows_iso_edition(&binding.edition).is_some() {
+        let Some(plan) = binding.plan.as_ref().filter(|plan| {
+            plan.expires >= crate::now() && disks(&device).any(|(_, serial)| serial == plan.serial)
+        }) else {
+            return Ok(None);
+        };
+        BootEdition::Stock {
+            edition: binding.edition.clone(),
+            key: plan.key.clone(),
+        }
+    } else {
+        BootEdition::Imported(binding.edition.clone())
+    };
     if !head {
         binding.served = true;
         crate::web::onboarding::store(db, BINDING, &serde_json::to_string(&binding)?)?;
@@ -93,7 +154,7 @@ pub(in crate::web) fn selected(
             None,
         )?;
     }
-    Ok(Some(binding.edition))
+    Ok(Some(selection))
 }
 
 fn render(id: i64, content: &str, status: StatusCode) -> Reply {
@@ -120,26 +181,32 @@ pub(in crate::web) fn serve(
     };
     let missing = || render(id, "<p>Cible introuvable.</p>", StatusCode::NOT_FOUND);
     if let Some(form) = input {
-        let mut fields = form_urlencoded::parse(form);
-        let selection = match (fields.next(), fields.next()) {
-            (Some((key, value)), None) if key == "preset" && value == "clear" => None,
-            (Some((key, value)), None) if key == "preset" => match value.parse::<i64>() {
-                Ok(value) if value > 0 => Some(value),
-                _ => {
-                    return Ok(render(
-                        id,
-                        "<p>Modèle Windows invalide.</p>",
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                    ))
-                }
-            },
-            _ => {
-                return Ok(render(
-                    id,
-                    "<p>Modèle Windows invalide.</p>",
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                ))
+        let invalid = || {
+            render(
+                id,
+                "<p>Vérifiez le modèle, le disque et la confirmation d’effacement.</p>",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+        };
+        let (mut preset, mut disk, mut confirm) = (None, None, None);
+        for (key, value) in form_urlencoded::parse(form) {
+            let slot = match key.as_ref() {
+                "preset" => &mut preset,
+                "disk" => &mut disk,
+                "confirm" => &mut confirm,
+                _ => return Ok(invalid()),
+            };
+            if slot.replace(value).is_some() {
+                return Ok(invalid());
             }
+        }
+        let selection = match preset.as_deref() {
+            Some("clear") if disk.is_none() && confirm.is_none() => None,
+            Some(value) => match value.parse::<i64>() {
+                Ok(value) if value > 0 => Some(value),
+                _ => return Ok(invalid()),
+            },
+            None => return Ok(invalid()),
         };
         let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -171,12 +238,30 @@ pub(in crate::web) fn serve(
                     StatusCode::CONFLICT,
                 ));
             };
+            let plan = if deployment_model::windows_iso_edition(&edition).is_some() {
+                let Some((_, serial)) = disks(&device).find(|(path, serial)| {
+                    disk.as_deref() == Some(format!("{path}:{serial}").as_str())
+                }) else {
+                    return Ok(invalid());
+                };
+                if confirm.as_deref() != Some("yes") {
+                    return Ok(invalid());
+                }
+                Some(StockPlan {
+                    serial,
+                    key: crate::random_token()?,
+                    expires: crate::now() + 3600,
+                })
+            } else {
+                None
+            };
             let binding = Binding {
                 device: id,
                 boot_mac,
                 client,
                 edition,
                 served: false,
+                plan,
             };
             crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
         } else if current.is_some_and(|binding| binding.device == id) {
@@ -227,7 +312,16 @@ pub(in crate::web) fn serve(
     while let Some(row) = rows.next()? {
         let edition: String = row.get(2)?;
         if editions.contains(&edition) {
-            write!(options, r#"<option value="{}">"#, row.get::<_, i64>(0)?)?;
+            let stock = if deployment_model::windows_iso_edition(&edition).is_some() {
+                " data-winpe-stock"
+            } else {
+                ""
+            };
+            write!(
+                options,
+                r#"<option value="{}"{stock}>"#,
+                row.get::<_, i64>(0)?
+            )?;
             escape(&mut options, &row.get::<_, String>(1)?);
             options.push_str("</option>");
         }
@@ -238,10 +332,21 @@ pub(in crate::web) fn serve(
         write!(
             html,
             r#"<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install/windows">
-<label>Modèle d’installation <select name="preset" required><option value="">Choisir un modèle</option>{options}</select></label>
-<p>Au prochain démarrage iPXE compatible, cette cible recevra le média préparé pour le modèle choisi.</p>
-<button>Affecter le modèle à cette cible</button></form>"#
+<label>Modèle d’installation <select name="preset" required data-winpe-preset><option value="">Choisir un modèle</option>{options}</select></label>
+<fieldset data-winpe-disk><legend>Disque Windows</legend>
+<label>Disque à partitionner <select name="disk"><option value="">Sélectionner un disque</option>"#
         )?;
+        for (path, serial) in disks(&device) {
+            write!(
+                html,
+                r#"<option value="{path}:{serial}">{path} · {serial}</option>"#
+            )?;
+        }
+        html.push_str(r#"</select></label>
+<p>WinPE vérifiera le numéro de série avant d’effacer le disque sélectionné.</p>
+<label><input type="checkbox" name="confirm" value="yes"> Confirmer l’effacement de ce disque</label></fieldset>
+<p>Le média sera proposé au prochain démarrage iPXE compatible. Terminez ensuite la configuration initiale dans Windows.</p>
+<button>Affecter le modèle à cette cible</button></form>"#);
     }
     Ok(render(id, &html, StatusCode::OK))
 }

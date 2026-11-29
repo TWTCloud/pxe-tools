@@ -49,6 +49,7 @@ struct PreparedMedia {
 pub(super) enum BootEdition {
     Legacy,
     Imported(String),
+    Stock { edition: String, key: String },
 }
 
 pub(super) enum Editions {
@@ -169,7 +170,12 @@ impl Editions {
         matches!(self, Self::Imported(_))
     }
 
-    pub(super) fn write_options(&self, html: &mut String, selected: &str) -> std::fmt::Result {
+    pub(super) fn write_options(
+        &self,
+        html: &mut String,
+        selected: &str,
+        legacy_only: bool,
+    ) -> std::fmt::Result {
         if !selected.is_empty() && !self.contains(selected) {
             html.push_str(r#"<option value=""#);
             escape(html, selected);
@@ -179,6 +185,11 @@ impl Editions {
         }
         if let Self::Imported(editions) = self {
             for edition in editions {
+                if legacy_only
+                    && crate::deployment_model::windows_iso_edition(&edition.id).is_some()
+                {
+                    continue;
+                }
                 let checked = if edition.id == selected {
                     " selected"
                 } else {
@@ -218,7 +229,6 @@ impl Editions {
         let raw = super::devices::windows::binding(&tx)?;
         let selected = if !raw.is_empty() {
             super::devices::windows::selected(&tx, self, &raw, peer, mac, head)?
-                .map(BootEdition::Imported)
         } else if matches!(self, Self::Legacy) {
             Some(BootEdition::Legacy)
         } else {
@@ -257,7 +267,13 @@ impl Editions {
         if let Some(form) = form {
             let mut fields = form_urlencoded::parse(form);
             let id = match (fields.next(), fields.next()) {
-                (Some((key, id)), None) if key == "edition" && self.contains(&id) => id,
+                (Some((key, id)), None)
+                    if key == "edition"
+                        && self.contains(&id)
+                        && crate::deployment_model::windows_iso_edition(&id).is_none() =>
+                {
+                    id
+                }
                 _ => return Ok(plain(StatusCode::BAD_REQUEST, "Édition Windows invalide\n")),
             };
             let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -278,7 +294,7 @@ impl Editions {
         if !self.contains(&selected) {
             html.push_str(r#"<option value="" selected disabled>Choisir une édition</option>"#);
         }
-        self.write_options(&mut html, &selected)?;
+        self.write_options(&mut html, &selected, true)?;
         html.push_str(r#"</select></label><button>Enregistrer</button></form><p><a href="/settings/images">Images PXE</a></p>"#);
         Ok(page(ConsoleSection::Images, "Installation Windows", &html))
     }
@@ -357,19 +373,6 @@ chain {origin}/boot.ipxe?menu=debian || exit
 
 pub(super) fn script(server: Ipv4Addr, port: u16, edition: Option<&str>) -> Reply {
     let origin = origin(server, port);
-    if let Some((media, index)) = edition.and_then(crate::deployment_model::windows_iso_edition) {
-        return response(format!(
-            r#"#!ipxe
-iseq ${{platform}} efi || exit
-iseq ${{buildarch}} x86_64 || exit
-set base {origin}{STOCK}{media}/
-echo Windows edition {index}
-kernel ${{base}}wimboot || exit
-initrd --name boot.wim ${{base}}boot.wim || exit
-boot
-"#
-        ));
-    }
     let base = match edition {
         Some(id) => format!("{origin}{PREFIX}{id}/"),
         None => format!("{origin}{PREFIX}"),
@@ -391,6 +394,56 @@ exit
     ))
 }
 
+pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
+pub(super) const HELPER: &str = "pxe-winpe.exe";
+
+pub(super) fn stock_script(server: Ipv4Addr, port: u16, edition: &str, key: &str) -> Reply {
+    let Some((media, index)) = crate::deployment_model::windows_iso_edition(edition) else {
+        return plain(StatusCode::NOT_FOUND, "Not found\n");
+    };
+    let origin = origin(server, port);
+    response(format!(
+        r#"#!ipxe
+iseq ${{platform}} efi || exit
+iseq ${{buildarch}} x86_64 || exit
+set base {origin}{STOCK}{media}/
+set launcher {origin}{LAUNCHER}{key}/
+echo Windows edition {index}
+kernel ${{base}}wimboot || exit
+initrd --name boot.wim ${{base}}boot.wim || exit
+initrd --name winpeshl.ini ${{launcher}}winpeshl.ini || exit
+initrd --name pxe-start.cmd ${{launcher}}pxe-start.cmd || exit
+initrd --name {HELPER} ${{launcher}}{HELPER} || exit
+boot
+"#
+    ))
+}
+
+pub(super) fn installer(
+    config: &Path,
+    root: &Path,
+    key: &str,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    port: u16,
+) -> Result<Option<String>, ErrorBox> {
+    if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let Some(database) = configured_database(config) else {
+        return Ok(None);
+    };
+    let connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let Some((edition, serial)) = super::devices::windows::launcher(&connection, key, peer)? else {
+        return Ok(None);
+    };
+    Ok(stock::installer(root, &edition, &serial, server, port))
+}
+
+pub(super) fn startup_settings() -> String {
+    include_str!("../../../tools/windows-pxe/winpeshl.ini").replace('\n', "\r\n")
+}
+
 fn origin(server: Ipv4Addr, port: u16) -> String {
     if port == 80 {
         format!("http://{server}")
@@ -399,7 +452,7 @@ fn origin(server: Ipv4Addr, port: u16) -> String {
     }
 }
 
-fn response(body: String) -> Reply {
+pub(super) fn response(body: String) -> Reply {
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "text/plain; charset=utf-8")

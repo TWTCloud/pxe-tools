@@ -1,0 +1,293 @@
+/* SPDX-License-Identifier: LGPL-3.0-only */
+/* WinPE operations that do not require PowerShell or any optional WinPE component. */
+
+#define WIN32_LEAN_AND_MEAN
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0603
+#endif
+
+#include <windows.h>
+#include <winioctl.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+
+static int serial_character(unsigned int value)
+{
+    return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
+           (value >= '0' && value <= '9') || value == '.' || value == '_' || value == '-';
+}
+
+static unsigned int upper_ascii(unsigned int value)
+{
+    if (value >= 'a' && value <= 'z')
+        return value - 'a' + 'A';
+    return value;
+}
+
+static int serial_matches(const char *detected, size_t length, const wchar_t *expected)
+{
+    const char *end = memchr(detected, '\0', length);
+    if (end == NULL)
+        return 0;
+    while (detected < end && *detected == ' ')
+        ++detected;
+    while (detected < end && end[-1] == ' ')
+        --end;
+    if ((size_t)(end - detected) != wcslen(expected))
+        return 0;
+    for (; detected < end; ++detected, ++expected) {
+        if (upper_ascii((unsigned char)*detected) != upper_ascii(*expected))
+            return 0;
+    }
+    return 1;
+}
+
+static int locate_disk(const wchar_t *expected, uint64_t minimum)
+{
+    size_t length = wcslen(expected);
+    if (length == 0 || length > 128)
+        return 1;
+    for (size_t index = 0; index < length; ++index) {
+        if (!serial_character(expected[index]))
+            return 1;
+    }
+
+    int found = -1;
+    for (unsigned int number = 0; number < 256; ++number) {
+        wchar_t path[64];
+        swprintf(path, sizeof(path) / sizeof(*path), L"\\\\.\\PhysicalDrive%u", number);
+        HANDLE disk = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (disk == INVALID_HANDLE_VALUE)
+            continue;
+        union {
+            STORAGE_DEVICE_DESCRIPTOR descriptor;
+            unsigned char bytes[4096];
+        } result = {0};
+        STORAGE_PROPERTY_QUERY query = { StorageDeviceProperty, PropertyStandardQuery, {0} };
+        DWORD size = 0;
+        BOOL queried = DeviceIoControl(disk, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
+                                     result.bytes, sizeof(result.bytes), &size, NULL);
+        DWORD offset = result.descriptor.SerialNumberOffset;
+        if (queried && size >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) &&
+            offset >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) && offset < size &&
+            serial_matches((const char *)result.bytes + offset, size - offset, expected)) {
+            DWORD unused = 0;
+            BOOL writable = !result.descriptor.RemovableMedia &&
+                            DeviceIoControl(disk, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0, &unused, NULL);
+            GET_LENGTH_INFORMATION capacity;
+            BOOL large_enough = DeviceIoControl(disk, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &capacity,
+                                                sizeof(capacity), &unused, NULL) &&
+                                unused == sizeof(capacity) && capacity.Length.QuadPart > 0 &&
+                                (uint64_t)capacity.Length.QuadPart >= minimum;
+            CloseHandle(disk);
+            if (found >= 0 || !writable || !large_enough)
+                return 1;
+            found = (int)number;
+        } else {
+            CloseHandle(disk);
+        }
+    }
+    if (found < 0)
+        return 1;
+    printf("%d\n", found);
+    return 0;
+}
+
+static int volume_on_disk(wchar_t drive, unsigned int disk_number)
+{
+    if (drive != L'S' && drive != L'W')
+        return 1;
+    wchar_t volume[] = L"\\\\.\\S:";
+    volume[4] = drive;
+    HANDLE handle = CreateFileW(volume, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (handle == INVALID_HANDLE_VALUE)
+        return 1;
+    VOLUME_DISK_EXTENTS extents;
+    DWORD size = 0;
+    BOOL valid = DeviceIoControl(handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0,
+                                 &extents, sizeof(extents), &size, NULL);
+    CloseHandle(handle);
+    return valid && size == sizeof(extents) && extents.NumberOfDiskExtents == 1 &&
+           extents.Extents[0].DiskNumber == disk_number ? 0 : 1;
+}
+
+static int parse_size(const wchar_t *input, uint64_t *value)
+{
+    *value = 0;
+    size_t digits = wcslen(input);
+    if (digits == 0 || digits > 11)
+        return 0;
+    for (; *input; ++input) {
+        if (*input < L'0' || *input > L'9')
+            return 0;
+        *value = *value * 10 + (uint64_t)(*input - L'0');
+    }
+    return *value > 0 && *value <= UINT64_C(68719476736);
+}
+
+static int parse_sha(const wchar_t *input, unsigned char expected[32])
+{
+    if (wcslen(input) != 64)
+        return 0;
+    for (size_t index = 0; index < 64; ++index) {
+        if (index % 2 == 0)
+            expected[index / 2] = 0;
+        wchar_t character = input[index];
+        unsigned int digit;
+        if (character >= L'0' && character <= L'9')
+            digit = character - L'0';
+        else if (character >= L'a' && character <= L'f')
+            digit = character - L'a' + 10;
+        else
+            return 0;
+        expected[index / 2] = (unsigned char)(expected[index / 2] * 16 + digit);
+    }
+    return 1;
+}
+
+static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destination,
+                    const unsigned char *expected)
+{
+    HINTERNET session = NULL, connection = NULL, request = NULL;
+    BCRYPT_ALG_HANDLE algorithm = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    wchar_t target[MAX_PATH] = L"";
+    wchar_t host[256], resource[2048];
+    unsigned char buffer[65536], checksum[32];
+    DWORD status = 0, status_size = sizeof(status);
+    int created = 0, success = 0;
+
+    URL_COMPONENTS components = {0};
+    components.dwStructSize = sizeof(components);
+    components.dwSchemeLength = (DWORD)-1;
+    components.dwHostNameLength = (DWORD)-1;
+    components.dwUserNameLength = (DWORD)-1;
+    components.dwPasswordLength = (DWORD)-1;
+    components.dwUrlPathLength = (DWORD)-1;
+    components.dwExtraInfoLength = (DWORD)-1;
+    if (!WinHttpCrackUrl(url, 0, 0, &components) ||
+        (components.nScheme != INTERNET_SCHEME_HTTP && components.nScheme != INTERNET_SCHEME_HTTPS) ||
+        components.dwUserNameLength != 0 || components.dwPasswordLength != 0 ||
+        components.dwHostNameLength == 0 || components.dwHostNameLength >= ARRAYSIZE(host) ||
+        components.dwUrlPathLength == 0 || components.dwUrlPathLength >= ARRAYSIZE(resource) ||
+        components.dwExtraInfoLength != 0)
+        return 1;
+
+    wmemcpy(host, components.lpszHostName, components.dwHostNameLength);
+    host[components.dwHostNameLength] = 0;
+    wmemcpy(resource, components.lpszUrlPath, components.dwUrlPathLength);
+    resource[components.dwUrlPathLength] = 0;
+
+    session = WinHttpOpen(L"PXE Tools WinPE", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+    if (!session || !WinHttpSetTimeouts(session, 10000, 10000, 15000, 60000))
+        goto finish;
+    connection = WinHttpConnect(session, host, components.nPort, 0);
+    if (!connection)
+        goto finish;
+    request = WinHttpOpenRequest(connection, destination ? L"GET" : L"HEAD", resource,
+                                  NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                  components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!request || !WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)) ||
+        !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request, NULL) ||
+        !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             NULL, &status, &status_size, WINHTTP_NO_HEADER_INDEX) || status != HTTP_STATUS_OK)
+        goto finish;
+    wchar_t length[32];
+    DWORD length_size = sizeof(length);
+    uint64_t announced;
+    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, NULL, length, &length_size,
+                             WINHTTP_NO_HEADER_INDEX) || !parse_size(length, &announced) || announced != size)
+        goto finish;
+    if (!destination) {
+        success = 1;
+        goto finish;
+    }
+
+    if (wcslen(destination) + 5 >= ARRAYSIZE(target))
+        goto finish;
+    swprintf(target, ARRAYSIZE(target), L"%ls.part", destination);
+    file = CreateFileW(target, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        goto finish;
+    created = 1;
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
+        BCryptCreateHash(algorithm, &hash, NULL, 0, NULL, 0, 0) < 0)
+        goto finish;
+
+    uint64_t received = 0;
+    while (received < size) {
+        DWORD chunk = 0, written = 0;
+        if (!WinHttpReadData(request, buffer, sizeof(buffer), &chunk) || chunk == 0 ||
+            chunk > size - received || BCryptHashData(hash, buffer, chunk, 0) < 0 ||
+            !WriteFile(file, buffer, chunk, &written, NULL) || written != chunk)
+            goto finish;
+        received += chunk;
+    }
+    DWORD extra = 0;
+    if (!WinHttpReadData(request, buffer, 1, &extra) || extra ||
+        BCryptFinishHash(hash, checksum, sizeof(checksum), 0) < 0 ||
+        memcmp(checksum, expected, sizeof(checksum)) != 0 || !FlushFileBuffers(file))
+        goto finish;
+    BOOL closed = CloseHandle(file);
+    file = INVALID_HANDLE_VALUE;
+    if (!closed)
+        goto finish;
+    if (!MoveFileExW(target, destination, MOVEFILE_WRITE_THROUGH))
+        goto finish;
+    created = 0;
+    success = 1;
+
+finish:
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file);
+    if (created)
+        DeleteFileW(target);
+    if (hash)
+        BCryptDestroyHash(hash);
+    if (algorithm)
+        BCryptCloseAlgorithmProvider(algorithm, 0);
+    if (request)
+        WinHttpCloseHandle(request);
+    if (connection)
+        WinHttpCloseHandle(connection);
+    if (session)
+        WinHttpCloseHandle(session);
+    return success ? 0 : 1;
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+    if (argc == 4 && wcscmp(argv[1], L"locate") == 0) {
+        uint64_t minimum;
+        return parse_size(argv[3], &minimum) ? locate_disk(argv[2], minimum) : 1;
+    }
+    if (argc == 4 && wcscmp(argv[1], L"volume") == 0 && wcslen(argv[2]) == 1) {
+        unsigned int number = 0;
+        if (argv[3][0] == 0 || wcslen(argv[3]) > 3)
+            return 1;
+        for (const wchar_t *digit = argv[3]; *digit; ++digit) {
+            if (*digit < L'0' || *digit > L'9')
+                return 1;
+            number = number * 10 + (unsigned int)(*digit - L'0');
+        }
+        return number < 256 ? volume_on_disk(argv[2][0], number) : 1;
+    }
+    if ((argc == 4 && wcscmp(argv[1], L"probe") == 0) ||
+        (argc == 6 && wcscmp(argv[1], L"download") == 0)) {
+        uint64_t size;
+        unsigned char digest[32];
+        if (!parse_size(argv[3], &size) || (argc == 6 && !parse_sha(argv[5], digest)))
+            return 1;
+        return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, digest);
+    }
+    return 2;
+}

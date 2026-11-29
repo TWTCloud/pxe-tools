@@ -325,16 +325,26 @@ def check_windows_iso_models(public, database, tls, auth, form_headers):
         assert payload['version_full'] == reference
         model = int(location.rsplit('/', 1)[-1])
     mac = '02:00:00:00:45:02'
-    inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT, 'inventory': {'boot_mode': 'UEFI'}}
+    serial = 'WINPE-TEST-01'
+    inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT, 'inventory': {'boot_mode': 'UEFI'},
+                 'disks': [{'name': 'vda', 'serial': serial}]}
     with sqlite3.connect(database) as db:
         device = db.execute("""INSERT INTO machines(mac,status,boot_arch,inventory_json)
                                VALUES (?,'discovered','amd64',?) RETURNING id""",
                             (mac, json.dumps(inventory))).fetchone()[0]
     route = f'/admin/inventaire/{device}/install/windows'
-    assert request(route, tls=tls, headers=form_headers, form={'preset': model})[0] == 303
+    assert request(route, tls=tls, headers=form_headers, form={'preset': model})[0] == 422
+    assignment = {'preset': model, 'disk': f'/dev/vda:{serial}', 'confirm': 'yes'}
+    assert request(route, tls=tls, headers=form_headers, form=assignment)[0] == 303
     boot = BOOT + '?' + urlencode({'mac': mac})
     answer = request(boot, source=WINDOWS_CLIENT)[2]
     assert f'/pxe/windows/media/{digest}/'.encode() in answer and b'edition 6' in answer
+    launcher = re.search(rb'(/pxe/windows/start/[a-f0-9]{32}/)', answer)[1].decode()
+    assert request(launcher + 'winpeshl.ini', source=OTHER_CLIENT)[0] == 404
+    assert b'pxe-start.cmd' in request(launcher + 'winpeshl.ini', source=WINDOWS_CLIENT)[2]
+    status, _, script = request(launcher + 'pxe-start.cmd', source=WINDOWS_CLIENT)
+    assert status == 200 and b'/Index:6' in script and serial.encode() in script
+    assert script.index(b' locate ') < script.index(b'echo clean') < script.index(b'/Apply-Image')
     image = f'/pxe/windows/media/{digest}/install.wim'
     assert request(image, source=WINDOWS_CLIENT, headers={'Range': 'bytes=0-2'})[2] == b'Ins'
     assert request(image, source=OTHER_CLIENT)[0] == 404

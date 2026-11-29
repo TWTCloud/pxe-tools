@@ -1301,6 +1301,24 @@ async fn dispatch(
     }
     let winpe = winpe::allowed(site.winpe_client, peer);
     if winpe && readable {
+        if let Some((key, name @ ("pxe-start.cmd" | "winpeshl.ini" | winpe::HELPER))) =
+            path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
+        {
+            let root = site.assets.http_root().to_owned();
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let port = site.http_port;
+            let authorized = task::spawn_blocking(move || winpe::installer(&config, &root, &key, peer, server, port))
+                .await.ok().and_then(Result::ok).flatten();
+            let Some(installer) = authorized else {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
+            };
+            return match name {
+                "pxe-start.cmd" => winpe::response(installer),
+                "winpeshl.ini" => winpe::response(winpe::startup_settings()),
+                _ => site.assets.windows_helper(&parts.headers, parts.method == Method::HEAD).await,
+            };
+        }
         if path == winpe::BOOT {
             let editions = windows_editions(site).await;
             let config = site.database.clone();
@@ -1315,6 +1333,7 @@ async fn dispatch(
             return match selected {
                 Some(winpe::BootEdition::Legacy) => winpe::script(server, site.http_port, None),
                 Some(winpe::BootEdition::Imported(edition)) => winpe::script(server, site.http_port, Some(&edition)),
+                Some(winpe::BootEdition::Stock { edition, key }) => winpe::stock_script(server, site.http_port, &edition, &key),
                 None => plain(
                     StatusCode::CONFLICT,
                     "Choisissez une édition Windows dans la console\n",

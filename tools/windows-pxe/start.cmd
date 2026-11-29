@@ -1,0 +1,60 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "helper=%SystemRoot%\System32\pxe-winpe.exe"
+set "stage=W:\PXE-STAGE"
+set "work=%TEMP%\pxe-install"
+set "disk="
+set "step=verification reseau"
+
+wpeinit.exe
+wpeutil.exe WaitForNetwork
+"%helper%" probe "@MEDIA_URL@" @MEDIA_SIZE@ || goto :failed
+
+set "step=verification du disque"
+if exist S:\ goto :failed
+if exist W:\ goto :failed
+for /f "delims=" %%N in ('"%helper%" locate "@DISK_SERIAL@" @DISK_MINIMUM@') do set "disk=%%N"
+if not defined disk goto :failed
+if exist "%work%" goto :failed
+md "%work%" || goto :failed
+
+set "step=partitionnement"
+> "%work%\disk.txt" (
+  echo select disk %disk%
+  echo clean
+  echo convert gpt
+  echo create partition efi size=260
+  echo format quick fs=fat32 label=SYSTEM
+  echo assign letter=S
+  echo create partition msr size=16
+  echo create partition primary
+  echo format quick fs=ntfs label=Windows
+  echo assign letter=W
+  echo exit
+)
+diskpart.exe /s "%work%\disk.txt" > "%work%\disk.log" || goto :failed
+"%helper%" volume S %disk% || goto :failed
+"%helper%" volume W %disk% || goto :failed
+
+set "step=telechargement de l'image"
+md "%stage%\Scratch" || goto :failed
+"%helper%" download "@MEDIA_URL@" @MEDIA_SIZE@ "%stage%\@IMAGE_NAME@" @MEDIA_SHA256@ || goto :failed
+
+set "step=application de Windows"
+dism.exe /Apply-Image /ImageFile:"%stage%\@IMAGE_NAME@" /Index:@IMAGE_INDEX@ /ApplyDir:W:\ /ScratchDir:"%stage%\Scratch" /LogPath:"%work%\dism.log" || goto :failed
+if not exist W:\Windows\System32\winload.efi goto :failed
+
+set "step=demarrage UEFI"
+W:\Windows\System32\bcdboot.exe W:\Windows /s S: /f UEFI || goto :failed
+if not exist S:\EFI\Boot\bootx64.efi goto :failed
+del /q "%stage%\@IMAGE_NAME@"
+rd "%stage%\Scratch"
+rd "%stage%"
+echo Windows est preinstalle. Le prochain demarrage doit se faire sur le disque.
+wpeutil.exe shutdown
+exit /b 0
+
+:failed
+echo Echec PXE Tools a l'etape %step%.
+echo Les journaux du banc restent dans %work% jusqu'au redemarrage.
+exit /b 1

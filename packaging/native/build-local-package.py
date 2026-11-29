@@ -181,7 +181,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
           architecture: str = 'amd64',
           maintainer: str = 'PXE Tools local test <maintainers@example.invalid>',
           rust_binary: Path | None = None, rust_guided: bool = False,
-          rust_notices: Path | None = None,
+          rust_notices: Path | None = None, windows_helper: Path | None = None,
           upgrade_fixture: bool = False) -> None:
     if package_name not in ('pxe-tools-local-test', 'pxe-tools'):
         raise ValueError('unsupported package name')
@@ -204,6 +204,16 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         if (len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01'
                 or int.from_bytes(header[18:20], 'little') != machine):
             raise ValueError('The Rust binary must be a Linux ELF for the package architecture')
+    if windows_helper is not None:
+        if (not rust_guided or windows_helper.is_symlink() or not windows_helper.is_file()
+                or not 64 <= windows_helper.stat().st_size <= 512 * 1024):
+            raise ValueError('Use the compiled Windows x64 helper with the guided package')
+        with windows_helper.open('rb') as helper:
+            header = helper.read(64)
+            helper.seek(int.from_bytes(header[60:64], 'little'))
+            signature = helper.read(6)
+        if not header.startswith(b'MZ') or signature != b'PE\0\0\x64\x86':
+            raise ValueError('The helper must be a Windows x64 PE executable')
     if not re.fullmatch(r'[^<>\r\n]{1,100} <[A-Za-z0-9._+\-]+@[A-Za-z0-9.\-]+>', maintainer):
         raise ValueError('maintainer must be a single name and email address')
     if not destination.is_absolute() or not destination.parent.is_dir():
@@ -354,6 +364,10 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             for path in folder.glob('*.sh'): path.chmod(0o755)
         for path in (root/'usr/lib/pxe-tools/static-bin').iterdir():
             if path.is_file() and path.suffix != '.md': path.chmod(0o755)
+        if windows_helper is not None:
+            staged_helper = root/'usr/lib/pxe-tools/static-bin/pxe-winpe.exe'
+            shutil.copyfile(windows_helper, staged_helper)
+            staged_helper.chmod(0o644)
         # Normalize only the staging tree, not the checkout. copytree and
         # copy2 preserve source modes regardless of the builder's umask.
         for path in (root, *root.rglob('*')):
@@ -374,8 +388,9 @@ if __name__ == '__main__':
     parser.add_argument('--version',default='0.0.1~local2')
     parser.add_argument('--architecture', choices=GRUB_DEPENDENCIES, default='amd64')
     parser.add_argument('--rust-binary', type=Path, required=True, help='path to the native Rust binary')
+    parser.add_argument('--windows-helper', type=Path, help='compiled Windows x64 WinPE helper')
     parser.add_argument('--rust-guided', action='store_true', help=argparse.SUPPRESS)
     args=parser.parse_args()
     build(args.destination, args.version, architecture=args.architecture, rust_binary=args.rust_binary,
-          rust_guided=True)
+          rust_guided=True, windows_helper=args.windows_helper)
     print('Experimental local package built:',args.destination)
