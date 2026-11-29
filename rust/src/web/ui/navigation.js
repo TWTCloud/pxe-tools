@@ -20,6 +20,24 @@ try {
   }
 } catch { /* Optional state. */ }
 
+const consoleRequestHeader = 'X-PXE-Console-Request';
+let returningToLogin = false;
+
+function reconnectIfNeeded(status, loginRequired) {
+  if (status !== 401 || loginRequired !== '1' || returningToLogin) return;
+  returningToLogin = true;
+  const query = new URLSearchParams({ next: location.pathname + location.search });
+  location.replace('/login?' + query);
+}
+
+async function consoleFetch(input, options) {
+  const headers = new Headers(options?.headers);
+  headers.set(consoleRequestHeader, '1');
+  const response = await fetch(input, { ...options, headers });
+  reconnectIfNeeded(response.status, response.headers.get('X-PXE-Login-Required'));
+  return response;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
 (() => {
   const form = document.querySelector('[data-media-upload]');
@@ -51,6 +69,7 @@ document.addEventListener('DOMContentLoaded', () => {
     upload.open('POST', url);
     upload.setRequestHeader('Content-Type', 'application/octet-stream');
     upload.setRequestHeader('Accept', 'application/json');
+    upload.setRequestHeader(consoleRequestHeader, '1');
     upload.upload.addEventListener('progress', ({lengthComputable, loaded, total}) => {
       if (lengthComputable) {
         progress.value = Math.floor(100 * loaded / total);
@@ -60,6 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
       status.textContent = 'Fichier envoyé. Enregistrement de la tâche…';
     });
     upload.addEventListener('load', () => {
+      reconnectIfNeeded(upload.status, upload.getResponseHeader('X-PXE-Login-Required'));
       if (upload.status === 201) {
         try {
           const {job} = JSON.parse(upload.responseText);
@@ -293,7 +313,7 @@ document.addEventListener('DOMContentLoaded', () => {
       error.hidden = true;
       let message = 'Impossible d’enregistrer le compte. Réessayez.';
       try {
-        const response = await fetch(form.getAttribute('action'), {
+        const response = await consoleFetch(form.getAttribute('action'), {
           method: 'POST',
           body: new URLSearchParams(new FormData(form)),
         });
@@ -450,7 +470,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(menu.dataset.notifications, {
+      const response = await consoleFetch(menu.dataset.notifications, {
         headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller.signal,
       });
       expired = response.redirected || [401, 403].includes(response.status);
@@ -517,7 +537,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (menu.hasAttribute('data-check-updates') && !document.querySelector('[data-update-phase]')) {
     const checkUpdates = () => {
       if (expired || document.hidden) return;
-      fetch('/settings/updates', {
+      consoleFetch('/settings/updates', {
         method: 'POST', headers: { Accept: 'application/json' },
         body: new URLSearchParams({ action: 'auto' }), cache: 'no-store',
         signal: AbortSignal.timeout(8000),
@@ -539,7 +559,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(body ? route : route + '/status', {
+      const response = await consoleFetch(body ? route : route + '/status', {
         headers: { Accept: 'application/json' },
         cache: 'no-store',
         signal: controller.signal,
@@ -749,7 +769,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function poll() {
     try {
-      const response = await fetch(url, { cache: 'no-store' });
+      const response = await consoleFetch(url, { cache: 'no-store' });
       if (response.redirected || [401, 403, 404].includes(response.status)) return;
       if (response.ok) {
         const next = new DOMParser().parseFromString(await response.text(), 'text/html')
@@ -936,7 +956,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function updateVersions() {
-    const response = await fetch('/settings/images/add', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    const response = await consoleFetch('/settings/images/add', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!response.ok || response.redirected) return false;
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
     const image = 'input[name="image"]';
@@ -963,7 +983,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function poll() {
     try {
-      const response = await fetch('/settings/images/refresh-button', {
+      const response = await consoleFetch('/settings/images/refresh-button', {
         cache: 'no-store', signal: AbortSignal.timeout(8000),
       });
       if (response.redirected || [401, 403].includes(response.status)) {
@@ -1001,7 +1021,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setTracking(true);
     render('requesting', 'Actualisation demandée…');
     try {
-      const response = await fetch(form.action, {
+      const response = await consoleFetch(form.action, {
         method: 'POST', body: new URLSearchParams(new FormData(form)),
         redirect: 'manual', signal: AbortSignal.timeout(8000),
       });
@@ -1032,7 +1052,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       if (!document.hidden && !list.contains(document.activeElement)) {
         url.searchParams.set('sig', list.dataset.sig);
-        const response = await fetch(url, { cache: 'no-store' });
+        const response = await consoleFetch(url, { cache: 'no-store' });
         if (response.redirected || [401, 403, 404].includes(response.status)) return;
         if (response.status === 200) {
           const next = new DOMParser().parseFromString(await response.text(), 'text/html')
@@ -1067,7 +1087,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function refresh() {
     try {
       if (!document.hidden) {
-        const response = await fetch(panel.dataset.networkJob, {
+        const response = await consoleFetch(panel.dataset.networkJob, {
           cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000),
         });
         if (!response.ok || response.redirected) throw new Error();
@@ -1177,7 +1197,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function refresh() {
     try {
       if (!document.hidden && !reading()) {
-        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        const response = await consoleFetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
         if (response.redirected || [401, 403, 404].includes(response.status)) {
           clearInterval(countdown);
           return;

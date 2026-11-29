@@ -138,6 +138,18 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     assert form[0] == 200 and b'name="password"' in form[2]
     assert client.request('/login', secure=False)[0] == 404
     assert client.request('/logout')[0] == 405
+    notifications = '/admin/notifications'
+    headers = {}
+    assert client.request(notifications, response_headers=headers)[0] == 401
+    assert headers['www-authenticate'].startswith('Basic ')
+    assert client.request(notifications, authorization=authorization)[0] == 200
+    for background in ({'Sec-Fetch-Mode': 'cors', 'Accept': 'application/json'},
+                       {'X-PXE-Console-Request': '1'}):
+        headers = {}
+        assert client.request(notifications, extra_headers=background, response_headers=headers)[0] == 401
+        assert headers['x-pxe-login-required'] == '1' and 'www-authenticate' not in headers
+    navigation = {**browser, 'Sec-Fetch-Mode': 'navigate'}
+    assert client.request('/admin/profile', form={}, extra_headers=navigation)[:2] == (303, '/login')
 
     username, password = authorization.split(':', 1)
     credentials = {'username': username, 'password': password, 'next': inventory_page}
@@ -166,6 +178,16 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     active = sign_in({**credentials, 'next': '/%2fevil.example'}, target, current=previous)
     assert active['Cookie'] != previous['Cookie']
     assert client.request('/admin/inventaire', extra_headers=previous)[0] == 302
+    headers = {}
+    assert client.request(notifications, extra_headers={**previous, 'Sec-Fetch-Mode': 'same-origin'},
+                          response_headers=headers)[0] == 401
+    assert headers['x-pxe-login-required'] == '1' and 'www-authenticate' not in headers
+    assert client.request(notifications,
+                          extra_headers={**active, 'X-PXE-Console-Request': '1'})[0] == 200
+    assert client.request(inventory_page, authorization=username+':wrong',
+                          extra_headers=navigation)[:2] == (302, '/login?' + urlencode({'next': inventory_page}))
+    assert client.request(inventory_page, authorization=username+':wrong',
+                          extra_headers={**active, **navigation})[0] == 200
 
     assert client.request('/logout', form={}, extra_headers=active, origin='https://other.example')[0] == 403
     assert client.request('/admin/inventaire', extra_headers=active)[0] == 200

@@ -326,14 +326,17 @@ impl Console {
         }
         let identity = match std::env::var("AUTH_MODE").unwrap_or_default().as_str() {
             "" | "local" => {
-                if request.headers.contains_key(AUTHORIZATION) {
+                let token = sessions::token(&request.headers);
+                let use_basic = request.headers.contains_key(AUTHORIZATION)
+                    && !(token.is_some() && sessions::browser_request(&request.headers));
+                if use_basic {
                     let Some((username, password)) =
                         single(&request.headers, AUTHORIZATION.as_str()).and_then(credentials)
                     else {
-                        return unauthorized();
+                        return sessions::login_required(request);
                     };
                     Identity::Basic(username, password)
-                } else if let Some(token) = sessions::token(&request.headers) {
+                } else if let Some(token) = token {
                     Identity::Session(token)
                 } else {
                     return sessions::login_required(request);
@@ -364,8 +367,8 @@ impl Console {
             Identity::Session(token) if changing_password => Some(token.clone()),
             _ => None,
         };
-        let missing_session =
-            matches!(identity, Identity::Session(_)).then(|| sessions::login_required(request));
+        let login_required = matches!(identity, Identity::Session(_) | Identity::Basic(..))
+            .then(|| sessions::login_required(request));
         let page = request
             .uri
             .query()
@@ -395,13 +398,13 @@ impl Console {
                             .ok()?
                             .is_some_and(|hash| bcrypt::verify(password, &hash).unwrap_or(false))
                         {
-                            return Some(unauthorized());
+                            return login_required;
                         }
                         (username, false)
                     }
                     Identity::Session(token) => {
                         let Some(username) = sessions.user(&db, &token).ok()? else {
-                            return missing_session;
+                            return login_required;
                         };
                         (username, false)
                     }
