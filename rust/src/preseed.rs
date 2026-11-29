@@ -640,7 +640,9 @@ impl Profile {
         .into_iter()
         .map(|(path, key, default)| format!("d-i {path} boolean {}", on(apt, key, default)))
         .collect();
-        if is_php_array(&apt["services_select"]) {
+        if php_truthy(&apt["disable_services"]) {
+            block.push("d-i apt-setup/services-select multiselect".into());
+        } else if is_php_array(&apt["services_select"]) {
             block.push(format!(
                 "d-i apt-setup/services-select multiselect {}",
                 list(&apt["services_select"], &[]).join(", ")
@@ -662,17 +664,20 @@ impl Profile {
 
     fn finish_block(&self) -> String {
         let f = &self.advanced["finish"];
-        let mut block = format!(
-            "d-i finish-install/reboot_in_progress {}",
-            fallback(&f["reboot"], "note")
-        );
+        let mut directives = Vec::new();
+        if f["reboot"] != "prompt" {
+            directives.push("d-i finish-install/reboot_in_progress note".to_owned());
+        }
+        if f["reboot"] == "none" {
+            directives.push("d-i debian-installer/exit/halt boolean true".to_owned());
+        }
         if !f["eject_cdrom"].is_null() {
-            block.push_str(&format!(
-                "\nd-i cdrom-detect/eject boolean {}",
+            directives.push(format!(
+                "d-i cdrom-detect/eject boolean {}",
                 php_truthy(&f["eject_cdrom"])
             ));
         }
-        block
+        directives.join("\n")
     }
 }
 
@@ -828,7 +833,7 @@ fn valid_disk(path: &str) -> bool {
     })
 }
 
-fn public_key(key: &str) -> bool {
+pub(crate) fn public_key(key: &str) -> bool {
     let mut parts = key.split_ascii_whitespace();
     let (Some(kind), Some(bytes)) = (parts.next(), parts.next()) else {
         return false;

@@ -2170,7 +2170,19 @@ def publish_ansible_runtime_status() -> None:
             state = 'ready'
         except RuntimeError:
             state = 'unavailable'
-    db_set_setting('ansible_runtime_status', json.dumps({'state':state, 'checked_at':int(time.time())}))
+    status = {'state': state, 'checked_at': int(time.time())}
+    scope = [db_setting(key, '') for key in (
+        'ansible_repo_url', 'ansible_repo_branch', 'ansible_repo_profile', 'ansible_playbooks_dir'
+    )]
+    if scope[2].strip():
+        status['profile_fingerprint'] = hashlib.sha256('\0'.join(scope).encode()).hexdigest()
+        try:
+            _verify_repository_remote()
+            profile = _repository_profile(scope[2].strip())
+            status['playbooks'] = sorted(profile['playbooks'])
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+    db_set_setting('ansible_runtime_status', json.dumps(status))
 
 
 def ansible_needs_vault(job: dict) -> bool:

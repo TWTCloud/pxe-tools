@@ -433,6 +433,32 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .notification-row time { font-size: .8rem; font-variant-numeric: tabular-nums; }
 .notification-panel [hidden] { display: none; }
 .profile-settings { max-width: 42rem; }
+.debian-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-3) var(--space-4);
+  align-items: end;
+}
+.debian-fields[hidden] { display: none; }
+.debian-field-wide { grid-column: 1 / -1; }
+.debian-editor-section { min-width: 0; padding-block: var(--space-3); border-block-start: 1px solid var(--line); }
+.debian-editor-section > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.debian-editor-section > header h3 { margin: 0; font-size: 1rem; }
+.debian-editor-section > :is(p, details, label) { margin-block: var(--space-2) 0; }
+.debian-editor-item {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.debian-editor-item > summary { overflow-wrap: anywhere; }
+.debian-editor-item-body { display: grid; gap: var(--space-3); padding-block: var(--space-3) var(--space-2); }
+.debian-editor-item-body > button { justify-self: end; order: 1; }
 .profile-settings .wizard-summary { margin-bottom: 0; }
 .profile-feedback { margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--success-bg); color: var(--success-ink); }
 .profile-feedback--error { background: var(--danger-bg); color: var(--danger); }
