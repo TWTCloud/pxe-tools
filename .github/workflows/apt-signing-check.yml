@@ -34,6 +34,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_worker_*.py' -v
       - name: Verify signed provenance
         run: PXE_APT_PROOF_FIXTURE=1 python3 tests/integration/test_apt_provenance.py
+      - name: Verify promotion of an exact merged candidate
+        run: python3 -m unittest discover -s tests -p 'test_release_candidate_provenance.py' -v
       - name: Verify approved package set and module provenance
         run: python3 -m unittest discover -s tests -p 'test_apt_module_proof.py' -v
       - name: Verify release asset selection

@@ -17,6 +17,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: pxe-apt-publication
@@ -113,6 +114,14 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/release.json"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/build-run.json"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" > "$RUNNER_TEMP/build-jobs.json"
+          candidate_args=()
+          candidate_pr=
+          if jq -e 'has("candidate_pr")' "$manifest" > /dev/null; then
+            candidate_pr=$(jq -er '.candidate_pr | select(type == "number")' "$manifest")
+            [[ "$candidate_pr" =~ ^[1-9][0-9]{0,19}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$candidate_pr" > "$RUNNER_TEMP/pull.json"
+            candidate_args+=(--candidate-pr-json "$RUNNER_TEMP/pull.json" --repository "$GITHUB_REPOSITORY" --protected-tip "$GITHUB_SHA")
+          fi
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP/package"
           module_args=()
           if jq -e 'has("ansible_version") or has("ansible_package_asset") or has("ansible_package_sha256")' "$manifest" >/dev/null; then
@@ -132,13 +141,16 @@ jobs:
             --release-json "$RUNNER_TEMP/release.json" --build-json "$RUNNER_TEMP/build-run.json" \
             --build-jobs-json "$RUNNER_TEMP/build-jobs.json" \
             --package "$RUNNER_TEMP/package/$asset" --version-file "$RUNNER_TEMP/approved-version.txt" \
-            --tag-commit "$tag_commit" "${module_args[@]}" "${arm_args[@]}"
+            --tag-commit "$tag_commit" "${module_args[@]}" "${arm_args[@]}" "${candidate_args[@]}"
           # First publication must compare exact bytes to the CI build. Once
           # GitHub's temporary artifact expires, renew only if the existing
           # public InRelease cryptographically proves this same build/package.
           mkdir -p "$RUNNER_TEMP/build-artifact"
           if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name pxe-debian-package --dir "$RUNNER_TEMP/build-artifact"; then
             test "$(cat "$RUNNER_TEMP/build-artifact/source-commit.txt")" = "$source"
+            if [[ -n "$candidate_pr" ]]; then
+              test "$(cat "$RUNNER_TEMP/build-artifact/pull-request.txt")" = "$candidate_pr"
+            fi
             cmp "$RUNNER_TEMP/package/$asset" "$RUNNER_TEMP/build-artifact/$asset"
             test "$(cat "$RUNNER_TEMP/build-artifact/package.sha256")" = "$(jq -er '.package_sha256' "$manifest")"
             if [[ -n "${arm_asset:-}" ]]; then

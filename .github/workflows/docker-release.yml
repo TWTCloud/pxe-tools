@@ -8,13 +8,20 @@ on:
       - packaging/ci/release-version.txt
       - packaging/ci/collect-rust-notices.py
       - packaging/ci/docker-source-offer.py
+      - packaging/ci/verify_candidate.py
       - tests/integration/test_server_architecture.sh
       - tests/integration/test_rust_*distribution.sh
   workflow_dispatch:
     inputs:
       tag:
-        description: Reviewed release tag on protected main
+        description: Reviewed release tag in protected main history
         required: true
+        type: string
+      candidate_pr:
+        description: Merged release PR that retains the tested candidate commit
+        type: string
+      candidate_run:
+        description: Successful Docker candidate run from the merged release PR
         type: string
 
 permissions:
@@ -34,10 +41,16 @@ jobs:
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
       source: ${{ steps.release.outputs.source }}
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
+      candidate_run: ${{ steps.release.outputs.candidate_run }}
+      pull_request: ${{ steps.candidate.outputs.number }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -48,6 +61,9 @@ jobs:
         id: release
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          CANDIDATE_PR: ${{ inputs.candidate_pr }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           source=$(git rev-parse HEAD)
@@ -55,15 +71,39 @@ jobs:
             [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta[0-9]+$ ]]
             source=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
             git merge-base --is-ancestor "$source" "$GITHUB_SHA"
+            if [[ -n "$CANDIDATE_PR$CANDIDATE_RUN" ]]; then
+              [[ "$CANDIDATE_PR" =~ ^[1-9][0-9]{0,19}$ && "$CANDIDATE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
+              repo="repos/$GITHUB_REPOSITORY"
+              gh api "$repo/pulls/$CANDIDATE_PR" > "$RUNNER_TEMP/pull.json"
+              gh api "$repo/actions/runs/$CANDIDATE_RUN" > "$RUNNER_TEMP/run.json"
+              gh api "$repo/actions/runs/$CANDIDATE_RUN/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+              python3 packaging/ci/verify_candidate.py docker "$GITHUB_REPOSITORY" "$source" "$GITHUB_SHA" \
+                "$CANDIDATE_PR" "$CANDIDATE_RUN" "$RUNNER_TEMP/pull.json" "$RUNNER_TEMP/run.json" "$RUNNER_TEMP/jobs.json"
+            fi
           fi
           version=$(git show "$source:packaging/ci/release-version.txt")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+~beta[0-9]+$ ]]
           tag="v${version//\~/-}"
           [[ "$GITHUB_EVENT_NAME" == pull_request || "$RELEASE_TAG" == "$tag" ]]
-          printf 'source=%s\nversion=%s\ntag=%s\n' "$source" "$version" "$tag" >> "$GITHUB_OUTPUT"
+          printf 'source=%s\nversion=%s\ntag=%s\ncandidate_run=%s\n' "$source" "$version" "$tag" "$CANDIDATE_RUN" >> "$GITHUB_OUTPUT"
+      - name: Verify pull request candidate
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        id: candidate
+        env:
+          SOURCE: ${{ steps.release.outputs.source }}
+        run: |
+          set -euo pipefail
+          bash packaging/ci/verify-clean-checkout.sh "$SOURCE"
+          number=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg source "$SOURCE" '
+            select(.pull_request.base.ref == "main" and .pull_request.base.repo.full_name == $repo
+              and .pull_request.head.repo.full_name == $repo and .pull_request.head.sha == $source)
+            | .number | select(type == "number" and . > 0)
+          ' "$GITHUB_EVENT_PATH")
+          printf 'number=%s\n' "$number" >> "$GITHUB_OUTPUT"
 
   build:
     needs: plan
+    if: needs.plan.outputs.candidate_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -78,6 +118,7 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       ARCH: ${{ matrix.architecture }}
       SOURCE: ${{ needs.plan.outputs.source }}
+      CANDIDATE_PR: ${{ needs.plan.outputs.pull_request }}
       PXE_TEST_APT_VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -99,6 +140,9 @@ jobs:
           test "$(jq -r .architecture "$PXE_DOCKER_SOURCE_OFFER")" = "$ARCH"
           test "$(jq -r .pxe_tools_source "$PXE_DOCKER_SOURCE_OFFER")" = "$SOURCE"
           docker image save "$PXE_DOCKER_TEST_IMAGE" | gzip -3 > "$out/image-$ARCH.tar.gz"
+          if [[ -n "$CANDIDATE_PR" ]]; then
+            printf '%s\n' "$CANDIDATE_PR" > "$out/pull-request.txt"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: docker-candidate-${{ matrix.architecture }}
@@ -108,11 +152,15 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      needs.plan.result == 'success' &&
+      (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.plan.outputs.candidate_run != ''))
     environment: prod
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
+      actions: read
       contents: write
       packages: write
     env:
@@ -125,9 +173,23 @@ jobs:
           ref: ${{ needs.plan.outputs.source }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.plan.outputs.candidate_run == ''
         with:
           pattern: docker-candidate-*
           path: ${{ runner.temp }}/docker-candidates
+      - name: Retrieve the verified candidate images
+        if: needs.plan.outputs.candidate_run != ''
+        env:
+          CANDIDATE_RUN: ${{ needs.plan.outputs.candidate_run }}
+          CANDIDATE_PR: ${{ inputs.candidate_pr }}
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/docker-candidates"
+          gh run download "$CANDIDATE_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name docker-candidate-amd64 --name docker-candidate-arm64 --dir "$base"
+          for arch in amd64 arm64; do
+            test "$(cat "$base/docker-candidate-$arch/pull-request.txt")" = "$CANDIDATE_PR"
+          done
       - name: Verify the corresponding-source offer for the static helpers
         run: |
           set -euo pipefail

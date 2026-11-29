@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      source:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -14,14 +18,33 @@ jobs:
     name: Application behavior (Debian 13)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ inputs.source || github.sha }}
+          fetch-depth: ${{ github.event_name == 'push' && 2 || 1 }}
           persist-credentials: false
+      - name: Reuse the application tests for an identical merged release candidate
+        id: reuse
+        if: github.event_name == 'push' && github.ref_protected
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if bash packaging/ci/reuse-application-candidate.sh; then
+            echo 'verified=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Running the application tests on main.'
+          fi
       - name: Build the test environment
+        if: steps.reuse.outputs.verified != 'true'
         run: docker build --tag pxe-tools-application-test:local tests/ci
       - name: Exercise application behavior in isolation
+        if: steps.reuse.outputs.verified != 'true'
         run: |
           docker run --rm --network none --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add KILL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
             --tmpfs /tmp:rw,nosuid,nodev,exec,size=256m \
@@ -34,12 +57,14 @@ jobs:
               exec bash tests/ci/run-application-tests.sh
             '
       - name: Verify writable-volume deletion as the web user
+        if: steps.reuse.outputs.verified != 'true'
         run: |
           docker run --rm --network none --user www-data \
             --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/source,readonly" \
             --workdir /source pxe-tools-application-test:local \
             bash tests/integration/test_image_delete_web_legacy.sh
       - name: Exercise native nginx temporary paths in isolation
+        if: steps.reuse.outputs.verified != 'true'
         run: |
           docker run --rm --network none --cap-drop ALL \
             --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add SETUID --cap-add SETGID --cap-add KILL \
@@ -49,6 +74,7 @@ jobs:
             --workdir /source pxe-tools-application-test:local \
             python3 tests/integration/test_native_nginx_temp.py
       - name: Exercise PXE menu coordination in isolation
+        if: steps.reuse.outputs.verified != 'true'
         run: |
           docker run --rm --network none --cap-drop ALL \
             --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add SETUID --cap-add SETGID \

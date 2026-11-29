@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/apt-package-candidate.yml
+      - .github/workflows/application-ci.yml
+      - packaging/ci/verify_candidate.py
       - packaging/ci/release-version.txt
       - packaging/ci/collect-rust-notices.py
       - packaging/changelogs/**
@@ -15,7 +17,13 @@ permissions:
 
 jobs:
   application-behavior:
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/application-ci.yml
+    with:
+      source: ${{ github.event.pull_request.head.sha || github.sha }}
 
   ansible:
     if: >-
@@ -142,6 +150,16 @@ jobs:
           pattern: pxe-apt-*
           path: ${{ runner.temp }}/package
           merge-multiple: true
+      - name: Verify pull request candidate
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: |
+          set -euo pipefail
+          bash packaging/ci/verify-clean-checkout.sh "$SOURCE"
+          jq -er --arg repo "$GITHUB_REPOSITORY" --arg source "$SOURCE" '
+            select(.pull_request.base.ref == "main" and .pull_request.base.repo.full_name == $repo
+              and .pull_request.head.repo.full_name == $repo and .pull_request.head.sha == $source)
+            | .number | select(type == "number" and . > 0)
+          ' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/package/pull-request.txt"
       - name: Assemble the verified packages and the optional Ansible module
         run: |
           set -euo pipefail
