@@ -4,6 +4,7 @@ mod options;
 
 use super::{
     admin::escape,
+    ansible_settings::{self, Activation},
     images, plain,
     setup::redirect,
     ui::{self, WizardStep},
@@ -454,8 +455,19 @@ fn change(
     if let Some(feedback) = options.problem(&tx)? {
         return options::page(&tx, Some(&options), Some(feedback));
     }
+    let destination = match ansible_settings::configure_activation(&tx, options.ansible)? {
+        Activation::Saved => "/admin/inventaire",
+        Activation::Installing => super::updates::ROUTE,
+        Activation::Busy => {
+            return Ok(ui::wizard_error(
+                WizardStep::Confirmation,
+                StatusCode::CONFLICT,
+                ansible_settings::APT_BUSY,
+                "/init/done",
+            ));
+        }
+    };
     store(&tx, crate::iso_storage::KEY, &options.directory)?;
-    store(&tx, "ansible_enabled", if options.ansible { "on" } else { "off" })?;
     store(&tx, "preset_git_enabled", if options.git { "on" } else { "off" })?;
     store(&tx, "ansible_repo_url", &options.repository)?;
     if options.git {
@@ -485,7 +497,7 @@ fn change(
         params![NETWORK_DRAFT, OPTIONS_DRAFT],
     )?;
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, "/admin/inventaire"))
+    Ok(redirect(StatusCode::SEE_OTHER, destination))
 }
 
 fn apply_network(db: &Connection, plan: &Network) -> Result<(), ErrorBox> {
@@ -735,7 +747,13 @@ fn done_page(plan: &Network, options: &options::Options) -> Result<Reply, ErrorB
     html.push_str("<dt>Répertoire des ISO</dt><dd>");
     escape(&mut html, if options.directory.is_empty() { "Emplacements par défaut" } else { &options.directory });
     html.push_str("</dd><dt>Module Ansible</dt><dd>");
-    html.push_str(if options.ansible { "Activé" } else { "Désactivé" });
+    html.push_str(if !options.ansible {
+        "Désactivé"
+    } else if crate::apt_updates::enabled() && !crate::apt_updates::module_installed() {
+        "Installation et activation après validation"
+    } else {
+        "Activé"
+    });
     html.push_str("</dd><dt>Synchronisation Git</dt><dd>");
     if options.git {
         escape(&mut html, &format!("{} · {}", options.repository, options.branch));

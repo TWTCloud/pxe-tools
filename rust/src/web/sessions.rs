@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{setup::redirect, ui, ErrorBox, Reply};
+use super::{plain, setup::redirect, single, ui, ErrorBox, Reply};
 use hyper::{
-    header::{HeaderMap, ACCEPT, COOKIE, SET_COOKIE},
+    header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CACHE_CONTROL, COOKIE, SET_COOKIE},
     StatusCode,
 };
 use rusqlite::{Connection, OptionalExtension};
@@ -220,19 +220,48 @@ pub(super) fn local_next(next: &str) -> &str {
     }
 }
 
+fn browser_fetch(headers: &HeaderMap) -> bool {
+    single(headers, "x-pxe-console-request") == Some("1")
+        || matches!(
+            single(headers, "sec-fetch-mode"),
+            Some("cors" | "same-origin" | "no-cors")
+        )
+}
+
+pub(super) fn browser_request(headers: &HeaderMap) -> bool {
+    browser_fetch(headers) || single(headers, "sec-fetch-mode") == Some("navigate")
+}
+
 pub(super) fn login_required(request: &hyper::http::request::Parts) -> Reply {
-    if matches!(request.method, hyper::Method::GET | hyper::Method::HEAD)
-        && request
-            .headers
-            .get_all(ACCEPT)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .any(|mime| {
-                mime.split(';')
-                    .next()
-                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
-            })
+    let headers = &request.headers;
+    if browser_fetch(headers) {
+        let mut reply = plain(StatusCode::UNAUTHORIZED, "Authentication required\n");
+        reply
+            .headers_mut()
+            .insert("x-pxe-login-required", HeaderValue::from_static("1"));
+        reply
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return reply;
+    }
+    let readable = matches!(request.method, hyper::Method::GET | hyper::Method::HEAD);
+    let navigation = single(headers, "sec-fetch-mode") == Some("navigate");
+    if navigation && !readable {
+        return redirect(StatusCode::SEE_OTHER, "/login");
+    }
+    if readable
+        && (navigation
+            || (!headers.contains_key(AUTHORIZATION)
+                && headers
+                    .get_all(ACCEPT)
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .flat_map(|value| value.split(','))
+                    .any(|mime| {
+                        mime.split(';')
+                            .next()
+                            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
+                    })))
     {
         let next = local_next(
             request

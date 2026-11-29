@@ -55,6 +55,7 @@ pub(super) fn serve(
             if !state.phase.pending() && (value == "check" || now - state.checked_at >= 6 * 3600) {
                 state.phase = Phase::Queued;
                 state.install_module = false;
+                state.activate_module = false;
                 state.step = None;
                 state.progress = None;
                 state.blockers.clear();
@@ -102,12 +103,8 @@ pub(super) fn serve(
             if apt_updates::module_installed() {
                 return Ok(redirect(StatusCode::SEE_OTHER, super::ansible_settings::ROUTE));
             }
-            state.phase = Phase::InstallQueued;
-            state.install_module = true;
-            state.candidates.clear();
-            state.step = None;
-            state.progress = None;
-            state.blockers.clear();
+            super::onboarding::store(&tx, "ansible_enabled", "off")?;
+            state.queue_module_install(false);
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
             if wants_json {
@@ -355,6 +352,7 @@ fn status(code: StatusCode, db: &Connection, state: &State) -> Result<Reply, Err
             "reboot_required": can_reboot(state),
             "release_notes": release_notes(state, &installed),
             "installed": installed,
+            "install_module": state.install_module,
             "candidates": state.candidates,
             "plan": serde_json::to_string(&state.candidates)?,
         }),
@@ -365,6 +363,14 @@ fn message(state: &State) -> &'static str {
     if state.install_module {
         match state.phase {
             Phase::InstallQueued => return "Préparation de l’installation du module Ansible…",
+            Phase::Installing => {
+                return match state.step {
+                    Some(Step::Download) => "Téléchargement du module Ansible…",
+                    Some(Step::Prepare) => "Vérification des dépendances du module Ansible…",
+                    Some(Step::Apply) => "Installation du module Ansible…",
+                    _ => "Vérification du paquet Ansible…",
+                }
+            }
             Phase::Installed => return "Le module Ansible est installé.",
             Phase::Unavailable => return "Le module Ansible est introuvable dans le dépôt APT signé de PXE Tools.",
             Phase::Failed if matches!(state.step, None | Some(Step::Verify)) => {
@@ -411,56 +417,35 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     let mut html = format!(
         r#"<section class="panel update-center" aria-labelledby="update-heading" data-update-phase="{}">
 <header class="update-status">
-<div class="update-header"><h2 id="update-heading">{}</h2><a data-update-notes href=""#,
+<div class="update-header"><h2 id="update-heading">État des paquets</h2>
+<a class="update-link" data-update-notes href=""#,
         phase.trim_matches('"'),
-        if state.install_module { "Module Ansible" } else { "PXE Tools" },
     );
     escape(&mut html, &release_notes(state, &installed));
-    write!(
-        html,
-        r#"">Notes de version</a></div>
-<p class="update-message" id="update-message" data-update-message role="status">{}</p>
-<div class="update-progress" data-update-activity{}>
-<ol class="update-stages" aria-label="Étapes de la mise à jour" data-update-stages{}>"#,
-        message(state),
-        if pending { "" } else { " hidden" },
-        if stage(state).is_some() {
-            ""
-        } else {
-            " hidden"
-        },
-    )?;
-    for (number, label) in [
-        (1, "Vérification"),
-        (2, "Téléchargement"),
-        (3, "Installation"),
-    ] {
-        let current = match stage(state) {
-            Some(active) if active == number => r#" aria-current="step""#,
-            Some(active) if active > number => r#" data-done="true""#,
-            _ => "",
-        };
-        write!(html, "<li{current}>{label}</li>")?;
-    }
     let percent = progress(state);
     write!(
         html,
-        r#"</ol>
+        r#"">{notes_icon}Notes de version</a></div>
+<div class="update-state">
+<p class="update-message" id="update-message" data-update-message role="status">{}</p>
+<span class="update-percent" aria-hidden="true" data-update-percent>{}</span>
+</div>
+<div class="update-progress" data-update-activity{}>
 <div class="update-progress-row">
 <progress id="update-progress" max="100" aria-labelledby="update-message" data-update-progress"#,
+        message(state),
+        percent
+            .map(|value| format!("{value} %"))
+            .unwrap_or_default(),
+        if pending { "" } else { " hidden" },
+        notes_icon = ui::icon(
+            "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M8 13h8 M8 17h8"
+        ),
     )?;
     if let Some(percent) = percent {
         write!(html, r#" value="{percent}""#)?;
     }
-    write!(
-        html,
-        r#"></progress><span class="update-percent" aria-hidden="true" data-update-percent>{}</span>
-</div></div>
-</header>"#,
-        percent
-            .map(|percent| format!("{percent} %"))
-            .unwrap_or_default(),
-    )?;
+    html.push_str("></progress></div></div></header>");
     let blockers = blocking_activities(db, state)?;
     write!(
         html,
@@ -489,17 +474,31 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     for (package, label) in PACKAGES {
         let installed = installed.get(package);
         let available = state.candidates.get(package);
-        let hidden = if package != "pxe-tools" && installed.is_none() && available.is_none() {
+        let hidden = if package == apt_updates::ANSIBLE
+            && !state.install_module
+            && installed.is_none()
+            && available.is_none()
+        {
             " hidden"
         } else {
             ""
         };
         write!(
             html,
-            r#"<div class="update-package" data-update-package="{package}"{hidden}><dt>{label}</dt>
-<dd><div><span>Version installée</span> <strong data-update-installed>"#
+            r#"<div class="update-package" data-update-package="{package}"{hidden}><dt><span>{label}</span>"#
         )?;
-        escape(&mut html, installed.map_or("À vérifier", String::as_str));
+        if package == apt_updates::ANSIBLE {
+            write!(
+                html,
+                r#"<a class="update-link" href="{}">Paramètres du module</a>"#,
+                super::ansible_settings::ROUTE,
+            )?;
+        }
+        html.push_str(
+            r#"</dt><dd><div><span>Version installée</span> <strong data-update-installed>"#,
+        );
+        let fallback = if package == "pxe-tools" { "À vérifier" } else { "—" };
+        escape(&mut html, installed.map_or(fallback, String::as_str));
         html.push_str(
             r#"</strong></div><div><span>Version disponible</span> <strong data-update-candidate>"#,
         );
@@ -525,9 +524,9 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
         html,
         r#""><button{disabled}>Installer la mise à jour</button></form>
 </footer>
-<details class="update-diagnostic" data-update-diagnostic{}>
-<summary>Consulter le journal sur le serveur</summary>
-<pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details>"#,
+<div class="update-diagnostic" data-update-diagnostic{}>
+<details><summary>Consulter le journal sur le serveur</summary>
+<pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details></div>"#,
         if matches!(state.phase, Phase::Failed | Phase::RebootFailed) {
             ""
         } else {
@@ -551,9 +550,6 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
             html,
             r#"<noscript><p class="update-diagnostic"><a href="{ROUTE}">Recharger la page pour consulter le résultat</a></p></noscript>"#
         )?;
-    }
-    if state.install_module {
-        write!(html, r#"<p><a href="{}">Ouvrir les paramètres du module Ansible</a></p>"#, super::ansible_settings::ROUTE)?;
     }
     html.push_str("</section>");
     Ok(ui::page(ui::ConsoleSection::Updates, "Mises à jour", &html))

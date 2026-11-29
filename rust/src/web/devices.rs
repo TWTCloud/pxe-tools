@@ -423,20 +423,13 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
         escape(&mut output, &serial);
         output.push_str("</option>");
     }
-    output.push_str(r#"</select></div><div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" required><option value="">Sélectionner</option>"#);
+    output.push_str(r#"</select></div><div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#);
     image_options(db, &mut output, arch)?;
-    output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle Debian</label><select id="install-preset" name="preset" required><option value="">Sélectionner</option>"#);
-    let mut presets = db.prepare(&format!(
-        "SELECT id,name FROM presets WHERE {GUIDED} ORDER BY name"
-    ))?;
-    let mut rows = presets.query([])?;
-    while let Some(row) = rows.next()? {
-        write!(output, "<option value=\"{}\">", row.get::<_, i64>(0)?)?;
-        escape(&mut output, &row.get::<_, String>(1)?);
-        output.push_str("</option>");
-    }
-    output.push_str(r#"</select><small><a href="/presets">Gérer les modèles</a></small></div>
-<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"><option value="">Utiliser le modèle</option><option value="dhcp">DHCP</option><option value="static">IPv4 statique</option></select></div>
+    output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle Debian</label><select id="install-preset" name="preset" data-deploy-preset required><option value="">Sélectionner</option>"#);
+    debian_model_options(db, &mut output, GUIDED)?;
+    output.push_str(r#"</select><small><a href="/presets">Gérer les modèles</a></small></div>"#);
+    image_recovery(&mut output, "debian")?;
+    output.push_str(r#"<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"><option value="">Utiliser le modèle</option><option value="dhcp">DHCP</option><option value="static">IPv4 statique</option></select></div>
 <details><summary>Paramètres IPv4 statiques</summary>
 <p><label>Adresse IPv4 <input name="static_ip"></label></p>
 <p><label>Préfixe réseau <input name="static_cidr" type="number" min="1" max="32" value="24"></label></p>
@@ -470,6 +463,8 @@ struct Selection {
     image: i64,
     preset: i64,
     confirm: String,
+    #[serde(default)]
+    replace_image: String,
     #[serde(default)]
     after_diagnostic: String,
     #[serde(default)]
@@ -564,7 +559,7 @@ fn selection(form: &[u8]) -> Option<Selection> {
     for (key, value) in form_urlencoded::parse(form) {
         let value = match key.as_ref() {
             "image" | "preset" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
-            "hostname" | "disk" | "confirm" | "after_diagnostic" | "network_mode" | "static_ip"
+            "hostname" | "disk" | "confirm" | "replace_image" | "after_diagnostic" | "network_mode" | "static_ip"
             | "static_cidr" | "static_dns" | "static_gateway" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
@@ -625,18 +620,10 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
         ));
     }
     let Some((series, version)) = image_version(&tx, selection.image, arch)? else {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Image Debian indisponible pour cet appareil\n",
-        ));
+        return missing_image("debian", "L’image sélectionnée n’est plus disponible pour cet appareil.");
     };
-    let model_matches = tx.query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM presets WHERE id=?1 AND {GUIDED}
-          AND (NULLIF(codename,'') IS NULL OR codename=?2) AND (NULLIF(version_full,'') IS NULL OR version_full=?3))"),
-        params![selection.preset, series, version], |row| row.get::<_, bool>(0),
-    )?;
-    if !model_matches {
-        return Ok(plain(StatusCode::CONFLICT, "Modèle incompatible ou indisponible\n"));
+    if !debian_model_matches(&tx, selection.preset, GUIDED, &series, &version, arch, selection.replace_image == "yes")? {
+        return missing_image("debian", "Le modèle ne correspond pas à cette image. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible.");
     }
     let Some(mut snapshot) = crate::migrations::snapshot_for_preset(&tx, selection.preset)? else {
         return Ok(plain(StatusCode::CONFLICT, "Modèle incompatible ou indisponible\n"));
@@ -715,7 +702,9 @@ pub(super) fn valid_hostname(name: &str) -> bool {
 pub(super) const DEBIAN_IMAGES: &str =
     "distro='debian' AND codename IN ('bullseye','bookworm','trixie','forky')
      AND extract_method IN ('direct','iso_extract') AND enabled=1 AND status='downloaded'
-     AND NULLIF(version_full,'') IS NOT NULL";
+     AND NULLIF(version_full,'') IS NOT NULL
+     AND NOT EXISTS(SELECT 1 FROM init_jobs deletion WHERE deletion.job_type='image:delete:' || os_images.id
+                    AND deletion.status IN ('pending','running'))";
 
 fn image_options(db: &Connection, html: &mut String, arch: &str) -> Result<(), ErrorBox> {
     let mut images = db.prepare(&format!(
@@ -724,22 +713,113 @@ fn image_options(db: &Connection, html: &mut String, arch: &str) -> Result<(), E
     ))?;
     let mut rows = images.query([arch])?;
     while let Some(row) = rows.next()? {
-        write!(html, r#"<option value="{}">"#, row.get::<_, i64>(0)?)?;
-        escape(html, &row.get::<_, String>(1)?);
+        let id: i64 = row.get(0)?;
+        if !crate::images::downloaded_assets_ready(db, id)? {
+            continue;
+        }
+        let version: String = row.get(1)?;
+        let series: String = row.get(2)?;
+        write!(html, r#"<option value="{}" data-system="debian" data-version=""#, id)?;
+        escape(html, &version);
+        html.push_str(r#"" data-series=""#);
+        escape(html, &series);
+        html.push_str(r#"">"#);
+        escape(html, &version);
         html.push_str(" · ");
-        escape(html, &row.get::<_, String>(2)?);
+        escape(html, &series);
         write!(html, " · {arch}</option>")?;
     }
     Ok(())
 }
 
-fn image_version(db: &Connection, id: i64, arch: &str) -> rusqlite::Result<Option<(String, String)>> {
-    db.query_row(
+fn debian_model_options(db: &Connection, html: &mut String, models: &str) -> Result<(), ErrorBox> {
+    let mut query = db.prepare(&format!(
+        "SELECT id,name,COALESCE(version_full,''),COALESCE(codename,'') FROM presets WHERE {models} ORDER BY name,id"
+    ))?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        write!(html, r#"<option value="{}" data-system="debian" data-version=""#, row.get::<_, i64>(0)?)?;
+        escape(html, &row.get::<_, String>(2)?);
+        html.push_str(r#"" data-series=""#);
+        escape(html, &row.get::<_, String>(3)?);
+        html.push_str(r#"">"#);
+        escape(html, &row.get::<_, String>(1)?);
+        html.push_str("</option>");
+    }
+    Ok(())
+}
+
+fn debian_model_matches(
+    db: &Connection, id: i64, models: &str, series: &str, version: &str, arch: &str, replace: bool,
+) -> Result<bool, ErrorBox> {
+    let pins: Option<(String, String)> = db.query_row(
+        &format!("SELECT COALESCE(codename,''),COALESCE(version_full,'')
+                  FROM presets WHERE id=?1 AND {models}"),
+        [id], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?;
+    let Some((pinned_series, pinned_version)) = pins else { return Ok(false) };
+    if (pinned_series.is_empty() || pinned_series == series)
+        && (pinned_version.is_empty() || pinned_version == version)
+    {
+        return Ok(true);
+    }
+    if !replace {
+        return Ok(false);
+    }
+    let mut query = db.prepare(&format!(
+        "SELECT id FROM os_images WHERE arch=?1 AND {DEBIAN_IMAGES}
+         AND (?2='' OR codename=?2) AND (?3='' OR version_full=?3)"
+    ))?;
+    let matches = query.query_map(params![arch, pinned_series, pinned_version], |row| row.get(0))?;
+    for candidate in matches {
+        if crate::images::downloaded_assets_ready(db, candidate?)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn image_catalog_link(system: &str) -> String {
+    let tab = match system {
+        "rhel" => "rhel9",
+        system if crate::deployment_model::system(system).is_some() => system,
+        _ => "",
+    };
+    if tab.is_empty() {
+        "/settings/images#catalogue".into()
+    } else {
+        format!("/settings/images#catalog-panel-{tab}")
+    }
+}
+
+fn image_recovery(html: &mut String, system: &str) -> std::fmt::Result {
+    write!(html, r#"<div class="deploy-media-notice" data-deploy-media-notice hidden>
+<p role="status" data-deploy-media-message></p>
+<a data-deploy-media-link href="{}">Récupérer l’image dans le catalogue</a>
+<label class="check-label" data-deploy-replace hidden><input type="checkbox" name="replace_image" value="yes" disabled>
+Utiliser une autre image pour cette installation</label></div>"#, image_catalog_link(system))
+}
+
+fn missing_image(system: &str, message: &str) -> Result<Reply, ErrorBox> {
+    let mut html = String::from(r#"<section class="panel panel--form" role="alert"><p>"#);
+    escape(&mut html, message);
+    write!(html, r#"</p><div class="form-actions"><a class="button button--quiet" href="{}">Ouvrir le catalogue des images</a></div></section>"#, image_catalog_link(system))?;
+    let mut reply = page(ConsoleSection::Devices, "Image d’installation indisponible", &html);
+    *reply.status_mut() = StatusCode::CONFLICT;
+    Ok(reply)
+}
+
+fn image_version(db: &Connection, id: i64, arch: &str) -> Result<Option<(String, String)>, ErrorBox> {
+    let image = db.query_row(
         &format!("SELECT codename,version_full FROM os_images WHERE id=?1 AND arch=?2 AND {DEBIAN_IMAGES}"),
         params![id, arch],
         |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .optional()
+    ).optional()?;
+    if image.is_some() && crate::images::downloaded_assets_ready(db, id)? {
+        Ok(image)
+    } else {
+        Ok(None)
+    }
 }
 
 fn valid_install_account(config: &Value) -> bool {

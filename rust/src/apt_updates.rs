@@ -19,6 +19,7 @@ pub(crate) struct State {
     pub step: Option<Step>,
     pub progress: Option<u8>,
     pub install_module: bool,
+    pub activate_module: bool,
     pub reboot_boot_id: String,
     pub reboot_requested_at: i64,
     pub blockers: Vec<BlockerRef>,
@@ -76,6 +77,20 @@ impl Phase {
 }
 
 impl State {
+    pub(crate) fn queue_module_install(&mut self, activate: bool) {
+        self.phase = Phase::InstallQueued;
+        self.install_module = true;
+        self.activate_module = activate;
+        self.candidates.clear();
+        self.step = None;
+        self.progress = None;
+        self.blockers.clear();
+    }
+
+    pub(crate) fn installing_module(&self) -> bool {
+        matches!(self.phase, Phase::InstallQueued | Phase::Installing) && self.install_module
+    }
+
     pub(crate) fn read(db: &Connection) -> Result<Self, ErrorBox> {
         let stored = setting(db, KEY)?;
         if stored.is_empty() {

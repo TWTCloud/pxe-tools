@@ -20,6 +20,7 @@ ROUTE = '/settings/updates'
 MODULE = '/settings/ansible'
 MODULE_DEB = Path('/var/tmp/pxe-tools-ansible.deb')
 MODULE_ACTION = {'action': 'install-ansible'}
+ACTIVATE_MODULE = {'ansible_enabled': 'on'}
 NOTIFICATIONS = '/admin/notifications'
 RELEASES = 'https://github.com/TWTCloud/pxe-tools/releases/tag/v'
 WORK = Path('/var/tmp/apt-update-fixture')
@@ -220,7 +221,7 @@ def main():
         assert code == 200 and json.loads(response)['message'] == 'Recherche des mises à jour…'
         code, page = request(ROUTE)
         assert code == 200 and b'data-update-phase="queued"' in page
-        assert b'<h2 id="update-heading">PXE Tools</h2>' in page
+        assert '<h2 id="update-heading">État des paquets</h2>'.encode() in page
         assert 'Vérifier les mises à jour'.encode() in page
         assert 'Actualiser l’état'.encode() not in page and 'planifiée'.encode() not in page
         assert b'data-update-progress>' in page
@@ -233,13 +234,29 @@ def main():
     assert code == 200 and json.loads(response)['phase'] == 'unavailable'
     command('systemctl', 'is-active', '--quiet', 'dbus.socket')
 
-    assert request(MODULE)[0] == 200 and b'Installer le module Ansible' in request(MODULE)[1]
+    code, page = request(MODULE)
+    assert code == 200 and 'Non installé'.encode() in page
+    assert b'name="action" value="install-ansible"' in page
+    assert b'name="ansible_enabled"' not in page and b'name="target_user"' not in page
+    assert b'name="vault_password"' not in page
+    assert b'type="checkbox" name="preset_git_enabled"' in page
     assert request(ROUTE, MODULE_ACTION, authenticate=False)[0] == 401
     assert request(ROUTE, MODULE_ACTION, origin='https://example.invalid')[0] == 403
+    assert request(MODULE, ACTIVATE_MODULE, authenticate=False)[0] == 401
+    assert request(MODULE, ACTIVATE_MODULE, origin='https://example.invalid')[0] == 403
+    assert request(MODULE, ACTIVATE_MODULE)[0] == 409
+    assert request(MODULE, {'section': 'git', 'repo_branch': 'main'})[0] == 303
+    assert request(MODULE, {'section': 'git', 'target_user': 'fixture'})[0] == 422
+    assert request(MODULE + '/vault-unlock', {'vault_password': 'fixture'})[0] == 409
     assert request(ROUTE, MODULE_ACTION)[0] == 303
     wait_for('unavailable')
-    assert 'dépôt APT signé'.encode() in request(ROUTE)[1]
-    assert b'Installer le module Ansible' in request(MODULE)[1]
+    code, page = request(ROUTE)
+    assert code == 200 and 'dépôt APT signé'.encode() in page
+    assert b'data-update-package="pxe-tools-ansible">' in page
+    assert 'href="/settings/ansible">Paramètres du module</a>'.encode() in page
+    assert 'Voir la dernière tentative'.encode() in request(MODULE)[1]
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT value FROM settings WHERE key='ansible_enabled'").fetchone() == ('off',)
 
     signed_fixture(current, target)
     query = subprocess.run(['dpkg-query', '-W', '-f=${db:Status-Status}', 'hello'],
@@ -332,20 +349,24 @@ def main():
         try:
             assert request(ROUTE, MODULE_ACTION)[0] == 303
             wait_for('busy', timeout=180)
-            assert b'Installer le module Ansible' in request(MODULE)[1]
+            assert 'Voir la dernière tentative'.encode() in request(MODULE)[1]
         finally:
             with sqlite3.connect(db_path) as db:
                 db.execute('DELETE FROM init_jobs WHERE id=?', [fixture])
         worker = ('systemctl', 'show', 'pxe-tools-worker.service', '--property=InvocationID', '--value')
         previous = command(*worker, capture_output=True, text=True).stdout
-        code, body = request(ROUTE, MODULE_ACTION, as_json=True)
-        assert code == 200 and json.loads(body)['phase'] == 'install_queued'
+        assert request(ROUTE, MODULE_ACTION)[0] == 303
         wait_for('installed', timeout=240)
         result = json.loads(request(ROUTE + '/status')[1])
         assert result['message'] == 'Le module Ansible est installé.'
         assert not result['available'] and result['installed']['pxe-tools-ansible'] == current
         assert result['installed']['pxe-tools'] == target
-        assert b'Installer le module Ansible' not in request(MODULE)[1]
+        assert b'name="action" value="install-ansible"' not in request(MODULE)[1]
+        assert b'name="ansible_enabled" value="on">' in request(MODULE)[1]
+        assert request(MODULE, ACTIVATE_MODULE)[0] == 303
+        assert b'name="ansible_enabled" value="on" checked' in request(MODULE)[1]
+        assert request(MODULE, {})[0] == 303
+        assert request(MODULE, ACTIVATE_MODULE)[0] == 303
         assert request(ROUTE, MODULE_ACTION)[0] == 303
         assert json.loads(request(ROUTE + '/status')[1])['phase'] == 'installed'
         deadline = time.monotonic() + 15
@@ -354,6 +375,7 @@ def main():
             time.sleep(0.5)
         command('systemctl', 'is-active', '--quiet', 'pxe-tools-worker.service')
         with sqlite3.connect(db_path) as db:
+            assert db.execute("SELECT value FROM settings WHERE key='ansible_enabled'").fetchone() == ('on',)
             assert db.execute("SELECT COUNT(*) FROM actions WHERE status IN ('queued','running')").fetchone() == (0,)
         print('Installed the optional module from signed APT in the console, restarted the worker and preserved the core version.')
     print('Native web-triggered signed APT update restored HTTPS, SQLite, the master key and TLS.')

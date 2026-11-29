@@ -93,6 +93,15 @@ impl Options {
         &self,
         db: &Connection,
     ) -> Result<Option<(StatusCode, &'static str)>, ErrorBox> {
+        if self.ansible
+            && !crate::apt_updates::enabled()
+            && !ansible_settings::module_available(db)?
+        {
+            return Ok(Some((
+                StatusCode::CONFLICT,
+                "Préparez l’environnement Ansible avant d’activer le module.",
+            )));
+        }
         if iso_storage::validate(&self.directory).is_err() {
             return Ok(Some((
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -166,26 +175,24 @@ pub(super) fn page(
     html.push_str(r#"<div class="wizard-grid"><fieldset class="form-stack"><legend>Stockage des ISO</legend>
 <p>Vous pourrez télécharger ou importer vos systèmes depuis Images PXE une fois la console ouverte.</p>"#);
     images::storage_field(&mut html, &options.directory)?;
-    write!(
-        html,
-        r#"</fieldset><fieldset class="form-stack"><legend>Ansible et Git</legend>
-<label class="check-label"><input type="checkbox" name="ansible" value="on"{}> Activer le module Ansible</label>"#,
-        if options.ansible { " checked" } else { "" }
-    )?;
-    if crate::apt_updates::enabled() {
-        if crate::apt_updates::module_installed() {
-            html.push_str("<p class=\"muted\">Le module Ansible est installé.</p>");
+    html.push_str(r#"</fieldset><fieldset class="form-stack"><legend>Ansible et Git</legend>"#);
+    let installed = ansible_settings::module_available(db)?;
+    if installed || crate::apt_updates::enabled() {
+        let action = if installed {
+            "Activer le module Ansible"
         } else {
-            write!(html,
-                r#"<p class="muted">Le module peut être installé pendant ou après la configuration.</p>
-<a href="{}" target="_blank" rel="noopener">Ouvrir l’installation du module Ansible</a>"#,
-                ansible_settings::ROUTE,
-            )?;
+            "Installer et activer le module Ansible"
+        };
+        write!(
+            html,
+            r#"<label class="check-label"><input type="checkbox" name="ansible" value="on"{}> {action}</label>"#,
+            if options.ansible { " checked" } else { "" }
+        )?;
+        if !installed {
+            html.push_str(r#"<p class="muted">Le module s’installe à la validation de l’assistant. Vous pourrez suivre sa progression dans Mises à jour.</p>"#);
         }
-    } else if ansible_settings::runtime_status(db)? == "prêt" {
-        html.push_str("<p class=\"muted\">Le module est déjà disponible.</p>");
     } else {
-        html.push_str("<p class=\"muted\">Ansible exécute vos playbooks après l’installation. Configurez son environnement d’exécution dans le déploiement si nécessaire.</p>");
+        html.push_str("<p class=\"muted\">Préparez l’environnement Ansible de ce déploiement pour pouvoir activer le module.</p>");
     }
     write!(
         html,

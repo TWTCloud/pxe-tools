@@ -2,11 +2,12 @@
 
 use crate::{setting, worker::storage};
 use rusqlite::Connection;
+use serde::Serialize;
 use std::{
     collections::BTreeSet,
     env, fs, io,
     fs::{File, OpenOptions},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -94,7 +95,7 @@ pub(crate) fn open_retained(root: &Path, image: &Path) -> io::Result<Option<File
 }
 
 /// The mount namespace used by the console, including Docker bind mounts.
-pub(crate) fn mounted_locations() -> BTreeSet<String> {
+fn writable_mounts() -> BTreeSet<PathBuf> {
     let Ok(mounts) = fs::read_to_string("/proc/self/mountinfo") else {
         return BTreeSet::new();
     };
@@ -111,13 +112,102 @@ pub(crate) fn mounted_locations() -> BTreeSet<String> {
         })
         .filter(|path| path != Path::new("/") && path.file_name().is_some())
         .take(512)
-        .flat_map(|path| [path.join("pxe-iso"), path])
-        .filter_map(|path| {
-            let value = path.into_os_string().into_string().ok()?;
-            validate(&value).ok().flatten()?;
-            Some(value)
-        })
         .collect()
+}
+
+#[derive(Serialize)]
+pub(crate) struct DirectoryEntry {
+    name: String,
+    path: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Browser {
+    path: Option<String>,
+    parent: Option<String>,
+    selectable: bool,
+    directories: Vec<DirectoryEntry>,
+    truncated: bool,
+}
+
+fn browser_roots(configured: &str) -> BTreeSet<PathBuf> {
+    let system = ["/dev", "/etc", "/proc", "/sys", "/run", "/usr"];
+    ["/mnt", "/media", "/srv", "/run/media"]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(writable_mounts().into_iter().filter(|mount| {
+            !system.iter().any(|prefix| mount.starts_with(prefix))
+        }))
+        .chain(validate(configured).ok().flatten().map(Path::to_path_buf))
+        .collect()
+}
+
+pub(crate) fn browse(configured: &str, requested: &str) -> io::Result<Browser> {
+    let roots = browser_roots(configured);
+    let unavailable = || io::Error::new(io::ErrorKind::NotFound, "Dossier ISO inaccessible");
+    let mut result = Browser {
+        path: None,
+        parent: None,
+        selectable: false,
+        directories: Vec::new(),
+        truncated: false,
+    };
+    if requested.is_empty() {
+        result.directories = roots
+            .into_iter()
+            .filter_map(|root| {
+                storage::directory(&root, false).ok().flatten()?;
+                let path = root.into_os_string().into_string().ok()?;
+                Some(DirectoryEntry {
+                    name: path.clone(),
+                    path,
+                })
+            })
+            .collect();
+        return Ok(result);
+    }
+    let path = Path::new(requested);
+    if requested.len() > 1024
+        || requested.chars().any(char::is_control)
+        || (!roots.iter().any(|root| path.starts_with(root)) && validate(requested).is_err())
+    {
+        return Err(unavailable());
+    }
+    let directory = storage::directory(path, false)?.ok_or_else(unavailable)?;
+    result.path = Some(requested.to_owned());
+    result.parent = path
+        .parent()
+        .filter(|parent| roots.iter().any(|root| parent.starts_with(root)))
+        .and_then(Path::to_str)
+        .map(str::to_owned);
+    result.selectable = storage::marker(&directory, MARKER)
+        .is_ok_and(|content| content == b"pxe-iso-storage-v1\n");
+    const LIMIT: usize = 256;
+    result.directories = fs::read_dir(storage::descriptor_path(&directory))?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let info = entry.metadata().ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            if !info.is_dir()
+                || info.uid() != 0
+                || info.mode() & 0o022 != 0
+                || name.starts_with('.')
+                || name.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let path = path.join(&name).into_os_string().into_string().ok()?;
+            (path.len() <= 1024).then_some(DirectoryEntry { name, path })
+        })
+        .take(LIMIT + 1)
+        .collect();
+    result.truncated = result.directories.len() > LIMIT;
+    result.directories.truncate(LIMIT);
+    result.directories.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    Ok(result)
 }
 
 pub(crate) fn busy(db: &Connection) -> rusqlite::Result<bool> {

@@ -149,6 +149,8 @@ fn ubuntu(
         "SELECT version_full FROM os_images
          WHERE distro='ubuntu' AND arch=? AND extract_method='iso_extract'
          AND enabled=1 AND status='downloaded' AND version_full IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM init_jobs j WHERE j.job_type='image:delete:' || os_images.id
+                        AND j.status IN ('pending','running'))
          ORDER BY major DESC,version_full DESC LIMIT 32",
     )?;
     let versions = query.query_map([arch], |row| row.get::<_, String>(0))?;
@@ -196,6 +198,8 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
         "SELECT distro,version_full FROM os_images
          WHERE distro IN ('fedora','centos','almalinux','rocky') AND arch=? AND extract_method='direct'
          AND enabled=1 AND status='downloaded' AND version_full IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM init_jobs j WHERE j.job_type='image:delete:' || os_images.id
+                        AND j.status IN ('pending','running'))
          ORDER BY distro,major DESC,version_full DESC LIMIT 32",
     )?;
     let rows = query.query_map([arch], |row| {
@@ -324,6 +328,13 @@ pub(super) fn available(
         .into_iter()
         .filter(|media| media.managed)
     {
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM os_images i JOIN init_jobs j ON j.job_type='image:delete:' || i.id
+             WHERE i.distro='proxmox' AND i.arch=?1 AND i.version_full=?2 AND j.status IN ('pending','running'))",
+            rusqlite::params![arch, media.version], |row| row.get::<_, bool>(0),
+        )? {
+            continue;
+        }
         entries.push(Entry {
             title: format!("Proxmox VE {}", media.version),
             version: media.version.clone(),

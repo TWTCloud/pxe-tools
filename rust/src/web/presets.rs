@@ -193,7 +193,7 @@ pub(super) fn item(
         }
         return change(path, id, route, method, form, manage_ansible);
     }
-    detail(db, id, manage_ansible, winpe_root)
+    detail(db, id, account, winpe_root)
 }
 
 pub(super) fn serve(
@@ -230,7 +230,11 @@ pub(super) fn serve(
         content.push_str("</div>");
     }
     content.push_str(r#"<div class="table-region" role="region" aria-label="Modèles d’installation" tabindex="0">
-<table><thead><tr><th scope="col">Modèle</th><th scope="col">Système</th><th scope="col">Déploiement</th></tr></thead><tbody>"#);
+<table><thead><tr><th scope="col">Modèle</th><th scope="col">Système</th><th scope="col">Déploiement</th>"#);
+    if edit {
+        content.push_str(r#"<th scope="col">Actions</th>"#);
+    }
+    content.push_str("</tr></thead><tbody>");
     let mut any = false;
     for _ in 0..50 {
         let Some(row) = presets.next()? else { break };
@@ -263,10 +267,14 @@ pub(super) fn serve(
             ("debian", "debian", false) => "Debian avancé",
             _ => "Modèle historique",
         };
-        write!(content, "</td><td>{method}</td></tr>")?;
+        write!(content, "</td><td>{method}</td>")?;
+        if edit {
+            write!(content, r##"<td><a class="button button--quiet" href="{ROUTE}/{id}#suppression-modele">Supprimer…</a></td>"##)?;
+        }
+        content.push_str("</tr>");
     }
     if !any {
-        content.push_str(r#"<tr><td colspan="3" class="table-empty">Aucun modèle d’installation enregistré.</td></tr>"#);
+        write!(content, r#"<tr><td colspan="{}" class="table-empty">Aucun modèle d’installation enregistré.</td></tr>"#, if edit { 4 } else { 3 })?;
     }
     content.push_str("</tbody></table></div><nav aria-label=\"Pagination\">");
     if number > 1 {
@@ -398,7 +406,7 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
     Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))
 }
 
-fn detail(db: &Connection, id: i64, manage_ansible: bool, winpe_root: &Path) -> Result<Reply, ErrorBox> {
+fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Result<Reply, ErrorBox> {
     let row = db
         .query_row(
             "SELECT name,admin_user_login,variant,description,COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,''),distro FROM presets WHERE id=?1",
@@ -418,6 +426,7 @@ fn detail(db: &Connection, id: i64, manage_ansible: bool, winpe_root: &Path) -> 
     );
     escape(&mut html, &name);
     html.push_str("</p>");
+    super::images::model_media(db, &mut html, id, account.allows(Permission::ImagesEdit))?;
     if variant == deployment_model::VARIANT {
         html.push_str(&native::form(db, Some(id), &system, winpe_root)?);
         write!(html, r#"<p><a href="{ROUTE}/{id}/duplicate">Dupliquer le modèle</a></p>"#)?;
@@ -436,7 +445,7 @@ fn detail(db: &Connection, id: i64, manage_ansible: bool, winpe_root: &Path) -> 
         escape(&mut html, &login);
         html.push_str(r#""></label></p><p><label>Nouveau mot de passe <input type="password" name="password" autocomplete="new-password" maxlength="128"></label></p>
 <p><label>Confirmation <input type="password" name="confirm" autocomplete="new-password" maxlength="128"></label></p>"#);
-        if manage_ansible {
+        if account.allows(Permission::Ansible) {
             preset_ansible::model(db, &mut html, &ansible_role, &ansible_extra_vars)?;
         } else if !ansible_role.is_empty() {
             html.push_str("<p>Playbook Ansible associé <strong>");
@@ -456,11 +465,19 @@ fn detail(db: &Connection, id: i64, manage_ansible: bool, winpe_root: &Path) -> 
             r#"<form method="post" action="{ROUTE}/{id}/push-github"><button>Publier le modèle dans le dépôt Ansible</button></form>"#
         )?;
     }
-    write!(
-        html,
-        r#"<details><summary>Suppression</summary><form method="post" action="{ROUTE}/{id}">
-<input type="hidden" name="_method" value="DELETE"><button>Supprimer le modèle</button></form></details>"#
+    html.push_str(r#"<details id="suppression-modele"><summary>Supprimer le modèle…</summary>"#);
+    let linked: i64 = db.query_row(
+        "SELECT COUNT(*) FROM machines WHERE preset_id=?1 AND COALESCE(install_config_json,'')=''",
+        [id], |row| row.get(0),
     )?;
+    if linked > 0 {
+        write!(html, "<p>Suppression bloquée. Ce modèle est encore utilisé par {linked} fiche(s) avec une configuration historique.</p>")?;
+    } else {
+        write!(html, r#"<form method="post" action="{ROUTE}/{id}"><input type="hidden" name="_method" value="DELETE">
+<p>Cette action retire le modèle des choix d’installation. Les configurations déjà enregistrées dans l’inventaire sont conservées.</p>
+<button class="button--danger">Supprimer le modèle</button></form>"#)?;
+    }
+    html.push_str("</details>");
     Ok(page(
         ConsoleSection::Presets,
         "Modèle d’installation",

@@ -18,16 +18,28 @@ const STYLE: &[u8] = include_bytes!("ui/style.css");
 static STYLE_VERSION: LazyLock<String> =
     LazyLock::new(|| URL_SAFE_NO_PAD.encode(&Sha256::digest(STYLE)[..9]));
 const NAVIGATION_SCRIPT: &str = include_str!("ui/navigation.js");
+const CONSOLE_REQUEST: &str = include_str!("ui/console-request.js");
+const ISO_STORAGE_BROWSER: &str = include_str!("ui/iso-storage-browser.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
 const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
 const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(None, false));
-static CONSOLE_SCRIPT: LazyLock<PageScript> =
-    LazyLock::new(|| PageScript::with_source(format!("{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}"), true));
+static CONSOLE_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::with_source(
+        format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}"),
+        true,
+    )
+});
+static OPTIONS_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::with_source(
+        format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{ISO_STORAGE_BROWSER}"),
+        true,
+    )
+});
 static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(format!(
-        "{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}\ndocument.addEventListener('DOMContentLoaded', () => {{\n{DEBIAN_CONFIGURATOR}\n}}, {{once: true}});"
+        "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\ndocument.addEventListener('DOMContentLoaded', () => {{\n{DEBIAN_CONFIGURATOR}\n}}, {{once: true}});"
     ), true)
 });
 static SETUP_SCRIPT: LazyLock<PageScript> =
@@ -93,7 +105,8 @@ pub(super) fn wizard(
     content: &str,
     status: StatusCode,
 ) -> Reply {
-    wizard_document(step, title, content, status, None)
+    let script = (step == Some(WizardStep::Options)).then(|| &*OPTIONS_SCRIPT);
+    wizard_document(step, title, content, status, script)
 }
 
 #[derive(Clone, Copy)]

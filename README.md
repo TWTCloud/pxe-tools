@@ -141,11 +141,11 @@ choisir un volume monté pour les fichiers à importer, les téléchargements
 temporaires et les ISO conservées pour Ubuntu et Proxmox. Les nouvelles ISO
 préparées vont dans `pxe-netboot-iso` sur le volume choisi. Le chargeur utilise
 la même URL PXE. Les images déjà préparées restent utilisables à leur
-emplacement tant que leur volume est monté. Ce choix est aussi proposé dans
-l’assistant initial. Il affiche
-les dossiers autorisés détectés parmi les volumes montés et permet de saisir
-un autre dossier préparé sur le serveur. Sur l’hôte, préparez un dossier dédié
-et son sous-dossier
+emplacement tant que leur volume est monté. Le bouton **Parcourir** est
+disponible dans les paramètres et dans l’assistant initial. Il ouvre les
+dossiers de stockage et les volumes visibles par PXE Tools. Vous pouvez aussi
+saisir le chemin d’un dossier préparé sur le serveur. Sur l’hôte, préparez un
+dossier dédié et son sous-dossier
 `inbox`. Le dossier, ses parents et le fichier lisible
 `.pxe-iso-storage-v1` doivent appartenir à root et être protégés en écriture.
 Le fichier contient `pxe-iso-storage-v1` suivi d’un retour à la ligne.

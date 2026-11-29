@@ -21,6 +21,10 @@ try {
 } catch { /* Optional state. */ }
 
 document.addEventListener('DOMContentLoaded', () => {
+if (location.hash === '#suppression-modele') {
+  const deletion = document.getElementById('suppression-modele');
+  if (deletion) deletion.open = true;
+}
 (() => {
   const form = document.querySelector('[data-media-upload]');
   if (!form) return;
@@ -51,6 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
     upload.open('POST', url);
     upload.setRequestHeader('Content-Type', 'application/octet-stream');
     upload.setRequestHeader('Accept', 'application/json');
+    upload.setRequestHeader(consoleRequestHeader, '1');
     upload.upload.addEventListener('progress', ({lengthComputable, loaded, total}) => {
       if (lengthComputable) {
         progress.value = Math.floor(100 * loaded / total);
@@ -60,6 +65,7 @@ document.addEventListener('DOMContentLoaded', () => {
       status.textContent = 'Fichier envoyé. Enregistrement de la tâche…';
     });
     upload.addEventListener('load', () => {
+      reconnectIfNeeded(upload.status, upload.getResponseHeader('X-PXE-Login-Required'));
       if (upload.status === 201) {
         try {
           const {job} = JSON.parse(upload.responseText);
@@ -293,7 +299,7 @@ document.addEventListener('DOMContentLoaded', () => {
       error.hidden = true;
       let message = 'Impossible d’enregistrer le compte. Réessayez.';
       try {
-        const response = await fetch(form.getAttribute('action'), {
+        const response = await consoleFetch(form.getAttribute('action'), {
           method: 'POST',
           body: new URLSearchParams(new FormData(form)),
         });
@@ -450,7 +456,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(menu.dataset.notifications, {
+      const response = await consoleFetch(menu.dataset.notifications, {
         headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller.signal,
       });
       expired = response.redirected || [401, 403].includes(response.status);
@@ -517,7 +523,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (menu.hasAttribute('data-check-updates') && !document.querySelector('[data-update-phase]')) {
     const checkUpdates = () => {
       if (expired || document.hidden) return;
-      fetch('/settings/updates', {
+      consoleFetch('/settings/updates', {
         method: 'POST', headers: { Accept: 'application/json' },
         body: new URLSearchParams({ action: 'auto' }), cache: 'no-store',
         signal: AbortSignal.timeout(8000),
@@ -539,7 +545,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(body ? route : route + '/status', {
+      const response = await consoleFetch(body ? route : route + '/status', {
         headers: { Accept: 'application/json' },
         cache: 'no-store',
         signal: controller.signal,
@@ -562,7 +568,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const activity = panel.querySelector('[data-update-activity]');
   const progress = panel.querySelector('[data-update-progress]');
   const percent = panel.querySelector('[data-update-percent]');
-  const stages = panel.querySelector('[data-update-stages]');
   const message = panel.querySelector('[data-update-message]');
   const notes = panel.querySelector('[data-update-notes]');
   const diagnostic = panel.querySelector('[data-update-diagnostic]');
@@ -583,39 +588,39 @@ document.addEventListener('DOMContentLoaded', () => {
   function setTracking(active) {
     tracking = active;
     activity.hidden = !active;
+    if (!active) renderProgress(null);
     checkButton.setAttribute('aria-disabled', String(active));
     installButton.setAttribute('aria-disabled', String(active || pending(phase)));
     reboot.querySelector('button').disabled = active;
     checkButton.disabled = installButton.disabled = false;
   }
 
-  function renderProgress(stage, value) {
-    stages.hidden = stage == null;
-    Array.from(stages.children).forEach((item, index) => {
-      if (index + 1 === stage) item.setAttribute('aria-current', 'step');
-      else item.removeAttribute('aria-current');
-      item.toggleAttribute('data-done', index + 1 < stage);
-    });
+  function renderProgress(value) {
     if (value == null) progress.removeAttribute('value');
     else progress.value = value;
     percent.textContent = value == null ? '' : value + ' %';
   }
 
-  function renderResult(update) {
+  function renderPackages(update) {
     for (const row of packages) {
       const name = row.dataset.updatePackage;
       const installed = update.installed[name];
       const candidate = update.candidates[name];
-      row.querySelector('[data-update-installed]').textContent = installed ?? 'À vérifier';
+      row.querySelector('[data-update-installed]').textContent = installed ?? (name === 'pxe-tools' ? 'À vérifier' : '—');
       row.querySelector('[data-update-candidate]').textContent = candidate ?? '—';
-      row.hidden = name !== 'pxe-tools' && !installed && !candidate;
+      const hidden = name !== 'pxe-tools' && !update.install_module && !installed && !candidate;
+      if (hidden && row.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
+      row.hidden = hidden;
     }
+    notes.href = update.release_notes;
+  }
+
+  function renderResult(update) {
     install.elements.plan.value = update.plan;
     if (!update.available && install.contains(document.activeElement)) {
       checkButton.focus({ preventScroll: true });
     }
     install.hidden = !update.available;
-    notes.href = update.release_notes;
     if (!update.reboot_required) {
       if (restart.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
       restart.querySelector('details').open = false;
@@ -653,6 +658,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const requestUnconfirmed = unconfirmed && !body && update.phase === phase;
         phase = panel.dataset.updatePhase = update.phase;
         unconfirmed = false;
+        renderPackages(update);
         if (!pending(phase)) {
           setTracking(false);
           renderResult(update);
@@ -670,7 +676,7 @@ document.addEventListener('DOMContentLoaded', () => {
           restart.hidden = true;
           restart.querySelector('details').open = false;
         }
-        renderProgress(update.stage, update.progress);
+        renderProgress(update.progress);
         announce(update.message);
       } else if (body) {
         unconfirmed = true;
@@ -698,7 +704,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setTracking(true);
     if (body) {
       blockers.hidden = true;
-      renderProgress(operation === 'install' ? 1 : null, null);
+      renderProgress(null);
       announce({
         install: 'Préparation de l’installation…',
         reboot: 'Demande de redémarrage en cours…',
@@ -749,7 +755,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function poll() {
     try {
-      const response = await fetch(url, { cache: 'no-store' });
+      const response = await consoleFetch(url, { cache: 'no-store' });
       if (response.redirected || [401, 403, 404].includes(response.status)) return;
       if (response.ok) {
         const next = new DOMParser().parseFromString(await response.text(), 'text/html')
@@ -882,7 +888,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   list.addEventListener('scroll', updateArrows, { passive: true });
-  activate(0);
+  const linked = panels.findIndex(panel => '#' + panel.id === location.hash);
+  activate(Math.max(0, linked));
   rail.hidden = false;
   const observer = new ResizeObserver(() => {
     updateArrows();
@@ -898,9 +905,12 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!form) return;
   const submit = form.querySelector('button[type="submit"]');
   function update() {
-    const count = [...form.elements].filter(input => input.name === 'image' && input.checked).length;
+    const selection = [...form.elements].filter(input => ['image', 'remove'].includes(input.name) && input.checked);
+    const count = selection.length;
     submit.disabled = count === 0;
-    submit.textContent = count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
+    submit.textContent = selection.some(input => input.name === 'remove')
+      ? `Vérifier la sélection (${count})`
+      : count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
   }
   form.closest('#catalogue').addEventListener('change', update);
   window.addEventListener('pageshow', update);
@@ -908,17 +918,38 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
-  const status = document.querySelector('#catalogue [data-catalog-refresh]');
+  const catalog = document.getElementById('catalogue');
+  const status = catalog?.querySelector('[data-catalog-refresh]');
+  if (!status) return;
+  const form = catalog.querySelector('[data-catalog-refresh-form]');
+  const button = form?.querySelector('button');
+  const label = status.querySelector('[data-catalog-refresh-label]');
+  const meter = status.querySelector('[data-catalog-refresh-progress]');
+  const progress = meter.querySelector('progress');
+  const percent = meter.querySelector('.update-percent');
   const pending = state => state === 'pending' || state === 'running';
-  if (!status || !pending(status.dataset.catalogRefresh)) return;
+  let tracking = false;
+  let failures = 0;
+
+  function setTracking(active) {
+    tracking = active;
+    if (button) button.setAttribute('aria-disabled', String(active));
+  }
+
+  function render(state, message, value = null) {
+    status.dataset.catalogRefresh = state;
+    if (label.textContent !== message) label.textContent = message;
+    meter.hidden = state !== 'requesting' && !pending(state);
+    if (value === null) progress.removeAttribute('value');
+    else if (progress.getAttribute('value') !== value) progress.setAttribute('value', value);
+    percent.textContent = value === null ? '' : value + ' %';
+  }
 
   async function updateVersions() {
-    const response = await fetch('/settings/images/add', { cache: 'no-store' });
-    if (response.redirected || [401, 403, 404].includes(response.status)) return true;
-    if (!response.ok) return false;
+    const response = await consoleFetch('/settings/images/add', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (!response.ok || response.redirected) return false;
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const catalog = document.getElementById('catalogue');
-    const image = 'input[name="image"]';
+    const image = ':is(input[name="image"], input[name="remove"])';
     const selection = new Set([...catalog.querySelectorAll(`${image}:checked`)]
       .map(input => input.getAttribute('aria-label')));
     const focused = catalog.contains(document.activeElement) && document.activeElement.matches(image)
@@ -942,25 +973,61 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function poll() {
     try {
-      const response = await fetch('/settings/images/refresh-button', { cache: 'no-store' });
-      if (response.redirected || [401, 403, 404].includes(response.status)) return;
-      if (response.ok) {
-        const next = new DOMParser().parseFromString(await response.text(), 'text/html')
-          .querySelector('[data-catalog-refresh]');
-        if (!next) return;
-        const state = next.dataset.catalogRefresh;
-        status.dataset.catalogRefresh = state;
-        if (status.innerHTML !== next.innerHTML) status.replaceChildren(...next.childNodes);
-        if (state === 'success' && await updateVersions()) return;
-        if (state !== 'success' && !pending(state)) return;
+      const response = await consoleFetch('/settings/images/refresh-button', {
+        cache: 'no-store', signal: AbortSignal.timeout(8000),
+      });
+      if (response.redirected || [401, 403].includes(response.status)) {
+        setTracking(false);
+        render('failed', 'Reconnectez-vous pour actualiser.');
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const next = new DOMParser().parseFromString(await response.text(), 'text/html')
+        .querySelector('[data-catalog-refresh]');
+      const message = next?.querySelector('[data-catalog-refresh-label]')?.textContent;
+      if (!message) throw new Error();
+      const state = next.dataset.catalogRefresh;
+      if (state === 'success' && !(await updateVersions())) throw new Error();
+      render(state, message, next.querySelector('progress').getAttribute('value'));
+      failures = 0;
+      if (!pending(state)) {
+        setTracking(false);
+        return;
       }
     } catch {
-      // Retry while the console is temporarily unavailable.
+      if (++failures >= 3) {
+        setTracking(false);
+        render('failed', 'Suivi indisponible. Réessayez.');
+        return;
+      }
     }
     setTimeout(poll, 2000);
   }
 
-  setTimeout(poll, 1000);
+  form?.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (tracking) return;
+    failures = 0;
+    setTracking(true);
+    render('requesting', 'Actualisation demandée…');
+    try {
+      const response = await consoleFetch(form.action, {
+        method: 'POST', body: new URLSearchParams(new FormData(form)),
+        redirect: 'manual', signal: AbortSignal.timeout(8000),
+      });
+      // The regular form redirects to the catalogue. Follow the job instead.
+      if (!response.ok && response.type !== 'opaqueredirect') throw new Error();
+    } catch {
+      setTracking(false);
+      render('failed', 'Demande non confirmée. Réessayez.');
+      return;
+    }
+    poll();
+  });
+  if (pending(status.dataset.catalogRefresh)) {
+    setTracking(true);
+    setTimeout(poll, 1000);
+  }
 })();
 
 (() => {
@@ -975,7 +1042,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       if (!document.hidden && !list.contains(document.activeElement)) {
         url.searchParams.set('sig', list.dataset.sig);
-        const response = await fetch(url, { cache: 'no-store' });
+        const response = await consoleFetch(url, { cache: 'no-store' });
         if (response.redirected || [401, 403, 404].includes(response.status)) return;
         if (response.status === 200) {
           const next = new DOMParser().parseFromString(await response.text(), 'text/html')
@@ -1010,7 +1077,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function refresh() {
     try {
       if (!document.hidden) {
-        const response = await fetch(panel.dataset.networkJob, {
+        const response = await consoleFetch(panel.dataset.networkJob, {
           cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000),
         });
         if (!response.ok || response.redirected) throw new Error();
@@ -1120,7 +1187,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function refresh() {
     try {
       if (!document.hidden && !reading()) {
-        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        const response = await consoleFetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
         if (response.redirected || [401, 403, 404].includes(response.status)) {
           clearInterval(countdown);
           return;
@@ -1184,28 +1251,56 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   syncMode();
 })();
+for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
+  const manual = preset.form.querySelector('[data-deploy-manual]');
+  const imageSelect = preset.form.querySelector('[data-deploy-image]');
+  const notice = preset.form.querySelector('[data-deploy-media-notice]');
+  const message = notice.querySelector('[data-deploy-media-message]');
+  const recovery = notice.querySelector('[data-deploy-media-link]');
+  const choice = notice.querySelector('[data-deploy-replace]');
+  const replace = choice.querySelector('input');
+  const catalog = recovery.getAttribute('href');
+  const images = [...imageSelect.options].filter(option => option.value);
+  const update = () => {
+    const model = preset.selectedOptions[0];
+    const hasModel = !!model?.value;
+    if (manual) manual.hidden = manual.disabled = hasModel;
+    const sameSystem = image => !hasModel || image.dataset.system === model.dataset.system;
+    const compatible = image => sameSystem(image) &&
+      (!hasModel || ((!model.dataset.version || image.dataset.version === model.dataset.version) &&
+        (!model.dataset.series || image.dataset.series === model.dataset.series)));
+    const missing = !images.some(compatible);
+    const canReplace = missing && hasModel && images.some(sameSystem);
+    notice.hidden = !missing;
+    choice.hidden = replace.disabled = !canReplace;
+    if (!canReplace) replace.checked = false;
+    if (missing) {
+      const pin = hasModel && (model.dataset.version || model.dataset.series);
+      message.textContent = hasModel
+        ? (pin ? `L’image ${pin} du modèle est indisponible pour cette cible.` : 'Aucune image du modèle n’est prête pour cette cible.')
+        : 'Aucune image n’est prête pour cette cible.';
+      const system = hasModel && model.dataset.system;
+      recovery.href = system
+        ? '/settings/images#catalog-panel-' + (system === 'rhel' ? 'rhel9' : system)
+        : catalog;
+    }
+    for (const image of images) {
+      const allowed = compatible(image) || (canReplace && replace.checked && sameSystem(image));
+      image.disabled = image.hidden = !allowed;
+      if (image.selected && !allowed) imageSelect.value = '';
+    }
+  };
+  preset.addEventListener('change', () => {
+    replace.checked = false;
+    update();
+  });
+  replace.addEventListener('change', update);
+  update();
+}
+
 }, { once: true });
 })();
 
-
-for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
-  const manual = preset.form.querySelector('[data-deploy-manual]');
-  const images = preset.form.querySelector('[data-deploy-image]');
-  const update = () => {
-    manual.disabled = preset.value !== '';
-    manual.hidden = manual.disabled;
-    const model = preset.selectedOptions[0];
-    for (const image of images.options) {
-      if (!image.value) continue;
-      image.disabled = !!model.value && (image.dataset.system !== model.dataset.system
-        || (!!model.dataset.version && image.dataset.version !== model.dataset.version));
-      image.hidden = image.disabled;
-      if (image.selected && image.disabled) images.value = '';
-    }
-  };
-  preset.addEventListener('change', update);
-  update();
-}
 
 for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
   const disk = preset.form.querySelector('[data-winpe-disk]');

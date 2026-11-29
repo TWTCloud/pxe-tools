@@ -357,7 +357,7 @@ fn render_rows(
     }
     html.push_str("</tbody></table></div>");
     if selectable {
-        html.push_str(r#"<div class="form-actions fleet-actions" aria-label="Actions sur les lignes sélectionnées"><label hidden><input type="checkbox" data-fleet-all> Sélectionner cette page</label><span class="record-meta" data-fleet-count></span>"#);
+        html.push_str(r#"<div class="form-actions fleet-actions" aria-label="Actions sur les lignes sélectionnées"><label class="check-label" hidden><input type="checkbox" data-fleet-all> Sélectionner cette page</label><span class="record-meta" data-fleet-count></span>"#);
         if deploy {
             write!(
                 html,

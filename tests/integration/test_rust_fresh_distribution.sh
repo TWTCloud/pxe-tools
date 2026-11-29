@@ -200,6 +200,19 @@ docker exec "$container" bash -ec '
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 422
     printf "pxe-iso-storage-v1\n" > "$iso_volume/.pxe-iso-storage-v1"
     chmod 0644 "$iso_volume/.pxe-iso-storage-v1"
+    mkdir -m 0755 "$iso_volume/Images PXE"
+    ln -s /etc "$iso_volume/lien"
+    iso_browser="$iso_settings/browse"
+    test "$("${dns_client[@]}" "${status[@]}" "$iso_browser")" = 401
+    iso_roots=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_browser")
+    [[ "$iso_roots" == *"\"path\":\"/srv\""* ]]
+    iso_folders=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume" "$iso_browser")
+    [[ "$iso_folders" == *"\"selectable\":true"* && "$iso_folders" == *"\"name\":\"Images PXE\""* && "$iso_folders" != *"\"name\":\"lien\""* ]]
+    iso_child=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume/Images PXE" "$iso_browser")
+    [[ "$iso_child" == *"\"selectable\":false"* && "$iso_child" == *"\"parent\":\"$iso_volume\""* ]]
+    for inaccessible in /etc "$iso_volume/lien" "$iso_volume/../../etc"; do
+        test "$("${dns_client[@]}" "${status[@]}" --cookie "$fixture/session" --get --data-urlencode "path=$inaccessible" "$iso_browser")" = 404
+    done
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 303
     iso_page=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_settings")
     [[ "$iso_page" == *"<code>$iso_volume/inbox</code>"* ]]
@@ -231,6 +244,32 @@ docker exec "$container" bash -ec '
     fi
 ' _ "$variant" "$address" "$server_name.$search_domain" "$search_domain"
 if [[ "$variant" == apt ]]; then
+    docker exec -i "$container" bash -es <<'ANSIBLE_ONBOARDING'
+        set -euo pipefail
+        origin=https://127.0.0.1
+        session=$(mktemp)
+        client=(curl -ksS --max-time 8 --cookie "$session")
+        post=(-H "Origin: $origin" -o /dev/null -w '%{http_code} %{redirect_url}')
+        db=(sqlite3 -batch /var/lib/pxe-tools/pxe-tools.sqlite)
+        systemctl stop pxe-tools-worker.service
+        trap 'rm -f "$session"; systemctl start pxe-tools-worker.service' EXIT
+        trap 'printf "APT onboarding failed at line %s\n" "$LINENO" >&2' ERR
+        test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
+            -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
+        test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/options"
+        page=$("${client[@]}" -f "$origin/init/options")
+        [[ "$page" == *'s’installe à la validation de l’assistant'* ]]
+        test "$("${client[@]}" "${post[@]}" -d ansible=on "$origin/init/options")" = "303 $origin/init/done"
+        test -z "$("${db[@]}" "SELECT value FROM settings WHERE key='apt_console_update'")"
+        plan=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_network'")
+        options=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_options'")
+        test "$("${client[@]}" "${post[@]}" --data-urlencode "plan=$plan" --data-urlencode "options=$options" \
+            -d confirmation=yes "$origin/init/complete")" = "303 $origin/settings/updates"
+        test "$("${db[@]}" "SELECT json_extract(value,'$.phase','$.install_module','$.activate_module') FROM settings WHERE key='apt_console_update'")" = '["install_queued",true,true]'
+        test "$("${db[@]}" "SELECT value FROM settings WHERE key='ansible_enabled'")" = off
+        # Reset the queue for the independent package installation test below.
+        "${db[@]}" "DELETE FROM settings WHERE key='apt_console_update'"
+ANSIBLE_ONBOARDING
     # Exercise the web updater with a signed package that pulls a new Debian dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg
