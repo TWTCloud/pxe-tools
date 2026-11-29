@@ -7,7 +7,7 @@ use crate::{
         admin::escape,
         setup::redirect,
         ui::{page, ConsoleSection},
-        winpe::Editions,
+        winpe::{BootEdition, Editions, Unattended, LOCALES},
         ErrorBox, Reply,
     },
 };
@@ -30,6 +30,127 @@ struct Binding {
     edition: String,
     #[serde(default)]
     served: bool,
+    #[serde(default)]
+    plan: Option<StockPlan>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StockPlan {
+    serial: String,
+    key: String,
+    expires: i64,
+    #[serde(default)]
+    applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_boot_key: Option<String>,
+    #[serde(default)]
+    first_boot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unattended: Option<Unattended>,
+}
+
+pub(in crate::web) struct LaunchPlan {
+    pub edition: String,
+    pub serial: String,
+    pub first_boot_key: Option<String>,
+    pub unattended: Option<Unattended>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::web) enum Report {
+    Applied,
+    FirstBoot,
+}
+
+fn disks(device: &Device) -> impl Iterator<Item = (String, String)> {
+    device.disks().filter_map(|(path, serial, identity)| {
+        (identity["kind"] == "serial"
+            && (1..=128).contains(&serial.len())
+            && serial
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)))
+        .then_some((path, serial))
+    })
+}
+
+fn active_binding(
+    db: &Connection,
+    key: &str,
+    peer: IpAddr,
+    report: Report,
+) -> Result<Option<Binding>, ErrorBox> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(None);
+    };
+    let Some(plan) = binding.plan.as_ref().filter(|plan| match report {
+        Report::Applied => plan.key == key && plan.expires >= crate::now(),
+        Report::FirstBoot => {
+            plan.applied
+                && plan.first_boot_key.as_deref() == Some(key)
+                && plan.expires.saturating_add(5 * 3600) >= crate::now()
+        }
+    }) else {
+        return Ok(None);
+    };
+    if !binding.served || peer != IpAddr::V4(binding.client) {
+        return Ok(None);
+    }
+    let Some(device) = Device::get(db, binding.device)? else {
+        return Ok(None);
+    };
+    Ok((target(&device, Some(binding.client))
+        .is_some_and(|(_, current)| current == binding.boot_mac)
+        && schedule_allowed(db, binding.device, &device, None)?
+        && crate::boot_networks::contains_client(db, binding.client)?
+        && disks(&device).any(|(_, serial)| serial == plan.serial))
+    .then_some(binding))
+}
+
+pub(in crate::web) fn launcher(
+    db: &Connection,
+    key: &str,
+    peer: IpAddr,
+) -> Result<Option<LaunchPlan>, ErrorBox> {
+    Ok(active_binding(db, key, peer, Report::Applied)?.and_then(|binding| {
+        let plan = binding.plan?;
+        (!plan.applied).then_some(LaunchPlan {
+            edition: binding.edition,
+            serial: plan.serial,
+            first_boot_key: plan.first_boot_key,
+            unattended: plan.unattended,
+        })
+    }))
+}
+
+pub(in crate::web) fn report(
+    db: &mut Connection,
+    key: &str,
+    peer: IpAddr,
+    report: Report,
+) -> Result<bool, ErrorBox> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut binding) = active_binding(&tx, key, peer, report)? else {
+        return Ok(false);
+    };
+    let Some(plan) = binding.plan.as_mut() else {
+        return Ok(false);
+    };
+    let (recorded, message) = match report {
+        Report::Applied => (&mut plan.applied, "Image Windows appliquée. Redémarrage sur disque demandé."),
+        Report::FirstBoot => (&mut plan.first_boot, "Premier démarrage de Windows sur disque confirmé."),
+    };
+    if !*recorded {
+        *recorded = true;
+        if matches!(report, Report::Applied) {
+            if let Some(settings) = plan.unattended.as_mut() {
+                settings.forget_password();
+            }
+        }
+        crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
+        pxe::log_event(&tx, binding.device, "info", message, None, None)?;
+    }
+    tx.commit()?;
+    Ok(true)
 }
 
 pub(in crate::web) fn route(path: &str) -> Option<i64> {
@@ -41,7 +162,6 @@ pub(in crate::web) fn route(path: &str) -> Option<i64> {
 }
 
 fn target(device: &Device, client: Option<Ipv4Addr>) -> Option<(Ipv4Addr, String)> {
-    let client = client?;
     let observed = device.inventory["discovery_ip"]
         .as_str()?
         .parse::<Ipv4Addr>()
@@ -49,8 +169,70 @@ fn target(device: &Device, client: Option<Ipv4Addr>) -> Option<(Ipv4Addr, String
     let mac = pxe::normalize_mac(device.inventory["boot_mac"].as_str()?)?;
     (device.arch.as_deref() == Some("amd64")
         && device.inventory["inventory"]["boot_mode"] == "UEFI"
-        && observed == client)
-        .then_some((client, mac))
+        && client.is_none_or(|required| observed == required))
+        .then_some((observed, mac))
+}
+
+pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<(Ipv4Addr, String)>, ErrorBox> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(None);
+    };
+    let Some(plan) = binding.plan.as_ref() else {
+        return Ok(None);
+    };
+    let active = if plan.applied {
+        !plan.first_boot && plan.expires.saturating_add(5 * 3600) >= crate::now()
+    } else {
+        plan.expires >= crate::now()
+    };
+    if !active {
+        return Ok(None);
+    }
+    let Some(device) = Device::get(db, binding.device)? else {
+        return Ok(None);
+    };
+    let Some((client, mac)) = target(&device, Some(binding.client)) else {
+        return Ok(None);
+    };
+    Ok((mac == binding.boot_mac
+        && schedule_allowed(db, binding.device, &device, None)?
+        && disks(&device).any(|(_, serial)| serial == plan.serial))
+    .then_some((client, mac)))
+}
+
+pub(in crate::web) fn stock_access(
+    db: &Connection,
+    peer: IpAddr,
+    path: &str,
+) -> Result<bool, ErrorBox> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(false);
+    };
+    let Some((media, _)) = deployment_model::windows_iso_edition(&binding.edition) else {
+        return Ok(false);
+    };
+    let Some(plan) = &binding.plan else {
+        return Ok(false);
+    };
+    if peer != IpAddr::V4(binding.client)
+        || !crate::boot_networks::contains_client(db, binding.client)?
+    {
+        return Ok(false);
+    }
+    if matches!(path, "/boot.ipxe" | crate::web::winpe::BOOT) {
+        return Ok(plan.applied || crate::now() <= plan.expires);
+    }
+    if path.starts_with(crate::web::winpe::LAUNCHER) {
+        // The launcher checks the stage, time window and per-operation token.
+        return Ok(binding.served);
+    }
+    Ok(binding.served
+        && !plan.applied
+        && crate::now() <= plan.expires
+        && path
+            .strip_prefix(crate::web::winpe::STOCK)
+            .and_then(|path| path.split_once('/'))
+            .is_some_and(|(digest, _)| digest == media))
 }
 
 pub(in crate::web) fn selected(
@@ -60,12 +242,11 @@ pub(in crate::web) fn selected(
     peer: IpAddr,
     mac: Option<&str>,
     head: bool,
-) -> Result<Option<String>, ErrorBox> {
+) -> Result<Option<BootEdition>, ErrorBox> {
     let Ok(mut binding) = serde_json::from_str::<Binding>(raw) else {
         return Ok(None);
     };
-    if binding.served
-        || peer != IpAddr::V4(binding.client)
+    if peer != IpAddr::V4(binding.client)
         || mac.and_then(pxe::normalize_mac).as_deref() != Some(binding.boot_mac.as_str())
         || !editions.contains(&binding.edition)
     {
@@ -81,6 +262,28 @@ pub(in crate::web) fn selected(
     {
         return Ok(None);
     }
+    if binding.served {
+        return Ok(binding
+            .plan
+            .filter(|plan| plan.applied)
+            .map(|plan| BootEdition::Disk {
+                label: crate::web::winpe::esp_label(&plan.key),
+            }));
+    }
+    let selection = if deployment_model::windows_iso_edition(&binding.edition).is_some() {
+        let Some(plan) = binding.plan.as_ref().filter(|plan| {
+            plan.expires >= crate::now() && disks(&device).any(|(_, serial)| serial == plan.serial)
+        }) else {
+            return Ok(None);
+        };
+        BootEdition::Stock {
+            edition: binding.edition.clone(),
+            key: plan.key.clone(),
+            interactive_answer: plan.first_boot_key.is_some() && plan.unattended.is_none(),
+        }
+    } else {
+        BootEdition::Imported(binding.edition.clone())
+    };
     if !head {
         binding.served = true;
         crate::web::onboarding::store(db, BINDING, &serde_json::to_string(&binding)?)?;
@@ -93,7 +296,7 @@ pub(in crate::web) fn selected(
             None,
         )?;
     }
-    Ok(Some(binding.edition))
+    Ok(Some(selection))
 }
 
 fn render(id: i64, content: &str, status: StatusCode) -> Reply {
@@ -115,31 +318,51 @@ pub(in crate::web) fn serve(
 ) -> Result<Reply, ErrorBox> {
     let unavailable = || {
         render(id,
-        "<p>L’inventaire doit provenir du client IPv4 autorisé pour WinPE et indiquer un démarrage UEFI amd64.</p>",
+        "<p>Relancez la découverte en UEFI amd64 sur un réseau servi par PXE Tools, puis sélectionnez un modèle Windows.</p>",
         StatusCode::CONFLICT)
     };
     let missing = || render(id, "<p>Cible introuvable.</p>", StatusCode::NOT_FOUND);
     if let Some(form) = input {
-        let mut fields = form_urlencoded::parse(form);
-        let selection = match (fields.next(), fields.next()) {
-            (Some((key, value)), None) if key == "preset" && value == "clear" => None,
-            (Some((key, value)), None) if key == "preset" => match value.parse::<i64>() {
-                Ok(value) if value > 0 => Some(value),
-                _ => {
-                    return Ok(render(
-                        id,
-                        "<p>Modèle Windows invalide.</p>",
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                    ))
-                }
-            },
-            _ => {
-                return Ok(render(
-                    id,
-                    "<p>Modèle Windows invalide.</p>",
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                ))
+        let invalid = || {
+            render(
+                id,
+                "<p>Vérifiez le modèle, le mode d’installation, le disque et la confirmation d’effacement.</p>",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+        };
+        let (mut preset, mut disk, mut confirm) = (None, None, None);
+        let (mut mode, mut username, mut computer, mut locale, mut password) =
+            (None, None, None, None, None);
+        for (key, value) in form_urlencoded::parse(form) {
+            let slot = match key.as_ref() {
+                "preset" => &mut preset,
+                "disk" => &mut disk,
+                "confirm" => &mut confirm,
+                "setup_mode" => &mut mode,
+                "username" => &mut username,
+                "computer_name" => &mut computer,
+                "locale" => &mut locale,
+                "password" => &mut password,
+                _ => return Ok(invalid()),
+            };
+            if slot.replace(value).is_some() {
+                return Ok(invalid());
             }
+        }
+        let has_account_fields = [&username, &computer, &locale, &password]
+            .iter()
+            .any(|field| field.is_some());
+        let selection = match preset.as_deref() {
+            Some("clear")
+                if disk.is_none() && confirm.is_none() && mode.is_none() && !has_account_fields =>
+            {
+                None
+            }
+            Some(value) => match value.parse::<i64>() {
+                Ok(value) if value > 0 => Some(value),
+                _ => return Ok(invalid()),
+            },
+            None => return Ok(invalid()),
         };
         let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -148,11 +371,11 @@ pub(in crate::web) fn serve(
             let Some(device) = Device::get(&tx, id)? else {
                 return Ok(missing());
             };
-            let Some((client, boot_mac)) = target(&device, client) else {
+            let Some((address, boot_mac)) = target(&device, client) else {
                 return Ok(unavailable());
             };
             if !schedule_allowed(&tx, id, &device, None)?
-                || !crate::boot_networks::contains_client(&tx, client)?
+                || !crate::boot_networks::contains_client(&tx, address)?
             {
                 return Ok(render(
                     id,
@@ -164,19 +387,66 @@ pub(in crate::web) fn serve(
                 "SELECT COALESCE(version_full,'') FROM presets WHERE id=?1 AND distro='windows' AND variant=?2",
                 params![preset, deployment_model::VARIANT], |row| row.get(0),
             ).optional()?;
-            let Some(edition) = edition.filter(|edition| editions.contains(edition)) else {
+            let Some(edition) = edition.filter(|edition| {
+                editions.contains(edition)
+                    && (client.is_some() || deployment_model::windows_iso_edition(edition).is_some())
+            }) else {
                 return Ok(render(
                     id,
                     "<p>Le média WinPE de ce modèle est indisponible.</p>",
                     StatusCode::CONFLICT,
                 ));
             };
+            let plan = if deployment_model::windows_iso_edition(&edition).is_some() {
+                let Some((_, serial)) = disks(&device).find(|(path, serial)| {
+                    disk.as_deref() == Some(format!("{path}:{serial}").as_str())
+                }) else {
+                    return Ok(invalid());
+                };
+                if confirm.as_deref() != Some("yes") {
+                    return Ok(invalid());
+                }
+                let unattended = match mode.as_deref() {
+                    None | Some("interactive") if !has_account_fields => None,
+                    Some("unattended") => {
+                        let Some(settings) = Unattended::new(
+                            username.as_deref().unwrap_or_default(),
+                            computer.as_deref().unwrap_or_default(),
+                            locale.as_deref().unwrap_or_default(),
+                            password.as_deref().unwrap_or_default(),
+                        )? else {
+                            return Ok(render(
+                                id,
+                                "<p>Vérifiez le nom du compte, le nom du poste, la langue et le mot de passe de la configuration automatique.</p>",
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                            ));
+                        };
+                        Some(settings)
+                    }
+                    _ => return Ok(invalid()),
+                };
+                Some(StockPlan {
+                    serial,
+                    key: crate::random_token()?,
+                    expires: crate::now() + 3600,
+                    applied: false,
+                    first_boot_key: Some(crate::random_token()?),
+                    first_boot: false,
+                    unattended,
+                })
+            } else {
+                if mode.is_some() || has_account_fields {
+                    return Ok(invalid());
+                }
+                None
+            };
             let binding = Binding {
                 device: id,
                 boot_mac,
-                client,
+                client: address,
                 edition,
                 served: false,
+                plan,
             };
             crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
         } else if current.is_some_and(|binding| binding.device == id) {
@@ -195,14 +465,25 @@ pub(in crate::web) fn serve(
     let mut html = String::new();
     if let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) {
         if binding.device == id {
-            html.push_str(if binding.served {
+            html.push_str(if binding.plan.as_ref().is_some_and(|plan| plan.first_boot) {
+                "<p>Premier démarrage sur disque confirmé · <strong>"
+            } else if binding.plan.as_ref().is_some_and(|plan| plan.applied) {
+                "<p>Image appliquée. Redémarrage sur disque demandé · <strong>"
+            } else if binding.served {
                 "<p>Dernière édition WinPE servie · <strong>"
             } else {
                 "<p>Édition WinPE affectée à cette cible · <strong>"
             });
 
-            escape(&mut html, &binding.edition);
+            escape(&mut html, editions.label(&binding.edition).unwrap_or(&binding.edition));
             html.push_str("</strong></p>");
+            if let Some(plan) = &binding.plan {
+                html.push_str(if plan.unattended.is_some() {
+                    "<p>Mode · Configuration Windows automatique</p>"
+                } else {
+                    "<p>Mode · Assistant Windows interactif</p>"
+                });
+            }
             if !binding.served {
                 write!(
                     html,
@@ -226,8 +507,18 @@ pub(in crate::web) fn serve(
     let mut options = String::new();
     while let Some(row) = rows.next()? {
         let edition: String = row.get(2)?;
-        if editions.contains(&edition) {
-            write!(options, r#"<option value="{}">"#, row.get::<_, i64>(0)?)?;
+        let from_iso = deployment_model::windows_iso_edition(&edition).is_some();
+        if editions.contains(&edition) && (from_iso || client.is_some()) {
+            let stock = if from_iso {
+                " data-winpe-stock"
+            } else {
+                ""
+            };
+            write!(
+                options,
+                r#"<option value="{}"{stock}>"#,
+                row.get::<_, i64>(0)?
+            )?;
             escape(&mut options, &row.get::<_, String>(1)?);
             options.push_str("</option>");
         }
@@ -238,10 +529,36 @@ pub(in crate::web) fn serve(
         write!(
             html,
             r#"<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install/windows">
-<label>Modèle d’installation <select name="preset" required><option value="">Choisir un modèle</option>{options}</select></label>
-<p>Au prochain démarrage iPXE compatible, cette cible recevra le média préparé pour le modèle choisi.</p>
-<button>Affecter le modèle à cette cible</button></form>"#
+<label>Modèle d’installation <select name="preset" required data-winpe-preset><option value="">Choisir un modèle</option>{options}</select></label>
+<fieldset data-winpe-disk><legend>Disque Windows</legend>
+<label>Disque à partitionner <select name="disk"><option value="">Sélectionner un disque</option>"#
         )?;
+        for (path, serial) in disks(&device) {
+            write!(
+                html,
+                r#"<option value="{path}:{serial}">{path} · {serial}</option>"#
+            )?;
+        }
+        html.push_str(r#"</select></label>
+<p>WinPE vérifiera le numéro de série avant d’effacer le disque sélectionné.</p>
+<label><input type="checkbox" name="confirm" value="yes"> Confirmer l’effacement de ce disque</label></fieldset>
+<fieldset hidden disabled data-winpe-setup><legend>Configuration initiale de Windows</legend>
+<label><input type="radio" name="setup_mode" value="interactive" checked> Laisser l’assistant Windows configurer le poste</label>
+<p>L’utilisateur choisira ses réglages et son compte sur le poste au premier démarrage.</p>
+<label><input type="radio" name="setup_mode" value="unattended"> Configurer Windows automatiquement</label>
+<p>Windows créera le compte administrateur local et présentera l’écran de connexion.</p>
+<fieldset hidden disabled data-winpe-account><legend>Compte local et poste</legend>
+<label>Identifiant <input name="username" type="text" autocomplete="off" maxlength="20" pattern="[A-Za-z0-9._\-]{1,20}"></label>
+<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
+<label>Nom du poste <input name="computer_name" type="text" maxlength="15" pattern="[A-Za-z0-9\-]{1,15}"></label>
+<label>Langue du média Windows <select name="locale"><option value="">Choisir la langue de l’ISO</option>"#);
+        for (code, label) in LOCALES {
+            write!(html, r#"<option value="{code}">{label}</option>"#)?;
+        }
+        html.push_str(r#"</select></label>
+</fieldset></fieldset>
+<p>Le média sera proposé au prochain démarrage iPXE compatible.</p>
+<button>Affecter le modèle à cette cible</button></form>"#);
     }
     Ok(render(id, &html, StatusCode::OK))
 }

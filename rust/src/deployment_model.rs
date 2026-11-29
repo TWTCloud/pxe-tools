@@ -38,12 +38,22 @@ pub fn edition(id: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// A shared ISO can supply several editions, each tied to its actual WIM index.
+pub fn windows_iso_edition(value: &str) -> Option<(&str, u8)> {
+    let (digest, raw_index) = value.strip_prefix("iso:")?.split_once(':')?;
+    let index = raw_index.parse::<u8>().ok()?;
+    (crate::media::digest(digest) && (1..=128).contains(&index) && raw_index == index.to_string())
+        .then_some((digest, index))
+}
+
 pub fn valid(system_id: &str, login: &str, hash: &str, version: &str, advanced: &Value) -> bool {
     if system(system_id).is_none() || system_id == "debian" {
         return false;
     }
     if system_id == "windows" {
-        return login.is_empty() && hash.is_empty() && edition(version);
+        return login.is_empty()
+            && hash.is_empty()
+            && (edition(version) || windows_iso_edition(version).is_some());
     }
     let version_ok = version.is_empty()
         || ((1..=24).contains(&version.len())
