@@ -177,6 +177,7 @@ pub(super) fn json_reply(code: StatusCode, value: impl Serialize) -> Result<Repl
 
 pub(super) fn title(kind: &str) -> &str {
     match kind {
+        crate::web::ACTIVATE_PXE => "Activation du réseau PXE après préparation d’Alpine",
         "bootstrap:install_pxe_bins" => "Préparation du démarrage par le réseau",
         "bootstrap:generate_mok" => "Mise en place du démarrage sécurisé",
         "bootstrap:download_images" => "Téléchargement des systèmes d’exploitation",

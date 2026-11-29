@@ -687,7 +687,7 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
     let mut html = format!(
         r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>
 <section class="panel panel--form"><dl class="wizard-summary">
-<dt>Images préparées et servies</dt><dd><code>"#,
+<dt>Fichiers de démarrage PXE</dt><dd><code>"#,
     );
     escape(&mut html, &iso_storage::http_root().to_string_lossy());
     html.push_str("</code></dd><dt>Import de fichiers locaux</dt><dd><code>");
@@ -705,33 +705,54 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
         escape(&mut html, &configured);
         html.push_str("</code>");
     }
-    html.push_str("</dd></dl>");
+    html.push_str("</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
+    let retained = if configured.is_empty() {
+        iso_storage::http_root().join("netboot")
+    } else {
+        Path::new(&configured).join("pxe-netboot-iso")
+    };
+    escape(&mut html, &retained.to_string_lossy());
+    html.push_str("</code> · nouvelles préparations</dd></dl>");
     if let Some((_, message)) = feedback {
         html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
         escape(&mut html, message);
         html.push_str("</p>");
     }
-    write!(
-        html,
-        r#"<form class="form-stack permission-form" method="post" action="{STORAGE}">
-<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
-<input id="iso-storage-path" name="directory" value=""#
-    )?;
-    escape(&mut html, &configured);
-    html.push_str(
-        r#"" maxlength="1024" placeholder="/mnt/pxe-iso" spellcheck="false" aria-describedby="iso-storage-help">
-<small id="iso-storage-help">Choisissez un dossier dédié sur un volume monté et autorisé par l’hôte. Laissez le champ vide pour rétablir les emplacements par défaut.</small></div>
-<div class="form-actions"><button type="submit">Enregistrer le répertoire</button></div></form>
-<details><summary>Préparer un volume de stockage</summary>
-<p>Le dossier et ses parents doivent appartenir à root et être protégés en écriture. Dans le dossier, créez un fichier root lisible nommé <code>.pxe-iso-storage-v1</code> contenant <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne. Déposez les fichiers à importer dans le sous-dossier <code>inbox</code>. Dans Docker, montez le volume dans le conteneur avant de saisir son chemin ici.</p>
-<p>Les images prêtes, dont les ISO nécessaires à Ubuntu et Proxmox, utilisent le stockage HTTP indiqué ci-dessus. Pour les mettre sur un autre volume, montez ce volume à cet emplacement avec les données de l’instance.</p>
-</details></section>"#,
-    );
+    write!(html, r#"<form class="form-stack permission-form" method="post" action="{STORAGE}">"#)?;
+    storage_field(&mut html, &configured)?;
+    html.push_str(r#"<div class="form-actions"><button type="submit">Enregistrer le répertoire</button></div></form></section>"#);
     let mut reply = page(ConsoleSection::Images, "Stockage des ISO", &html);
     if let Some((status, _)) = feedback {
         *reply.status_mut() = status;
     }
     Ok(reply)
+}
+
+pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Result {
+    let locations = iso_storage::mounted_locations();
+    html.push_str(r#"<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
+<input id="iso-storage-path" name="directory" value=""#);
+    escape(html, configured);
+    write!(
+        html,
+        r#"" maxlength="1024" placeholder="Emplacement par défaut" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help"{}>
+<small id="iso-storage-help">Sélectionnez un volume autorisé ou saisissez le chemin d’un dossier préparé sur le serveur. Le champ vide utilise les emplacements par défaut.</small></div>"#,
+        if locations.is_empty() { "" } else { r#" list="iso-storage-volumes""# },
+    )?;
+    if !locations.is_empty() {
+        html.push_str(r#"<datalist id="iso-storage-volumes">"#);
+        for location in locations {
+            html.push_str(r#"<option value=""#);
+            escape(html, &location);
+            html.push_str(r#""></option>"#);
+        }
+        html.push_str("</datalist>");
+    }
+    html.push_str(r#"<details><summary>Préparer un dossier sur un autre volume</summary>
+<p>Montez le volume sur le serveur. Dans Docker, rendez aussi le dossier accessible dans le conteneur. Le dossier, ses parents et son fichier d’autorisation doivent appartenir à root et être protégés en écriture. Le fichier lisible <code>.pxe-iso-storage-v1</code> doit contenir <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne. Placez les fichiers à importer dans le sous-dossier <code>inbox</code>.</p>
+<p>Ce réglage s’applique aux fichiers à importer, aux téléchargements temporaires et aux ISO conservées après préparation d’Ubuntu et de Proxmox. Laissez montés les volumes utilisés par les images déjà prêtes.</p>
+</details>"#);
+    Ok(())
 }
 
 fn save_storage(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
@@ -755,14 +776,7 @@ fn save_storage(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if value != iso_storage::configured(&tx)? {
-        let busy: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM os_images
-               WHERE enabled=1 AND extract_method='iso_extract' AND status IN ('pending','downloading'))
-             OR EXISTS(SELECT 1 FROM init_jobs WHERE job_type IN (?1,?2) AND status IN ('pending','running'))",
-            [media::JOB, media::REDHAT_JOB],
-            |row| row.get(0),
-        )?;
-        if busy {
+        if iso_storage::busy(&tx)? {
             return storage_page(
                 &tx,
                 Some((

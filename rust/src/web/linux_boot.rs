@@ -123,6 +123,14 @@ fn ready(root: &Path, folder: &Path, names: &[&str]) -> bool {
     })
 }
 
+fn iso_ready(root: &Path, netboot: &Path, folder: &Path) -> bool {
+    match crate::iso_storage::open_retained(root, folder) {
+        Ok(Some(_)) => true,
+        Ok(None) => ready(netboot, folder, &["source.iso"]),
+        Err(_) => false,
+    }
+}
+
 fn ubuntu(
     db: &Connection,
     root: &Path,
@@ -158,7 +166,9 @@ fn ubuntu(
         }
         let tag = format!("ubuntu/{version}/{arch}");
         let folder = netboot.join(&tag);
-        if ready(&canonical, &folder, &["linux", "initrd.gz", "source.iso"]) {
+        if ready(&canonical, &folder, &["linux", "initrd.gz"])
+            && iso_ready(root, &canonical, &folder)
+        {
             let base = format!("/netboot/{tag}");
             entries.push(Entry {
                 title: format!("Ubuntu Server {version}"),
@@ -269,9 +279,10 @@ fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
         }) else {
             continue;
         };
-        let folder = item.path().join(arch);
+        let folder = path.join(version).join(arch);
         if !item.file_type()?.is_dir()
-            || !ready(&canonical, &folder, &["linux", "initrd.gz", "source.iso"])
+            || !ready(&canonical, &folder, &["linux", "initrd.gz"])
+            || !iso_ready(root, &canonical, &folder)
         {
             continue;
         }

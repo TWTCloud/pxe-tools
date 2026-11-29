@@ -73,6 +73,16 @@ RPM_REPOSITORIES = {
 
 
 def linux_media(root, db):
+    volume = root.parent/'iso-volume'
+    volume.mkdir()
+    (volume/'.pxe-iso-storage-v1').write_text('pxe-iso-storage-v1\n')
+
+    def retain(path, identity, data):
+        retained = volume/'pxe-netboot-iso'/identity
+        retained.mkdir(parents=True)
+        (retained/'source.iso').write_bytes(data)
+        (path/'.pxe-retained-iso-v1').write_text(f'{volume}\n')
+
     db.executemany("""INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
                       VALUES('ubuntu',?,?,?,'iso_extract',?,'downloaded')""", [
         ('24.04.5', '24.04.5', 'amd64', 1),
@@ -89,7 +99,9 @@ def linux_media(root, db):
         path.mkdir(parents=True)
         for asset in ('linux', 'initrd.gz'):
             (path/asset).write_bytes(b'fixture')
-        if version != '22.04.5':
+        if version == '24.04.5':
+            retain(path, f'ubuntu/{version}/{arch}', b'Ubuntu fixture ISO')
+        elif version != '22.04.5':
             (path/'source.iso').write_bytes(b'Ubuntu fixture ISO')
     for distro, (version, repo) in RPM_REPOSITORIES.items():
         db.execute("""INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
@@ -108,13 +120,16 @@ def linux_media(root, db):
     for arch in ('amd64', 'arm64'):
         path = root/'netboot'/'proxmox'/'9.2-1'/arch
         path.mkdir(parents=True)
-        for asset in ('linux', 'initrd.gz', 'source.iso'):
+        for asset in ('linux', 'initrd.gz'):
             (path/asset).write_bytes(b'Proxmox fixture')
         if arch == 'amd64':
+            retain(path, f'proxmox/9.2-1/{arch}', b'Proxmox fixture ISO')
             (path/'.external-answer').write_text('http\n')
+        else:
+            (path/'source.iso').write_bytes(b'Proxmox fixture ISO')
 
 
-def check_linux(tls, auth, form_headers):
+def check_linux(tls, auth, form_headers, root):
     menu = '/pxe/linux/amd64/grub.cfg'
     assert request(menu, source=OUTSIDE_CLIENT)[0] == 403
     assert request('/pxe/linux/i386/grub.cfg', source=WINDOWS_CLIENT)[0] == 404
@@ -139,6 +154,17 @@ def check_linux(tls, auth, form_headers):
     status, _, iso = request('/netboot/ubuntu/24.04.5/amd64/source.iso', source=WINDOWS_CLIENT,
                              headers={'Range': 'bytes=0-5'})
     assert status == 206 and iso == b'Ubuntu'
+    proxmox = '/netboot/proxmox/9.2-1/amd64/source.iso'
+    assert request(proxmox, source=WINDOWS_CLIENT, method='HEAD', response_header='Content-Length') == (200, '19', b'')
+    marker = root/'iso-volume/.pxe-iso-storage-v1'
+    marker.chmod(0o666)
+    try:
+        assert request(proxmox, source=WINDOWS_CLIENT)[0] == 404
+        assert request(menu, source=WINDOWS_CLIENT)[0] == 200
+        assert b'Ubuntu Server 24.04.5' not in request(menu, source=WINDOWS_CLIENT)[2]
+    finally:
+        marker.chmod(0o644)
+    assert request(proxmox, source=WINDOWS_CLIENT)[2] == b'Proxmox fixture ISO'
     assert b'Ubuntu Server 24.04.5' in request('/settings/images/add', tls=tls, headers=auth)[2]
     assert request('/settings/images', tls=tls, form={'image': '1'}, headers=form_headers)[0] == 303
     print('Ubuntu media selection, architecture-specific menus, ISO streaming and RHEL repository verified.')
@@ -166,13 +192,13 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
-        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/settings/windows"'),
+        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets#windows"'),
         'proxmox': (b'<form method="post" action="/settings/images/proxmox"', b'href="https://www.proxmox.com/"'),
         'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
     }.items():
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
         panel = page.split(f'<section id="catalog-panel-{distro}"'.encode(), 1)[1].split(b'</section>', 1)[0]
-        assert all(action in panel for action in actions)
+        assert all(action in panel for action in actions), distro
     for asset in ('windows-11.png', 'red-hat-enterprise-linux.png'):
         path = '/console-assets/' + asset
         assert path.encode() in page
@@ -883,15 +909,16 @@ def check_lan(binary, root, tls, env):
             assert b'name="role" value="proxy" checked' in network_page
             assert b'Ajouter PXE au DHCP existant' in network_page
             assert b'Votre DHCP continue' in network_page
-            assert b'<option value="" selected disabled>' in network_page
+            assert 'Réseaux desservis'.encode() in network_page
             for address in (LAN, LAN_CLIENT):
-                assert f'<option value="lo|{address}">'.encode() in network_page
+                assert re.search(rb'type="checkbox" name="network_address_\d+" value="lo\|'
+                                 + re.escape(address.encode()) + rb'">', network_page)
             assert b'lo|127.0.0.1' not in network_page
             plan = {'role':'proxy', 'pxe_interface':'lo', 'pxe_ip':LAN, 'pxe_subnet':'10.77.0.0/24'}
-            assert request('/init/network', **secure, form={**plan, 'network_address': 'other|10.77.0.1'},
+            assert request('/init/network', **secure, form={**plan, 'network_address_0': 'other|10.77.0.1'},
                            headers=admin)[0] == 422
-            detected = {'role': 'proxy', 'network_address': f'lo|{LAN}', 'pxe_ip': 'invalid'}
-            assert request('/init/network', **secure, form=detected, headers=admin)[:2] == (303,'/init/images')
+            detected = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'pxe_ip': 'invalid'}
+            assert request('/init/network', **secure, form=detected, headers=admin)[:2] == (303,'/init/options')
             with sqlite3.connect(runtime/'install.sqlite') as db:
                 values = dict(db.execute('SELECT key,value FROM settings'))
                 assert json.loads(values['rust_wizard_network']) == {
@@ -899,86 +926,23 @@ def check_lan(binary, root, tls, env):
                 }
                 assert values.get('pxe_enabled') != 'on' and values.get('dhcp_proxy_enabled') != 'on'
             _, resumed_network = wizard_page('/init/network', 'Réseau', headers=admin)
-            assert f'<option value="lo|{LAN}" selected>'.encode() in resumed_network
-            assert request('/init/network', **secure, form=plan, headers=admin)[:2] == (303,'/init/images')
+            assert f'value="lo|{LAN}" checked>'.encode() in resumed_network
+            assert request('/init/network', **secure, form=plan, headers=admin)[:2] == (303,'/init/options')
             _, manual_network = wizard_page('/init/network', 'Réseau', headers=admin)
-            assert b'<option value="" selected>Saisie manuelle</option>' in manual_network
+            assert f'value="lo|{LAN}" checked>'.encode() not in manual_network
             assert b'<details open><summary>Saisir les' in manual_network
-            _, loading = wizard_page('/init/images', 'Images', headers=admin)
-            assert 'Chargement du catalogue des systèmes'.encode() in loading
-            assert b'<select' not in loading and b'data-active="yes"' in loading
-            status_path = '/init/images/status'
-            assert request(status_path, **secure)[0] == 401
-            _, policy, _ = request('/init/images', **secure, headers=admin,
-                                    response_header='Content-Security-Policy')
-            digest = base64.b64encode(sha256(re.search(rb'<script>(.*?)</script>', loading, re.S)[1]).digest()).decode()
-            assert f"script-src 'sha256-{digest}'" in policy.split('; ')
-            assert "connect-src 'self'" in policy.split('; ')
-
-            def image_state():
-                code, cache, body = request(status_path, **secure, headers=admin, response_header='Cache-Control')
-                assert code == 200 and cache == 'no-store'
-                return json.loads(body)
-
+            _, options = wizard_page('/init/options', 'Options', headers=admin)
+            assert 'Stockage des ISO'.encode() in options
+            assert b'name="ansible"' in options and b'name="git"' in options
+            assert request('/init/images', **secure, headers=admin)[:2] == (302, '/init/options')
+            assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
+            assert request('/init/options', **secure, form={}, headers=admin)[0] == 303
+            _, pending_media = wizard_page('/init/done', 'Validation', headers=admin)
+            assert b'name="confirmation" value="yes"' in pending_media
+            assert "en arrière-plan".encode() in pending_media
             with sqlite3.connect(runtime/'install.sqlite') as db:
-                db.execute("UPDATE init_jobs SET status='failed' WHERE job_type='bootstrap:refresh_catalog_v2'")
-            state = image_state()
-            assert not state['active'] and 'Recharger le catalogue' in state['catalog']
-            assert request('/init/images', **secure, form={'action': 'refresh'}, headers=admin)[:2] == (303, '/init/images')
-            assert image_state()['active']
-            with sqlite3.connect(runtime/'install.sqlite') as db:
-                db.execute("UPDATE init_jobs SET status='success' WHERE job_type='bootstrap:refresh_catalog_v2'")
-                db.executemany(
-                    """INSERT INTO catalog_entries(distro,version_full,arch,major,channel,extract_method)
-                       VALUES(?,?,?,?,?,?)""",
-                    [
-                        ('debian', '12.14.0', 'amd64', 12, 'oldstable', 'direct'),
-                        ('debian', '13.5.0', 'amd64', 13, 'stable', 'direct'),
-                        ('ubuntu', '24.04.5', 'arm64', 24, 'stable', 'iso_extract'),
-                        ('centos', '10', 'amd64', 10, 'stable', 'direct'),
-                    ],
-                )
-            state = image_state()
-            assert not state['active'] and 'Ubuntu Server' in state['catalog'] and 'ARM 64 bits' in state['catalog']
-            assert 'image:debian:13.5.0:amd64' in state['catalog']
-            assert request('/init/images', **secure, form={'action': 'prepare', 'image:centos:999:amd64': 'on'},
-                           headers=admin)[0] == 422
-            selection = {'action': 'prepare', 'image:debian:12.14.0:amd64': 'on', 'image:ubuntu:24.04.5:arm64': 'on'}
-            assert request('/init/images', **secure, form=selection,
-                           headers={**admin, 'Origin': 'https://outside.example'})[0] == 403
-            for _ in range(2):
-                assert request('/init/images', **secure, form=selection, headers=admin)[:2] == (303, '/init/images')
-            with sqlite3.connect(runtime/'install.sqlite') as db:
-                images = db.execute('SELECT distro,version_full,arch,status FROM os_images ORDER BY id').fetchall()
-                assert len(images) == 2
-                assert ('ubuntu', '24.04.5', 'arm64', 'pending') in images
-                db.execute("UPDATE init_jobs SET status='running', progress_percent=37 WHERE job_type='bootstrap:prepare_alpine_service'")
-            state = image_state()
-            assert state['active'] and not state['ready'] and 'value="37"' in state['downloads']
-            assert request('/init/images', **secure, form={'action': 'continue'}, headers=admin)[:2] == (303, '/init/images')
-            _, pending_image = wizard_page('/init/done', 'Validation', headers=admin)
-            assert b'name="confirmation"' not in pending_image
-            with sqlite3.connect(runtime/'install.sqlite') as db:
-                db.execute("UPDATE init_jobs SET status='failed' WHERE job_type='bootstrap:prepare_alpine_service'")
-            assert image_state()['retry']
-            assert request('/init/images', **secure, form={'action': 'retry'}, headers=admin)[:2] == (303, '/init/images')
-            with sqlite3.connect(runtime/'install.sqlite') as db:
-                status, = db.execute("SELECT status FROM init_jobs WHERE job_type='bootstrap:prepare_alpine_service' ORDER BY id DESC LIMIT 1").fetchone()
-                assert status == 'pending'
-            release = json.loads((ROOT/'rust/assets/pxe/alpine-release.json').read_text())['version']
-            for arch in ('amd64', 'arm64'):
-                service_media = Path(env['HTTP_ROOT'])/'netboot'/'alpine-service'/release/arch
-                service_media.mkdir(parents=True)
-                for asset in ('.alpine-ready', 'linux', 'initrd.gz', 'modloop', 'service.apkovl.tar.gz'):
-                    (service_media/asset).write_text(release+'\n')
-            state = image_state()
-            assert state['ready'] and state['active'] and 'Ubuntu Server' in state['downloads']
-            assert request('/init/images', **secure, form={'action': 'continue'}, headers=admin)[:2] == (303, '/init/done')
-            _, ready_summary = wizard_page('/init/done', 'Validation', headers=admin)
-            assert b'name="confirmation" value="yes"' in ready_summary
-            assert request('/init/network', **secure, form={'role':'console'}, headers=admin)[:2] == (303,'/init/done')
-            _, summary = wizard_page('/init/done', 'Validation', headers=admin)
-            assert b'name="confirmation" value="yes"' in summary and b'Console seule' in summary
+                assert db.execute('SELECT COUNT(*) FROM os_images').fetchone() == (0,)
+                assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type='bootstrap:prepare_alpine_service'").fetchone() == (0,)
             status, csp, console = request('/admin/inventaire', **secure, headers=admin,
                                            response_header='Content-Security-Policy')
             assert status == 200 and b'class="rail"' in console and b'aria-current="page"' in console
@@ -992,9 +956,24 @@ def check_lan(binary, root, tls, env):
             assert request('/pxe/linux/amd64/grub.cfg', **private)[0] == 404
             with sqlite3.connect(runtime/'install.sqlite') as db:
                 draft, = db.execute("SELECT value FROM settings WHERE key='rust_wizard_network'").fetchone()
+                staged, = db.execute("SELECT value FROM settings WHERE key='rust_wizard_options'").fetchone()
             result = request('/init/complete', **secure, headers=admin,
-                             form={'confirmation': 'yes', 'plan': draft, 'image': ''})
+                             form={'confirmation': 'yes', 'plan': draft, 'options': staged})
             assert result[:2] == (303, '/admin/inventaire')
+            with sqlite3.connect(runtime/'install.sqlite') as db:
+                values = dict(db.execute('SELECT key,value FROM settings'))
+                assert values['wizard_completed'] == '1'
+                assert values['pxe_enabled'] == values['dhcp_proxy_enabled'] == 'off'
+                assert json.loads(values['rust_wizard_pending_activation']) == json.loads(draft)
+                jobs = dict(db.execute("SELECT job_type,status FROM init_jobs WHERE job_type LIKE 'bootstrap:%'"))
+                assert jobs['bootstrap:prepare_alpine_service'] == 'pending'
+                assert jobs['bootstrap:activate_initial_pxe'] == 'pending'
+                assert 'bootstrap:restart_dnsmasq' not in jobs
+                assert db.execute('SELECT COUNT(*) FROM os_images').fetchone() == (0,)
+                db.execute("""INSERT INTO os_images(distro,version,version_full,arch,codename,enabled,status)
+                              VALUES('debian','12.14.0','12.14.0','amd64','bookworm',1,'downloaded')""")
+                db.execute("""INSERT INTO os_images(distro,version,version_full,arch,codename,enabled,status,extract_method)
+                              VALUES('ubuntu','24.04.5','24.04.5','arm64','noble',1,'pending','iso_extract')""")
             verify_access(secure, private, admin, runtime/'install.sqlite')
             verify_restored_console(secure, private, admin, runtime/'install.sqlite', plan, Path(env['HTTP_ROOT']))
         finally:
@@ -1020,7 +999,8 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     assert b'/console-assets/debian.svg' in images and b'/console-assets/ubuntu.svg' in images
     assert b'/settings/images/media?kind=windows-iso' in images and b'Confirmer la suppression' in images
     windows_media = request('/settings/images/media?kind=windows-iso', **secure, headers=admin)[2]
-    assert b'<option value="windows-iso" selected>' in windows_media
+    assert b'<input name="kind" type="hidden" value="windows-iso">' in windows_media
+    assert b'type="file" accept=".iso"' in windows_media and b'DVD RHEL' not in windows_media
     assert request(network, **private)[0] == 404
     assert request(network, **secure)[0] == 401
     assert request('/init/network?from=settings', **secure, headers=admin)[:2] == (302, network)
@@ -1183,7 +1163,7 @@ def main(binary):
                         assert request(path, source=OTHER_CLIENT)[0] == 404
                     assert request(f'/pxe/windows/{profile}/case.json', source=WINDOWS_CLIENT)[0] == 404
                 assert request('/pxe/windows/boot.wim', source=WINDOWS_CLIENT)[0] == 404
-                check_linux(tls, auth, form_headers)
+                check_linux(tls, auth, form_headers, root)
                 check_catalog_selection(database, tls, auth, form_headers)
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)
                 check_automatic_linux(database, tls, auth, form_headers, rhel_sha)

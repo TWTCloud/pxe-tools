@@ -226,8 +226,11 @@ fn finish(
             params![id, crate::alpine::JOB],
             |row| row.get::<_, bool>(0),
         )?;
-        if prepared && crate::setting(&tx, "pxe_enabled")? == "on" {
-            crate::pxe::enqueue_menus(&tx)?;
+        if prepared {
+            if crate::setting(&tx, "pxe_enabled")? == "on" {
+                crate::pxe::enqueue_menus(&tx)?;
+            }
+            crate::web::queue_initial_activation(&tx)?;
         }
     }
     tx.commit()

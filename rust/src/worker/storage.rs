@@ -10,7 +10,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(super) fn descriptor_path(directory: &File) -> PathBuf {
+pub(crate) fn descriptor_path(directory: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn marker(directory: &File, name: &str) -> io::Result<Vec<u8>> {
     Ok(content)
 }
 
-pub(super) fn protected_file(info: &fs::Metadata) -> bool {
+pub(crate) fn protected_file(info: &fs::Metadata) -> bool {
     info.is_file() && info.nlink() == 1 && info.uid() == 0 && info.mode() & 0o022 == 0
 }
 

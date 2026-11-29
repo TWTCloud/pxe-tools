@@ -204,36 +204,37 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
         plan = {'role':'proxy','pxe_interface':'br-setup-test','pxe_ip':'192.0.2.9','pxe_subnet':'192.0.2.0/24'}
         assert request('/init/network', form={**plan,'pxe_ip':'192.0.2.8'})[0] == 422
         assert request('/init/network', form=plan, origin='https://other.example')[0] == 403
-        assert request('/init/network', form=plan)[:2] == (303, '/init/images')
+        assert request('/init/network', form=plan)[:2] == (303, '/init/options')
+        assert request('/init/images')[:2] == (302, '/init/options')
+        assert request('/init/options', form={'directory':'/etc'})[0] == 422
+        assert request('/init/options', form={'git':'on', 'repo_url':'https://user:pass@example.invalid/fixture.git'})[0] == 422
+        assert request('/init/options', form={})[:2] == (303, '/init/done')
         with closing(sqlite3.connect(database)) as db, db:
-            db.execute("""INSERT INTO catalog_entries(id,distro,version_full,codename,major,arch,channel,extract_method)
-                          VALUES(9001,'debian','13.0','trixie',13,'amd64','stable','direct')""")
-        assert b'13.0' in request('/init/images')[2]
-        assert request('/init/images', form={'image':'9002'})[0] == 422
-        for _ in range(2):
-            assert request('/init/images', form={'action':'prepare'})[:2] == (303, '/init/images')
-        with closing(sqlite3.connect(database)) as db:
             values = dict(db.execute('SELECT key,value FROM settings'))
-            assert db.execute("SELECT COUNT(*) FROM os_images WHERE version_full='13.0'").fetchone() == (0,)
-            assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type='bootstrap:prepare_alpine_service'").fetchone() == (1,)
+            assert db.execute("SELECT COUNT(*) FROM os_images").fetchone() == (0,)
             assert values['pxe_enabled'] == 'off'
-        result = request('/init/complete', form={'confirmation':'yes',
-                         'plan':values['rust_wizard_network'], 'image':'3.24.4'})
-        assert result[0] == 422 and 'image Alpine' in result[2].decode(), result
-        print('Rust wizard validated the interface, queued Alpine once, and kept PXE inactive during preparation', flush=True)
+        summary = request('/init/done')
+        assert summary[0] == 200 and b'name="confirmation"' in summary[2]
+        assert request('/init/complete', form={'confirmation':'yes',
+                         'plan':values['rust_wizard_network'], 'options':'old'})[0] == 422
+        print('Rust wizard validates optional storage and displays PXE confirmation without downloading an OS', flush=True)
         if boot_fixture:
             verify_activation(client, database, request, plan, *boot_fixture)
             return
 
-    assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/done')
+    assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/options')
+    assert request('/init/options', form={'ansible':'on'})[:2] == (303, '/init/done')
     fields = ConfirmationInputs(request('/init/done')[2]).values
     assert request('/init/complete', form={**fields, 'plan':'old', 'confirmation':'yes'})[0] == 422
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/admin/inventaire')
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[0] == 409
-    with closing(sqlite3.connect(database)) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         values = dict(db.execute('SELECT key,value FROM settings'))
         assert values['wizard_completed']=='1' and values['pxe_enabled']=='off'
-        assert 'rust_wizard_network' not in values
+        assert values['ansible_enabled']=='on' and values['preset_git_enabled']=='off'
+        assert 'rust_wizard_network' not in values and 'rust_wizard_options' not in values
+        db.execute("UPDATE settings SET value='off' WHERE key='ansible_enabled'")
+        db.execute("DELETE FROM settings WHERE key='preset_git_enabled'")
     print('Rust wizard finalized the console-only setup and refused a replay', flush=True)
 
 
@@ -256,8 +257,8 @@ def verify_activation(client, database, request, plan, http_root, tftp_root, inp
     page = request('/init/done')
     assert page[0] == 200
     fields = ConfirmationInputs(page[2]).values
-    assert fields.get('image') and fields.get('plan'), page[2]
-    assert request('/init/complete', form={**fields,'image':'0','confirmation':'yes'})[0] == 422
+    assert fields.get('options') and fields.get('plan'), page[2]
+    assert request('/init/complete', form={**fields,'options':'old','confirmation':'yes'})[0] == 422
     result = request('/init/complete', form={**fields,'confirmation':'yes'})
     assert result[:2] == (303, '/admin/inventaire'), result
 
@@ -643,6 +644,8 @@ def verify_image_console(client, database, authorization, http_root):
         return client.request(endpoint+suffix, form=form, authorization=authorization, **kwargs)
 
     with closing(sqlite3.connect(database)) as db, db:
+        assert db.execute("UPDATE init_jobs SET status='success' "
+                          "WHERE job_type='bootstrap:refresh_catalog_v2' AND status='pending'").rowcount == 1
         db.executemany("""INSERT INTO catalog_entries(id,distro,version_full,arch,extract_method)
                           VALUES(?,?,?,?,?)""", [(9001,'debian','13.0-console','arm64','direct'),
                                                  (9002,'other','1.0-console','amd64','direct')])
@@ -667,7 +670,8 @@ def verify_image_console(client, database, authorization, http_root):
     for _ in range(2):
         assert action('/refresh', form={})[:2] == (303, endpoint+'#catalogue')
     with closing(sqlite3.connect(database)) as db, db:
-        job, = db.execute("SELECT id FROM init_jobs WHERE job_type='bootstrap:refresh_catalog_v2'").fetchall()
+        job, = db.execute("SELECT id FROM init_jobs WHERE job_type='bootstrap:refresh_catalog_v2' "
+                          "AND status='pending'").fetchall()
         assert json.loads(db.execute("SELECT value FROM settings WHERE key='catalog_job_ids'").fetchone()[0]) == list(job)
         image, = db.execute("UPDATE os_images SET status='downloading',progress_percent=61 "
                             "WHERE version_full='13.0-console' RETURNING id").fetchone()
@@ -810,7 +814,7 @@ def verify_preset_editor(client, database, authorization):
     assert request('/presets',form=create)[0] == 303
     with closing(sqlite3.connect(database)) as db, db:
         preset, password = db.execute("SELECT id,admin_user_pwhash FROM presets WHERE name='Fixture Profile'").fetchone()
-        db.execute("INSERT INTO settings(key,value) VALUES('ansible_enabled','on') "
+        db.execute("INSERT INTO settings(key,value) VALUES('preset_git_enabled','on') "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
         db.execute("INSERT INTO settings(key,value) VALUES('ansible_repo_url','https://example.test/fixture.git') "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
@@ -846,8 +850,7 @@ def verify_preset_editor(client, database, authorization):
         )
         assert db.execute('SELECT status FROM init_jobs WHERE job_type=?',
                           [f'preset:push_github:{preset}']).fetchone() == ('failed',)
-        db.execute("UPDATE settings SET value='off' WHERE key='ansible_enabled'")
-        db.execute("DELETE FROM settings WHERE key='ansible_repo_url'")
+        db.execute("DELETE FROM settings WHERE key IN ('ansible_repo_url','preset_git_enabled')")
     print('Rust preset edits preserve password hashes and installed snapshots and queue each publication once',
           flush=True)
 
@@ -1320,12 +1323,14 @@ def verify_guided_install(client, database, authorization):
     assert client.request(pull,form={},authorization=authorization)[0]==409
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO settings(key,value) VALUES('ansible_repo_url','https://example.test/presets')")
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('preset_git_enabled','on')")
     assert client.request(pull,form={},authorization=authorization,origin='https://other.example')[0]==403
     first = client.request(pull,form={},authorization=authorization)
     assert first[0]==303 and first[1].startswith('/jobs/')
     assert client.request(pull,form={},authorization=authorization)[:2]==first[:2]
     with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type='preset:pull_github' AND status='pending'").fetchone()==(1,)
+        db.execute("DELETE FROM settings WHERE key='preset_git_enabled'")
     inventory = {'disks':[{'name':'vda','serial':'FIXTURE-SERIAL',
                            'identity':{'kind':'serial','source':'sysfs','value':'FIXTURE-SERIAL','status':'valid'}}]}
     new_profile = {'name':'Debian <test>', 'login':'fixture','password':'fixture-password','confirm':'fixture-password'}
@@ -2221,16 +2226,18 @@ def verify_worker_recovery(binary):
             db.executemany("INSERT INTO init_jobs(job_type,status,log) VALUES(?,?,?)", [
                 ('image:delete:17','running','fixture journal'),
                 ('bootstrap:render_templates','running','render log'),
+                ('bootstrap:generate_mok','running','key log'),
                 ('bootstrap:build_grub','success',None),
             ])
             db.execute("INSERT INTO os_images(distro,version,status,error_msg) VALUES('debian','13','downloading','prior')")
         first = subprocess.run(command, check=True, capture_output=True)
-        assert json.loads(first.stdout)=={'deletions':1,'failed':1,'downloads':1}
+        assert json.loads(first.stdout)=={'deletions':2,'failed':1,'downloads':1}
         repeat = subprocess.run(command, check=True, capture_output=True)
         assert json.loads(repeat.stdout)=={'deletions':0,'failed':0,'downloads':0}
         with closing(sqlite3.connect(database)) as db, db:
             assert db.execute('SELECT status,log,ended_at IS NOT NULL FROM init_jobs ORDER BY id').fetchall()==[
-                ('pending','fixture journal',False),('failed','render log',True),('success',None,False),
+                ('pending','fixture journal',False),('pending','render log',False),
+                ('failed','key log',True),('success',None,False),
             ]
             assert db.execute('SELECT status,error_msg FROM os_images').fetchone()==(
                 'pending','prior [reaper: worker redémarré]',
