@@ -247,22 +247,46 @@ pub(super) fn network_feedback(db: &Connection, html: &mut String) -> Result<(),
     Ok(())
 }
 
-pub(super) fn task_links(html: &mut String, db: &Connection, ids: &[i64]) -> Result<(), ErrorBox> {
+pub(super) fn task_links(
+    html: &mut String,
+    db: &Connection,
+    ids: &[i64],
+    url: &str,
+    can_logs: bool,
+) -> Result<(), ErrorBox> {
     let mut query = db.prepare("SELECT job_type,status FROM init_jobs WHERE id=?1")?;
     let mut rows = String::new();
+    let mut active = false;
     for id in ids.iter().copied().filter(|id| *id > 0).take(16) {
         let Some((kind, state)) = query
             .query_row([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .optional()? else { continue };
-        write!(rows, r#"<li><a href="/jobs/{id}">"#)?;
+        active |= matches!(state.as_str(), "pending" | "running");
+        rows.push_str("<li>");
+        if can_logs {
+            write!(rows, r#"<a class="settings-task-row" href="/jobs/{id}">"#)?;
+        } else {
+            rows.push_str(r#"<div class="settings-task-row">"#);
+        }
+        rows.push_str(r#"<span class="settings-task-name">"#);
         escape(&mut rows, title(&kind));
-        rows.push_str("</a>");
+        rows.push_str("</span>");
         status_badge(&mut rows, &state, super::activity::status_label(&state));
+        rows.push_str(if can_logs { "</a>" } else { "</div>" });
         rows.push_str("</li>");
     }
-    if !rows.is_empty() {
-        write!(html, r#"<div class="settings-tasks"><h3>Dernières opérations</h3><ul role="list">{rows}</ul></div>"#)?;
+    let terminal = if active { "" } else { " data-live-terminal" };
+    write!(
+        html,
+        r#"<section class="settings-tasks" data-live-fragment="{url}"{terminal} aria-labelledby="settings-task-heading">
+<h3 id="settings-task-heading">Suivi de la dernière opération</h3>"#,
+    )?;
+    if rows.is_empty() {
+        html.push_str(r#"<p class="muted">Aucune opération récente.</p>"#);
+    } else {
+        write!(html, r#"<ul role="list">{rows}</ul>"#)?;
     }
+    html.push_str("</section>");
     Ok(())
 }
 

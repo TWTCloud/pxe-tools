@@ -7,12 +7,16 @@ use super::{
     updates, ErrorBox, Reply,
 };
 use crate::{connect, setting, worker::{bootstrap, factory_reset as reset_job}};
-use hyper::{body::Bytes, StatusCode};
+use hyper::{body::Bytes, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{collections::HashMap, net::Ipv4Addr, path::Path};
 
 pub(super) const NETWORK: &str = "/settings/network";
 pub(super) const IPXE: &str = "/settings/ipxe";
+const CONFIGURATION_TASKS: &str = "/settings/configuration/tasks";
+const IPXE_TASKS: &str = "/settings/ipxe/tasks";
+const CONFIGURATION_JOB_IDS: &str = "appliance_last_job_ids";
+const IPXE_JOB_IDS: &str = "ipxe_job_ids";
 const APPLY_NETWORK: &[(&str, &str)] = &[
     ("bootstrap:build_grub", "Préparation du chargeur UEFI"),
     (
@@ -28,6 +32,7 @@ const APPLY_NETWORK: &[(&str, &str)] = &[
 #[derive(Clone, Copy)]
 pub(super) enum Route {
     General,
+    ConfigurationTasks,
     Network,
     Updates,
     UpdateStatus,
@@ -35,6 +40,7 @@ pub(super) enum Route {
     VaultUnlock,
     Dns,
     Ipxe,
+    IpxeTasks,
     RebuildGrub,
     RegenerateMok,
     Apply,
@@ -46,6 +52,7 @@ impl Route {
     pub(super) fn for_path(path: &str) -> Option<Self> {
         Some(match path {
             "/settings" => Self::General,
+            CONFIGURATION_TASKS => Self::ConfigurationTasks,
             NETWORK => Self::Network,
             updates::ROUTE => Self::Updates,
             updates::STATUS => Self::UpdateStatus,
@@ -53,6 +60,7 @@ impl Route {
             ansible_settings::VAULT => Self::VaultUnlock,
             "/settings/default-dns" => Self::Dns,
             IPXE => Self::Ipxe,
+            IPXE_TASKS => Self::IpxeTasks,
             "/settings/rebuild-grub" => Self::RebuildGrub,
             "/settings/regenerate-mok" => Self::RegenerateMok,
             "/settings/apply-config" => Self::Apply,
@@ -77,6 +85,7 @@ impl Route {
         db_path: &Path,
         form: Option<Bytes>,
         wants_json: bool,
+        account: &super::access::Account,
     ) -> Result<Reply, ErrorBox> {
         if matches!(self, Self::Updates | Self::UpdateStatus) {
             return updates::serve(
@@ -90,11 +99,28 @@ impl Route {
         if matches!(self, Self::Ansible | Self::VaultUnlock) {
             return ansible_settings::serve(db, db_path, matches!(self, Self::VaultUnlock), form);
         }
+        let can_logs = account.allows(super::access::Permission::Logs);
+        let task_feed = match self {
+            Self::ConfigurationTasks => Some((CONFIGURATION_JOB_IDS, CONFIGURATION_TASKS)),
+            Self::IpxeTasks => Some((IPXE_JOB_IDS, IPXE_TASKS)),
+            _ => None,
+        };
+        if let Some((tracking, url)) = task_feed {
+            if form.is_some() {
+                return Ok(plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n"));
+            }
+            let mut html = String::new();
+            add_jobs(&mut html, db, tracking, url, can_logs)?;
+            return Ok(Response::builder()
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Cache-Control", "no-store")
+                .body(super::bytes(html))?);
+        }
         let Some(form) = form else {
             return match self {
-                Self::General => self.general(db),
+                Self::General => self.general(db, can_logs, account.admin),
                 Self::Network => self.network(db, None),
-                Self::Ipxe => self.ipxe(db),
+                Self::Ipxe => self.ipxe(db, can_logs),
                 _ => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Method not allowed\n",
@@ -116,6 +142,7 @@ impl Route {
         let target = match self {
             Self::Updates | Self::UpdateStatus => unreachable!("handled above"),
             Self::Ansible | Self::VaultUnlock => unreachable!("handled above"),
+            Self::ConfigurationTasks | Self::IpxeTasks => unreachable!("handled above"),
             Self::ResetDevices | Self::FactoryReset => unreachable!("handled above"),
             Self::General => {
                 let [(key, value)] = input.as_slice() else {
@@ -168,7 +195,7 @@ impl Route {
                 enqueue(
                     &tx,
                     &[(bootstrap::APPLY_NETWORK, "Application des réglages réseau enregistrés")],
-                    "appliance_last_job_ids",
+                    CONFIGURATION_JOB_IDS,
                 )?;
                 NETWORK
             }
@@ -206,7 +233,7 @@ impl Route {
                 enqueue(
                     &tx,
                     &[("bootstrap:render_templates", "Préparation des menus iPXE")],
-                    "ipxe_job_ids",
+                    IPXE_JOB_IDS,
                 )?;
                 "/settings/ipxe"
             }
@@ -227,7 +254,7 @@ impl Route {
                     Self::Apply if input.is_empty() => APPLY_NETWORK,
                     _ => return Ok(invalid()),
                 };
-                enqueue(&tx, jobs, "appliance_last_job_ids")?;
+                enqueue(&tx, jobs, CONFIGURATION_JOB_IDS)?;
                 "/settings"
             }
         };
@@ -263,7 +290,7 @@ impl Route {
         Ok(response)
     }
 
-    fn general(self, db: &Connection) -> Result<Reply, ErrorBox> {
+    fn general(self, db: &Connection, can_logs: bool, can_maintain: bool) -> Result<Reply, ErrorBox> {
         let mut html = String::from(
             r#"<div class="panel-grid">
 <div class="panel-stack">
@@ -299,16 +326,18 @@ impl Route {
         }
         html.push_str(r#"<div class="form-actions"><button>Enregistrer les DNS</button></div></form></section></div>
 <div class="panel-stack">
-<section class="panel"><h2>Configuration PXE</h2>
-<div class="form-actions">
+<section class="panel pxe-maintenance"><h2>Configuration PXE</h2>"#);
+        if can_maintain {
+            html.push_str(r#"<div class="pxe-maintenance-actions">
 <form method="post" action="/settings/apply-config"><button>Appliquer la configuration</button></form>
 <form method="post" action="/settings/rebuild-grub"><button class="button--quiet">Reconstruire GRUB</button></form>
 </div>
-<details class="maintenance-form"><summary>Renouveler la clé Secure Boot</summary>
+<details class="pxe-key-maintenance"><summary>Renouveler la clé Secure Boot</summary>
 <form class="form-stack" method="post" action="/settings/regenerate-mok"><p>Les clients qui utilisent la clé Secure Boot actuelle devront enrôler la nouvelle clé.</p>
 <label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le changement de clé</label>
-<div class="form-actions"><button class="button--danger">Régénérer la clé MOK</button></div></form></details>"#);
-        add_jobs(&mut html, db, "appliance_last_job_ids")?;
+<div class="form-actions"><button class="button--danger">Renouveler la clé</button></div></form></details>"#);
+        }
+        add_jobs(&mut html, db, CONFIGURATION_JOB_IDS, CONFIGURATION_TASKS, can_logs)?;
         html.push_str(r#"</section></div></div><section class="settings-reset"><h2>Réinitialisation</h2>
 <details><summary>Réinitialiser le parc</summary>
 <form class="form-stack" method="post" action="/settings/reset"><p>Les fiches d’appareils et leurs historiques seront supprimés. La configuration de l’appliance et les modèles sont conservés.</p>
@@ -322,7 +351,7 @@ impl Route {
         Ok(page(ConsoleSection::Settings, "Paramètres PXE", &html))
     }
 
-    fn ipxe(self, db: &Connection) -> Result<Reply, ErrorBox> {
+    fn ipxe(self, db: &Connection, can_logs: bool) -> Result<Reply, ErrorBox> {
         let checked = if setting(db, "ipxe_enabled")? == "on" {
             " checked"
         } else {
@@ -333,7 +362,7 @@ impl Route {
 <form method="post" action="/settings/ipxe"><label><input type="checkbox" name="ipxe_enabled"{checked}> Afficher l’entrée iPXE dans les menus de démarrage</label>
 <button>Enregistrer</button></form>"#
         );
-        add_jobs(&mut html, db, "ipxe_job_ids")?;
+        add_jobs(&mut html, db, IPXE_JOB_IDS, IPXE_TASKS, can_logs)?;
         Ok(page(ConsoleSection::Ipxe, "Démarrage iPXE", &html))
     }
 }
@@ -428,11 +457,9 @@ fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<(),
     Ok(())
 }
 
-fn add_jobs(html: &mut String, db: &Connection, tracking: &str) -> Result<(), ErrorBox> {
+fn add_jobs(
+    html: &mut String, db: &Connection, tracking: &str, url: &str, can_logs: bool,
+) -> Result<(), ErrorBox> {
     let jobs = serde_json::from_str::<Vec<i64>>(&setting(db, tracking)?).unwrap_or_default();
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    super::jobs::task_links(html, db, &jobs)?;
-    Ok(())
+    super::jobs::task_links(html, db, &jobs, url, can_logs)
 }
