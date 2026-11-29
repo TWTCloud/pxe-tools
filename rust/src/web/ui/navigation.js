@@ -933,3 +933,23 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 }, { once: true });
 })();
+
+
+for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
+  const manual = preset.form.querySelector('[data-deploy-manual]');
+  const images = preset.form.querySelector('[data-deploy-image]');
+  const update = () => {
+    manual.disabled = preset.value !== '';
+    manual.hidden = manual.disabled;
+    const model = preset.selectedOptions[0];
+    for (const image of images.options) {
+      if (!image.value) continue;
+      image.disabled = !!model.value && (image.dataset.system !== model.dataset.system
+        || (!!model.dataset.version && image.dataset.version !== model.dataset.version));
+      image.hidden = image.disabled;
+      if (image.selected && image.disabled) images.value = '';
+    }
+  };
+  preset.addEventListener('change', update);
+  update();
+}

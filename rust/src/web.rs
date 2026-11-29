@@ -871,7 +871,7 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Preset(route, form),
+                admin::Action::Preset(route, form, site.assets.winpe_root()),
             )
             .await;
     }
@@ -939,6 +939,26 @@ async fn dispatch(
             .admin
             .serve(&parts, peer, &site.database, admin::Action::Jobs(view))
             .await;
+    }
+    if let Some(id) = devices::windows::route(path) {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        let form = if readable {
+            None
+        } else if parts.method == Method::POST {
+            if !admin_origin(&parts.headers, peer, site) {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+            match read_form(&parts.headers, body, 512).await {
+                Ok(form) => Some(form),
+                Err(reply) => return reply,
+            }
+        } else {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        };
+        let action = admin::Action::WindowsTarget(id, windows_editions(site).await, site.winpe_client, form);
+        return site.admin.serve(&parts, peer, &site.database, action).await;
     }
     if let Some(id) = devices::linux::route(path) {
         if !secure {
@@ -1146,7 +1166,7 @@ async fn dispatch(
             (certificates::ACME_ROUTE, None) => {
                 return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n")
             }
-            (presets::ROUTE, form) => admin::Action::Presets(form),
+            (presets::ROUTE, form) => admin::Action::Presets(form, site.assets.winpe_root()),
             (winpe::SETTINGS, form) => admin::Action::Windows(windows_editions(site).await, form),
             _ => unreachable!("matched settings path"),
         };
@@ -1283,16 +1303,18 @@ async fn dispatch(
     if winpe && readable {
         if path == winpe::BOOT {
             let editions = windows_editions(site).await;
-            if matches!(editions.as_ref(), winpe::Editions::Legacy) {
-                return winpe::script(server, site.http_port, None);
-            }
             let config = site.database.clone();
-            let selected = task::spawn_blocking(move || editions.selected(&config))
+            let mac = form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
+                .find_map(|(key, value)| (key == "mac").then(|| value.into_owned()));
+            let head = parts.method == Method::HEAD;
+            let selected = task::spawn_blocking(move || editions.selected(&config, mac.as_deref(), peer, head))
                 .await
                 .ok()
+                .and_then(Result::ok)
                 .flatten();
             return match selected {
-                Some(edition) => winpe::script(server, site.http_port, Some(&edition)),
+                Some(winpe::BootEdition::Legacy) => winpe::script(server, site.http_port, None),
+                Some(winpe::BootEdition::Imported(edition)) => winpe::script(server, site.http_port, Some(&edition)),
                 None => plain(
                     StatusCode::CONFLICT,
                     "Choisissez une édition Windows dans la console\n",

@@ -1242,7 +1242,7 @@ fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), Er
             "windows" => write!(
                 html,
                 r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Importer une ISO Windows</a>
-<a class="button button--quiet" href="/presets#windows">Configuration Windows</a></div>"#,
+<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a></div>"#,
             )?,
             "proxmox" => write!(
                 html,

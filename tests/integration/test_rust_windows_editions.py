@@ -192,7 +192,7 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
-        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets#windows"'),
+        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets/new/windows"'),
         'proxmox': (b'<form method="post" action="/settings/images/proxmox"', b'href="https://www.proxmox.com/"'),
         'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
     }.items():
@@ -227,6 +227,40 @@ def check_catalog_selection(database, tls, auth, form_headers):
         assert f'type="checkbox" name="image" value="{identifier}"'.encode() not in page
 
 
+def check_windows_model(database, tls, auth, form_headers):
+    _, _, chooser = request('/presets/new', tls=tls, headers=auth)
+    for system in ('debian', 'ubuntu', 'fedora', 'centos', 'almalinux', 'rocky', 'rhel', 'proxmox', 'windows'):
+        assert f'href="/presets/new/{system}"'.encode() in chooser
+    status, _, page = request('/presets/new/windows', tls=tls, headers=auth)
+    assert status == 200 and b'Windows 10 Famille' in page
+    status, model, _ = request('/presets', tls=tls, form={
+        'system': 'windows', 'name': 'Recette Windows Famille', 'version': 'windows10-core',
+    }, headers=form_headers)
+    assert status == 303 and model.startswith('/presets/')
+    assert b'Recette Windows Famille' in request('/presets', tls=tls, headers=auth)[2]
+    mac = '02:00:00:00:45:01'
+    inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT, 'inventory': {'boot_mode': 'UEFI'}}
+    with sqlite3.connect(database) as db:
+        device = db.execute("""INSERT INTO machines(mac,status,boot_arch,inventory_json)
+                               VALUES (?,'discovered','amd64',?) RETURNING id""",
+                            (mac, json.dumps(inventory))).fetchone()[0]
+        assert db.execute("SELECT value FROM settings WHERE key='winpe_edition'").fetchone() == ('windows11-professional',)
+    route = f'/admin/inventaire/{device}/install/windows'
+    assert b'Recette Windows Famille' in request(route, tls=tls, headers=auth)[2]
+    chosen = {'preset': model.rsplit('/', 1)[-1]}
+    assert request(route, tls=tls, form=chosen, headers=auth)[0] == 403
+    assert request(route, tls=tls, form=chosen, headers=form_headers)[:2] == (303, route)
+    boot = BOOT + '?' + urlencode({'mac': mac})
+    assert request(boot, source=OTHER_CLIENT)[0] == 404
+    assert request(BOOT, source=WINDOWS_CLIENT)[0] == 409
+    assert request(boot, source=WINDOWS_CLIENT, method='HEAD')[0] == 200
+    assert b'/pxe/windows/windows10-core/' in request(boot, source=WINDOWS_CLIENT)[2]
+    assert request(boot, source=WINDOWS_CLIENT)[0] == 409
+    assert 'Dernière édition WinPE servie'.encode() in request(route, tls=tls, headers=auth)[2]
+    assert request(SETTINGS, tls=tls, form={'edition': 'windows11-professional'}, headers=form_headers)[0] == 303
+    assert b'/pxe/windows/windows11-professional/' in request(BOOT, source=WINDOWS_CLIENT)[2]
+
+
 def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     crypt = CDLL('libcrypt.so.1').crypt
     crypt.argtypes = (c_char_p, c_char_p)
@@ -234,6 +268,12 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     selections = [('ubuntu-24.04.5', 'user-data'), ('rhel9', 'kickstart.cfg'),
                   (f'rhel9-{rhel_sha}', 'kickstart.cfg')]
     selections += [(f'{distro}-{version}', 'kickstart.cfg') for distro, (version, _) in RPM_REPOSITORIES.items()]
+    status, model, _ = request('/presets', tls=tls, form={
+        'system': 'ubuntu', 'name': 'Ubuntu serveurs', 'version': '24.04.5',
+        'login': 'pxecheck', 'password': 'fixture-long-password', 'confirm': 'fixture-long-password',
+    }, headers=form_headers)
+    assert status == 303 and model.startswith('/presets/')
+    model_id = model.rsplit('/', 1)[-1]
     for offset, (image, file) in enumerate(selections, 1):
         mac = f'02:00:00:00:50:{offset:02x}'
         serial = f'PXE-TEST-{offset}'
@@ -255,7 +295,15 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
         assert request(route, tls=tls, form=selection, headers=auth)[0] == 403
         assert request(route, tls=tls, form={**selection, 'disk': '/dev/vda:WRONG'},
                        headers=form_headers)[0] == 409
-        status, task, _ = request(route, tls=tls, form=selection, headers=form_headers)
+        planned = selection
+        if offset == 1:
+            plan_page = request(route + '?system=ubuntu', tls=tls, headers=auth)[2]
+            assert b'Ubuntu serveurs' in plan_page and b'name="preset"' in plan_page
+            planned = {key: value for key, value in selection.items()
+                       if key not in ('login', 'password', 'password_confirm')}
+            planned.update(preset=model_id, system='ubuntu')
+            assert request(route, tls=tls, form={**planned, 'system': 'rocky'}, headers=form_headers)[0] == 422
+        status, task, _ = request(route, tls=tls, form=planned, headers=form_headers)
         assert status == 303 and task.startswith('/tasks/')
         action = int(task.rsplit('/', 1)[1])
         assert request(route, tls=tls, form=selection, headers=form_headers)[0] == 409
@@ -1163,6 +1211,7 @@ def main(binary):
                         assert request(path, source=OTHER_CLIENT)[0] == 404
                     assert request(f'/pxe/windows/{profile}/case.json', source=WINDOWS_CLIENT)[0] == 404
                 assert request('/pxe/windows/boot.wim', source=WINDOWS_CLIENT)[0] == 404
+                check_windows_model(database, tls, auth, form_headers)
                 check_linux(tls, auth, form_headers, root)
                 check_catalog_selection(database, tls, auth, form_headers)
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)

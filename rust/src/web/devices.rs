@@ -4,6 +4,7 @@ mod advanced;
 pub(super) mod bulk;
 mod diagnostics;
 pub(super) mod linux;
+pub(super) mod windows;
 mod removal;
 mod wipe;
 
@@ -84,6 +85,7 @@ pub(super) struct DeviceRoute {
 
 enum Section {
     Detail,
+    DeployChoice,
     Install,
     Status,
     HardwareContext,
@@ -100,6 +102,7 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
     let id = id.parse().ok().filter(|id| *id > 0)?;
     let section = match section {
         "" => Section::Detail,
+        "deploy" => Section::DeployChoice,
         "install" => Section::Install,
         "install/advanced" => Section::Advanced(advanced::Route::Form),
         "install-preview" => Section::Advanced(advanced::Route::Review),
@@ -137,7 +140,7 @@ impl DeviceRoute {
             }
             Section::Detail | Section::Status if form.is_some() => DevicesEdit,
             Section::Detail | Section::Status | Section::HardwareContext => DevicesRead,
-            Section::Install | Section::Advanced(_) => Deploy,
+            Section::DeployChoice | Section::Install | Section::Advanced(_) => Deploy,
             Section::Command(Operation::Rescue | Operation::ExitRescue) => Admin,
             Section::Command(_) => Power,
             Section::Ansible(_) => Ansible,
@@ -196,7 +199,7 @@ impl DeviceRoute {
                 Section::Advanced(route) => advanced::submit(route, path, self.id, form, username, can_ansible),
                 Section::Command(operation) => operation.run(path, self.id, form),
                 Section::Ansible(action) => action.run(path, self.id, form),
-                Section::HardwareContext => Ok(plain(
+                Section::DeployChoice | Section::HardwareContext => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Method not allowed\n",
                 )),
@@ -225,6 +228,15 @@ impl DeviceRoute {
             });
         };
         match self.section {
+            Section::DeployChoice => {
+                let base = format!("/admin/inventaire/{}", self.id);
+                let uefi = linux::supports(&device);
+                let mut html = format!(r#"<nav class="page-links"><a href="{base}">Retour à la fiche</a></nav><p>Cible · "#);
+                escape(&mut html, if device.hostname.is_empty() { &device.mac } else { &device.hostname });
+                html.push_str("</p>");
+                html.push_str(&super::presets::system_choices(&base, uefi, uefi && device.arch.as_deref() == Some("amd64"))?);
+                Ok(page(ConsoleSection::Devices, "Programmer une installation", &html))
+            }
             Section::Install => install_form(db, self.id, &device, can_ansible),
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id),
@@ -318,10 +330,7 @@ fn detail(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> 
         escape(&mut output, &serial);
         output.push_str("</li>");
     }
-    write!(output, "</ul><nav class=\"device-actions\" aria-label=\"Actions de l’appareil\"><a class=\"button\" href=\"/admin/inventaire/{id}/install\">Programmer une installation Debian</a><a class=\"button button--quiet\" href=\"/activity?appareil={id}\">Activité</a>")?;
-    if linux::supports(device) {
-        write!(output, "<a class=\"button button--quiet\" href=\"/admin/inventaire/{id}/install/linux\">Programmer une installation Linux</a>")?;
-    }
+    write!(output, r#"</ul><nav class="device-actions" aria-label="Actions de l’appareil"><a class="button" href="/admin/inventaire/{id}/deploy">Programmer une installation</a><a class="button button--quiet" href="/activity?appareil={id}">Activité</a>"#)?;
     output.push_str(r#"<a class="button button--quiet" href="/admin/inventaire">Inventaire</a></nav><h2>Opérations PXE</h2><div class="form-actions">"#);
     write!(
         output,
@@ -801,6 +810,7 @@ fn record_plan(
     mut snapshot: Value,
     diagnostic: Option<(i64, i64)>,
 ) -> Result<i64, ErrorBox> {
+    windows::revoke(tx, id)?;
     let token = crate::random_hex::<32>()?;
     tx.execute("INSERT INTO actions(machine_id,type,status,token,created_by) VALUES(?,'install_only','pending',?,?)",
                params![id, token, username])?;

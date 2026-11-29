@@ -11,6 +11,7 @@ mod images;
 mod install;
 mod iso_storage;
 mod instance_secrets;
+mod deployment_model;
 mod linux_install;
 mod media;
 mod menu_store;

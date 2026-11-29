@@ -606,6 +606,10 @@ body:has(.notification-panel[open]) { overflow: hidden; }
   overflow: auto;
 }
 .console-main > table { border-collapse: separate; border-spacing: 0; }
+.system-choices { list-style: none; margin: 0; padding: 0; }
+.system-choices li + li { border-top: 1px solid var(--line); }
+.system-choices a { display: block; padding: var(--space-3) var(--space-2); }
+.system-choices a:hover { background: var(--hover-surface); }
 .table-region > table { min-width: 28rem; }
 .console-main > nav { display: flex; flex-wrap: wrap; gap: .72rem; margin: .75rem 0; }
 .console-main > form:not([class]) > button { margin: var(--space-2) var(--space-2) var(--space-2) 0; }

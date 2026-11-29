@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 mod debian_fields;
+mod native;
 mod options;
 
 use super::{
@@ -12,7 +13,7 @@ use super::{
     ui::{page, ConsoleSection},
     ErrorBox, Reply,
 };
-use crate::{connect, preseed};
+use crate::{connect, deployment_model, preseed};
 use hyper::{Method, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -61,6 +62,7 @@ pub(super) const GUIDED: &str = "distro='debian' AND variant='debian' AND networ
 #[derive(Clone, Copy)]
 pub(super) enum Route {
     New,
+    NewFor(&'static str),
     Import,
     Detail(i64),
     Snapshot(i64),
@@ -74,6 +76,9 @@ impl Route {
         let suffix = path.strip_prefix("/presets/")?;
         if suffix == "new" {
             return Some(Self::New);
+        }
+        if let Some(system) = suffix.strip_prefix("new/").and_then(deployment_model::system) {
+            return Some(Self::NewFor(system));
         }
         if suffix == "import" {
             return Some(Self::Import);
@@ -123,15 +128,22 @@ pub(super) fn item(
     path: &Path,
     form: Option<&[u8]>,
     account: &Account,
+    winpe_root: &Path,
 ) -> Result<Reply, ErrorBox> {
     let manage_ansible = account.allows(Permission::Ansible);
     let id = match route {
         Route::New => {
-            return Ok(page(
-                ConsoleSection::Presets,
-                "Nouveau modèle Debian 13",
-                create_form(),
-            ))
+            let content = system_choices("/presets/new", true, true)?;
+            return Ok(page(ConsoleSection::Presets, "Nouveau modèle", &content));
+        }
+        Route::NewFor(system) => {
+            let mut content = String::from(r#"<nav class="page-links"><a href="/presets/new">Choisir un autre système</a></nav>"#);
+            if system == "debian" {
+                content.push_str(&create_form()?);
+            } else {
+                content.push_str(&native::form(db, None, system, winpe_root)?);
+            }
+            return Ok(page(ConsoleSection::Presets, &format!("Nouveau modèle · {}", deployment_model::label(system)), &content));
         }
         Route::Import => {
             return match form {
@@ -173,9 +185,15 @@ pub(super) fn item(
             .body(bytes(data.to_string()))?);
     }
     if let Some(form) = form {
+        if matches!(route, Route::Detail(_)) && *method == Method::POST {
+            let fields = fields(form);
+            if let Some(fields) = fields.filter(|fields| fields.contains_key("system")) {
+                return native::save(path, Some(id), &fields, winpe_root);
+            }
+        }
         return change(path, id, route, method, form, manage_ansible);
     }
-    detail(db, id, manage_ansible)
+    detail(db, id, manage_ansible, winpe_root)
 }
 
 pub(super) fn serve(
@@ -183,43 +201,74 @@ pub(super) fn serve(
     path: &Path,
     form: Option<&[u8]>,
     number: u32,
+    account: &Account,
+    winpe_root: &Path,
 ) -> Result<Reply, ErrorBox> {
     if let Some(form) = form {
-        return create(path, form);
+        let Some(fields) = fields(form) else { return Ok(invalid()) };
+        return match fields.get("system").map(|value| value.as_ref()) {
+            Some(system) if system != "debian" => native::save(path, None, &fields, winpe_root),
+            _ => create(path, form),
+        };
     }
     let mut statement = db.prepare(&format!(
-        "SELECT name,distro,COALESCE(codename,''),({GUIDED}),id FROM presets ORDER BY name,id LIMIT 51 OFFSET ?",
+        "SELECT id,name,distro,COALESCE(version_full,''),COALESCE(codename,''),variant,({GUIDED})
+         FROM presets ORDER BY name,id LIMIT 51 OFFSET ?",
     ))?;
     let mut presets = statement.query([u64::from(number - 1) * 50])?;
-    let mut content = String::from(
-        r#"<div class="form-actions"><a class="button" href="/presets/new">Nouveau modèle Debian</a>
-<a class="button button--quiet" href="/presets/import">Importer un modèle JSON</a>
-<a class="button button--quiet" href="/settings/ansible">Dépôt Git et Ansible</a></div>"#,
-    );
-    content.push_str("<table><thead><tr><th>Modèle</th><th>Système</th><th>Installation guidée</th></tr></thead><tbody>");
+    let edit = account.allows(Permission::PresetsEdit);
+    let mut content = String::new();
+    if edit {
+        content.push_str(r#"<div class="form-actions"><a class="button" href="/presets/new">Nouveau modèle</a>
+<a class="button button--quiet" href="/presets/import">Importer un modèle JSON</a>"#);
+        if account.allows(Permission::Ansible) {
+            content.push_str(r#"<a class="button button--quiet" href="/settings/ansible">Dépôt Git et Ansible</a>"#);
+        }
+        if repository_configured(db)? {
+            content.push_str(r#"<form method="post" action="/presets/pull-github"><button class="button--quiet">Synchroniser depuis Git</button></form>"#);
+        }
+        content.push_str("</div>");
+    }
+    content.push_str(r#"<div class="table-region" role="region" aria-label="Modèles d’installation" tabindex="0">
+<table><thead><tr><th scope="col">Modèle</th><th scope="col">Système</th><th scope="col">Déploiement</th></tr></thead><tbody>"#);
+    let mut any = false;
     for _ in 0..50 {
         let Some(row) = presets.next()? else { break };
-        write!(
-            content,
-            "<tr><td><a href=\"{ROUTE}/{}\">",
-            row.get::<_, i64>(4)?
-        )?;
-        escape(&mut content, &row.get::<_, String>(0)?);
-        content.push_str("</a></td><td>");
-        escape(&mut content, &row.get::<_, String>(1)?);
-        let codename: String = row.get(2)?;
-        if !codename.is_empty() {
-            content.push(' ');
-            escape(&mut content, &codename);
+        any = true;
+        let id: i64 = row.get(0)?;
+        content.push_str("<tr><td>");
+        if edit {
+            write!(content, "<a href=\"{ROUTE}/{id}\">")?;
         }
-        let kind: bool = row.get(3)?;
-        content.push_str(if kind {
-            "</td><td>Compatible</td></tr>"
-        } else {
-            "</td><td>Profil avancé</td></tr>"
-        });
+        escape(&mut content, &row.get::<_, String>(1)?);
+        if edit {
+            content.push_str("</a>");
+        }
+        content.push_str("</td><td>");
+        let system: String = row.get(2)?;
+        escape(&mut content, deployment_model::label(&system));
+        let precise: String = row.get(3)?;
+        let series: String = row.get(4)?;
+        let version = if precise.is_empty() { &series } else { &precise };
+        if !version.is_empty() {
+            content.push_str(" · ");
+            escape(&mut content, version);
+        }
+        let variant: String = row.get(5)?;
+        let guided: bool = row.get(6)?;
+        let method = match (system.as_str(), variant.as_str(), guided) {
+            ("windows", deployment_model::VARIANT, _) => "WinPE",
+            (_, deployment_model::VARIANT, _) => "Automatique",
+            ("debian", "debian", true) => "Debian guidé",
+            ("debian", "debian", false) => "Debian avancé",
+            _ => "Modèle historique",
+        };
+        write!(content, "</td><td>{method}</td></tr>")?;
     }
-    content.push_str("</tbody></table><nav aria-label=\"Pagination\">");
+    if !any {
+        content.push_str(r#"<tr><td colspan="3" class="table-empty">Aucun modèle d’installation enregistré.</td></tr>"#);
+    }
+    content.push_str("</tbody></table></div><nav aria-label=\"Pagination\">");
     if number > 1 {
         write!(
             content,
@@ -235,14 +284,6 @@ pub(super) fn serve(
         )?;
     }
     content.push_str(r#"<a href="/admin/inventaire">Inventaire</a></nav>"#);
-    if repository_configured(db)? {
-        content.push_str(r#"<form method="post" action="/presets/pull-github"><button>Synchroniser depuis le dépôt Git</button></form>"#);
-    }
-    content.push_str(
-        r#"<section id="windows" class="panel"><h2>Windows</h2>
-<p>Les éditions disponibles dépendent du média et de l’archive WinPE préparés.</p>
-<a href="/settings/windows">Configurer les éditions Windows</a></section>"#,
-    );
     Ok(page(
         ConsoleSection::Presets,
         "Modèles d’installation",
@@ -250,15 +291,48 @@ pub(super) fn serve(
     ))
 }
 
-fn create_form() -> &'static str {
-    r#"
-<p>DHCP, LVM sur le disque sélectionné et connexion root désactivée.</p>
-<form method="post" action="/presets">
-<p><label>Nom du modèle <input name="name" maxlength="100" required></label></p>
-<p><label>Compte administrateur installé <input name="login" maxlength="32" required></label></p>
-<p><label>Mot de passe <input type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required></label></p>
-<p><label>Confirmation <input type="password" name="confirm" minlength="12" maxlength="128" autocomplete="new-password" required></label></p>
-<button>Créer le modèle</button></form>"#
+pub(super) fn system_choices(base: &str, linux: bool, windows: bool) -> Result<String, ErrorBox> {
+    let mut html = String::from(r#"<section class="panel panel--form"><h2>Système d’exploitation</h2><ul class="system-choices">"#);
+    for &(system, label) in deployment_model::SYSTEMS {
+        let href = match system {
+            "debian" if base.starts_with("/admin/") => format!("{base}/install"),
+            "windows" if windows && base.starts_with("/admin/") => format!("{base}/install/windows"),
+            _ if base.starts_with("/admin/") && linux && system != "windows" => format!("{base}/install/linux?system={system}"),
+            _ if base == "/presets/new" => format!("{base}/{system}"),
+            _ => continue,
+        };
+        write!(html, r#"<li><a href="{href}">{label}</a></li>"#)?;
+    }
+    html.push_str("</ul></section>");
+    Ok(html)
+}
+
+fn fields(form: &[u8]) -> Option<std::collections::HashMap<std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>>> {
+    let mut fields = std::collections::HashMap::new();
+    for (name, value) in form_urlencoded::parse(form) {
+        if fields.insert(name, value).is_some() {
+            return None;
+        }
+    }
+    Some(fields)
+}
+
+fn create_form() -> Result<String, ErrorBox> {
+    let mut html = String::from(r#"<form class="panel panel--form form-stack" method="post" action="/presets">
+<input type="hidden" name="system" value="debian">
+<label>Nom du modèle <input name="name" maxlength="100" required></label>
+<label>Série Debian <select name="codename">"#);
+    for &(series, label) in debian_fields::SERIES {
+        let selected = if series == "trixie" { " selected" } else { "" };
+        write!(html, r#"<option value="{series}"{selected}>{label}</option>"#)?;
+    }
+    html.push_str(r#"</select></label>
+<label>Compte administrateur installé <input name="login" maxlength="32" required></label>
+<label>Mot de passe <input type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+<label>Confirmation du mot de passe <input type="password" name="confirm" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+<p>Le modèle utilise initialement DHCP et le LVM guidé. Ces réglages restent modifiables.</p>
+<div class="form-actions"><button>Créer le modèle</button><a class="button button--quiet" href="/presets">Annuler</a></div></form>"#);
+    Ok(html)
 }
 
 fn import_form(problem: Option<&str>) -> Reply {
@@ -324,19 +398,19 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
     Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))
 }
 
-fn detail(db: &Connection, id: i64, manage_ansible: bool) -> Result<Reply, ErrorBox> {
+fn detail(db: &Connection, id: i64, manage_ansible: bool, winpe_root: &Path) -> Result<Reply, ErrorBox> {
     let row = db
         .query_row(
-            "SELECT name,admin_user_login,variant,description,COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,'') FROM presets WHERE id=?1",
+            "SELECT name,admin_user_login,variant,description,COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,''),distro FROM presets WHERE id=?1",
             [id],
             |row| Ok((
                 row.get::<_, String>(0)?, row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?, row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?, row.get::<_, String>(5)?,
+                row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, String>(6)?,
             )),
         )
         .optional()?;
-    let Some((name, login, variant, description, ansible_role, ansible_extra_vars)) = row else {
+    let Some((name, login, variant, description, ansible_role, ansible_extra_vars, system)) = row else {
         return Ok(not_found());
     };
     let mut html = format!(
@@ -344,7 +418,10 @@ fn detail(db: &Connection, id: i64, manage_ansible: bool) -> Result<Reply, Error
     );
     escape(&mut html, &name);
     html.push_str("</p>");
-    if variant != "proxmox-ve" {
+    if variant == deployment_model::VARIANT {
+        html.push_str(&native::form(db, Some(id), &system, winpe_root)?);
+        write!(html, r#"<p><a href="{ROUTE}/{id}/duplicate">Dupliquer le modèle</a></p>"#)?;
+    } else if variant != "proxmox-ve" {
         write!(
             html,
             r#"<form method="post" action="{ROUTE}/{id}"><input type="hidden" name="_method" value="PUT">
@@ -536,7 +613,7 @@ fn change(
             }
             ROUTE.to_owned()
         }
-        (Route::Detail(_), Method::PUT) if variant != "proxmox-ve" => {
+        (Route::Detail(_), Method::PUT) if !matches!(variant.as_str(), "proxmox-ve" | deployment_model::VARIANT) => {
             let get = |key| {
                 fields
                     .get(key)
@@ -748,9 +825,11 @@ pub(super) fn pull(path: &Path) -> Result<Reply, ErrorBox> {
 }
 
 fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
-    let (mut name, mut login, mut password, mut confirmation) = (None, None, None, None);
+    let (mut name, mut login, mut password, mut confirmation, mut codename) = (None, None, None, None, None);
     for (field, value) in form_urlencoded::parse(form) {
         let slot = match field.as_ref() {
+            "system" if value == "debian" => continue,
+            "codename" => &mut codename,
             "name" => &mut name,
             "login" => &mut login,
             "password" => &mut password,
@@ -768,7 +847,9 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     };
     let name = name.trim();
     let login = login.trim();
+    let codename = codename.as_deref().unwrap_or("trixie");
     if !valid_profile_name(name)
+        || !debian_fields::SERIES.iter().any(|(series, _)| *series == codename)
         || !preseed::technical_account(login)
         || !valid_password(&password)
         || password != confirmation
@@ -785,8 +866,8 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     let created = tx.execute(
         "INSERT INTO presets(name,distro,codename,network_mode,partition_mode,root_login_mode,
                              admin_user_login,admin_user_pwhash)
-         VALUES(?,'debian','trixie','dhcp','default','disabled',?,?) ON CONFLICT(name) DO NOTHING",
-        params![name, login, hash.as_str()],
+         VALUES(?,'debian',?,'dhcp','default','disabled',?,?) ON CONFLICT(name) DO NOTHING",
+        params![name, codename, login, hash.as_str()],
     )?;
     if created == 0 {
         return Ok(plain(
