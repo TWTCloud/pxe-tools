@@ -291,26 +291,18 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
     };
     let mut html = String::from("<dl><dt>Type</dt><dd>");
     let redhat = job.job_type == media::REDHAT_JOB;
-    let media_preparation = redhat || job.job_type == media::JOB;
-    escape(
-        &mut html,
-        match job.job_type.as_str() {
-            media::REDHAT_JOB => "DVD RHEL",
-            media::JOB => title(&job.job_type),
-            other => other,
-        },
-    );
+    escape(&mut html, if redhat { "DVD RHEL" } else { &job.job_type });
     html.push_str("</dd><dt>État</dt><dd>");
     status_badge(
         &mut html,
         &job.status,
         super::activity::status_label(&job.status),
     );
-    if media_preparation {
+    if redhat {
         let active = matches!(job.status.as_str(), "pending" | "running");
         let poll = if active {
             format!(
-                r#" data-media-job="/jobs/{id}/status" data-media-state="{}""#,
+                r#" data-rhel-job="/jobs/{id}/status" data-rhel-state="{}""#,
                 job.status
             )
         } else {
@@ -323,13 +315,30 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
             r#"</p><div class="image-progress"><progress aria-label="Progression de la préparation" max="100" value="{0}"></progress><span>{0} %</span></div></div>"#,
             job.progress_percent
         )?;
-        if redhat && job.status == "failed" {
+        if job.status == "failed" {
             write!(
                 html,
                 r#"<p><a href="{}">Relancer avec un jeton Red Hat</a></p>"#,
                 media::REDHAT_ROUTE
             )?;
         }
+    } else if job.job_type == media::JOB {
+        let active = matches!(job.status.as_str(), "pending" | "running");
+        let poll = if active {
+            format!(
+                r#" data-rhel-job="/jobs/{id}/status" data-rhel-state="{}""#,
+                job.status
+            )
+        } else {
+            String::new()
+        };
+        write!(html, r#"</dd></dl><div{poll}><p role="status">"#)?;
+        escape(&mut html, job.message.as_deref().unwrap_or_default());
+        write!(
+            html,
+            r#"</p><div class="image-progress"><progress aria-label="Progression de la préparation" max="100" value="{0}"></progress><span>{0} %</span></div></div>"#,
+            job.progress_percent
+        )?;
     } else {
         write!(
             html,
@@ -339,7 +348,7 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
         escape(&mut html, job.message.as_deref().unwrap_or_default());
         html.push_str("</p>");
     }
-    if !media_preparation || !log.is_empty() {
+    if !redhat || !log.is_empty() {
         html.push_str("<pre>");
         escape(&mut html, &log);
         html.push_str("</pre>");

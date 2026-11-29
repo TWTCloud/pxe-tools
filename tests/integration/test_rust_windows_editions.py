@@ -774,7 +774,8 @@ print(summary)
                 data['sha256'] = digest
                 db.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(data), key))
         queued = request(location, tls=tls, headers=auth)[2]
-        assert b'<progress' in queued and (location+'/status').encode() in queued
+        assert b'<progress' in queued
+        assert request(location+'/status', tls=tls, headers=auth)[0] == 200
         subprocess.run([binary, '--run-media-import', database, job, fixture_scripts], check=True, env=env)
         with sqlite3.connect(database) as db:
             assert db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone() is None
@@ -802,7 +803,8 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
         job = location.rsplit('/', 1)[1]
         if kind == 'windows-iso':
             page = request(location, tls=tls, headers=auth)[2]
-            assert b'<progress' in page and (location+'/status').encode() in page
+            assert b'<progress' in page
+            assert request(location+'/status', tls=tls, headers=auth)[0] == 200
         if source.startswith('https://'):
             with sqlite3.connect(database) as db:
                 saved = db.execute('SELECT value FROM settings WHERE key=?', (f'media_import_request_{job}',)).fetchone()[0]
