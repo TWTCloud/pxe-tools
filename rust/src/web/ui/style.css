@@ -904,7 +904,7 @@ a.settings-task-row:focus-visible { outline-offset: -2px; }
 .account-row + .account-row { border-block-start: 1px solid var(--line); }
 .account-identity { display: grid; gap: var(--space-1); }
 .account-identity .muted { font-size: .875rem; }
-:is(.account-dialog, .image-delete-dialog) {
+:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog) {
   width: min(44rem, calc(100% - var(--space-5)));
   max-block-size: min(49rem, calc(100dvh - var(--space-5)));
   padding: 0;
@@ -915,14 +915,15 @@ a.settings-task-row:focus-visible { outline-offset: -2px; }
   color: var(--ink);
   box-shadow: 0 16px 52px rgb(var(--shadow-ink) / .24);
 }
-:is(.account-dialog, .image-delete-dialog)::backdrop { background: var(--drawer-backdrop); }
-body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
+:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog)::backdrop { background: var(--drawer-backdrop); }
+body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog)[open]) { overflow: hidden; }
 .account-dialog > form {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   max-block-size: inherit;
 }
-.account-dialog-header, .account-dialog-body, .account-dialog-actions, .image-delete-content, .image-delete-actions {
+.account-dialog-header, .account-dialog-body, .account-dialog-actions, .image-delete-content, .image-delete-actions,
+.iso-browser-header, .iso-browser-body, .iso-browser-actions {
   padding: var(--space-4) clamp(var(--space-4), 4vw, var(--space-5));
 }
 .account-dialog-header { border-block-end: 1px solid var(--line); }
@@ -937,7 +938,7 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
   color: var(--danger);
   font-size: .875rem;
 }
-:is(.account-dialog-actions, .image-delete-actions) {
+:is(.account-dialog-actions, .image-delete-actions, .iso-browser-actions) {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -1244,6 +1245,44 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 .image-delete-content h2 { margin: 0; font-size: 1.2rem; }
 .image-delete-content p { margin: var(--space-2) 0 0; overflow-wrap: anywhere; text-wrap: balance; }
 .image-delete-content strong { display: inline-block; max-inline-size: 100%; }
+.iso-storage-chooser { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+.iso-storage-chooser input { width: 100%; }
+[data-iso-storage-open][hidden] { display: none; }
+.iso-storage-dialog { width: min(36rem, calc(100% - var(--space-5))); }
+.iso-storage-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.iso-browser-header { border-block-end: 1px solid var(--line); }
+.iso-browser-header h2 { margin: 0 0 var(--space-3); font-size: 1.3rem; }
+.iso-browser-location { display: flex; align-items: center; gap: var(--space-3); }
+.iso-browser-location button { flex: none; }
+.iso-browser-location p { min-width: 0; margin: 0; overflow-wrap: anywhere; font-size: .9rem; }
+.iso-browser-body { min-block-size: 0; max-block-size: 20rem; overflow: auto; overscroll-behavior: contain; }
+.iso-browser-body ul { margin: 0; padding: 0; list-style: none; }
+.iso-browser-body li + li { border-block-start: 1px solid var(--line); }
+.iso-browser-body li button {
+  width: 100%;
+  justify-content: space-between;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.iso-browser-body li button::after {
+  flex: none;
+  width: .5rem;
+  height: .5rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  content: "";
+}
+.iso-browser-body li button:hover { background: var(--hover-surface); }
+.iso-browser-body [role="status"] { margin: var(--space-2) 0 0; font-size: .875rem; }
+.iso-browser-body [role="status"]:empty { display: none; }
+@media (max-width: 440px) {
+  .iso-storage-chooser { grid-template-columns: minmax(0, 1fr); }
+  .iso-browser-actions { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+}
 .image-progress { display: flex; align-items: center; gap: var(--space-2); font-variant-numeric: tabular-nums; }
 .image-progress { margin-top: var(--space-3); }
 .image-progress progress { flex: 1; min-width: 0; max-width: 24rem; accent-color: var(--blue); }

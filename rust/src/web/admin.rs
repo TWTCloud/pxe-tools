@@ -101,7 +101,9 @@ impl Action {
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
-            Self::Images(super::images::Route::Storage, ..) => Admin,
+            Self::Images(super::images::Route::Storage | super::images::Route::StorageBrowser, ..) => {
+                Admin
+            }
             Self::Images(..) | Self::Windows(..) => select(ImagesRead, ImagesEdit),
             Self::Presets(..) => select(PresetsRead, PresetsEdit),
             Self::Preset(
@@ -507,6 +509,9 @@ impl Console {
                     return super::presets::pull(&db_path).ok();
                 }
                 if let Action::Images(route, form, proxmox) = &action {
+                    if matches!(*route, super::images::Route::StorageBrowser) {
+                        return super::images::browse_storage(&db, &query).ok();
+                    }
                     return Some(super::images::serve(
                         *route,
                         &method,

@@ -20,24 +20,6 @@ try {
   }
 } catch { /* Optional state. */ }
 
-const consoleRequestHeader = 'X-PXE-Console-Request';
-let returningToLogin = false;
-
-function reconnectIfNeeded(status, loginRequired) {
-  if (status !== 401 || loginRequired !== '1' || returningToLogin) return;
-  returningToLogin = true;
-  const query = new URLSearchParams({ next: location.pathname + location.search });
-  location.replace('/login?' + query);
-}
-
-async function consoleFetch(input, options) {
-  const headers = new Headers(options?.headers);
-  headers.set(consoleRequestHeader, '1');
-  const response = await fetch(input, { ...options, headers });
-  reconnectIfNeeded(response.status, response.headers.get('X-PXE-Login-Required'));
-  return response;
-}
-
 document.addEventListener('DOMContentLoaded', () => {
 (() => {
   const form = document.querySelector('[data-media-upload]');

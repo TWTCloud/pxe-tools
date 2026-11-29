@@ -200,6 +200,19 @@ docker exec "$container" bash -ec '
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 422
     printf "pxe-iso-storage-v1\n" > "$iso_volume/.pxe-iso-storage-v1"
     chmod 0644 "$iso_volume/.pxe-iso-storage-v1"
+    mkdir -m 0755 "$iso_volume/Images PXE"
+    ln -s /etc "$iso_volume/lien"
+    iso_browser="$iso_settings/browse"
+    test "$("${dns_client[@]}" "${status[@]}" "$iso_browser")" = 401
+    iso_roots=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_browser")
+    [[ "$iso_roots" == *"\"path\":\"/srv\""* ]]
+    iso_folders=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume" "$iso_browser")
+    [[ "$iso_folders" == *"\"selectable\":true"* && "$iso_folders" == *"\"name\":\"Images PXE\""* && "$iso_folders" != *"\"name\":\"lien\""* ]]
+    iso_child=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume/Images PXE" "$iso_browser")
+    [[ "$iso_child" == *"\"selectable\":false"* && "$iso_child" == *"\"parent\":\"$iso_volume\""* ]]
+    for inaccessible in /etc "$iso_volume/lien" "$iso_volume/../../etc"; do
+        test "$("${dns_client[@]}" "${status[@]}" --cookie "$fixture/session" --get --data-urlencode "path=$inaccessible" "$iso_browser")" = 404
+    done
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 303
     iso_page=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_settings")
     [[ "$iso_page" == *"<code>$iso_volume/inbox</code>"* ]]

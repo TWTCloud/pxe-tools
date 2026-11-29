@@ -56,6 +56,7 @@ pub(super) enum Route {
     PrepareService,
     Status,
     Storage,
+    StorageBrowser,
     Toggle(i64),
     Download(i64),
     Delete(i64),
@@ -66,6 +67,7 @@ impl Route {
         Some(match path {
             ROUTE => Self::List,
             STORAGE => Self::Storage,
+            "/settings/images/storage/browse" => Self::StorageBrowser,
             "/settings/images/add" => Self::Add,
             "/settings/images/media" => Self::Media(
                 form_urlencoded::parse(query.as_bytes())
@@ -111,8 +113,9 @@ impl Route {
                     | Self::RefreshStatus
                     | Self::Status
                     | Self::Storage
+                    | Self::StorageBrowser
             ),
-            Method::POST => !matches!(self, Self::RefreshStatus | Self::Status),
+            Method::POST => !matches!(self, Self::RefreshStatus | Self::Status | Self::StorageBrowser),
             Method::DELETE => matches!(self, Self::Delete(_)),
             _ => false,
         }
@@ -723,26 +726,40 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
     Ok(reply)
 }
 
+pub(super) fn browse_storage(db: &Connection, query: &str) -> Result<Reply, ErrorBox> {
+    let mut fields = form_urlencoded::parse(query.as_bytes());
+    let path = match (fields.next(), fields.next()) {
+        (None, _) => "".into(),
+        (Some((name, value)), None) if name == "path" => value,
+        _ => return Ok(invalid()),
+    };
+    match iso_storage::browse(&iso_storage::configured(db)?, &path) {
+        Ok(browser) => super::jobs::json_reply(StatusCode::OK, browser),
+        Err(_) => Ok(plain(StatusCode::NOT_FOUND, "Dossier inaccessible\n")),
+    }
+}
+
 pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Result {
-    let locations = iso_storage::mounted_locations();
     html.push_str(r#"<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
-<input id="iso-storage-path" name="directory" value=""#);
+<div class="iso-storage-chooser" data-iso-storage-chooser><input id="iso-storage-path" name="directory" value=""#);
     escape(html, configured);
     write!(
         html,
-        r#"" maxlength="1024" placeholder="Emplacement par défaut" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help"{}>
-<small id="iso-storage-help">Sélectionnez un volume autorisé ou saisissez le chemin d’un dossier préparé sur le serveur. Le champ vide utilise les emplacements par défaut.</small></div>"#,
-        if locations.is_empty() { "" } else { r#" list="iso-storage-volumes""# },
+        r#"" maxlength="1024" placeholder="Emplacement par défaut" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help">
+<button class="button--quiet" type="button" aria-haspopup="dialog" aria-controls="iso-storage-dialog" data-iso-storage-open hidden>{folder}Parcourir</button>
+<dialog id="iso-storage-dialog" class="iso-storage-dialog" aria-labelledby="iso-storage-title">
+<header class="iso-browser-header"><h2 id="iso-storage-title">Choisir un dossier</h2>
+<div class="iso-browser-location"><button type="button" class="button--quiet" data-iso-storage-up>Remonter</button>
+<p data-iso-storage-location tabindex="-1">Emplacements du serveur</p></div></header>
+<div class="iso-browser-body">
+<ul aria-label="Dossiers" data-iso-storage-list></ul>
+<p class="muted" role="status" data-iso-storage-status></p></div>
+<footer class="iso-browser-actions"><button class="button--quiet" type="button" data-iso-storage-cancel>Annuler</button>
+<button type="button" data-iso-storage-choose disabled>Choisir ce dossier</button></footer>
+</dialog></div>
+<small id="iso-storage-help">Parcourez les dossiers du serveur ou saisissez leur chemin. Laissez le champ vide pour utiliser les emplacements par défaut.</small></div>"#,
+        folder = icon("M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
     )?;
-    if !locations.is_empty() {
-        html.push_str(r#"<datalist id="iso-storage-volumes">"#);
-        for location in locations {
-            html.push_str(r#"<option value=""#);
-            escape(html, &location);
-            html.push_str(r#""></option>"#);
-        }
-        html.push_str("</datalist>");
-    }
     html.push_str(r#"<details><summary>Préparer un dossier sur un autre volume</summary>
 <p>Montez le volume sur le serveur. Dans Docker, rendez aussi le dossier accessible dans le conteneur. Le dossier, ses parents et son fichier d’autorisation doivent appartenir à root et être protégés en écriture. Le fichier lisible <code>.pxe-iso-storage-v1</code> doit contenir <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne. Placez les fichiers à importer dans le sous-dossier <code>inbox</code>.</p>
 <p>Ce réglage s’applique aux fichiers à importer, aux téléchargements temporaires et aux ISO conservées après préparation d’Ubuntu et de Proxmox. Laissez montés les volumes utilisés par les images déjà prêtes.</p>
