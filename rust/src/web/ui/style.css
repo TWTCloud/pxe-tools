@@ -728,6 +728,28 @@ body:has(.mobile-drawer[open]) { overflow: hidden; }
 }
 .panel-stack, .form-stack { display: grid; min-width: 0; gap: var(--space-4); }
 .panel-stack { gap: var(--space-5); }
+.device-detail { margin-block-start: var(--space-5); }
+.device-specs, .device-observation {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--space-3) var(--space-5);
+  margin-block: var(--space-4);
+}
+.device-specs dl { margin: 0; }
+.device-observation { grid-template-columns: fit-content(44%) minmax(0, 1fr); }
+.device-observation dd { margin-block-end: 0; }
+.device-sections a { font-size: .9rem; }
+.device-detail section[id] { scroll-margin-top: calc(var(--header-height) + var(--space-4)); }
+.device-detail dl dd { margin-inline-start: 0; }
+.device-specs dl dd + dt { margin-block-start: var(--space-2); }
+.device-detail dl dt { color: var(--muted); font-size: .875rem; }
+.device-hardware > details, .device-storage > details { border-top: 1px solid var(--line); padding-block: var(--space-3); }
+.device-detail summary { cursor: pointer; }
+.device-detail summary > span { margin-inline-start: var(--space-3); }
+.device-detail .table-region { margin-block-end: 0; }
+.device-detail :is(td, dd) { overflow-wrap: anywhere; }
+.device-detail [data-power-until] { font-variant-numeric: tabular-nums; }
+[data-live-log] { max-block-size: 28rem; overflow: auto; }
 .field small { color: var(--muted); font-size: .875rem; }
 .form-actions, .device-actions {
   display: flex;

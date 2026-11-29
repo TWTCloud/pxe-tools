@@ -289,8 +289,10 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
     let Some((job, log)) = row else {
         return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
     };
-    let mut html = String::from("<dl><dt>Type</dt><dd>");
     let redhat = job.job_type == media::REDHAT_JOB;
+    let active = matches!(job.status.as_str(), "pending" | "running");
+    let terminal = if active { "" } else { " data-live-terminal" };
+    let mut html = format!(r#"<section class="panel" data-live-fragment="/jobs/{id}/poll"{terminal}><dl><dt>Type</dt><dd>"#);
     escape(&mut html, if redhat { "DVD RHEL" } else { &job.job_type });
     html.push_str("</dd><dt>État</dt><dd>");
     status_badge(
@@ -299,16 +301,7 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
         super::activity::status_label(&job.status),
     );
     if redhat {
-        let active = matches!(job.status.as_str(), "pending" | "running");
-        let poll = if active {
-            format!(
-                r#" data-rhel-job="/jobs/{id}/status" data-rhel-state="{}""#,
-                job.status
-            )
-        } else {
-            String::new()
-        };
-        write!(html, r#"</dd></dl><div{poll}><p role="status">"#)?;
+        html.push_str(r#"</dd></dl><div><p role="status">"#);
         escape(&mut html, job.message.as_deref().unwrap_or_default());
         write!(
             html,
@@ -332,7 +325,7 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
         html.push_str("</p>");
     }
     if !redhat || !log.is_empty() {
-        html.push_str("<pre>");
+        html.push_str(r#"<pre data-live-log tabindex="0" aria-label="Journal de la tâche">"#);
         escape(&mut html, &log);
         html.push_str("</pre>");
     }
@@ -342,6 +335,7 @@ fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
             r#"<form method="post" action="/api/init-retry-job/{id}"><button>Relancer la tâche</button></form>"#
         )?;
     }
+    html.push_str("</section>");
     if fragment {
         return Ok(Response::builder()
             .status(StatusCode::OK)

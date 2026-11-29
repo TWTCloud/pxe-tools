@@ -43,6 +43,11 @@ const DEVICE_STATES: &[(&str, &str)] = &[
     ("tested", "Diagnostic terminé"),
 ];
 
+pub(super) fn device_status_label(status: &str) -> &str {
+    DEVICE_STATES.iter().find(|(key, _)| *key == status)
+        .map_or(status, |(_, label)| *label)
+}
+
 pub(super) enum Action {
     Devices,
     Overview(
@@ -449,7 +454,7 @@ impl Console {
                 }
                 if let Action::Device(route, form) = &action {
                     return route
-                        .serve(&db, &db_path, &method, form.as_deref(), &username)
+                        .serve(&db, &db_path, &method, form.as_deref(), &account)
                         .ok();
                 }
                 if let Action::Linux(id, root, repositories, form) = &action {
@@ -711,13 +716,7 @@ fn render_devices(db: &Connection, page: u32, query: &str) -> rusqlite::Result<R
             r#"</td><td class="inventory-state" role="cell"><span class="device-state">"#,
         );
         let status: String = row.get(2)?;
-        escape(
-            &mut html,
-            DEVICE_STATES
-                .iter()
-                .find(|(key, _)| *key == status)
-                .map_or(status.as_str(), |(_, label)| *label),
-        );
+        escape(&mut html, device_status_label(&status));
         html.push_str("</span></td>");
         html.push_str("</tr>");
         count += 1;

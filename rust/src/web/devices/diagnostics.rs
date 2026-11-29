@@ -8,7 +8,11 @@ use crate::web::ui::ConsoleSection;
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::json;
-use std::{fmt::Write, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt::Write,
+    path::Path,
+};
 
 pub(super) enum Route {
     Start,
@@ -16,46 +20,68 @@ pub(super) enum Route {
     After,
 }
 
-const TEST_MODES: &[(&str, &str)] = &[
+pub(super) const TEST_MODES: &[(&str, &str)] = &[
     ("smart_short", "Test SMART court"),
     ("smart_long", "Test SMART long"),
     ("badblocks_quick_ro", "Lecture de la surface"),
+    ("badblocks_long_ro", "Lecture approfondie de la surface"),
     ("badblocks_fixed_rw", "Écriture avec motif fixe"),
     ("badblocks_quick_rw", "Écriture avec motif aléatoire"),
     ("badblocks_long_rw", "Écriture avec plusieurs motifs"),
 ];
 
-pub(super) fn form(device: &Device, id: i64) -> Result<Reply, ErrorBox> {
-    let mut html=String::from("<p>Le test est exécuté au démarrage PXE. Les modes d’écriture effacent les données du disque choisi.</p>");
-    write!(
-        html,
-        r#"<form method="post" action="/admin/inventaire/{id}/disktest">
-<label>Disque vérifié <select name="disk" required><option value="">Sélectionner</option>"#
-    )?;
-    for (path, id, _) in device
+pub(in crate::web) fn mode_label(mode: &str) -> &str {
+    TEST_MODES
+        .iter()
+        .find(|(key, _)| *key == mode)
+        .map_or(mode, |(_, label)| *label)
+}
+
+pub(super) fn form(device: &Device, id: i64, destructive: bool) -> Result<Reply, ErrorBox> {
+    let mut disks = device
         .disks()
         .filter(|(_, _, proof)| proof["kind"] == "serial")
-    {
-        html.push_str(r#"<option value=""#);
-        escape(&mut html, &format!("{path}:{id}"));
-        html.push_str(r#"">"#);
-        escape(&mut html, &format!("{path} · {id}"));
-        html.push_str("</option>");
+        .peekable();
+    let title = "Diagnostic des disques";
+    if disks.peek().is_none() {
+        return Ok(page(
+            ConsoleSection::Devices,
+            title,
+            "<p>Aucun disque avec un numéro de série unique. Relancez l’inventaire.</p>",
+        ));
+    }
+    let mut html = format!(
+        r#"<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/disktest"><fieldset class="form-stack"><legend>Disques vérifiés</legend><p>Choisissez le test à exécuter sur chaque disque.</p>"#
+    );
+    for (path, serial, _) in disks {
+        html.push_str("<label>");
+        escape(&mut html, &format!("{path} · {serial}"));
+        html.push_str(r#" <select name="mode:"#);
+        escape(&mut html, &format!("{path}:{serial}"));
+        html.push_str(r#""><option value="">Aucun test</option>"#);
+        for (value, label) in TEST_MODES
+            .iter()
+            .filter(|(mode, _)| destructive || !mode.ends_with("_rw"))
+        {
+            write!(html, r#"<option value="{value}">{label}</option>"#)?;
+        }
+        html.push_str("</select></label>");
+    }
+    html.push_str(r#"</fieldset><label>Exécution <select name="parallel"><option value="">Séquentielle</option><option value="1">En parallèle</option></select></label>
+<label>Action après le test <select name="post_action"><option value="">Automatique</option><option value="reboot">Redémarrer</option>
+<option value="poweroff">Arrêter</option><option value="wait">Attendre</option></select></label>"#);
+    if destructive {
+        html.push_str(r#"<label>Les tests en écriture effacent les disques choisis. Saisissez DETRUIRE pour les confirmer. <input name="confirm" autocomplete="off"></label>"#);
     }
     html.push_str(
-        r#"</select></label>
-<p><label>Type de test <select name="mode">"#,
+        r#"<div class="form-actions"><button>Programmer les tests</button></div></form>"#,
     );
-    for (value, label) in TEST_MODES {
-        write!(html, r#"<option value="{value}">{label}</option>"#)?;
-    }
-    html.push_str(r#"</select></label></p>
-<p><label>Action après le test <select name="post_action">
-<option value="">Automatique</option><option value="reboot">Redémarrer</option>
-<option value="poweroff">Arrêter</option><option value="wait">Attendre</option></select></label></p>
-<p><label>Pour un test en écriture, saisissez DETRUIRE <input name="confirm" autocomplete="off"></label></p>
-<button>Programmer le test</button></form>"#);
-    Ok(page(ConsoleSection::Devices, "Diagnostic du disque", &html))
+    Ok(page(ConsoleSection::Devices, title, &html))
+}
+
+pub(super) fn writes(data: &[u8]) -> bool {
+    form_urlencoded::parse(data)
+        .any(|(key, value)| (key == "mode" || key.starts_with("mode:")) && value.ends_with("_rw"))
 }
 
 pub(super) fn submit(
@@ -65,10 +91,17 @@ pub(super) fn submit(
     form: &[u8],
     username: &str,
 ) -> Result<Reply, ErrorBox> {
-    let mut fields = std::collections::HashMap::new();
+    let mut fields = BTreeMap::new();
+    let mut selections = BTreeMap::new();
     for (key, value) in form_urlencoded::parse(form) {
-        if !matches!(key.as_ref(), "disk" | "mode" | "confirm" | "post_action")
-            || fields.insert(key, value).is_some()
+        if matches!(route, Route::Start) && key.starts_with("mode:") {
+            if selections.insert(key.into_owned(), value).is_some() {
+                return Ok(bad("Sélection de disques invalide\n"));
+            }
+        } else if !matches!(
+            key.as_ref(),
+            "disk" | "mode" | "confirm" | "post_action" | "parallel"
+        ) || fields.insert(key, value).is_some()
         {
             return Ok(bad("Formulaire de diagnostic invalide
 "));
@@ -92,12 +125,28 @@ pub(super) fn submit(
     let after = field("post_action");
     let task = match route {
         Route::Start => {
-            let mode = field("mode");
-            if !TEST_MODES.iter().any(|(option, _)| *option == mode)
+            let selected: Vec<_> = if selections.is_empty() {
+                vec![(field("disk"), field("mode"))]
+            } else {
+                if fields.contains_key("disk") || fields.contains_key("mode") {
+                    return Ok(bad(
+                        "Le diagnostic doit utiliser un seul format de sélection\n",
+                    ));
+                }
+                selections
+                    .iter()
+                    .filter(|(_, value)| !value.is_empty())
+                    .map(|(key, value)| (&key[5..], value.as_ref()))
+                    .collect()
+            };
+            let writing = selected.iter().any(|(_, mode)| mode.ends_with("_rw"));
+            if selected.is_empty()
+                || selected
+                    .iter()
+                    .any(|(_, mode)| !TEST_MODES.iter().any(|(option, _)| option == mode))
                 || !matches!(after, "" | "wait" | "reboot" | "poweroff")
-                || !mode.ends_with("_ro")
-                    && mode.starts_with("badblocks_")
-                    && field("confirm") != "DETRUIRE"
+                || !matches!(field("parallel"), "" | "1")
+                || writing && field("confirm") != "DETRUIRE"
             {
                 return Ok(bad("Vérifiez le mode et la confirmation du test
 "));
@@ -109,9 +158,17 @@ pub(super) fn submit(
             {
                 return Ok(busy());
             }
-            let Some((report, proof)) = device.serial_target(field("disk")) else {
-                return Ok(busy());
-            };
+            let mut specs = Vec::new();
+            let mut paths = HashSet::new();
+            for (disk, mode) in selected {
+                let Some((report, proof)) = device.serial_target(disk) else {
+                    return Ok(busy());
+                };
+                if !paths.insert(report) {
+                    return Ok(bad("Un disque ne peut être sélectionné qu’une fois\n"));
+                }
+                specs.push(json!({"disk":report,"mode":mode,"identity":proof}));
+            }
             let in_session: bool = tx.query_row(
                 "SELECT COALESCE(julianday(awaiting_action_until)>julianday('now','+60 seconds'),0)
                  FROM machines WHERE id=?1",
@@ -120,9 +177,7 @@ pub(super) fn submit(
             )?;
             let after = match after {
                 "" if in_session => "wait",
-                "" if !mode.ends_with("_rw")
-                    && matches!(device.status.as_str(), "installed" | "provisioned") =>
-                {
+                "" if !writing && matches!(device.status.as_str(), "installed" | "provisioned") => {
                     "reboot"
                 }
                 "" => "poweroff",
@@ -141,9 +196,10 @@ pub(super) fn submit(
                 params![id, token, username],
             )?;
             let action = tx.last_insert_rowid();
-            let specs = json!([{"disk":report,"mode":mode,"identity":proof}]).to_string();
-            tx.execute("INSERT INTO disk_tests(machine_id,jobs_json,job_status,post_action,action_id,started_at,in_session)
-                        VALUES(?1,?2,'pending',?3,?4,CURRENT_TIMESTAMP,?5)",params![id,specs,after,action,in_session])?;
+            let parallel = field("parallel") == "1" && specs.len() > 1;
+            tx.execute("INSERT INTO disk_tests(machine_id,jobs_json,job_status,post_action,action_id,started_at,in_session,parallel)
+                        VALUES(?1,?2,'pending',?3,?4,CURRENT_TIMESTAMP,?5,?6)",
+                       params![id,serde_json::to_string(&specs)?,after,action,in_session,parallel])?;
             set_machine_status(&tx, id, &device.status, "testing")?;
             if !in_session {
                 tx.execute("INSERT INTO init_jobs(job_type,status,message) VALUES(?1,'pending','Redémarrage pour diagnostic')",
@@ -153,7 +209,7 @@ pub(super) fn submit(
                 &tx,
                 id,
                 "action",
-                "Diagnostic du disque demandé",
+                "Diagnostic des disques demandé",
                 None,
                 Some(action),
             )?;

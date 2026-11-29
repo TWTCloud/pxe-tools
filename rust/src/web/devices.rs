@@ -3,11 +3,16 @@
 mod advanced;
 pub(super) mod bulk;
 mod diagnostics;
+mod disk_history;
+mod inventory;
 pub(super) mod linux;
 mod removal;
 mod wipe;
 
+pub(super) use diagnostics::mode_label as diagnostic_mode_label;
+
 use super::{
+    access::{Account, Permission},
     admin::escape,
     device_ansible,
     device_operations::{self, Operation},
@@ -83,6 +88,7 @@ pub(super) struct DeviceRoute {
 
 enum Section {
     Detail,
+    Live,
     Install,
     Status,
     HardwareContext,
@@ -99,6 +105,7 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
     let id = id.parse().ok().filter(|id| *id > 0)?;
     let section = match section {
         "" => Section::Detail,
+        "suivi" => Section::Live,
         "install" => Section::Install,
         "install/advanced" => Section::Advanced(advanced::Route::Form),
         "install-preview" => Section::Advanced(advanced::Route::Review),
@@ -135,17 +142,14 @@ impl DeviceRoute {
                 DevicesDelete
             }
             Section::Detail | Section::Status if form.is_some() => DevicesEdit,
-            Section::Detail | Section::Status | Section::HardwareContext => DevicesRead,
+            Section::Detail | Section::Live | Section::Status | Section::HardwareContext => DevicesRead,
             Section::Install | Section::Advanced(_) => Deploy,
             Section::Command(Operation::Rescue | Operation::ExitRescue) => Admin,
             Section::Command(_) => Power,
             Section::Ansible(_) => Ansible,
             Section::Wipe => Wipe,
             Section::Diagnostics(diagnostics::Route::Start)
-                if form.is_some_and(|data| {
-                    form_urlencoded::parse(data)
-                        .any(|(key, value)| key == "mode" && value.ends_with("_rw"))
-                }) =>
+                if form.is_some_and(diagnostics::writes) =>
             {
                 Wipe
             }
@@ -155,6 +159,7 @@ impl DeviceRoute {
 
     pub(super) fn form_limit(&self, method: &hyper::Method) -> Option<usize> {
         match (&self.section, method) {
+            (Section::Diagnostics(diagnostics::Route::Start), &hyper::Method::POST) => Some(24 * 1024),
             (
                 Section::Install
                 | Section::Status
@@ -177,9 +182,10 @@ impl DeviceRoute {
         path: &Path,
         method: &hyper::Method,
         form: Option<&[u8]>,
-        username: &str,
+        account: &Account,
     ) -> Result<Reply, ErrorBox> {
         if let Some(form) = form {
+            let username = &account.username;
             return match &self.section {
                 Section::Detail if removal::requested(method, form) => {
                     removal::remove(path, self.id, method, form)
@@ -192,7 +198,7 @@ impl DeviceRoute {
                 Section::Advanced(route) => advanced::submit(route, path, self.id, form, username),
                 Section::Command(operation) => operation.run(path, self.id, form),
                 Section::Ansible(action) => action.run(path, self.id, form),
-                Section::HardwareContext => Ok(plain(
+                Section::Live | Section::HardwareContext => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Method not allowed\n",
                 )),
@@ -223,9 +229,16 @@ impl DeviceRoute {
         match self.section {
             Section::Install => install_form(db, self.id, &device),
             Section::Wipe => wipe::form(&device, self.id),
-            Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id),
+            Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe)),
             Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device),
-            Section::Detail => detail(db, self.id, &device),
+            Section::Detail => detail(db, self.id, &device, account),
+            Section::Live => {
+                let (summary, history) = inventory::live(db, self.id, &device, account)?;
+                Ok(hyper::Response::builder()
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Cache-Control", "no-store")
+                    .body(super::bytes(summary + &history))?)
+            }
             Section::Status => super::device_settings::badge(db, self.id, &device.status),
             Section::HardwareContext
             | Section::Command(_)
@@ -299,26 +312,30 @@ impl Device {
     }
 }
 
-fn detail(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> {
-    let mut output = String::from("<p>");
-    escape(&mut output, &device.hostname);
-    output.push_str(" · ");
+fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Result<Reply, ErrorBox> {
+    let mut output = String::from(r#"<p class="record-meta"><code>"#);
     escape(&mut output, &device.mac);
-    output.push_str(" · ");
-    escape(&mut output, &device.status);
-    output.push_str("</p><h2>Disques identifiés</h2><ul>");
-    for (path, serial, _) in device.disks() {
-        output.push_str("<li>");
-        escape(&mut output, &path);
-        output.push_str(" · ");
-        escape(&mut output, &serial);
-        output.push_str("</li>");
+    output.push_str(r#"</code></p><nav class="device-actions" aria-label="Actions de l’inventaire">"#);
+    if account.allows(Permission::Deploy) {
+        write!(output, r#"<a class="button" href="/admin/inventaire/{id}/install">Programmer une installation Debian</a>"#)?;
     }
-    write!(output, "</ul><nav class=\"device-actions\" aria-label=\"Actions de l’appareil\"><a class=\"button\" href=\"/admin/inventaire/{id}/install\">Programmer une installation Debian</a><a class=\"button button--quiet\" href=\"/activity?appareil={id}\">Activité</a>")?;
-    if linux::supports(device) {
+    if account.allows(Permission::Deploy) && linux::supports(device) {
         write!(output, "<a class=\"button button--quiet\" href=\"/admin/inventaire/{id}/install/linux\">Programmer une installation Linux</a>")?;
     }
-    output.push_str(r#"<a class="button button--quiet" href="/admin/inventaire">Inventaire</a></nav><h2>Opérations PXE</h2><div class="form-actions">"#);
+    output.push_str(r##"<a class="button button--quiet" href="/admin/inventaire">Retour à l’inventaire</a></nav><nav class="device-sections" aria-label="Sur cette fiche"><a href="#suivi">Suivi</a><a href="#materiel">Matériel</a>"##);
+    if !device.inventory.is_null() {
+        output.push_str(r##"<a href="#stockage">Stockage</a>"##);
+    }
+    output.push_str(r##"<a href="#diagnostics">Diagnostics</a><a href="#operations">Opérations PXE</a>"##);
+    if account.allows(Permission::ActivityRead) {
+        output.push_str(r##"<a href="#demarrages">Démarrages</a><a href="#evenements">Événements</a>"##);
+    }
+    output.push_str(r#"</nav><div class="panel-stack device-detail">"#);
+    let (summary, history) = inventory::live(db, id, device, account)?;
+    output.push_str(&summary);
+    inventory::render(&mut output, device, account.admin)?;
+    disk_history::render(db, &mut output, device, account.allows(Permission::Logs))?;
+    output.push_str(r#"<section class="panel" id="operations"><h2>Opérations PXE</h2><div class="form-actions">"#);
     write!(
         output,
         r#"<a class="button button--danger" href="/admin/inventaire/{id}/wipe-disks">Effacer des disques</a>"#
@@ -351,7 +368,7 @@ fn detail(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> 
 <form method="post" action="/admin/inventaire/{id}/rescue"><button class="button--quiet">Redémarrer en mode récupération</button></form>"#
         )?;
     }
-    output.push_str("</div>");
+    output.push_str("</div></section>");
     super::device_settings::form(db, id, &mut output)?;
     write!(
         output,
@@ -363,25 +380,10 @@ fn detail(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> 
 <button class="button--danger">Supprimer l’appareil</button></form></details>"#
     )?;
     device_ansible::form(db, id, &mut output)?;
-    write!(
-        output,
-        "<p><a href=\"/activity?appareil={id}\">Historique de l’appareil</a></p>"
-    )?;
-    if let Some(progress) = super::activity::progress::render(db, id)? {
-        output.push_str(&progress);
-    }
-    output.push_str("<h2>Derniers événements</h2><ul>");
-    let mut events = db.prepare(
-        "SELECT message FROM machine_events WHERE machine_id=? ORDER BY id DESC LIMIT 25",
-    )?;
-    let mut rows = events.query([id])?;
-    while let Some(row) = rows.next()? {
-        output.push_str("<li>");
-        escape(&mut output, &row.get::<_, String>(0)?);
-        output.push_str("</li>");
-    }
-    output.push_str("</ul>");
-    Ok(page(ConsoleSection::Devices, "Appareil", &output))
+    output.push_str(&history);
+    output.push_str("</div>");
+    let title = if device.hostname.is_empty() { &device.mac } else { &device.hostname };
+    Ok(page(ConsoleSection::Devices, title, &output))
 }
 
 fn install_form(db: &Connection, id: i64, device: &Device) -> Result<Reply, ErrorBox> {
