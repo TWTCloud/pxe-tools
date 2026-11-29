@@ -923,31 +923,97 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
-  const panel = document.querySelector('[data-rhel-job]');
-  if (!panel) return;
+  let panels = [...document.querySelectorAll('[data-live-fragment]')];
+  if (!panels.length) return;
+  const url = panels[0].dataset.liveFragment;
+  panels = panels.filter(panel => panel.dataset.liveFragment === url);
+  let lastResponse = '';
+  let countdown;
+
+  function tick() {
+    const clock = panels[0].querySelector('[data-power-until]');
+    if (!clock) return;
+    const seconds = Math.max(0, Number(clock.dataset.powerUntil) - Math.floor(Date.now() / 1000));
+    clock.textContent = `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')} s`;
+  }
+
+  function reading() {
+    const selection = document.getSelection();
+    return panels.some(panel => panel.contains(document.activeElement)
+      || (selection && !selection.isCollapsed && panel.contains(selection.anchorNode)));
+  }
+
+  function updateSelection(form) {
+    if (!form) return;
+    const options = [...form.querySelectorAll('input[name="machine_ids[]"]')];
+    const count = options.filter(input => input.checked).length;
+    const all = form.querySelector('[data-fleet-all]');
+    all.closest('label').hidden = false;
+    all.checked = !!options.length && count === options.length;
+    all.indeterminate = count > 0 && count < options.length;
+    form.querySelector('[data-fleet-count]').textContent = count ? `${count} sélectionné(s)` : '';
+    for (const button of form.querySelectorAll('button[formaction]')) button.disabled = count === 0;
+  }
+
+  for (const part of panels) updateSelection(part.querySelector('[data-fleet-selection]'));
+  document.addEventListener('change', event => {
+    const form = event.target.closest('[data-fleet-selection]');
+    if (!form) return;
+    if (event.target.matches('[data-fleet-all]')) {
+      for (const input of form.querySelectorAll('input[name="machine_ids[]"]')) input.checked = event.target.checked;
+    }
+    updateSelection(form);
+  });
 
   async function refresh() {
     try {
-      const response = await fetch(panel.dataset.rhelJob, { cache: 'no-store' });
-      if (response.redirected || [401, 403, 404].includes(response.status)) return;
-      if (response.ok) {
-        const { status, message, progress_percent } = await response.json();
-        if (status !== panel.dataset.rhelState) {
-          location.reload();
+      if (!document.hidden && !reading()) {
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        if (response.redirected || [401, 403, 404].includes(response.status)) {
+          clearInterval(countdown);
           return;
         }
-        const label = panel.querySelector('[role="status"]');
-        if (message && message !== label.textContent) label.textContent = message;
-        panel.querySelector('progress').value = progress_percent;
-        panel.querySelector('span').textContent = progress_percent + ' %';
+        if (response.ok) {
+          const html = await response.text();
+          if (html !== lastResponse && !reading()) {
+            const nextPanels = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[data-live-fragment]')];
+            panels = panels.map(panel => {
+              const next = nextPanels.find(candidate => candidate.dataset.liveFragment === url
+                && candidate.dataset.livePart === panel.dataset.livePart);
+              if (!next) return panel;
+              const expanded = Array.from(panel.querySelectorAll('details'), item => item.open);
+              next.querySelectorAll('details').forEach((item, index) => { item.open = !!expanded[index]; });
+              const selected = new Set([...panel.querySelectorAll('input[name="machine_ids[]"]:checked')].map(input => input.value));
+              const nextSelection = next.querySelector('[data-fleet-selection]');
+              if (nextSelection) {
+                for (const input of nextSelection.querySelectorAll('input[name="machine_ids[]"]')) input.checked = selected.has(input.value);
+                updateSelection(nextSelection);
+              }
+              const previousLog = panel.querySelector('[data-live-log]');
+              const nextLog = next.querySelector('[data-live-log]');
+              const previousTop = previousLog?.scrollTop;
+              const tail = previousLog && previousLog.scrollHeight - previousLog.clientHeight - previousTop < 12;
+              panel.replaceWith(next);
+              if (previousLog && nextLog) nextLog.scrollTop = tail ? nextLog.scrollHeight : previousTop;
+              return next;
+            });
+            lastResponse = html;
+            tick();
+            if (panels.every(panel => panel.hasAttribute('data-live-terminal'))) return;
+          }
+        }
       }
     } catch {
-      // Keep showing the last reported progress until the console responds again.
+      // A brief disconnect leaves the latest observation visible.
     }
-    setTimeout(refresh, 2500);
+    setTimeout(refresh, 5000);
   }
 
-  setTimeout(refresh, 1000);
+  if (url.endsWith('/suivi')) {
+    tick();
+    countdown = setInterval(tick, 1000);
+  }
+  if (panels.some(panel => !panel.hasAttribute('data-live-terminal'))) setTimeout(refresh, 5000);
 })();
 
 (() => {
