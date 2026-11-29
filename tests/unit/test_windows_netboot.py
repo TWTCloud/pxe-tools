@@ -3,8 +3,10 @@
 
 import hashlib
 import importlib.util
+from io import BytesIO
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -87,6 +89,34 @@ class WindowsNetbootTest(unittest.TestCase):
         self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/dir/Windows.iso'))
         self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/Win%20dows.iso'))
         self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/Windows.iso.exe'))
+
+    def test_signed_ipxe_pair_is_verified_before_publication(self):
+        archive = self.stage.parent / 'release.tar.gz'
+        firmware = {'shimx64.efi': b'Signed shim', 'ipxe.efi': b'Signed iPXE'}
+        with tarfile.open(archive, 'w:gz') as bundle:
+            for name, data in firmware.items():
+                member = tarfile.TarInfo(f'ipxeboot/x86_64-sb/{name}')
+                member.size = len(data)
+                bundle.addfile(member, BytesIO(data))
+        expected = {name: (member, hashlib.sha256(firmware[member]).hexdigest())
+                    for name, (member, _) in NETBOOT.IPXE_FILES.items()}
+        target = self.stage.parent / 'windows-loader'
+        target.mkdir()
+
+        def download(url, path, hosts, *, limit):
+            self.assertEqual(url, NETBOOT.IPXE_URL)
+            self.assertIn('release-assets.githubusercontent.com', hosts)
+            self.assertLess(archive.stat().st_size, limit)
+            path.write_bytes(archive.read_bytes())
+            return path
+
+        with (patch.object(NETBOOT, 'IPXE_SHA256', sha(archive)),
+              patch.object(NETBOOT, 'IPXE_FILES', expected)):
+            NETBOOT.prepare_ipxe(target, self.stage, download, sha, ValueError)
+            cached = NETBOOT.prepare_ipxe(target, self.stage, self.fail, sha, ValueError)
+            self.assertIsNone(cached)
+        self.assertEqual((target / 'ipxe-shim.efi').read_bytes(), firmware['shimx64.efi'])
+        self.assertEqual((target / 'ipxe.efi').read_bytes(), firmware['ipxe.efi'])
 
     def test_iso_without_winpe_is_left_to_the_legacy_image_import(self):
         with patch.object(NETBOOT.subprocess, 'check_output', return_value='Path = sources/install.wim\n'):

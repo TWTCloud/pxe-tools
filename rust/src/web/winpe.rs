@@ -428,7 +428,7 @@ pub(super) fn esp_label(key: &str) -> String {
 pub(super) fn disk_script(label: &str) -> Reply {
     response(format!(
         r#"#!ipxe
-sanboot --drive 0 --no-describe --label {label} --filename \EFI\Microsoft\Bootootmgfw.efi || exit 1
+sanboot --drive 0 --no-describe --label {label} --filename \EFI\Microsoft\Boot\bootmgfw.efi || exit 1
 "#
     ))
 }

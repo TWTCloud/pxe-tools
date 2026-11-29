@@ -9,11 +9,20 @@ import re
 import shutil
 import stat
 import subprocess
+import tarfile
 from xml.etree import ElementTree
 
 WIMBOOT_URL = "https://github.com/ipxe/wimboot/releases/download/v2.9.0/wimboot"
 WIMBOOT_SHA256 = "5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3"
 WIMBOOT_HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+IPXE_URL = "https://github.com/ipxe/ipxe/releases/download/v2.0.0/ipxeboot.tar.gz"
+IPXE_SHA256 = "01a526d4cc791fc30362259c609d6c506cc64a7bdff51b9a5eb788354e17eee1"
+IPXE_FILES = {
+    "ipxe-shim.efi": ("shimx64.efi", "83ad71c7d4f2cf328b75b653d09bf3bea5f29bee2e67ca058f37d83c07133885"),
+    "ipxe.efi": ("ipxe.efi", "6558e37887516b246d6a97122e8d18bedfe4197b7ba7f67bf1bf102a16678d33"),
+}
+IPXE_DIRECTORY = "windows-x64"
+WINDOWS_HOSTS = Path("/run/pxe-tools-windows-hosts")
 BOOT_WIM_MAX = 2 * 1024**3
 WIM_INFO_MAX = 1024 * 1024
 
@@ -26,6 +35,42 @@ MICROSOFT_ISO_HOSTS = {
 
 def microsoft_iso_path(path):
     return re.fullmatch(r"/dbazure/[A-Za-z0-9._-]+\.iso", path, re.IGNORECASE) is not None
+
+
+def signed_ipxe(data, fingerprint):
+    for name, (_, digest) in IPXE_FILES.items():
+        path = data / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 2 * 1024**2
+                or fingerprint(path) != digest):
+            return False
+    return True
+
+
+def prepare_ipxe(destination, stage, download, fingerprint, error):
+
+    if signed_ipxe(destination, fingerprint):
+        return
+    archive = download(IPXE_URL, stage / "ipxeboot.tar.gz", WIMBOOT_HOSTS, limit=16 * 1024**2)
+    if fingerprint(archive) != IPXE_SHA256:
+        raise error("L’archive iPXE signée diffère de sa révision vérifiée.")
+
+    with tarfile.open(archive, "r:gz") as signed:
+        for name, (member, expected) in IPXE_FILES.items():
+            entry = signed.getmember(f"ipxeboot/x86_64-sb/{member}")
+            if not entry.isfile() or not 0 < entry.size <= 2 * 1024**2:
+                raise error("Le chargeur iPXE signé est invalide.")
+            output = stage / name
+            with signed.extractfile(entry) as stream, output.open("xb") as target:
+                shutil.copyfileobj(stream, target)
+            if fingerprint(output) != expected:
+                raise error("Le binaire iPXE signé diffère de sa révision vérifiée.")
+            output.chmod(0o444)
+    for name in IPXE_FILES:
+        os.replace(stage / name, destination / name)
 
 
 def editions(image, stage, error):

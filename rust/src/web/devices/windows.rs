@@ -173,6 +173,33 @@ fn target(device: &Device, client: Option<Ipv4Addr>) -> Option<(Ipv4Addr, String
         .then_some((observed, mac))
 }
 
+pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<(Ipv4Addr, String)>, ErrorBox> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(None);
+    };
+    let Some(plan) = binding.plan.as_ref() else {
+        return Ok(None);
+    };
+    let active = if plan.applied {
+        !plan.first_boot && plan.expires.saturating_add(5 * 3600) >= crate::now()
+    } else {
+        plan.expires >= crate::now()
+    };
+    if !active {
+        return Ok(None);
+    }
+    let Some(device) = Device::get(db, binding.device)? else {
+        return Ok(None);
+    };
+    let Some((client, mac)) = target(&device, Some(binding.client)) else {
+        return Ok(None);
+    };
+    Ok((mac == binding.boot_mac
+        && schedule_allowed(db, binding.device, &device, None)?
+        && disks(&device).any(|(_, serial)| serial == plan.serial))
+    .then_some((client, mac)))
+}
+
 pub(in crate::web) fn stock_access(
     db: &Connection,
     peer: IpAddr,

@@ -414,6 +414,9 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
         no_winpe = cache / f"iso-{sha}.no-winpe"
         if windows_stock is not None:
             if windows_netboot.ready(windows_stock, sha):
+                windows_netboot.prepare_ipxe(
+                    directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
+                )
                 return "Média Windows x64 déjà prêt · WinPE partagé et éditions détectées."
             if no_winpe.is_file():
                 data = windows.extract(None, sha, cache)
@@ -464,6 +467,9 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
                 source, data, stage, windows_stock, download, windows.fingerprint, MediaError,
             )
             if result is not None:
+                windows_netboot.prepare_ipxe(
+                    directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
+                )
                 return result
             no_winpe.touch()
             return f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']} · Aucun WinPE dans l’ISO."

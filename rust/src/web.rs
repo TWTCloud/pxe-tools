@@ -83,6 +83,12 @@ type ErrorBox = Box<dyn Error + Send + Sync>;
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
 
+pub(crate) fn windows_boot_target(
+    db: &rusqlite::Connection,
+) -> Result<Option<(Ipv4Addr, String)>, ErrorBox> {
+    devices::windows::boot_target(db)
+}
+
 struct Site {
     database: PathBuf,
     assets: assets::Assets,

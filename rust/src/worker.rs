@@ -10,6 +10,7 @@ pub(crate) mod power;
 pub(crate) mod schedule;
 pub(crate) mod service;
 pub(crate) mod storage;
+mod windows_boot;
 
 use crate::connect;
 use rusqlite::{OpenFlags, TransactionBehavior};
