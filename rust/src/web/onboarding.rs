@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-mod image_setup;
+mod options;
 
 use super::{
     admin::escape,
@@ -21,6 +21,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::Ipv4Addr, path::Path};
 
 const NETWORK_DRAFT: &str = "rust_wizard_network";
+const OPTIONS_DRAFT: &str = "rust_wizard_options";
+const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
+pub(crate) const ACTIVATE_PXE: &str = "bootstrap:activate_initial_pxe";
 pub(super) const PENDING_PXE_ADDRESS: &str = "pending_pxe_address";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +162,7 @@ impl Network {
 
     pub(super) fn save(&self, db: &Connection) -> Result<(), ErrorBox> {
         store(db, PENDING_PXE_ADDRESS, "")?;
+        db.execute("DELETE FROM settings WHERE key=?1", [DEFERRED_NETWORK])?;
         if self.enabled() {
             store(db, "pxe_interface", &self.interface)?;
             store(db, "pxe_ip", &self.address.to_string())?;
@@ -303,7 +307,7 @@ pub(super) fn network_address_field(name: &str) -> bool {
 pub(super) fn is_route(path: &str) -> bool {
     matches!(
         path,
-        "/init/network" | "/init/images" | "/init/images/status" | "/init/done" | "/init/complete"
+        "/init/network" | "/init/options" | "/init/images" | "/init/done" | "/init/complete"
     )
 }
 
@@ -345,6 +349,14 @@ fn draft(db: &Connection) -> Result<Option<Network>, ErrorBox> {
     Ok(Some(serde_json::from_str(&saved)?))
 }
 
+fn draft_options(db: &Connection) -> Result<Option<options::Options>, ErrorBox> {
+    let saved = setting(db, OPTIONS_DRAFT)?;
+    if saved.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_str(&saved)?))
+}
+
 fn field<'a>(fields: &'a HashMap<String, String>, name: &str) -> &'a str {
     fields.get(name).map_or("", |value| value.trim())
 }
@@ -361,10 +373,12 @@ fn view(db: &Connection, endpoint: &str) -> Result<Reply, ErrorBox> {
         return Ok(redirect(StatusCode::FOUND, "/init/network"));
     };
     match endpoint {
-        "/init/images" if plan.role != Role::Console => image_setup::page(db),
-        "/init/images/status" if plan.role != Role::Console => image_setup::status(db),
-        "/init/images" => Ok(redirect(StatusCode::FOUND, "/init/done")),
-        "/init/done" => done_page(&plan),
+        "/init/images" => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
+        "/init/options" => options::page(db, None, None),
+        "/init/done" => match draft_options(db)? {
+            Some(options) => done_page(&plan, &options),
+            None => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
+        },
         _ => Ok(plain(
             StatusCode::METHOD_NOT_ALLOWED,
             "Method not allowed\n",
@@ -390,24 +404,26 @@ fn change(
             return Ok(invalid(endpoint, "Sélectionnez une IPv4 attribuée par interface, sur des sous-réseaux distincts. Le sous-réseau DHCP personnalisé est réservé à une seule interface."));
         };
         store(&tx, NETWORK_DRAFT, &serde_json::to_string(&plan)?)?;
-        let next = if plan.role == Role::Console {
-            "/init/done"
-        } else {
-            if image_setup::needs_catalog(&tx)? {
-                images::refresh_catalog(&tx)?;
-            }
-            "/init/images"
-        };
         tx.commit()?;
-        return Ok(redirect(StatusCode::SEE_OTHER, next));
+        return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
     }
     let Some(plan) = draft(&tx)? else {
         return Ok(redirect(StatusCode::SEE_OTHER, "/init/network"));
     };
-    if endpoint == "/init/images" && plan.role != Role::Console {
-        let reply = image_setup::submit(&tx, fields)?;
+    if endpoint == "/init/images" {
+        return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
+    }
+    if endpoint == options::ROUTE {
+        let options = match options::Options::parse(fields) {
+            Ok(options) => options,
+            Err(message) => return options::page(&tx, None, Some((StatusCode::UNPROCESSABLE_ENTITY, message))),
+        };
+        if let Some(feedback) = options.problem(&tx)? {
+            return options::page(&tx, Some(&options), Some(feedback));
+        }
+        store(&tx, OPTIONS_DRAFT, &serde_json::to_string(&options)?)?;
         tx.commit()?;
-        return Ok(reply);
+        return Ok(redirect(StatusCode::SEE_OTHER, "/init/done"));
     }
     if endpoint != "/init/complete" {
         return Ok(plain(
@@ -427,42 +443,94 @@ fn change(
             "L’adresse IPv4 sélectionnée a changé. Confirmez de nouveau le réseau.",
         ));
     }
-    // Bind the confirmation to the exact staged network and image.
-    if field(fields, "plan") != serde_json::to_string(&plan)? {
-        return Ok(invalid(
-            endpoint,
-            "Le réseau a changé depuis l’affichage du récapitulatif.",
-        ));
+    let Some(options) = draft_options(&tx)? else {
+        return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
+    };
+    if field(fields, "plan") != serde_json::to_string(&plan)?
+        || field(fields, "options") != serde_json::to_string(&options)?
+    {
+        return Ok(invalid(endpoint, "La configuration a changé depuis l’affichage du récapitulatif."));
     }
-    if plan.role != Role::Console {
-        if field(fields, "image") != crate::alpine::version() || !crate::alpine::all_ready() {
-            return Ok(invalid(
-                endpoint,
-                "Attendez la fin de la préparation de l’image Alpine.",
-            ));
-        }
-        enqueue(&tx, "bootstrap:build_grub", "Préparation du chargeur UEFI")?;
-        enqueue(
-            &tx,
-            "bootstrap:render_templates",
-            "Préparation des menus PXE",
-        )?;
-        enqueue(&tx, "bootstrap:restart_dnsmasq", "Activation du réseau PXE")?;
+    if let Some(feedback) = options.problem(&tx)? {
+        return options::page(&tx, Some(&options), Some(feedback));
     }
-    plan.save(&tx)?;
+    store(&tx, crate::iso_storage::KEY, &options.directory)?;
+    store(&tx, "ansible_enabled", if options.ansible { "on" } else { "off" })?;
+    store(&tx, "preset_git_enabled", if options.git { "on" } else { "off" })?;
+    store(&tx, "ansible_repo_url", &options.repository)?;
+    if options.git {
+        store(&tx, "ansible_repo_branch", &options.branch)?;
+        store(&tx, "ansible_repo_profile", &options.profile)?;
+    }
+    if plan.enabled() && !crate::alpine::all_ready() {
+        store(&tx, "pxe_enabled", "off")?;
+        store(&tx, "dhcp_proxy_enabled", "off")?;
+        store(&tx, DEFERRED_NETWORK, &serde_json::to_string(&plan)?)?;
+        crate::alpine::queue(&tx, true)?;
+        queue_initial_activation(&tx)?;
+    } else {
+        apply_network(&tx, &plan)?;
+    }
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_entries)", [], |row| row.get::<_, bool>(0))? {
+        images::refresh_catalog(&tx)?;
+    }
+    if options.git {
+        enqueue(&tx, "preset:pull_github", "Import des modèles d’installation depuis Git")?;
+    }
     store(&tx, "https_enabled", "on")?;
     store(&tx, "network_override", "off")?;
     store(&tx, "wizard_completed", "1")?;
     tx.execute(
-        "DELETE FROM settings WHERE key IN (?1, ?2, ?3, 'init_completed')",
-        params![
-            NETWORK_DRAFT,
-            "rust_wizard_image",
-            image_setup::EXTRAS_DRAFT
-        ],
+        "DELETE FROM settings WHERE key IN (?1, ?2, 'rust_wizard_image', 'rust_wizard_additional_images', 'init_completed')",
+        params![NETWORK_DRAFT, OPTIONS_DRAFT],
     )?;
     tx.commit()?;
     Ok(redirect(StatusCode::SEE_OTHER, "/admin/inventaire"))
+}
+
+fn apply_network(db: &Connection, plan: &Network) -> Result<(), ErrorBox> {
+    plan.save(db)?;
+    if plan.enabled() {
+        enqueue(db, "bootstrap:build_grub", "Préparation du chargeur UEFI")?;
+        enqueue(db, "bootstrap:render_templates", "Préparation des menus PXE")?;
+        enqueue(db, "bootstrap:restart_dnsmasq", "Activation du réseau PXE")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn queue_initial_activation(db: &Connection) -> rusqlite::Result<()> {
+    if !setting(db, DEFERRED_NETWORK)?.is_empty() {
+        enqueue(db, ACTIVATE_PXE, "Activation du réseau après préparation d’Alpine")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn activate_initial_network(path: &Path, job: i64) -> Result<(), ErrorBox> {
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM init_jobs WHERE id=?1 AND job_type=?2 AND status='pending')",
+        params![job, ACTIVATE_PXE], |row| row.get::<_, bool>(0))? {
+        return Ok(());
+    }
+    let saved = setting(&tx, DEFERRED_NETWORK)?;
+    let (status, message) = if saved.is_empty() {
+        ("success", "Le réseau a été configuré depuis les paramètres.")
+    } else if !crate::alpine::all_ready() {
+        ("failed", "La préparation d’Alpine a échoué. Relancez-la dans Images PXE avant de réessayer cette tâche.")
+    } else {
+        let plan: Network = serde_json::from_str(&saved)?;
+        if plan.assigned() {
+            apply_network(&tx, &plan)?;
+            ("success", "Préparation des menus et activation du réseau programmées.")
+        } else {
+            ("failed", "Les adresses ont changé. Vérifiez les interfaces dans Paramètres → Réseau PXE.")
+        }
+    };
+    tx.execute("UPDATE init_jobs SET status=?2,message=?3,progress_percent=?4,
+                 started_at=CURRENT_TIMESTAMP,ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=?1", params![job, status, message, if status == "success" { 100 } else { 0 }])?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub(super) fn store(db: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
@@ -488,7 +556,7 @@ fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<()> {
 fn invalid(endpoint: &str, message: &'static str) -> Reply {
     let (step, back) = match endpoint {
         "/init/network" => (WizardStep::Network, "/init/network"),
-        "/init/images" => (WizardStep::Images, "/init/images"),
+        "/init/options" => (WizardStep::Options, "/init/options"),
         _ => (WizardStep::Confirmation, "/init/done"),
     };
     ui::wizard_error(step, StatusCode::UNPROCESSABLE_ENTITY, message, back)
@@ -628,11 +696,10 @@ pub(super) fn network_form(
     html
 }
 
-fn done_page(plan: &Network) -> Result<Reply, ErrorBox> {
+fn done_page(plan: &Network, options: &options::Options) -> Result<Reply, ErrorBox> {
     let mut html = String::from(
         r#"<p class="wizard-intro">Relisez les paramètres avant de les appliquer.</p><dl class="wizard-summary"><dt>Mode</dt><dd>"#,
     );
-    let mut image = String::new();
     if plan.role == Role::Console {
         html.push_str("Console seule</dd>");
     } else {
@@ -661,27 +728,27 @@ fn done_page(plan: &Network) -> Result<Reply, ErrorBox> {
             escape(&mut html, cidr);
             html.push_str("</dd>");
         }
-        html.push_str("<dt>Image de service</dt><dd>Alpine ");
-        escape(&mut html, crate::alpine::version());
-        if crate::alpine::all_ready() {
-            html.push_str(" · Prête");
-            image = crate::alpine::version().to_owned();
-        }
+        html.push_str("<dt>Secours PXE</dt><dd>Alpine · ");
+        html.push_str(if crate::alpine::all_ready() { "Prêt" } else { "Préparation en arrière-plan après validation" });
         html.push_str("</dd>");
     }
-    html.push_str("</dl>");
-    if plan.role == Role::Console || !image.is_empty() {
-        html.push_str(r#"<form class="form-stack" method="post" action="/init/complete"><input type="hidden" name="plan" value=""#);
-        escape(&mut html, &serde_json::to_string(plan)?);
-        html.push_str(&format!(r#""><input type="hidden" name="image" value="{image}"><div class="form-actions wizard-footer">
-<a class="button button--quiet" href="/init/network">Modifier le réseau</a><button type="submit" name="confirmation" value="yes">Appliquer la configuration</button></div></form>"#));
-        if plan.enabled() {
-            html.push_str(r#"<p class="muted">Les systèmes supplémentaires continuent à se préparer en arrière-plan. Retrouvez-les dans Images PXE.</p>"#);
-        }
+    html.push_str("<dt>Répertoire des ISO</dt><dd>");
+    escape(&mut html, if options.directory.is_empty() { "Emplacements par défaut" } else { &options.directory });
+    html.push_str("</dd><dt>Module Ansible</dt><dd>");
+    html.push_str(if options.ansible { "Activé" } else { "Désactivé" });
+    html.push_str("</dd><dt>Synchronisation Git</dt><dd>");
+    if options.git {
+        escape(&mut html, &format!("{} · {}", options.repository, options.branch));
     } else {
-        html.push_str(r#"<p class="muted">Suivez la préparation de l’image de service pour pouvoir activer PXE.</p><div class="form-actions wizard-footer">
-<a class="button button--quiet" href="/init/network">Modifier le réseau</a><a class="button" href="/init/images">Voir les téléchargements</a></div>"#);
+        html.push_str("Désactivée");
     }
+    html.push_str(r#"</dd></dl><form class="form-stack" method="post" action="/init/complete"><input type="hidden" name="plan" value=""#);
+    escape(&mut html, &serde_json::to_string(plan)?);
+    html.push_str(r#""><input type="hidden" name="options" value=""#);
+    escape(&mut html, &serde_json::to_string(options)?);
+    html.push_str(r#""><div class="form-actions wizard-footer">
+<a class="button button--quiet" href="/init/options">Modifier les options</a><button type="submit" name="confirmation" value="yes">Appliquer la configuration</button></div></form>
+<p class="muted">Ajoutez vos systèmes depuis Images PXE après l’ouverture de la console.</p>"#);
     Ok(ui::wizard(
         Some(WizardStep::Confirmation),
         "Confirmer la configuration",

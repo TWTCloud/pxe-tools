@@ -9,7 +9,7 @@ use super::{
     ui::{page, ConsoleSection},
     ErrorBox, Reply,
 };
-use crate::{connect, preseed, setting};
+use crate::{connect, preseed};
 use hyper::{Method, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -227,8 +227,8 @@ pub(super) fn serve(
         )?;
     }
     content.push_str(r#"<a href="/admin/inventaire">Inventaire</a></nav>"#);
-    if !crate::setting(db, "ansible_repo_url")?.trim().is_empty() {
-        content.push_str(r#"<form method="post" action="/presets/pull-github"><button>Synchroniser depuis le dépôt Ansible</button></form>"#);
+    if repository_configured(db)? {
+        content.push_str(r#"<form method="post" action="/presets/pull-github"><button>Synchroniser depuis le dépôt Git</button></form>"#);
     }
     content.push_str(
         r#"<section id="windows" class="panel"><h2>Windows</h2>
@@ -643,8 +643,7 @@ fn not_found() -> Reply {
 }
 
 fn repository_configured(db: &Connection) -> rusqlite::Result<bool> {
-    Ok(setting(db, "ansible_enabled")? == "on"
-        && !setting(db, "ansible_repo_url")?.trim().is_empty())
+    crate::worker::schedule::git_sync_enabled(db)
 }
 
 fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {
@@ -699,10 +698,10 @@ pub(super) fn pull(path: &Path) -> Result<Reply, ErrorBox> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if crate::setting(&tx, "ansible_repo_url")?.trim().is_empty() {
+    if !repository_configured(&tx)? {
         return Ok(plain(
             StatusCode::CONFLICT,
-            "Aucun dépôt Ansible configuré\n",
+            "Aucun dépôt Git actif pour les modèles\n",
         ));
     }
     let existing: Option<i64> = tx

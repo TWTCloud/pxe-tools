@@ -138,11 +138,20 @@ l’installation d’Ubuntu et de Proxmox restent sous `netboot`.
 
 **Images PXE → Stockage des ISO** affiche les chemins actifs et permet de
 choisir un volume monté pour les fichiers à importer et les téléchargements
-temporaires. Sur l’hôte, préparez un dossier dédié et son sous-dossier
+temporaires. Ce choix est aussi proposé dans l’assistant initial. Il affiche
+les dossiers autorisés détectés parmi les volumes montés et permet de saisir
+un autre dossier préparé sur le serveur. Sur l’hôte, préparez un dossier dédié
+et son sous-dossier
 `inbox`. Le dossier, ses parents et le fichier lisible
 `.pxe-iso-storage-v1` doivent appartenir à root et être protégés en écriture.
 Le fichier contient `pxe-iso-storage-v1` suivi d’un retour à la ligne.
 Avec Docker, renseignez le chemin tel qu’il apparaît dans le conteneur.
+
+Pendant la configuration initiale, vous pouvez activer le module Ansible et
+choisir un dépôt Git pour les modèles. Les deux réglages peuvent être utilisés
+séparément. La console ouvre dès validation. Pour un réseau PXE, la préparation
+d’Alpine et l’activation sont suivies dans **Tâches**. Ajoutez ensuite vos
+systèmes depuis **Images PXE**.
 
 Pour déporter aussi les médias prêts à servir, placez le volume à la racine
 HTTP affichée dans l’interface en y transférant le contenu existant pendant

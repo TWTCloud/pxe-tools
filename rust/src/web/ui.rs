@@ -19,7 +19,6 @@ static STYLE_VERSION: LazyLock<String> =
     LazyLock::new(|| URL_SAFE_NO_PAD.encode(&Sha256::digest(STYLE)[..9]));
 const NAVIGATION_SCRIPT: &str = include_str!("ui/navigation.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
-const WIZARD_IMAGES_SCRIPT: &str = include_str!("ui/wizard-images.js");
 const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(None, false));
@@ -27,8 +26,6 @@ static CONSOLE_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::with_source(format!("{THEME_SCRIPT}\n{NAVIGATION_SCRIPT}"), true));
 static SETUP_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
-static IMAGE_SELECTION_SCRIPT: LazyLock<PageScript> =
-    LazyLock::new(|| PageScript::new(Some(WIZARD_IMAGES_SCRIPT), true));
 
 struct PageScript {
     source: String,
@@ -79,7 +76,7 @@ pub(super) enum WizardStep {
     Code,
     Account,
     Network,
-    Images,
+    Options,
     Confirmation,
 }
 
@@ -90,16 +87,6 @@ pub(super) fn wizard(
     status: StatusCode,
 ) -> Reply {
     wizard_document(step, title, content, status, None)
-}
-
-pub(super) fn wizard_images(content: &str) -> Reply {
-    wizard_document(
-        Some(WizardStep::Images),
-        "Images de démarrage",
-        content,
-        StatusCode::OK,
-        Some(&IMAGE_SELECTION_SCRIPT),
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -151,7 +138,7 @@ pub(super) fn wizard_welcome() -> Reply {
     wizard_document(
         None,
         "Bienvenue dans PXE Tools",
-        r#"<p class="wizard-intro">Créez votre compte d’administration. Vous pourrez ensuite choisir le mode réseau et les images de démarrage de votre serveur.</p>
+        r#"<p class="wizard-intro">Créez votre compte d’administration. Vous pourrez ensuite choisir le réseau, le stockage des ISO et les intégrations de votre serveur.</p>
 <div class="form-actions"><a class="button" id="setup-continue" href="/init/code">Commencer</a></div>"#,
         StatusCode::OK,
         Some(&SETUP_SCRIPT),
@@ -166,7 +153,7 @@ fn wizard_document(
     script: Option<&PageScript>,
 ) -> Reply {
     let size = match step {
-        Some(WizardStep::Network | WizardStep::Images) => r#" data-wizard-layout="wide""#,
+        Some(WizardStep::Network | WizardStep::Options) => r#" data-wizard-layout="wide""#,
         Some(WizardStep::Account | WizardStep::Code) => r#" data-wizard-layout="split""#,
         _ => "",
     };
@@ -180,7 +167,7 @@ fn wizard_document(
             (WizardStep::Code, "Code"),
             (WizardStep::Account, "Compte"),
             (WizardStep::Network, "Réseau"),
-            (WizardStep::Images, "Images"),
+            (WizardStep::Options, "Options"),
             (WizardStep::Confirmation, "Validation"),
         ] {
             let current = if step == phase {

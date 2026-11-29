@@ -204,28 +204,26 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
         plan = {'role':'proxy','pxe_interface':'br-setup-test','pxe_ip':'192.0.2.9','pxe_subnet':'192.0.2.0/24'}
         assert request('/init/network', form={**plan,'pxe_ip':'192.0.2.8'})[0] == 422
         assert request('/init/network', form=plan, origin='https://other.example')[0] == 403
-        assert request('/init/network', form=plan)[:2] == (303, '/init/images')
+        assert request('/init/network', form=plan)[:2] == (303, '/init/options')
+        assert request('/init/images')[:2] == (302, '/init/options')
+        assert request('/init/options', form={'directory':'/etc'})[0] == 422
+        assert request('/init/options', form={'git':'on', 'repo_url':'https://user:pass@example.invalid/fixture.git'})[0] == 422
+        assert request('/init/options', form={})[:2] == (303, '/init/done')
         with closing(sqlite3.connect(database)) as db, db:
-            db.execute("""INSERT INTO catalog_entries(id,distro,version_full,codename,major,arch,channel,extract_method)
-                          VALUES(9001,'debian','13.0','trixie',13,'amd64','stable','direct')""")
-        assert b'13.0' in request('/init/images')[2]
-        assert request('/init/images', form={'image':'9002'})[0] == 422
-        for _ in range(2):
-            assert request('/init/images', form={'action':'prepare'})[:2] == (303, '/init/images')
-        with closing(sqlite3.connect(database)) as db:
             values = dict(db.execute('SELECT key,value FROM settings'))
-            assert db.execute("SELECT COUNT(*) FROM os_images WHERE version_full='13.0'").fetchone() == (0,)
-            assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type='bootstrap:prepare_alpine_service'").fetchone() == (1,)
+            assert db.execute("SELECT COUNT(*) FROM os_images").fetchone() == (0,)
             assert values['pxe_enabled'] == 'off'
-        result = request('/init/complete', form={'confirmation':'yes',
-                         'plan':values['rust_wizard_network'], 'image':'3.24.4'})
-        assert result[0] == 422 and 'image Alpine' in result[2].decode(), result
-        print('Rust wizard validated the interface, queued Alpine once, and kept PXE inactive during preparation', flush=True)
+        summary = request('/init/done')
+        assert summary[0] == 200 and b'name="confirmation"' in summary[2]
+        assert request('/init/complete', form={'confirmation':'yes',
+                         'plan':values['rust_wizard_network'], 'options':'old'})[0] == 422
+        print('Rust wizard validates optional storage and displays PXE confirmation without downloading an OS', flush=True)
         if boot_fixture:
             verify_activation(client, database, request, plan, *boot_fixture)
             return
 
-    assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/done')
+    assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/options')
+    assert request('/init/options', form={'ansible':'on'})[:2] == (303, '/init/done')
     fields = ConfirmationInputs(request('/init/done')[2]).values
     assert request('/init/complete', form={**fields, 'plan':'old', 'confirmation':'yes'})[0] == 422
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/admin/inventaire')
@@ -233,7 +231,10 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     with closing(sqlite3.connect(database)) as db:
         values = dict(db.execute('SELECT key,value FROM settings'))
         assert values['wizard_completed']=='1' and values['pxe_enabled']=='off'
-        assert 'rust_wizard_network' not in values
+        assert values['ansible_enabled']=='on' and values['preset_git_enabled']=='off'
+        assert 'rust_wizard_network' not in values and 'rust_wizard_options' not in values
+        db.execute("UPDATE settings SET value='off' WHERE key='ansible_enabled'")
+        db.execute("DELETE FROM settings WHERE key='preset_git_enabled'")
     print('Rust wizard finalized the console-only setup and refused a replay', flush=True)
 
 
@@ -256,8 +257,8 @@ def verify_activation(client, database, request, plan, http_root, tftp_root, inp
     page = request('/init/done')
     assert page[0] == 200
     fields = ConfirmationInputs(page[2]).values
-    assert fields.get('image') and fields.get('plan'), page[2]
-    assert request('/init/complete', form={**fields,'image':'0','confirmation':'yes'})[0] == 422
+    assert fields.get('options') and fields.get('plan'), page[2]
+    assert request('/init/complete', form={**fields,'options':'old','confirmation':'yes'})[0] == 422
     result = request('/init/complete', form={**fields,'confirmation':'yes'})
     assert result[:2] == (303, '/admin/inventaire'), result
 
@@ -1320,12 +1321,14 @@ def verify_guided_install(client, database, authorization):
     assert client.request(pull,form={},authorization=authorization)[0]==409
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO settings(key,value) VALUES('ansible_repo_url','https://example.test/presets')")
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('preset_git_enabled','on')")
     assert client.request(pull,form={},authorization=authorization,origin='https://other.example')[0]==403
     first = client.request(pull,form={},authorization=authorization)
     assert first[0]==303 and first[1].startswith('/jobs/')
     assert client.request(pull,form={},authorization=authorization)[:2]==first[:2]
     with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type='preset:pull_github' AND status='pending'").fetchone()==(1,)
+        db.execute("DELETE FROM settings WHERE key='preset_git_enabled'")
     inventory = {'disks':[{'name':'vda','serial':'FIXTURE-SERIAL',
                            'identity':{'kind':'serial','source':'sysfs','value':'FIXTURE-SERIAL','status':'valid'}}]}
     new_profile = {'name':'Debian <test>', 'login':'fixture','password':'fixture-password','confirm':'fixture-password'}

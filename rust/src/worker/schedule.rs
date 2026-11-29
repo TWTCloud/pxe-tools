@@ -71,8 +71,19 @@ fn catalog(db: &Connection) -> rusqlite::Result<Option<(String, &'static str)>> 
     )))
 }
 
+pub(crate) fn git_sync_enabled(db: &Connection) -> rusqlite::Result<bool> {
+    if setting(db, "ansible_repo_url")?.trim().is_empty() {
+        return Ok(false);
+    }
+    match setting(db, "preset_git_enabled")?.as_str() {
+        "on" => Ok(true),
+        "" => Ok(setting(db, "ansible_enabled")? == "on"),
+        _ => Ok(false),
+    }
+}
+
 fn presets(db: &Connection) -> rusqlite::Result<Option<(String, &'static str)>> {
-    if setting(db, "ansible_enabled")? != "on" || setting(db, "ansible_repo_url")?.is_empty() {
+    if !git_sync_enabled(db)? {
         return Ok(None);
     }
     if db.query_row(
