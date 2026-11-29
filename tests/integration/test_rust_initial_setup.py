@@ -228,7 +228,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     assert request('/init/complete', form={**fields, 'plan':'old', 'confirmation':'yes'})[0] == 422
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/admin/inventaire')
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[0] == 409
-    with closing(sqlite3.connect(database)) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         values = dict(db.execute('SELECT key,value FROM settings'))
         assert values['wizard_completed']=='1' and values['pxe_enabled']=='off'
         assert values['ansible_enabled']=='on' and values['preset_git_enabled']=='off'
@@ -814,7 +814,7 @@ def verify_preset_editor(client, database, authorization):
     assert request('/presets',form=create)[0] == 303
     with closing(sqlite3.connect(database)) as db, db:
         preset, password = db.execute("SELECT id,admin_user_pwhash FROM presets WHERE name='Fixture Profile'").fetchone()
-        db.execute("INSERT INTO settings(key,value) VALUES('ansible_enabled','on') "
+        db.execute("INSERT INTO settings(key,value) VALUES('preset_git_enabled','on') "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
         db.execute("INSERT INTO settings(key,value) VALUES('ansible_repo_url','https://example.test/fixture.git') "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
@@ -850,8 +850,7 @@ def verify_preset_editor(client, database, authorization):
         )
         assert db.execute('SELECT status FROM init_jobs WHERE job_type=?',
                           [f'preset:push_github:{preset}']).fetchone() == ('failed',)
-        db.execute("UPDATE settings SET value='off' WHERE key='ansible_enabled'")
-        db.execute("DELETE FROM settings WHERE key='ansible_repo_url'")
+        db.execute("DELETE FROM settings WHERE key IN ('ansible_repo_url','preset_git_enabled')")
     print('Rust preset edits preserve password hashes and installed snapshots and queue each publication once',
           flush=True)
 
