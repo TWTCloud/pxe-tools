@@ -234,8 +234,19 @@ pub(super) fn submit(
     match route {
         Route::Review => {
             let mut html = String::from(
-                "<p>Le prochain démarrage PXE repartitionnera les disques vérifiés.</p><ul>",
+                r#"<section class="panel"><h2>Système à installer</h2><dl class="wizard-summary"><dt>Média</dt><dd>Debian "#,
             );
+            escape(&mut html, &version);
+            html.push_str(" · ");
+            escape(&mut html, &series);
+            write!(html, " · {arch}</dd><dt>Nom d’hôte</dt><dd>")?;
+            escape(&mut html, &hostname);
+            html.push_str("</dd><dt>Compte installé</dt><dd>");
+            escape(
+                &mut html,
+                snapshot["admin_user_login"].as_str().unwrap_or_default(),
+            );
+            html.push_str("</dd></dl></section><h2>Disques à partitionner</h2><p>Le prochain démarrage PXE repartitionnera les disques vérifiés.</p><ul>");
             for (disk, serial, capacity) in review {
                 html.push_str("<li>");
                 escape(&mut html, &disk);
