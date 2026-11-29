@@ -251,7 +251,10 @@ def compare_boot_events(ports, paths):
     assert compare(ports, direct, 200, method="POST", peer="lan", spoof=True) == b""
     assert compare_states(paths, [f"SELECT status FROM machines WHERE mac='{mac}'"]) == [[]]
     assert compare(ports, direct, 200, method="POST", peer="alternate_loopback") == b""
-    assert compare_states(paths, [f"SELECT status FROM machines WHERE mac='{mac}'"]) == [[("inventorying",)]]
+    # Rust leaves a DHCP-only client idle until a discovery menu is served.
+    for path, expected in zip(paths, ("inventorying", "unknown"), strict=True):
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT status FROM machines WHERE mac=?", (mac,)).fetchone() == (expected,)
 
     proxy = DNSMASQ + "?" + urlencode({"type": "dhcp_proxy", **args})
     tftp = DNSMASQ + "?" + urlencode({"type": "tftp_serve", "ip": LAN, "file": "grubnetaa64.efi"})

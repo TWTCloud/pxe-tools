@@ -185,7 +185,7 @@ module = runpy.run_path({UPDATER!r})
 lifecycle = runpy.run_path('/usr/lib/pxe-tools/native/upgrade-lifecycle.py')['Lifecycle']
 with closing(sqlite3.connect(lifecycle().database(), timeout=5)) as db:
     apt = module['Apt'](Path({str(source)!r}), module['LISTS'])
-    module['process'](db, apt, lifecycle.busy)
+    module['process'](db, apt, lifecycle.blockers)
 """.lstrip())
     dropin = Path('/etc/systemd/system/pxe-tools-apt-update.service.d')
     dropin.mkdir()
@@ -266,11 +266,22 @@ def main():
     assert code == 409 and json.loads(body)['plan'] == status['plan']
     with sqlite3.connect(db_path) as db:
         fixture = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','running')").lastrowid
+        inventory = db.execute(
+            "INSERT INTO machines(mac,hostname,status) VALUES('02:00:00:00:00:91','console-inventory','inventorying')",
+        ).lastrowid
     assert request(ROUTE, install)[0] == 303
     wait_for('busy')
-    assert 'Des tâches PXE sont en cours'.encode() in request(ROUTE)[1]
+    code, page = request(ROUTE)
+    assert code == 200 and 'Des tâches PXE sont en cours'.encode() in page
+    assert f'href="/jobs/{fixture}"'.encode() in page
+    assert f'href="/admin/inventaire/{inventory}"'.encode() in page and b'console-inventory' in page
+    blockers = json.loads(request(ROUTE + '/status')[1])['blockers']
+    assert {entry['href'] for entry in blockers} == {f'/jobs/{fixture}', f'/admin/inventaire/{inventory}'}
+    assert any('console-inventory' in entry['title'] and 'découverte' in entry['detail']
+               for entry in blockers if entry['detail'])
     with sqlite3.connect(db_path) as db:
         db.execute('DELETE FROM init_jobs WHERE id=?', (fixture,))
+        db.execute('DELETE FROM machines WHERE id=?', (inventory,))
 
     key = Path('/etc/pxe-tools/master.key')
     cert = Path('/var/lib/pxe-tools-native/tls/cert.pem')
@@ -278,6 +289,7 @@ def main():
     code, body = request(ROUTE, install, as_json=True)
     queued = json.loads(body)
     assert code == 200 and queued['phase'] == 'install_queued'
+    assert queued['blockers'] == []
     assert queued['message'] == 'Préparation de l’installation…'
     wait_for('installed', timeout=220)
     assert command('dpkg-query', '-W', '-f=${Version}', 'pxe-tools',
@@ -305,6 +317,8 @@ def main():
             code, body = request(ROUTE, {'action': 'reboot'}, as_json=True)
             assert code == 200 and json.loads(body)['phase'] == 'reboot_queued'
             wait_for('reboot_busy')
+            blockers = json.loads(request(ROUTE + '/status')[1])['blockers']
+            assert [entry['href'] for entry in blockers] == [f'/jobs/{fixture}']
         finally:
             with sqlite3.connect(db_path) as db:
                 db.execute('DELETE FROM init_jobs WHERE id=?', (fixture,))
