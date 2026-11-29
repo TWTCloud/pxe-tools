@@ -124,6 +124,7 @@ pub(super) fn installer(
             .replace("@IMAGE_INDEX@", &index.to_string())
             .replace("@IMAGE_NAME@", &media.install_image)
             .replace("@DISK_SERIAL@", serial)
+            .replace("@ESP_LABEL@", &super::esp_label(key))
             .replace("@DISK_MINIMUM@", "64000000000")
             .replace("@EXPECT_ANSWER@", if answer.is_some() { "yes" } else { "no" })
             .replace("\n", "\r\n");

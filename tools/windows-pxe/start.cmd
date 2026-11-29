@@ -26,7 +26,7 @@ set "step=partitionnement"
   echo clean
   echo convert gpt
   echo create partition efi size=260
-  echo format quick fs=fat32 label=SYSTEM
+  echo format quick fs=fat32 label=@ESP_LABEL@
   echo assign letter=S
   echo create partition msr size=16
   echo create partition primary

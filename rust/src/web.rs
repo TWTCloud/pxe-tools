@@ -1356,7 +1356,7 @@ async fn dispatch(
                 .flatten();
             return match selected {
                 Some(winpe::BootEdition::Legacy) => winpe::script(server, site.http_port, None),
-                Some(winpe::BootEdition::Disk) => winpe::response("#!ipxe\nexit\n".into()),
+                Some(winpe::BootEdition::Disk { label }) => winpe::disk_script(&label),
                 Some(winpe::BootEdition::Imported(edition)) => winpe::script(server, site.http_port, Some(&edition)),
                 Some(winpe::BootEdition::Stock { edition, key, first_boot }) => {
                     winpe::stock_script(server, site.http_port, &edition, &key, first_boot)

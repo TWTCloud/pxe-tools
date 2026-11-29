@@ -185,8 +185,10 @@ pub(in crate::web) fn selected(
     if binding.served {
         return Ok(binding
             .plan
-            .is_some_and(|plan| plan.applied)
-            .then_some(BootEdition::Disk));
+            .filter(|plan| plan.applied)
+            .map(|plan| BootEdition::Disk {
+                label: crate::web::winpe::esp_label(&plan.key),
+            }));
     }
     let selection = if deployment_model::windows_iso_edition(&binding.edition).is_some() {
         let Some(plan) = binding.plan.as_ref().filter(|plan| {

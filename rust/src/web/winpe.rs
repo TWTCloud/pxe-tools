@@ -50,7 +50,7 @@ pub(super) enum BootEdition {
     Legacy,
     Imported(String),
     Stock { edition: String, key: String, first_boot: bool },
-    Disk,
+    Disk { label: String },
 }
 
 pub(super) enum Editions {
@@ -404,6 +404,22 @@ exit 1
 pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
 pub(super) const HELPER: &str = "pxe-winpe.exe";
 pub(super) const ANSWER: &str = "pxe-unattend.xml";
+
+pub(super) fn esp_label(key: &str) -> String {
+    let suffix = key
+        .get(..8)
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .unwrap_or("00000000");
+    format!("PXE{}", suffix.to_ascii_uppercase())
+}
+
+pub(super) fn disk_script(label: &str) -> Reply {
+    response(format!(
+        r#"#!ipxe
+sanboot --drive 0 --no-describe --label {label} --filename \EFI\Microsoft\Bootootmgfw.efi || exit 1
+"#
+    ))
+}
 
 pub(super) struct LaunchFiles {
     pub commands: String,

@@ -364,7 +364,10 @@ def check_windows_iso_models(public, database, tls, auth, form_headers):
     assert request(applied, source=WINDOWS_CLIENT, form={})[0] == 204
     assert request(applied, source=WINDOWS_CLIENT, form={})[0] == 204
     assert request(launcher + 'pxe-start.cmd', source=WINDOWS_CLIENT)[0] == 404
-    assert request(boot, source=WINDOWS_CLIENT)[2] == b'#!ipxe\nexit\n'
+    label = re.search(rb'format quick fs=fat32 label=(PXE[0-9A-F]{8})', script)[1]
+    disk_script = request(boot, source=WINDOWS_CLIENT)[2]
+    assert b'sanboot --drive 0 --no-describe --label ' + label in disk_script
+    assert rb'--filename \EFI\Microsoft\Bootootmgfw.efi' in disk_script
     assert 'Image appliquée'.encode() in request(route, tls=tls, headers=auth)[2]
     assert request(answer_route, source=WINDOWS_CLIENT)[0] == 404
     assert request(first_boot, source=WINDOWS_CLIENT)[0] == 404
