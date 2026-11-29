@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{configured_database, connect, setting};
 use hyper::{Response, StatusCode};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::Deserialize;
 use std::{
     fmt::Write,
@@ -43,6 +43,11 @@ struct PreparedMedia {
     install_sha256: Option<String>,
 }
 
+pub(super) enum BootEdition {
+    Legacy,
+    Imported(String),
+}
+
 pub(super) enum Editions {
     Legacy,
     Imported(Vec<Edition>),
@@ -60,7 +65,10 @@ impl Editions {
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
-            let Some(id) = name.to_str().filter(|name| valid_id(name)) else {
+            let Some(id) = name
+                .to_str()
+                .filter(|name| crate::deployment_model::edition(name))
+            else {
                 continue;
             };
             if !entry.file_type()?.is_dir() {
@@ -136,11 +144,69 @@ impl Editions {
         }))
     }
 
-    pub(super) fn selected(&self, config: &Path) -> Option<String> {
-        let database = configured_database(config)?;
-        let db = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        let selected = setting(&db, SELECTION).ok()?;
-        self.contains(&selected).then_some(selected)
+    pub(super) fn is_imported(&self) -> bool {
+        matches!(self, Self::Imported(_))
+    }
+
+    pub(super) fn write_options(&self, html: &mut String, selected: &str) -> std::fmt::Result {
+        if !selected.is_empty() && !self.contains(selected) {
+            html.push_str(r#"<option value=""#);
+            escape(html, selected);
+            html.push_str(r#"" selected>"#);
+            escape(html, selected);
+            html.push_str(" · média indisponible</option>");
+        }
+        if let Self::Imported(editions) = self {
+            for edition in editions {
+                let checked = if edition.id == selected {
+                    " selected"
+                } else {
+                    ""
+                };
+                write!(html, r#"<option value="{}"{checked}>"#, edition.id)?;
+                escape(html, &edition.label);
+                write!(html, " (index {})</option>", edition.image_index)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn selected(
+        &self,
+        config: &Path,
+        mac: Option<&str>,
+        peer: IpAddr,
+        head: bool,
+    ) -> Result<Option<BootEdition>, ErrorBox> {
+        let Some(database) = configured_database(config) else {
+            return Ok(None);
+        };
+        let mut db = connect(
+            &database,
+            if head {
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+            },
+        )?;
+        let tx = db.transaction_with_behavior(if head {
+            TransactionBehavior::Deferred
+        } else {
+            TransactionBehavior::Immediate
+        })?;
+        let raw = super::devices::windows::binding(&tx)?;
+        let selected = if !raw.is_empty() {
+            super::devices::windows::selected(&tx, self, &raw, peer, mac, head)?
+                .map(BootEdition::Imported)
+        } else if matches!(self, Self::Legacy) {
+            Some(BootEdition::Legacy)
+        } else {
+            let edition = setting(&tx, SELECTION)?;
+            self.contains(&edition)
+                .then_some(BootEdition::Imported(edition))
+        };
+        tx.commit()?;
+        Ok(selected)
     }
 
     pub(super) fn settings(
@@ -149,7 +215,7 @@ impl Editions {
         path: &Path,
         form: Option<&[u8]>,
     ) -> Result<Reply, ErrorBox> {
-        let Self::Imported(editions) = self else {
+        let Self::Imported(_) = self else {
             if form.is_some() {
                 return Ok(plain(
                     StatusCode::CONFLICT,
@@ -173,12 +239,15 @@ impl Editions {
                 (Some((key, id)), None) if key == "edition" && self.contains(&id) => id,
                 _ => return Ok(plain(StatusCode::BAD_REQUEST, "Édition Windows invalide\n")),
             };
-            let db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            db.execute(
+            let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let tx = db.transaction()?;
+            tx.execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
                 params![SELECTION, id.as_ref()],
             )?;
+            super::devices::windows::clear(&tx)?;
+            tx.commit()?;
             return Ok(redirect(StatusCode::SEE_OTHER, SETTINGS));
         }
         let selected = setting(db, SELECTION)?;
@@ -188,16 +257,7 @@ impl Editions {
         if !self.contains(&selected) {
             html.push_str(r#"<option value="" selected disabled>Choisir une édition</option>"#);
         }
-        for edition in editions {
-            let checked = if edition.id == selected {
-                " selected"
-            } else {
-                ""
-            };
-            write!(html, "<option value=\"{}\"{checked}>", edition.id)?;
-            escape(&mut html, &edition.label);
-            write!(html, " (index {})</option>", edition.image_index)?;
-        }
+        self.write_options(&mut html, &selected)?;
         html.push_str(r#"</select></label><button>Enregistrer</button></form><p><a href="/settings/images">Images PXE</a></p>"#);
         Ok(page(ConsoleSection::Images, "Installation Windows", &html))
     }
@@ -209,7 +269,7 @@ pub(super) fn logs_request(path: &str) -> bool {
     }
     match path.strip_prefix(PREFIX).map(|path| path.split_once('/')) {
         Some(Some((id, asset))) => {
-            valid_id(id)
+            crate::deployment_model::edition(id)
                 && (FILES.contains(&asset) || matches!(asset, "install.wim" | "install.esd"))
         }
         Some(None) => FILES.contains(&path.trim_start_matches(PREFIX)),
@@ -231,14 +291,6 @@ fn prepared_media(directory: &Path) -> Result<PreparedMedia, ErrorBox> {
         return Err("Le manifeste Windows est trop volumineux".into());
     }
     Ok(serde_json::from_slice(&data)?)
-}
-
-fn valid_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 40
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 pub(super) fn configured_client() -> Result<Option<Ipv4Addr>, ErrorBox> {
@@ -270,7 +322,7 @@ pub(super) fn menu(server: Ipv4Addr, port: u16) -> Reply {
         r#"#!ipxe
 iseq ${{platform}} efi || goto debian
 iseq ${{buildarch}} x86_64 || goto debian
-chain {origin}{BOOT} || goto debian
+chain {origin}{BOOT}?mac=${{net0/mac}} || goto debian
 :debian
 chain {origin}/boot.ipxe?menu=debian || exit
 "#

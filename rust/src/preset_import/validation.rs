@@ -23,6 +23,22 @@ pub(super) fn preset(
     roles: Option<&[String]>,
 ) -> Result<(), ErrorBox> {
     let fail = |message: &'static str| -> ErrorBox { message.into() };
+    if payload["variant"] == crate::deployment_model::VARIANT {
+        let advanced = decode(&payload["advanced_config_json"]);
+        let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
+        if text("name").is_empty()
+            || payload["network_mode"] != "dhcp"
+            || payload["partition_mode"] != "default"
+            || !text("ansible_role").is_empty()
+            || !crate::deployment_model::valid(
+                text("distro"), text("admin_user_login"), text("admin_user_pwhash"),
+                text("version_full"), &advanced,
+            )
+        {
+            return Err(fail("Configuration du modèle d’installation réseau invalide"));
+        }
+        return Ok(());
+    }
     if ["name", "distro", "admin_user_login"]
         .into_iter()
         .any(|key| payload[key] == "")
