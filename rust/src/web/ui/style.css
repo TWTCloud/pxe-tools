@@ -1169,13 +1169,15 @@ body:has(:is(.account-dialog, .image-delete-dialog)[open]) { overflow: hidden; }
 .catalog-media-body > p { max-width: 66ch; }
 .catalog-media-body > .form-actions { margin-block-start: var(--space-4); }
 .catalog-media-form { align-items: end; }
+.catalog-media-form > .field { margin: 0; }
 @media (max-width: 560px) {
   .catalog-table :is(th, td) { padding-inline: var(--space-2); }
   .catalog-versions .record-meta, .catalog-version { font-size: .8rem; }
   .catalog-tab { gap: var(--space-1); padding-inline: var(--space-2); }
   .catalog-tab .distro-icon { width: 1.125rem; height: 1.125rem; }
   .catalog-submit button { width: 100%; }
-  .catalog-media-form .field { flex-basis: 100%; }
+  .catalog-media-form > .field { flex-basis: 100%; }
+  .catalog-media-form > :is(button, .button) { flex: 1 1 auto; }
 }
 .image-card { min-width: 0; padding-block: var(--space-4); }
 .image-card > header {
