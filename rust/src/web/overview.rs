@@ -4,7 +4,7 @@ use super::{
     access::{Account, Permission},
     activity,
     admin::escape,
-    ui::{page, status_badge, ConsoleSection},
+    ui::{page_with_action, status_badge, ConsoleSection},
     ErrorBox, Reply,
 };
 use crate::{alpine, boot_networks, images, setting};
@@ -48,7 +48,7 @@ pub(super) fn show(
             "Les réseaux configurés sont en écoute.",
         ),
         (true, true, _) if listening != 0 => (
-            "pending",
+            "warning",
             "Écoute partielle",
             "Vérifiez les réseaux suspendus.",
         ),
@@ -63,7 +63,7 @@ pub(super) fn show(
         (true, _, _) => (
             "failed",
             "Suspendu",
-            "Démarrage PXE suspendu. Vérifiez l’interface et l’adresse dans les paramètres réseau.",
+            "Démarrage PXE suspendu. Vérifiez l’interface et l’adresse PXE.",
         ),
         (false, true, _) if bound_networks.is_some_and(|live| !live.is_empty()) => (
             "failed",
@@ -88,30 +88,31 @@ pub(super) fn show(
         .then(|| images::boot_summary(db, http_root))
         .transpose()?;
 
-    let mut html = String::from(r#"<div class="overview"><div class="overview-summary">"#);
-    let (network_label, network_details) = match links.as_slice() {
-        [] if !interface.is_empty() && active => (interface.clone(), address.clone()),
-        [] if active => ("À configurer".into(), address.clone()),
-        [] => ("Désactivé".into(), String::new()),
-        [(saved, live)] => (
-            saved.interface.clone(),
-            live.unwrap_or(saved).address.to_string(),
-        ),
-        _ => (
-            format!("{} réseaux", links.len()),
-            format!("{listening} en écoute"),
-        ),
+    let mut html = String::from(
+        r#"<div class="overview"><dl class="panel overview-summary" aria-label="État du parc">"#,
+    );
+    let network_summary = if active && networks.is_some() {
+        format!("{listening} sur {} en écoute", links.len())
+    } else {
+        state.to_owned()
     };
-    summary(
-        &mut html,
-        "Réseau PXE",
-        &network_label,
-        &network_details,
-        None,
-    )?;
-    summary(&mut html, "Mode de démarrage", role, role_details, None)?;
+    html.push_str("<div><dt>Réseaux PXE</dt><dd>");
+    status_badge(&mut html, tone, &network_summary);
+    html.push_str("</dd></div>");
+
+    let inventory = account.allows(Permission::DevicesRead);
+    if inventory {
+        let count: u64 = db.query_row("SELECT COUNT(*) FROM machines", [], |row| row.get(0))?;
+        let label = if count == 1 { "hôte" } else { "hôtes" };
+        summary(
+            &mut html,
+            "Inventaire",
+            &format!("{count} {label}"),
+            "/admin/inventaire",
+        )?;
+    }
     if let Some((count, _)) = &boot_images {
-        let available = if *count == 1 {
+        let label = if *count == 1 {
             "disponible"
         } else {
             "disponibles"
@@ -119,32 +120,81 @@ pub(super) fn show(
         summary(
             &mut html,
             "Images de démarrage",
-            &format!("{count} {available}"),
-            "",
-            Some(("/settings/images", "Gérer les images")),
+            &format!("{count} {label}"),
+            "/settings/images",
         )?;
     }
-    if account.allows(Permission::DevicesRead) {
-        let count: u64 = db.query_row("SELECT COUNT(*) FROM machines", [], |row| row.get(0))?;
+    let show_activity = account.allows(Permission::ActivityRead);
+    if show_activity {
+        let pending: u64 = db.query_row(
+            "SELECT (SELECT COUNT(*) FROM actions WHERE status IN ('pending','running'))
+                  + (SELECT COUNT(*) FROM init_jobs WHERE status IN ('pending','running'))",
+            [],
+            |row| row.get(0),
+        )?;
         summary(
             &mut html,
-            "Inventaire",
-            &count.to_string(),
-            "",
-            Some(("/admin/inventaire", "Ouvrir l’inventaire")),
+            "Opérations",
+            &format!("{pending} en attente ou en cours"),
+            "/activity",
         )?;
     }
-    html.push_str(r#"</div><div class="panel-grid"><section class="panel" aria-labelledby="overview-services">"#);
+    html.push_str("</dl>");
+
+    html.push_str(r#"<section class="panel overview-panel" aria-labelledby="overview-networks">"#);
     heading(
         &mut html,
-        "overview-services",
-        "Services",
+        "overview-networks",
+        "Réseaux PXE",
         account
             .admin
-            .then_some(("/settings/network", "Modifier le réseau")),
+            .then_some(("/settings/network", "Paramètres réseau")),
     )?;
+    if !links.is_empty() || (!interface.is_empty() && !address.is_empty()) {
+        html.push_str(r#"<table class="overview-table overview-network-table" aria-labelledby="overview-networks"><thead><tr><th scope="col">Interface</th><th scope="col">IPv4 PXE</th><th scope="col" class="overview-extra">Sous-réseau</th><th scope="col">État</th></tr></thead><tbody>"#);
+        if links.is_empty() {
+            network_row(&mut html, &interface, &address, &subnet, tone, state);
+        } else {
+            for (saved, live) in links {
+                let (tone, status) = match (active, live.is_some()) {
+                    (true, true) => ("success", "En écoute"),
+                    (true, false) => ("warning", "Suspendu"),
+                    (false, _) => ("neutral", "Désactivé"),
+                };
+                network_row(
+                    &mut html,
+                    &saved.interface,
+                    &live.unwrap_or(saved).address.to_string(),
+                    &saved.subnet,
+                    tone,
+                    status,
+                );
+            }
+        }
+        html.push_str("</tbody></table>");
+    } else {
+        html.push_str(r#"<p class="overview-empty">Aucune interface PXE configurée.</p>"#);
+    }
+    html.push_str("</section>");
+
+    html.push_str(r#"<div class="overview-columns">"#);
+    if show_activity {
+        html.push_str(
+            r#"<section class="panel overview-panel" aria-labelledby="overview-activity">"#,
+        );
+        heading(
+            &mut html,
+            "overview-activity",
+            "Dernières opérations",
+            Some(("/activity", "Voir l’activité")),
+        )?;
+        activity::recent(db, &mut html, account.allows(Permission::Logs))?;
+        html.push_str("</section>");
+    }
+    html.push_str(r#"<section class="panel overview-panel" aria-labelledby="overview-services">"#);
+    heading(&mut html, "overview-services", "Services", None)?;
     html.push_str(r#"<ul class="overview-list">"#);
-    row(&mut html, "Console", "", "success", "Accessible");
+    row(&mut html, "Console web", "", "success", "Accessible");
     row(&mut html, "HTTP PXE", listener, tone, state);
     let proxy_state = match (active, proxy.as_str()) {
         (true, "on") => "Demandé",
@@ -158,6 +208,13 @@ pub(super) fn show(
         "neutral",
         proxy_state,
     );
+    row(
+        &mut html,
+        "Mode de démarrage",
+        role_details,
+        "neutral",
+        role,
+    );
     if account.allows(Permission::JobsRead) {
         row(
             &mut html,
@@ -167,84 +224,23 @@ pub(super) fn show(
             "État non confirmé",
         );
     }
-    html.push_str("</ul>");
-    if networks.is_some() && !links.is_empty() {
-        html.push_str(r#"<ul class="overview-list overview-network-list" aria-label="Réseaux PXE configurés">"#);
-        for (saved, live) in links {
-            let (tone, status) = if live.is_some() && active {
-                ("success", "En écoute")
-            } else if active {
-                ("pending", "Suspendu")
-            } else {
-                ("neutral", "Désactivé")
-            };
-            row(
-                &mut html,
-                &saved.interface,
-                &format!("{} · {}", live.unwrap_or(saved).address, saved.subnet),
-                tone,
-                status,
-            );
-        }
-        html.push_str("</ul>");
-    } else if networks.is_none() && active && !subnet.is_empty() {
-        html.push_str(r#"<p class="record-meta overview-subnet">Sous-réseau · "#);
-        escape(&mut html, &subnet);
-        html.push_str("</p>");
-    }
-    html.push_str("</section>");
-    if account.allows(Permission::ActivityRead) {
-        let pending: u64 = db.query_row(
-            "SELECT COUNT(*) FROM actions WHERE status IN ('pending','running')",
-            [],
-            |row| row.get(0),
-        )?;
-        html.push_str(r#"<section class="panel" aria-labelledby="overview-activity">"#);
-        heading(
-            &mut html,
-            "overview-activity",
-            "Activité récente",
-            Some(("/activity", "Tout voir")),
-        )?;
-        if pending > 0 {
-            let label = if pending == 1 { "action" } else { "actions" };
-            write!(
-                html,
-                r#"<p class="record-meta overview-pending">{pending} {label} en attente ou en cours</p>"#
-            )?;
-        }
-        activity::recent(db, &mut html, account.allows(Permission::Logs))?;
-        html.push_str("</section>");
-    }
-    html.push_str("</div>");
+    html.push_str("</ul></section></div>");
     if let Some((_, boot_images)) = boot_images {
         boot_files(db, &mut html, &boot_images, active, http_root)?;
     }
     html.push_str("</div>");
-    Ok(page(ConsoleSection::Overview, "Vue d’ensemble", &html))
+    Ok(page_with_action(
+        ConsoleSection::Overview,
+        "Vue d’ensemble",
+        &html,
+        inventory.then_some(("/admin/inventaire", "Ouvrir l’inventaire")),
+    ))
 }
 
-fn summary(
-    html: &mut String,
-    title: &str,
-    value: &str,
-    details: &str,
-    link: Option<(&str, &str)>,
-) -> std::fmt::Result {
-    write!(
-        html,
-        r#"<section class="panel overview-tile"><h2>{title}</h2><strong>"#
-    )?;
+fn summary(html: &mut String, title: &str, value: &str, path: &str) -> std::fmt::Result {
+    write!(html, r#"<div><dt>{title}</dt><dd><a href="{path}">"#)?;
     escape(html, value);
-    html.push_str("</strong>");
-    if let Some((path, label)) = link {
-        write!(html, r#"<a href="{path}">{label}</a>"#)?;
-    } else if !details.is_empty() {
-        html.push_str(r#"<span class="record-meta">"#);
-        escape(html, details);
-        html.push_str("</span>");
-    }
-    html.push_str("</section>");
+    html.push_str("</a></dd></div>");
     Ok(())
 }
 
@@ -263,6 +259,30 @@ fn heading(
     }
     html.push_str("</header>");
     Ok(())
+}
+
+fn network_row(
+    html: &mut String,
+    interface: &str,
+    address: &str,
+    subnet: &str,
+    tone: &str,
+    state: &str,
+) {
+    html.push_str("<tr><th scope=\"row\">");
+    escape(html, interface);
+    html.push_str("</th><td class=\"overview-address\">");
+    escape(html, address);
+    if !subnet.is_empty() {
+        html.push_str(r#"<span class="record-meta overview-mobile-target">"#);
+        escape(html, subnet);
+        html.push_str("</span>");
+    }
+    html.push_str("</td><td class=\"overview-address overview-extra\">");
+    escape(html, if subnet.is_empty() { "—" } else { subnet });
+    html.push_str("</td><td>");
+    status_badge(html, tone, state);
+    html.push_str("</td></tr>");
 }
 
 fn row(html: &mut String, title: &str, details: &str, tone: &str, status: &str) {
@@ -286,7 +306,7 @@ fn boot_files(
     pxe_active: bool,
     http_root: &Path,
 ) -> Result<(), ErrorBox> {
-    html.push_str(r#"<section class="panel" aria-labelledby="overview-files">"#);
+    html.push_str(r#"<section class="panel overview-panel" aria-labelledby="overview-files">"#);
     heading(
         html,
         "overview-files",
@@ -342,7 +362,9 @@ fn boot_files(
         }
         html.push_str("</ul>");
     } else {
-        html.push_str(r#"<p class="record-meta">Aucune image d’installation sur ce serveur.</p>"#);
+        html.push_str(
+            r#"<p class="overview-empty">Aucune image d’installation sur ce serveur.</p>"#,
+        );
     }
     html.push_str("</section>");
     Ok(())

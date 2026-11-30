@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
+    access::{Account, Permission},
     admin::escape,
     bytes, plain,
     setup::redirect,
@@ -15,6 +16,13 @@ use serde_json::json;
 use std::{fmt::Write, path::Path};
 
 const PAGE_SIZE: u32 = 50;
+const FILTERS: &[(&str, &str)] = &[
+    ("", "Toutes"),
+    ("running", "En cours"),
+    ("failed", "En échec"),
+    ("success", "Réussies"),
+    ("pending", "En attente"),
+];
 const STATUS: &str =
     "SELECT id,job_type,status,progress_percent,message,started_at,ended_at,updated_at FROM init_jobs";
 
@@ -76,10 +84,23 @@ impl View {
         db: &Connection,
         db_path: &Path,
         number: u32,
+        query: &str,
+        account: &Account,
     ) -> Result<Reply, ErrorBox> {
         match self {
-            Self::List => list(db, number),
-            Self::Detail(id) | Self::Poll(id) => detail(db, *id, matches!(self, Self::Poll(_))),
+            Self::List => list(db, number, filter(query), account, None),
+            Self::Detail(id) | Self::Poll(id) => {
+                let Some((job, log)) = load_detail(db, *id)? else {
+                    return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
+                };
+                if matches!(self, Self::Poll(_)) {
+                    return fragment(&job, &log, account);
+                }
+                if account.allows(Permission::JobsRead) {
+                    return list(db, number, filter(query), account, Some((job, log)));
+                }
+                standalone(&job, &log, account)
+            }
             Self::Status(id) => {
                 let job = db
                     .query_row(&format!("{STATUS} WHERE id=?1"), [id], Job::read)
@@ -290,175 +311,307 @@ pub(super) fn task_links(
     Ok(())
 }
 
-fn list(db: &Connection, number: u32) -> Result<Reply, ErrorBox> {
+fn filter(query: &str) -> &'static str {
+    let value = form_urlencoded::parse(query.as_bytes())
+        .find_map(|(name, value)| (name == "status").then_some(value));
+    FILTERS
+        .iter()
+        .find(|(state, _)| Some(*state) == value.as_deref())
+        .map_or("", |(state, _)| *state)
+}
+
+fn list_query(number: u32, filter: &str) -> String {
+    match (number, filter) {
+        (1, "") => String::new(),
+        (1, _) => format!("?status={filter}"),
+        (_, "") => format!("?page={number}"),
+        _ => format!("?page={number}&amp;status={filter}"),
+    }
+}
+
+fn list(
+    db: &Connection,
+    number: u32,
+    filter: &str,
+    account: &Account,
+    opened: Option<(Job, String)>,
+) -> Result<Reply, ErrorBox> {
     let mut statement = db.prepare(
         "SELECT id,job_type,status,message,COALESCE(updated_at,ended_at,created_at)
-         FROM init_jobs ORDER BY id DESC LIMIT ?1 OFFSET ?2",
+         FROM init_jobs WHERE (?1='' OR status=?1) ORDER BY id DESC LIMIT ?2 OFFSET ?3",
     )?;
-    let mut rows = statement.query([
+    let mut rows = statement.query(rusqlite::params![
+        filter,
         u64::from(PAGE_SIZE) + 1,
         u64::from(number - 1) * u64::from(PAGE_SIZE),
     ])?;
-    let mut html = String::from(
-        r#"<div class="table-region jobs-table" role="region" aria-label="Liste des tâches" tabindex="0"><table role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Tâche</th><th scope="col" role="columnheader">État</th><th scope="col" role="columnheader">Dernière activité (UTC)</th></tr></thead><tbody role="rowgroup">"#,
-    );
-    let mut found = false;
+    let explicit = opened.is_some();
+    let mut selected = opened.as_ref().map(|(job, _)| job.id);
+    let query = list_query(number, filter);
+    let mut list = String::new();
     for _ in 0..PAGE_SIZE {
         let Some(row) = rows.next()? else { break };
-        found = true;
         let id: i64 = row.get(0)?;
         let kind: String = row.get(1)?;
         let state: String = row.get(2)?;
         let message: Option<String> = row.get(3)?;
         let date: Option<String> = row.get(4)?;
+        let has_detail = account.allows(Permission::Logs)
+            || (kind == media::REDHAT_JOB && account.allows(Permission::ImagesEdit));
+        list.push_str("<li>");
+        if has_detail {
+            let current = if *selected.get_or_insert(id) == id {
+                r#" aria-current="true""#
+            } else {
+                ""
+            };
+            write!(
+                list,
+                r#"<a class="job-item" href="/jobs/{id}{query}"{current}>"#
+            )?;
+        } else {
+            list.push_str(r#"<div class="job-item">"#);
+        }
+        list.push_str(r#"<span class="job-item-title"><strong>"#);
+        escape(&mut list, title(&kind));
+        write!(list, r#"</strong> <span class="operation-id">#{id}</span>"#)?;
+        if let Some(message) = message.filter(|text| !text.trim().is_empty()) {
+            list.push_str(r#"<span class="record-meta">"#);
+            escape(&mut list, &message);
+            list.push_str("</span>");
+        }
+        list.push_str(r#"</span><span class="job-item-state">"#);
+        status_badge(&mut list, &state, super::activity::status_label(&state));
+        if let Some(date) = date.filter(|date| !date.is_empty()) {
+            list.push_str(r#"<span class="job-date">"#);
+            escape(&mut list, &date);
+            list.push_str("</span>");
+        }
+        list.push_str(if has_detail {
+            "</span></a></li>"
+        } else {
+            "</span></div></li>"
+        });
+    }
+    let has_next = rows.next()?.is_some() && number < u32::MAX;
+    let selected = match (opened, selected) {
+        (Some(job), _) => Some(job),
+        (None, Some(id)) => load_detail(db, id)?,
+        _ => None,
+    };
+    let split = if selected.is_some() {
+        " jobs-board--split"
+    } else {
+        ""
+    };
+    let open = if explicit { " data-job-open" } else { "" };
+    let mut html = format!(
+        r#"<div class="jobs-workspace"{open}><div class="panel jobs-board{split}"><section class="job-list" aria-labelledby="job-list-title"><header class="job-list-heading"><h2 id="job-list-title">Dernières tâches</h2><p class="record-meta">Dates en UTC</p></header><nav class="job-filters" aria-label="Filtrer les tâches">"#,
+    );
+    for &(state, label) in FILTERS {
+        let current = if state == filter {
+            r#" aria-current="true""#
+        } else {
+            ""
+        };
         write!(
             html,
-            r#"<tr role="row" class="job-row"><td role="cell" class="job-name"><a class="operation-name" href="/jobs/{id}">"#
+            r#"<a href="/jobs{}"{current}>{label}</a>"#,
+            list_query(1, state)
         )?;
-        escape(&mut html, title(&kind));
-        write!(html, r#" <span class="operation-id">#{id}</span></a>"#)?;
-        if let Some(message) = message.filter(|text| !text.trim().is_empty()) {
-            html.push_str(r#"<span class="record-meta">"#);
-            escape(&mut html, &message);
-            html.push_str("</span>");
-        }
-        html.push_str(r#"</td><td role="cell" class="job-state">"#);
-        status_badge(&mut html, &state, super::activity::status_label(&state));
-        html.push_str(r#"</td><td role="cell" class="job-date">"#);
-        escape(&mut html, date.as_deref().unwrap_or("—"));
-        html.push_str("</td></tr>");
     }
-    if !found {
-        html.push_str(r#"<tr role="row"><td role="cell" class="table-empty" colspan="3"><strong>Aucune tâche enregistrée</strong>Les tâches du serveur apparaîtront ici.</td></tr>"#);
+    html.push_str("</nav>");
+    if list.is_empty() {
+        let text = if filter.is_empty() {
+            "Aucune tâche enregistrée."
+        } else {
+            "Aucune tâche dans cet état."
+        };
+        write!(html, r#"<p class="job-empty">{text}</p>"#)?;
+    } else {
+        write!(html, r#"<ul class="job-index" role="list">{list}</ul>"#)?;
     }
-    html.push_str("</tbody></table></div>");
-    let has_next = rows.next()?.is_some() && number < u32::MAX;
     if number > 1 || has_next {
-        html.push_str(r#"<nav aria-label="Pages des tâches">"#);
+        html.push_str(r#"<nav class="job-pagination" aria-label="Pages des tâches">"#);
         if number > 1 {
             write!(
                 html,
-                r#"<a rel="prev" href="/jobs?page={}">Précédente</a>"#,
-                number - 1
+                r#"<a rel="prev" href="/jobs{}">Précédente</a>"#,
+                list_query(number - 1, filter)
             )?;
         }
         if has_next {
             write!(
                 html,
-                r#"<a rel="next" href="/jobs?page={}">Suivante</a>"#,
-                number + 1
+                r#"<a rel="next" href="/jobs{}">Suivante</a>"#,
+                list_query(number + 1, filter)
             )?;
         }
         html.push_str("</nav>");
     }
+    html.push_str("</section>");
+    if let Some((job, log)) = selected {
+        write!(
+            html,
+            r#"<section class="job-detail-pane" aria-label="Détail de la tâche"><a class="job-list-back" href="/jobs{query}">Retour à la liste</a>"#
+        )?;
+        task_detail(&mut html, &job, &log, account)?;
+        detail_links(&mut html, &job, &query, account)?;
+        html.push_str("</section>");
+    }
+    html.push_str("</div></div>");
     Ok(page(ConsoleSection::Jobs, "Tâches", &html))
 }
 
-fn detail(db: &Connection, id: i64, fragment: bool) -> Result<Reply, ErrorBox> {
-    let row: Option<(Job, String)> = db
-        .query_row(
-            "SELECT id,job_type,status,progress_percent,message,started_at,ended_at,updated_at,
-                COALESCE(substr(log,-65536),'') FROM init_jobs WHERE id=?1",
-            [id],
-            |row| Ok((Job::read(row)?, row.get(8)?)),
-        )
-        .optional()?;
-    let Some((job, log)) = row else {
-        return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
-    };
+fn load_detail(db: &Connection, id: i64) -> rusqlite::Result<Option<(Job, String)>> {
+    db.query_row(
+        "SELECT id,job_type,status,progress_percent,message,started_at,ended_at,updated_at,
+            COALESCE(substr(log,-65536),'') FROM init_jobs WHERE id=?1",
+        [id],
+        |row| Ok((Job::read(row)?, row.get(8)?)),
+    )
+    .optional()
+}
+
+fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> std::fmt::Result {
+    let id = job.id;
     let redhat = job.job_type == media::REDHAT_JOB;
-    let media_preparation = redhat || job.job_type == media::JOB;
     let network = job.job_type == APPLY_NETWORK;
     let active = matches!(job.status.as_str(), "pending" | "running");
     let terminal = if active { "" } else { " data-live-terminal" };
-    let mut html = format!(r#"<section class="panel job-summary" data-live-fragment="/jobs/{id}/poll"{terminal}><h2>Suivi de la tâche</h2><dl class="job-facts"><div><dt>Type</dt><dd>"#);
-    escape(&mut html, if redhat { "DVD RHEL" } else { title(&job.job_type) });
-    html.push_str("</dd></div><div><dt>État</dt><dd>");
+    write!(
+        html,
+        r#"<section class="panel job-summary" data-live-fragment="/jobs/{id}/poll"{terminal}><header class="job-detail-heading"><h2>"#
+    )?;
+    escape(
+        html,
+        if redhat {
+            "DVD RHEL"
+        } else {
+            title(&job.job_type)
+        },
+    );
+    write!(html, r#"</h2><p class="operation-id">Tâche #{id}</p><div>"#)?;
     status_badge(
-        &mut html,
+        html,
         &job.status,
         super::activity::status_label(&job.status),
     );
-    html.push_str("</dd></div>");
-    if !network && !media_preparation {
-        write!(html, "<div><dt>Progression</dt><dd>{} %</dd></div>", job.progress_percent)?;
-    }
-    for (label, value) in [("Début (UTC)", &job.started_at), ("Fin (UTC)", &job.ended_at)] {
+    html.push_str("</div></header>");
+    html.push_str(r#"<dl class="job-facts">"#);
+    for (label, value) in [
+        ("Début (UTC)", &job.started_at),
+        ("Fin (UTC)", &job.ended_at),
+        ("Dernière activité (UTC)", &job.updated_at),
+    ] {
         if let Some(value) = value {
             write!(html, "<div><dt>{label}</dt><dd>")?;
-            escape(&mut html, value);
+            escape(html, value);
             html.push_str("</dd></div>");
         }
     }
     html.push_str("</dl>");
-    if media_preparation {
-        html.push_str(r#"<div><p role="status">"#);
-        escape(&mut html, job.message.as_deref().unwrap_or_default());
+    if network {
+        let (_, title, detail) = NETWORK_PHASES
+            .iter()
+            .find(|(state, _, _)| *state == job.status)
+            .unwrap_or(&NETWORK_PHASES[3]);
         write!(
             html,
-            r#"</p><div class="image-progress"><progress aria-label="Progression de la préparation" max="100" value="{0}"></progress><span>{0} %</span></div></div>"#,
-            job.progress_percent
+            r#"<div class="job-network-result"><p><strong>{title}</strong></p><p>{detail}</p>"#
         )?;
-        if redhat && job.status == "failed" {
+        if job.status == "failed" {
+            if let Some(failure) = log
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("Échec de l’application du réseau PXE · "))
+            {
+                html.push_str(r#"<p class="job-diagnostic">"#);
+                escape(html, failure);
+                html.push_str("</p>");
+            }
+            if account.admin {
+                html.push_str(r#"<a class="button button--quiet" href="/settings/network">Revenir aux réglages réseau</a>"#);
+            }
+        }
+        html.push_str("</div>");
+    } else {
+        if let Some(message) = job
+            .message
+            .as_deref()
+            .filter(|message| !message.trim().is_empty())
+        {
+            html.push_str(r#"<p class="job-message" role="status">"#);
+            escape(html, message);
+            html.push_str("</p>");
+        }
+        let progress = job.progress_percent.clamp(0, 100);
+        write!(
+            html,
+            r#"<div class="job-progress"><div><span>Progression</span><strong>{progress} %</strong></div><progress aria-label="Progression de la tâche" max="100" value="{progress}"></progress></div>"#,
+        )?;
+        if redhat && job.status == "failed" && account.allows(Permission::ImagesEdit) {
             write!(
                 html,
                 r#"<p><a href="{}">Relancer avec un jeton Red Hat</a></p>"#,
                 media::REDHAT_ROUTE
             )?;
         }
-    } else if network {
-        let (_, title, detail) = NETWORK_PHASES.iter().find(|(state, _, _)| *state == job.status)
-            .unwrap_or(&NETWORK_PHASES[3]);
-        write!(html, "<p><strong>{title}</strong></p><p>{detail}</p>")?;
-        if job.status == "failed" {
-            if let Some(failure) = log.lines().rev().find(|line| line.starts_with("Échec de l’application du réseau PXE · ")) {
-                html.push_str("<p>");
-                escape(&mut html, failure);
-                html.push_str("</p>");
-            }
-            html.push_str(r#"<a class="button button--quiet" href="/settings/network">Revenir aux réglages réseau</a>"#);
-        }
-    } else if let Some(message) = job.message.as_deref().filter(|message| !message.trim().is_empty()) {
-        html.push_str("<p>");
-        escape(&mut html, message);
-        html.push_str("</p>");
     }
-    if job.status == "failed" && !redhat && !network {
+    if job.status == "failed" && !redhat && !network && account.admin {
         write!(
             html,
             r#"<form method="post" action="/api/init-retry-job/{id}"><button>Relancer la tâche</button></form>"#
         )?;
     }
     write!(html, r#"</section><div data-live-fragment="/jobs/{id}/poll" data-live-part="journal"{terminal}>"#)?;
-    journal(&mut html, &log, job.status == "failed");
+    journal(html, log, job.status == "failed");
     html.push_str("</div>");
-    if fragment {
-        return Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "text/html; charset=utf-8")
-            .header("Cache-Control", "no-store")
-            .header(
-                "Content-Security-Policy",
-                "default-src 'none'; frame-ancestors 'none'",
-            )
-            .body(bytes(html))?);
-    }
-    let (back, label) = if redhat {
-        (media::REDHAT_ROUTE, "Télécharger RHEL")
-    } else if network {
-        (super::settings::NETWORK, "Réseau PXE")
-    } else {
-        ("/jobs", "Tâches")
-    };
-    write!(
-        html,
-        r#"<nav class="page-links"><a href="{back}">{label}</a><a href="/jobs/{id}">Actualiser la tâche</a></nav>"#
-    )?;
+    Ok(())
+}
+
+fn fragment(job: &Job, log: &str, account: &Account) -> Result<Reply, ErrorBox> {
+    let mut html = String::new();
+    task_detail(&mut html, job, log, account)?;
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        )
+        .body(bytes(html))?)
+}
+
+fn standalone(job: &Job, log: &str, account: &Account) -> Result<Reply, ErrorBox> {
+    let mut html = String::new();
+    task_detail(&mut html, job, log, account)?;
+    detail_links(&mut html, job, "", account)?;
     Ok(page(
         ConsoleSection::Jobs,
-        &format!("{} #{id}", title(&job.job_type)),
+        &format!("Tâche #{}", job.id),
         &html,
     ))
+}
+
+fn detail_links(html: &mut String, job: &Job, query: &str, account: &Account) -> std::fmt::Result {
+    let back = if job.job_type == media::REDHAT_JOB && account.allows(Permission::ImagesEdit) {
+        Some((media::REDHAT_ROUTE, "Télécharger RHEL"))
+    } else if job.job_type == APPLY_NETWORK && job.status != "failed" && account.admin {
+        Some((super::settings::NETWORK, "Réseau PXE"))
+    } else {
+        None
+    };
+    html.push_str(r#"<nav class="job-detail-links" aria-label="Suivi de la tâche">"#);
+    if let Some((path, label)) = back {
+        write!(html, r#"<a href="{path}">{label}</a>"#)?;
+    }
+    write!(
+        html,
+        r#"<a href="/jobs/{}{query}">Actualiser la tâche</a></nav>"#,
+        job.id
+    )
 }
 
 fn journal(html: &mut String, log: &str, expanded: bool) {

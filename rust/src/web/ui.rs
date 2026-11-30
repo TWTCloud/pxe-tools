@@ -234,6 +234,7 @@ pub(super) fn status_badge(output: &mut String, status: &str, label: &str) {
         "success" | "downloaded" => "success",
         "running" | "downloading" => "active",
         "failed" | "error" => "error",
+        "warning" => "warning",
         _ => "neutral",
     };
     write!(
@@ -418,9 +419,6 @@ pub(super) fn home(account: &Account) -> &'static str {
 }
 
 fn visible_home(show: impl Fn(ConsoleSection) -> bool) -> &'static str {
-    if show(ConsoleSection::Devices) {
-        return "/admin/inventaire";
-    }
     navigation_destinations()
         .find(|(_, section)| show(*section))
         .map_or(super::profile::ROUTE, |(path, _)| path)
@@ -570,14 +568,35 @@ fn notification_menu(account: &Account) -> String {
 }
 
 pub(super) fn page(section: ConsoleSection, title: &str, content: &str) -> Reply {
-    console(section, title, content, &CONSOLE_SCRIPT)
+    page_with_action(section, title, content, None)
+}
+
+pub(super) fn page_with_action(
+    section: ConsoleSection,
+    title: &str,
+    content: &str,
+    action: Option<(&str, &str)>,
+) -> Reply {
+    console(section, title, content, &CONSOLE_SCRIPT, action)
 }
 
 pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
-    console(ConsoleSection::Presets, title, content, &DEBIAN_SCRIPT)
+    console(
+        ConsoleSection::Presets,
+        title,
+        content,
+        &DEBIAN_SCRIPT,
+        None,
+    )
 }
 
-fn console(section: ConsoleSection, title: &str, content: &str, script: &PageScript) -> Reply {
+fn console(
+    section: ConsoleSection,
+    title: &str,
+    content: &str,
+    script: &PageScript,
+    action: Option<(&str, &str)>,
+) -> Reply {
     let brand = brand();
     let (mask, actions, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
         context.as_ref().map_or_else(
@@ -656,13 +675,24 @@ fn console(section: ConsoleSection, title: &str, content: &str, script: &PageScr
 <dialog id="mobile-navigation" class="mobile-drawer" aria-label="Navigation PXE Tools">
 <div class="drawer-body"><div class="drawer-header">{brand}<form method="dialog"><button type="submit" class="button button--quiet drawer-close" aria-label="Fermer le menu" autofocus>{}</button></form></div>
 {drawer_profile}<nav class="rail" aria-label="Navigation principale">{navigation}</nav></div></dialog>
-<main id="main" class="console-main" tabindex="-1"><h1>"##,
+<main id="main" class="console-main" tabindex="-1">"##,
         icon(SIDEBAR),
         icon(MENU),
         icon(CLOSE),
     );
+    if action.is_some() {
+        layout.push_str(r#"<header class="console-page-heading">"#);
+    }
+    layout.push_str("<h1>");
     escape(&mut layout, title);
     layout.push_str("</h1>");
+    if let Some((path, label)) = action {
+        write!(
+            layout,
+            r#"<a class="button button--quiet" href="{path}">{label}</a></header>"#
+        )
+        .expect("write to String");
+    }
     layout.push_str(content);
     layout.push_str("</main></div></div>");
     document(

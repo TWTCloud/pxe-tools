@@ -815,10 +815,12 @@ async fn dispatch(
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
-        return site
-            .admin
-            .serve(&parts, peer, &site.database, admin::Action::Devices)
-            .await;
+        let action = if path == "/admin/" {
+            admin::Action::Home
+        } else {
+            admin::Action::Devices
+        };
+        return site.admin.serve(&parts, peer, &site.database, action).await;
     }
     if path == overview::ROUTE && readable {
         if !secure {

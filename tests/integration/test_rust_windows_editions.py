@@ -939,6 +939,7 @@ def verify_access(secure, private, admin, database):
                 'Origin': admin['Origin'], 'Content-Type': admin['Content-Type']}
     assert request(users, **secure, headers=admin)[0] == 200
     assert form(users, {'action':'create', **credentials, 'scope':'devices.read'})[:2] == (303, users)
+    assert request('/admin/', **secure, headers=observer)[:2] == (302, '/admin/inventaire')
     visible = request('/admin/inventaire', **secure, headers=observer)
     assert visible[0] == 200 and personal.encode() in visible[2] and users.encode() not in visible[2]
     assert b'class="profile-name">observer<' in visible[2] and b'action="/logout"' in visible[2]
@@ -966,6 +967,17 @@ def verify_access(secure, private, admin, database):
         assert request(f'/jobs/{other_job}{suffix}', **secure, headers=media_editor)[0] == 403
         assert request(f'/jobs/{redhat_job}{suffix}', **secure, headers=observer)[0] == 403
     assert form(f'/api/init-retry-job/{redhat_job}', {}, media_editor)[0] == 403
+    reader = {'username': 'jobs-reader', 'password': 'fixture-jobs-reader-password'}
+    assert form(users, {'action': 'create', **reader, 'scope': 'jobs.read'})[:2] == (303, users)
+    jobs_reader = {**admin, 'Authorization': 'Basic '+base64.b64encode(
+        b'jobs-reader:fixture-jobs-reader-password').decode()}
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE init_jobs SET log='Fixture private task log' WHERE id=?", [other_job])
+    code, _, board = request('/jobs', **secure, headers=jobs_reader)
+    assert code == 200 and b'jobs-board--split' not in board and b'Fixture private task log' not in board
+    assert request(f'/jobs/{other_job}', **secure, headers=jobs_reader)[0] == 403
+    assert request('/jobs', **secure, headers=media_editor)[0] == 403
+    assert b'jobs-board--split' not in request(f'/jobs/{redhat_job}', **secure, headers=media_editor)[2]
     with sqlite3.connect(database) as db:
         owner = db.execute("SELECT id FROM users WHERE username='observer'").fetchone()[0]
         first_admin = db.execute("SELECT id FROM users WHERE username='lan-admin'").fetchone()[0]
@@ -1283,9 +1295,11 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     assert request(network, **private)[0] == 404
     assert request(network, **secure)[0] == 401
     assert request('/init/network?from=settings', **secure, headers=admin)[:2] == (302, network)
+    assert request('/admin/', **secure, headers=admin)[:2] == (302, '/overview')
     status, _, overview = request('/overview', **secure, headers=admin)
     assert status == 200 and b'Console seule' in overview
-    for section in (b'id="overview-services"', b'id="overview-activity"', b'id="overview-files"'):
+    for section in (b'id="overview-networks"', b'id="overview-services"',
+                    b'id="overview-activity"', b'id="overview-files"'):
         assert section in overview
     with sqlite3.connect(database) as db:
         db.execute("UPDATE os_images SET enabled=1,status='downloaded' WHERE distro='debian' AND version_full='12.14.0'")

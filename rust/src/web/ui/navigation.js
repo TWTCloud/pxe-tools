@@ -1256,6 +1256,12 @@ if (location.hash === '#suppression-modele') {
 })();
 
 (() => {
+  const selectedJob = document.querySelector('.job-item[aria-current="true"]');
+  if (selectedJob) document.addEventListener('pxe:live-fragments', () => {
+    const badge = document.querySelector('.job-detail-pane .job-detail-heading .status-badge');
+    if (badge) selectedJob.querySelector('.status-badge')?.replaceWith(badge.cloneNode(true));
+  });
+
   let panels = [...document.querySelectorAll('[data-live-fragment]')];
   if (!panels.length) return;
   const url = panels[0].dataset.liveFragment;
