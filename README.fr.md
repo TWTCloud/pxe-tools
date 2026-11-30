@@ -64,6 +64,11 @@ cd pxe-tools
 export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta42
 docker pull "$PXE_TOOLS_IMAGE"
 docker compose -f compose/docker-compose.yml up -d
+```
+
+Une fois le conteneur initialisé, lisez son code de configuration.
+
+```sh
 docker compose -f compose/docker-compose.yml exec pxe-tools cat /run/pxe-tools-rust-guided/setup-code
 ```
 
