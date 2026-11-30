@@ -569,7 +569,16 @@ if (location.hash === '#suppression-modele') {
   const progress = panel.querySelector('[data-update-progress]');
   const percent = panel.querySelector('[data-update-percent]');
   const message = panel.querySelector('[data-update-message]');
-  const notes = panel.querySelector('[data-update-notes]');
+  const notes = panel.querySelectorAll('[data-update-notes]');
+  const review = panel.querySelector('#update-review');
+  const reviewOpen = panel.querySelector('[data-update-review-open]');
+  const reviewList = panel.querySelector('[data-update-review-list]');
+  const systemName = panel.querySelector('[data-update-system-name]');
+  const systemRelease = panel.querySelector('[data-update-system-release]');
+  const debianVersion = panel.querySelector('[data-update-debian-version]');
+  const systemStatus = panel.querySelector('[data-update-system-status]');
+  const systemDetails = panel.querySelector('[data-update-system-details]');
+  const systemPackages = panel.querySelector('[data-update-system-packages]');
   const diagnostic = panel.querySelector('[data-update-diagnostic]');
   const blockers = panel.querySelector('[data-update-blockers]');
   const blockersList = panel.querySelector('[data-update-blockers-list]');
@@ -591,6 +600,7 @@ if (location.hash === '#suppression-modele') {
     if (!active) renderProgress(null);
     checkButton.setAttribute('aria-disabled', String(active));
     installButton.setAttribute('aria-disabled', String(active || pending(phase)));
+    reviewOpen.setAttribute('aria-disabled', String(active || pending(phase)));
     reboot.querySelector('button').disabled = active;
     checkButton.disabled = installButton.disabled = false;
   }
@@ -612,15 +622,59 @@ if (location.hash === '#suppression-modele') {
       if (hidden && row.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
       row.hidden = hidden;
     }
-    notes.href = update.release_notes;
+    for (const link of notes) link.href = update.release_notes;
+  }
+
+  function textElement(tag, text) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    return element;
+  }
+
+  function renderSystem(system) {
+    systemName.textContent = system?.name ?? '';
+    const release = system?.debian_available;
+    systemRelease.hidden = !release;
+    debianVersion.textContent = release ? 'Debian ' + release + ' est disponible' : '';
+    const rows = system?.packages;
+    const count = rows?.length ?? 0;
+    systemStatus.textContent = rows == null
+      ? (system?.name ? 'Impossible de lire les mises à jour système dans les index APT locaux.'
+        : 'Vérifiez les mises à jour pour consulter les paquets du serveur.')
+      : count === 0 ? 'Aucune mise à jour système dans les index APT locaux.'
+        : count === 1 ? '1 paquet système peut être mis à jour.' : count + ' paquets système peuvent être mis à jour.';
+    systemDetails.hidden = count === 0;
+    if (!count) systemDetails.open = false;
+    systemPackages.replaceChildren(...(rows ?? []).map(packageInfo => {
+      const line = document.createElement('tr');
+      const name = textElement('th', packageInfo.name);
+      name.scope = 'row';
+      line.append(name, textElement('td', packageInfo.installed), textElement('td', packageInfo.candidate));
+      return line;
+    }));
   }
 
   function renderResult(update) {
     install.elements.plan.value = update.plan;
-    if (!update.available && install.contains(document.activeElement)) {
+    reviewOpen.hidden = install.hidden = !update.available;
+    if (!update.available && (review.contains(document.activeElement) || document.activeElement === reviewOpen)) {
+      if (review.open) review.close();
       checkButton.focus({ preventScroll: true });
     }
-    install.hidden = !update.available;
+    reviewList.replaceChildren(...Array.from(packages).flatMap(row => {
+      const name = row.dataset.updatePackage;
+      const candidate = update.available && update.candidates[name];
+      if (!candidate) return [];
+      const item = document.createElement('div');
+      item.append(textElement('dt', row.querySelector('dt span').textContent));
+      for (const [label, version] of [['Installée', update.installed[name] ?? '—'], ['Disponible', candidate]]) {
+        const slot = document.createElement('dd');
+        slot.append(textElement('span', label), textElement('strong', version));
+        item.append(slot);
+      }
+      return [item];
+    }));
+    renderSystem(update.system);
     if (!update.reboot_required) {
       if (restart.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
       restart.querySelector('details').open = false;
@@ -714,10 +768,31 @@ if (location.hash === '#suppression-modele') {
     poll(body);
   }
 
+  if (typeof review.showModal === 'function') {
+    reviewOpen.setAttribute('aria-haspopup', 'dialog');
+    reviewOpen.addEventListener('click', event => {
+      event.preventDefault();
+      if (!tracking && !pending(phase)) review.showModal();
+    });
+    for (const close of review.querySelectorAll('[data-update-review-close]')) {
+      close.addEventListener('click', event => {
+        event.preventDefault();
+        review.close();
+      });
+    }
+    review.addEventListener('close', () => {
+      (reviewOpen.hidden || tracking ? checkButton : reviewOpen).focus({ preventScroll: true });
+    });
+  }
   for (const form of [check, install, reboot]) {
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (!tracking && (form === check || !pending(phase))) follow(form);
+      if (tracking || (form !== check && pending(phase))) return;
+      if (form === install && review.open) review.close();
+      if (form === install && location.hash === '#update-review') {
+        history.replaceState(history.state, '', location.pathname + location.search);
+      }
+      follow(form);
     });
   }
   if (pending(phase)) follow();

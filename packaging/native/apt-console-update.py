@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.request import urlopen
 
 KEY = 'apt_console_update'
 CORE = 'pxe-tools'
@@ -78,6 +80,89 @@ def legacy_source():
     entries = [line for line in lines if line and not line.startswith('#')]
     prefix = f'deb [signed-by={LEGACY_KEYRING}] {REPOSITORY}'
     return entries in ([f'{prefix} stable main'], [f'{prefix}/ stable main'])
+
+
+
+def system_release():
+    values = {}
+    for line in Path('/etc/os-release').read_text(encoding='utf-8').splitlines():
+        key, separator, value = line.partition('=')
+        if separator and key in ('ID', 'PRETTY_NAME', 'VERSION_ID'):
+            parsed = shlex.split(value)
+            if len(parsed) == 1:
+                values[key] = parsed[0]
+    return values
+
+
+def debian_stable_version():
+    # Download only the signed release metadata. Its fields are consumed
+    # after verification with the Debian archive keys installed on the server.
+    with urlopen('https://deb.debian.org/debian/dists/stable/InRelease', timeout=8) as response:
+        data = response.read(256 * 1024 + 1)
+    if len(data) > 256 * 1024:
+        raise ValueError('Debian InRelease is too large')
+    verified = subprocess.run(
+        ['/usr/bin/gpgv', '--keyring', '/usr/share/keyrings/debian-archive-keyring.gpg',
+         '--output', '-', '-'],
+        input=data, capture_output=True, check=True, timeout=5,
+    ).stdout.decode('utf-8')
+    fields = {}
+    for line in verified.splitlines():
+        field, _, value = line.partition(': ')
+        if field in ('Origin', 'Suite', 'Version'):
+            fields[field] = value
+    version = fields.get('Version', '')
+    if fields.get('Origin') != 'Debian' or fields.get('Suite') != 'stable' or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', version):
+        raise ValueError('Invalid Debian stable release metadata')
+    return version
+
+
+def system_packages():
+    # Use the host's cached APT indexes and simulate a non-removing upgrade.
+    # This does not run dpkg, refresh the system's indexes or change its sources.
+    lists = Path('/var/lib/apt/lists')
+    if not any(lists.glob('*_Packages*')):
+        return None
+    output = subprocess.check_output(
+        ['/usr/bin/apt-get', '-o', 'Dir::Cache::pkgcache=', '-o', 'Dir::Cache::srcpkgcache=',
+         '--simulate', '--with-new-pkgs', 'upgrade'],
+        env=ENVIRONMENT, text=True, timeout=25,
+    )
+    packages = []
+    for line in output.splitlines():
+        match = re.match(r'^Inst ([a-z0-9][a-z0-9+.:\-]*) \[([^ ]+)\] \(([^ )]+)', line)
+        if not match:
+            continue  # Newly pulled dependencies have no installed version.
+        name, installed, candidate = match.groups()
+        if name.split(':', 1)[0] not in (CORE, MODULE) and all(
+                VERSION.fullmatch(version) for version in (installed, candidate)):
+            packages.append({'name': name, 'installed': installed, 'candidate': candidate})
+    return sorted(packages, key=lambda package: package['name'])
+
+
+def system_updates():
+    result = {}
+    try:
+        release = system_release()
+        result['name'] = release.get('PRETTY_NAME', '')[:120]
+        if release.get('ID') == 'debian':
+            installed = release.get('VERSION_ID', '')
+            debian_version = Path('/etc/debian_version').read_text(encoding='ascii').strip()
+            if re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', debian_version):
+                installed = debian_version
+                result['name'] = f'Debian {installed}'
+            stable = debian_stable_version()
+            if VERSION.fullmatch(installed) and subprocess.run(
+                    ['/usr/bin/dpkg', '--compare-versions', stable, 'gt', installed],
+                    env=ENVIRONMENT, check=False, timeout=5).returncode == 0:
+                result['debian_available'] = stable
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'PXE Tools system release check: {error}', file=sys.stderr)
+    try:
+        result['packages'] = system_packages()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'PXE Tools system packages check: {error}', file=sys.stderr)
+    return result
 
 
 def apt_progress(command, event, report, **options):
@@ -278,6 +363,8 @@ def process(db, apt, blockers, *, recover=False):
     set_state(db, state, phase='installing' if installing else 'checking',
               step='verify', progress=None, blockers=[])
     try:
+        if not installing:
+            set_state(db, state, system=system_updates())
         installed = apt.installed() if apt else Apt.installed()
         if CORE not in installed or apt is None:
             set_state(db, state, phase='unavailable', installed=installed, candidates={},

@@ -202,6 +202,9 @@ def main():
     assert 'Vérifier les mises à jour'.encode() in page
     assert b'data-update-activity hidden' in page
     assert b'data-update-action="install" hidden' in page
+    assert b'data-update-review-open hidden' in page
+    assert b'<dialog id="update-review"' in page
+    assert b'role="switch" aria-checked="true"' in page
     assert (RELEASES + current.replace('~', '-')).encode() in page
     assert page.count(b'<details class="profile-menu">') == 1
     assert b'data-notifications="/admin/notifications"' in page
@@ -215,6 +218,13 @@ def main():
 
     command('systemctl', 'stop', 'pxe-tools-worker.service')
     try:
+        assert request(ROUTE, {'action': 'auto-disable'}, authenticate=False)[0] == 401
+        assert request(ROUTE, {'action': 'auto-disable'}, origin='https://example.invalid')[0] == 403
+        assert request(ROUTE, {'action': 'auto-disable'})[0] == 303
+        assert b'role="switch" aria-checked="false"' in request(ROUTE)[1]
+        code, response = request(ROUTE, {'action': 'auto'})
+        assert code == 200 and json.loads(response)['phase'] == 'idle'
+        assert request(ROUTE, {'action': 'auto-enable'})[0] == 303
         code, response = request(ROUTE, {'action': 'auto'})
         assert code == 200 and json.loads(response)['phase'] == 'queued'
         code, response = request(ROUTE, {'action': 'check'}, as_json=True)
@@ -232,6 +242,10 @@ def main():
     wait_for('unavailable')
     code, response = request(ROUTE, {'action': 'auto'})
     assert code == 200 and json.loads(response)['phase'] == 'unavailable'
+    system = json.loads(response)['system']
+    assert system['name'].startswith('Debian ')
+    assert isinstance(system['packages'], list)
+    assert all(row['name'].split(':')[0] not in ('pxe-tools', 'pxe-tools-ansible') for row in system['packages'])
     command('systemctl', 'is-active', '--quiet', 'dbus.socket')
 
     code, page = request(MODULE)
@@ -267,6 +281,7 @@ def main():
     code, page = request(ROUTE)
     assert code == 200 and target.encode() in page and b'Installer la mise' in page
     assert b'data-update-action="install"' in page and b'type="checkbox"' not in page
+    assert b'data-update-review-open>' in page and b'data-update-review-list>' in page
     success, body = request(ROUTE + '/status')
     status = json.loads(body)
     assert success == 200 and status['installed']['pxe-tools'] == current

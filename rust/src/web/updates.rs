@@ -2,7 +2,7 @@
 
 use super::{admin::escape, jobs::json_reply, plain, setup::redirect, ui, ErrorBox, Reply};
 use crate::{
-    apt_updates::{self, Phase, State, Step},
+    apt_updates::{self, Phase, State, Step, SystemUpdates},
     connect,
 };
 use hyper::{body::Bytes, StatusCode};
@@ -13,6 +13,7 @@ use std::{collections::BTreeMap, env, fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/settings/updates";
 pub(super) const STATUS: &str = "/settings/updates/status";
+const AUTO_CHECK: &str = "apt_console_auto_check";
 const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases";
 const PACKAGES: [(&str, &str); 2] = [
     ("pxe-tools", "PXE Tools"),
@@ -50,9 +51,15 @@ pub(super) fn serve(
     let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut state = State::read(&tx)?;
     match fields.as_slice() {
+        [(key, value)] if key == "action" && matches!(value.as_ref(), "auto-enable" | "auto-disable") => {
+            super::onboarding::store(&tx, AUTO_CHECK, if value == "auto-enable" { "on" } else { "off" })?;
+            tx.commit()?;
+        }
         [(key, value)] if key == "action" && matches!(value.as_ref(), "check" | "auto") => {
             let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
-            if !state.phase.pending() && (value == "check" || now - state.checked_at >= 6 * 3600) {
+            if !state.phase.pending()
+                && (value == "check" || (automatic_check(&tx)? && now - state.checked_at >= 6 * 3600))
+            {
                 state.phase = Phase::Queued;
                 state.install_module = false;
                 state.activate_module = false;
@@ -140,6 +147,10 @@ pub(super) fn serve(
         }
     }
     Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
+}
+
+fn automatic_check(db: &Connection) -> rusqlite::Result<bool> {
+    Ok(crate::setting(db, AUTO_CHECK)? != "off")
 }
 
 fn installed_versions(state: &State) -> BTreeMap<String, String> {
@@ -353,6 +364,7 @@ fn status(code: StatusCode, db: &Connection, state: &State) -> Result<Reply, Err
             "release_notes": release_notes(state, &installed),
             "installed": installed,
             "install_module": state.install_module,
+            "system": state.system,
             "candidates": state.candidates,
             "plan": serde_json::to_string(&state.candidates)?,
         }),
@@ -389,8 +401,8 @@ fn message(state: &State) -> &'static str {
             Some(Step::Apply) => "Installation des paquets…",
             _ => "Vérification de la version à installer…",
         },
-        Phase::Available => "Une mise à jour est disponible.",
-        Phase::UpToDate => "PXE Tools est à jour.",
+        Phase::Available => "Une mise à jour est disponible pour PXE Tools ou ses modules.",
+        Phase::UpToDate => "PXE Tools et les modules installés sont à jour.",
         Phase::Installed => "Mise à jour terminée.",
         Phase::Busy => "Des tâches PXE sont en cours. Réessayez lorsqu’elles sont terminées.",
         Phase::Changed => "La version proposée a changé. Vérifiez-la avant de l’installer.",
@@ -414,8 +426,10 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     let pending = state.phase.pending();
     let disabled = if pending { " disabled" } else { "" };
     let installed = installed_versions(state);
+    let available = !state.install_module && !state.candidates.is_empty();
+    let automatic = automatic_check(db)?;
     let mut html = format!(
-        r#"<section class="panel update-center" aria-labelledby="update-heading" data-update-phase="{}">
+        r#"<div class="update-layout" data-update-phase="{}"><section class="panel update-center" aria-labelledby="update-heading">
 <header class="update-status">
 <div class="update-header"><h2 id="update-heading">État des paquets</h2>
 <a class="update-link" data-update-notes href=""#,
@@ -507,31 +521,24 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     }
     write!(
         html,
-        r#"</dl>
+        r##"</dl>
 <footer class="update-actions">
 <form method="post" action="{ROUTE}" data-update-action="check">
 <input type="hidden" name="action" value="check"><button class="button--quiet"{disabled}>Vérifier les mises à jour</button></form>
-<form method="post" action="{ROUTE}" data-update-action="install"{}>
-<input type="hidden" name="action" value="install"><input type="hidden" name="plan" value=""#,
-        if state.install_module || state.candidates.is_empty() {
-            " hidden"
-        } else {
-            ""
-        },
-    )?;
-    escape(&mut html, &serde_json::to_string(&state.candidates)?);
-    write!(
-        html,
-        r#""><button{disabled}>Installer la mise à jour</button></form>
-</footer>
+<a class="button" href="#update-review" data-update-review-open{review_hidden}>Voir la mise à jour</a>
+<form class="update-preferences" method="post" action="{ROUTE}" aria-label="Vérification automatique">
+<button class="update-switch" type="submit" role="switch" aria-checked="{automatic}" name="action" value="{auto_action}"><span aria-hidden="true"></span>Vérifier automatiquement les mises à jour</button>
+</form></footer>
 <div class="update-diagnostic" data-update-diagnostic{}>
 <details><summary>Consulter le journal sur le serveur</summary>
-<pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details></div>"#,
+<pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details></div>"##,
         if matches!(state.phase, Phase::Failed | Phase::RebootFailed) {
             ""
         } else {
             " hidden"
         },
+        review_hidden = if available { "" } else { " hidden" },
+        auto_action = if automatic { "auto-disable" } else { "auto-enable" },
     )?;
     write!(
         html,
@@ -552,7 +559,97 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
         )?;
     }
     html.push_str("</section>");
+    system_section(&mut html, &state.system)?;
+    review(&mut html, state, &installed, available, disabled)?;
+    html.push_str("</div>");
     Ok(ui::page(ui::ConsoleSection::Updates, "Mises à jour", &html))
+}
+
+fn review(
+    html: &mut String,
+    state: &State,
+    installed: &BTreeMap<String, String>,
+    available: bool,
+    disabled: &str,
+) -> Result<(), ErrorBox> {
+    write!(html, r##"<dialog id="update-review" class="update-review" aria-labelledby="update-review-title">
+<header class="update-review-header">
+<h2 id="update-review-title" tabindex="-1" autofocus>Installer la mise à jour</h2>
+<a class="button button--quiet update-review-close" href="#update-heading" data-update-review-close aria-label="Fermer">{}</a>
+</header>
+<div class="update-review-body">
+<dl class="update-review-versions" data-update-review-list>"##,
+        ui::icon("M6 6l12 12M18 6L6 18"),
+    )?;
+    if available {
+        for (package, label) in PACKAGES {
+            let Some(candidate) = state.candidates.get(package) else { continue };
+            write!(html, "<div><dt>{label}</dt><dd><span>Installée</span><strong>")?;
+            escape(html, installed.get(package).map_or("—", String::as_str));
+            html.push_str("</strong></dd><dd><span>Disponible</span><strong>");
+            escape(html, candidate);
+            html.push_str("</strong></dd></div>");
+        }
+    }
+    html.push_str(r#"</dl><div class="update-review-info"><p>La console peut être momentanément indisponible pendant l’installation.</p>
+<a class="update-link" data-update-notes href=""#);
+    escape(html, &release_notes(state, installed));
+    write!(html, r##"">Consulter les notes de version</a></div>
+</div><footer class="update-review-actions">
+<a class="button button--quiet" href="#update-heading" data-update-review-close>Annuler</a>
+<form method="post" action="{ROUTE}" data-update-action="install"{}>
+<input type="hidden" name="action" value="install"><input type="hidden" name="plan" value=""##,
+        if available { "" } else { " hidden" },
+    )?;
+    escape(html, &serde_json::to_string(&state.candidates)?);
+    write!(html, r#""><button{disabled}>Installer la mise à jour</button></form></footer></dialog>"#)?;
+    Ok(())
+}
+
+fn system_section(html: &mut String, system: &SystemUpdates) -> std::fmt::Result {
+    html.push_str(r#"<section class="panel update-system" aria-labelledby="update-system-title">
+<header class="update-header"><h2 id="update-system-title">Système du serveur</h2>
+<span class="update-system-version" data-update-system-name>"#);
+    escape(html, &system.name);
+    write!(html, r#"</span></header>
+<div class="update-system-release" data-update-system-release{}>
+<strong data-update-debian-version>"#,
+        if system.debian_available.is_some() { "" } else { " hidden" },
+    )?;
+    if let Some(version) = &system.debian_available {
+        html.push_str("Debian ");
+        escape(html, version);
+        html.push_str(" est disponible");
+    }
+    html.push_str(r#"</strong><a class="update-link" href="https://www.debian.org/releases/stable/">Notes de Debian</a></div>
+<p class="update-system-status" data-update-system-status role="status">"#);
+    match system.packages.as_deref() {
+        None if system.name.is_empty() => html.push_str("Vérifiez les mises à jour pour consulter les paquets du serveur."),
+        None => html.push_str("Impossible de lire les mises à jour système dans les index APT locaux."),
+        Some([]) => html.push_str("Aucune mise à jour système dans les index APT locaux."),
+        Some([_]) => html.push_str("1 paquet système peut être mis à jour."),
+        Some(packages) => write!(html, "{} paquets système peuvent être mis à jour.", packages.len())?,
+    }
+    write!(html, r#"</p><details class="update-system-details" data-update-system-details{}>
+<summary>Afficher les paquets</summary>
+<div class="update-system-table"><table aria-label="Mises à jour système"><thead>
+<tr><th scope="col">Paquet</th><th scope="col">Installée</th><th scope="col">Disponible</th></tr>
+</thead><tbody data-update-system-packages>"#,
+        if system.packages.as_ref().is_some_and(|packages| !packages.is_empty()) { "" } else { " hidden" },
+    )?;
+    for package in system.packages.iter().flatten() {
+        html.push_str(r#"<tr><th scope="row">"#);
+        escape(html, &package.name);
+        html.push_str("</th><td>");
+        escape(html, &package.installed);
+        html.push_str("</td><td>");
+        escape(html, &package.candidate);
+        html.push_str("</td></tr>");
+    }
+    html.push_str(r#"</tbody></table></div></details>
+<p class="update-system-help">Les paquets système sont affichés d’après les index APT locaux. Leur installation se fait depuis le gestionnaire de paquets du serveur.</p>
+</section>"#);
+    Ok(())
 }
 
 #[cfg(test)]
