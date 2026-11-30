@@ -572,6 +572,10 @@ if (location.hash === '#suppression-modele') {
   const notes = panel.querySelectorAll('[data-update-notes]');
   const review = panel.querySelector('#update-review');
   const reviewOpen = panel.querySelector('[data-update-review-open]');
+  const reviewTitle = review.querySelector('h2');
+  const reviewInstalled = review.querySelector('[data-update-review-installed]');
+  const reviewCandidate = review.querySelector('[data-update-review-candidate]');
+  const preferences = panel.querySelectorAll('[data-update-preferences]');
   const reviewList = panel.querySelector('[data-update-review-list]');
   const systemName = panel.querySelector('[data-update-system-name]');
   const systemRelease = panel.querySelector('[data-update-system-release]');
@@ -661,18 +665,23 @@ if (location.hash === '#suppression-modele') {
       if (review.open) review.close();
       checkButton.focus({ preventScroll: true });
     }
-    reviewList.replaceChildren(...Array.from(packages).flatMap(row => {
+    const changes = Array.from(packages).filter(row => update.available && update.candidates[row.dataset.updatePackage]);
+    const primary = changes[0]?.dataset.updatePackage ?? 'pxe-tools';
+    const isModule = primary === 'pxe-tools-ansible';
+    reviewTitle.textContent = isModule ? 'Mise à jour du module Ansible' : 'Mise à jour de PXE Tools';
+    reviewInstalled.textContent = update.installed[primary] ?? '—';
+    reviewCandidate.textContent = update.candidates[primary] ?? '—';
+    reviewList.hidden = changes.length < 2;
+    reviewList.replaceChildren(...changes.slice(1).map(row => {
       const name = row.dataset.updatePackage;
-      const candidate = update.available && update.candidates[name];
-      if (!candidate) return [];
       const item = document.createElement('div');
       item.append(textElement('dt', row.querySelector('dt span').textContent));
-      for (const [label, version] of [['Installée', update.installed[name] ?? '—'], ['Disponible', candidate]]) {
+      for (const [label, version] of [['Installée', update.installed[name] ?? '—'], ['Disponible', update.candidates[name]]]) {
         const slot = document.createElement('dd');
         slot.append(textElement('span', label), textElement('strong', version));
         item.append(slot);
       }
-      return [item];
+      return item;
     }));
     renderSystem(update.system);
     if (!update.reboot_required) {
@@ -766,6 +775,36 @@ if (location.hash === '#suppression-modele') {
       }[operation]);
     }
     poll(body);
+  }
+
+  let savingPreference = false;
+  for (const form of preferences) {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (savingPreference) return;
+      const button = form.querySelector('button');
+      const feedback = form.querySelector('p');
+      feedback.textContent = '';
+      savingPreference = true;
+      button.setAttribute('aria-busy', 'true');
+      try {
+        const { response, update } = await request(new URLSearchParams({ action: button.value }));
+        if (!response.ok || typeof update?.automatic !== 'boolean') {
+          throw new Error('Preference not saved');
+        }
+        for (const preference of preferences) {
+          const control = preference.querySelector('button');
+          control.setAttribute('aria-checked', String(update.automatic));
+          control.value = update.automatic ? 'auto-disable' : 'auto-enable';
+          preference.querySelector('p').textContent = '';
+        }
+      } catch {
+        feedback.textContent = 'Impossible d’enregistrer la préférence. Réessayez.';
+      } finally {
+        savingPreference = false;
+        button.removeAttribute('aria-busy');
+      }
+    });
   }
 
   if (typeof review.showModal === 'function') {

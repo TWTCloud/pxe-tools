@@ -224,7 +224,8 @@ def main():
         assert b'role="switch" aria-checked="false"' in request(ROUTE)[1]
         code, response = request(ROUTE, {'action': 'auto'})
         assert code == 200 and json.loads(response)['phase'] == 'idle'
-        assert request(ROUTE, {'action': 'auto-enable'})[0] == 303
+        code, response = request(ROUTE, {'action': 'auto-enable'}, as_json=True)
+        assert code == 200 and json.loads(response) == {'automatic': True}
         code, response = request(ROUTE, {'action': 'auto'})
         assert code == 200 and json.loads(response)['phase'] == 'queued'
         code, response = request(ROUTE, {'action': 'check'}, as_json=True)

@@ -52,8 +52,12 @@ pub(super) fn serve(
     let mut state = State::read(&tx)?;
     match fields.as_slice() {
         [(key, value)] if key == "action" && matches!(value.as_ref(), "auto-enable" | "auto-disable") => {
-            super::onboarding::store(&tx, AUTO_CHECK, if value == "auto-enable" { "on" } else { "off" })?;
+            let automatic = value == "auto-enable";
+            super::onboarding::store(&tx, AUTO_CHECK, if automatic { "on" } else { "off" })?;
             tx.commit()?;
+            if wants_json {
+                return json_reply(StatusCode::OK, json!({ "automatic": automatic }));
+            }
         }
         [(key, value)] if key == "action" && matches!(value.as_ref(), "check" | "auto") => {
             let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
@@ -526,9 +530,7 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
 <form method="post" action="{ROUTE}" data-update-action="check">
 <input type="hidden" name="action" value="check"><button class="button--quiet"{disabled}>Vérifier les mises à jour</button></form>
 <a class="button" href="#update-review" data-update-review-open{review_hidden}>Voir la mise à jour</a>
-<form class="update-preferences" method="post" action="{ROUTE}" aria-label="Vérification automatique">
-<button class="update-switch" type="submit" role="switch" aria-checked="{automatic}" name="action" value="{auto_action}"><span aria-hidden="true"></span>Vérifier automatiquement les mises à jour</button>
-</form></footer>
+{preferences}</footer>
 <div class="update-diagnostic" data-update-diagnostic{}>
 <details><summary>Consulter le journal sur le serveur</summary>
 <pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details></div>"##,
@@ -538,7 +540,7 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
             " hidden"
         },
         review_hidden = if available { "" } else { " hidden" },
-        auto_action = if automatic { "auto-disable" } else { "auto-enable" },
+        preferences = update_preferences(automatic),
     )?;
     write!(
         html,
@@ -560,9 +562,18 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     }
     html.push_str("</section>");
     system_section(&mut html, &state.system)?;
-    review(&mut html, state, &installed, available, disabled)?;
+    review(&mut html, state, &installed, available, disabled, automatic)?;
     html.push_str("</div>");
     Ok(ui::page(ui::ConsoleSection::Updates, "Mises à jour", &html))
+}
+
+fn update_preferences(automatic: bool) -> String {
+    let action = if automatic { "auto-disable" } else { "auto-enable" };
+    format!(
+        r#"<form class="update-preferences" method="post" action="{ROUTE}" data-update-preferences>
+<button class="update-switch" type="submit" role="switch" aria-checked="{automatic}" name="action" value="{action}"><span aria-hidden="true"></span>Vérifier automatiquement les mises à jour</button>
+<p class="update-preference-feedback" role="status"></p></form>"#,
+    )
 }
 
 fn review(
@@ -571,34 +582,58 @@ fn review(
     installed: &BTreeMap<String, String>,
     available: bool,
     disabled: &str,
+    automatic: bool,
 ) -> Result<(), ErrorBox> {
+    let changes: Vec<_> = PACKAGES.into_iter()
+        .filter(|(package, _)| available && state.candidates.contains_key(*package))
+        .collect();
+    let (primary, _) = changes.first().copied().unwrap_or(PACKAGES[0]);
+    let title = if primary == apt_updates::ANSIBLE {
+        "Mise à jour du module Ansible"
+    } else {
+        "Mise à jour de PXE Tools"
+    };
+
     write!(html, r##"<dialog id="update-review" class="update-review" aria-labelledby="update-review-title">
 <header class="update-review-header">
-<h2 id="update-review-title" tabindex="-1" autofocus>Installer la mise à jour</h2>
+<h2 id="update-review-title" tabindex="-1" autofocus>{title}</h2>
+<div class="update-review-tools">
+<span class="update-review-installed" title="Version installée" data-update-review-installed>"##)?;
+    escape(html, installed.get(primary).map_or("—", String::as_str));
+    write!(html, r##"</span>
 <a class="button button--quiet update-review-close" href="#update-heading" data-update-review-close aria-label="Fermer">{}</a>
-</header>
+</div></header>
 <div class="update-review-body">
-<dl class="update-review-versions" data-update-review-list>"##,
+<div class="update-review-available">{}
+<span>Nouvelle version disponible</span><strong data-update-review-candidate>"##,
         ui::icon("M6 6l12 12M18 6L6 18"),
+        ui::icon("M12 3v12m-5-5 5 5 5-5 M4 16v4h16v-4"),
     )?;
-    if available {
-        for (package, label) in PACKAGES {
-            let Some(candidate) = state.candidates.get(package) else { continue };
-            write!(html, "<div><dt>{label}</dt><dd><span>Installée</span><strong>")?;
-            escape(html, installed.get(package).map_or("—", String::as_str));
-            html.push_str("</strong></dd><dd><span>Disponible</span><strong>");
-            escape(html, candidate);
-            html.push_str("</strong></dd></div>");
-        }
+    escape(html, state.candidates.get(primary).map_or("—", String::as_str));
+    write!(html, r#"</strong></div>
+<div class="update-review-summary">
+<p>La console peut être momentanément indisponible pendant l’installation.</p>
+<dl class="update-review-versions" data-update-review-list{}>"#,
+        if changes.len() > 1 { "" } else { " hidden" },
+    )?;
+    for (package, label) in changes.into_iter().skip(1) {
+        write!(html, "<div><dt>{label}</dt><dd><span>Installée</span><strong>")?;
+        escape(html, installed.get(package).map_or("—", String::as_str));
+        html.push_str("</strong></dd><dd><span>Disponible</span><strong>");
+        escape(html, &state.candidates[package]);
+        html.push_str("</strong></dd></div>");
     }
-    html.push_str(r#"</dl><div class="update-review-info"><p>La console peut être momentanément indisponible pendant l’installation.</p>
-<a class="update-link" data-update-notes href=""#);
+    write!(html, r#"</dl></div><div class="update-review-info">{}<p>Avant l’installation, consultez les <a data-update-notes href=""#,
+        ui::icon("M12 11v5 M12 8h.01 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0"),
+    )?;
     escape(html, &release_notes(state, installed));
-    write!(html, r##"">Consulter les notes de version</a></div>
+    write!(html, r##"">notes de version</a>.</p></div>
+{}
 </div><footer class="update-review-actions">
 <a class="button button--quiet" href="#update-heading" data-update-review-close>Annuler</a>
 <form method="post" action="{ROUTE}" data-update-action="install"{}>
 <input type="hidden" name="action" value="install"><input type="hidden" name="plan" value=""##,
+        update_preferences(automatic),
         if available { "" } else { " hidden" },
     )?;
     escape(html, &serde_json::to_string(&state.candidates)?);
