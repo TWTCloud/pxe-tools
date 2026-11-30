@@ -3261,6 +3261,12 @@ def remaining_apt_resources(root, *, source_removed=False, key_removed=False):
                  if (root / path.lstrip('/')).exists() or (root / path.lstrip('/')).is_symlink())
 
 
+def remaining_activation_links(root):
+    directory = '/etc/systemd/system/multi-user.target.wants'
+    return tuple(f'{directory}/{unit}' for unit in ('pxe-tools.target', 'pxe-tools-admin.target')
+                 if (Path(root) / directory.lstrip('/') / unit).is_symlink())
+
+
 def remaining_package_paths(root):
     """Detect payload directories dpkg could not remove because files remain."""
     root = Path(root)
@@ -4032,7 +4038,7 @@ def main(argv):
                 residual.read()
                 if residual.state['plan'].get('orphan'):
                     complete_orphan_purge(residual, subprocess.run, mounts)
-                    kept = remaining_apt_resources(Path('/')) + tuple(
+                    kept = remaining_apt_resources(Path('/')) + remaining_activation_links(Path('/')) + tuple(
                         path for path in (*ORPHAN_TREES, RESIDUAL_LOG) if os.path.lexists(path))
                     for path in kept:
                         print('Preserved for manual review:', path)
@@ -4071,7 +4077,10 @@ def main(argv):
                     raise RuntimeError('Packages are still installed; residual cleanup was not run')
                 complete_residual_purge(residual, mounts())
         print('No interrupted removal was found.' if result == 'nothing' else 'Interrupted removal resumed.')
-        return 0
+        remaining_links = remaining_activation_links(Path('/')) if packages_absent(subprocess.run) else ()
+        for path in remaining_links:
+            print('Preserved for manual review:', path)
+        return int(bool(remaining_links))
     lifecycle = load_lifecycle(Path('/'))
     ownership = load_ownership(Path('/'))
     reconciler = load_reconciler(Path('/'), subprocess.run)
@@ -4088,11 +4097,14 @@ def main(argv):
         orphan = orphan_plan(Path('/'), subprocess.run, mounts())
     outside = external_paths(lifecycle, preview['trees']) if lifecycle is not None else ()
     outside = tuple(path for path in outside if Path(path).exists() or Path(path).is_symlink())
+    preserved_links = remaining_activation_links(Path('/'))
+    if preserved_links and not packages_absent(subprocess.run):
+        preserved_links = ()
     blocked_reason = preview['blocked_reason']
     if outside and not blocked_reason:
         blocked_reason = 'Configured paths outside recognised roots require review; no package was removed'
     if blocked_reason and not orphan:
-        preserved = set(preview['preserved']) | set(outside)
+        preserved = set(preview['preserved']) | set(outside) | set(preserved_links)
         if packages_absent(subprocess.run):
             print('APT packages: already absent.')
             preserved.update(remaining_package_paths(Path('/')))
@@ -4131,7 +4143,8 @@ def main(argv):
         print('Candidate legacy residual, if confirmed:', path)
     if residual is not None:
         print('Residual plan SHA256:', residual_plan_hash(residual))
-    for path in sorted((set(preview['preserved']) | set(outside) | set(apt_preserved)) - residual_paths - orphan.keys()):
+    preserved_paths = set(preview['preserved']) | set(outside) | set(apt_preserved) | set(preserved_links)
+    for path in sorted(preserved_paths - residual_paths - orphan.keys()):
         print('Preserved for manual review:', path)
     if preview['legacy']:
         print('Legacy APT files not listed as candidates are preserved.')
@@ -4170,7 +4183,7 @@ def main(argv):
     print('APT source removed:', 'yes' if result['source_removed'] else 'no')
     print('APT key removed:', 'yes' if result['key_removed'] else 'no')
     remaining_apt = remaining_apt_resources(Path('/'))
-    remaining_package = remaining_package_paths(Path('/'))
+    remaining_package = remaining_package_paths(Path('/')) + remaining_activation_links(Path('/'))
     remaining_preserved = [p for p in result['preserved'] if Path(p).exists() or Path(p).is_symlink()]
     if remaining_preserved or outside or remaining_apt or remaining_package:
         for path in remaining_apt + remaining_package:
