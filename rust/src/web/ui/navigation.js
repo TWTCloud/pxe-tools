@@ -113,19 +113,16 @@ if (location.hash === '#suppression-modele') {
 
 (() => {
   const sidebar = document.querySelector('[data-sidebar]');
-  const toggle = sidebar?.querySelector('[data-sidebar-toggle]');
-  if (!toggle) return;
-  const footer = toggle.parentElement;
-  const label = toggle.querySelector('.sidebar-toggle-label');
+  const toggle = document.querySelector('[data-sidebar-toggle]');
+  if (!sidebar || !toggle) return;
+  const footer = sidebar.querySelector('.sidebar-footer');
   let compact = root.hasAttribute('data-sidebar-compact');
   let peek = root.hasAttribute('data-sidebar-peek');
-  let suppress = false;
 
   function apply() {
     root.toggleAttribute('data-sidebar-compact', compact);
     root.toggleAttribute('data-sidebar-peek', compact && peek);
     const text = compact ? 'Déplier le panneau' : 'Replier le panneau';
-    label.textContent = text;
     toggle.title = text;
     toggle.setAttribute('aria-label', text);
     toggle.setAttribute('aria-expanded', String(!compact || peek));
@@ -137,20 +134,18 @@ if (location.hash === '#suppression-modele') {
     document.documentElement.classList.add('sidebar-motion');
   }));
   toggle.addEventListener('click', () => {
-    suppress = sidebar.matches(':hover');
     peek = false;
     compact = !compact;
     try { localStorage.setItem(sidebarPreference, compact ? '1' : '0'); } catch { /* Apply for this page. */ }
     apply();
   });
   const openOnHover = event => {
-    if (!compact || peek || suppress || !desktop.matches || event.pointerType === 'touch'
-        || event.clientY >= footer.getBoundingClientRect().top) return;
+    if (!compact || peek || !desktop.matches || event.pointerType === 'touch'
+        || footer?.contains(event.target)) return;
     peek = true;
     apply();
   };
   function closePeek() {
-    suppress = false;
     if (!peek) return;
     peek = false;
     apply();
@@ -224,12 +219,14 @@ if (location.hash === '#suppression-modele') {
       menu.querySelector('summary').focus();
     });
     menu.addEventListener('focusout', event => {
-      if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+      const next = event.relatedTarget;
+      // A label click in the drawer may briefly focus the dialog before its radio.
+      if (next && next !== menu.closest('dialog') && !menu.contains(next)) menu.open = false;
     });
   }
   document.addEventListener('pointerdown', event => {
     for (const menu of menus) {
-      if (menu.classList.contains('profile-menu') && !menu.contains(event.target)) menu.open = false;
+      if (!menu.contains(event.target)) menu.open = false;
     }
   });
 })();

@@ -441,29 +441,26 @@ fn profile_menu(account: &Account, links: &str, drawer: bool) -> String {
         .take(2)
         .collect();
     let mut html = format!(
-        r#"<details class="{menu}"><summary class="button button--quiet"><span class="profile-avatar" aria-hidden="true">"#
+        r#"<details class="{menu}"><summary class="button button--quiet" aria-label="Menu du compte « "#
     );
+    escape(&mut html, &account.username);
+    html.push_str(r#" »"><span class="profile-avatar" aria-hidden="true">"#);
     if initials.is_empty() {
         html.push_str(&icon(PERSON));
     } else {
         escape(&mut html, &initials);
     }
-    html.push_str(r#"</span><span class="profile-name">"#);
+    html.push_str(r#"</span><span class="profile-identity"><span class="profile-name" title=""#);
     escape(&mut html, &account.username);
-    html.push_str("</span>");
-    if drawer {
-        html.push_str(&icon(CHEVRON));
-    }
+    html.push_str(r#"">"#);
+    escape(&mut html, &account.username);
+    html.push_str(if account.admin {
+        r#"</span><small class="profile-role">Administrateur</small></span>"#
+    } else {
+        r#"</span><small class="profile-role">Accès personnalisé</small></span>"#
+    });
+    html.push_str(&icon(CHEVRON));
     write!(html, r#"</summary><div class="{options}">"#).expect("write to String");
-    if !drawer {
-        html.push_str(r#"<p class="profile-account">"#);
-        escape(&mut html, &account.username);
-        html.push_str(if account.admin {
-            "<small>Administrateur</small></p>"
-        } else {
-            "<small>Accès personnalisé</small></p>"
-        });
-    }
     html.push_str(links);
     html.push_str(&appearance(drawer));
     if !account.is_external() {
@@ -579,9 +576,9 @@ pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
 
 fn console(section: ConsoleSection, title: &str, content: &str, script: &PageScript) -> Reply {
     let brand = brand();
-    let (mask, actions, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
+    let (mask, notices, profile, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
         context.as_ref().map_or_else(
-            || (u16::MAX, String::new(), String::new()),
+            || (u16::MAX, String::new(), String::new(), String::new()),
             |nav| {
                 let notices = super::notifications::available_to(&nav.account)
                     .then(|| notification_menu(&nav.account))
@@ -589,12 +586,16 @@ fn console(section: ConsoleSection, title: &str, content: &str, script: &PageScr
                 let links = profile_links(&nav.account, section);
                 let profile = profile_menu(&nav.account, &links, false);
                 let drawer = profile_menu(&nav.account, &links, true);
-                (nav.mask, format!("{notices}{profile}"), drawer)
+                (nav.mask, notices, profile, drawer)
             },
         )
     });
     let show = |section: ConsoleSection| section.bit() & mask != 0;
-    let home = visible_home(show);
+    let home = if show(ConsoleSection::Overview) {
+        "/overview"
+    } else {
+        visible_home(show)
+    };
     let mut navigation = String::new();
     for (group, links) in NAVIGATION {
         if !links.iter().any(|(_, _, item, _)| show(*item)) {
@@ -644,18 +645,24 @@ fn console(section: ConsoleSection, title: &str, content: &str, script: &PageScr
         }
         navigation.push_str("</div></details>");
     }
+    let footer = if profile.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<footer class="sidebar-footer">{profile}</footer>"#)
+    };
     let mut layout = format!(
         r##"<a class="skip-link" href="#main">Aller au contenu</a>
 <div class="workspace"><aside class="sidebar" data-sidebar>
 <a class="brand-link" href="{home}" aria-label="PXE Tools">{brand}</a>
 <nav class="rail" id="desktop-navigation" aria-label="Navigation principale">{navigation}</nav>
-<footer class="sidebar-footer"><button type="button" class="button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}<span class="sidebar-toggle-label">Replier le panneau</span></button></footer>
+{footer}
 </aside><div class="console-body">
-<header class="masthead"><a class="brand-link" href="{home}">{brand}</a><span class="masthead-label">Console d’administration</span>
-<div class="masthead-actions">{actions}<button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button></div></header>
+<header class="masthead"><a class="brand-link" href="{home}">{brand}</a>
+<span class="masthead-label">Console d’administration</span>
+<div class="masthead-actions"><button type="button" class="button button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}</button>{notices}<button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button></div></header>
 <dialog id="mobile-navigation" class="mobile-drawer" aria-label="Navigation PXE Tools">
-<div class="drawer-body"><div class="drawer-header">{brand}<form method="dialog"><button type="submit" class="button button--quiet drawer-close" aria-label="Fermer le menu" autofocus>{}</button></form></div>
-{drawer_profile}<nav class="rail" aria-label="Navigation principale">{navigation}</nav></div></dialog>
+<div class="drawer-body"><div class="drawer-header"><a class="brand-link" href="{home}">{brand}</a><form method="dialog"><button type="submit" class="button button--quiet drawer-close" aria-label="Fermer le menu" autofocus>{}</button></form></div>
+<nav class="rail" aria-label="Navigation principale">{navigation}</nav>{drawer_profile}</div></dialog>
 <main id="main" class="console-main" tabindex="-1"><h1>"##,
         icon(SIDEBAR),
         icon(MENU),
