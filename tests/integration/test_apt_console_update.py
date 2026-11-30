@@ -282,7 +282,9 @@ def main():
     code, page = request(ROUTE)
     assert code == 200 and target.encode() in page and b'Installer la mise' in page
     assert b'data-update-action="install"' in page and b'type="checkbox"' not in page
-    assert b'data-update-review-open>' in page and b'data-update-review-list>' in page
+    assert b'data-update-review-open>' in page
+    assert b'data-update-review-candidate>' + target.encode() + b'</strong>' in page
+    assert b'data-update-review-list hidden>' in page
     success, body = request(ROUTE + '/status')
     status = json.loads(body)
     assert success == 200 and status['installed']['pxe-tools'] == current
