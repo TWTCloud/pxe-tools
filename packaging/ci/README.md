@@ -118,7 +118,7 @@ s'applique aussi à chaque futur paquet, et le nombre d'assets conservés est
 limité par l'offre Cloudflare.
 
 La release GitHub accepte au maximum 1 000 assets et chaque snapshot est limité
-à 512 Mio (archive et contenu extrait) par le vérificateur. Le workflow bloque
+à 1 Gio (archive et contenu extrait) par le vérificateur. Le workflow bloque
 à 950 assets. Avant ce seuil, créer une nouvelle release publique nommée
 `apt-snapshots-<identifiant>`, y copier le dernier asset de snapshot **exact**,
 vérifier son SHA-256 et sa correspondance avec `InRelease` public, puis modifier
