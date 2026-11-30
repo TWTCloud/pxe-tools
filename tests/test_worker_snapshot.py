@@ -51,6 +51,24 @@ class RecoveryTests(unittest.TestCase):
                         with self.assertRaises(ValueError): module.recover(target, False)
                         self.assertFalse(target.exists())
 
+    def test_release_snapshot_can_exceed_the_former_size_limit(self):
+        metadata = {'tag_name': 'apt-snapshots', 'draft': False, 'id': 123}
+        result = subprocess.CompletedProcess([], 0, json.dumps(metadata).encode())
+        for size, reason in (
+            (549_088_637, 'snapshot download size mismatch'),
+            (1024 ** 3 + 1, 'snapshot asset size is invalid'),
+        ):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
+                assets = [{'name': 'snapshot-1-1.tar.gz', 'id': 42, 'size': size}]
+                with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'example/project'}), \
+                     patch.object(module.subprocess, 'run', return_value=result), \
+                     patch.object(module, 'live_release', return_value=b'signed release'), \
+                     patch.object(module, 'gh',
+                                  side_effect=[json.dumps([assets]).encode(), b'partial archive']) as gh:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        module.recover(Path(directory) / 'previous', False)
+                    self.assertEqual(gh.call_count, 2 if size <= 1024 ** 3 else 1)
+
     def test_stale_live_release_cannot_select_an_older_snapshot(self):
         older = archive(content=b'old release')
         newer = archive(content=b'new release')
