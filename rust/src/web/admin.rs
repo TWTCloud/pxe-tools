@@ -13,7 +13,7 @@ use crate::{configured_database, connect};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hyper::{
     body::Bytes,
-    header::{ACCEPT, AUTHORIZATION, LOCATION, WWW_AUTHENTICATE},
+    header::{ACCEPT, AUTHORIZATION, WWW_AUTHENTICATE},
     http::request::Parts,
     Response, StatusCode,
 };
@@ -48,6 +48,7 @@ pub(super) fn device_status_label(status: &str) -> &str {
 }
 
 pub(super) enum Action {
+    Home,
     Devices,
     Overview(
         Option<Ipv4Addr>,
@@ -152,7 +153,7 @@ impl Action {
             | Self::Certificates(..)
             | Self::Acme(..)
             | Self::Users(..) => Admin,
-            Self::Tokens(..) | Self::Profile(_) | Self::Notifications => return None,
+            Self::Home | Self::Tokens(..) | Self::Profile(_) | Self::Notifications => return None,
         })
     }
 }
@@ -271,7 +272,7 @@ impl Console {
                 return Some(unauthorized());
             }
             let account = access::account(&db, &username, false).ok()??;
-            let next = if matches!(next.as_str(), "/admin/" | "/admin/inventaire") && !account.allows(Permission::DevicesRead) {
+            let next = if next == "/admin/inventaire" && !account.allows(Permission::DevicesRead) {
                 ui::home(&account)
             } else if !account.admin || crate::setting(&db, "wizard_completed").ok()? == "1" {
                 &next
@@ -319,13 +320,6 @@ impl Console {
         config: &Path,
         action: Action,
     ) -> Reply {
-        if request.uri.path() == "/admin/" {
-            return Response::builder()
-                .status(StatusCode::FOUND)
-                .header(LOCATION, "/admin/inventaire")
-                .body(bytes(""))
-                .expect("valid admin redirect");
-        }
         let identity = match std::env::var("AUTH_MODE").unwrap_or_default().as_str() {
             "" | "local" => {
                 let token = sessions::token(&request.headers);
@@ -435,6 +429,9 @@ impl Console {
                         response
                     });
                 }
+                if matches!(action, Action::Home) {
+                    return Some(super::setup::redirect(StatusCode::FOUND, ui::home(&account)));
+                }
                 if let Action::Users(form) = &action {
                     return access::users(&db, &db_path, &account, form.as_deref()).ok();
                 }
@@ -490,7 +487,7 @@ impl Console {
                     return view.serve(&db, &db_path, &path, &query, page, catalog).ok();
                 }
                 if let Action::Jobs(view) = &action {
-                    return view.serve(&db, &db_path, page).ok();
+                    return view.serve(&db, &db_path, page, &query, &account).ok();
                 }
                 if let Action::WindowsTarget(id, editions, client, form) = &action {
                     return super::devices::windows::serve(&db, &db_path, *id, editions, *client, form.as_deref()).ok();

@@ -802,10 +802,14 @@ def verify_job_console(client, database, authorization):
     assert client.request('/api/init-job-status?job_type=bootstrap:restart_dnsmasq')[0] == 401
     page = client.request('/jobs', authorization=authorization)
     assert page[0] == 200 and endpoint.encode() in page[2]
-    assert b'jobs-table' in page[2] and b'Activation du r' in page[2] and b'Application r' in page[2]
-    assert b'status-badge--active' in page[2]
-    page = client.request(endpoint, authorization=authorization)
+    assert b'jobs-board--split' in page[2] and b'Activation du r' in page[2] and b'Application r' in page[2]
+    assert b'status-badge--active' in page[2] and b'&lt;fixture-log&gt;' in page[2]
+    assert f'href="{endpoint}" aria-current="true"'.encode() in page[2]
+    running = client.request('/jobs?status=running', authorization=authorization)[2]
+    assert f'href="{endpoint}?status=running" aria-current="true"'.encode() in running
+    page = client.request(endpoint+'?status=running', authorization=authorization)
     assert page[0] == 200 and b'&lt;fixture-log&gt;' in page[2]
+    assert b'data-job-open' in page[2] and b'href="/jobs?status=running">Retour' in page[2]
     poll = client.request(endpoint+'/poll', authorization=authorization)
     assert poll[0] == 200 and b'30 %' in poll[2]
     status = client.request(endpoint+'/status', authorization=authorization)

@@ -658,12 +658,12 @@ def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template,
         raise RuntimeError('Expected the root redirect to the HTTPS console')
     if not request(pxe_url+'/admin/inventaire').startswith('HTTP/1.1 404 '):
         raise RuntimeError('The admin console should require HTTPS')
-    redirect=request(tls_url+'/admin/')
-    if not redirect.startswith('HTTP/1.1 302 ') or 'location: /admin/inventaire' not in redirect.lower():
-        raise RuntimeError('Expected the canonical devices URL')
+    login=('--user','fixture-admin:fixture-login-password')
+    redirect=request(tls_url+'/admin/',*login)
+    if not redirect.startswith('HTTP/1.1 302 ') or 'location: /overview' not in redirect.lower():
+        raise RuntimeError('Expected the signed-in administrator to land on the overview')
     if not request(tls_url+'/admin/inventaire').startswith('HTTP/1.1 401 '):
         raise RuntimeError('Expected the devices list to require authentication')
-    login=('--user','fixture-admin:fixture-login-password')
     devices=request(tls_url+'/admin/inventaire',*login)
     if not devices.startswith('HTTP/1.1 200 ') or '<h1>Inventaire</h1>' not in devices:
         raise RuntimeError('The Rust console did not display the stable inventory title')
