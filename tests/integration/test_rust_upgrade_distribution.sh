@@ -221,6 +221,11 @@ if [[ "$variant" == apt ]]; then
         systemctl start dbus.socket
         systemctl is-active --quiet dbus.socket
         printf 'keep outside the PXE instance\n' > /var/tmp/unrelated-data
+        wants=/etc/systemd/system/multi-user.target.wants
+        systemctl enable pxe-tools.target pxe-tools-admin.target
+        for unit in pxe-tools.target pxe-tools-admin.target; do
+            test -L "$wants/$unit"
+        done
         args=(--allow-legacy --purge-residuals)
         python3 ./pxe-uninstall-test.py --dry-run "${args[@]}" > pxe-removal-plan
         residual=$(awk '/^Residual plan SHA256: / { print $4 }' pxe-removal-plan)
@@ -269,7 +274,17 @@ if [[ "$variant" == apt ]]; then
             test ! -e "$path"
         done
         test ! -L /etc/systemd/system/pxe-tools-apt-update.service
+        for unit in pxe-tools.target pxe-tools-admin.target; do
+            test ! -L "$wants/$unit"
+        done
         test "$(cat /var/tmp/unrelated-data)" = 'keep outside the PXE instance'
+
+        # An older package may already have left a dangling link behind.
+        leftover="$wants/pxe-tools.target"
+        ln -s /usr/lib/systemd/system/pxe-tools.target "$leftover"
+        python3 ./pxe-uninstall-test.py --dry-run > pxe-leftover.log
+        grep -Fxq "Preserved for manual review: $leftover" pxe-leftover.log
+        test -L "$leftover"
 APT_PURGE
     printf 'Rust APT uninstall completed with real systemd and dpkg.\n'
 fi

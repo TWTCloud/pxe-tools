@@ -589,3 +589,36 @@ if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86
         exec python3 -
     ' < tests/integration/test_alpine_service_boot.py
 fi
+
+if [[ "$variant" == apt ]]; then
+    docker exec -i "$container" bash -es <<'DIRECT_APT_PURGE'
+        set -euo pipefail
+        wants=/etc/systemd/system/multi-user.target.wants
+        systemctl enable pxe-tools.target pxe-tools-admin.target
+        for unit in pxe-tools.target pxe-tools-admin.target; do
+            test -L "$wants/$unit"
+        done
+        ln -s /var/tmp/other-test.service "$wants/other-test.service"
+        # The optional module requires the worker to be stopped before dpkg removes it.
+        systemctl stop pxe-tools-worker.service
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y pxe-tools-ansible pxe-tools
+        for unit in pxe-tools.target pxe-tools-admin.target; do
+            test ! -L "$wants/$unit"
+        done
+        test "$(readlink "$wants/other-test.service")" = /var/tmp/other-test.service
+        test -s /var/lib/pxe-tools/pxe-tools.sqlite
+
+        # Run the same maintainer script against an offline root, including
+        # a historical relative link and an administrator's replacement.
+        fixture=$(mktemp -d)
+        dpkg-deb --control /var/tmp/pxe-tools.deb "$fixture/control"
+        offline="$fixture/root$wants"
+        mkdir -p "$offline"
+        ln -s ../../../../lib/systemd/system/pxe-tools.target "$offline/pxe-tools.target"
+        ln -s /etc/systemd/system/custom-admin.target "$offline/pxe-tools-admin.target"
+        DPKG_ROOT="$fixture/root" bash "$fixture/control/postrm" purge
+        test ! -L "$offline/pxe-tools.target"
+        test "$(readlink "$offline/pxe-tools-admin.target")" = /etc/systemd/system/custom-admin.target
+        printf 'Direct APT purge removed the PXE activation links and preserved instance data.\n'
+DIRECT_APT_PURGE
+fi

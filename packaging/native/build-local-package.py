@@ -77,7 +77,6 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
         if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
     done
-    systemctl disable pxe-tools.target pxe-tools-admin.target >/dev/null 2>&1 || true
 fi
 '''
 POSTINST = '''#!/bin/sh
@@ -131,7 +130,60 @@ fi
 '''
 POSTRM = '''#!/bin/sh
 set -eu
-if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    # The unit files are already gone. Remove the exact activation links even
+    # when there is no running systemd or the uninstaller has masked the units.
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "${DPKG_ROOT:-/}" <<'PXE_ACTIVATION_LINKS'
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import stat
+import sys
+
+root = Path(sys.argv[1])
+parts = ('etc', 'systemd', 'system', 'multi-user.target.wants')
+directory = '/' + '/'.join(parts)
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+try:
+    with ExitStack() as opened:
+        parent = os.open(root, flags)
+        opened.callback(os.close, parent)
+        for part in parts:
+            parent = os.open(part, flags, dir_fd=parent)
+            opened.callback(os.close, parent)
+            info = os.fstat(parent)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise OSError('untrusted activation directory')
+
+        for unit in ('pxe-tools.target', 'pxe-tools-admin.target'):
+            try:
+                info = os.stat(unit, dir_fd=parent, follow_symlinks=False)
+                if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
+                    continue
+                target = os.readlink(unit, dir_fd=parent)
+                for base in ('/usr/lib/systemd/system', '/lib/systemd/system'):
+                    destination = f'{base}/{unit}'
+                    if target in (destination, '../../../..' + destination):
+                        if not os.path.lexists(root / destination.lstrip('/')):
+                            os.unlink(unit, dir_fd=parent)
+                        break
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f'PXE Tools: cannot clean {directory}/{unit}: {error}', file=sys.stderr)
+except FileNotFoundError:
+    pass
+except OSError as error:
+    print(f'PXE Tools: cannot inspect {directory}: {error}', file=sys.stderr)
+PXE_ACTIVATION_LINKS
+    else
+        echo 'PXE Tools: Python is unavailable. Check the PXE activation links in /etc/systemd/system/multi-user.target.wants.' >&2
+    fi
+fi
+if [ "${DPKG_ROOT:-/}" = / ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
 if [ "$1" = abort-upgrade ] && [ -d /run/systemd/system ]; then
     python3 - abort <<'PXE_UPGRADE_LIFECYCLE'
 @@PXE_UPGRADE_LIFECYCLE@@
