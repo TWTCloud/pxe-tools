@@ -23,6 +23,22 @@ pub(crate) struct State {
     pub reboot_boot_id: String,
     pub reboot_requested_at: i64,
     pub blockers: Vec<BlockerRef>,
+    pub system: SystemUpdates,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct SystemUpdates {
+    pub name: String,
+    pub packages: Option<Vec<SystemPackage>>,
+    pub debian_available: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct SystemPackage {
+    pub name: String,
+    pub installed: String,
+    pub candidate: String,
 }
 
 #[derive(Deserialize, Serialize)]

@@ -278,6 +278,11 @@ ANSIBLE_ONBOARDING
     fi
     docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"
     docker exec "$container" python3 /var/tmp/test_apt_console_update.py "${PXE_TEST_APT_VERSION:-0.1.0~guided1}"
+    docker exec "$container" bash -ec '
+        page=$(curl -kfsS --max-time 8 --user setup-fixture:fixture-only-password https://127.0.0.1/settings/updates)
+        [[ "$page" == *"Système du serveur"* && "$page" == *"Debian "* ]]
+        [[ "$page" == *"data-update-system-packages"* && "$page" == *"data-update-system-name"* ]]
+    '
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
         set -euo pipefail
         systemctl stop pxe-tools-worker.service
