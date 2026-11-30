@@ -599,6 +599,8 @@ if [[ "$variant" == apt ]]; then
             test -L "$wants/$unit"
         done
         ln -s /var/tmp/other-test.service "$wants/other-test.service"
+        # The optional module requires the worker to be stopped before dpkg removes it.
+        systemctl stop pxe-tools-worker.service
         DEBIAN_FRONTEND=noninteractive apt-get purge -y pxe-tools-ansible pxe-tools
         for unit in pxe-tools.target pxe-tools-admin.target; do
             test ! -L "$wants/$unit"
