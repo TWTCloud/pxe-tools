@@ -144,12 +144,9 @@ pub(super) fn wizard_with_setup_code(
         ),
     };
     let content = format!(
-        r#"<form class="form-stack" method="post" action="/init/code">
-<div class="wizard-grid">
-<div class="form-stack">
-<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
+        r#"<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
+<form class="form-stack" method="post" action="/init/code">
 {fields}
-</div>
 <aside class="setup-help" aria-labelledby="setup-help-title">
 <h2 id="setup-help-title">Où trouver le code ?</h2>
 <p id="setup-command-help">Exécutez cette commande dans un terminal {terminal}, puis saisissez le code affiché.</p>
@@ -158,7 +155,7 @@ pub(super) fn wizard_with_setup_code(
 <button id="copy-setup-command" class="button--quiet" type="button" aria-label="Copier la commande" hidden>Copier</button>
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
-</aside></div>
+</aside>
 <div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>"#
     );
     wizard_document(
@@ -222,7 +219,7 @@ fn wizard_document(
 ) -> Reply {
     let size = match step {
         Some(WizardStep::Network | WizardStep::Options) => r#" data-wizard-layout="wide""#,
-        Some(WizardStep::Account | WizardStep::Code) => r#" data-wizard-layout="split""#,
+        Some(WizardStep::Account) => r#" data-wizard-layout="split""#,
         _ => "",
     };
     let mut layout = format!(
