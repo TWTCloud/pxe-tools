@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    admin, ansible_settings, onboarding, plain,
+    access::{self, Account},
+    admin, ansible_settings, onboarding, plain, sessions,
     setup::redirect,
     ui::{page, ConsoleSection},
     updates, ErrorBox, Reply,
@@ -85,7 +86,8 @@ impl Route {
         db_path: &Path,
         form: Option<Bytes>,
         wants_json: bool,
-        account: &super::access::Account,
+        account: &Account,
+        query: &str,
     ) -> Result<Reply, ErrorBox> {
         if matches!(self, Self::Updates | Self::UpdateStatus) {
             return updates::serve(
@@ -118,7 +120,13 @@ impl Route {
         }
         let Some(form) = form else {
             return match self {
-                Self::General => self.general(db, can_logs, account.admin),
+                Self::General => {
+                    let saved = form_urlencoded::parse(query.as_bytes())
+                        .any(|(key, value)| key == "session" && value == "updated");
+                    self.general(
+                        db, can_logs, account, saved.then_some((StatusCode::OK, "Délai enregistré.")),
+                    )
+                }
                 Self::Network => self.network(db, None),
                 Self::Ipxe => self.ipxe(db, can_logs),
                 _ => Ok(plain(
@@ -148,11 +156,31 @@ impl Route {
                 let [(key, value)] = input.as_slice() else {
                     return Ok(invalid());
                 };
-                if key != "discovery_boot_proto" || !matches!(value.as_ref(), "http" | "tftp") {
-                    return Ok(invalid());
+                match key.as_ref() {
+                    "discovery_boot_proto" if matches!(value.as_ref(), "http" | "tftp") => {
+                        super::onboarding::store(&tx, key, value)?;
+                        "/settings"
+                    }
+                    sessions::IDLE_KEY => {
+                        if !account.admin || account.is_external() {
+                            return Ok(access::denied());
+                        }
+                        let Some(minutes) = sessions::parse_idle_minutes(value) else {
+                            return self.general(
+                                &tx,
+                                can_logs,
+                                account,
+                                Some((
+                                    StatusCode::UNPROCESSABLE_ENTITY,
+                                    "Choisissez un nombre entier de minutes compris entre 1 et 480.",
+                                )),
+                            );
+                        };
+                        super::onboarding::store(&tx, key, &minutes.to_string())?;
+                        "/settings?session=updated#console-sessions"
+                    }
+                    _ => return Ok(invalid()),
                 }
-                super::onboarding::store(&tx, key, value)?;
-                "/settings"
             }
             Self::Network => {
                 let rejected =
@@ -292,7 +320,13 @@ impl Route {
         Ok(response)
     }
 
-    fn general(self, db: &Connection, can_logs: bool, can_maintain: bool) -> Result<Reply, ErrorBox> {
+    fn general(
+        self,
+        db: &Connection,
+        can_logs: bool,
+        account: &Account,
+        session_feedback: Option<(StatusCode, &str)>,
+    ) -> Result<Reply, ErrorBox> {
         let mut html = String::from(
             r#"<div class="panel-grid">
 <div class="panel-stack">
@@ -330,7 +364,7 @@ impl Route {
         html.push_str(r#"<div class="form-actions"><button>Enregistrer les DNS</button></div></form></section></div>
 <div class="panel-stack">
 <section class="panel pxe-maintenance"><h2>Configuration PXE</h2>"#);
-        if can_maintain {
+        if account.admin {
             html.push_str(r#"<div class="pxe-maintenance-actions">
 <form method="post" action="/settings/apply-config"><button>Appliquer la configuration</button></form>
 <form method="post" action="/settings/rebuild-grub"><button class="button--quiet">Reconstruire GRUB</button></form>
@@ -342,10 +376,35 @@ impl Route {
         }
         add_jobs(&mut html, db, CONFIGURATION_JOB_IDS, CONFIGURATION_TASKS, can_logs)?;
         html.push_str("</section></div></div>");
-        if can_maintain {
+        if account.admin && !account.is_external() {
+            html.push_str(r#"<section class="panel panel--form console-session-settings" id="console-sessions" aria-labelledby="console-sessions-title">
+<h2 id="console-sessions-title">Sessions de la console</h2>"#);
+            if let Some((status, message)) = session_feedback {
+                html.push_str(if status == StatusCode::OK {
+                    r#"<p class="profile-feedback" role="status">"#
+                } else {
+                    r#"<p class="profile-feedback profile-feedback--error" role="alert">"#
+                });
+                admin::escape(&mut html, message);
+                html.push_str("</p>");
+            }
+            let value = sessions::idle_minutes(db)?;
+            let max = sessions::MAX_MINUTES;
+            let field = sessions::IDLE_KEY;
+            html.push_str(&format!(r#"<form class="form-stack" method="post" action="/settings#console-sessions">
+<div class="field"><label for="session-idle-minutes">Délai d’inactivité (minutes)</label>
+<input id="session-idle-minutes" name="{field}" type="number" inputmode="numeric" min="1" max="{max}" value="{value}" aria-describedby="session-idle-help" required>
+<small id="session-idle-help">De 1 à {max} minutes. Le délai s’applique aux comptes locaux à leur prochaine connexion. Une session dure au plus 8 heures.</small></div>
+<div class="form-actions"><button>Enregistrer le délai</button></div></form></section>"#));
+        }
+        if account.admin {
             html.push_str(RESET_CONTROLS);
         }
-        Ok(page(ConsoleSection::Settings, "Paramètres PXE", &html))
+        let mut reply = page(ConsoleSection::Settings, "Paramètres PXE", &html);
+        if let Some((status, _)) = session_feedback {
+            *reply.status_mut() = status;
+        }
+        Ok(reply)
     }
 
     fn ipxe(self, db: &Connection, can_logs: bool) -> Result<Reply, ErrorBox> {

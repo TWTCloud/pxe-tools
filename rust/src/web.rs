@@ -576,7 +576,8 @@ async fn dispatch(
         if !testing_port {
             return plain(StatusCode::GONE, "Ce port de console a été fermé.\n");
         }
-        if !matches!(path, console_port::ROUTE | "/login") && !path.starts_with("/console-assets/")
+        if !matches!(path, console_port::ROUTE | sessions::ROUTE | "/login")
+            && !path.starts_with("/console-assets/")
         {
             return setup::redirect(StatusCode::SEE_OTHER, console_port::ROUTE);
         }
@@ -808,17 +809,30 @@ async fn dispatch(
         };
         return site.admin.serve(&parts, peer, &site.database, action).await;
     }
-    if path == notifications::ROUTE {
+    if matches!(path, notifications::ROUTE | sessions::ROUTE) {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
-        if !readable {
+        let session = path == sessions::ROUTE;
+        if !readable && !(session && parts.method == Method::POST) {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
         }
-        return site
-            .admin
-            .serve(&parts, peer, &site.database, admin::Action::Notifications)
-            .await;
+        if !readable {
+            let valid_origin = if listener.port() == https_port {
+                admin_origin(&parts.headers, peer, site)
+            } else {
+                admin_origin_on(&parts.headers, HOST.as_str(), site, Some(listener.port()))
+            };
+            if !valid_origin {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+        }
+        let action = if session {
+            admin::Action::Session
+        } else {
+            admin::Action::Notifications
+        };
+        return site.admin.serve(&parts, peer, &site.database, action).await;
     }
     if matches!(path, "/admin/" | "/admin/inventaire" | fleet::FRAGMENT) && readable {
         if !secure {

@@ -1860,6 +1860,12 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .settings-reset-list :is(h3, p) { margin: 0; }
 .settings-reset-list h3 { font-size: 1rem; }
 .settings-reset-list p { margin-block-start: var(--space-1); color: var(--muted); font-size: .9375rem; }
+.console-session-settings {
+  margin-block-start: var(--space-5);
+  scroll-margin-block-start: calc(var(--header-height) + var(--space-4));
+}
+.console-session-settings .profile-feedback { margin-block-end: var(--space-4); }
+#session-idle-minutes { width: 8rem; }
 #factory-reset-dialog :is([data-reset-confirmation], .account-dialog-actions)[hidden] { display: none; }
 .reset-progress > p { margin: 0; }
 .reset-progress > p + p { margin-block-start: var(--space-2); }
@@ -2048,6 +2054,7 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet,
   color: var(--danger);
   font-size: .9rem;
 }
+.auth-content .notice--session { border-color: var(--line); background: var(--blue-pale); color: var(--info-ink); }
 
 @media (max-width: 920px) {
   .masthead {

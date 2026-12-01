@@ -170,7 +170,7 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
         assert result[:2] == (303, expected), result
         cookie = headers['set-cookie']
         assert all(attribute in cookie for attribute in ('; Path=/', '; Secure', '; HttpOnly',
-                                                         '; SameSite=Strict', '; Max-Age=28800'))
+                                                         '; SameSite=Strict', '; Max-Age=86400'))
         assert cookie.startswith('__Host-pxe-session=')
         return {**browser, 'Cookie': cookie.partition(';')[0]}
 
@@ -203,6 +203,83 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     assert 'Max-Age=0' in headers['set-cookie']
     assert client.request('/admin/inventaire', extra_headers=active)[0] == 302
     print('Rust browser login, secure session, origin checks, token rotation and logout verified', flush=True)
+
+
+def verify_session_idle(client, database, authorization, directory):
+    endpoint = '/admin/session'
+    navigation = {'Accept': 'text/html', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-User': '?1'}
+    background = {'X-PXE-Console-Request': '1'}
+    setting = 'session_idle_minutes'
+    username, password = authorization.split(':', 1)
+
+    def sign_in():
+        response_headers = {}
+        assert client.request('/login', form={'username': username, 'password': password},
+                              response_headers=response_headers)[0] == 303
+        cookie = response_headers['set-cookie'].partition(';')[0]
+        token = cookie.split('=', 1)[1]
+        stored = directory/('rust-' + sha256(token.encode()).hexdigest())
+        return {'Cookie': cookie}, stored
+
+    def age(file, seconds):
+        then = time.time() - seconds
+        os.utime(file, (then, then))
+
+    previous, previous_file = sign_in()
+    assert json.loads(previous_file.read_text())['idle_minutes'] == 480
+    assert client.request('/settings', form={setting: '1'})[0] == 401
+    for value in ('0', '481', '1.5'):
+        invalid = client.request('/settings', authorization=authorization, form={setting: value})
+        assert invalid[0] == 422 and 'Choisissez un nombre entier'.encode() in invalid[2]
+    saved = client.request('/settings', authorization=authorization, form={setting: '1'})
+    assert saved[:2] == (303, '/settings?session=updated#console-sessions')
+    assert 'Délai enregistré.'.encode() in client.request(saved[1].split('#')[0], authorization=authorization)[2]
+    age(previous_file, 62)
+    assert client.request(endpoint, extra_headers={**previous, **background})[0] == 200
+    active, stored = sign_in()
+    try:
+        assert json.loads(stored.read_text())['idle_minutes'] == 1
+        assert client.request(endpoint, secure=False, extra_headers=active)[0] == 404
+        assert client.request(endpoint, authorization=authorization)[0] == 403
+        age(stored, 35)
+        stamp = stored.stat().st_mtime_ns
+        assert client.request(endpoint, extra_headers={**active, **background})[0] == 200
+        assert client.request('/admin/notifications', extra_headers={**active, **background})[0] == 200
+        assert client.request(endpoint, form={}, origin='https://outside.example',
+                              extra_headers={**active, **background})[0] == 403
+        assert stored.stat().st_mtime_ns == stamp
+        assert client.request(endpoint, form={}, extra_headers={**active, **background})[0] == 200
+        assert stored.stat().st_mtime_ns > stamp
+        age(stored, 35)
+        stamp = stored.stat().st_mtime_ns
+        assert client.request('/admin/inventaire', extra_headers={**active, **navigation})[0] == 200
+        assert stored.stat().st_mtime_ns > stamp
+
+        age(stored, 65)
+        headers = {}
+        assert client.request(endpoint, form={}, extra_headers={**active, **background},
+                              response_headers=headers)[0] == 401
+        assert headers['x-pxe-session-ended'] == 'idle' and 'www-authenticate' not in headers
+        target = '/admin/inventaire?page=2'
+        result = client.request(target, extra_headers={**active, **navigation})
+        assert result[:2] == (302, '/login?' + urlencode({'next': target, 'reason': 'idle'}))
+        assert 'déconnecté après une période d’inactivité'.encode() in client.request(result[1])[2]
+        assert client.request('/admin/profile', form={}, extra_headers={**active, **navigation})[:2] == (
+            303, '/login?reason=idle')
+        # Older session files still enforce the original absolute limit and can explain why.
+        original = json.loads(previous_file.read_text())
+        original.pop('idle_minutes')
+        original['expires'] = int(time.time()) - 1
+        previous_file.write_text(json.dumps(original))
+        headers = {}
+        assert client.request(endpoint, extra_headers={**previous, **background},
+                              response_headers=headers)[0] == 401
+        assert headers['x-pxe-session-ended'] == 'expired'
+        assert 'durée maximale'.encode() in client.request('/login?reason=expired')[2]
+    finally:
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('DELETE FROM settings WHERE key=?', (setting,))
+    print('Rust idle and absolute session expiry, activity and protected setting verified', flush=True)
 
 
 class ConfirmationInputs(HTMLParser):
@@ -3099,6 +3176,7 @@ def local(binary):
         verify_browser_login(client, database, authorization, first_run=True)
         verify_configuration(client, database, authorization, packaged=False)
         verify_browser_login(client, database, authorization)
+        verify_session_idle(client, database, authorization, sessions)
         verify_private_acme(client, credentials, authorization, root)
         imported = root/'imported'
         imported.mkdir()

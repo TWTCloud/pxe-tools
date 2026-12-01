@@ -53,8 +53,13 @@ static RESET_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(format!("{THEME_SCRIPT}\n{RESET_PROGRESS_SCRIPT}"), true)
 });
 static NETWORK_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
-    PageScript::with_source(format!("{THEME_SCRIPT}\n{NETWORK_FORM_SCRIPT}"), false)
+    PageScript::with_source(
+        format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NETWORK_FORM_SCRIPT}"),
+        true,
+    )
 });
+static CONFIRMATION_SCRIPT: LazyLock<PageScript> =
+    LazyLock::new(|| PageScript::with_source(format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}"), true));
 
 struct PageScript {
     source: String,
@@ -120,6 +125,7 @@ pub(super) fn wizard(
     let script = match step {
         Some(WizardStep::Network) => Some(&*NETWORK_SCRIPT),
         Some(WizardStep::Options) => Some(&*OPTIONS_SCRIPT),
+        Some(WizardStep::Confirmation) => Some(&*CONFIRMATION_SCRIPT),
         _ => None,
     };
     wizard_document(step, title, content, status, script)
@@ -433,6 +439,7 @@ fn navigation_destinations() -> impl Iterator<Item = (&'static str, ConsoleSecti
 struct Navigation {
     mask: u16,
     account: Account,
+    session_remaining: Option<i64>,
 }
 
 thread_local! {
@@ -449,13 +456,14 @@ impl Drop for NavigationGuard {
     }
 }
 
-pub(super) fn navigation_for(account: &Account) -> NavigationGuard {
+pub(super) fn navigation_for(account: &Account, session_remaining: Option<i64>) -> NavigationGuard {
     let mask = navigation_destinations()
         .filter(|(_, section)| section.visible_to(account))
         .fold(0, |mask, (_, section)| mask | section.bit());
     NavigationGuard(NAVIGATION_CONTEXT.replace(Some(Navigation {
         mask,
         account: account.clone(),
+        session_remaining,
     })))
 }
 
@@ -779,11 +787,17 @@ fn document(
     let style_version = STYLE_VERSION.as_str();
     let script = script.unwrap_or(&GUEST_SCRIPT);
     let source = &script.source;
+    let remaining = NAVIGATION_CONTEXT.with_borrow(|context| {
+        context.as_ref().and_then(|nav| nav.session_remaining)
+    });
+    let session = remaining
+        .map(|seconds| format!(r#" data-session-remaining="{seconds}""#))
+        .unwrap_or_default();
     write!(
         html,
         r#" · PXE Tools</title><meta name="color-scheme" content="light dark"><script>{source}</script>
 <link rel="icon" type="image/svg+xml" href="{MARK}">
-<link rel="stylesheet" href="/console-assets/style.css?v={style_version}"></head><body class="{class}">{layout}"#
+<link rel="stylesheet" href="/console-assets/style.css?v={style_version}"></head><body class="{class}"{session}>{layout}"#
     )
     .expect("write to String");
     html.push_str("</body></html>");

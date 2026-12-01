@@ -65,7 +65,8 @@ if (location.hash === '#suppression-modele') {
       status.textContent = 'Fichier envoyé. Enregistrement de la tâche…';
     });
     upload.addEventListener('load', () => {
-      reconnectIfNeeded(upload.status, upload.getResponseHeader('X-PXE-Login-Required'));
+      reconnectIfNeeded(upload.status, upload.getResponseHeader('X-PXE-Login-Required'),
+        upload.getResponseHeader('X-PXE-Session-Ended'));
       if (upload.status === 201) {
         try {
           const {job} = JSON.parse(upload.responseText);

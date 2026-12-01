@@ -112,6 +112,7 @@ pub(super) fn change_password(
     if !bcrypt::verify(current.as_bytes(), &old_hash).unwrap_or(false) {
         return Ok(invalid("Le mot de passe actuel est incorrect."));
     }
+    let idle_minutes = sessions::idle_minutes(db)?;
     let hash = bcrypt::hash(password.as_bytes(), bcrypt::DEFAULT_COST)?;
     let mut write = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = write.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -131,7 +132,7 @@ pub(super) fn change_password(
     access::record(&tx, account, "account.password_change", &account.username)?;
     tx.commit()?;
     Ok(
-        match sessions.issue(account.username.clone(), &hash, epoch + 1, token) {
+        match sessions.issue(account.username.clone(), &hash, epoch + 1, idle_minutes, token) {
             Ok(token) => sessions::cookie(&token, UPDATED),
             Err(_) => sessions::cookie("", "/login"),
         },

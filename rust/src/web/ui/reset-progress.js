@@ -85,7 +85,8 @@ document.addEventListener('DOMContentLoaded', () => {
         ? (await response.text().catch(() => '')).trim()
         : '';
       reject(reason || 'Impossible de lancer la réinitialisation. Vérifiez votre accès puis réessayez.');
-      reconnectIfNeeded(response.status, response.headers.get('X-PXE-Login-Required'));
+      reconnectIfNeeded(response.status, response.headers.get('X-PXE-Login-Required'),
+        response.headers.get('X-PXE-Session-Ended'));
     }
   });
 }, { once: true });
