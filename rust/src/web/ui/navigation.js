@@ -262,15 +262,14 @@ if (location.hash === '#suppression-modele') {
 })();
 
 (() => {
-  for (const trigger of document.querySelectorAll('[data-account-open]')) {
+  for (const trigger of document.querySelectorAll('[data-account-open], [data-form-open]')) {
     const dialog = document.getElementById(trigger.hash.slice(1));
     if (typeof dialog?.showModal !== 'function') continue;
     const form = dialog.querySelector('form');
     const body = dialog.querySelector('.account-dialog-body');
-    const cancel = dialog.querySelector('[data-account-close]');
+    const cancel = dialog.querySelector('[data-account-close], [data-form-close]');
     const submit = form.querySelector('button[type="submit"]');
     const error = form.querySelector('.account-dialog-error');
-    const submitLabel = submit.textContent;
 
     trigger.addEventListener('click', event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -287,9 +286,19 @@ if (location.hash === '#suppression-modele') {
     });
     dialog.addEventListener('close', () => {
       form.reset();
-      error.hidden = true;
+      if (error) error.hidden = true;
       body.scrollTop = 0;
+      trigger.focus({ preventScroll: true });
     });
+    if (dialog.hasAttribute('data-dialog-reopen')) {
+      dialog.removeAttribute('data-dialog-reopen');
+      dialog.showModal();
+      error?.focus();
+    }
+    // The token and reset forms navigate normally. Their responses contain the
+    // one-time secret or the destination following the reset.
+    if (!trigger.hasAttribute('data-account-open')) continue;
+    const submitLabel = submit.textContent;
     form.addEventListener('submit', async event => {
       if (!dialog.open) return;
       event.preventDefault();

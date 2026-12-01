@@ -1059,6 +1059,40 @@ def verify_access(secure, private, admin, database):
     with sqlite3.connect(database) as db:
         db.execute('UPDATE api_tokens SET expires_at=unixepoch() WHERE user_id=?', [first_admin])
     assert api_call('/devices', operator)[0] == 401
+
+    fields = {'action': 'create', 'scope': 'devices.read'}
+    page = request(personal, **secure, headers=observer)[2]
+    assert b'data-form-open' in page and b'option value="30d" selected' in page and b'Retour au profil' in page
+    for validity, duration in (('24h', 1), ('7d', 7), ('30d', 30), ('90d', 90)):
+        now = int(time.time())
+        secret(form(personal, {**fields, 'name': validity, 'validity': validity},
+                    observer, response_header='Cache-Control'))
+        with sqlite3.connect(database) as db:
+            expires_at, = db.execute('SELECT expires_at FROM api_tokens WHERE user_id=? AND name=?',
+                                     [owner, validity]).fetchone()
+        assert now <= expires_at - duration * 86400 <= int(time.time())
+    deadline = (int(time.time()) + 86400) // 60 * 60
+    local_clock = time.strftime('%Y-%m-%dT%H:%M', time.gmtime(deadline + 7200))
+    secret(form(personal, {**fields, 'name': 'Date locale', 'validity': 'custom',
+                           'expires_at': local_clock, 'expiry_offset': '120'},
+                observer, response_header='Cache-Control'))
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT expires_at FROM api_tokens WHERE user_id=? AND name='Date locale'",
+                          [owner]).fetchone() == (deadline,)
+    for invalid in ('2000-01-01T00:00', '2097-02-29T00:00'):
+        invalid_page = form(personal, {**fields, 'name': 'Date invalide', 'validity': 'custom',
+                                       'expires_at': invalid}, observer)
+        assert invalid_page[0] == 422 and b'data-dialog-reopen' in invalid_page[2]
+    unlimited = secret(form(personal, {**fields, 'name': 'Durée illimitée', 'validity': 'never'},
+                            observer, response_header='Cache-Control'))
+    with sqlite3.connect(database) as db:
+        unlimited_id, = db.execute("SELECT id FROM api_tokens WHERE user_id=? AND name='Durée illimitée'",
+                                   [owner]).fetchone()
+        assert db.execute("SELECT 1 FROM api_tokens WHERE user_id=? AND name='Date invalide'", [owner]).fetchone() is None
+    assert b'Sans expiration</span>' in request(personal, **secure, headers=observer)[2]
+    assert api_call('/devices', unlimited)[0] == 200
+    assert form(personal, {'action': 'revoke', 'id': unlimited_id}, observer)[:2] == (303, personal)
+    assert api_call('/devices', unlimited)[0] == 401
     print('Verified independent accounts, granular browser and API permissions, hashed tokens, rotation, revocation and expiration.')
 
 
