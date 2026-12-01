@@ -9,17 +9,27 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const NAME: &str = "__Host-pxe-session";
-const LIFETIME: i64 = 8 * 60 * 60;
+pub(super) const ROUTE: &str = "/admin/session";
+pub(super) const IDLE_KEY: &str = "session_idle_minutes";
+pub(super) const MAX_MINUTES: i64 = 8 * 60;
+const LIFETIME: i64 = MAX_MINUTES * 60;
+// Keep the expired cookie available to explain the sign-out. The server still rejects it at the deadline.
+const COOKIE_AGE: i64 = 24 * 60 * 60;
 
 #[derive(Clone)]
-pub(super) struct Sessions(PathBuf);
+pub(super) struct Sessions {
+    path: PathBuf,
+    activity: Arc<Mutex<()>>,
+}
 
 #[derive(Deserialize, Serialize)]
 struct Session {
@@ -28,27 +38,81 @@ struct Session {
     expires: i64,
     #[serde(default)]
     epoch: i64,
+    #[serde(default = "default_idle_minutes")]
+    idle_minutes: i64,
+}
+
+pub(super) enum SessionAccess {
+    Active { user: String, remaining: i64 },
+    Ended(Expiry),
+    Invalid,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Expiry {
+    Idle,
+    Lifetime,
+}
+
+impl Expiry {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "idle" => Some(Self::Idle),
+            "expired" => Some(Self::Lifetime),
+            _ => None,
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Lifetime => "expired",
+        }
+    }
+
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::Idle => "Vous avez été déconnecté après une période d’inactivité. Reconnectez-vous pour continuer.",
+            Self::Lifetime => "Votre session a atteint sa durée maximale. Reconnectez-vous pour continuer.",
+        }
+    }
+}
+
+fn default_idle_minutes() -> i64 {
+    MAX_MINUTES
+}
+
+pub(super) fn parse_idle_minutes(value: &str) -> Option<i64> {
+    value
+        .parse()
+        .ok()
+        .filter(|minutes| (1..=MAX_MINUTES).contains(minutes))
+}
+
+pub(super) fn idle_minutes(db: &Connection) -> rusqlite::Result<i64> {
+    Ok(parse_idle_minutes(&crate::setting(db, IDLE_KEY)?).unwrap_or_else(default_idle_minutes))
 }
 
 impl Sessions {
     pub(super) fn from_environment() -> Self {
-        Self(
-            std::env::var_os("PXE_SESSION_DIR")
+        Self {
+            path: std::env::var_os("PXE_SESSION_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "/var/lib/pxe-tools/sessions".into()),
-        )
+            activity: Arc::default(),
+        }
     }
 
     fn directory(&self) -> Result<&Path, ErrorBox> {
-        if !self.0.is_absolute() {
+        if !self.path.is_absolute() {
             return Err("Invalid session directory".into());
         }
-        let info = fs::symlink_metadata(&self.0)?;
+        let info = fs::symlink_metadata(&self.path)?;
         // geteuid has no pointer arguments and reads the process identity.
         if !info.is_dir() || info.mode() & 0o077 != 0 || info.uid() != unsafe { libc::geteuid() } {
             return Err("Unprotected session directory".into());
         }
-        Ok(&self.0)
+        Ok(&self.path)
     }
 
     pub(super) fn issue(
@@ -56,6 +120,7 @@ impl Sessions {
         user: String,
         password_hash: &str,
         epoch: i64,
+        idle_minutes: i64,
         obsolete: Option<&str>,
     ) -> Result<String, ErrorBox> {
         let dir = self.directory()?;
@@ -65,6 +130,7 @@ impl Sessions {
             fingerprint: digest(password_hash),
             expires: crate::now() + LIFETIME,
             epoch,
+            idle_minutes,
         };
         let stored = dir.join(format!("rust-{}", digest(&token)));
         let bytes = serde_json::to_vec(&session)?;
@@ -87,17 +153,57 @@ impl Sessions {
         Ok(token)
     }
 
-    pub(super) fn user(&self, db: &Connection, token: &str) -> Result<Option<String>, ErrorBox> {
-        let Some(session) = self.read(token)? else {
-            return Ok(None);
+    pub(super) fn check(
+        &self,
+        db: &Connection,
+        token: &str,
+        activity: bool,
+    ) -> Result<SessionAccess, ErrorBox> {
+        let Some((file, session)) = self.read(token)? else {
+            return Ok(SessionAccess::Invalid);
         };
-        let current = credential(db, &session.user)?;
-        Ok(current
-            .filter(|(hash, epoch)| *epoch == session.epoch && digest(hash) == session.fingerprint)
-            .map(|_| session.user))
+        if !credential(db, &session.user)?.is_some_and(|(hash, epoch)| {
+            epoch == session.epoch && digest(&hash) == session.fingerprint
+        }) {
+            return Ok(SessionAccess::Invalid);
+        }
+        // Check and touch under the same lock so a concurrent poll cannot observe an expired session
+        // between a successful activity check and its timestamp update.
+        let _activity = self
+            .activity
+            .lock()
+            .map_err(|_| "Session activity unavailable")?;
+        let now = SystemTime::now();
+        let seconds = now.duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        let modified = file
+            .metadata()?
+            .modified()?
+            .duration_since(UNIX_EPOCH)?
+            .as_secs() as i64;
+        let timeout = session.idle_minutes.clamp(1, MAX_MINUTES) * 60;
+        let idle_at = modified.min(seconds) + timeout;
+        let deadline = idle_at.min(session.expires);
+        if deadline <= seconds {
+            let reason = if idle_at <= session.expires {
+                Expiry::Idle
+            } else {
+                Expiry::Lifetime
+            };
+            return Ok(SessionAccess::Ended(reason));
+        }
+        let deadline = if activity {
+            file.set_modified(now)?;
+            (seconds + timeout).min(session.expires)
+        } else {
+            deadline
+        };
+        Ok(SessionAccess::Active {
+            user: session.user,
+            remaining: deadline - seconds,
+        })
     }
 
-    fn read(&self, token: &str) -> Result<Option<Session>, ErrorBox> {
+    fn read(&self, token: &str) -> Result<Option<(File, Session)>, ErrorBox> {
         let dir = self.directory()?;
         let path = dir.join(format!("rust-{}", digest(token)));
         let Ok(file) = OpenOptions::new()
@@ -111,8 +217,8 @@ impl Sessions {
         if !info.is_file() || info.len() > 4096 || info.nlink() != 1 || info.mode() & 0o077 != 0 {
             return Ok(None);
         }
-        let session: Session = serde_json::from_reader(file.take(4097))?;
-        Ok((session.expires > crate::now()).then_some(session))
+        let session: Session = serde_json::from_reader((&file).take(4097))?;
+        Ok(Some((file, session)))
     }
 
     pub(super) fn remove(&self, token: &str) -> Result<(), ErrorBox> {
@@ -144,7 +250,7 @@ impl Sessions {
                         .modified()
                         .ok()
                         .and_then(|time| time.elapsed().ok())
-                        .is_some_and(|duration| duration.as_secs() as i64 >= LIFETIME)
+                        .is_some_and(|duration| duration.as_secs() as i64 >= COOKIE_AGE)
             }) {
                 let _ = fs::remove_file(entry.path());
             }
@@ -194,11 +300,16 @@ pub(super) fn token_named(headers: &HeaderMap, name: &str) -> Option<String> {
 
 pub(super) fn cookie(token: &str, next: &str) -> Reply {
     let mut ret = redirect(StatusCode::SEE_OTHER, next);
-    let age = if token.is_empty() { 0 } else { LIFETIME };
-    let value = format!("{NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}");
-    ret.headers_mut()
-        .insert(SET_COOKIE, value.parse().expect("valid session cookie"));
+    set_cookie(&mut ret, token);
     ret
+}
+
+pub(super) fn set_cookie(reply: &mut Reply, token: &str) {
+    let age = if token.is_empty() { 0 } else { COOKIE_AGE };
+    let value = format!("{NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}");
+    reply
+        .headers_mut()
+        .insert(SET_COOKIE, value.parse().expect("valid session cookie"));
 }
 
 pub(super) fn local_next(next: &str) -> &str {
@@ -232,7 +343,15 @@ pub(super) fn browser_request(headers: &HeaderMap) -> bool {
     browser_fetch(headers) || single(headers, "sec-fetch-mode") == Some("navigate")
 }
 
-pub(super) fn login_required(request: &hyper::http::request::Parts) -> Reply {
+pub(super) fn user_navigation(headers: &HeaderMap) -> bool {
+    single(headers, "sec-fetch-mode") == Some("navigate")
+        && single(headers, "sec-fetch-user") == Some("?1")
+}
+
+pub(super) fn login_required(
+    request: &hyper::http::request::Parts,
+    expiry: Option<Expiry>,
+) -> Reply {
     let headers = &request.headers;
     if browser_fetch(headers) {
         let mut reply = plain(StatusCode::UNAUTHORIZED, "Authentication required\n");
@@ -242,12 +361,18 @@ pub(super) fn login_required(request: &hyper::http::request::Parts) -> Reply {
         reply
             .headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if let Some(expiry) = expiry {
+            reply.headers_mut().insert(
+                "x-pxe-session-ended",
+                HeaderValue::from_static(expiry.code()),
+            );
+        }
         return reply;
     }
     let readable = matches!(request.method, hyper::Method::GET | hyper::Method::HEAD);
     let navigation = single(headers, "sec-fetch-mode") == Some("navigate");
     if navigation && !readable {
-        return redirect(StatusCode::SEE_OTHER, "/login");
+        return redirect(StatusCode::SEE_OTHER, login_target(None, expiry));
     }
     if readable
         && (navigation
@@ -270,18 +395,35 @@ pub(super) fn login_required(request: &hyper::http::request::Parts) -> Reply {
                 .map(|value| value.as_str())
                 .unwrap_or("/admin/"),
         );
-        let query = form_urlencoded::Serializer::new(String::new())
-            .append_pair("next", next)
-            .finish();
-        return redirect(StatusCode::FOUND, format!("/login?{query}"));
+        return redirect(StatusCode::FOUND, login_target(Some(next), expiry));
     }
     super::admin::unauthorized()
+}
+
+fn login_target(next: Option<&str>, expiry: Option<Expiry>) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    if let Some(next) = next {
+        query.append_pair("next", next);
+    }
+    if let Some(expiry) = expiry {
+        query.append_pair("reason", expiry.code());
+    }
+    let query = query.finish();
+    if query.is_empty() {
+        "/login".into()
+    } else {
+        format!("/login?{query}")
+    }
 }
 
 pub(super) fn login_page(next: &str, warning: Option<&str>, status: StatusCode) -> Reply {
     let mut form = String::from("<p>Utilisez votre compte d’administration.</p>");
     if let Some(warning) = warning {
-        form.push_str(r#"<p class="notice" role="alert">"#);
+        form.push_str(if status == StatusCode::OK {
+            r#"<p class="notice notice--session" role="status">"#
+        } else {
+            r#"<p class="notice" role="alert">"#
+        });
         super::admin::escape(&mut form, warning);
         form.push_str("</p>");
     }

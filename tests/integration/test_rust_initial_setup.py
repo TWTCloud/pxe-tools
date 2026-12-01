@@ -102,10 +102,17 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
             assert db.execute('SELECT COUNT(*) FROM users').fetchone() == (0,)
             job = db.execute("INSERT INTO init_jobs(job_type) VALUES('system:factory_reset_wipe')").lastrowid
         assert client.request('/admin/')[:2] == (302, '/init')
-        assert 'Réinitialisation PXE en cours'.encode() in client.request('/init')[2]
+        assert b'data-reset-progress' in client.request('/init')[2]
+        assert client.request('/init/reset-status', secure=False)[0] == 404
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending'}
         assert create('reset-race')[0] == 409
         with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE init_jobs SET status='failed' WHERE id=?", (job,))
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'failed'}
+        assert 'Réinitialisation interrompue'.encode() in client.request('/init')[2]
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute('DELETE FROM init_jobs WHERE id=?', (job,))
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'ready'}
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = dict(zip(('operator','other'), pool.map(create, ('operator','other')), strict=True))
@@ -163,7 +170,7 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
         assert result[:2] == (303, expected), result
         cookie = headers['set-cookie']
         assert all(attribute in cookie for attribute in ('; Path=/', '; Secure', '; HttpOnly',
-                                                         '; SameSite=Strict', '; Max-Age=28800'))
+                                                         '; SameSite=Strict', '; Max-Age=86400'))
         assert cookie.startswith('__Host-pxe-session=')
         return {**browser, 'Cookie': cookie.partition(';')[0]}
 
@@ -196,6 +203,83 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     assert 'Max-Age=0' in headers['set-cookie']
     assert client.request('/admin/inventaire', extra_headers=active)[0] == 302
     print('Rust browser login, secure session, origin checks, token rotation and logout verified', flush=True)
+
+
+def verify_session_idle(client, database, authorization, directory):
+    endpoint = '/admin/session'
+    navigation = {'Accept': 'text/html', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-User': '?1'}
+    background = {'X-PXE-Console-Request': '1'}
+    setting = 'session_idle_minutes'
+    username, password = authorization.split(':', 1)
+
+    def sign_in():
+        response_headers = {}
+        assert client.request('/login', form={'username': username, 'password': password},
+                              response_headers=response_headers)[0] == 303
+        cookie = response_headers['set-cookie'].partition(';')[0]
+        token = cookie.split('=', 1)[1]
+        stored = directory/('rust-' + sha256(token.encode()).hexdigest())
+        return {'Cookie': cookie}, stored
+
+    def age(file, seconds):
+        then = time.time() - seconds
+        os.utime(file, (then, then))
+
+    previous, previous_file = sign_in()
+    assert json.loads(previous_file.read_text())['idle_minutes'] == 480
+    assert client.request('/settings', form={setting: '1'})[0] == 401
+    for value in ('0', '481', '1.5'):
+        invalid = client.request('/settings', authorization=authorization, form={setting: value})
+        assert invalid[0] == 422 and 'Choisissez un nombre entier'.encode() in invalid[2]
+    saved = client.request('/settings', authorization=authorization, form={setting: '1'})
+    assert saved[:2] == (303, '/settings?session=updated#console-sessions')
+    assert 'Délai enregistré.'.encode() in client.request(saved[1].split('#')[0], authorization=authorization)[2]
+    age(previous_file, 62)
+    assert client.request(endpoint, extra_headers={**previous, **background})[0] == 200
+    active, stored = sign_in()
+    try:
+        assert json.loads(stored.read_text())['idle_minutes'] == 1
+        assert client.request(endpoint, secure=False, extra_headers=active)[0] == 404
+        assert client.request(endpoint, authorization=authorization)[0] == 403
+        age(stored, 35)
+        stamp = stored.stat().st_mtime_ns
+        assert client.request(endpoint, extra_headers={**active, **background})[0] == 200
+        assert client.request('/admin/notifications', extra_headers={**active, **background})[0] == 200
+        assert client.request(endpoint, form={}, origin='https://outside.example',
+                              extra_headers={**active, **background})[0] == 403
+        assert stored.stat().st_mtime_ns == stamp
+        assert client.request(endpoint, form={}, extra_headers={**active, **background})[0] == 200
+        assert stored.stat().st_mtime_ns > stamp
+        age(stored, 35)
+        stamp = stored.stat().st_mtime_ns
+        assert client.request('/admin/inventaire', extra_headers={**active, **navigation})[0] == 200
+        assert stored.stat().st_mtime_ns > stamp
+
+        age(stored, 65)
+        headers = {}
+        assert client.request(endpoint, form={}, extra_headers={**active, **background},
+                              response_headers=headers)[0] == 401
+        assert headers['x-pxe-session-ended'] == 'idle' and 'www-authenticate' not in headers
+        target = '/admin/inventaire?page=2'
+        result = client.request(target, extra_headers={**active, **navigation})
+        assert result[:2] == (302, '/login?' + urlencode({'next': target, 'reason': 'idle'}))
+        assert 'déconnecté après une période d’inactivité'.encode() in client.request(result[1])[2]
+        assert client.request('/admin/profile', form={}, extra_headers={**active, **navigation})[:2] == (
+            303, '/login?reason=idle')
+        # Older session files still enforce the original absolute limit and can explain why.
+        original = json.loads(previous_file.read_text())
+        original.pop('idle_minutes')
+        original['expires'] = int(time.time()) - 1
+        previous_file.write_text(json.dumps(original))
+        headers = {}
+        assert client.request(endpoint, extra_headers={**previous, **background},
+                              response_headers=headers)[0] == 401
+        assert headers['x-pxe-session-ended'] == 'expired'
+        assert 'durée maximale'.encode() in client.request('/login?reason=expired')[2]
+    finally:
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('DELETE FROM settings WHERE key=?', (setting,))
+    print('Rust idle and absolute session expiry, activity and protected setting verified', flush=True)
 
 
 class ConfirmationInputs(HTMLParser):
@@ -532,12 +616,27 @@ def verify_factory_reset(client, database, authorization, credentials, http, tft
         old_job = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture:retired','success')").lastrowid
         db.execute("INSERT INTO settings(key,value) VALUES('reset_fixture','old configuration')")
     headers = {}
-    result = client.request(endpoint, form=confirmation, authorization=authorization, response_headers=headers)
-    assert result[:2] == (303, '/init'), result
+    result = client.request(endpoint, form=confirmation, authorization=authorization, response_headers=headers,
+                            extra_headers={'Accept': 'application/json'})
+    assert result[:2] == (202, None) and json.loads(result[2]) == {'state': 'pending'}, result
     assert 'Max-Age=0' in headers['set-cookie']
 
     deadline = time.monotonic() + 110
+    ready = False
     while time.monotonic() < deadline:
+        # A stopped listener is expected. An accepting listener must never answer 404 to setup.
+        try:
+            progress = client.request('/init/reset-status')
+            entry = client.request('/init')
+        except OSError:
+            pass
+        else:
+            assert progress[0] in (200, 503) and entry[0] in (200, 302, 503), (progress[:2], entry[:2])
+            if progress[0] == 200:
+                state = json.loads(progress[2])['state']
+                assert state in ('pending', 'ready'), state
+                if state == 'ready' and entry[:2] == (302, '/init/welcome'):
+                    ready = True
         with closing(sqlite3.connect(database)) as db:
             outcome = db.execute("SELECT id,status,message FROM init_jobs WHERE job_type='system:factory_reset_wipe'").fetchone()
             boot = dict(db.execute("SELECT job_type,status FROM init_jobs WHERE id>? AND job_type LIKE 'bootstrap:%'",
@@ -545,7 +644,7 @@ def verify_factory_reset(client, database, authorization, credentials, http, tft
         if outcome:
             assert outcome[0] > old_job
             assert outcome[1] != 'failed', outcome[2]
-            if outcome[1] == 'success' and boot.get('bootstrap:generate_mok') == 'success' and all(
+            if ready and outcome[1] == 'success' and boot.get('bootstrap:generate_mok') == 'success' and all(
                     kind in boot for kind in ('bootstrap:install_pxe_bins','bootstrap:build_grub','bootstrap:render_templates')):
                 break
             assert boot.get('bootstrap:generate_mok') != 'failed', boot
@@ -1721,7 +1820,7 @@ def verify_inventory_detail(client, database, authorization):
     fleet = '/admin/inventaire'
     parameters = urlencode({'q': '192.0.2.15', 'group': 'running', 'sort': 'recent', 'page': 9})
     listing = request(fleet+'?'+parameters)
-    assert '1 résultat(s)' in listing and 'Page 1 sur 1' in listing
+    assert '1 résultat sur' in listing and 'Page 1 sur 1' in listing
     assert '&lt;inventory-model&gt;' in listing and f'href="/tasks/{operation}"' in listing
     assert 'other-fleet-device' not in listing
     assert not 'fleet-filters' in request(fleet+'/list-fragment?'+parameters)
@@ -3077,6 +3176,7 @@ def local(binary):
         verify_browser_login(client, database, authorization, first_run=True)
         verify_configuration(client, database, authorization, packaged=False)
         verify_browser_login(client, database, authorization)
+        verify_session_idle(client, database, authorization, sessions)
         verify_private_acme(client, credentials, authorization, root)
         imported = root/'imported'
         imported.mkdir()

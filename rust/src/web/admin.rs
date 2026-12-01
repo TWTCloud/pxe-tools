@@ -81,6 +81,7 @@ pub(super) enum Action {
     Tokens(Option<Bytes>, bool),
     Profile(Option<Bytes>),
     Notifications,
+    Session,
     MediaUpload,
 }
 
@@ -153,7 +154,11 @@ impl Action {
             | Self::Certificates(..)
             | Self::Acme(..)
             | Self::Users(..) => Admin,
-            Self::Home | Self::Tokens(..) | Self::Profile(_) | Self::Notifications => return None,
+            Self::Home
+            | Self::Tokens(..)
+            | Self::Profile(_)
+            | Self::Notifications
+            | Self::Session => return None,
         })
     }
 }
@@ -210,7 +215,14 @@ impl Console {
             _ => return auth_unavailable(),
         }
         let Some(form) = form else {
-            return sessions::login_page(next, None, StatusCode::OK);
+            let expiry = form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == "reason")
+                .and_then(|(_, value)| sessions::Expiry::parse(&value));
+            return sessions::login_page(
+                next,
+                expiry.map(sessions::Expiry::message),
+                StatusCode::OK,
+            );
         };
         let mut username = None;
         let mut password = None;
@@ -280,8 +292,9 @@ impl Console {
             } else {
                 &next
             };
+            let idle_minutes = sessions::idle_minutes(&db).ok()?;
             let token = sessions
-                .issue(username, &hash, epoch, current_token.as_deref())
+                .issue(username, &hash, epoch, idle_minutes, current_token.as_deref())
                 .ok()?;
             if account.admin && !setup_pending && crate::apt_updates::enabled() {
                 drop(task::spawn_blocking(move || {
@@ -337,13 +350,13 @@ impl Console {
                     let Some((username, password)) =
                         single(&request.headers, AUTHORIZATION.as_str()).and_then(credentials)
                     else {
-                        return sessions::login_required(request);
+                        return sessions::login_required(request, None);
                     };
                     Identity::Basic(username, password)
                 } else if let Some(token) = token {
                     Identity::Session(token)
                 } else {
-                    return sessions::login_required(request);
+                    return sessions::login_required(request, None);
                 }
             }
             "authentik" => {
@@ -372,7 +385,12 @@ impl Console {
             _ => None,
         };
         let login_required = matches!(identity, Identity::Session(_) | Identity::Basic(..))
-            .then(|| sessions::login_required(request));
+            .then(|| sessions::login_required(request, None));
+        let activity = if matches!(action, Action::Session) {
+            request.method == hyper::Method::POST
+        } else {
+            sessions::user_navigation(&request.headers)
+        };
         let page = request
             .uri
             .query()
@@ -393,10 +411,11 @@ impl Console {
             .is_some_and(|value| value == "application/json");
         let reply = task::spawn_blocking(move || {
             let mut authenticated = false;
+            let mut session_ended = None;
             let reply = (|| {
                 let db_path = configured_database(&config)?;
                 let db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-                let (username, external) = match identity {
+                let (username, external, remaining) = match identity {
                     Identity::Basic(username, password) => {
                         if !sessions::password_hash(&db, &username)
                             .ok()?
@@ -404,21 +423,34 @@ impl Console {
                         {
                             return login_required;
                         }
-                        (username, false)
+                        (username, false, None)
                     }
-                    Identity::Session(token) => {
-                        let Some(username) = sessions.user(&db, &token).ok()? else {
-                            return login_required;
-                        };
-                        (username, false)
-                    }
-                    Identity::Forwarded(username) => (username, true),
+                    Identity::Session(token) => match sessions.check(&db, &token, activity).ok()? {
+                        sessions::SessionAccess::Active { user, remaining } => {
+                            (user, false, Some(remaining))
+                        }
+                        sessions::SessionAccess::Ended(expiry) => {
+                            session_ended = Some(expiry);
+                            return None;
+                        }
+                        sessions::SessionAccess::Invalid => return login_required,
+                    },
+                    Identity::Forwarded(username) => (username, true, None),
                 };
                 authenticated = true;
+                if matches!(action, Action::Session) {
+                    return Some(match remaining {
+                        Some(remaining) => super::jobs::json_reply(
+                            StatusCode::OK,
+                            serde_json::json!({ "remaining": remaining }),
+                        ).ok()?,
+                        None => plain(StatusCode::FORBIDDEN, "Local browser session required\n"),
+                    });
+                }
                 let Some(account) = access::account(&db, &username, external).ok()? else {
                     return Some(access::denied());
                 };
-                let _navigation = ui::navigation_for(&account);
+                let _navigation = ui::navigation_for(&account, remaining);
                 if action
                     .permission(&method)
                     .is_some_and(|permission| !account.allows(permission))
@@ -546,18 +578,19 @@ impl Console {
                     });
                 }
                 if let Action::Settings(route, form) = action {
-                    return route.serve(&db, &db_path, form, wants_json, &account).ok();
+                    return route.serve(&db, &db_path, form, wants_json, &account, &query).ok();
                 }
                 if let Action::ConsolePort(visit) = action {
                     return visit.serve(&db, &username).ok();
                 }
                 super::fleet::render(&db, &account, page, &query, path == super::fleet::FRAGMENT).ok()
             })();
-            (reply, authenticated)
+            (reply, authenticated, session_ended)
         })
         .await;
         match reply {
-            Ok((reply, authenticated)) => {
+            Ok((_, _, Some(expiry))) => sessions::login_required(request, Some(expiry)),
+            Ok((reply, authenticated, None)) => {
                 if authenticated
                     && (!changing_password
                         || reply

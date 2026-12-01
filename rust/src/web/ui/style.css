@@ -1227,10 +1227,44 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .fleet-summary > a[aria-current="true"] { border-color: var(--focus); }
 .fleet-summary > a strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .fleet-summary > a span { color: var(--muted); font-size: .875rem; }
-.fleet-pagination, .fleet-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.fleet-toolbar, .fleet-counts, .fleet-actions, .fleet-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.fleet-toolbar { justify-content: space-between; margin-block: var(--space-4) var(--space-3); }
+.fleet-counts { margin: 0; gap: var(--space-1) var(--space-3); }
+.fleet-selection-count { font-size: .875rem; font-weight: 650; color: var(--accent-ink); }
+.fleet-actions { gap: var(--space-2); }
 .fleet-pagination { margin-block: var(--space-4); }
+.fleet-table { margin-block-start: 0; }
 .fleet-table td time { font-variant-numeric: tabular-nums; }
-.fleet-table :is(td, th):first-child:has(input[type="checkbox"]) { width: 3rem; }
+.fleet-table :is(th, .fleet-select) { vertical-align: middle; }
+.fleet-table .fleet-select { width: 3.25rem; padding-inline: var(--space-2); text-align: center; }
+.fleet-checkbox {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--space-6);
+  gap: var(--space-2);
+  padding-inline: var(--space-2);
+  vertical-align: middle;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fleet-checkbox[hidden] { display: none; }
+.fleet-checkbox > input[type="checkbox"] { margin: 0; cursor: inherit; }
+.fleet-table .inventory-row:has(.fleet-checkbox input:checked) {
+  background: color-mix(in srgb, var(--blue-pale), var(--surface));
+}
+@media (width > 820px) {
+  .fleet-checkbox > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@media (max-width: 34rem) {
+  .fleet-toolbar { display: grid; }
+}
 .filter-form :is(input, select, button, .button) { height: var(--control-height); line-height: 1.32; }
 .filter-form .form-actions { align-items: flex-end; }
 .filter-form .form-actions > :is(button, .button) { white-space: nowrap; }
@@ -1826,6 +1860,15 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .settings-reset-list :is(h3, p) { margin: 0; }
 .settings-reset-list h3 { font-size: 1rem; }
 .settings-reset-list p { margin-block-start: var(--space-1); color: var(--muted); font-size: .9375rem; }
+.console-session-settings {
+  margin-block-start: var(--space-5);
+  scroll-margin-block-start: calc(var(--header-height) + var(--space-4));
+}
+.console-session-settings .profile-feedback { margin-block-end: var(--space-4); }
+#session-idle-minutes { width: 8rem; }
+#factory-reset-dialog :is([data-reset-confirmation], .account-dialog-actions)[hidden] { display: none; }
+.reset-progress > p { margin: 0; }
+.reset-progress > p + p { margin-block-start: var(--space-2); }
 .ipxe-settings h2 { margin: 0; font-size: 1.22rem; }
 .ipxe-settings .form-stack > div > p, .ipxe-settings details p { margin-block-end: 0; }
 @media (max-width: 38rem) {
@@ -1912,6 +1955,7 @@ fieldset:has(#wizard-git:not(:checked)) .wizard-git-fields { display: none; }
 .setup-command-row input {
   flex: 1 1 13rem;
   min-width: 0;
+  background: var(--canvas);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: .875rem;
 }
@@ -1944,7 +1988,7 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet,
 @media (min-width: 48rem) {
   .wizard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); }
   .wizard-account-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
-  .setup-help, .wizard-image-progress {
+  .wizard-image-progress {
     padding-block-start: 0;
     padding-inline-start: var(--space-5);
     border: 0;
@@ -2010,6 +2054,7 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet,
   color: var(--danger);
   font-size: .9rem;
 }
+.auth-content .notice--session { border-color: var(--line); background: var(--blue-pale); color: var(--info-ink); }
 
 @media (max-width: 920px) {
   .masthead {
@@ -2080,7 +2125,8 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet,
   th, td { padding: .65rem .75rem; }
   .table-empty { padding: 1.65rem .85rem; }
   .device-inventory > table { min-width: 0; }
-  .device-inventory table:has(.inventory-row) thead {
+  .device-inventory table:has(.inventory-row) thead:not(:has(.fleet-checkbox:not([hidden]))),
+  .fleet-table thead th:not(.fleet-select) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -2089,6 +2135,13 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet,
     white-space: nowrap;
   }
   .device-inventory :is(table, tbody):has(.inventory-row) { display: block; }
+  .fleet-table thead, .fleet-table thead tr { display: block; }
+  .fleet-table thead .fleet-select {
+    display: block;
+    width: auto;
+    padding: var(--space-1) var(--space-4);
+    text-align: start;
+  }
   .inventory-row {
     position: relative;
     display: grid;
@@ -2102,12 +2155,12 @@ form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet,
   .inventory-row td { display: block; padding: 0; border: 0; }
   .inventory-host { grid-column: 1; font-weight: 650; }
   .inventory-host a::after { content: ""; position: absolute; inset: 0; }
-  .inventory-row:focus-within { outline: 3px solid var(--focus); outline-offset: -3px; }
+  .inventory-row:has(.inventory-host a:focus-visible) { outline: 3px solid var(--focus); outline-offset: -3px; }
   .inventory-row .table-mac { grid-column: 1; color: var(--muted); font-size: .8rem; white-space: normal; }
   .inventory-filters.fleet-filters, .fleet-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fleet-table .inventory-row { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
   .fleet-table .inventory-row:has(.fleet-select) { grid-template-columns: auto minmax(0, 1fr) minmax(0, auto); }
-  .fleet-table .inventory-row > .fleet-select { width: auto; grid-column: 1; grid-row: 1 / span 3; z-index: 1; }
+  .fleet-table .inventory-row > .fleet-select { width: auto; padding-inline: 0; grid-column: 1; grid-row: 1 / span 3; z-index: 1; }
   .fleet-table :is(.inventory-host, .fleet-ip, .fleet-observed) { grid-column: 1; }
   .fleet-table .inventory-row:has(.fleet-select) :is(.inventory-host, .fleet-ip, .fleet-observed) { grid-column: 2; }
   .fleet-table .inventory-state { grid-column: -2; grid-row: 1 / span 3; max-width: 9rem; }

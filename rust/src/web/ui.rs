@@ -23,6 +23,7 @@ const ISO_STORAGE_BROWSER: &str = include_str!("ui/iso-storage-browser.js");
 const TOKEN_EXPIRY_SCRIPT: &str = include_str!("ui/token-expiry.js");
 const NETWORK_FORM_SCRIPT: &str = include_str!("ui/network-form.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
+const RESET_PROGRESS_SCRIPT: &str = include_str!("ui/reset-progress.js");
 const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
 const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -30,7 +31,7 @@ static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(Non
 static CONSOLE_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(
         format!(
-            "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}\n{TOKEN_EXPIRY_SCRIPT}\n{NETWORK_FORM_SCRIPT}"
+            "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}\n{TOKEN_EXPIRY_SCRIPT}\n{NETWORK_FORM_SCRIPT}\n{RESET_PROGRESS_SCRIPT}"
         ),
         true,
     )
@@ -48,9 +49,17 @@ static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
 });
 static SETUP_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
-static NETWORK_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
-    PageScript::with_source(format!("{THEME_SCRIPT}\n{NETWORK_FORM_SCRIPT}"), false)
+static RESET_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::with_source(format!("{THEME_SCRIPT}\n{RESET_PROGRESS_SCRIPT}"), true)
 });
+static NETWORK_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::with_source(
+        format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NETWORK_FORM_SCRIPT}"),
+        true,
+    )
+});
+static CONFIRMATION_SCRIPT: LazyLock<PageScript> =
+    LazyLock::new(|| PageScript::with_source(format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}"), true));
 
 struct PageScript {
     source: String,
@@ -116,6 +125,7 @@ pub(super) fn wizard(
     let script = match step {
         Some(WizardStep::Network) => Some(&*NETWORK_SCRIPT),
         Some(WizardStep::Options) => Some(&*OPTIONS_SCRIPT),
+        Some(WizardStep::Confirmation) => Some(&*CONFIRMATION_SCRIPT),
         _ => None,
     };
     wizard_document(step, title, content, status, script)
@@ -140,12 +150,9 @@ pub(super) fn wizard_with_setup_code(
         ),
     };
     let content = format!(
-        r#"<form class="form-stack" method="post" action="/init/code">
-<div class="wizard-grid">
-<div class="form-stack">
-<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
+        r#"<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
+<form class="form-stack" method="post" action="/init/code">
 {fields}
-</div>
 <aside class="setup-help" aria-labelledby="setup-help-title">
 <h2 id="setup-help-title">Où trouver le code ?</h2>
 <p id="setup-command-help">Exécutez cette commande dans un terminal {terminal}, puis saisissez le code affiché.</p>
@@ -154,7 +161,7 @@ pub(super) fn wizard_with_setup_code(
 <button id="copy-setup-command" class="button--quiet" type="button" aria-label="Copier la commande" hidden>Copier</button>
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
-</aside></div>
+</aside>
 <div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>"#
     );
     wizard_document(
@@ -177,6 +184,38 @@ pub(super) fn wizard_welcome() -> Reply {
     )
 }
 
+pub(super) fn wizard_reset_waiting() -> Reply {
+    wizard_document(
+        None,
+        "Réinitialisation",
+        r#"<p class="wizard-intro">Le serveur désactive le démarrage réseau et efface les fichiers de démarrage.</p>
+<div class="reset-progress" data-reset-progress>
+<p class="wizard-catalog-loading" role="status"><span aria-hidden="true"></span><strong data-reset-message>Réinitialisation en cours…</strong></p>
+<p class="record-meta">Vous pourrez reprendre la configuration dès que le serveur sera prêt.</p>
+</div>
+<noscript><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init">Vérifier l’avancement</a></div></noscript>"#,
+        StatusCode::OK,
+        Some(&RESET_SCRIPT),
+    )
+}
+
+pub(super) fn wizard_reset_failed(setup_available: bool) -> Reply {
+    let (path, label) = if setup_available {
+        ("/init/welcome", "Reprendre la configuration")
+    } else {
+        ("/init", "Vérifier de nouveau")
+    };
+    wizard(
+        None,
+        "Réinitialisation interrompue",
+        &format!(
+            r#"<p class="wizard-error" role="alert">Le nettoyage des fichiers de démarrage n’a pas abouti. Consultez le journal du worker sur le serveur avant de reprendre la configuration.</p>
+<div class="form-actions"><a class="button button--quiet" href="{path}">{label}</a></div>"#,
+        ),
+        StatusCode::OK,
+    )
+}
+
 fn wizard_document(
     step: Option<WizardStep>,
     title: &str,
@@ -186,7 +225,7 @@ fn wizard_document(
 ) -> Reply {
     let size = match step {
         Some(WizardStep::Network | WizardStep::Options) => r#" data-wizard-layout="wide""#,
-        Some(WizardStep::Account | WizardStep::Code) => r#" data-wizard-layout="split""#,
+        Some(WizardStep::Account) => r#" data-wizard-layout="split""#,
         _ => "",
     };
     let mut layout = format!(
@@ -400,6 +439,7 @@ fn navigation_destinations() -> impl Iterator<Item = (&'static str, ConsoleSecti
 struct Navigation {
     mask: u16,
     account: Account,
+    session_remaining: Option<i64>,
 }
 
 thread_local! {
@@ -416,13 +456,14 @@ impl Drop for NavigationGuard {
     }
 }
 
-pub(super) fn navigation_for(account: &Account) -> NavigationGuard {
+pub(super) fn navigation_for(account: &Account, session_remaining: Option<i64>) -> NavigationGuard {
     let mask = navigation_destinations()
         .filter(|(_, section)| section.visible_to(account))
         .fold(0, |mask, (_, section)| mask | section.bit());
     NavigationGuard(NAVIGATION_CONTEXT.replace(Some(Navigation {
         mask,
         account: account.clone(),
+        session_remaining,
     })))
 }
 
@@ -746,11 +787,17 @@ fn document(
     let style_version = STYLE_VERSION.as_str();
     let script = script.unwrap_or(&GUEST_SCRIPT);
     let source = &script.source;
+    let remaining = NAVIGATION_CONTEXT.with_borrow(|context| {
+        context.as_ref().and_then(|nav| nav.session_remaining)
+    });
+    let session = remaining
+        .map(|seconds| format!(r#" data-session-remaining="{seconds}""#))
+        .unwrap_or_default();
     write!(
         html,
         r#" · PXE Tools</title><meta name="color-scheme" content="light dark"><script>{source}</script>
 <link rel="icon" type="image/svg+xml" href="{MARK}">
-<link rel="stylesheet" href="/console-assets/style.css?v={style_version}"></head><body class="{class}">{layout}"#
+<link rel="stylesheet" href="/console-assets/style.css?v={style_version}"></head><body class="{class}"{session}>{layout}"#
     )
     .expect("write to String");
     html.push_str("</body></html>");

@@ -65,7 +65,8 @@ if (location.hash === '#suppression-modele') {
       status.textContent = 'Fichier envoyé. Enregistrement de la tâche…';
     });
     upload.addEventListener('load', () => {
-      reconnectIfNeeded(upload.status, upload.getResponseHeader('X-PXE-Login-Required'));
+      reconnectIfNeeded(upload.status, upload.getResponseHeader('X-PXE-Login-Required'),
+        upload.getResponseHeader('X-PXE-Session-Ended'));
       if (upload.status === 201) {
         try {
           const {job} = JSON.parse(upload.responseText);
@@ -295,8 +296,7 @@ if (location.hash === '#suppression-modele') {
       dialog.showModal();
       error?.focus();
     }
-    // The token and reset forms navigate normally. Their responses contain the
-    // one-time secret or the destination following the reset.
+    // Token forms return the one-time secret. Factory reset has its own lifecycle.
     if (!trigger.hasAttribute('data-account-open')) continue;
     const submitLabel = submit.textContent;
     form.addEventListener('submit', async event => {
@@ -1324,7 +1324,7 @@ if (location.hash === '#suppression-modele') {
     all.closest('label').hidden = false;
     all.checked = !!options.length && count === options.length;
     all.indeterminate = count > 0 && count < options.length;
-    form.querySelector('[data-fleet-count]').textContent = count ? `${count} sélectionné(s)` : '';
+    form.querySelector('[data-fleet-count]').textContent = count ? `${count} sélectionné${count > 1 ? 's' : ''}` : '';
     for (const button of form.querySelectorAll('button[formaction]')) button.disabled = count === 0;
   }
 

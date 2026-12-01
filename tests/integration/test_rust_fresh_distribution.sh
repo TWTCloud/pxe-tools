@@ -117,7 +117,10 @@ docker exec "$container" bash -ec '
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
     page=$(curl -kfsS --max-time 5 "$origin/init/code")
     [[ "$page" == *"/console-assets/style.css"* && "$page" == *"id=\"copy-setup-command\""* ]]
-    [[ "$page" == *"data-wizard-layout=\"split\""* && "$page" == *"class=\"setup-help\""* ]]
+    if [[ "$page" == *"data-wizard-layout=\"split\""* || "$page" != *"id=\"setup-code\""*"class=\"setup-help\""* ]]; then
+        echo "The code step must show its help below the code field in one column." >&2
+        exit 1
+    fi
     test "$(grep -o "name=\"code\"" <<< "$page" | wc -l)" -eq 1
     [[ "$page" != *"name=\"username\""* && "$page" != *"$code"* ]]
     css=$(curl -kfsS --max-time 5 "$origin/console-assets/style.css")

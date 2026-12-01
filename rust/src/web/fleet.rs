@@ -167,18 +167,14 @@ pub(super) fn render(
         }
         write!(list, "<span>{label}</span><strong>{count}</strong></a>")?;
     }
-    write!(
-        list,
-        r#"</nav><p class="record-meta">{filtered} résultat(s) sur {}</p>"#,
-        counts[0]
-    )?;
+    list.push_str("</nav>");
     render_rows(
         &read,
         account,
         &filter,
         &pattern,
         number,
-        filtered != 0,
+        (filtered, counts[0]),
         &mut list,
     )?;
     list.push_str(r#"<nav class="fleet-pagination" aria-label="Pagination">"#);
@@ -253,12 +249,12 @@ fn render_rows(
     filter: &Filter,
     pattern: &str,
     page: i64,
-    has_rows: bool,
+    (filtered, total): (i64, i64),
     html: &mut String,
 ) -> Result<(), ErrorBox> {
     let deploy = account.allows(Permission::Deploy);
     let delete = account.allows(Permission::DevicesDelete);
-    let selectable = (deploy || delete) && has_rows;
+    let selectable = (deploy || delete) && filtered > 0;
     if selectable {
         let target = if deploy { "bulk" } else { "bulk-delete" };
         write!(
@@ -266,9 +262,43 @@ fn render_rows(
             r#"<form method="get" action="{ROUTE}/{target}" data-fleet-selection>"#
         )?;
     }
+    let result_label = if filtered == 1 {
+        "résultat"
+    } else {
+        "résultats"
+    };
+    write!(
+        html,
+        r#"<div class="fleet-toolbar"><p class="fleet-counts"><span class="record-meta">{filtered} {result_label} sur {total}</span>"#
+    )?;
+    if selectable {
+        html.push_str(
+            r#"<span class="fleet-selection-count" role="status" data-fleet-count></span>"#,
+        );
+    }
+    html.push_str("</p>");
+    if selectable {
+        html.push_str(
+            r#"<div class="fleet-actions" role="group" aria-label="Actions sur la sélection">"#,
+        );
+        if deploy {
+            write!(
+                html,
+                r#"<button class="button--quiet" formaction="{ROUTE}/bulk">Déployer</button>"#
+            )?;
+        }
+        if delete {
+            write!(
+                html,
+                r#"<button class="button--quiet" formaction="{ROUTE}/bulk-delete">Supprimer</button>"#
+            )?;
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</div>");
     html.push_str(r#"<div class="table-region device-inventory fleet-table" role="region" aria-label="Inventaire des appareils" tabindex="0"><table role="table"><thead role="rowgroup"><tr role="row">"#);
     if selectable {
-        html.push_str(r#"<th scope="col" role="columnheader" aria-label="Sélection"></th>"#);
+        html.push_str(r#"<th class="fleet-select" scope="col" role="columnheader" aria-label="Sélection"><label class="fleet-checkbox" hidden><input type="checkbox" data-fleet-all><span>Sélectionner cette page</span></label></th>"#);
     }
     html.push_str(r#"<th scope="col" role="columnheader">Identité</th><th scope="col" role="columnheader">IP observée</th><th scope="col" role="columnheader">État et opération</th><th scope="col" role="columnheader">Dernière observation (UTC)</th></tr></thead><tbody role="rowgroup">"#);
     let order = filter.order.2;
@@ -291,10 +321,10 @@ fn render_rows(
         if selectable {
             write!(
                 html,
-                r#"<td class="fleet-select" role="cell"><input type="checkbox" name="machine_ids[]" value="{id}" aria-label="Sélectionner "#
+                r#"<td class="fleet-select" role="cell"><label class="fleet-checkbox"><input type="checkbox" name="machine_ids[]" value="{id}" aria-label="Sélectionner "#
             )?;
             escape(html, &name);
-            html.push_str(r#""></td>"#);
+            html.push_str(r#""></label></td>"#);
         }
         write!(
             html,
@@ -345,7 +375,7 @@ fn render_rows(
         escape(html, observation.as_deref().unwrap_or("Jamais observé"));
         html.push_str("</time></td></tr>");
     }
-    if !has_rows {
+    if filtered == 0 {
         html.push_str(r#"<tr role="row"><td colspan="4" class="table-empty" role="cell">"#);
         let default = filter.search.is_empty() && filter.status.is_empty() && filter.group == "all";
         html.push_str(if default {
@@ -357,20 +387,7 @@ fn render_rows(
     }
     html.push_str("</tbody></table></div>");
     if selectable {
-        html.push_str(r#"<div class="form-actions fleet-actions" aria-label="Actions sur les lignes sélectionnées"><label class="check-label" hidden><input type="checkbox" data-fleet-all> Sélectionner cette page</label><span class="record-meta" data-fleet-count></span>"#);
-        if deploy {
-            write!(
-                html,
-                r#"<button class="button--quiet" formaction="{ROUTE}/bulk">Déployer par lots</button>"#
-            )?;
-        }
-        if delete {
-            write!(
-                html,
-                r#"<button class="button--quiet" formaction="{ROUTE}/bulk-delete">Supprimer par lots</button>"#
-            )?;
-        }
-        html.push_str("</div></form>");
+        html.push_str("</form>");
     }
     Ok(())
 }

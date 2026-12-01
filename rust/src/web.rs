@@ -576,7 +576,8 @@ async fn dispatch(
         if !testing_port {
             return plain(StatusCode::GONE, "Ce port de console a été fermé.\n");
         }
-        if !matches!(path, console_port::ROUTE | "/login") && !path.starts_with("/console-assets/")
+        if !matches!(path, console_port::ROUTE | sessions::ROUTE | "/login")
+            && !path.starts_with("/console-assets/")
         {
             return setup::redirect(StatusCode::SEE_OTHER, console_port::ROUTE);
         }
@@ -708,9 +709,10 @@ async fn dispatch(
     if path.starts_with(proxmox::PREFIX) {
         return proxmox::serve(site, path, &parts.method, body, peer, local, secure).await;
     }
-    let setup_allowed = site.pxe_ip.is_none()
-        && (peer.is_loopback()
-            || (local.is_private() && matches!(peer, IpAddr::V4(address) if address.is_private())));
+    let setup_network = peer.is_loopback()
+        || (local.is_private() && matches!(peer, IpAddr::V4(address) if address.is_private()));
+    let pxe_active = site.pxe_ip.is_some();
+    let setup_allowed = setup_network && !pxe_active;
     if secure && readable && path == "/admin/" && setup_allowed {
         if let Some(reply) = site.setup.landing(&site.database).await {
             return reply;
@@ -718,13 +720,21 @@ async fn dispatch(
     }
     if matches!(
         path,
-        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin"
+        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS
     ) {
-        if !secure || !setup_allowed {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        // The old listener can still be active while the reset worker stops PXE.
+        let reset_view = readable && matches!(path, "/init" | setup::RESET_STATUS);
+        if !secure || !setup_network || (pxe_active && !reset_view) {
+            return setup::not_found();
         }
         if readable {
-            return site.setup.page(path, &site.database, &parts.headers).await;
+            if path == setup::RESET_STATUS {
+                return setup::reset_status(&site.database, pxe_active).await;
+            }
+            return site
+                .setup
+                .page(path, &site.database, &parts.headers, pxe_active)
+                .await;
         }
         if parts.method == Method::POST && matches!(path, "/init/code" | "/init/db" | "/init/admin")
         {
@@ -799,17 +809,30 @@ async fn dispatch(
         };
         return site.admin.serve(&parts, peer, &site.database, action).await;
     }
-    if path == notifications::ROUTE {
+    if matches!(path, notifications::ROUTE | sessions::ROUTE) {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
-        if !readable {
+        let session = path == sessions::ROUTE;
+        if !readable && !(session && parts.method == Method::POST) {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
         }
-        return site
-            .admin
-            .serve(&parts, peer, &site.database, admin::Action::Notifications)
-            .await;
+        if !readable {
+            let valid_origin = if listener.port() == https_port {
+                admin_origin(&parts.headers, peer, site)
+            } else {
+                admin_origin_on(&parts.headers, HOST.as_str(), site, Some(listener.port()))
+            };
+            if !valid_origin {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+        }
+        let action = if session {
+            admin::Action::Session
+        } else {
+            admin::Action::Notifications
+        };
+        return site.admin.serve(&parts, peer, &site.database, action).await;
     }
     if matches!(path, "/admin/" | "/admin/inventaire" | fleet::FRAGMENT) && readable {
         if !secure {
