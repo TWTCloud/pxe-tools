@@ -14,6 +14,8 @@ use std::{collections::BTreeMap, env, fmt::Write, path::Path};
 pub(super) const ROUTE: &str = "/settings/updates";
 pub(super) const STATUS: &str = "/settings/updates/status";
 const AUTO_CHECK: &str = "apt_console_auto_check";
+const LOGIN_CHECK_INTERVAL: i64 = 60;
+const PERIODIC_CHECK_INTERVAL: i64 = 6 * 3600;
 const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases";
 const PACKAGES: [(&str, &str); 2] = [
     ("pxe-tools", "PXE Tools"),
@@ -60,17 +62,10 @@ pub(super) fn serve(
             }
         }
         [(key, value)] if key == "action" && matches!(value.as_ref(), "check" | "auto") => {
-            let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
-            if !state.phase.pending()
-                && (value == "check" || (automatic_check(&tx)? && now - state.checked_at >= 6 * 3600))
+            if value == "check"
+                || (check_due(&state, PERIODIC_CHECK_INTERVAL) && automatic_check(&tx)?)
             {
-                state.phase = Phase::Queued;
-                state.install_module = false;
-                state.activate_module = false;
-                state.step = None;
-                state.progress = None;
-                state.blockers.clear();
-                super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+                queue_check(&tx, &mut state)?;
             }
             tx.commit()?;
             if value == "auto" || wants_json {
@@ -155,6 +150,37 @@ pub(super) fn serve(
 
 fn automatic_check(db: &Connection) -> rusqlite::Result<bool> {
     Ok(crate::setting(db, AUTO_CHECK)? != "off")
+}
+
+pub(super) fn schedule_login_check(path: &Path) -> Result<(), ErrorBox> {
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if crate::setting(&tx, "wizard_completed")? == "1" && automatic_check(&tx)? {
+        let mut state = State::read(&tx)?;
+        if check_due(&state, LOGIN_CHECK_INTERVAL) {
+            queue_check(&tx, &mut state)?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn check_due(state: &State, interval: i64) -> bool {
+    let age = crate::now().saturating_sub(state.checked_at);
+    !state.phase.pending() && !(0..interval).contains(&age)
+}
+
+fn queue_check(db: &Connection, state: &mut State) -> Result<(), ErrorBox> {
+    if !state.phase.pending() {
+        state.phase = Phase::Queued;
+        state.install_module = false;
+        state.activate_module = false;
+        state.step = None;
+        state.progress = None;
+        state.blockers.clear();
+        super::onboarding::store(db, apt_updates::KEY, &serde_json::to_string(state)?)?;
+    }
+    Ok(())
 }
 
 fn installed_versions(state: &State) -> BTreeMap<String, String> {

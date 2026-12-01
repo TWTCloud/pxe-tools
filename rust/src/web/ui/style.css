@@ -1192,7 +1192,8 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
   gap: var(--space-2);
   border-block-start: 1px solid var(--line);
 }
-:is(.account-dialog, .image-delete-dialog, .update-review):target:not([open]),
+:is(.account-dialog, .image-delete-dialog):target:not([open]),
+.update-review:target:has([data-update-action="install"]:not([hidden])):not([open]),
 .account-dialog[data-dialog-reopen]:not([open]) {
   position: static;
   display: block;

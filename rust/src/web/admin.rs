@@ -272,16 +272,24 @@ impl Console {
                 return Some(unauthorized());
             }
             let account = access::account(&db, &username, false).ok()??;
+            let setup_pending = account.admin && crate::setting(&db, "wizard_completed").ok()? != "1";
             let next = if next == "/admin/inventaire" && !account.allows(Permission::DevicesRead) {
                 ui::home(&account)
-            } else if !account.admin || crate::setting(&db, "wizard_completed").ok()? == "1" {
-                &next
-            } else {
+            } else if setup_pending {
                 "/init/network"
+            } else {
+                &next
             };
             let token = sessions
                 .issue(username, &hash, epoch, current_token.as_deref())
                 .ok()?;
+            if account.admin && !setup_pending && crate::apt_updates::enabled() {
+                drop(task::spawn_blocking(move || {
+                    if let Err(error) = super::updates::schedule_login_check(&db_path) {
+                        eprintln!("APT update check at login: {error}");
+                    }
+                }));
+            }
             Some(sessions::cookie(&token, next))
         })
         .await;

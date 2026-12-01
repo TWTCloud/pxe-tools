@@ -90,7 +90,9 @@ pub(super) fn feed(db: &Connection, account: &Account) -> Result<Reply, ErrorBox
 }
 
 fn update(state: &State) -> Option<Notice> {
-    if state.phase.pending() && !matches!(state.phase, Phase::Queued | Phase::Checking) {
+    if state.install_module
+        || state.phase.pending() && !matches!(state.phase, Phase::Queued | Phase::Checking)
+    {
         return None;
     }
     let versions = [
@@ -110,7 +112,7 @@ fn update(state: &State) -> Option<Notice> {
         key: format!("update:{versions}"),
         title: "Mise à jour disponible",
         detail: versions,
-        href: super::updates::ROUTE.to_owned(),
+        href: format!("{}?review=1#update-review", super::updates::ROUTE),
         tone: "info",
         at: (state.checked_at > 0).then_some(state.checked_at),
     })
@@ -194,6 +196,10 @@ mod tests {
         }
         state.phase = Phase::Installing;
         assert!(update(&state).is_none());
+        state.phase = Phase::Failed;
+        state.install_module = true;
+        assert!(update(&state).is_none());
+        state.install_module = false;
         state.phase = Phase::UpToDate;
         state.candidates.clear();
         assert!(update(&state).is_none());

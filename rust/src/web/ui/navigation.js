@@ -602,6 +602,7 @@ if (location.hash === '#suppression-modele') {
   let tracking = false;
   let operation;
   let unconfirmed = false;
+  let reviewRequested = false;
 
   function announce(text) {
     if (message.textContent !== text) message.textContent = text;
@@ -622,6 +623,12 @@ if (location.hash === '#suppression-modele') {
     if (value == null) progress.removeAttribute('value');
     else progress.value = value;
     percent.textContent = value == null ? '' : value + ' %';
+  }
+
+  function openRequestedReview() {
+    if (!reviewRequested || tracking || pending(phase)) return;
+    reviewRequested = false;
+    if (!reviewOpen.hidden) review.showModal();
   }
 
   function renderPackages(update) {
@@ -739,6 +746,7 @@ if (location.hash === '#suppression-modele') {
             : 'La version proposée a changé. Vérifiez-la avant de l’installer.');
           else if (requestUnconfirmed) announce('La demande a échoué. Réessayez.');
           else announce(update.message);
+          openRequestedReview();
           return;
         }
         if (['install_queued', 'installing'].includes(phase)) operation = 'install';
@@ -817,6 +825,14 @@ if (location.hash === '#suppression-modele') {
   }
 
   if (typeof review.showModal === 'function') {
+    const target = new URL(location.href);
+    if (target.searchParams.get('review') === '1' || target.hash === '#update-review') {
+      target.searchParams.delete('review');
+      if (target.hash === '#update-review') target.hash = '';
+      history.replaceState(history.state, '', target.pathname + target.search + target.hash);
+      reviewRequested = true;
+      openRequestedReview();
+    }
     reviewOpen.setAttribute('aria-haspopup', 'dialog');
     reviewOpen.addEventListener('click', event => {
       event.preventDefault();
