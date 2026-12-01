@@ -1061,6 +1061,20 @@ a.job-item[aria-current] { background: var(--blue-pale); }
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
 }
+.form-stack > .form-actions.ansible-save { margin: 0; padding: 0; border: 0; }
+.ansible-workdir, .ansible-workdir dd { margin: 0; }
+.ansible-workdir small { display: block; margin-block-start: var(--space-1); }
+.ansible-details { min-width: 0; padding: 0; }
+.console .ansible-details > summary {
+  align-items: center;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+}
+.ansible-details > summary:hover { background: var(--hover-surface); }
+.ansible-details[open] > summary { border-bottom: 1px solid var(--line); border-end-start-radius: 0; border-end-end-radius: 0; }
+.ansible-details-body { grid-template-columns: minmax(0, 1fr); padding: var(--space-3); font-size: .9375rem; }
+.ansible-details > .ansible-details-body > small { color: var(--muted); }
 .form-stack > :where(p, details, label) { margin: 0; }
 .field > :is(input, select, textarea) { width: 100%; min-width: 0; }
 .console-main > .page-links { align-items: center; gap: var(--space-2) var(--space-4); margin: 0 0 var(--space-5); }

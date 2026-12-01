@@ -2907,6 +2907,13 @@ def verify_ansible_settings(client, database, authorization, key, vault, workdir
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO settings(key,value) VALUES('ansible_runtime_status',?)",
                    [json.dumps({'state':'ready','checked_at':int(time.time())})])
+    assert request(form={'section': 'module', 'target_user': ''})[:2] == (303, '/settings/ansible')
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT value FROM settings WHERE key='ansible_target_user'").fetchone() == ('ansible',)
+    defaults = request()[2]
+    assert b'name="target_user" placeholder="ansible"' in defaults and b'-target_user-help" value=""' in defaults
+    assert b'<code>' + str(workdir).encode() + b'</code>' in defaults and b'name="playbooks_dir"' not in defaults
+    assert b'personal-access-tokens/new?' in defaults and b'host_vars/' in defaults
     form = {
         'ansible_enabled':'on','repo_url':'git@example.test:team/provisioning.git',
         'repo_branch':'release/next','repo_profile':'pxe/profile.json',
