@@ -20,7 +20,7 @@ cleanup() {
     if docker inspect "$name" >/dev/null 2>&1; then
         if [ "$variant" = apt ]; then
             docker exec "$name" journalctl -u pxe-tools-init.service -u pxe-tools-pxe-http.service \
-                -u pxe-tools-worker.service -n 45 --no-pager || true
+                -u pxe-tools-worker.service -u pxe-tools-apt-update.service -n 45 --no-pager || true
         else
             docker logs --tail 45 "$name" || true
         fi
@@ -247,16 +247,23 @@ if [[ "$variant" == apt ]]; then
         rm "$dropin/90-local.conf"
         rmdir "$dropin"
 
-        # Upgrade starts bootstrap jobs. Exercise a normal purge once the worker
-        # has finished them and the guard can identify just its main process.
+        # The upgrade starts bootstrap jobs and the DNS login queues an APT
+        # check. Wait for both before exercising the normal purge.
         worker=pxe-tools-worker.service
+        updater=pxe-tools-apt-update.service
+        db=/var/lib/pxe-tools/pxe-tools.sqlite
         ready=false
         for _ in {1..90}; do
             pid=$(systemctl show --property=MainPID --value "$worker")
             group=$(systemctl show --property=ControlGroup --value "$worker")
-            busy=$(sqlite3 -readonly /var/lib/pxe-tools/pxe-tools.sqlite \
+            busy=$(sqlite3 -readonly "$db" \
                 "SELECT EXISTS (SELECT 1 FROM init_jobs WHERE status IN ('pending','running'));")
+            phase=$(sqlite3 -readonly "$db" \
+                "SELECT json_extract(value,'$.phase') FROM settings WHERE key='apt_console_update';")
+            updater_state=$(systemctl show --property=ActiveState --value "$updater")
             if [[ "$pid" =~ ^[1-9][0-9]*$ && "$group" == /* && "$busy" == 0 ]] &&
+                [[ "$phase" =~ ^(available|up_to_date|unavailable|failed)$ &&
+                   "$updater_state" =~ ^(inactive|failed)$ ]] &&
                 [[ "$(cat "/sys/fs/cgroup$group/cgroup.procs" 2>/dev/null)" == "$pid" ]]; then
                 ready=true
                 break
