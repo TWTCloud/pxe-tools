@@ -48,15 +48,15 @@ pub(super) struct Network {
 }
 
 impl Network {
-    pub(super) fn parse(fields: &HashMap<String, String>) -> Option<Self> {
+    pub(super) fn parse(fields: &HashMap<String, String>) -> Result<Self, &'static str> {
         let role = match field(fields, "role") {
             "console" => Role::Console,
             "external" => Role::External,
             "proxy" => Role::Proxy,
-            _ => return None,
+            _ => return Err("Choisissez comment PXE Tools doit fonctionner avec votre réseau."),
         };
         if role == Role::Console {
-            return Some(Self {
+            return Ok(Self {
                 role,
                 interface: String::new(),
                 address: Ipv4Addr::UNSPECIFIED,
@@ -76,26 +76,37 @@ impl Network {
             for (_, selection) in selections {
                 let network = detected
                     .iter()
-                    .find(|item| format!("{}|{}", item.interface, item.address) == *selection)?;
+                    .find(|item| format!("{}|{}", item.interface, item.address) == *selection)
+                    .ok_or("Une adresse choisie n’est plus disponible. Rechargez la page puis sélectionnez les adresses utilisées actuellement.")?;
                 links.push(network.clone());
             }
         }
+        let custom_proxy = field(fields, "dhcp_proxy_cidr").trim();
         if links.len() > 1 {
-            if !boot_networks::valid(&links) || !field(fields, "dhcp_proxy_cidr").is_empty() {
-                return None;
+            if !boot_networks::valid(&links) {
+                return Err(
+                    "Cochez une seule IPv4 par interface et choisissez des sous-réseaux distincts.",
+                );
+            }
+            if !custom_proxy.is_empty() {
+                return Err("Videz le sous-réseau personnalisé pour utiliser automatiquement le réseau de chaque interface.");
             }
         }
         let (interface, address, subnet) = if links.is_empty() {
             (
                 field(fields, "pxe_interface").to_owned(),
-                field(fields, "pxe_ip").parse::<Ipv4Addr>().ok()?,
+                field(fields, "pxe_ip").parse::<Ipv4Addr>().map_err(|_| {
+                    "Sélectionnez une IPv4 détectée ou saisissez l’adresse IPv4 attribuée à l’interface PXE."
+                })?,
                 field(fields, "pxe_subnet").to_owned(),
             )
         } else {
             let first = links.remove(0);
             (first.interface, first.address, first.subnet)
         };
-        let (network, mask) = parse_subnet(&subnet)?;
+        let (network, mask) = parse_subnet(&subnet).ok_or(
+            "Indiquez le sous-réseau PXE au format IPv4/CIDR, par exemple 192.168.10.0/24.",
+        )?;
         if address.is_unspecified()
             || address.is_multicast()
             || address.is_broadcast()
@@ -103,25 +114,29 @@ impl Network {
             || (mask.count_ones() <= 30
                 && (u32::from(address) == network || u32::from(address) == (network | !mask)))
         {
-            return None;
+            return Err("Choisissez une adresse IPv4 d’hôte appartenant au sous-réseau PXE.");
         }
+        let proxy_subnet = if role == Role::Proxy && !custom_proxy.is_empty() {
+            let (network, mask) = parse_subnet(custom_proxy)
+                .ok_or("Indiquez un sous-réseau d’annonce du proxy au format IPv4/CIDR, par exemple 192.168.10.0/25.")?;
+            if u32::from(address) & mask != network {
+                return Err("Le sous-réseau d’annonce du proxy doit contenir l’adresse IPv4 PXE du serveur. Laissez le champ vide pour utiliser le sous-réseau de l’interface.");
+            }
+            Some(format!("{}/{}", Ipv4Addr::from(network), mask.count_ones()))
+        } else {
+            None
+        };
         let plan = Self {
             role,
             interface,
             address,
             subnet: format!("{}/{}", Ipv4Addr::from(network), mask.count_ones()),
-            proxy_subnet: if role == Role::Proxy && !field(fields, "dhcp_proxy_cidr").is_empty() {
-                let (network, mask) = parse_subnet(field(fields, "dhcp_proxy_cidr"))?;
-                if u32::from(address) & mask != network {
-                    return None;
-                }
-                Some(format!("{}/{}", Ipv4Addr::from(network), mask.count_ones()))
-            } else {
-                None
-            },
+            proxy_subnet,
             additional: links,
         };
-        plan.assigned().then_some(plan)
+        plan.assigned().then_some(plan).ok_or(
+            "Vérifiez que l’adresse IPv4 est attribuée à l’interface choisie sur le serveur.",
+        )
     }
 
     pub(super) fn current(db: &Connection) -> rusqlite::Result<Self> {
@@ -401,8 +416,9 @@ fn change(
         ));
     }
     if endpoint == "/init/network" {
-        let Some(plan) = Network::parse(fields) else {
-            return Ok(invalid(endpoint, "Sélectionnez une IPv4 attribuée par interface, sur des sous-réseaux distincts. Le sous-réseau DHCP personnalisé est réservé à une seule interface."));
+        let plan = match Network::parse(fields) {
+            Ok(plan) => plan,
+            Err(message) => return Ok(invalid(endpoint, message)),
         };
         store(&tx, NETWORK_DRAFT, &serde_json::to_string(&plan)?)?;
         tx.commit()?;
@@ -590,7 +606,7 @@ pub(super) fn network_form(
     submit: &'static str,
 ) -> String {
     let mut html = format!(
-        r#"<form class="form-stack wizard-network-form" method="post" action="{action}">
+        r#"<form class="form-stack wizard-network-form" method="post" action="{action}" data-network-form>
 <fieldset class="form-stack network-modes"><legend>Mode de fonctionnement</legend>"#,
     );
     let current_role = plan.map_or(Role::Proxy, |saved| saved.role);
@@ -638,7 +654,7 @@ pub(super) fn network_form(
         html.push_str(r#"<p class="muted">Aucune interface avec une IPv4 active. Connectez le réseau ou renseignez son adresse ci-dessous.</p>"#);
     } else {
         html.push_str(r#"<fieldset class="form-stack network-addresses"><legend>Réseaux desservis</legend>
-<p class="muted">Cochez une IPv4 par interface. Chaque client reçoit l’adresse indiquée sur sa ligne.</p>
+<p class="muted">Cochez une adresse par interface à desservir. Chaque réseau utilise l’IPv4 de son interface comme adresse du serveur PXE.</p>
 <div class="network-address-list">"#);
         for (index, link) in choices.iter().take(128).enumerate() {
             let Link {
@@ -698,12 +714,15 @@ pub(super) fn network_form(
                 .filter(|cidr| parse_subnet(cidr) != parse_subnet(&saved.subnet))
         });
     let proxy_open = if proxy_subnet.is_some() { " open" } else { "" };
-    html.push_str(&format!(r#"</div></details><details class="network-proxy-subnet"{proxy_open}>
-<summary>Sous-réseau personnalisé pour le proxy DHCP</summary><div class="field network-details">
-<label for="dhcp_proxy_cidr">Sous-réseau du proxy DHCP pour une seule interface (facultatif)</label>
-<input id="dhcp_proxy_cidr" name="dhcp_proxy_cidr" placeholder="Même sous-réseau que PXE" autocomplete="off" spellcheck="false" value=""#));
+    html.push_str(&format!(r#"</div></details>
+<p class="muted" data-proxy-multiple hidden>Avec plusieurs interfaces, le proxy utilise automatiquement le sous-réseau de chacune.</p>
+<details class="network-proxy-subnet" data-proxy-scope{proxy_open}>
+<summary>Avancé · Sous-réseau du proxy DHCP</summary><div class="field network-details">
+<label for="dhcp_proxy_cidr">Sous-réseau d’annonce (facultatif)</label>
+<input id="dhcp_proxy_cidr" name="dhcp_proxy_cidr" aria-describedby="dhcp-proxy-help dhcp-proxy-example" placeholder="Ex. 192.168.10.0/25" autocomplete="off" spellcheck="false" value=""#));
     escape(&mut html, proxy_subnet.unwrap_or_default());
-    html.push_str(r#""></div></details>"#);
+    html.push_str(r#""><small id="dhcp-proxy-help">Laissez vide pour utiliser le sous-réseau de l’interface choisie. Modifiez-le seulement si vous avez prévu un autre sous-réseau pour les annonces de démarrage sur cette interface. Votre DHCP continue d’attribuer les adresses IP.</small>
+<small id="dhcp-proxy-example">Par exemple, avec un serveur à <code>192.168.10.2</code> sur <code>192.168.10.0/24</code>, saisissez <code>192.168.10.0/25</code> si ce sous-réseau est prévu pour les annonces PXE. Il doit contenir l’IPv4 du serveur.</small></div></details>"#);
     html.push_str(&format!(r#"</fieldset><div class="form-actions wizard-footer"><button type="submit">{submit}</button></div></form>"#));
     html
 }

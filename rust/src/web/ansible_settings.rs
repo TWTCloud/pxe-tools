@@ -28,6 +28,8 @@ use std::{
 pub(super) const ROUTE: &str = "/settings/ansible";
 pub(super) const VAULT: &str = "/settings/ansible/vault-unlock";
 const DEFAULT_WORKDIR: &str = "/home/ansible/ansible";
+const DEFAULT_TARGET_USER: &str = "ansible";
+pub(super) const PROFILE_PATH_HELP: &str = "Indiquez le chemin du fichier JSON depuis la racine du dépôt. Laissez vide pour utiliser le dépôt complet.";
 
 pub(super) enum Activation {
     Saved,
@@ -148,10 +150,11 @@ fn render(
     issued: Option<&str>,
     feedback: Option<&str>,
 ) -> Result<Reply, ErrorBox> {
-    let mut html = String::from(
-        r#"<nav class="page-links"><a href="/settings">Paramètres PXE</a></nav>
+    let mut html = format!(
+        r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="/settings">{}Retour aux paramètres PXE</a></nav>
 <div class="panel-stack"><section class="panel panel--form" aria-labelledby="ansible-module-heading">
 <h2 id="ansible-module-heading">Module d’exécution</h2>"#,
+        super::ui::icon(super::ui::ARROW_LEFT),
     );
     if let Some(message) = feedback {
         html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
@@ -226,48 +229,104 @@ fn render(
 fn render_git(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
     let enabled = crate::worker::schedule::git_sync_enabled(db)?;
     let checked = if enabled { " checked" } else { "" };
-    write!(
-        html,
-        r#"<section class="panel panel--form" aria-labelledby="git-settings-heading">
-<h2 id="git-settings-heading">Synchronisation des modèles Git</h2>
-<form class="form-stack" method="post" action="{ROUTE}"><input type="hidden" name="section" value="git">
-<label class="check-label"><input type="checkbox" name="preset_git_enabled" value="on"{checked}> Synchroniser les modèles avec Git</label>"#
-    )?;
-    text_fields(
-        db,
-        html,
-        &[
-            ("URL du dépôt Git", "repo_url", "ansible_repo_url", ""),
-            ("Branche", "repo_branch", "ansible_repo_branch", "main"),
-            (
-                "Manifeste JSON du profil",
-                "repo_profile",
-                "ansible_repo_profile",
-                "",
-            ),
-            (
-                "Identifiant GitHub",
-                "github_push_user",
-                "github_push_user",
-                "",
-            ),
-        ],
-    )?;
+    let repo = setting(db, "ansible_repo_url")?;
+    let branch = with_default(db, "ansible_repo_branch", "main")?;
+    let profile = setting(db, "ansible_repo_profile")?;
+    let github_user = setting(db, "github_push_user")?;
     let token = !setting(db, "github_push_token")?.is_empty();
     write!(
         html,
-        r#"<div class="field"><label for="git-token">Jeton GitHub</label>
-<input id="git-token" type="password" name="github_push_token" autocomplete="new-password" placeholder="{}"></div>"#,
-        if token {
-            "Jeton enregistré"
+        r#"<section class="panel panel--form" aria-labelledby="git-settings-heading">
+<h2 id="git-settings-heading">Dépôt Git et modèles</h2>
+<p>Le même dépôt peut fournir les playbooks Ansible et les modèles d’installation de PXE Tools.</p>
+<form class="form-stack" method="post" action="{ROUTE}"><input type="hidden" name="section" value="git">"#
+    )?;
+    text_field(
+        html,
+        "repo_url",
+        "URL du dépôt Git",
+        &repo,
+        "https://github.com/organisation/configuration.git",
+        r#"Copiez l’adresse depuis le bouton <strong>Code</strong> de GitHub. Pour un dépôt privé, utilisez son URL SSH et configurez une clé de lecture sur le serveur. Laissez vide si vous gérez vos playbooks sur le serveur. <a href="https://docs.github.com/fr/authentication/connecting-to-github-with-ssh/managing-deploy-keys#clés-de-déploiement" target="_blank" rel="noopener noreferrer">Configurer une clé de déploiement GitHub</a>."#,
+    )?;
+    text_field(
+        html,
+        "repo_branch",
+        "Branche à suivre",
+        &branch,
+        "main",
+        "Indiquez la branche sur laquelle se trouvent les modèles ou les playbooks, généralement <code>main</code>.",
+    )?;
+    write!(
+        html,
+        r#"<div class="field"><label class="check-label"><input type="checkbox" name="preset_git_enabled" value="on" aria-describedby="git-sync-help"{checked}> Synchroniser les modèles avec Git</label>
+<small id="git-sync-help">Importe les modèles JSON du dépôt. En mode dépôt complet, ils se trouvent dans <code>host_vars/</code>. La synchronisation manuelle est disponible dans <a href="{}">Modèles d’installation</a>.</small></div>"#,
+        super::presets::ROUTE,
+    )?;
+
+    write!(
+        html,
+        r#"<details class="ansible-details"{}><summary>Profil PXE (facultatif)</summary>
+<div class="form-stack ansible-details-body">"#,
+        if profile.is_empty() { "" } else { " open" }
+    )?;
+    text_field(
+        html,
+        "repo_profile",
+        "Chemin du profil JSON",
+        &profile,
+        "pxe/profile.json",
+        PROFILE_PATH_HELP,
+    )?;
+    html.push_str(
+        r#"<div><p>Ce fichier se crée dans votre dépôt. Il indique le dossier des modèles, les playbooks autorisés et les fichiers à récupérer. Voici un exemple pour un dépôt qui contient <code>playbooks/base.yml</code>.</p>
+<pre><code>{
+  "schema_version": 1,
+  "name": "installation-linux",
+  "presets_path": "host_vars",
+  "paths": ["host_vars", "playbooks"],
+  "playbooks": { "base": "playbooks/base.yml" }
+}</code></pre>
+<p class="muted">Ajoutez à <code>paths</code> les dépendances de vos playbooks, par exemple le dossier <code>roles/</code>. Enregistrez ensuite le fichier sur la branche sélectionnée.</p></div>"#,
+    );
+    if !profile.is_empty() {
+        html.push_str(r#"<p class="muted">Pour revenir à un dépôt complet, préparez un clone complet avant d’effacer le chemin du profil.</p>"#);
+    }
+    html.push_str("</div></details>");
+
+    write!(
+        html,
+        r#"<details class="ansible-details"{}><summary>Publication sur GitHub (facultative)</summary>
+<div class="form-stack ansible-details-body"><p>Renseignez ces champs pour publier vos modèles depuis PXE Tools avec un jeton. Ce mode utilise l’URL SSH du dépôt GitHub configurée ci-dessus.</p>"#,
+        if token || !github_user.is_empty() {
+            " open"
         } else {
-            "Facultatif"
+            ""
+        },
+    )?;
+    text_field(
+        html,
+        "github_push_user",
+        "Identifiant GitHub",
+        &github_user,
+        "utilisateur-github",
+        "Indiquez le nom du compte GitHub qui crée le jeton.",
+    )?;
+    write!(
+        html,
+        r#"<div class="field"><label for="git-token">Jeton GitHub de publication</label>
+<input id="git-token" type="password" name="github_push_token" autocomplete="new-password" aria-describedby="git-token-help" placeholder="{}">
+<small id="git-token-help">Dans GitHub, choisissez le propriétaire, limitez le jeton au dépôt dans lequel publier les modèles et sélectionnez <strong>Contents → Read and write</strong>. Collez ensuite ici le jeton généré. <a href="https://github.com/settings/personal-access-tokens/new?name=PXE%20Tools&amp;contents=write" target="_blank" rel="noopener noreferrer">Créer un jeton GitHub</a>.</small></div>"#,
+        if token {
+            "Jeton enregistré · laisser vide pour le conserver"
+        } else {
+            "Coller le jeton GitHub"
         }
     )?;
     if token {
         html.push_str(r#"<label class="check-label"><input type="checkbox" name="github_push_token_clear" value="1"> Supprimer le jeton enregistré</label>"#);
     }
-    html.push_str(r#"<div class="form-actions"><button>Enregistrer les réglages Git</button></div></form></section>"#);
+    html.push_str(r#"</div></details><div class="form-actions ansible-save"><button>Enregistrer les réglages Git</button></div></form></section>"#);
     Ok(())
 }
 
@@ -282,24 +341,24 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
         r#"<form class="form-stack permission-form" method="post" action="{ROUTE}"><input type="hidden" name="section" value="module">
 <label class="check-label"><input type="checkbox" name="ansible_enabled" value="on"{checked}> Activer le module</label>"#
     )?;
-    text_fields(
-        db,
+    let target = setting(db, "ansible_target_user")?;
+    text_field(
         html,
-        &[
-            (
-                "Utilisateur technique",
-                "target_user",
-                "ansible_target_user",
-                "ansible",
-            ),
-            (
-                "Répertoire des playbooks",
-                "playbooks_dir",
-                "ansible_playbooks_dir",
-                DEFAULT_WORKDIR,
-            ),
-        ],
+        "target_user",
+        "Compte SSH sur les machines cibles",
+        if target == DEFAULT_TARGET_USER { "" } else { &target },
+        DEFAULT_TARGET_USER,
+        "Ansible utilise ce compte par défaut pour se connecter aux machines à configurer. Laissez vide pour utiliser <code>ansible</code>. PXE Tools crée ce compte lors d’une installation Debian avec un playbook et une clé publique configurée.",
     )?;
+    let workspace = workdir_override();
+    let directory = workspace
+        .as_deref()
+        .unwrap_or_else(|| Path::new(DEFAULT_WORKDIR));
+    html.push_str(
+        r#"<dl class="field ansible-workdir"><dt>Dossier local des playbooks</dt><dd><code>"#,
+    );
+    escape(html, &directory.to_string_lossy());
+    html.push_str(r#"</code><small>Le service Ansible conserve ici sa copie du dépôt Git. Si vous gérez les fichiers directement sur le serveur, placez-les dans le sous-dossier <code>playbooks/</code>.</small></dd></dl>"#);
     match super::preset_ansible::Choices::read(db)? {
         super::preset_ansible::Choices::Local => {}
         super::preset_ansible::Choices::Pending => html.push_str("<small>Profil Git à vérifier. Synchronisez le dépôt depuis les modèles d’installation.</small>"),
@@ -323,7 +382,7 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
             }
         }
     }
-    html.push_str(r#"<div class="field"><label for="ansible-ssh-key">Clé publique SSH</label><textarea id="ansible-ssh-key" name="ssh_pubkey">"#);
+    html.push_str(r#"<div class="field"><label for="ansible-ssh-key">Clé publique SSH</label><textarea id="ansible-ssh-key" name="ssh_pubkey" aria-describedby="ansible-ssh-key-help">"#);
     escape(html, &public_key);
     let key_installed = if key_path.is_file() {
         "présente sur le worker"
@@ -332,7 +391,7 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
     };
     write!(
         html,
-        "</textarea><small>Clé privée SSH · {key_installed}</small></div>"
+        r#"</textarea><small id="ansible-ssh-key-help">Utilisez la clé publique qui correspond à la clé privée du service Ansible. Sur les cibles déjà installées, ajoutez-la au compte SSH choisi ci-dessus. Clé privée SSH · {key_installed}.</small></div>"#
     )?;
     if !setting(db, "ansible_ssh_privkey")?.is_empty() {
         html.push_str(r#"<label class="check-label"><input type="checkbox" name="ssh_privkey_clear" value="1"> Supprimer l’ancienne clé privée enregistrée en base</label>"#);
@@ -343,13 +402,21 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
         ""
     };
     let webhook_secret = !setting(db, "ansible_repo_webhook_secret")?.is_empty();
+    let webhook_open = if !webhook.is_empty() || webhook_secret || issued.is_some() {
+        " open"
+    } else {
+        ""
+    };
     write!(
         html,
-        r#"<fieldset class="form-stack"><legend>Webhook GitHub</legend>
-<small>Point d’entrée HTTPS <code>{}</code></small>
-<label class="check-label"><input type="checkbox" name="webhook_enabled" value="on"{webhook}> Activer les redéploiements automatiques</label>
+        r##"<details class="ansible-details"{webhook_open}><summary>Redéploiement automatique (facultatif)</summary>
+<div class="form-stack ansible-details-body">
+<p>Un webhook GitHub avertit PXE Tools des changements du dépôt et peut lancer Ansible sur les machines qui ont activé le redéploiement automatique.</p>
+<label class="check-label"><input type="checkbox" name="webhook_enabled" value="on"{webhook} aria-describedby="webhook-help"> Activer les redéploiements automatiques</label>
+<small id="webhook-help">Dans les réglages du dépôt GitHub, ajoutez un webhook pour les événements <code>push</code>. Pour son adresse, ajoutez <code>{}</code> à l’URL HTTPS de PXE Tools.</small>
 <div class="field"><label for="webhook-secret-input">Secret de signature</label>
-<input id="webhook-secret-input" type="password" name="webhook_secret" autocomplete="new-password" placeholder="{}"></div>"#,
+<input id="webhook-secret-input" type="password" name="webhook_secret" autocomplete="new-password" aria-describedby="webhook-secret-help" placeholder="{}">
+<small id="webhook-secret-help">Utilisez la même valeur dans GitHub et PXE Tools pour authentifier les notifications du dépôt.</small></div>"##,
         super::ansible_webhook::ROUTE,
         if webhook_secret {
             "Secret enregistré"
@@ -367,26 +434,39 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
         escape(html, secret);
         html.push_str("</code></small>");
     }
-    html.push_str(r#"<div class="form-actions"><button class="button--quiet" name="webhook_action" value="regen_secret">Générer un secret de signature</button></div></fieldset>
-<div class="form-actions"><button>Enregistrer le module</button></div></form>"#);
+    if workspace.is_none() {
+        text_field(
+            html,
+            "playbooks_dir",
+            "Dossier local lu par le webhook (facultatif)",
+            &with_default(db, "ansible_playbooks_dir", DEFAULT_WORKDIR)?,
+            DEFAULT_WORKDIR,
+            "Ce chemin sert au webhook pour repérer les machines concernées. Le dossier d’exécution du service est défini par <code>ANSIBLE_WORKDIR</code>.",
+        )?;
+    }
+    html.push_str(r#"<div class="form-actions ansible-save"><button class="button--quiet" name="webhook_action" value="regen_secret">Générer un secret de signature</button></div></div></details>
+<div class="form-actions ansible-save"><button>Enregistrer le module</button></div></form>"#);
     Ok(())
 }
 
-fn text_fields(
-    db: &Connection,
+fn text_field(
     html: &mut String,
-    fields: &[(&str, &str, &str, &str)],
-) -> Result<(), ErrorBox> {
-    for (label, field, key, fallback) in fields {
-        write!(
-            html,
-            r#"<div class="field"><label for="integration-{field}">{label}</label>
-<input id="integration-{field}" name="{field}" value=""#
-        )?;
-        escape(html, &with_default(db, key, fallback)?);
-        html.push_str(r#""></div>"#);
-    }
-    Ok(())
+    field: &str,
+    label: &str,
+    value: &str,
+    placeholder: &str,
+    help: &str,
+) -> std::fmt::Result {
+    write!(
+        html,
+        r#"<div class="field"><label for="integration-{field}">{label}</label>
+<input id="integration-{field}" name="{field}" placeholder="{placeholder}" autocomplete="off" spellcheck="false" aria-describedby="integration-{field}-help" value=""#
+    )?;
+    escape(html, value);
+    write!(
+        html,
+        r#""><small id="integration-{field}-help">{help}</small></div>"#
+    )
 }
 
 pub(super) fn runtime_status(db: &Connection) -> rusqlite::Result<&'static str> {
@@ -600,8 +680,13 @@ fn settings(
         get("repo_url").unwrap_or(&current_repo)
     }
     .trim();
-    let current_user = with_default(db, "ansible_target_user", "ansible")?;
+    let current_user = setting(db, "ansible_target_user")?;
     let user = get("target_user").unwrap_or(&current_user).trim();
+    let user = if user.is_empty() {
+        DEFAULT_TARGET_USER
+    } else {
+        user
+    };
     let directory = get("playbooks_dir").unwrap_or(&current_directory).trim();
     let directory = if directory.is_empty() {
         DEFAULT_WORKDIR
@@ -665,16 +750,19 @@ fn settings(
 }
 
 pub(super) fn workdir(configured: &str) -> PathBuf {
+    workdir_override().unwrap_or_else(|| {
+        PathBuf::from(if configured.trim().is_empty() {
+            DEFAULT_WORKDIR
+        } else {
+            configured
+        })
+    })
+}
+
+fn workdir_override() -> Option<PathBuf> {
     env::var_os("ANSIBLE_WORKDIR")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(if configured.trim().is_empty() {
-                DEFAULT_WORKDIR
-            } else {
-                configured
-            })
-        })
 }
 
 fn with_default(db: &Connection, key: &str, default: &str) -> rusqlite::Result<String> {

@@ -45,7 +45,7 @@ def request(path, form=None, *, authenticate=True, origin=ORIGIN, as_json=False,
         conn.close()
 
 
-def wait_for(expected, timeout=100):
+def wait_for(expected, timeout=100, *, starting=None):
     deadline = time.monotonic() + timeout
     latest = None
     while time.monotonic() < deadline:
@@ -55,7 +55,9 @@ def wait_for(expected, timeout=100):
                 latest = json.loads(body)['phase']
                 if latest == expected:
                     return
-                if latest not in ('queued', 'checking', 'install_queued', 'installing', 'reboot_queued', 'rebooting'):
+                if latest != starting and latest not in (
+                    'queued', 'checking', 'install_queued', 'installing', 'reboot_queued', 'rebooting',
+                ):
                     break
         except (OSError, TimeoutError):
             pass  # the console restarts during the actual upgrade
@@ -226,8 +228,17 @@ def main():
         assert code == 200 and json.loads(response)['phase'] == 'idle'
         code, response = request(ROUTE, {'action': 'auto-enable'}, as_json=True)
         assert code == 200 and json.loads(response) == {'automatic': True}
+        with sqlite3.connect(db_path) as db:
+            db.execute(
+                "INSERT INTO settings (key,value) VALUES ('apt_console_update',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [json.dumps({'phase': 'up_to_date', 'checked_at': int(time.time()) - 120})],
+            )
         code, response = request(ROUTE, {'action': 'auto'})
-        assert code == 200 and json.loads(response)['phase'] == 'queued'
+        assert code == 200 and json.loads(response)['phase'] == 'up_to_date'
+        assert request('/login', {'username': 'setup-fixture', 'password': 'fixture-only-password',
+                                  'next': ROUTE}, authenticate=False)[0] == 303
+        wait_for('queued', timeout=10, starting='up_to_date')
         code, response = request(ROUTE, {'action': 'check'}, as_json=True)
         assert code == 200 and json.loads(response)['message'] == 'Recherche des mises à jour…'
         code, page = request(ROUTE)
@@ -294,7 +305,8 @@ def main():
     code, body = request(NOTIFICATIONS)
     assert code == 200
     update, = json.loads(body)
-    assert update['title'] == 'Mise à jour disponible' and update['href'] == ROUTE and target in update['detail']
+    assert update['title'] == 'Mise à jour disponible' and target in update['detail']
+    assert update['href'] == ROUTE + '?review=1#update-review'
     install = {'action': 'install', 'plan': status['plan']}
     assert request(ROUTE, {**install, 'plan': '{}'})[0] == 409
     code, body = request(ROUTE, {**install, 'plan': '{}'}, as_json=True)

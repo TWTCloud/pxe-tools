@@ -11,6 +11,15 @@ pub(super) const USERS: &str = "/admin/access/users";
 pub(super) const TOKENS: &str = "/admin/access/tokens";
 pub(super) const PERSONAL_TOKENS: &str = "/admin/profile/tokens";
 
+// Keep the existing NOT NULL timestamp and expiration comparisons for unlimited tokens.
+const NO_TOKEN_EXPIRATION: i64 = i64::MAX;
+const TOKEN_VALIDITIES: &[(&str, &str, i64)] = &[
+    ("24h", "24 heures", 1),
+    ("7d", "7 jours", 7),
+    ("30d", "30 jours (recommandé)", 30),
+    ("90d", "90 jours", 90),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Permission {
     DevicesRead = 0,
@@ -287,7 +296,7 @@ struct Form {
 }
 
 impl Form {
-    fn parse(body: &[u8]) -> Option<Self> {
+    fn parse(body: &[u8], extra: &[&str]) -> Option<Self> {
         let mut form = Self::default();
         for (key, value) in form_urlencoded::parse(body) {
             if key == "scope" {
@@ -296,13 +305,14 @@ impl Form {
                     return None;
                 }
                 form.rights |= scope.bit();
-            } else if !matches!(
+            } else if (!matches!(
                 key.as_ref(),
                 "action" | "id" | "username" | "password" | "admin" | "enabled" | "name" | "days"
-            ) || form
-                .fields
-                .insert(key.into_owned(), value.into_owned())
-                .is_some()
+            ) && !extra.contains(&key.as_ref()))
+                || form
+                    .fields
+                    .insert(key.into_owned(), value.into_owned())
+                    .is_some()
             {
                 return None;
             }
@@ -343,7 +353,7 @@ pub(super) fn users(
     let Some(body) = form else {
         return users_page(db, actor);
     };
-    let Some(form) = Form::parse(body) else {
+    let Some(form) = Form::parse(body, &[]) else {
         return Ok(bad("Formulaire de compte invalide\n"));
     };
     let action = form.get("action");
@@ -482,6 +492,47 @@ pub(super) fn users(
     Ok(redirect(StatusCode::SEE_OTHER, USERS))
 }
 
+fn token_expiration(db: &Connection, form: &Form) -> rusqlite::Result<Option<i64>> {
+    let now: i64 = db.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+    let days = match form.get("validity") {
+        "" => form
+            .get("days")
+            .parse()
+            .ok()
+            .filter(|days| (1..=365).contains(days)),
+        "never" => return Ok(Some(NO_TOKEN_EXPIRATION)),
+        "custom" => {
+            let local = form.get("expires_at");
+            if local.len() != 16 || !local.is_ascii() {
+                return Ok(None);
+            }
+            // The browser supplies the selected date's UTC offset, including daylight
+            // saving time. Without JavaScript the form labels the input as UTC.
+            let offset = match form.get("expiry_offset") {
+                "" => 0,
+                value => match value.parse::<i64>() {
+                    Ok(value) if (-840..=840).contains(&value) => value,
+                    _ => return Ok(None),
+                },
+            };
+            let timestamp: Option<i64> = db.query_row(
+                "SELECT CASE WHEN strftime('%Y-%m-%dT%H:%M',?1,'+0 seconds')=?1
+                         THEN unixepoch(?1) END",
+                [local],
+                |row| row.get(0),
+            )?;
+            return Ok(timestamp
+                .map(|seconds| seconds - offset * 60)
+                .filter(|seconds| *seconds > now && *seconds <= 253_402_300_799));
+        }
+        value => TOKEN_VALIDITIES
+            .iter()
+            .find(|(key, ..)| *key == value)
+            .map(|(_, _, days)| *days),
+    };
+    Ok(days.map(|days| now + days * 86_400))
+}
+
 pub(super) fn tokens(
     db: &Connection,
     path: &Path,
@@ -499,9 +550,9 @@ pub(super) fn tokens(
         ConsoleSection::Accounts
     };
     let Some(body) = form else {
-        return tokens_page(db, actor, route, section);
+        return tokens_page(db, actor, route, section, None);
     };
-    let Some(form) = Form::parse(body) else {
+    let Some(form) = Form::parse(body, &["validity", "expires_at", "expiry_offset"]) else {
         return Ok(bad("Formulaire de jeton invalide\n"));
     };
     let mut write = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -526,28 +577,40 @@ pub(super) fn tokens(
         tx.commit()?;
         return Ok(redirect(StatusCode::SEE_OTHER, route));
     }
-    if form.rights == 0 || form.rights & !actor.token_permissions() != 0 {
-        return Ok(bad("Choisissez des droits d’API dont vous disposez\n"));
-    }
+    let allowed = form.rights != 0 && form.rights & !actor.token_permissions() == 0;
+    let name = form.get("name").trim();
+    let expiration = if action == "create" {
+        let deadline = token_expiration(&tx, &form)?;
+        let error = if !allowed {
+            Some("Cochez au moins un droit d’API parmi ceux dont votre compte dispose.")
+        } else if name.is_empty() || name.len() > 100 || name.chars().any(char::is_control) {
+            Some("Saisissez un nom court pour identifier le jeton.")
+        } else if deadline.is_none() {
+            Some("Choisissez une durée valide ou indiquez une date et une heure d’expiration futures.")
+        } else {
+            None
+        };
+        if let Some(message) = error {
+            drop(tx);
+            let mut response = tokens_page(db, &actor, route, section, Some((&form, message)))?;
+            *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+            return Ok(response);
+        }
+        deadline
+    } else {
+        if !allowed {
+            return Ok(bad("Choisissez des droits d’API dont vous disposez\n"));
+        }
+        None
+    };
     let secret = format!("pxe_{}", crate::random_hex::<32>()?);
     let fingerprint = token_hash(&secret);
     let token = match action {
         "create" => {
-            let name = form.get("name").trim();
-            let days = form.get("days").parse::<i64>().unwrap_or_default();
-            if name.is_empty()
-                || name.len() > 100
-                || name.chars().any(char::is_control)
-                || !(1..=365).contains(&days)
-            {
-                return Ok(bad(
-                    "Renseignez le nom du jeton et une durée de 1 à 365 jours\n",
-                ));
-            }
             tx.execute(
                 "INSERT INTO api_tokens(user_id,name,secret_hash,scopes,expires_at)
-                        VALUES(?1,?2,?3,?4,unixepoch()+?5*86400)",
-                params![id, name, fingerprint.as_slice(), form.rights, days],
+                        VALUES(?1,?2,?3,?4,?5)",
+                params![id, name, fingerprint.as_slice(), form.rights, expiration],
             )?;
             tx.last_insert_rowid()
         }
@@ -579,9 +642,11 @@ pub(super) fn tokens(
         section,
         "Nouveau secret d’API",
         &format!(
-            r#"<section class="panel panel--form"><p>Copiez ce secret maintenant. Il est affiché une seule fois.</p><div class="field">
+            r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="{route}">{}Retour à la liste des jetons</a></nav>
+<section class="panel panel--form form-stack"><p>Copiez ce secret maintenant. Il est affiché une seule fois.</p><div class="field">
 <label for="token-secret">Jeton d’API</label><textarea id="token-secret" rows="3" readonly>{secret}</textarea></div>
-<p><a href="{route}">Retour à la liste des jetons</a></p></section>"#,
+</section>"#,
+            super::ui::icon(super::ui::ARROW_LEFT),
         ),
     ))
 }
@@ -783,69 +848,163 @@ fn users_page(db: &Connection, actor: &Account) -> Result<Reply, ErrorBox> {
     ))
 }
 
+fn token_dialog(
+    html: &mut String,
+    route: &str,
+    offered: i64,
+    draft: Option<(&Form, &str)>,
+) -> std::fmt::Result {
+    let reopen = if draft.is_some() {
+        " data-dialog-reopen"
+    } else {
+        ""
+    };
+    write!(
+        html,
+        r#"<dialog class="account-dialog" id="create-api-token" aria-labelledby="create-api-token-title"{reopen}>
+<form method="post" action="{route}" data-token-create>
+<input type="hidden" name="action" value="create">
+<header class="account-dialog-header"><h2 id="create-api-token-title" tabindex="-1" autofocus>Créer un jeton d’API</h2></header>
+<div class="account-dialog-body form-stack">"#,
+    )?;
+    if let Some((_, error)) = draft {
+        html.push_str(r#"<p class="account-dialog-error" role="alert" tabindex="-1">"#);
+        escape(html, error);
+        html.push_str("</p>");
+    }
+    let get = |key| draft.map_or("", |(form, _)| form.get(key));
+    html.push_str(r#"<div class="field"><label for="token-name">Nom du jeton</label>
+<input id="token-name" name="name" maxlength="100" required placeholder="Ex. suivi du parc" value=""#);
+    escape(html, get("name"));
+    html.push_str(r#""></div><div class="token-expiration form-stack">
+<div class="field"><label for="token-validity">Validité</label><select id="token-validity" name="validity" data-token-validity>"#);
+    let validity = get("validity");
+    let validity = if matches!(validity, "never" | "custom")
+        || TOKEN_VALIDITIES
+            .iter()
+            .any(|(value, ..)| *value == validity)
+    {
+        validity
+    } else {
+        "30d"
+    };
+    for (value, label) in TOKEN_VALIDITIES
+        .iter()
+        .map(|&(value, label, _)| (value, label))
+        .chain([
+            ("never", "Sans expiration"),
+            ("custom", "Date et heure personnalisées"),
+        ])
+    {
+        let selected = if value == validity { " selected" } else { "" };
+        write!(
+            html,
+            r#"<option value="{value}"{selected}>{label}</option>"#
+        )?;
+    }
+    html.push_str(r#"</select></div>
+<div class="field token-custom-expiry"><label for="token-expires-at">Date et heure d’expiration</label>
+<input type="datetime-local" id="token-expires-at" name="expires_at" aria-describedby="token-expiry-timezone" max="9999-12-31T23:59" value=""#);
+    escape(html, get("expires_at"));
+    html.push_str(r#""><small id="token-expiry-timezone">Heure UTC. Choisissez une date et une heure futures.</small>
+<input type="hidden" name="expiry_offset"></div></div>"#);
+    checkboxes(
+        html,
+        offered,
+        draft.map_or(0, |(form, _)| form.rights),
+        None,
+    )?;
+    write!(
+        html,
+        r#"</div><footer class="account-dialog-actions"><a class="button button--quiet" href="{route}" data-form-close>Annuler</a>
+<button type="submit">Créer le jeton</button></footer></form></dialog>"#,
+    )
+}
+
 fn tokens_page(
     db: &Connection,
     actor: &Account,
     route: &str,
     section: ConsoleSection,
+    draft: Option<(&Form, &str)>,
 ) -> Result<Reply, ErrorBox> {
     let personal = route == PERSONAL_TOKENS;
-    let mut html = String::new();
-    if personal {
-        write!(
-            html,
-            r#"<nav class="page-links"><a href="{}">Mon profil</a></nav>"#,
-            super::profile::ROUTE
-        )?;
-    }
-    html.push_str("<p>Les jetons servent à appeler l’API HTTPS. Chaque jeton dispose de ses propres droits et expire à la date indiquée.</p>");
+    let back = if personal || !actor.admin {
+        (super::profile::ROUTE, "Retour au profil")
+    } else {
+        (USERS, "Retour aux comptes")
+    };
+    let mut html = format!(
+        r#"<div class="token-toolbar"><nav aria-label="Retour"><a class="back-link" href="{}">{}{}</a></nav>"#,
+        back.0,
+        super::ui::icon(super::ui::ARROW_LEFT),
+        back.1,
+    );
     let offered = actor.token_permissions();
     if offered != 0 {
         write!(
             html,
-            r#"<details class="panel panel--form"><summary>Créer un jeton</summary>
-<form class="form-stack permission-form" method="post" action="{route}">
-<div class="field"><label for="token-name">Nom du jeton</label><input id="token-name" name="name" maxlength="100" required></div>
-<div class="field"><label for="token-days">Durée de validité en jours</label><input id="token-days" name="days" type="number" min="1" max="365" value="30" required></div>"#
+            r##"<a class="button" href="#create-api-token" aria-haspopup="dialog" data-form-open>{}Créer un jeton</a>"##,
+            super::ui::icon("M12 5v14M5 12h14"),
         )?;
-        checkboxes(&mut html, offered, 0, None)?;
-        html.push_str(r#"<div class="form-actions"><button name="action" value="create">Créer le jeton</button></div></form></details>"#);
     }
+    html.push_str(r#"</div><p class="token-intro">Donnez à un outil l’accès à l’API avec les droits dont il a besoin.</p>"#);
     let mut rows = db.prepare(
-        "SELECT t.id,t.name,t.user_id,u.username,t.scopes,datetime(t.expires_at,'unixepoch'),
-                t.expires_at<=unixepoch(),t.revoked_at IS NOT NULL
+        "SELECT t.id,t.name,t.user_id,u.username,t.scopes,
+                strftime('%d/%m/%Y à %H:%M',COALESCE(t.revoked_at,t.expires_at),'unixepoch'),
+                t.expires_at<=unixepoch(),t.revoked_at IS NOT NULL,t.expires_at
          FROM api_tokens t JOIN users u ON u.id=t.user_id
          WHERE t.user_id=?1 OR ?2 ORDER BY t.id DESC",
     )?;
     let mut rows = rows.query(params![actor.id, actor.admin && !personal])?;
     let mut found = false;
     while let Some(row) = rows.next()? {
-        found = true;
+        if !found {
+            html.push_str(r#"<ul class="token-list" role="list" aria-label="Jetons d’API">"#);
+            found = true;
+        }
         let id: i64 = row.get(0)?;
         let own = Some(row.get::<_, i64>(2)?) == actor.id;
         let revoked: bool = row.get(7)?;
         let expired: bool = row.get(6)?;
-        let status = if revoked {
-            "Révoqué"
+        let (tone, status) = if revoked {
+            ("neutral", "Révoqué")
         } else if expired {
-            "Expiré"
+            ("warning", "Expiré")
         } else {
-            "Actif"
+            ("success", "Actif")
         };
         let rights = row.get::<_, i64>(4)?;
-        html.push_str(r#"<details class="panel panel--form"><summary>"#);
+        html.push_str(
+            r#"<li><details class="token-row"><summary><span class="token-identity"><strong>"#,
+        );
         escape(&mut html, &row.get::<_, String>(1)?);
-        write!(
-            html,
-            r#" <span class="muted">· {status}</span></summary><p>"#
-        )?;
+        html.push_str(r#"</strong><span class="record-meta">"#);
         if !own {
             escape(&mut html, &row.get::<_, String>(3)?);
             html.push_str(" · ");
         }
-        html.push_str("Expire le ");
-        escape(&mut html, &row.get::<_, String>(5)?);
-        html.push_str(" UTC</p><ul>");
+        if !revoked && row.get::<_, i64>(8)? == NO_TOKEN_EXPIRATION {
+            html.push_str("Sans expiration");
+        } else if let Some(date) = row.get::<_, Option<String>>(5)? {
+            let label = if revoked {
+                "Révoqué le "
+            } else if expired {
+                "Expiré le "
+            } else {
+                "Expire le "
+            };
+            html.push_str(label);
+            escape(&mut html, &date);
+            html.push_str(" UTC");
+        } else {
+            html.push_str("Date d’expiration indisponible");
+        }
+        html.push_str("</span></span>");
+        super::ui::status_badge(&mut html, tone, status);
+        html.push_str(
+            r#"</summary><div class="token-row-body form-stack"><h2>Droits de ce jeton</h2><ul>"#,
+        );
         for (scope, _, label, _) in SCOPES {
             if rights & scope.bit() != 0 {
                 write!(html, "<li>{label}</li>")?;
@@ -856,26 +1015,35 @@ fn tokens_page(
             write!(
                 html,
                 r#"<form class="form-stack permission-form" method="post" action="{route}">
-<input type="hidden" name="id" value="{id}"><p>La rotation invalide le secret précédent et applique les droits sélectionnés. La date d’expiration est conservée.</p>"#
+<input type="hidden" name="id" value="{id}"><p>La rotation invalide le secret précédent. Elle applique les droits sélectionnés et conserve la validité du jeton.</p>"#,
             )?;
             checkboxes(&mut html, offered, rights, None)?;
-            html.push_str(r#"<div class="form-actions"><button name="action" value="rotate">Faire tourner le jeton</button></div></form>"#);
+            html.push_str(r#"<div class="form-actions"><button class="button--quiet" name="action" value="rotate">Renouveler le secret</button></div></form>"#);
         }
         if !revoked && !expired {
             write!(
                 html,
                 r#"<form class="permission-form" method="post" action="{route}"><input type="hidden" name="id" value="{id}">
-<button class="button--danger" name="action" value="revoke">Révoquer le jeton</button></form>"#
+<button class="button--danger" name="action" value="revoke">Révoquer le jeton</button></form>"#,
             )?;
         }
-        html.push_str("</details>");
+        html.push_str("</div></details></li>");
     }
-    if personal && !found {
+    if found {
+        html.push_str("</ul>");
+    } else {
         html.push_str(if offered == 0 {
             r#"<p class="panel panel--form">Votre compte ne dispose d’aucun droit d’API. Demandez un accès à votre administrateur.</p>"#
         } else {
-            r#"<div class="panel panel--form table-empty"><strong>Aucun jeton d’API</strong>Créez un jeton pour autoriser un outil à accéder à l’API avec vos droits.</div>"#
+            r#"<div class="panel table-empty"><strong>Aucun jeton d’API</strong></div>"#
         });
+    }
+    if offered != 0 {
+        token_dialog(&mut html, route, offered, draft)?;
+    } else if let Some((_, message)) = draft {
+        html.push_str(r#"<p class="account-dialog-error" role="alert">"#);
+        escape(&mut html, message);
+        html.push_str("</p>");
     }
     Ok(super::ui::page(
         section,

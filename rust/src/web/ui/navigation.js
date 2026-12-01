@@ -262,15 +262,14 @@ if (location.hash === '#suppression-modele') {
 })();
 
 (() => {
-  for (const trigger of document.querySelectorAll('[data-account-open]')) {
+  for (const trigger of document.querySelectorAll('[data-account-open], [data-form-open]')) {
     const dialog = document.getElementById(trigger.hash.slice(1));
     if (typeof dialog?.showModal !== 'function') continue;
     const form = dialog.querySelector('form');
     const body = dialog.querySelector('.account-dialog-body');
-    const cancel = dialog.querySelector('[data-account-close]');
+    const cancel = dialog.querySelector('[data-account-close], [data-form-close]');
     const submit = form.querySelector('button[type="submit"]');
     const error = form.querySelector('.account-dialog-error');
-    const submitLabel = submit.textContent;
 
     trigger.addEventListener('click', event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -287,9 +286,19 @@ if (location.hash === '#suppression-modele') {
     });
     dialog.addEventListener('close', () => {
       form.reset();
-      error.hidden = true;
+      if (error) error.hidden = true;
       body.scrollTop = 0;
+      trigger.focus({ preventScroll: true });
     });
+    if (dialog.hasAttribute('data-dialog-reopen')) {
+      dialog.removeAttribute('data-dialog-reopen');
+      dialog.showModal();
+      error?.focus();
+    }
+    // The token and reset forms navigate normally. Their responses contain the
+    // one-time secret or the destination following the reset.
+    if (!trigger.hasAttribute('data-account-open')) continue;
+    const submitLabel = submit.textContent;
     form.addEventListener('submit', async event => {
       if (!dialog.open) return;
       event.preventDefault();
@@ -593,6 +602,7 @@ if (location.hash === '#suppression-modele') {
   let tracking = false;
   let operation;
   let unconfirmed = false;
+  let reviewRequested = false;
 
   function announce(text) {
     if (message.textContent !== text) message.textContent = text;
@@ -613,6 +623,12 @@ if (location.hash === '#suppression-modele') {
     if (value == null) progress.removeAttribute('value');
     else progress.value = value;
     percent.textContent = value == null ? '' : value + ' %';
+  }
+
+  function openRequestedReview() {
+    if (!reviewRequested || tracking || pending(phase)) return;
+    reviewRequested = false;
+    if (!reviewOpen.hidden) review.showModal();
   }
 
   function renderPackages(update) {
@@ -730,6 +746,7 @@ if (location.hash === '#suppression-modele') {
             : 'La version proposée a changé. Vérifiez-la avant de l’installer.');
           else if (requestUnconfirmed) announce('La demande a échoué. Réessayez.');
           else announce(update.message);
+          openRequestedReview();
           return;
         }
         if (['install_queued', 'installing'].includes(phase)) operation = 'install';
@@ -808,6 +825,14 @@ if (location.hash === '#suppression-modele') {
   }
 
   if (typeof review.showModal === 'function') {
+    const target = new URL(location.href);
+    if (target.searchParams.get('review') === '1' || target.hash === '#update-review') {
+      target.searchParams.delete('review');
+      if (target.hash === '#update-review') target.hash = '';
+      history.replaceState(history.state, '', target.pathname + target.search + target.hash);
+      reviewRequested = true;
+      openRequestedReview();
+    }
     reviewOpen.setAttribute('aria-haspopup', 'dialog');
     reviewOpen.addEventListener('click', event => {
       event.preventDefault();
@@ -936,16 +961,27 @@ if (location.hash === '#suppression-modele') {
   }
 
   function updateArrows() {
+    const canScrollBack = !previous.hidden && list.scrollLeft > 1;
+    const canScrollForward = !next.hidden && list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    previous.setAttribute('aria-disabled', String(!canScrollBack));
+    next.setAttribute('aria-disabled', String(!canScrollForward));
+    previous.tabIndex = canScrollBack ? 0 : -1;
+    next.tabIndex = canScrollForward ? 0 : -1;
+    rail.toggleAttribute('data-overflow-start', canScrollBack);
+    rail.toggleAttribute('data-overflow-end', canScrollForward);
+  }
+
+  function updateLayout() {
     const focused = document.activeElement;
-    previous.hidden = list.scrollLeft <= 1;
-    next.hidden = list.scrollLeft + list.clientWidth >= list.scrollWidth - 1;
-    rail.toggleAttribute('data-overflow-start', !previous.hidden);
-    rail.toggleAttribute('data-overflow-end', !next.hidden);
-    if ((focused === previous || focused === next) && focused.hidden) {
-      const other = focused === previous ? next : previous;
-      const target = other.hidden ? list.querySelector('[aria-selected="true"]') : other;
-      target.focus({ preventScroll: true });
-    }
+    // Measure the tabs without the gutters, which exist only while the list overflows.
+    const width = tabs.at(-1).getBoundingClientRect().right - tabs[0].getBoundingClientRect().left;
+    const scrollable = width > list.clientWidth + 1;
+    rail.toggleAttribute('data-scrollable', scrollable);
+    previous.hidden = next.hidden = !scrollable;
+    updateArrows();
+    const selected = list.querySelector('[aria-selected="true"]');
+    if (!scrollable && (focused === previous || focused === next)) selected.focus({ preventScroll: true });
+    revealTab(selected);
   }
 
   function tabViewport() {
@@ -994,6 +1030,7 @@ if (location.hash === '#suppression-modele') {
   });
   for (const arrow of [previous, next]) {
     arrow.addEventListener('click', () => {
+      if (arrow.getAttribute('aria-disabled') === 'true') return;
       const viewport = tabViewport();
       const target = arrow === next
         ? tabs.find(tab => tab.getBoundingClientRect().right > viewport.right + 1)
@@ -1005,13 +1042,10 @@ if (location.hash === '#suppression-modele') {
   const linked = panels.findIndex(panel => '#' + panel.id === location.hash);
   activate(Math.max(0, linked));
   rail.hidden = false;
-  const observer = new ResizeObserver(() => {
-    updateArrows();
-    revealTab(list.querySelector('[aria-selected="true"]'));
-  });
+  const observer = new ResizeObserver(updateLayout);
   observer.observe(rail);
   tabs.forEach(tab => observer.observe(tab));
-  updateArrows();
+  updateLayout();
 })();
 
 (() => {

@@ -35,6 +35,10 @@ fn render(account: &Account, updated: bool, warning: Option<&str>) -> Reply {
         "</dd><dt>Connexion</dt><dd>{method}</dd></dl></section>"
     )
     .expect("write to String");
+    if account.id.is_some() {
+        write!(html, r#"<section class="panel"><h2>Jetons d’API</h2><p>Gérez les accès à l’API créés avec votre compte.</p>
+<a class="button button--quiet" href="{}">Mes jetons d’API</a></section>"#, access::PERSONAL_TOKENS).expect("write to String");
+    }
     if let Some(warning) = warning {
         html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
         escape(&mut html, warning);
@@ -52,10 +56,6 @@ fn render(account: &Account, updated: bool, warning: Option<&str>) -> Reply {
 <div class="field"><label for="confirm-password">Confirmer le nouveau mot de passe</label><input id="confirm-password" name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></div>
 <div class="form-actions"><button>Modifier le mot de passe</button></div>
 </form></section>"#).expect("write to String");
-    }
-    if account.id.is_some() {
-        write!(html, r#"<section class="panel"><h2>Jetons d’API</h2><p>Gérez les accès à l’API créés avec votre compte.</p>
-<a class="button button--quiet" href="{}">Mes jetons d’API</a></section>"#, access::PERSONAL_TOKENS).expect("write to String");
     }
     html.push_str("</div>");
     ui::page(ConsoleSection::Profile, "Mon profil", &html)

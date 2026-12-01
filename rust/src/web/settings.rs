@@ -155,12 +155,8 @@ impl Route {
                 "/settings"
             }
             Self::Network => {
-                let rejected = || {
-                    self.network(
-                        &tx,
-                        Some((StatusCode::UNPROCESSABLE_ENTITY, "Sélectionnez une IPv4 par interface et des sous-réseaux distincts. Le sous-réseau DHCP personnalisé est réservé à une seule interface.")),
-                    )
-                };
+                let rejected =
+                    |message| self.network(&tx, Some((StatusCode::UNPROCESSABLE_ENTITY, message)));
                 let mut fields = HashMap::new();
                 for (key, value) in input {
                     if !matches!(
@@ -173,17 +169,22 @@ impl Route {
                             | "dhcp_proxy_cidr"
                     ) && !onboarding::network_address_field(&key)
                     {
-                        return rejected();
+                        return rejected(
+                            "Le formulaire réseau a changé. Rechargez la page puis réessayez.",
+                        );
                     }
                     if fields
                         .insert(key.into_owned(), value.into_owned())
                         .is_some()
                     {
-                        return rejected();
+                        return rejected(
+                            "Le formulaire réseau a changé. Rechargez la page puis réessayez.",
+                        );
                     }
                 }
-                let Some(plan) = onboarding::Network::parse(&fields) else {
-                    return rejected();
+                let plan = match onboarding::Network::parse(&fields) {
+                    Ok(plan) => plan,
+                    Err(message) => return rejected(message),
                 };
                 if tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
@@ -267,8 +268,9 @@ impl Route {
         db: &Connection,
         error: Option<(StatusCode, &str)>,
     ) -> Result<Reply, ErrorBox> {
-        let mut html = String::from(
-            r#"<nav class="page-links"><a href="/settings">Paramètres PXE</a></nav>"#,
+        let mut html = format!(
+            r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="/settings">{}Retour aux paramètres PXE</a></nav>"#,
+            super::ui::icon(super::ui::ARROW_LEFT),
         );
         if let Some((_, message)) = error {
             html.push_str(r#"<p class="network-form-error" role="alert">"#);
@@ -296,21 +298,22 @@ impl Route {
 <div class="panel-stack">
 <section class="panel"><h2>Découverte réseau</h2>
 <form class="form-stack" method="post" action="/settings">
-<div class="field"><label for="discovery-protocol">Protocole</label>
-<select id="discovery-protocol" name="discovery_boot_proto">"#,
+<div class="field"><label for="discovery-protocol">Protocole de transfert de l’image de découverte</label>
+<select id="discovery-protocol" name="discovery_boot_proto" aria-describedby="discovery-protocol-help">"#,
         );
         let protocol = setting(db, "discovery_boot_proto")?;
         if protocol == "tftp" {
             html.push_str(
-                r#"<option value="http">HTTP</option><option value="tftp" selected>TFTP</option>"#,
+                r#"<option value="http">HTTP (recommandé)</option><option value="tftp" selected>TFTP (compatibilité)</option>"#,
             );
         } else {
             html.push_str(
-                r#"<option value="http" selected>HTTP</option><option value="tftp">TFTP</option>"#,
+                r#"<option value="http" selected>HTTP (recommandé)</option><option value="tftp">TFTP (compatibilité)</option>"#,
             );
         }
         html.push_str(
-            r#"</select></div><div class="form-actions"><button>Enregistrer le protocole</button></div></form></section>
+            r#"</select><small id="discovery-protocol-help">Gardez HTTP pour charger rapidement l’image de découverte. Si le menu PXE s’affiche mais que l’image ne se charge pas, essayez TFTP, notamment sur un appareil ancien ou une VM. Les autres opérations suivent le mode choisi dans l’inventaire.</small></div>
+<div class="form-actions"><button>Enregistrer le protocole</button></div></form></section>
 <section class="panel"><h2>DNS par défaut</h2><form class="form-stack" method="post" action="/settings/default-dns">"#,
         );
         let mut addresses =
@@ -338,16 +341,10 @@ impl Route {
 <div class="form-actions"><button class="button--danger">Renouveler la clé</button></div></form></details>"#);
         }
         add_jobs(&mut html, db, CONFIGURATION_JOB_IDS, CONFIGURATION_TASKS, can_logs)?;
-        html.push_str(r#"</section></div></div><section class="settings-reset"><h2>Réinitialisation</h2>
-<details><summary>Réinitialiser le parc</summary>
-<form class="form-stack" method="post" action="/settings/reset"><p>Les fiches d’appareils et leurs historiques seront supprimés. La configuration de l’appliance et les modèles sont conservés.</p>
-<div class="field"><label for="reset-devices">Saisissez RESET</label><input id="reset-devices" name="confirm" required autocomplete="off"></div>
-<div class="form-actions"><button class="button--danger">Réinitialiser le parc</button></div></form></details>
-<details><summary>Réinitialiser l’appliance</summary>
-<form class="form-stack" method="post" action="/settings/factory-reset">
-<p>Les comptes, paramètres, modèles, inventaires, images de démarrage et clés MOK de cette instance seront supprimés. Le PXE sera désactivé. Accédez ensuite à la console locale avec le code de configuration pour recréer le compte.</p>
-<div class="field"><label for="factory-reset">Saisissez REINITIALISER</label><input id="factory-reset" name="confirm" required autocomplete="off"></div>
-<div class="form-actions"><button class="button--danger">Réinitialiser l’appliance</button></div></form></details></section>"#);
+        html.push_str("</section></div></div>");
+        if can_maintain {
+            html.push_str(RESET_CONTROLS);
+        }
         Ok(page(ConsoleSection::Settings, "Paramètres PXE", &html))
     }
 
@@ -358,15 +355,55 @@ impl Route {
             ""
         };
         let mut html = format!(
-            r#"<nav class="page-links"><a href="/settings">Paramètres PXE</a></nav>
-<section class="panel panel--form"><form class="form-stack" method="post" action="/settings/ipxe">
-<label class="check-label"><input type="checkbox" name="ipxe_enabled"{checked}> Afficher l’entrée iPXE dans les menus de démarrage</label>
-<div class="form-actions"><button type="submit">Enregistrer</button></div></form></section>"#
+            r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="/settings">{}Retour aux paramètres PXE</a></nav>
+<section class="panel panel--form ipxe-settings"><div class="form-stack">
+<div><h2>Quand utiliser iPXE ?</h2>
+<p>Activez cette option si votre procédure de déploiement utilise iPXE pour charger un script ou un menu de démarrage par HTTP. Une entrée iPXE apparaîtra dans le menu PXE. Pour le parcours habituel de découverte ou d’installation, laissez la case décochée.</p></div>
+<details><summary>Compatibilité avec Secure Boot</summary>
+<p>Sur un client UEFI protégé par Secure Boot, le chargeur iPXE doit être reconnu par le client. Si l’entrée iPXE est refusée, revenez au menu PXE habituel.</p></details>
+<form class="form-stack" method="post" action="/settings/ipxe">
+<label class="check-label"><input type="checkbox" name="ipxe_enabled"{checked} aria-describedby="ipxe-help"> Ajouter l’entrée iPXE au menu de démarrage</label>
+<p class="muted" id="ipxe-help">PXE Tools régénère les menus après l’enregistrement. L’entrée est proposée au prochain démarrage réseau.</p>
+<div class="form-actions"><button type="submit">Enregistrer</button></div></form></div></section>"#,
+            super::ui::icon(super::ui::ARROW_LEFT),
         );
         add_jobs(&mut html, db, IPXE_JOB_IDS, IPXE_TASKS, can_logs)?;
         Ok(page(ConsoleSection::Ipxe, "Démarrage iPXE", &html))
     }
 }
+
+const RESET_CONTROLS: &str = r##"
+<section class="panel settings-reset" id="zone-danger" aria-labelledby="zone-danger-title">
+<header class="settings-reset-header"><h2 id="zone-danger-title">Zone de danger</h2>
+<p>Ces opérations effacent définitivement des données de PXE Tools.</p></header>
+<ul class="settings-reset-list" role="list">
+<li><div><h3>Inventaire</h3><p>Supprime les fiches, leur historique et les menus PXE propres à chaque appareil. Les comptes, réglages et modèles sont conservés.</p></div>
+<a class="button button--danger" href="#reset-inventory-dialog" aria-haspopup="dialog" data-form-open>Effacer l’inventaire</a></li>
+<li><div><h3>Instance PXE Tools</h3><p>Efface la configuration, les comptes et les données de l’instance, puis relance l’assistant de configuration.</p></div>
+<a class="button button--danger" href="#factory-reset-dialog" aria-haspopup="dialog" data-form-open>Réinitialiser PXE Tools</a></li>
+</ul></section>
+
+<dialog class="account-dialog" id="reset-inventory-dialog" aria-labelledby="reset-inventory-title">
+<form method="post" action="/settings/reset">
+<header class="account-dialog-header"><h2 id="reset-inventory-title" tabindex="-1" autofocus>Effacer l’inventaire</h2></header>
+<div class="account-dialog-body form-stack">
+<p>Les fiches et l’historique des découvertes, des installations et des opérations seront supprimés. PXE Tools demandera ensuite le nettoyage des menus propres à chaque appareil.</p>
+<div class="field"><label for="reset-devices">Saisissez <code>RESET</code> pour confirmer</label>
+<input id="reset-devices" name="confirm" pattern="RESET" required autocomplete="off" spellcheck="false"></div></div>
+<footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
+<button class="button--danger" type="submit">Effacer définitivement</button></footer></form></dialog>
+
+<dialog class="account-dialog" id="factory-reset-dialog" aria-labelledby="factory-reset-title">
+<form method="post" action="/settings/factory-reset">
+<header class="account-dialog-header"><h2 id="factory-reset-title" tabindex="-1" autofocus>Réinitialiser PXE Tools</h2></header>
+<div class="account-dialog-body form-stack">
+<p>Cette opération supprime l’inventaire, les comptes et leurs jetons, les paramètres, les modèles, le catalogue local et les fichiers de démarrage. Les clés d’enrôlement Secure Boot (MOK) gérées par cette instance seront aussi supprimées.</p>
+<p>Le démarrage PXE sera désactivé. Munissez-vous du code de configuration pour recréer un compte dans l’assistant.</p>
+<div class="field"><label for="factory-reset">Saisissez <code>REINITIALISER</code> pour confirmer</label>
+<input id="factory-reset" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div></div>
+<footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
+<button class="button--danger" type="submit">Confirmer la réinitialisation</button></footer></form></dialog>
+"##;
 
 fn reset(path: &Path, factory: bool) -> Result<Reply, ErrorBox> {
     let _menus = match crate::menu_store::Menus::lock_configured() {

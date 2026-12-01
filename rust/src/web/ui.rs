@@ -20,6 +20,8 @@ static STYLE_VERSION: LazyLock<String> =
 const NAVIGATION_SCRIPT: &str = include_str!("ui/navigation.js");
 const CONSOLE_REQUEST: &str = include_str!("ui/console-request.js");
 const ISO_STORAGE_BROWSER: &str = include_str!("ui/iso-storage-browser.js");
+const TOKEN_EXPIRY_SCRIPT: &str = include_str!("ui/token-expiry.js");
+const NETWORK_FORM_SCRIPT: &str = include_str!("ui/network-form.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
 const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
 const THEME_SCRIPT: &str = include_str!("ui/theme.js");
@@ -27,7 +29,9 @@ const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font
 static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(None, false));
 static CONSOLE_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(
-        format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}"),
+        format!(
+            "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}\n{TOKEN_EXPIRY_SCRIPT}\n{NETWORK_FORM_SCRIPT}"
+        ),
         true,
     )
 });
@@ -44,6 +48,9 @@ static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
 });
 static SETUP_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
+static NETWORK_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::with_source(format!("{THEME_SCRIPT}\n{NETWORK_FORM_SCRIPT}"), false)
+});
 
 struct PageScript {
     source: String,
@@ -77,6 +84,7 @@ const PERSON: &str = "M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M14 7a4 4 0 1 1-8
 const KEY: &str = "M21 7a5 5 0 0 1-6.4 4.8L7 19H3v-4l7.2-7.6A5 5 0 1 1 21 7zm-5 0h.01";
 const LOGOUT: &str = "M10 4H4v16h6m-1-8h11m-4-4 4 4-4 4";
 const CHEVRON: &str = "m6 9 6 6 6-6";
+pub(super) const ARROW_LEFT: &str = "M19 12H5m7-7-7 7 7 7";
 const BELL: &str = "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0";
 const SIDEBAR: &str =
     "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.5 0v16";
@@ -105,7 +113,11 @@ pub(super) fn wizard(
     content: &str,
     status: StatusCode,
 ) -> Reply {
-    let script = (step == Some(WizardStep::Options)).then(|| &*OPTIONS_SCRIPT);
+    let script = match step {
+        Some(WizardStep::Network) => Some(&*NETWORK_SCRIPT),
+        Some(WizardStep::Options) => Some(&*OPTIONS_SCRIPT),
+        _ => None,
+    };
     wizard_document(step, title, content, status, script)
 }
 

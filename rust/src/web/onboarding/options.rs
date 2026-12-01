@@ -228,12 +228,25 @@ pub(super) fn page(
             512,
         ),
     ] {
+        let described = if key == "repo_profile" {
+            r#" aria-describedby="wizard-profile-help""#
+        } else {
+            ""
+        };
         write!(
             html,
-            r#"<div class="field"><label for="wizard-{key}">{label}</label><input id="wizard-{key}" name="{key}" maxlength="{limit}" spellcheck="false" autocomplete="off" placeholder="{hint}" value=""#
+            r#"<div class="field"><label for="wizard-{key}">{label}</label><input id="wizard-{key}" name="{key}" maxlength="{limit}" spellcheck="false" autocomplete="off" placeholder="{hint}"{described} value=""#
         )?;
         escape(&mut html, value);
-        html.push_str(r#""></div>"#);
+        html.push_str(r#"">"#);
+        if key == "repo_profile" {
+            write!(
+                html,
+                r#"<small id="wizard-profile-help">{}</small>"#,
+                ansible_settings::PROFILE_PATH_HELP
+            )?;
+        }
+        html.push_str("</div>");
     }
     html.push_str(r#"<p class="muted">Pour un dépôt privé, configurez la clé d’accès sur le serveur. La synchronisation apparaît dans Tâches après la validation.</p>
 </div></fieldset></div><div class="form-actions wizard-footer">
