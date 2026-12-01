@@ -295,8 +295,7 @@ if (location.hash === '#suppression-modele') {
       dialog.showModal();
       error?.focus();
     }
-    // The token and reset forms navigate normally. Their responses contain the
-    // one-time secret or the destination following the reset.
+    // Token forms return the one-time secret. Factory reset has its own lifecycle.
     if (!trigger.hasAttribute('data-account-open')) continue;
     const submitLabel = submit.textContent;
     form.addEventListener('submit', async event => {

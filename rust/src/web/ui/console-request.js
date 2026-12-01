@@ -4,7 +4,8 @@ const consoleRequestHeader = 'X-PXE-Console-Request';
 let returningToLogin = false;
 
 function reconnectIfNeeded(status, loginRequired) {
-  if (status !== 401 || loginRequired !== '1' || returningToLogin) return;
+  if (status !== 401 || loginRequired !== '1' || returningToLogin ||
+      document.documentElement.hasAttribute('data-factory-reset-in-progress')) return;
   returningToLogin = true;
   const query = new URLSearchParams({ next: location.pathname + location.search });
   location.replace('/login?' + query);

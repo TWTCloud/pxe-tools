@@ -2,7 +2,7 @@
 
 use super::storage::{descriptor_path, directory, invalid};
 use crate::menu_store::Menus;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::{
     fs::{self, File},
     io,
@@ -18,6 +18,15 @@ pub(crate) fn pending(db: &Connection) -> rusqlite::Result<bool> {
         [JOB],
         |row| row.get(0),
     )
+}
+
+pub(crate) fn latest_status(db: &Connection) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT status FROM init_jobs WHERE job_type=?1 ORDER BY id DESC LIMIT 1",
+        [JOB],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 pub(super) fn wipe(http: &Path, tftp: &Path, mok: &Path, scripts: &Path) -> io::Result<()> {

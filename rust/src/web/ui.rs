@@ -23,6 +23,7 @@ const ISO_STORAGE_BROWSER: &str = include_str!("ui/iso-storage-browser.js");
 const TOKEN_EXPIRY_SCRIPT: &str = include_str!("ui/token-expiry.js");
 const NETWORK_FORM_SCRIPT: &str = include_str!("ui/network-form.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
+const RESET_PROGRESS_SCRIPT: &str = include_str!("ui/reset-progress.js");
 const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
 const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -30,7 +31,7 @@ static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(Non
 static CONSOLE_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(
         format!(
-            "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}\n{TOKEN_EXPIRY_SCRIPT}\n{NETWORK_FORM_SCRIPT}"
+            "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}\n{TOKEN_EXPIRY_SCRIPT}\n{NETWORK_FORM_SCRIPT}\n{RESET_PROGRESS_SCRIPT}"
         ),
         true,
     )
@@ -48,6 +49,9 @@ static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
 });
 static SETUP_SCRIPT: LazyLock<PageScript> =
     LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
+static RESET_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::with_source(format!("{THEME_SCRIPT}\n{RESET_PROGRESS_SCRIPT}"), true)
+});
 static NETWORK_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(format!("{THEME_SCRIPT}\n{NETWORK_FORM_SCRIPT}"), false)
 });
@@ -174,6 +178,38 @@ pub(super) fn wizard_welcome() -> Reply {
 <div class="form-actions"><a class="button" id="setup-continue" href="/init/code">Commencer</a></div>"#,
         StatusCode::OK,
         Some(&SETUP_SCRIPT),
+    )
+}
+
+pub(super) fn wizard_reset_waiting() -> Reply {
+    wizard_document(
+        None,
+        "Réinitialisation",
+        r#"<p class="wizard-intro">Le serveur désactive le démarrage réseau et efface les fichiers de démarrage.</p>
+<div class="reset-progress" data-reset-progress>
+<p class="wizard-catalog-loading" role="status"><span aria-hidden="true"></span><strong data-reset-message>Réinitialisation en cours…</strong></p>
+<p class="record-meta">Vous pourrez reprendre la configuration dès que le serveur sera prêt.</p>
+</div>
+<noscript><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init">Vérifier l’avancement</a></div></noscript>"#,
+        StatusCode::OK,
+        Some(&RESET_SCRIPT),
+    )
+}
+
+pub(super) fn wizard_reset_failed(setup_available: bool) -> Reply {
+    let (path, label) = if setup_available {
+        ("/init/welcome", "Reprendre la configuration")
+    } else {
+        ("/init", "Vérifier de nouveau")
+    };
+    wizard(
+        None,
+        "Réinitialisation interrompue",
+        &format!(
+            r#"<p class="wizard-error" role="alert">Le nettoyage des fichiers de démarrage n’a pas abouti. Consultez le journal du worker sur le serveur avant de reprendre la configuration.</p>
+<div class="form-actions"><a class="button button--quiet" href="{path}">{label}</a></div>"#,
+        ),
+        StatusCode::OK,
     )
 }
 

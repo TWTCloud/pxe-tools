@@ -135,7 +135,7 @@ impl Route {
             {
                 return Ok(invalid());
             }
-            return reset(db_path, factory);
+            return reset(db_path, factory, wants_json);
         }
         let mut database = connect(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -394,18 +394,24 @@ const RESET_CONTROLS: &str = r##"
 <button class="button--danger" type="submit">Effacer définitivement</button></footer></form></dialog>
 
 <dialog class="account-dialog" id="factory-reset-dialog" aria-labelledby="factory-reset-title">
-<form method="post" action="/settings/factory-reset">
+<form method="post" action="/settings/factory-reset" data-factory-reset>
 <header class="account-dialog-header"><h2 id="factory-reset-title" tabindex="-1" autofocus>Réinitialiser PXE Tools</h2></header>
 <div class="account-dialog-body form-stack">
+<div class="form-stack" data-reset-confirmation>
 <p>Cette opération supprime l’inventaire, les comptes et leurs jetons, les paramètres, les modèles, le catalogue local et les fichiers de démarrage. Les clés d’enrôlement Secure Boot (MOK) gérées par cette instance seront aussi supprimées.</p>
 <p>Le démarrage PXE sera désactivé. Munissez-vous du code de configuration pour recréer un compte dans l’assistant.</p>
 <div class="field"><label for="factory-reset">Saisissez <code>REINITIALISER</code> pour confirmer</label>
-<input id="factory-reset" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div></div>
+<input id="factory-reset" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div>
+<p class="account-dialog-error" role="alert" tabindex="-1" hidden></p></div>
+<div class="reset-progress" data-reset-progress hidden>
+<p class="wizard-catalog-loading" role="status"><span aria-hidden="true"></span><strong data-reset-message>Réinitialisation en cours…</strong></p>
+<p class="record-meta">L’assistant s’ouvrira automatiquement dès que le serveur sera prêt.</p>
+</div></div>
 <footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
 <button class="button--danger" type="submit">Confirmer la réinitialisation</button></footer></form></dialog>
 "##;
 
-fn reset(path: &Path, factory: bool) -> Result<Reply, ErrorBox> {
+fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Reply, ErrorBox> {
     let _menus = match crate::menu_store::Menus::lock_configured() {
         Ok(menus) => menus,
         Err(error) => {
@@ -422,7 +428,7 @@ fn reset(path: &Path, factory: bool) -> Result<Reply, ErrorBox> {
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if factory {
-        return factory_reset(tx);
+        return factory_reset(tx, wants_json);
     }
     tx.execute("DELETE FROM machines", [])?;
     tx.execute(
@@ -435,7 +441,7 @@ fn reset(path: &Path, factory: bool) -> Result<Reply, ErrorBox> {
     Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}")))
 }
 
-fn factory_reset(tx: rusqlite::Transaction<'_>) -> Result<Reply, ErrorBox> {
+fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Reply, ErrorBox> {
     if reset_job::pending(&tx)? {
         return Ok(plain(
             StatusCode::CONFLICT,
@@ -471,7 +477,15 @@ fn factory_reset(tx: rusqlite::Transaction<'_>) -> Result<Reply, ErrorBox> {
         [reset_job::JOB],
     )?;
     tx.commit()?;
-    Ok(super::sessions::cookie("", "/init"))
+    if !wants_json {
+        return Ok(super::sessions::cookie("", "/init"));
+    }
+    let mut reply = super::jobs::json_reply(
+        StatusCode::ACCEPTED,
+        serde_json::json!({ "state": "pending" }),
+    )?;
+    super::sessions::set_cookie(&mut reply, "");
+    Ok(reply)
 }
 
 fn invalid() -> Reply {

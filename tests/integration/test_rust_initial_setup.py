@@ -102,10 +102,17 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
             assert db.execute('SELECT COUNT(*) FROM users').fetchone() == (0,)
             job = db.execute("INSERT INTO init_jobs(job_type) VALUES('system:factory_reset_wipe')").lastrowid
         assert client.request('/admin/')[:2] == (302, '/init')
-        assert 'Réinitialisation PXE en cours'.encode() in client.request('/init')[2]
+        assert b'data-reset-progress' in client.request('/init')[2]
+        assert client.request('/init/reset-status', secure=False)[0] == 404
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending'}
         assert create('reset-race')[0] == 409
         with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE init_jobs SET status='failed' WHERE id=?", (job,))
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'failed'}
+        assert 'Réinitialisation interrompue'.encode() in client.request('/init')[2]
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute('DELETE FROM init_jobs WHERE id=?', (job,))
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'ready'}
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = dict(zip(('operator','other'), pool.map(create, ('operator','other')), strict=True))
@@ -532,12 +539,27 @@ def verify_factory_reset(client, database, authorization, credentials, http, tft
         old_job = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture:retired','success')").lastrowid
         db.execute("INSERT INTO settings(key,value) VALUES('reset_fixture','old configuration')")
     headers = {}
-    result = client.request(endpoint, form=confirmation, authorization=authorization, response_headers=headers)
-    assert result[:2] == (303, '/init'), result
+    result = client.request(endpoint, form=confirmation, authorization=authorization, response_headers=headers,
+                            extra_headers={'Accept': 'application/json'})
+    assert result[:2] == (202, None) and json.loads(result[2]) == {'state': 'pending'}, result
     assert 'Max-Age=0' in headers['set-cookie']
 
     deadline = time.monotonic() + 110
+    ready = False
     while time.monotonic() < deadline:
+        # A stopped listener is expected. An accepting listener must never answer 404 to setup.
+        try:
+            progress = client.request('/init/reset-status')
+            entry = client.request('/init')
+        except OSError:
+            pass
+        else:
+            assert progress[0] in (200, 503) and entry[0] in (200, 302, 503), (progress[:2], entry[:2])
+            if progress[0] == 200:
+                state = json.loads(progress[2])['state']
+                assert state in ('pending', 'ready'), state
+                if state == 'ready' and entry[:2] == (302, '/init/welcome'):
+                    ready = True
         with closing(sqlite3.connect(database)) as db:
             outcome = db.execute("SELECT id,status,message FROM init_jobs WHERE job_type='system:factory_reset_wipe'").fetchone()
             boot = dict(db.execute("SELECT job_type,status FROM init_jobs WHERE id>? AND job_type LIKE 'bootstrap:%'",
@@ -545,7 +567,7 @@ def verify_factory_reset(client, database, authorization, credentials, http, tft
         if outcome:
             assert outcome[0] > old_job
             assert outcome[1] != 'failed', outcome[2]
-            if outcome[1] == 'success' and boot.get('bootstrap:generate_mok') == 'success' and all(
+            if ready and outcome[1] == 'success' and boot.get('bootstrap:generate_mok') == 'success' and all(
                     kind in boot for kind in ('bootstrap:install_pxe_bins','bootstrap:build_grub','bootstrap:render_templates')):
                 break
             assert boot.get('bootstrap:generate_mok') != 'failed', boot

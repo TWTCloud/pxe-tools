@@ -1860,6 +1860,9 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .settings-reset-list :is(h3, p) { margin: 0; }
 .settings-reset-list h3 { font-size: 1rem; }
 .settings-reset-list p { margin-block-start: var(--space-1); color: var(--muted); font-size: .9375rem; }
+#factory-reset-dialog :is([data-reset-confirmation], .account-dialog-actions)[hidden] { display: none; }
+.reset-progress > p { margin: 0; }
+.reset-progress > p + p { margin-block-start: var(--space-2); }
 .ipxe-settings h2 { margin: 0; font-size: 1.22rem; }
 .ipxe-settings .form-stack > div > p, .ipxe-settings details p { margin-block-end: 0; }
 @media (max-width: 38rem) {

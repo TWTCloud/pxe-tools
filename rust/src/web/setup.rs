@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{configured_database, connect, setting, worker::factory_reset};
 use hyper::{
-    header::{HeaderMap, LOCATION, SET_COOKIE},
+    header::{HeaderMap, HeaderValue, CACHE_CONTROL, LOCATION, SET_COOKIE},
     Response, StatusCode,
 };
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
@@ -27,11 +27,13 @@ const SCHEMA: &str = include_str!("../../../app/db/schema.sqlite.sql");
 const SETUP_COOKIE: &str = "__Host-pxe-setup";
 const GRANT_AGE: u64 = 15 * 60;
 const MAX_GRANTS: usize = 64;
+pub(super) const RESET_STATUS: &str = "/init/reset-status";
 
 enum Stage {
     Database,
     Admin,
     Resetting,
+    ResetFailed,
     Closed,
 }
 
@@ -65,19 +67,37 @@ impl Wizard {
             Some(Stage::Database | Stage::Admin) => {
                 Some(redirect(StatusCode::FOUND, "/init/welcome"))
             }
-            Some(Stage::Resetting) => Some(redirect(StatusCode::FOUND, "/init")),
+            Some(Stage::Resetting | Stage::ResetFailed) => {
+                Some(redirect(StatusCode::FOUND, "/init"))
+            }
             Some(Stage::Closed) => None,
             None => Some(unavailable()),
         }
     }
 
-    pub(super) async fn page(&self, path: &str, config: &Path, headers: &HeaderMap) -> Reply {
+    pub(super) async fn page(
+        &self,
+        path: &str,
+        config: &Path,
+        headers: &HeaderMap,
+        pxe_active: bool,
+    ) -> Reply {
         match (read_stage(config).await, path) {
-            (Some(Stage::Database | Stage::Admin), "/init/welcome") => ui::wizard_welcome(),
+            (Some(Stage::Resetting), _) => ui::wizard_reset_waiting(),
+            (Some(Stage::ResetFailed), "/init") => ui::wizard_reset_failed(!pxe_active),
+            (Some(Stage::Admin), "/init") if pxe_active => ui::wizard_reset_waiting(),
+            _ if pxe_active => not_found(),
+            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/welcome") => {
+                ui::wizard_welcome()
+            }
             (Some(Stage::Database), "/init") => ui::wizard_welcome(),
             (Some(Stage::Admin), "/init") => redirect(StatusCode::FOUND, "/init/welcome"),
-            (Some(Stage::Database | Stage::Admin), "/init/code") => self.code_page(StatusCode::OK),
-            (Some(Stage::Database | Stage::Admin), "/init/admin") if self.authorized(headers) => {
+            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
+                self.code_page(StatusCode::OK)
+            }
+            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin")
+                if self.authorized(headers) =>
+            {
                 ui::wizard(
                     Some(WizardStep::Account),
                     "Créer le compte d’administration",
@@ -92,16 +112,12 @@ impl Wizard {
                     StatusCode::OK,
                 )
             }
-            (Some(Stage::Database | Stage::Admin), "/init/admin") => {
+            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin") => {
                 redirect(StatusCode::FOUND, "/init/code")
             }
-            (Some(Stage::Database | Stage::Admin), _) => redirect(StatusCode::FOUND, "/init/admin"),
-            (Some(Stage::Resetting), _) => ui::wizard(
-                None,
-                "Réinitialisation PXE en cours",
-                r#"<p class="wizard-intro">Le service libère le réseau et efface les fichiers de démarrage.</p><a class="button button--quiet" href="/init">Vérifier l’avancement</a>"#,
-                StatusCode::OK,
-            ),
+            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), _) => {
+                redirect(StatusCode::FOUND, "/init/admin")
+            }
             (Some(Stage::Closed), _) => redirect(StatusCode::FOUND, "/admin/inventaire"),
             (None, _) => unavailable(),
         }
@@ -139,7 +155,7 @@ impl Wizard {
             return plain(StatusCode::CONFLICT, "Configuration en cours\n");
         };
         match read_stage(config).await {
-            Some(Stage::Database | Stage::Admin) => {}
+            Some(Stage::Database | Stage::Admin | Stage::ResetFailed) => {}
             Some(Stage::Closed) => return closed(),
             Some(Stage::Resetting) => return resetting(),
             None => return unavailable(),
@@ -265,7 +281,9 @@ impl Wizard {
                     initialize_database(&config)?;
                     Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
                 }
-                Stage::Admin => Ok(redirect(StatusCode::SEE_OTHER, "/init/admin")),
+                Stage::Admin | Stage::ResetFailed => {
+                    Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
+                }
                 Stage::Resetting => Ok(resetting()),
                 Stage::Closed => Ok(closed()),
             }
@@ -280,6 +298,20 @@ impl Wizard {
             Err(_) => unavailable(),
         }
     }
+}
+
+pub(super) async fn reset_status(config: &Path, pxe_active: bool) -> Reply {
+    let state = match read_stage(config).await {
+        Some(Stage::Resetting) => "pending",
+        Some(Stage::Admin) if pxe_active => "pending",
+        Some(Stage::ResetFailed) => "failed",
+        Some(Stage::Database) if pxe_active => "idle",
+        Some(Stage::Database | Stage::Admin) => "ready",
+        Some(Stage::Closed) => "idle",
+        None => return unavailable(),
+    };
+    super::jobs::json_reply(StatusCode::OK, serde_json::json!({ "state": state }))
+        .expect("valid factory reset status")
 }
 
 fn setup_cookie(token: &str, target: &str) -> Reply {
@@ -316,14 +348,20 @@ fn stage(config: &Path) -> Result<Stage, ErrorBox> {
     }
     let path = configured_database(config).ok_or("Invalid SQLite configuration")?;
     let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if setup_closed(&db)? {
+    let read = db.unchecked_transaction()?;
+    if setup_closed(&read)? {
         return Ok(Stage::Closed);
     }
-    if factory_reset::pending(&db)? {
+    if factory_reset::pending(&read)? {
         return Ok(Stage::Resetting);
     }
-    if setting(&db, "db_init_done")? == "1" {
-        return Ok(Stage::Admin);
+    if setting(&read, "db_init_done")? == "1" {
+        let status = factory_reset::latest_status(&read)?;
+        return Ok(if matches!(status.as_deref(), Some("failed" | "skipped")) {
+            Stage::ResetFailed
+        } else {
+            Stage::Admin
+        });
     }
     Err("Existing SQLite database is not initialized".into())
 }
@@ -449,7 +487,7 @@ fn create_admin(config: &Path, username: &str, password: &str) -> Result<Reply, 
         Stage::Database => initialize_database(config)?,
         Stage::Closed => return Ok(closed()),
         Stage::Resetting => return Ok(resetting()),
-        Stage::Admin => {}
+        Stage::Admin | Stage::ResetFailed => {}
     }
     let hash = bcrypt::hash(password, bcrypt::DEFAULT_COST)?;
     let path = configured_database(config).ok_or("Invalid SQLite configuration")?;
@@ -491,6 +529,14 @@ fn unavailable() -> Reply {
         StatusCode::SERVICE_UNAVAILABLE,
         "Configuration initiale indisponible\n",
     )
+}
+
+pub(super) fn not_found() -> Reply {
+    let mut reply = plain(StatusCode::NOT_FOUND, "Not found\n");
+    reply
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    reply
 }
 
 pub(super) fn redirect(status: StatusCode, target: impl AsRef<str>) -> Reply {

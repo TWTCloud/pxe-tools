@@ -194,11 +194,16 @@ pub(super) fn token_named(headers: &HeaderMap, name: &str) -> Option<String> {
 
 pub(super) fn cookie(token: &str, next: &str) -> Reply {
     let mut ret = redirect(StatusCode::SEE_OTHER, next);
+    set_cookie(&mut ret, token);
+    ret
+}
+
+pub(super) fn set_cookie(reply: &mut Reply, token: &str) {
     let age = if token.is_empty() { 0 } else { LIFETIME };
     let value = format!("{NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}");
-    ret.headers_mut()
+    reply
+        .headers_mut()
         .insert(SET_COOKIE, value.parse().expect("valid session cookie"));
-    ret
 }
 
 pub(super) fn local_next(next: &str) -> &str {
