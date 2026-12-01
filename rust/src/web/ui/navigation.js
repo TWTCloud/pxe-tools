@@ -961,16 +961,27 @@ if (location.hash === '#suppression-modele') {
   }
 
   function updateArrows() {
+    const canScrollBack = !previous.hidden && list.scrollLeft > 1;
+    const canScrollForward = !next.hidden && list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    previous.setAttribute('aria-disabled', String(!canScrollBack));
+    next.setAttribute('aria-disabled', String(!canScrollForward));
+    previous.tabIndex = canScrollBack ? 0 : -1;
+    next.tabIndex = canScrollForward ? 0 : -1;
+    rail.toggleAttribute('data-overflow-start', canScrollBack);
+    rail.toggleAttribute('data-overflow-end', canScrollForward);
+  }
+
+  function updateLayout() {
     const focused = document.activeElement;
-    previous.hidden = list.scrollLeft <= 1;
-    next.hidden = list.scrollLeft + list.clientWidth >= list.scrollWidth - 1;
-    rail.toggleAttribute('data-overflow-start', !previous.hidden);
-    rail.toggleAttribute('data-overflow-end', !next.hidden);
-    if ((focused === previous || focused === next) && focused.hidden) {
-      const other = focused === previous ? next : previous;
-      const target = other.hidden ? list.querySelector('[aria-selected="true"]') : other;
-      target.focus({ preventScroll: true });
-    }
+    // Measure the tabs without the gutters, which exist only while the list overflows.
+    const width = tabs.at(-1).getBoundingClientRect().right - tabs[0].getBoundingClientRect().left;
+    const scrollable = width > list.clientWidth + 1;
+    rail.toggleAttribute('data-scrollable', scrollable);
+    previous.hidden = next.hidden = !scrollable;
+    updateArrows();
+    const selected = list.querySelector('[aria-selected="true"]');
+    if (!scrollable && (focused === previous || focused === next)) selected.focus({ preventScroll: true });
+    revealTab(selected);
   }
 
   function tabViewport() {
@@ -1019,6 +1030,7 @@ if (location.hash === '#suppression-modele') {
   });
   for (const arrow of [previous, next]) {
     arrow.addEventListener('click', () => {
+      if (arrow.getAttribute('aria-disabled') === 'true') return;
       const viewport = tabViewport();
       const target = arrow === next
         ? tabs.find(tab => tab.getBoundingClientRect().right > viewport.right + 1)
@@ -1030,13 +1042,10 @@ if (location.hash === '#suppression-modele') {
   const linked = panels.findIndex(panel => '#' + panel.id === location.hash);
   activate(Math.max(0, linked));
   rail.hidden = false;
-  const observer = new ResizeObserver(() => {
-    updateArrows();
-    revealTab(list.querySelector('[aria-selected="true"]'));
-  });
+  const observer = new ResizeObserver(updateLayout);
   observer.observe(rail);
   tabs.forEach(tab => observer.observe(tab));
-  updateArrows();
+  updateLayout();
 })();
 
 (() => {

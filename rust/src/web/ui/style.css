@@ -1342,6 +1342,11 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
     #000 calc(100% - var(--catalog-fade-end)), transparent);
 }
 .catalog-tab-list::-webkit-scrollbar { display: none; }
+.catalog-tabs[data-scrollable] .catalog-tab-list::before,
+.catalog-tabs[data-scrollable] .catalog-tab-list::after {
+  content: "";
+  flex: 0 0 calc(var(--catalog-tab-edge) - var(--space-1));
+}
 .catalog-tab {
   flex: none;
   max-inline-size: max(7rem, calc(100% - 2 * var(--catalog-tab-edge)));
@@ -1384,6 +1389,12 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
   justify-content: flex-end;
 }
 .catalog-tab-arrow:hover { background: var(--catalog-arrow-background); color: var(--ink); }
+.catalog-tab-arrow[aria-disabled="true"] {
+  background: var(--catalog-arrow-background);
+  color: var(--muted);
+  cursor: default;
+}
+.catalog-tab-arrow[aria-disabled="true"] svg { opacity: .45; }
 .catalog-tab-arrow:focus-visible { outline-offset: -3px; }
 .catalog-tab-arrow[hidden], .catalog-panel[role="tabpanel"] > h3 { display: none; }
 .catalog-table { margin-block: 0; }
