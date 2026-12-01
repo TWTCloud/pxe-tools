@@ -1324,7 +1324,7 @@ if (location.hash === '#suppression-modele') {
     all.closest('label').hidden = false;
     all.checked = !!options.length && count === options.length;
     all.indeterminate = count > 0 && count < options.length;
-    form.querySelector('[data-fleet-count]').textContent = count ? `${count} sélectionné(s)` : '';
+    form.querySelector('[data-fleet-count]').textContent = count ? `${count} sélectionné${count > 1 ? 's' : ''}` : '';
     for (const button of form.querySelectorAll('button[formaction]')) button.disabled = count === 0;
   }
 

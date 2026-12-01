@@ -1721,7 +1721,7 @@ def verify_inventory_detail(client, database, authorization):
     fleet = '/admin/inventaire'
     parameters = urlencode({'q': '192.0.2.15', 'group': 'running', 'sort': 'recent', 'page': 9})
     listing = request(fleet+'?'+parameters)
-    assert '1 résultat(s)' in listing and 'Page 1 sur 1' in listing
+    assert '1 résultat sur' in listing and 'Page 1 sur 1' in listing
     assert '&lt;inventory-model&gt;' in listing and f'href="/tasks/{operation}"' in listing
     assert 'other-fleet-device' not in listing
     assert not 'fleet-filters' in request(fleet+'/list-fragment?'+parameters)
