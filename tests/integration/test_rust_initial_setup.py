@@ -75,6 +75,10 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
 
     assert client.request('/', secure=False)[:2] == (302, client.origin+'/admin/')
     assert client.request('/admin/')[:2] == (302, '/init/welcome')
+    stale_login = {'username': 'operator', 'password': 'fixture-password'}
+    assert client.request('/login?next=%2Fadmin%2Finventaire')[:2] == (302, '/init/welcome')
+    assert client.request('/login', form=stale_login)[:2] == (303, '/init/welcome')
+    assert client.request('/login', form=stale_login, origin='https://outside.example')[0] == 403
     assert client.request('/init/db', secure=False)[0] == 404
     for route in ('/pxe/preseed.cfg', '/pxe/grub.cfg', '/preseed.php', '/grub.php'):
         assert client.request(route, secure=False)[0] == 404
@@ -102,6 +106,8 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
             assert db.execute('SELECT COUNT(*) FROM users').fetchone() == (0,)
             job = db.execute("INSERT INTO init_jobs(job_type) VALUES('system:factory_reset_wipe')").lastrowid
         assert client.request('/admin/')[:2] == (302, '/init')
+        assert client.request('/login')[:2] == (302, '/init')
+        assert client.request('/login', form=stale_login)[:2] == (303, '/init')
         assert b'data-reset-progress' in client.request('/init')[2]
         assert client.request('/init/reset-status', secure=False)[0] == 404
         assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending'}
@@ -113,6 +119,8 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
         with closing(sqlite3.connect(database)) as db, db:
             db.execute('DELETE FROM init_jobs WHERE id=?', (job,))
         assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'ready'}
+        assert client.request('/login')[:2] == (302, '/init/welcome')
+        assert client.request('/login', form=stale_login)[:2] == (303, '/init/welcome')
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = dict(zip(('operator','other'), pool.map(create, ('operator','other')), strict=True))
@@ -121,6 +129,7 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
     assert results[winner][1] == '/admin/inventaire'
     assert create('replacement')[0] == 409
     assert client.request('/init/admin')[:2] == (302, '/admin/inventaire')
+    assert b'name="password"' in client.request('/login')[2]
     assert client.request('/admin/inventaire')[0] == 401
     assert client.request('/admin/inventaire', authorization=winner+':fixture-password')[0] == 200
     assert json.loads(config.read_text()) == {'driver': 'sqlite', 'path': str(database)}
@@ -664,6 +673,7 @@ def verify_factory_reset(client, database, authorization, credentials, http, tft
     client.ready()
     assert client.request('/admin/inventaire', authorization=authorization)[0] == 401
     assert client.request('/init')[:2] == (302, '/init/welcome')
+    assert client.request('/login')[:2] == (302, '/init/welcome')
     code = (credentials/'setup-code').read_text().strip()
     new_auth = {'code':code, 'username':'after-reset', 'password':'fixture-password', 'password_confirm':'fixture-password'}
     assert client.request('/init/admin', form=new_auth)[:2] == (303, '/admin/inventaire')

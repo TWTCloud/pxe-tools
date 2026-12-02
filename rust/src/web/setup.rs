@@ -62,14 +62,16 @@ impl Wizard {
         }
     }
 
-    pub(super) async fn landing(&self, config: &Path) -> Option<Reply> {
+    pub(super) async fn landing(
+        &self,
+        config: &Path,
+        redirect_status: StatusCode,
+    ) -> Option<Reply> {
         match read_stage(config).await {
             Some(Stage::Database | Stage::Admin) => {
-                Some(redirect(StatusCode::FOUND, "/init/welcome"))
+                Some(redirect(redirect_status, "/init/welcome"))
             }
-            Some(Stage::Resetting | Stage::ResetFailed) => {
-                Some(redirect(StatusCode::FOUND, "/init"))
-            }
+            Some(Stage::Resetting | Stage::ResetFailed) => Some(redirect(redirect_status, "/init")),
             Some(Stage::Closed) => None,
             None => Some(unavailable()),
         }
