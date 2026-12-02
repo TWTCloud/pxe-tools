@@ -127,12 +127,12 @@ docker exec "$container" bash -ec '
     [[ "$css" == *".setup-command-row"* ]]
     if [[ "$variant" == apt ]]; then
         test "$(dpkg-query -S /usr/bin/pxe-tools)" = "pxe-tools: /usr/bin/pxe-tools"
-        [[ "$page" == *"value=\"sudo pxe-tools setup\" readonly"* ]]
+        [[ "$page" == *"<code id=\"setup-command\">sudo pxe-tools setup</code>"* ]]
         output=$(pxe-tools setup)
         [[ "$output" == *"https://$address/init/welcome#code=$code"* ]]
         if runuser -u nobody -- pxe-tools setup; then exit 1; fi
     else
-        [[ "$page" == *"value=\"cat /run/pxe-tools-rust-guided/setup-code\" readonly"* ]]
+        [[ "$page" == *"<code id=\"setup-command\">cat /run/pxe-tools-rust-guided/setup-code</code>"* ]]
     fi
     request=(curl -ksS --max-time 5 -o /dev/null -w "%{http_code} %{redirect_url}" -H "Origin: $origin")
     account=(--data-urlencode "username=setup-fixture" --data-urlencode "password=fixture-only-password"

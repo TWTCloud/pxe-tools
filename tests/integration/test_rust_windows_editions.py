@@ -1192,8 +1192,8 @@ def check_lan(binary, root, tls, env):
 
             def check_setup_command(path, phase):
                 _, document = wizard_page(path, phase)
-                assert b'<input id="setup-command" type="text" value="sudo pxe-tools setup" readonly' in document
-                assert b'id="copy-setup-command"' in document
+                assert b'<code id="setup-command">sudo pxe-tools setup</code>' in document
+                assert b'id="copy-setup-command"' in document and 'Copié'.encode() in document
                 assert b'a'*48 not in document
                 _, policy, _ = request(path, **secure, response_header='Content-Security-Policy')
                 script = re.search(rb'<script>(.*?)</script>', document, re.S)[1]
@@ -1210,8 +1210,9 @@ def check_lan(binary, root, tls, env):
             assert b'.auth-layout' in style and b'.workspace' in style and b'.wizard-main' in style
             assert request('/console-assets/style.css', **private)[0] == 404
             assert request('/console-assets/private', **secure)[0] == 404
-            status, policy, login = request('/login', **secure, response_header='Referrer-Policy')
-            assert status == 200 and policy == 'same-origin' and b'/console-assets/style.css' in login
+            assert request('/login', **secure, response_header='Location')[:2] == (302, '/init/welcome')
+            status, policy, code_page = request('/init/code', **secure, response_header='Referrer-Policy')
+            assert status == 200 and policy == 'same-origin' and b'/console-assets/style.css' in code_page
             try:
                 request('/healthz', tls=tls, host=CDN)
             except ConnectionRefusedError:
