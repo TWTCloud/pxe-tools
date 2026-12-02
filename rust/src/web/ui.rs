@@ -157,8 +157,13 @@ pub(super) fn wizard_with_setup_code(
 <h2 id="setup-help-title">Où trouver le code ?</h2>
 <p id="setup-command-help">Exécutez cette commande dans un terminal {terminal}, puis saisissez le code affiché.</p>
 <div class="setup-command-row">
-<input id="setup-command" type="text" value="{command}" readonly spellcheck="false" aria-label="Commande pour récupérer le code" aria-describedby="setup-command-help">
-<button id="copy-setup-command" class="button--quiet" type="button" aria-label="Copier la commande" hidden>Copier</button>
+<div class="setup-command-text">
+<span class="setup-command-prompt" aria-hidden="true">$</span><code id="setup-command">{command}</code>
+</div>
+<button id="copy-setup-command" class="setup-copy" type="button" aria-label="Copier la commande" aria-describedby="setup-command-feedback" hidden>
+<span class="setup-copy-label" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 5.5A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 5.5 15.5"/></svg>Copier</span>
+<span class="setup-copy-done" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7" pathLength="1"/></svg>Copié</span>
+</button>
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
 </aside>
