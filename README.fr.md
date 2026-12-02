@@ -59,9 +59,9 @@ configuration. Après l’installation du socle, vous pouvez ajouter le
 Utilisez le fichier Compose et l’image de la même version bêta.
 
 ```sh
-git clone --branch v0.1.0-beta47 --depth 1 https://github.com/TWTCloud/pxe-tools.git
+git clone --branch v0.1.0-beta48 --depth 1 https://github.com/TWTCloud/pxe-tools.git
 cd pxe-tools
-export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta47
+export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta48
 docker pull "$PXE_TOOLS_IMAGE"
 docker compose -f compose/docker-compose.yml up -d
 ```
@@ -78,7 +78,7 @@ et les fichiers persistants. [Guide de sauvegarde et de restauration](docs/backu
 
 ## Versions et sources
 
-- [Version bêta applicative v0.1.0-beta47](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta47) avec notes de version, paquets APT, empreintes et offres de sources Docker par architecture.
+- [Version bêta applicative v0.1.0-beta48](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta48) avec notes de version, paquets APT, empreintes et offres de sources Docker par architecture.
 - [GitHub Container Registry](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools) avec les images publiées.
 - [Sources et matériaux de reliage des utilitaires embarqués](https://github.com/TWTCloud/pxe-tools/releases/tag/sources-2026-11-12) pour les outils statiques inclus dans les distributions.
 
