@@ -713,8 +713,9 @@ async fn dispatch(
         || (local.is_private() && matches!(peer, IpAddr::V4(address) if address.is_private()));
     let pxe_active = site.pxe_ip.is_some();
     let setup_allowed = setup_network && !pxe_active;
-    if secure && readable && path == "/admin/" && setup_allowed {
-        if let Some(reply) = site.setup.landing(&site.database).await {
+    let setup_on_console = setup_allowed && listener.port() == https_port;
+    if secure && readable && setup_on_console && matches!(path, "/admin/" | "/login") {
+        if let Some(reply) = site.setup.landing(&site.database, StatusCode::FOUND).await {
             return reply;
         }
     }
@@ -777,6 +778,15 @@ async fn dispatch(
             Ok(form) => form,
             Err(reply) => return reply,
         };
+        if setup_on_console {
+            if let Some(reply) = site
+                .setup
+                .landing(&site.database, StatusCode::SEE_OTHER)
+                .await
+            {
+                return reply;
+            }
+        }
         return site
             .admin
             .login(&parts, peer, &site.database, Some(form))
