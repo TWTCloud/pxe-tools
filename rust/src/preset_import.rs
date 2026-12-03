@@ -29,6 +29,8 @@ struct Request {
     preset: Map<String, Value>,
     repository_profile: String,
     allowed_roles: Option<Vec<String>>,
+    #[serde(default)]
+    create_only: bool,
 }
 
 pub(crate) fn run(config: &Path) -> Result<(), ErrorBox> {
@@ -49,6 +51,21 @@ pub(crate) fn run(config: &Path) -> Result<(), ErrorBox> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if request.repository_profile != php_trim(&crate::setting(&tx, "ansible_repo_profile")?) {
         return Err("Le profil du dépôt Ansible a changé pendant l’importation".into());
+    }
+    // The write transaction also covers the existence check. An operator can
+    // create or edit a model while the worker imports another file.
+    if request.create_only {
+        let name = request.preset.get("name").and_then(Value::as_str)
+            .ok_or("Le nom du modèle doit être textuel pour la création seule.")?;
+        let name = php_trim(name);
+        let existing: Option<i64> = tx.query_row(
+            "SELECT id FROM presets WHERE name=?1", [name], |row| row.get(0)
+        ).optional()?;
+        if let Some(id) = existing {
+            tx.commit()?;
+            println!("{}", json!({"action":"preserved","id":id,"name":name}));
+            return Ok(());
+        }
     }
     let (id, action, name) = ingest(
         &tx,

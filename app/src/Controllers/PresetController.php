@@ -620,7 +620,7 @@ final class PresetController
      * @param array<string,mixed> $payload
      * @return array{action: 'updated'|'created'|'unchanged', id: int, name: string}
      */
-    public static function importFromArray(array $payload): array
+    public static function importFromArray(array $payload, bool $createOnly = false): array
     {
         $ctrl = new self();
         $data = $ctrl->dataFromJsonPayload($payload);
@@ -628,7 +628,7 @@ final class PresetController
         if (!empty($errors)) {
             throw new \RuntimeException('Validation failed: ' . implode(' ; ', $errors));
         }
-        $res = Preset::upsertByName($data);
+        $res = Preset::upsertByName($data, $createOnly);
         return ['action' => $res['action'], 'id' => $res['id'], 'name' => $data['name']];
     }
 

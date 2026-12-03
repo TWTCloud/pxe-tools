@@ -33,7 +33,7 @@ spl_autoload_register(function (string $class): void {
     if (is_file($file)) require_once $file;
 });
 
-$opts = getopt('', ['json-file:', 'stdin', 'validate-only']);
+$opts = getopt('', ['json-file:', 'stdin', 'validate-only', 'create-only']);
 $json = '';
 if (isset($opts['json-file'])) {
     $path = (string)$opts['json-file'];
@@ -66,7 +66,7 @@ try {
         if ($review['errors'] !== []) throw new \RuntimeException('Validation failed: ' . implode(' ; ', $review['errors']));
         $result = ['action' => 'validated', 'name' => $review['name'], 'review' => $review['review']];
     } else {
-        $result = \Admin\Controllers\PresetController::importFromArray($payload);
+        $result = \Admin\Controllers\PresetController::importFromArray($payload, array_key_exists('create-only', $opts));
     }
     echo json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
     exit(0);
