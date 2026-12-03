@@ -19,6 +19,35 @@ import worker
 
 
 class PartialSeed(unittest.TestCase):
+    def test_create_only_requires_text_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            database = root / "fixture.sqlite"
+            config = root / "db.conf"
+            config.write_text(json.dumps({"driver": "sqlite", "path": str(database)}))
+            model = dict(name="123", distro="ubuntu", variant="netboot", version_full="24.04",
+                         admin_user_login="fixture", admin_user_pwhash=FIXTURE_HASH)
+
+            def ingest(payload, create_only=False):
+                request = {"preset": payload, "repository_profile": "", "allowed_roles": []}
+                if create_only:
+                    request["create_only"] = True
+                return subprocess.run([BINARY, "--import-preset", config], input=json.dumps(request),
+                                      capture_output=True, text=True)
+
+            with closing(sqlite3.connect(database)) as db:
+                db.executescript((ROOT / "app/db/schema.sqlite.sql").read_text())
+                self.assertEqual(json.loads(ingest(model).stdout)["action"], "created")
+                original = db.execute("SELECT * FROM presets").fetchall()
+                payload = dict(model, name=123, description="new description")
+                rejected = ingest(payload, create_only=True)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("nom du modèle doit être textuel", rejected.stderr)
+                self.assertEqual(db.execute("SELECT * FROM presets").fetchall(), original)
+                self.assertEqual(json.loads(ingest(payload).stdout)["action"], "updated")
+                self.assertEqual(db.execute("SELECT name,description FROM presets").fetchall(),
+                                 [("123", "new description")])
+
     def test_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
