@@ -5,12 +5,25 @@ use rusqlite::{params, Connection};
 use serde_json::json;
 use std::{fs, net::Ipv4Addr, path::PathBuf, process::Command};
 
+mod claim;
+
 const A: &str = "02:00:00:00:00:0a";
 const B: &str = "02:00:00:00:00:0b";
 const CLIENT: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 const RENDERER: &str = include_str!("../../../docker/worker/scripts/render-per-mac-pxelinux.sh");
 
 struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "pxe-bios-routing-{}",
+            crate::random_token().unwrap()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -95,12 +108,7 @@ fn setup(db: &Connection) {
 #[test]
 #[ignore = "fixture against the production shell renderer, needs sqlite3 and Python 3"]
 fn bios_pxelinux_keeps_install_default_until_success() {
-    let path = std::env::temp_dir().join(format!(
-        "pxe-bios-routing-{}",
-        crate::random_token().unwrap()
-    ));
-    fs::create_dir(&path).unwrap();
-    let scratch = Scratch(path);
+    let scratch = Scratch::new();
     let mut db = Connection::open(scratch.0.join("fixture.sqlite")).unwrap();
     setup(&db);
     render(&scratch, "initial", "localboot");
