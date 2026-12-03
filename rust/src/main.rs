@@ -391,6 +391,7 @@ fn handle(
                 param(&args, "boot_id"),
                 param(&args, "token"),
                 param(&args, "menu"),
+                ip,
             )?;
             Ok(if accepted {
                 response(200, TEXT, "# boot selection recorded\n")

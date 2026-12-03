@@ -157,6 +157,10 @@ impl From<rusqlite::Error> for ProfileError {
     }
 }
 
+pub(crate) fn boot_disk_identified(config: &Value) -> bool {
+    partition::Layout::new(config).is_ok()
+}
+
 pub(crate) fn validate_plan(
     db: &Connection,
     machine: &Machine,
