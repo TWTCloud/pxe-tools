@@ -133,7 +133,7 @@ final class Preset
      * @param array<string,mixed> $data colonnes Preset::COLS (au moins `name` non-vide)
      * @return array{action: 'updated'|'created'|'unchanged', id: int}
      */
-    public static function upsertByName(array $data): array
+    public static function upsertByName(array $data, bool $createOnly = false): array
     {
         $name = isset($data['name']) ? trim((string)$data['name']) : '';
         if ($name === '') {
@@ -141,6 +141,7 @@ final class Preset
         }
         $existing = self::findIdByName($name);
         if ($existing !== null) {
+            if ($createOnly) return ['action' => 'preserved', 'id' => $existing];
             $current = self::find($existing);
             $changed = false;
             foreach (self::COLS as $column) {
