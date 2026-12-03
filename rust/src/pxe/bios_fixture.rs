@@ -6,6 +6,7 @@ use serde_json::json;
 use std::{fs, net::Ipv4Addr, path::PathBuf, process::Command};
 
 mod claim;
+mod routing;
 
 const A: &str = "02:00:00:00:00:0a";
 const B: &str = "02:00:00:00:00:0b";
@@ -31,7 +32,12 @@ impl Drop for Scratch {
     }
 }
 
-fn render(scratch: &Scratch, phase: &str, expected_a: &str) -> String {
+fn render_menus(
+    scratch: &Scratch,
+    phase: &str,
+    rust_guided: bool,
+    loader: &str,
+) -> (String, String) {
     // Run the production SQL, row validation and menu generation. The privileged
     // TFTP preparation, lock and publication blocks are outside this fixture.
     let (_, functions) = RENDERER.split_once("\nservice_boot() {").unwrap();
@@ -52,6 +58,8 @@ fn render(scratch: &Scratch, phase: &str, expected_a: &str) -> String {
         .env("DB_PATH", scratch.0.join("fixture.sqlite"))
         .env("BOOTSTRAP_SCRIPTS_DIR", worker)
         .env("PXELINUX_DIR", &batch)
+        .env("PXE_RUST_GUIDED", if rust_guided { "1" } else { "0" })
+        .env("BIOS_BOOTLOADER", loader)
         .env("batch", &batch)
         .env("ORCH_IP", "192.0.2.1")
         .env("PRESEED_ROUTE", "/pxe/preseed.cfg")
@@ -69,8 +77,11 @@ fn render(scratch: &Scratch, phase: &str, expected_a: &str) -> String {
     let read = |mac: &str| {
         fs::read_to_string(batch.join(format!("01-{}", mac.replace(':', "-")))).unwrap()
     };
-    let menu_a = read(A);
-    let menu_b = read(B);
+    (read(A), read(B))
+}
+
+fn render(scratch: &Scratch, phase: &str, expected_a: &str) -> String {
+    let (menu_a, menu_b) = render_menus(scratch, phase, false, "lpxelinux.0");
     let first = |menu: &str, expected: &str| {
         assert_eq!(
             menu.lines().find(|line| line.starts_with("DEFAULT ")),

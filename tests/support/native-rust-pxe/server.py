@@ -290,7 +290,13 @@ def schedule(machine, report, root):
         wait_for(rendered, 120, "packaged worker rendered the PXE menu")
     else:
         subprocess.run(["bash", "/opt/pxe-tools/scripts/render-per-mac-pxelinux.sh"], check=True)
-    if "DEFAULT install\n" not in INSTALL_MENU.read_text():
+    menu = INSTALL_MENU.read_text()
+    if USE_WORKER_QUEUE:
+        ready = any(line.startswith("INCLUDE http://") and line.endswith(f"/pxe/bios.cfg?mac={MAC}")
+                    for line in menu.splitlines())
+    else:
+        ready = "DEFAULT install\n" in menu
+    if not ready:
         raise RuntimeError("The native renderer did not publish the install menu")
     with closing(sqlite3.connect(DATABASE)) as db, db:
         db.execute("UPDATE machines SET next_action='reboot' WHERE id=?", (machine,))

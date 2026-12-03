@@ -38,6 +38,27 @@ pub fn serve(
     raw_mac: &str,
     link: Option<&crate::boot_networks::Network>,
 ) -> rusqlite::Result<HttpResponse> {
+    serve_inner(db, source, raw_mac, link, None, false)
+}
+
+pub(crate) fn serve_guided(
+    db: &mut Connection,
+    source: Option<Ipv4Addr>,
+    raw_mac: &str,
+    link: Option<&crate::boot_networks::Network>,
+    ticket: Option<&str>,
+) -> rusqlite::Result<HttpResponse> {
+    serve_inner(db, source, raw_mac, link, ticket, true)
+}
+
+fn serve_inner(
+    db: &mut Connection,
+    source: Option<Ipv4Addr>,
+    raw_mac: &str,
+    link: Option<&crate::boot_networks::Network>,
+    ticket: Option<&str>,
+    guided: bool,
+) -> rusqlite::Result<HttpResponse> {
     let subnet = link.map_or_else(|| setting(db, "pxe_subnet"), |item| Ok(item.subnet.clone()))?;
     let Some((network, mask)) = parse_subnet(&subnet) else {
         return Ok(reply(
@@ -82,7 +103,8 @@ pub fn serve(
     }
     let action = install::latest_action(&tx, machine.id)?;
     let action_id = action.as_ref().map(|(id, _)| *id);
-    if !install::eligible(&tx, &machine, action_id)?
+    if (guided && !crate::pxe::bios::preseed_allowed(&tx, &machine, source, ticket, action.as_ref())?)
+        || !install::eligible(&tx, &machine, action_id)?
         || install::installation_closed(&tx, machine.id, action_id)?
     {
         return Ok(reply(404, ""));

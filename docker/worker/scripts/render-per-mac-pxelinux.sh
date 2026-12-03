@@ -95,6 +95,40 @@ service_boot() {
     printf '  IPAPPEND 2\n'
 }
 
+disk_menu() {
+    # Keep the existing BIOS chain.c32 handoff rather than relying on PXE ROM exit.
+    cat <<EOF
+DEFAULT localboot
+PROMPT 0
+TIMEOUT 30
+LABEL localboot
+  MENU LABEL Démarrer sur le système installé
+  COM32 chain.c32
+  APPEND hd0
+EOF
+}
+
+discovery_menu() {
+    cat <<EOF
+DEFAULT discovery
+PROMPT 0
+TIMEOUT 30
+LABEL discovery
+  MENU LABEL Hardware Discovery
+$(service_boot discovery "auto=true priority=critical url=http://$ORCH_IP/discovery-preseed.cfg interface=$mac netcfg/dhcp_timeout=30")
+EOF
+}
+
+bios_install_include() {
+    # lpxelinux can fetch a config fragment over HTTP while keeping the TFTP cwd.
+    [ "${BIOS_BOOTLOADER:-lpxelinux.0}" = "lpxelinux.0" ] || return 0
+    port=${PXE_HTTP_PORT:-80}
+    case "$port" in ''|*[!0-9]*|??????*) return 0 ;; esac
+    [ "$port" -gt 0 ] && [ "$port" -le 65535 ] || return 0
+    if [ "$port" -eq 80 ]; then authority="$ORCH_IP"; else authority="$ORCH_IP:$port"; fi
+    printf '\nINCLUDE http://%s/pxe/bios.cfg?mac=%s\n' "$authority" "$mac"
+}
+
 # DEBIAN_DEFAULT_VERSION is a codename (e.g. trixie), not an os_images.distro.
 # Discovery paths use the same Debian distribution key as the static menu.
 DEFAULT_DISTRO="debian"
@@ -252,8 +286,18 @@ $(service_boot disktest "auto=true priority=critical url=http://$ORCH_IP/disktes
 EOF
             ;;
         configured|installing)
-            # Installation via preseed.php?mac=$mac (qui sert le preseed
-            # généré depuis machine.install_config_json).
+            if [ "${PXE_RUST_GUIDED:-0}" = 1 ]; then
+                # The fragment overrides this default only if this boot claims an action.
+                {
+                    case "$local_boot_source" in
+                        pxe|manual) disk_menu ;;
+                        *) discovery_menu ;;
+                    esac
+                    bios_install_include
+                } > "$temporary"
+                count=$((count + 1))
+                continue
+            fi
             cat > "$temporary" <<EOF
 # Géré par pxe-tools-worker (NE PAS éditer)
 # Machine ${hostname:-$mac} → installation auto
@@ -268,45 +312,21 @@ LABEL install
 EOF
             ;;
         localboot)
-            # Machine OK → chainload sur le 1er disque via chain.c32.
-            # POURQUOI chain.c32 et pas LOCALBOOT 0 : LOCALBOOT 0 demande au PXE ROM
-            # de sortir et de laisser la BIOS continuer la séquence de boot.
-            # Certaines BIOS (Acer V3.15) ne réessayent PAS les boot devices
-            # après une sortie PXE → écran avec curseur clignotant. chain.c32
-            # charge directement le MBR du premier disque (hd0) sans repasser
-            # par la BIOS, ce qui fonctionne indépendamment du firmware.
-            # Workaround historique : débrancher l'Ethernet au démarrage forçait
-            # la BIOS à skip PXE et booter local correctement.
-            cat > "$temporary" <<EOF
-# Géré par pxe-tools-worker (NE PAS éditer)
-# Machine ${hostname:-$mac} déjà installée → boot local (chain.c32 hd0)
-DEFAULT localboot
-PROMPT 0
-TIMEOUT 30
-LABEL localboot
-  MENU LABEL Démarrer sur le système installé
-  COM32 chain.c32
-  APPEND hd0
+            disk_menu > "$temporary"
+            if [ "${PXE_RUST_GUIDED:-0}" != 1 ]; then
+                cat >> "$temporary" <<EOF
 LABEL reinstall
   MENU LABEL Forcer la réinstallation
   KERNEL http://$ORCH_IP/netboot/$machine_netboot_path/linux
   APPEND vga=788 initrd=http://$ORCH_IP/netboot/$machine_netboot_path/initrd.gz $KERNEL_OPTS auto=true priority=critical url=http://$ORCH_IP${PRESEED_ROUTE}?mac=$mac interface=$mac netcfg/dhcp_timeout=30 hostname=${hostname:-unassigned}
   IPAPPEND 2
 EOF
+            fi
             ;;
         *)
             # discovered, inventorying, unknown, failed → on retombe sur
             # le menu discovery (sonde hardware + ack /api/discovery).
-            cat > "$temporary" <<EOF
-# Géré par pxe-tools-worker (NE PAS éditer)
-# Machine ${hostname:-$mac} status=${status:-unknown} → discovery
-DEFAULT discovery
-PROMPT 0
-TIMEOUT 30
-LABEL discovery
-  MENU LABEL Hardware Discovery
-$(service_boot discovery "auto=true priority=critical url=http://$ORCH_IP/discovery-preseed.cfg interface=$mac netcfg/dhcp_timeout=30")
-EOF
+            discovery_menu > "$temporary"
             ;;
     esac
     count=$((count + 1))

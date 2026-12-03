@@ -41,6 +41,7 @@ const MONITORING: &str = "/api/monitoring/installs";
 const BOOT_SELECTED: &str = "/api/boot-selected";
 const PRESEED: &str = "/pxe/preseed.cfg";
 const GRUB_CONFIG: &str = "/pxe/grub.cfg";
+const BIOS_CONFIG: &str = "/pxe/bios.cfg";
 // Already deployed firmware and menus can contain these paths.
 const LEGACY_PRESEED: &str = "/preseed.php";
 const LEGACY_GRUB_CONFIG: &str = "/grub.php";
@@ -665,7 +666,17 @@ fn handle(
                 Some(IpAddr::V4(ip)) => Some(ip),
                 _ => None,
             };
-            preseed::serve(&mut db, source, param(&args, "mac"), request.network)
+            let mac = param(&args, "mac");
+            if matches!(routes, Routes::Guided(_)) {
+                preseed::serve_guided(&mut db, source, mac, request.network, arg(&args, "bios_token"))
+            } else {
+                preseed::serve(&mut db, source, mac, request.network)
+            }
+        }
+        (Method::Get, BIOS_CONFIG) if matches!(routes, Routes::Guided(_)) => {
+            let args = parse_query(query.as_bytes());
+            let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            pxe::bios::serve(&mut db, ip, param(&args, "mac"), request.network)
         }
         (Method::Get, GRUB_CONFIG | LEGACY_GRUB_CONFIG) => {
             let args = parse_query(query.as_bytes());

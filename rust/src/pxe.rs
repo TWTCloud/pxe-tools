@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 mod agent;
+pub(crate) mod bios;
 #[cfg(test)]
 mod bios_fixture;
 pub(crate) mod boot_events;

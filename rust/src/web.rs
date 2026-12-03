@@ -1469,6 +1469,7 @@ async fn dispatch(
         crate::PRESEED
             | crate::LEGACY_PRESEED
             | crate::GRUB_CONFIG
+            | crate::BIOS_CONFIG
             | crate::LEGACY_GRUB_CONFIG
             | "/wipe.sh"
     ) || path.starts_with("/api/")
