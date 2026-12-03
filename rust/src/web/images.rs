@@ -137,29 +137,29 @@ pub(super) fn serve(
 ) -> Reply {
     let can_edit = account.allows(Permission::ImagesEdit);
     let result = match (route, form) {
-        (Route::List, None) => list(db, number, can_edit, account.admin),
+        (Route::List, None) => list(db, number, account),
         (Route::Storage, None) => storage_page(db, None),
         (Route::Storage, Some(form)) => save_storage(path, form),
-        (Route::ImageUsage(id), None) => image_usage(db, id, account.allows(Permission::PresetsEdit)),
+        (Route::ImageUsage(id), None) => image_usage(db, id, account),
         (Route::Media(kind), None) => media_form(db, kind),
         (Route::Media(kind), Some(form)) => queue_media(path, kind, form),
         (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(path, form, proxmox),
         (Route::RedHat, None) if can_edit => redhat_form(None),
         (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
         (Route::RedHat, _) => Ok(plain(StatusCode::FORBIDDEN, "Accès refusé\n")),
-        (Route::Add, None) => catalog(db, can_edit).map(|html| {
+        (Route::Add, None) => catalog(db, account).map(|html| {
             page(
                 ConsoleSection::Images,
                 "Ajouter une image",
                 &format!(r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>{html}"#),
             )
         }),
-        (Route::Status, None) => managed_images(db, number, can_edit, account.admin)
+        (Route::Status, None) => managed_images(db, number, account)
             .map(|html| page(ConsoleSection::Images, "Images PXE", &html)),
         (Route::RefreshStatus, None) => {
             catalog_refresh_status(db).map(|html| page(ConsoleSection::Images, "Catalogue PXE", &html))
         }
-        (_, Some(form)) => update(route, method, path, form, account.allows(Permission::PresetsEdit)),
+        (_, Some(form)) => update(route, method, path, form, account),
         _ => Ok(plain(
             StatusCode::METHOD_NOT_ALLOWED,
             "Method not allowed\n",
@@ -465,7 +465,8 @@ fn enqueue_media(path: &Path, request: media::Import) -> Result<Reply, ErrorBox>
     Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
 }
 
-fn update(route: Route, method: &Method, path: &Path, form: &[u8], model_links: bool) -> Result<Reply, ErrorBox> {
+fn update(route: Route, method: &Method, path: &Path, form: &[u8], account: &Account) -> Result<Reply, ErrorBox> {
+    let model_links = account.allows(Permission::PresetsEdit);
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut input = form_urlencoded::parse(form);
@@ -503,7 +504,7 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8], model_links: 
             None
         }
         Route::List | Route::Add => {
-            if let Some(reply) = queue_form(&tx, input, model_links)? {
+            if let Some(reply) = queue_form(&tx, input, account)? {
                 return Ok(reply);
             }
             None
@@ -534,37 +535,73 @@ fn invalid() -> Reply {
     plain(StatusCode::UNPROCESSABLE_ENTITY, "Formulaire invalide\n")
 }
 
-fn image_usage(db: &Connection, id: i64, model_links: bool) -> Result<Reply, ErrorBox> {
-    if !db.query_row("SELECT EXISTS(SELECT 1 FROM os_images WHERE id=?1)", [id], |row| row.get::<_, bool>(0))? {
-        return Ok(plain(StatusCode::NOT_FOUND, "Image introuvable\n"));
+fn can_read_models(account: &Account) -> bool {
+    account.allows(Permission::PresetsRead) || account.allows(Permission::PresetsEdit)
+}
+
+fn can_read_usages(account: &Account) -> bool {
+    can_read_models(account) || account.allows(Permission::DevicesRead)
+}
+
+fn image_usage(db: &Connection, id: i64, account: &Account) -> Result<Reply, ErrorBox> {
+    if !can_read_usages(account) {
+        return Ok(super::access::denied());
     }
-    let references = crate::images::model_references(db, id)?;
-    let mut html = String::from(r##"<div class="panel panel--form"><nav class="page-links"><a href="/settings/images#catalogue">Revenir au catalogue</a></nav>"##);
-    if references.is_empty() {
-        html.push_str("<p>Aucun modèle ne requiert cette image.</p>");
-    } else {
-        write!(html, "<p>Cette image est requise par {} modèle(s) d’installation. Changez leur version pour libérer l’image.</p>", references.len())?;
-        if model_links {
+    let image = db.query_row(
+        "SELECT distro, COALESCE(NULLIF(version_full,''),version), arch FROM os_images WHERE id=?1",
+        [id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+    ).optional()?;
+    let Some((distro, version, arch)) = image else {
+        return Ok(plain(StatusCode::NOT_FOUND, "Image introuvable\n"));
+    };
+    let mut html = String::from(r##"<div class="panel panel--form"><nav class="page-links"><a href="/settings/images#managed-images">Revenir aux images PXE</a></nav>"##);
+    html.push_str("<p>");
+    escape(
+        &mut html,
+        &format!("{} {version} · {}", crate::deployment_model::label(&distro), architecture(&arch)),
+    );
+    html.push_str("</p>");
+    if can_read_models(account) {
+        let model_links = account.allows(Permission::PresetsEdit);
+        let references = crate::images::model_references(db, id)?;
+        html.push_str("<h2>Modèles d’installation</h2>");
+        if references.is_empty() {
+            html.push_str("<p>Aucun modèle ne requiert cette image.</p>");
+        } else {
             html.push_str("<ul>");
             for model in references {
-                write!(html, r#"<li><a href="/presets/{}">"#, model.id)?;
+                html.push_str("<li>");
+                if model_links {
+                    write!(html, r#"<a href="/presets/{}">"#, model.id)?;
+                }
                 escape(&mut html, &model.name);
-                html.push_str("</a></li>");
+                html.push_str(if model_links { "</a></li>" } else { "</li>" });
             }
             html.push_str("</ul>");
         }
     }
-    let configured = crate::images::saved_configurations(db, id)?;
-    if configured > 0 {
-        write!(html, "<p>Cette image figure aussi dans {configured} configuration(s) enregistrée(s) dans l’inventaire.</p>")?;
+    if account.allows(Permission::DevicesRead) {
+        let devices = crate::images::device_usages(db, id)?;
+        html.push_str("<h2>Appareils de l’inventaire</h2>");
+        if devices.is_empty() {
+            html.push_str("<p>Aucun usage connu dans l’inventaire.</p>");
+        } else {
+            html.push_str("<ul>");
+            for device in devices {
+                write!(html, r#"<li><a href="/admin/inventaire/{}">"#, device.id)?;
+                escape(&mut html, &device.label);
+                write!(html, "</a> · {}</li>", device.reason)?;
+            }
+            html.push_str("</ul>");
+        }
     }
     html.push_str("</div>");
     Ok(page(ConsoleSection::Images, "Utilisation de l’image", &html))
 }
 
-fn usage_link(html: &mut String, id: i64, count: usize) -> std::fmt::Result {
-    let label = if count == 1 { "1 modèle lié".to_owned() } else { format!("{count} modèles liés") };
-    write!(html, r#"<a href="{ROUTE}/{id}/usage">{label}</a>"#)
+fn usage_link(html: &mut String, id: i64) -> std::fmt::Result {
+    write!(html, r#"<a href="{ROUTE}/{id}/usage">Voir les usages</a>"#)
 }
 
 fn image_blocked(reason: BlockReason, model_links: bool, plain_response: bool) -> Result<Reply, ErrorBox> {
@@ -609,7 +646,7 @@ fn request_catalog_image(db: &Connection, id: i64) -> Result<Result<bool, BlockR
     Ok(Ok(true))
 }
 
-fn selection_review(db: &Connection, images: &[i64], removals: &[i64]) -> Result<Reply, ErrorBox> {
+fn selection_review(db: &Connection, images: &[i64], removals: &[i64], device_counts: bool) -> Result<Reply, ErrorBox> {
     let mut html = String::from(r#"<div class="panel panel--form"><p>Les fichiers locaux des images à supprimer seront retirés du serveur.</p>"#);
     for (ids, table, title) in [
         (images, "catalog_entries", "Images à télécharger"),
@@ -628,7 +665,7 @@ fn selection_review(db: &Connection, images: &[i64], removals: &[i64]) -> Result
             html.push_str("<li>");
             escape(&mut html, &format!("{} {} · {}", crate::deployment_model::label(&distro),
                 version.as_deref().unwrap_or_default(), architecture(&arch)));
-            if table == "os_images" {
+            if table == "os_images" && device_counts {
                 let configured = crate::images::saved_configurations(db, *id)?;
                 if configured > 0 {
                     write!(html, " · {configured} configuration(s) enregistrée(s)")?;
@@ -652,8 +689,9 @@ fn selection_review(db: &Connection, images: &[i64], removals: &[i64]) -> Result
 fn queue_form(
     db: &Connection,
     fields: form_urlencoded::Parse<'_>,
-    model_links: bool,
+    account: &Account,
 ) -> Result<Option<Reply>, ErrorBox> {
+    let model_links = account.allows(Permission::PresetsEdit);
     let mut removals = Vec::new();
     let mut confirm_remove = false;
     let mut images = Vec::new();
@@ -706,7 +744,7 @@ fn queue_form(
         return if confirm_remove {
             Ok(None)
         } else {
-            Ok(Some(selection_review(db, &images, &removals)?))
+            Ok(Some(selection_review(db, &images, &removals, account.allows(Permission::DevicesRead))?))
         };
     }
     if confirm_remove {
@@ -808,12 +846,12 @@ pub(super) fn refresh_catalog(db: &Connection) -> rusqlite::Result<()> {
 fn list(
     db: &Connection,
     number: u32,
-    can_edit: bool,
-    can_configure: bool,
+    account: &Account,
 ) -> Result<Reply, ErrorBox> {
+    let can_edit = account.allows(Permission::ImagesEdit);
     let mut html = String::from(r#"<div class="panel-stack">"#);
-    html.push_str(&managed_images(db, number, can_edit, can_configure)?);
-    html.push_str(&catalog(db, can_edit)?);
+    html.push_str(&managed_images(db, number, account)?);
+    html.push_str(&catalog(db, account)?);
     if can_edit {
         html.push_str(&refresh_settings(db)?);
     }
@@ -1054,15 +1092,16 @@ fn image_header(
 fn managed_images(
     db: &Connection,
     number: u32,
-    can_edit: bool,
-    can_configure: bool,
+    account: &Account,
 ) -> Result<String, ErrorBox> {
+    let can_edit = account.allows(Permission::ImagesEdit);
+    let show_usages = can_read_usages(account);
     let mut html = String::from(
         r#"<section data-image-progress aria-labelledby="managed-images">
 <header class="section-heading images-section-heading"><h2 id="managed-images">Images sur ce serveur</h2>
 <div class="image-heading-actions"><a class="button" href="/settings/images#catalogue">Parcourir le catalogue</a>"#,
     );
-    if can_configure {
+    if account.admin {
         write!(html, r#"<a class="button button--quiet" href="{STORAGE}">Stockage des ISO</a>"#)?;
     }
     html.push_str(r#"</div></header><div class="image-list">"#);
@@ -1073,7 +1112,8 @@ fn managed_images(
         "SELECT distro, COALESCE(NULLIF(version_full,''),version), arch, status, progress_percent,
                 enabled, id, error_msg,
                 EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
-                       AND status IN ('pending','running')), extract_method
+                       AND status IN ('pending','running')), extract_method,
+                downloaded_at, size_bytes, updated_at
          FROM os_images ORDER BY distro,major DESC,version_full DESC,arch,id LIMIT ? OFFSET ?",
     )?;
     let mut rows = query.query([PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
@@ -1125,6 +1165,26 @@ fn managed_images(
                 r#"<div class="image-progress"><progress value="{percent}" max="100" aria-label="Téléchargement"></progress><span class="record-meta">{percent} %</span></div>"#
             )?;
         }
+        if status == "downloaded" && !deleting {
+            let date: Option<String> = row.get(10)?;
+            let bytes: Option<i64> = row.get(11)?;
+            downloaded_image_metadata(&mut html, date.as_deref(), bytes)?;
+            if matches!(distro.as_str(), "ubuntu" | "proxmox") {
+                let label = if crate::images::retained_iso_available(db, id).unwrap_or(false) {
+                    "ISO d’installation conservée et disponible"
+                } else {
+                    "ISO d’installation indisponible"
+                };
+                write!(html, r#"<p class="record-meta">{label}</p>"#)?;
+            }
+        }
+        if matches!(state, "pending" | "downloading") {
+            if let Some(updated) = row.get::<_, Option<String>>(12)?.filter(|s| !s.trim().is_empty()) {
+                html.push_str(r#"<p class="record-meta">Dernière mise à jour enregistrée (UTC) · "#);
+                escape(&mut html, &updated);
+                html.push_str("</p>");
+            }
+        }
         if state == "failed" {
             if let Some(error) = row
                 .get::<_, Option<String>>(7)?
@@ -1136,8 +1196,13 @@ fn managed_images(
             }
         }
         html.push_str("</div>");
+        if show_usages {
+            html.push_str(r#"<p class="record-meta">"#);
+            usage_link(&mut html, id)?;
+            html.push_str("</p>");
+        }
         if can_edit {
-            let model_count = crate::images::model_references(db, id)?.len();
+            let model_required = !crate::images::model_references(db, id)?.is_empty();
             let (next, label) = if enabled {
                 (0, "Désactiver")
             } else {
@@ -1162,10 +1227,8 @@ fn managed_images(
                     html,
                     r#"<p class="record-meta image-protection">{RESCUE_IMAGE_HINT}</p>"#
                 )?;
-            } else if model_count > 0 {
-                html.push_str(r#"<p class="record-meta image-protection">Suppression bloquée · "#);
-                usage_link(&mut html, id, model_count)?;
-                html.push_str("</p>");
+            } else if model_required {
+                html.push_str(r#"<p class="record-meta image-protection">Suppression bloquée par un modèle d’installation.</p>"#);
             } else if !busy {
                 write!(
                     html,
@@ -1214,6 +1277,44 @@ fn managed_images(
     }
     html.push_str("</section>");
     Ok(html)
+}
+
+fn downloaded_image_metadata(
+    html: &mut String,
+    date: Option<&str>,
+    bytes: Option<i64>,
+) -> std::fmt::Result {
+    let date = date.filter(|value| !value.trim().is_empty());
+    let bytes = bytes.filter(|value| *value > 0);
+    if date.is_none() && bytes.is_none() {
+        return Ok(());
+    }
+
+    html.push_str(r#"<p class="record-meta">"#);
+    if let Some(date) = date {
+        html.push_str("Téléchargée le ");
+        escape(html, date);
+        html.push_str(" UTC");
+    }
+    if let Some(bytes) = bytes {
+        if date.is_some() {
+            html.push_str(" · ");
+        }
+        let (divisor, unit) = match bytes {
+            n if n >= 1 << 30 => (1 << 30, "Gio"),
+            n if n >= 1 << 20 => (1 << 20, "Mio"),
+            n if n >= 1 << 10 => (1 << 10, "Kio"),
+            _ => (1, "octets"),
+        };
+        if divisor == 1 {
+            write!(html, "{bytes} {unit}")?;
+        } else {
+            let size = format!("{:.1}", bytes as f64 / divisor as f64).replace('.', ",");
+            write!(html, "{size} {unit}")?;
+        }
+    }
+    html.push_str("</p>");
+    Ok(())
 }
 
 fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(), ErrorBox> {
@@ -1357,7 +1458,8 @@ pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit:
     Ok(())
 }
 
-fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
+fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
+    let can_edit = account.allows(Permission::ImagesEdit);
     let mut html = String::from(
         r#"<section id="catalogue" aria-labelledby="catalog-title"><header class="section-heading images-section-heading">
 <div><h2 id="catalog-title">Catalogue des systèmes</h2>"#,
@@ -1477,7 +1579,7 @@ fn catalog(db: &Connection, can_edit: bool) -> Result<String, ErrorBox> {
             let archived: bool = version.get(5)?;
             let latest = channel == "stable" && !archived && !latest_shown;
             latest_shown |= latest;
-            catalog_version(db, &mut html, title, version, latest, can_edit, &mut available)?;
+            catalog_version(db, &mut html, title, version, latest, account, &mut available)?;
             row = rows.next()?;
         }
         html.push_str("</tbody></table></div></section>");
@@ -1577,9 +1679,10 @@ fn catalog_version(
     title: &str,
     row: &rusqlite::Row<'_>,
     latest: bool,
-    can_edit: bool,
+    account: &Account,
     available: &mut bool,
 ) -> Result<(), ErrorBox> {
+    let can_edit = account.allows(Permission::ImagesEdit);
     let version: String = row.get(0)?;
     html.push_str(r#"<tr><th scope="row" class="catalog-version">"#);
     escape(html, &version);
@@ -1618,7 +1721,11 @@ fn catalog_version(
                         catalog_choice(html, "remove", image_id, &format!("Supprimer {name}"), "Supprimer")?;
                     } else {
                         html.push_str(r#"<span class="catalog-cell-note">"#);
-                        usage_link(html, image_id, references.len())?;
+                        html.push_str("Suppression bloquée");
+                        if can_read_usages(account) {
+                            html.push_str(" · ");
+                            usage_link(html, image_id)?;
+                        }
                         html.push_str("</span>");
                     }
                 }
@@ -1641,4 +1748,84 @@ fn catalog_choice(html: &mut String, action: &str, id: i64, label: &str, text: &
     html.push_str(text);
     html.push_str("</label>");
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn usage_page_filters_each_dependency_before_rendering() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql")).unwrap();
+        db.execute_batch(r#"
+            INSERT INTO os_images(id,distro,version,version_full,arch) VALUES(1,'ubuntu','noble','24.04.1','amd64');
+            INSERT INTO presets(id,name,distro,version_full,admin_user_login)
+                VALUES(17,'Modèle <exemple>','ubuntu','24.04.1','compte-non-affiché');
+            INSERT INTO machines(id,mac,hostname,status,boot_arch,install_config_json) VALUES
+                (23,'02:00:00:00:00:23','appareil <enregistré>','installed','amd64','{"distro":"ubuntu","version_full":"24.04.1"}'),
+                (24,'02:00:00:00:00:24','appareil-actif','installing','amd64','{"distro":"ubuntu","version_full":"24.04.1"}'),
+                (25,'02:00:00:00:00:25','appareil-après-effacement','wiping','amd64','{}'),
+                (26,'02:00:00:00:00:26','appareil-autre-arch','installed','arm64','{"distro":"ubuntu","version_full":"24.04.1"}'),
+                (27,'02:00:00:00:00:27','appareil-ancien-effacement','wiped','amd64','invalide');
+            INSERT INTO wipes(machine_id,disks_json,wipe_mode,wipe_status,chain_install_config_json) VALUES
+                (25,'[]','partial','pending','{"install_config":{"distro":"ubuntu","version_full":"24.04.1"}}'),
+                (25,'[]','partial','running','{"distro":"ubuntu","version_full":"24.04.1"}'),
+                (27,'[]','partial','success','{"distro":"ubuntu","version_full":"24.04.1"}');
+        "#).unwrap();
+        for (name, permissions, model_names, model_links, device_details) in [
+            ("images", vec![], false, false, false),
+            ("model-list", vec![Permission::PresetsRead], true, false, false),
+            ("model-edit", vec![Permission::PresetsEdit], true, true, false),
+            ("inventory", vec![Permission::DevicesRead], false, false, true),
+        ] {
+            let mask = permissions.into_iter().chain([Permission::ImagesRead])
+                .fold(0_i64, |mask, permission| mask | (1 << permission as u8));
+            db.execute(
+                "INSERT INTO users(username,password_hash,permissions) VALUES(?1,'fixture',?2)",
+                rusqlite::params![name, mask],
+            ).unwrap();
+            let account = super::super::access::account(&db, name, false).unwrap().unwrap();
+            let allowed = model_names || device_details;
+            let cards = managed_images(&db, 1, &account).unwrap();
+            assert_eq!(cards.contains("/settings/images/1/usage"), allowed, "{name}");
+            let reply = image_usage(&db, 1, &account).unwrap();
+            let status = if allowed { StatusCode::OK } else { StatusCode::FORBIDDEN };
+            assert_eq!(reply.status(), status, "{name}");
+            let body = reply.into_body().collect().await.unwrap().to_bytes();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert_eq!(html.contains("Modèle &lt;exemple&gt;"), model_names, "{name}");
+            assert_eq!(html.contains("/presets/17"), model_links, "{name}");
+            assert!(!html.contains("Aucun usage connu"), "{name}");
+            assert_eq!(html.contains("Appareils de l’inventaire"), device_details, "{name}");
+            assert_eq!(html.contains("appareil &lt;enregistré&gt;"), device_details, "{name}");
+            assert_eq!(html.contains("/admin/inventaire/23"), device_details, "{name}");
+            assert_eq!(html.contains("Opération en attente ou en cours"), device_details, "{name}");
+            assert_eq!(html.matches("Installation prévue après effacement").count(), usize::from(device_details), "{name}");
+            for hidden in ["compte-non-affiché", "appareil-autre-arch", "appareil-ancien-effacement"] {
+                assert!(!html.contains(hidden), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn downloaded_details_escape_values_and_use_binary_units() {
+        let mut html = String::new();
+        downloaded_image_metadata(&mut html, Some("2026-12-03 <UTC>"), Some(1 << 30))
+            .unwrap();
+        assert!(html.contains("2026-12-03 &lt;UTC&gt; UTC · 1,0 Gio"));
+        assert!(!html.contains("<UTC>"));
+    }
+
+    #[test]
+    fn downloaded_details_do_not_invent_unavailable_measurements() {
+        let mut html = String::new();
+        downloaded_image_metadata(&mut html, Some(" "), Some(-1)).unwrap();
+        assert!(html.is_empty());
+        downloaded_image_metadata(&mut html, None, Some(512)).unwrap();
+        assert!(html.contains("512 octets"));
+        assert!(!html.contains("UTC"));
+    }
 }

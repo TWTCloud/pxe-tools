@@ -142,6 +142,77 @@ pub(crate) fn saved_configurations(db: &Connection, id: i64) -> rusqlite::Result
     )
 }
 
+pub(crate) struct DeviceUsage {
+    pub(crate) id: i64,
+    pub(crate) label: String,
+    pub(crate) reason: &'static str,
+}
+
+pub(crate) fn device_usages(db: &Connection, id: i64) -> rusqlite::Result<Vec<DeviceUsage>> {
+    let Some(image) = Image::get(db, id)? else {
+        return Ok(Vec::new());
+    };
+    let base = image.key.distro == "debian" && image.extract_method == "direct";
+    let mut query = db.prepare(
+        "WITH active AS (
+           SELECT machine_id FROM actions WHERE status IN ('pending','running')
+           UNION
+           SELECT machine_id FROM installations
+             WHERE install_status IN ('pending','running','installing','in_progress')
+                OR ansible_status IN ('pending','running','in_progress')
+         )
+         SELECT m.id AS device_id, COALESCE(NULLIF(m.hostname,''),m.mac) AS label, m.boot_arch,
+                m.install_config_json, m.rescue_mode, m.status, a.machine_id IS NOT NULL, 0 AS chained
+         FROM machines m LEFT JOIN active a ON a.machine_id=m.id
+         UNION ALL
+         SELECT m.id, COALESCE(NULLIF(m.hostname,''),m.mac), m.boot_arch,
+                w.chain_install_config_json, 0, m.status, 1, 1
+         FROM wipes w JOIN machines m ON m.id=w.machine_id
+         WHERE w.wipe_status IN ('pending','running') AND w.chain_install_config_json IS NOT NULL
+         ORDER BY label, device_id, chained",
+    )?;
+    let mut rows = query.query([])?;
+    let mut usages = Vec::new();
+    while let Some(row) = rows.next()? {
+        let arch: Option<String> = row.get(2)?;
+        let arch = arch.as_deref().filter(|arch| !arch.is_empty());
+        let raw: Option<String> = row.get(3)?;
+        let config = parse_config(raw.as_deref());
+        let status: String = row.get(5)?;
+        let chained: bool = row.get(7)?;
+        let base_operation = matches!(status.as_str(), "inventorying" | "wiping" | "testing");
+        let reason = if chained {
+            let install = config
+                .get("install_config")
+                .filter(|value| value.is_object());
+            if !image.matches(install.unwrap_or(&config), arch) {
+                continue;
+            }
+            "Installation prévue après effacement"
+        } else if base
+            && arch.unwrap_or("amd64") == image.key.arch
+            && (row.get::<_, bool>(4)? || base_operation)
+        {
+            "Secours ou opération PXE"
+        } else if image.matches(&config, arch) {
+            if row.get::<_, bool>(6)? || base_operation || status == "installing" {
+                "Opération en attente ou en cours"
+            } else {
+                "Configuration enregistrée compatible"
+            }
+        } else {
+            continue;
+        };
+        usages.push(DeviceUsage {
+            id: row.get(0)?,
+            label: row.get(1)?,
+            reason,
+        });
+    }
+    usages.dedup_by(|a, b| a.id == b.id && a.reason == b.reason);
+    Ok(usages)
+}
+
 pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Changed, ErrorBox> {
     let Some(image) = Image::get(db, id)? else {
         return Ok(Changed::Unavailable);
@@ -289,13 +360,28 @@ pub(crate) fn downloaded_assets_ready(db: &Connection, id: i64) -> Result<bool, 
     }
     if matches!(image.key.distro.as_str(), "ubuntu" | "proxmox") {
         let path = image.key.path(&root)?;
-        return Ok(match crate::iso_storage::open_retained(&root, &path) {
-            Ok(Some(_)) => true,
-            Ok(None) => path.join("source.iso").metadata().is_ok_and(|file| file.is_file() && file.len() > 0),
-            Err(_) => false,
-        });
+        return Ok(retained_iso_at(&root, &path));
     }
     Ok(true)
+}
+
+pub(crate) fn retained_iso_available(db: &Connection, id: i64) -> Result<bool, ErrorBox> {
+    let Some(image) = Image::get(db, id)? else {
+        return Ok(false);
+    };
+    let root = http_root()?;
+    Ok(retained_iso_at(&root, &image.key.path(&root)?))
+}
+
+fn retained_iso_at(root: &Path, image: &Path) -> bool {
+    match crate::iso_storage::open_retained(root, image) {
+        Ok(Some(_)) => true,
+        Ok(None) => image
+            .join("source.iso")
+            .metadata()
+            .is_ok_and(|file| file.is_file() && file.len() > 0),
+        Err(_) => false,
+    }
 }
 
 fn http_root() -> Result<PathBuf, ErrorBox> {
@@ -480,6 +566,40 @@ impl Image {
             && (version.is_empty()
                 || self.key.version_full.as_deref() == Some(version.as_str())
                 || version == self.key.version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, time::SystemTime};
+
+    #[test]
+    fn retained_iso_reports_legacy_file_and_unavailable_volume() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pxe-iso-{}-{nonce}", std::process::id()));
+        let image = root.join("netboot/ubuntu/24.04.1/amd64");
+        fs::create_dir_all(&image).unwrap();
+        let iso = image.join("source.iso");
+        let missing = retained_iso_at(&root, &image);
+        fs::write(&iso, []).unwrap();
+        let zero_bytes = retained_iso_at(&root, &image);
+        fs::write(&iso, b"fixture").unwrap();
+        let legacy = retained_iso_at(&root, &image);
+        fs::write(
+            image.join(crate::iso_storage::RETAINED),
+            b"/fixture-missing-volume\n",
+        )
+        .unwrap();
+        let invalid_record = retained_iso_at(&root, &image);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            [missing, zero_bytes, legacy, invalid_record],
+            [false, false, true, false]
+        );
     }
 }
 
