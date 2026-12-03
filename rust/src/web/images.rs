@@ -1073,7 +1073,8 @@ fn managed_images(
         "SELECT distro, COALESCE(NULLIF(version_full,''),version), arch, status, progress_percent,
                 enabled, id, error_msg,
                 EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
-                       AND status IN ('pending','running')), extract_method
+                       AND status IN ('pending','running')), extract_method,
+                downloaded_at, size_bytes, updated_at
          FROM os_images ORDER BY distro,major DESC,version_full DESC,arch,id LIMIT ? OFFSET ?",
     )?;
     let mut rows = query.query([PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
@@ -1124,6 +1125,18 @@ fn managed_images(
                 html,
                 r#"<div class="image-progress"><progress value="{percent}" max="100" aria-label="Téléchargement"></progress><span class="record-meta">{percent} %</span></div>"#
             )?;
+        }
+        if status == "downloaded" && !deleting {
+            let date: Option<String> = row.get(10)?;
+            let bytes: Option<i64> = row.get(11)?;
+            downloaded_image_metadata(&mut html, date.as_deref(), bytes)?;
+        }
+        if matches!(state, "pending" | "downloading") {
+            if let Some(updated) = row.get::<_, Option<String>>(12)?.filter(|s| !s.trim().is_empty()) {
+                html.push_str(r#"<p class="record-meta">Dernière mise à jour enregistrée (UTC) · "#);
+                escape(&mut html, &updated);
+                html.push_str("</p>");
+            }
         }
         if state == "failed" {
             if let Some(error) = row
@@ -1214,6 +1227,44 @@ fn managed_images(
     }
     html.push_str("</section>");
     Ok(html)
+}
+
+fn downloaded_image_metadata(
+    html: &mut String,
+    date: Option<&str>,
+    bytes: Option<i64>,
+) -> std::fmt::Result {
+    let date = date.filter(|value| !value.trim().is_empty());
+    let bytes = bytes.filter(|value| *value > 0);
+    if date.is_none() && bytes.is_none() {
+        return Ok(());
+    }
+
+    html.push_str(r#"<p class="record-meta">"#);
+    if let Some(date) = date {
+        html.push_str("Téléchargée le ");
+        escape(html, date);
+        html.push_str(" UTC");
+    }
+    if let Some(bytes) = bytes {
+        if date.is_some() {
+            html.push_str(" · ");
+        }
+        let (divisor, unit) = match bytes {
+            n if n >= 1 << 30 => (1 << 30, "Gio"),
+            n if n >= 1 << 20 => (1 << 20, "Mio"),
+            n if n >= 1 << 10 => (1 << 10, "Kio"),
+            _ => (1, "octets"),
+        };
+        if divisor == 1 {
+            write!(html, "{bytes} {unit}")?;
+        } else {
+            let size = format!("{:.1}", bytes as f64 / divisor as f64).replace('.', ",");
+            write!(html, "{size} {unit}")?;
+        }
+    }
+    html.push_str("</p>");
+    Ok(())
 }
 
 fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(), ErrorBox> {
@@ -1641,4 +1692,29 @@ fn catalog_choice(html: &mut String, action: &str, id: i64, label: &str, text: &
     html.push_str(text);
     html.push_str("</label>");
     Ok(())
+}
+
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::downloaded_image_metadata;
+
+    #[test]
+    fn downloaded_details_escape_values_and_use_binary_units() {
+        let mut html = String::new();
+        downloaded_image_metadata(&mut html, Some("2026-12-03 <UTC>"), Some(1 << 30))
+            .unwrap();
+        assert!(html.contains("2026-12-03 &lt;UTC&gt; UTC · 1,0 Gio"));
+        assert!(!html.contains("<UTC>"));
+    }
+
+    #[test]
+    fn downloaded_details_do_not_invent_unavailable_measurements() {
+        let mut html = String::new();
+        downloaded_image_metadata(&mut html, Some(" "), Some(-1)).unwrap();
+        assert!(html.is_empty());
+        downloaded_image_metadata(&mut html, None, Some(512)).unwrap();
+        assert!(html.contains("512 octets"));
+        assert!(!html.contains("UTC"));
+    }
 }
