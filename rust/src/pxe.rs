@@ -7,7 +7,7 @@ pub(crate) mod wipe;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 pub fn menu_label(menu: &str) -> Option<&'static str> {
     match menu {
@@ -43,6 +43,7 @@ pub fn record_boot_selection(
     id: &str,
     token: &str,
     menu: &str,
+    peer: Option<IpAddr>,
 ) -> rusqlite::Result<bool> {
     let Some(label) = menu_label(menu) else {
         return Ok(false);
@@ -62,6 +63,22 @@ pub fn record_boot_selection(
     }
 
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if menu == "install" {
+        let client = peer.map(|peer| peer.to_string());
+        let session = transaction.query_row(
+            "SELECT machine_id,action_id FROM boot_sessions
+             WHERE id=?1 AND token=?2 AND client_ip=?3 AND default_menu='install'
+             AND selected_menu IS NULL",
+            params![id, token, client],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+        ).optional()?;
+        let Some((machine, Some(action))) = session else {
+            return Ok(false);
+        };
+        if !crate::install::boot_action_available(&transaction, machine, action)? {
+            return Ok(false);
+        }
+    }
     let boot = transaction
         .query_row(
             "UPDATE boot_sessions SET selected_menu = ?, selected_at = CURRENT_TIMESTAMP

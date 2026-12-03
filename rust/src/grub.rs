@@ -106,11 +106,41 @@ pub fn serve(
             None
         };
 
+    let action = if let Some(id) = id {
+        tx.query_row(
+            "SELECT id, type FROM actions WHERE machine_id = ? AND status IN ('pending','running')
+             ORDER BY id DESC LIMIT 1",
+            [id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        ).optional()?
+    } else {
+        None
+    };
+    let config: Value = machine
+        .as_ref()
+        .and_then(|machine| machine.config.as_deref())
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let native_plan = config.get("linux_deployment");
+    let install_ready = if let (Some(id), Some((action, _))) = (id, action.as_ref()) {
+        if crate::install::boot_action_available(&tx, id, *action)? {
+            match native_plan {
+                Some(plan) => serde_json::from_value::<linux_install::Plan>(plan.clone())
+                    .is_ok_and(|plan| plan.valid() && plan.client == peer
+                        && mac.as_deref() == Some(plan.boot_mac.as_str())),
+                None => crate::preseed::boot_disk_identified(&config),
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let menu = match machine.as_ref() {
         Some(machine) if machine.rescue => "rescue",
         Some(machine) if machine.status == "testing" => "disktest",
         Some(machine) if machine.status == "wiping" => "wipe",
-        Some(machine) if machine.status == "configured" => "install",
+        Some(_) if install_ready => "install",
         Some(machine)
             if !matches!(
                 machine.status.as_str(),
@@ -131,12 +161,6 @@ pub fn serve(
         if menu == "discovery" && machine.as_ref().is_some_and(|m| m.status == "unknown") {
             set_machine_status(&tx, id, "unknown", "inventorying")?;
         }
-        let action = tx.query_row(
-            "SELECT id, type FROM actions WHERE machine_id = ? AND status IN ('pending','running')
-             ORDER BY id DESC LIMIT 1",
-            [id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-        ).optional()?;
         let action_id = action.as_ref().map(|(id, _)| *id);
         tx.execute(
             "INSERT INTO boot_sessions (machine_id,action_id,mac,default_menu,token,client_ip)
@@ -174,11 +198,14 @@ pub fn serve(
     } else {
         None
     };
-    let signal = |selected| {
+    let signal_source = |selected| {
         boot.map(|id| format!(
-            "if source \"(http,{server})/api/boot-selected?boot_id={id}&token={token}&menu={selected}\"; then true; fi"
-        )).unwrap_or_default()
+            "source \"(http,{server})/api/boot-selected?boot_id={id}&token={token}&menu={selected}\""
+        ))
     };
+    let signal = |selected| signal_source(selected)
+        .map(|source| format!("if {source}; then true; fi"))
+        .unwrap_or_default();
     let arch = machine
         .as_ref()
         .and_then(|m| m.architecture.as_deref())
@@ -201,11 +228,6 @@ pub fn serve(
         tx.commit()?;
         return Ok(reply(200, &body));
     }
-    let linux = machine.as_ref().and_then(|machine| {
-        serde_json::from_str::<Value>(machine.config.as_deref().unwrap_or_default())
-            .ok()
-            .and_then(|mut snapshot| snapshot.get_mut("linux_deployment").map(Value::take))
-    });
     let render = |template: &str, selected, machine: Option<&Machine>| {
         let hostname: String = machine
             .map(|m| m.hostname.to_ascii_lowercase())
@@ -224,8 +246,7 @@ pub fn serve(
         let distro = machine.and_then(machine_codename).unwrap_or(default_distro);
         let install_image = machine
             .filter(|_| selected == "install")
-            .and_then(|machine| {
-                let config: Value = serde_json::from_str(machine.config.as_deref()?).ok()?;
+            .and_then(|_| {
                 config["version_full"].as_str()
                     .filter(|version| version.as_bytes().first().is_some_and(u8::is_ascii_digit)
                         && crate::images::safe_netboot_component(version))
@@ -262,20 +283,16 @@ pub fn serve(
             )
             .replace("$orch_ip", &server.to_string())
             .replace("$mac", &mac)
-            .replace("$signal", &signal(selected))
+            .replace("$signal", &if selected == "install" {
+                signal_source(selected).expect("an install choice has a boot session")
+            } else {
+                signal(selected)
+            })
             .replace("$kernel_opts", kernel)
     };
     match menu {
-        "install" if linux.is_some() => {
-            if let Some(id) = boot.filter(|_| {
-                linux
-                    .and_then(|value| serde_json::from_value::<linux_install::Plan>(value).ok())
-                    .is_some_and(|plan| {
-                        plan.valid()
-                            && plan.client == peer
-                            && mac.as_deref() == Some(plan.boot_mac.as_str())
-                    })
-            }) {
+        "install" if native_plan.is_some() => {
+            if let Some(id) = boot {
                 let port = std::env::var("PXE_HTTP_PORT")
                     .ok()
                     .and_then(|value| value.parse().ok())
@@ -287,8 +304,6 @@ pub fn serve(
                          if source \"(http,{host})/api/boot-selected?boot_id={id}&token={token}&menu=install\"; then\n\
                            configfile (http,{host}){prefix}{id}/{token}/grub.cfg\n    fi\n    fi\n}}\n"
                 ));
-            } else {
-                body.push_str("set timeout=-1\nmenuentry 'Installation Linux indisponible' { echo 'Vérifier le bail DHCP de l’appareil'; }\n");
             }
         }
         "install" => body.push_str(&render(INSTALL, menu, machine.as_ref())),
@@ -301,10 +316,6 @@ pub fn serve(
                 body.push_str(&local.replace("shimx64.efi", "grubaa64.efi"));
             } else {
                 body.push_str(&local);
-            }
-            if linux.is_none() {
-                body.push('\n');
-                body.push_str(&render(INSTALL, "install", machine.as_ref()));
             }
         }
         _ => body.push_str(&render(DISCOVERY, menu, machine.as_ref())),
@@ -375,6 +386,108 @@ fn reply(status: u16, body: impl Into<String>) -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    #[test]
+    fn two_targets_only_boot_the_installer_for_one_explicit_selection() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql")).unwrap();
+        let a = "02:00:00:00:00:0a";
+        let b = "02:00:00:00:00:0b";
+        let client_a = Ipv4Addr::new(192, 0, 2, 10);
+        let client_b = Ipv4Addr::new(192, 0, 2, 11);
+        db.execute_batch(
+            "INSERT INTO settings(key,value) VALUES
+             ('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1');",
+        ).unwrap();
+        // Both machines are known to have a system on their local disk.
+        for (mac, name) in [(a, "cible-a"), (b, "cible-b")] {
+            db.execute(
+                "INSERT INTO machines(mac,hostname,status,local_boot_source) VALUES (?,?,'installed','manual')",
+                params![mac, name],
+            ).unwrap();
+        }
+        let menu = |db: &mut Connection, mac, client: Ipv4Addr| {
+            let response = serve(db, Some(client.into()), mac, "amd64", None).unwrap();
+            assert_eq!(response.status_code().0, 200);
+            let body = String::from_utf8(response.into_reader().into_inner()).unwrap();
+            let session = db.query_row(
+                "SELECT id,token,default_menu,action_id FROM boot_sessions WHERE mac=?1 ORDER BY id DESC LIMIT 1",
+                [mac],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?,
+                          row.get::<_, String>(2)?, row.get::<_, Option<i64>>(3)?)),
+            ).unwrap();
+            assert!(body.contains("set default=0"));
+            let first = body.lines().find(|line| line.starts_with("menuentry ")).unwrap();
+            match session.2.as_str() {
+                "local" => {
+                    assert!(first.contains("Démarrer sur le système installé"));
+                    assert!(!body.contains("Installation automatique"));
+                }
+                "install" => {
+                    assert!(first.contains("Installation automatique : cible-a"));
+                    assert!(body.contains(&format!("/pxe/preseed.cfg?mac={mac}")));
+                    assert!(body.contains("if source \"(http,192.0.2.1)/api/boot-selected?"));
+                }
+                "discovery" => assert!(first.contains("Identification du matériel")),
+                other => panic!("unexpected menu {other}: {first}"),
+            }
+            println!("{mac} → {}", session.2);
+            session
+        };
+        assert_eq!(menu(&mut db, a, client_a).2, "local");
+        assert_eq!(menu(&mut db, b, client_b).2, "local");
+        db.execute("UPDATE machines SET status='configured' WHERE mac=?", [a]).unwrap();
+        assert_eq!(menu(&mut db, a, client_a).2, "local", "an unarmed configured target still uses its disk");
+        let token = "a".repeat(64);
+        db.execute(
+            "INSERT INTO actions(machine_id,type,status,token) SELECT id,'install_only','pending',?1 FROM machines WHERE mac=?2",
+            params![token, a],
+        ).unwrap();
+        let action = db.last_insert_rowid();
+        let mut snapshot = json!({
+            "_pending_action_id": action, "distro": "debian", "codename": "trixie",
+            "system_disk_path": "/dev/sda"
+        });
+        db.execute("UPDATE machines SET install_config_json=?1 WHERE mac=?2",
+            params![snapshot.to_string(), a]).unwrap();
+        assert_eq!(menu(&mut db, a, client_a).2, "local", "an action without an identified disk cannot start");
+        snapshot["system_disk_identity"] = json!({"kind":"serial", "value":"FIXTURE-A-ONLY", "status":"valid"});
+        db.execute(
+            "UPDATE machines SET status='configured',install_config_json=?1 WHERE mac=?2",
+            params![snapshot.to_string(), a],
+        ).unwrap();
+        let first = menu(&mut db, a, client_a);
+        assert_eq!((first.2.as_str(), first.3), ("install", Some(action)));
+        let unselected = menu(&mut db, a, client_a);
+        snapshot["system_disk_identity"]["value"] = json!("FIXTURE-B-ONLY");
+        db.execute(
+            "UPDATE machines SET status='configured',install_config_json=?1 WHERE mac=?2",
+            params![snapshot.to_string(), b],
+        ).unwrap();
+        let other_target = menu(&mut db, b, client_b);
+        assert_eq!((other_target.2.as_str(), other_target.3), ("local", None));
+        let select = |db: &mut Connection, boot: &(i64, String, String, Option<i64>), peer: Ipv4Addr| {
+            crate::pxe::record_boot_selection(db, &boot.0.to_string(), &boot.1, "install", Some(peer.into())).unwrap()
+        };
+        assert!(!select(&mut db, &first, client_b));
+        assert!(select(&mut db, &first, client_a));
+        println!("Sélection consommée pour A");
+        assert_eq!(menu(&mut db, a, client_a).2, "local", "an accepted selection consumes this PXE boot");
+        assert_eq!(menu(&mut db, b, client_b).2, "local");
+        assert!(!select(&mut db, &unselected, client_a));
+        assert!(!select(&mut db, &first, client_a));
+
+        let response = crate::preseed::serve(&mut db, Some(client_a), a, None).unwrap();
+        assert_eq!(response.status_code().0, 200);
+        let seed = String::from_utf8(response.into_reader().into_inner()).unwrap();
+        assert!(seed.contains("partman/early_command"));
+        assert!(seed.contains(&format!("'/dev/sda:{}'", STANDARD.encode("FIXTURE-A-ONLY"))));
+        assert_eq!(menu(&mut db, a, client_a).2, "discovery", "the disk is not marked bootable while the installer is running");
+        assert_eq!(crate::install::end(&mut db, true, a, &token, "success", false, None).unwrap().0, 200);
+        assert_eq!(menu(&mut db, a, client_a).2, "local");
+        assert_eq!(menu(&mut db, b, client_b).2, "local");
+    }
 
     #[test]
     fn dhcp_observation_does_not_start_inventory_but_serving_discovery_does() {
