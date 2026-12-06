@@ -351,6 +351,8 @@ impl Worker<'_> {
                 )?;
                 return Err(error);
             }
+        } else if kind == super::reviewed_export::JOB {
+            return super::reviewed_export::run(database, id);
         } else if matches!(kind, "preset:pull_github" | "preset:pull_github:autoseed")
             || kind.starts_with("preset:push_github:") || kind.starts_with("preset:delete_github:")
         {

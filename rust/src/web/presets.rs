@@ -3,6 +3,7 @@
 mod debian_fields;
 mod native;
 mod options;
+mod review_git;
 
 use super::{
     access::{Account, Permission},
@@ -67,6 +68,7 @@ pub(super) enum Route {
     Detail(i64),
     Snapshot(i64),
     Push(i64),
+    ReviewGit(i64),
     Duplicate(i64),
     Options(i64),
 }
@@ -90,6 +92,9 @@ impl Route {
         if let Some(id) = suffix.strip_suffix("/push-github") {
             return parse(id).map(Self::Push);
         }
+        if let Some(id) = suffix.strip_suffix("/review-git") {
+            return parse(id).map(Self::ReviewGit);
+        }
         if let Some(id) = suffix.strip_suffix("/duplicate") {
             return parse(id).map(Self::Duplicate);
         }
@@ -102,7 +107,7 @@ impl Route {
     pub(super) fn allows(self, method: &Method) -> bool {
         match (self, method) {
             (Self::Push(_), &Method::POST) => true,
-            (Self::Import, &Method::POST) => true,
+            (Self::Import | Self::ReviewGit(_), &Method::POST) => true,
             (Self::Duplicate(_) | Self::Options(_), &Method::POST) => true,
             (Self::Push(_), _) => false,
             (_, &Method::GET | &Method::HEAD) => true,
@@ -151,6 +156,7 @@ pub(super) fn item(
                 None => Ok(import_form(None)),
             }
         }
+        Route::ReviewGit(id) => return review_git::serve(db, path, id, form),
         Route::Duplicate(id) => return duplicate(db, path, id, form),
         Route::Options(id) => return options::serve(db, path, id, form, account.allows(Permission::DevicesRead)),
         Route::Detail(id) | Route::Snapshot(id) | Route::Push(id) => id,
@@ -458,6 +464,9 @@ fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Res
             r#"<div class="form-actions"><a class="button button--quiet" href="{ROUTE}/{id}/options">Réglages de déploiement</a>
 <a class="button button--quiet" href="{ROUTE}/{id}/duplicate">Dupliquer le modèle</a></div>"#
         )?;
+    }
+    if crate::worker::reviewed_export::visible(db)? {
+        review_git::link(db, id, &mut html)?;
     }
     if legacy_export_enabled(db)? {
         write!(

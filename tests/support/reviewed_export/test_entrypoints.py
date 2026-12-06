@@ -47,7 +47,7 @@ def project_git(root):
     return origin
 
 
-def exercise_console(root, binary, origin):
+def exercise_console(root, binary, origin, review_check=None):
     credentials, conf, data, public, sessions, checkout = (
         root / name for name in ('credentials', 'conf', 'data', 'public', 'sessions', 'checkout')
     )
@@ -74,6 +74,8 @@ def exercise_console(root, binary, origin):
            'PXE_ADMIN_BIND': '127.0.0.1', 'PXE_SESSION_DIR': str(sessions),
            'PXE_MASTER_KEY_PATH': str(master), 'ANSIBLE_WORKDIR': str(checkout),
            'PXE_VAULT_UNLOCK_DIR': str(root / 'vault'), 'PXE_ANSIBLE_HOME': str(root / 'ansible-home')}
+    if review_check:
+        env['PXE_REVIEWED_EXPORT_FIXTURE_ROOT'] = str(root)
     server = subprocess.Popen([binary, '--serve-guided', config], env=env)
     try:
         client.ready(server)
@@ -180,6 +182,9 @@ def exercise_console(root, binary, origin):
                     (pushes,),
                     (f'preset:delete_github:{name.lower()}-renamed',),
                 ])
+
+        if review_check:
+            return review_check(root, binary, origin, database, env, client, request, rows, change)
 
         model('Legacy', False)
         change('DELETE FROM init_jobs')
