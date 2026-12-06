@@ -973,6 +973,18 @@ def verify_preset_editor(client, database, authorization):
     def request(path, **kwargs):
         return client.request(path,authorization=authorization,**kwargs)
     assert request('/presets/new')[0] == 200
+    page = request('/presets/new/debian')
+    assert page[0] == 200 and b'action="/presets"' in page[2]
+    fake_password = 'fiction-only-passphrase-2026'
+    draft = {'system': 'debian', 'name': 'Debian rejected fixture', 'codename': 'trixie',
+             'login': 'fixture_admin', 'password': fake_password, 'confirm': 'mismatch-only'}
+    rejected = request('/presets', form=draft)
+    assert rejected[0] == 422
+    assert fake_password.encode() not in rejected[2] and b'mismatch-only' not in rejected[2]
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT COUNT(*) FROM presets WHERE name=?', (draft['name'],)).fetchone() == (0,)
+    assert b'<form' in rejected[2] and b'action="/presets"' in rejected[2]
+    assert b'Debian rejected fixture' in rejected[2] and b'fixture_admin' in rejected[2]
     create = {'name':'Fixture Profile','login':'fixture','password':'fixture-test-password',
               'confirm':'fixture-test-password'}
     assert request('/presets',form=create)[0] == 303
@@ -993,6 +1005,17 @@ def verify_preset_editor(client, database, authorization):
     update = {'_method':'PUT','name':'Fixture Nouveau','login':'fixture_ops',
               'description':'<description>','password':'','confirm':''}
     assert request(endpoint,form=update,origin='https://outside.example')[0] == 403
+    rejected_edit = request(endpoint, form={
+        **update, 'password': fake_password, 'confirm': 'mismatch-only',
+        'ansible_extra_vars': '{"fixture_token":"vars-marker-only"}',
+    })
+    assert rejected_edit[0] == 422
+    assert b'&lt;description&gt;' in rejected_edit[2] and b'fixture_ops' in rejected_edit[2]
+    assert all(value not in rejected_edit[2] for value in (
+        fake_password.encode(), b'mismatch-only', b'vars-marker-only', password.encode(),
+    ))
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT name FROM presets WHERE id=?', (preset,)).fetchone() == (create['name'],)
     assert request(endpoint,form=update)[0] == 303
     assert b'&lt;description&gt;' in request(endpoint)[2]
     snapshot = json.loads(request(endpoint+'.json')[2])
@@ -1664,6 +1687,38 @@ def verify_debian_configurator(client, database, authorization, http_root):
                    'disk_constraints': json.dumps({disk: 'CONFIGURATOR-FIXTURE'}),
                    'mirror_country': 'manual', 'disable_services': 'true'}
         assert request(path+'/options', form=options)[0] == 303
+        def stored_options():
+            with closing(sqlite3.connect(database)) as db:
+                row = db.execute(
+                    'SELECT advanced_config_json,partition_custom_json,based_on_machine_id '
+                    'FROM presets WHERE id=?', (model,),
+                ).fetchone()
+                jobs = db.execute('SELECT COUNT(*) FROM init_jobs WHERE job_type=?',
+                                  (f'preset:push_github:{model}',)).fetchone()
+                return row, jobs
+
+        previous_options = stored_options()
+        rejected = request(path+'/options', form={
+            **options, 'hostname': 'mirror-fixture.invalid',
+            'network_plan': '{"token":"fixture-json-token",',
+            'proxy': 'http://user:fixture-proxy@proxy.invalid',
+            'remote_pubkey_urls': 'https://keys.invalid/fixture-key-url',
+            'admin_user_pubkeys': 'fixture-ssh-key',
+        })
+        assert rejected[0] == 422
+        assert stored_options() == previous_options
+        assert b'data-debian-configurator' in rejected[2]
+        assert b'name="network_plan"' in rejected[2] and b'mirror-fixture.invalid' in rejected[2]
+        assert all(value not in rejected[2] for value in (
+            b'fixture-json-token', b'fixture-proxy', b'fixture-key-url', b'fixture-ssh-key',
+        ))
+        retry = {'retry': 'yes', 'hostname': 'mirror-fixture.invalid', 'partition_mode': 'custom',
+                 'network_plan': '', 'partition_recipe': '', 'disk_constraints': '', 'wipe_plan': '',
+                 'proxy': '', 'remote_pubkey_urls': '', 'admin_user_pubkeys': ''}
+        assert request(path+'/options', form=retry)[0] == 303
+        current_options, _ = stored_options()
+        assert current_options[1:] == previous_options[0][1:]
+        assert json.loads(current_options[0])['disk_target_constraints'] == {disk: 'CONFIGURATOR-FIXTURE'}
         assert b'<option value="baseline"' in request(path)[2]
         edit = {'_method': 'PUT', 'name': 'Debian configurateur', 'login': 'fixture',
                 'ansible_extra_vars': '{"tier":"base"}'}
