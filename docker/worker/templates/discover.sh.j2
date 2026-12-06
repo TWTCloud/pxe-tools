@@ -1326,7 +1326,7 @@ while :; do
     if [ "$ATTEMPTS" -eq 0 ] || [ "$TICKS_SINCE_POLL" -ge "$POLL_INTERVAL" ] || [ "$ATTEMPTS" -ge "$MAX_ATTEMPTS" ]; then
         RESP=$(media_timeout 10 wget -qO- "$POLL_URL" 2>/dev/null)
         ACTION=$(echo "$RESP" | sed -n 's/.*"action"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-        REMAINING_API=$(echo "$RESP" | sed -n 's/.*"remaining_seconds"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p')
+        REMAINING_API=$(echo "$RESP" | sed -n 's/.*"remaining_seconds"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*[,}].*/\1/p')
         case "$REMAINING_API" in
             ''|*[!0-9]*|??????*|0[0-9]*) REMAINING_API="" ;;
         esac

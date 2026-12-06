@@ -46,7 +46,7 @@ sleep() {
                 output = self.run_loop(str(duration),duration,'reboot')
                 self.assertIn(f'action_reboot {duration}',output)
                 self.assertNotIn('action_timeout_poweroff',output)
-        for unsupported in ('99999999999999', '86401', ''):
+        for unsupported in ('99999999999999', '86401', '1.5', '1e2', '12x', '-1', '"1"', '01', ''):
             self.assertIn('action_timeout_poweroff 3600',self.run_loop(unsupported,3600,''))
 
 
