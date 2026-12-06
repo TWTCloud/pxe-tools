@@ -686,7 +686,7 @@ def _check_preset_file_name(relative: str, actual: str | None, expected: str | N
         )
 
 
-def _check_preset_git_names(directory: str, relative: str, name: str, env: dict) -> None:
+def _check_preset_git_names(directory: str, relative: str, name: str, env: dict) -> bytes | None:
     """Protect the fetched tree even if a failed publication left HEAD ahead."""
     def git(*args: str) -> bytes:
         return subprocess.run(
@@ -698,8 +698,10 @@ def _check_preset_git_names(directory: str, relative: str, name: str, env: dict)
         return _preset_file_name(git("cat-file", "blob", f"{revision}:{path}"))
 
     fetched = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+    remote_data = None
     if git("ls-tree", "-z", fetched, "--", relative):
-        _check_preset_file_name(relative, read_name(fetched, relative), name)
+        remote_data = git("cat-file", "blob", f"{fetched}:{relative}")
+        _check_preset_file_name(relative, _preset_file_name(remote_data), name)
 
     # A retry publishes the whole local HEAD, including earlier commits.
     modified = git("diff", "--name-only", "--no-renames", "--diff-filter=MT", "-z",
@@ -707,6 +709,7 @@ def _check_preset_git_names(directory: str, relative: str, name: str, env: dict)
     for path in os.fsdecode(modified).split("\0"):
         if path != relative and path.endswith(".json") and os.path.dirname(path) == directory:
             _check_preset_file_name(path, read_name(fetched, path), read_name("HEAD", path))
+    return remote_data
 
 
 @contextmanager
@@ -755,11 +758,12 @@ def _preset_sync_hash(payload: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _remember_preset_sync(db, preset_id: int, payload: dict) -> None:
-    db.execute(
+def _remember_preset_sync(db, preset_id: int, payload: dict, relative: str, source: bytes) -> None:
+    db.executemany(
         "INSERT INTO settings (key, value) VALUES (?, ?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (f"preset_sync_hash:{preset_id}", _preset_sync_hash(payload)),
+        [(f"preset_sync_hash:{preset_id}", _preset_sync_hash(payload)),
+         (f"preset_git_parent:{preset_id}:{relative}", hashlib.sha256(source).hexdigest())],
     )
 
 
@@ -892,11 +896,27 @@ def run_preset_push_github(job: dict) -> None:
 
         preset_directory = _preset_relative_directory()
         rel_path = f"{preset_directory}/{slug}.json"
-        _check_preset_git_names(preset_directory, rel_path, name, env)
+        remote = _check_preset_git_names(preset_directory, rel_path, name, env)
+        outgoing = json.dumps(preset, indent=2, sort_keys=True, default=str).encode()
+        if outgoing != remote:
+            with db_connect() as db:
+                parent = db.execute("SELECT value FROM settings WHERE key=?",
+                                    (f"preset_git_parent:{preset_id}:{rel_path}",)).fetchone()
+                legacy = db.execute("SELECT value FROM settings WHERE key=?",
+                                    (f"preset_sync_hash:{preset_id}",)).fetchone()
+            if parent is not None:
+                matches = remote is not None and hashlib.sha256(remote).hexdigest() == parent["value"]
+            elif legacy is not None and remote is not None:
+                # Old instances recorded only a normalized snapshot.
+                matches = _preset_sync_hash(json.loads(remote)) == legacy["value"]
+            else:
+                matches = remote is None and legacy is None
+            if not matches:
+                raise RuntimeError("Conflit Git : le modèle distant a changé ou son parent est inconnu")
         with _preset_file_change(rel_path, env, log_lines, expected_name=name) as target:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "w") as f:
-                json.dump(preset, f, indent=2, sort_keys=True, default=str)
+            with open(target, "wb") as f:
+                f.write(outgoing)
             log_lines.append(f"[worker] wrote {rel_path} ({os.path.getsize(target)} bytes)\n")
             update_init_job(job_id, progress_percent=50, updated_at=now())
 
@@ -923,7 +943,7 @@ def run_preset_push_github(job: dict) -> None:
         _push_preset_repository(env, log_lines)
 
         with db_connect() as db:
-            _remember_preset_sync(db, preset_id, preset)
+            _remember_preset_sync(db, preset_id, preset, rel_path, outgoing)
         log_lines.append(f"[worker] preset {slug!r} sauvegardé sur GitHub avec succès\n")
         flush_log()
         update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
@@ -1102,8 +1122,9 @@ def run_preset_pull_github(job: dict) -> None:
             # propre push. Ne pas l'écraser avec une version GitHub plus vieille.
             payload = None
             try:
-                with open(path, encoding="utf-8") as source:
-                    payload = json.load(source)
+                with open(path, "rb") as source:
+                    document = source.read()
+                payload = json.loads(document)
                 imported_name = payload.get("name")
                 with db_connect() as db:
                     local = db.execute(
@@ -1154,7 +1175,8 @@ def run_preset_pull_github(job: dict) -> None:
                     with db_connect() as db:
                         synced = db.execute("SELECT * FROM presets WHERE name = ?", (name,)).fetchone()
                         if synced:
-                            _remember_preset_sync(db, synced["id"], _preset_sync_payload(synced))
+                            _remember_preset_sync(db, synced["id"], _preset_sync_payload(synced),
+                                                  f"{preset_directory}/{fname}", document)
                 except Exception as parse_err:
                     log_lines.append(f"[worker]   {fname} → success mais stdout illisible : {parse_err}\n")
             else:

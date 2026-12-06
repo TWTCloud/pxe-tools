@@ -162,6 +162,26 @@ def scenario(root, baseline, rust_binary):
     assert git(origin, 'show', 'HEAD:' + RELATIVE) == revised
     print('Guard: both collisions refused; import and same-model updates preserve both SQLite records.')
 
+    # Two reviewers edit the same name from the same imported parent.
+    a.edit(first_id, 'second edit by A')
+    assert a.backup(first_id)[0] == 'success'
+    accepted = git(origin, 'rev-parse', 'HEAD')
+    accepted_json = git(origin, 'show', 'HEAD:' + RELATIVE)
+    with b.connect() as db:
+        b_id, = db.execute('SELECT id FROM presets WHERE name=?', (FIRST,)).fetchone()
+        state = db.execute("SELECT key,value FROM settings WHERE key LIKE 'preset_%' ORDER BY key").fetchall()
+    b.edit(b_id, 'stale edit by B')
+    result = b.backup(b_id)
+    assert result[0] == 'failed' and 'Conflit Git' in result[1], result
+    assert b.rows()[FIRST] == 'stale edit by B'
+    assert git(origin, 'rev-parse', 'HEAD') == accepted
+    assert git(origin, 'show', 'HEAD:' + RELATIVE) == accepted_json
+    assert git(b.checkout, 'status', '--porcelain') == b''
+    with b.connect() as db:
+        assert db.execute("SELECT key,value FROM settings WHERE key LIKE 'preset_%' ORDER BY key").fetchall() == state
+    print('Concurrent edit: stale update refused, remote HEAD and document intact, local edit and sync state retained.')
+    revised_head, revised = accepted, accepted_json
+
     # Simulate a commit made by the old worker whose local push never completed.
     outgoing = json.loads(revised)
     outgoing['name'] = SECOND
