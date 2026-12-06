@@ -8,6 +8,7 @@ mod image_delete;
 pub(crate) mod postboot;
 pub(crate) mod power;
 pub(crate) mod reviewed_export;
+pub(crate) mod reviewed_selection;
 pub(crate) mod schedule;
 pub(crate) mod service;
 pub(crate) mod storage;

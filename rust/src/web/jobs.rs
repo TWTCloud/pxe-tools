@@ -178,12 +178,12 @@ fn retry(db_path: &Path, id: i64) -> Result<Reply, ErrorBox> {
         "UPDATE init_jobs SET status='pending', started_at=NULL, ended_at=NULL,
            updated_at=NULL, progress_percent=0, message=NULL,
            log=CASE WHEN job_type LIKE 'image:delete:%' THEN log ELSE '' END
-         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4)
+         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4,?5)
            AND NOT EXISTS (
              SELECT 1 FROM init_jobs AS active
              WHERE active.job_type=init_jobs.job_type AND active.status IN ('pending','running')
            )",
-        rusqlite::params![id, media::REDHAT_JOB, APPLY_NETWORK, crate::worker::reviewed_export::JOB],
+        rusqlite::params![id, media::REDHAT_JOB, APPLY_NETWORK, crate::worker::reviewed_export::JOB, crate::worker::reviewed_selection::JOB],
     )?;
     Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
 }
@@ -218,6 +218,7 @@ pub(super) fn title(kind: &str) -> &str {
         media::JOB => "Préparation d’un média",
         media::REDHAT_JOB => "Téléchargement et préparation de RHEL",
         kind if kind.starts_with("image:delete:") => "Suppression d’une image",
+        crate::worker::reviewed_selection::JOB => "Sélection Git de qualification",
         crate::worker::reviewed_export::JOB => "Export Git de qualification",
         kind if kind.starts_with("preset:push_github:") => "Sauvegarde du modèle sur GitHub",
         kind if kind.starts_with("preset:delete_github:") => "Suppression du modèle sur GitHub",
@@ -560,6 +561,7 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
         }
     }
     if job.status == "failed" && !redhat && !network && account.admin
+        && job.job_type != crate::worker::reviewed_selection::JOB
         && job.job_type != crate::worker::reviewed_export::JOB
     {
         write!(

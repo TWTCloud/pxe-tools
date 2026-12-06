@@ -116,6 +116,7 @@ impl Action {
                 | Preset::Snapshot(_)
                 | Preset::Push(_)
                 | Preset::ReviewGit(_)
+                | Preset::ReviewSelection(_)
                 | Preset::Duplicate(_)
                 | Preset::Options(_),
                 _,

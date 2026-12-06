@@ -4,6 +4,7 @@ mod debian_fields;
 mod native;
 mod options;
 mod review_git;
+mod review_selection;
 
 use super::{
     access::{Account, Permission},
@@ -69,6 +70,7 @@ pub(super) enum Route {
     Snapshot(i64),
     Push(i64),
     ReviewGit(i64),
+    ReviewSelection(i64),
     Duplicate(i64),
     Options(i64),
 }
@@ -92,6 +94,9 @@ impl Route {
         if let Some(id) = suffix.strip_suffix("/push-github") {
             return parse(id).map(Self::Push);
         }
+        if let Some(id) = suffix.strip_suffix("/review-selection") {
+            return parse(id).map(Self::ReviewSelection);
+        }
         if let Some(id) = suffix.strip_suffix("/review-git") {
             return parse(id).map(Self::ReviewGit);
         }
@@ -107,7 +112,7 @@ impl Route {
     pub(super) fn allows(self, method: &Method) -> bool {
         match (self, method) {
             (Self::Push(_), &Method::POST) => true,
-            (Self::Import | Self::ReviewGit(_), &Method::POST) => true,
+            (Self::Import | Self::ReviewGit(_) | Self::ReviewSelection(_), &Method::POST) => true,
             (Self::Duplicate(_) | Self::Options(_), &Method::POST) => true,
             (Self::Push(_), _) => false,
             (_, &Method::GET | &Method::HEAD) => true,
@@ -156,6 +161,7 @@ pub(super) fn item(
                 None => Ok(import_form(None)),
             }
         }
+        Route::ReviewSelection(id) => return review_selection::serve(db, path, id, form),
         Route::ReviewGit(id) => return review_git::serve(db, path, id, form),
         Route::Duplicate(id) => return duplicate(db, path, id, form),
         Route::Options(id) => return options::serve(db, path, id, form, account.allows(Permission::DevicesRead)),
@@ -467,6 +473,7 @@ fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Res
     }
     if crate::worker::reviewed_export::visible(db)? {
         review_git::link(db, id, &mut html)?;
+        review_selection::link(db, id, &mut html)?;
     }
     if legacy_export_enabled(db)? {
         write!(

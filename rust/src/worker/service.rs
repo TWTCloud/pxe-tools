@@ -33,6 +33,19 @@ fn directory(key: &str, default: &str) -> PathBuf {
     env::var_os(key).map_or_else(|| default.into(), PathBuf::from)
 }
 
+/// Run only the inert fixture job through the normal dispatcher, without starting
+/// the service loop (which would schedule unrelated jobs).
+pub(crate) fn run_selection_fixture(database: &Path, id: i64) -> Result<(), ErrorBox> {
+    let db = open(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !super::reviewed_selection::visible(&db)? { return Err("Qualification inactive".into()); }
+    let kind: String=db.query_row("SELECT job_type FROM init_jobs WHERE id=?1",[id],|r|r.get(0))?;
+    if kind != super::reviewed_selection::JOB { return Err("Not an inert selection job".into()); }
+    let inert=Path::new("/dev/null");
+    let worker=Worker {config:inert,helper:inert,scripts:inert.into(),templates:inert.into(),
+        postboot:inert.into(),tftp:inert.into(),workspace:inert.into(),unlock:inert.into()};
+    worker.dispatch(database,id,&kind,false,false)
+}
+
 pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     if !config.is_absolute() || !helper.is_absolute() {
         return Err("Expected absolute worker configuration and helper paths".into());
@@ -351,6 +364,8 @@ impl Worker<'_> {
                 )?;
                 return Err(error);
             }
+        } else if kind == super::reviewed_selection::JOB {
+            return super::reviewed_selection::run(database, id);
         } else if kind == super::reviewed_export::JOB {
             return super::reviewed_export::run(database, id);
         } else if matches!(kind, "preset:pull_github" | "preset:pull_github:autoseed")
