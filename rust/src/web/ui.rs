@@ -98,6 +98,7 @@ const BELL: &str = "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 
 const SIDEBAR: &str =
     "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.5 0v16";
 const SETTINGS_ICON: &str = "M4 6h5m4 0h7M4 12h11m4 0h1M4 18h2m4 0h10M9 4v4m6 2v4m-9 2v4";
+const SEARCH: &str = "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0zm-2.5 5.5 4.5 4.5";
 const CHECK: &str = "m5 12 4 4L19 6";
 const ENVELOPE: &str = "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm-1 2 9 6 9-6";
 
@@ -648,6 +649,36 @@ pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
     )
 }
 
+fn quick_search(show: impl Fn(ConsoleSection) -> bool) -> (String, String) {
+    let trigger = format!(
+        r#"<button type="button" class="button--quiet quick-search-trigger" data-search-open hidden aria-label="Recherche rapide" aria-haspopup="dialog" aria-controls="quick-search" aria-keyshortcuts="Control+k Meta+k">{}<span>Recherche rapide</span></button>"#,
+        icon(SEARCH)
+    );
+    let mut dialog = format!(r#"<dialog id="quick-search" class="quick-search" aria-labelledby="quick-search-title">
+<header><h2 id="quick-search-title">Recherche rapide</h2><form method="dialog"><button type="submit" class="button--quiet" aria-label="Fermer la recherche">{}</button></form></header>"#, icon(CLOSE));
+    if show(ConsoleSection::Devices) {
+        dialog.push_str(r#"<form action="/admin/inventaire" method="get" role="search" class="quick-search-form"><div class="field"><label for="quick-search-query">Rubrique, nom d’hôte, adresse IP ou MAC</label><input type="search" id="quick-search-query" name="q" autocomplete="off" maxlength="120" autofocus></div><button class="button--quiet">Rechercher dans l’inventaire</button></form>"#);
+    } else {
+        dialog.push_str(r#"<div class="field"><label for="quick-search-query">Rubrique</label><input type="search" id="quick-search-query" autocomplete="off" maxlength="120" autofocus></div>"#);
+    }
+    dialog.push_str(r#"<nav aria-label="Rubriques" class="quick-search-links">"#);
+    for &(_, links) in &NAVIGATION {
+        for &(path, name, section, _) in links {
+            if show(section) {
+                write!(dialog, r#"<a href="{path}" data-search-entry>{name}</a>"#).expect("write to String");
+            }
+        }
+    }
+    for &(path, name, section) in SETTINGS_LINKS {
+        if show(section) {
+            write!(dialog, r#"<a href="{path}" data-search-entry data-search-group="Paramètres">{name}</a>"#)
+                .expect("write to String");
+        }
+    }
+    dialog.push_str(r#"</nav><p class="record-meta" data-search-empty role="status" hidden>Aucune rubrique ne correspond.</p></dialog>"#);
+    (trigger, dialog)
+}
+
 fn console(
     section: ConsoleSection,
     title: &str,
@@ -672,7 +703,7 @@ fn console(
     });
     let show = |section: ConsoleSection| section.bit() & mask != 0;
     let home = visible_home(show);
-    let mut navigation = String::new();
+    let (mut navigation, search) = quick_search(show);
     for (group, links) in NAVIGATION {
         if !links.iter().any(|(_, _, item, _)| show(*item)) {
             continue;
@@ -753,6 +784,7 @@ fn console(
     }
     layout.push_str(content);
     layout.push_str("</main></div></div>");
+    layout.push_str(&search);
     document(
         "console",
         title,
