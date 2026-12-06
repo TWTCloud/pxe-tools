@@ -420,7 +420,7 @@ fn render(
         .filter(|mode| matches!(*mode, "default" | "custom"))
         .unwrap_or(&partition_mode);
     if can_use_inventory {
-        inventory_field(db, id, &mut html)?;
+        inventory_field(db, id, draft("based_on_machine_id"), &mut html)?;
     }
     let recipe = serde_json::from_str::<Value>(&recipe)
         .ok()
@@ -865,13 +865,35 @@ fn wipe_settings(raw: &Value) -> Option<Value> {
     Some(raw.clone())
 }
 
-fn inventory_field(db: &Connection, id: i64, html: &mut String) -> Result<(), ErrorBox> {
+fn inventory_field(
+    db: &Connection,
+    id: i64,
+    draft: Option<&str>,
+    html: &mut String,
+) -> Result<(), ErrorBox> {
     let saved: Option<i64> = db.query_row(
         "SELECT based_on_machine_id FROM presets WHERE id=?1",
         [id],
         |row| row.get(0),
     )?;
-    let selected = saved.map(|id| id.to_string()).unwrap_or_default();
+    let selected_id = match draft {
+        Some("") => None,
+        Some(value) => {
+            if let Some(proposed) = value.parse::<i64>().ok().filter(|id| *id > 0) {
+                db.query_row(
+                    "SELECT id FROM machines WHERE id=?1 AND inventory_json IS NOT NULL",
+                    [proposed],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .or(saved)
+            } else {
+                saved
+            }
+        }
+        None => saved,
+    };
+    let selected = selected_id.map(|id| id.to_string()).unwrap_or_default();
     html.push_str(
         r#"<div class="panel field"><label for="debian-reference">Inventaire de référence</label>
 <select id="debian-reference" name="based_on_machine_id">"#,
@@ -882,14 +904,14 @@ fn inventory_field(db: &Connection, id: i64, html: &mut String) -> Result<(), Er
          WHERE inventory_json IS NOT NULL OR id=?1
          ORDER BY (id=?1) DESC,last_seen_at DESC,id DESC LIMIT 500",
     )?;
-    let mut rows = stmt.query([saved])?;
+    let mut rows = stmt.query([selected_id])?;
     let mut found = false;
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
-        found |= saved == Some(id);
+        found |= selected_id == Some(id);
         option(html, &selected, &id.to_string(), &row.get::<_, String>(1)?)?;
     }
-    if saved.is_some() && !found {
+    if selected_id.is_some() && !found {
         option(html, &selected, &selected, "Ancien inventaire indisponible")?;
     }
     html.push_str(r#"</select><small>Enregistrez pour charger les suggestions de disques et de cartes réseau de cet inventaire.</small></div>"#);

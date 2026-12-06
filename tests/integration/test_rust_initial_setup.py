@@ -1672,6 +1672,10 @@ def verify_debian_configurator(client, database, authorization, http_root):
             "INSERT INTO machines(mac,hostname,status,boot_arch,inventory_json) VALUES(?,?,'discovered','amd64',?)",
             (mac, 'configurator-fixture', json.dumps(hardware)),
         ).lastrowid
+        reference = db.execute(
+            "INSERT INTO machines(mac,hostname,status,boot_arch,inventory_json) VALUES(?,?,'discovered','amd64',?)",
+            ('02:00:00:00:22:20', 'configurator-reference', json.dumps(hardware)),
+        ).lastrowid
         model = db.execute(
             """INSERT INTO presets(name,distro,codename,admin_user_login,admin_user_pwhash,based_on_machine_id)
                VALUES('Debian configurateur','debian','bookworm','fixture',?,?)""", (password, device),
@@ -1699,7 +1703,7 @@ def verify_debian_configurator(client, database, authorization, http_root):
 
         previous_options = stored_options()
         rejected = request(path+'/options', form={
-            **options, 'hostname': 'mirror-fixture.invalid',
+            **options, 'hostname': 'mirror-fixture.invalid', 'based_on_machine_id': str(reference),
             'network_plan': '{"token":"fixture-json-token",',
             'proxy': 'http://user:fixture-proxy@proxy.invalid',
             'remote_pubkey_urls': 'https://keys.invalid/fixture-key-url',
@@ -1709,15 +1713,18 @@ def verify_debian_configurator(client, database, authorization, http_root):
         assert stored_options() == previous_options
         assert b'data-debian-configurator' in rejected[2]
         assert b'name="network_plan"' in rejected[2] and b'mirror-fixture.invalid' in rejected[2]
+        assert f'<option value="{reference}" selected>'.encode() in rejected[2]
+        assert f'<option value="{device}" selected>'.encode() not in rejected[2]
         assert all(value not in rejected[2] for value in (
             b'fixture-json-token', b'fixture-proxy', b'fixture-key-url', b'fixture-ssh-key',
         ))
         retry = {'retry': 'yes', 'hostname': 'mirror-fixture.invalid', 'partition_mode': 'custom',
+                 'based_on_machine_id': str(reference),
                  'network_plan': '', 'partition_recipe': '', 'disk_constraints': '', 'wipe_plan': '',
                  'proxy': '', 'remote_pubkey_urls': '', 'admin_user_pubkeys': ''}
         assert request(path+'/options', form=retry)[0] == 303
         current_options, _ = stored_options()
-        assert current_options[1:] == previous_options[0][1:]
+        assert current_options[1:] == (previous_options[0][1], reference)
         assert json.loads(current_options[0])['disk_target_constraints'] == {disk: 'CONFIGURATOR-FIXTURE'}
         assert b'<option value="baseline"' in request(path)[2]
         edit = {'_method': 'PUT', 'name': 'Debian configurateur', 'login': 'fixture',
