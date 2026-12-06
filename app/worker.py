@@ -2366,7 +2366,7 @@ def wait_for_os_first_boot(
     return _wait_for_checkpoint(action_id, _OS_FIRST_BOOT_CP, timeout_s, interval_s)
 
 
-def update_install(install_id: int, **fields) -> None:
+def update_install(install_id: int, *, _fixture=False, **fields) -> None:
     if not fields:
         return
     cols = ", ".join(f"{k} = ?" for k in fields)
@@ -2383,7 +2383,7 @@ def update_install(install_id: int, **fields) -> None:
         fields.get("ansible_status") in ("success", "failed", "no_role")
         or fields.get("install_status") in ("success", "failed")
     )
-    if terminal:
+    if terminal and not _fixture:
         with db_connect() as db:
             row = db.execute(
                 "SELECT action_id FROM installations WHERE id = ?",
@@ -2975,6 +2975,20 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
 
 
 def run_playbook(job: dict) -> None:
+    # The fixture bridge rejects before runtime, transport or process launch.
+    from installation_source_fixture import workspace
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        try:
+            pinned = stack.enter_context(workspace(job, DB_PATH, db_connect))
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
+            append_install_log(job['install_id'], "[worker] Reçu de source de qualification refusé.\n")
+            update_install(job['install_id'], _fixture=True, ansible_status='failed')
+            return
+        _run_playbook(job, pinned)
+
+
+def _run_playbook(job: dict, pinned=None) -> None:
     install_id = job["install_id"]
     role = (job.get("ansible_role") or "").strip()
     hostname = (job.get("hostname") or "").strip()
@@ -2985,7 +2999,7 @@ def run_playbook(job: dict) -> None:
     config = _json_dict(job.get("install_config_json"))
     if role == "proxmox_ve" or config.get("variant") == "proxmox-ve":
         append_install_log(install_id, "[worker] Cette configuration n'est pas disponible dans cette édition.\n")
-        update_install(install_id, ansible_status="failed")
+        update_install(install_id, _fixture=pinned is not None, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
 
@@ -2998,49 +3012,51 @@ def run_playbook(job: dict) -> None:
         reason = "Ansible désactivé" if not ansible_enabled else "Aucun rôle Ansible défini"
         append_install_log(install_id, f"[worker] {reason} — configuration ignorée. Système installé. Configuration Ansible non appliquée.\n")
         update_machine_status(job["machine_id"], "installed")
-        update_install(install_id, ansible_status="no_role")
+        update_install(install_id, _fixture=pinned is not None, ansible_status="no_role")
         return
 
     if not hostname:
-        update_install(install_id, ansible_status="failed")
+        update_install(install_id, _fixture=pinned is not None, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         append_install_log(install_id, "[worker] Hostname manquant, abort.\n")
         return
 
     try:
-        ansible_executable, ansible_uid, ansible_gid, ansible_options = resolve_ansible_runtime()
+        ansible_executable, ansible_uid, ansible_gid, ansible_options = (
+            ('/dev/null', os.getuid(), os.getgid(), {}) if pinned else resolve_ansible_runtime())
     except RuntimeError as error:
         append_install_log(install_id, f"[worker] {error}.\n")
-        update_install(install_id, ansible_status='failed')
+        update_install(install_id, _fixture=pinned is not None, ansible_status='failed')
         update_machine_status(job['machine_id'], 'failed')
         return
 
-    update_install(install_id, ansible_status="running", started_at=now())
+    update_install(install_id, _fixture=pinned is not None, ansible_status="running", started_at=now())
 
     # Le rôle peut avoir été ajouté au dépôt depuis la dernière installation.
     # On synchronise avant de vérifier la présence du playbook.
-    if not ensure_ansible_repository_current(lambda msg: append_install_log(install_id, msg)):
+    if not pinned and not ensure_ansible_repository_current(lambda msg: append_install_log(install_id, msg)):
         append_install_log(install_id, "[worker] Actualisation du dépôt Ansible impossible.\n")
-        update_install(install_id, ansible_status="failed")
+        update_install(install_id, _fixture=pinned is not None, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
 
     try:
-        playbook = _repository_playbook(role)
+        playbook = pinned['playbook'] if pinned else _repository_playbook(role)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         append_install_log(install_id, f"[worker] Profil de provisionnement refusé : {error}\n")
-        update_install(install_id, ansible_status="failed")
+        update_install(install_id, _fixture=pinned is not None, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
-    full_path = os.path.join(WORKDIR, playbook)
+    execution_dir = pinned['cwd'] if pinned else WORKDIR
+    full_path = os.path.join(execution_dir, playbook)
     if not os.path.isfile(full_path):
         msg = f"[worker] Playbook non trouvé : {full_path}\n"
         append_install_log(install_id, msg)
-        update_install(install_id, ansible_status="failed")
+        update_install(install_id, _fixture=pinned is not None, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
 
-    if action_id and action_token and mac:
+    if not pinned and action_id and action_token and mac:
         append_install_log(
             install_id,
             f"[worker] Attente signal os_first_boot (postboot.sh) — timeout {_OS_FIRST_BOOT_TIMEOUT_S}s...\n",
@@ -3075,7 +3091,7 @@ def run_playbook(job: dict) -> None:
     target_user = ansible_target_user()
     if target_user is None:
         append_install_log(install_id, "[worker] Nom du compte technique invalide dans les paramètres Ansible.\n")
-        update_install(install_id, ansible_status="failed")
+        update_install(install_id, _fixture=pinned is not None, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
     # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
@@ -3086,7 +3102,7 @@ def run_playbook(job: dict) -> None:
     # est dans /home/ansible/.ssh/...). La CLI ansible-playbook a priorité sur les
     # group_vars/host_vars, contrairement à la var d'env ANSIBLE_PRIVATE_KEY_FILE.
     ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
-    if os.path.exists(ansible_key):
+    if not pinned and os.path.exists(ansible_key):
         cmd += ["--private-key", ansible_key]
 
     extra = (job.get("ansible_extra_vars") or "").strip()
@@ -3097,7 +3113,7 @@ def run_playbook(job: dict) -> None:
     # La préparation des variables fait partie de la configuration. Émettre
     # ce jalon avant les contrôles Proxmox permet de rattacher leur erreur à
     # une tentative démarrée, sans cocher une étape jamais lancée.
-    if action_id and action_token and mac:
+    if not pinned and action_id and action_token and mac:
         send_checkpoint(action_token, mac, "ansible_started")
     else:
         logging.warning(
@@ -3105,25 +3121,27 @@ def run_playbook(job: dict) -> None:
             install_id, action_id,
         )
 
-    append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={WORKDIR}\n\n")
+    append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
 
     # Rendu postboot.sh + service pour cette action (idempotent).
     # POURQUOI ici aussi : le rendu primaire est fait par Worker_CTRL à la
     # création de l'action (preseed/late_command wget /postboot/{action_id}/).
     # On re-render en best-effort pour couvrir le cas où l'install a été créée
     # avant le déploiement de Worker_CTRL ou si le rendu initial a échoué.
-    if action_id and action_token and mac:
+    if not pinned and action_id and action_token and mac:
         pxe_ip_setting = db_setting("pxe_ip", "")
         if pxe_ip_setting:
             render_postboot_for_action(int(action_id), str(action_token), str(mac), pxe_ip_setting)
 
     try:
-        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+        from contextlib import nullcontext
+        vault = nullcontext(('/dev/null', -1)) if pinned else ansible_vault_password_fd(ansible_uid, ansible_gid)
+        with vault as (vault_path, vault_fd):
             proc = subprocess.Popen(
                 cmd,
-                cwd=WORKDIR,
+                cwd=execution_dir,
                 env=ansible_subprocess_env(vault_path),
-                pass_fds=(vault_fd,),
+                pass_fds=() if pinned else (vault_fd,),
                 **ansible_options,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -3143,9 +3161,9 @@ def run_playbook(job: dict) -> None:
         # action.status='failed' → rejet action_terminal côté InternalApiController:128).
         # Cf. Decision_ANSRETRY01 Option A : self-block déterministe sinon, badge phase
         # Post-installation reste pending gris au lieu de failed rouge.
-        if action_id and action_token and mac:
+        if not pinned and action_id and action_token and mac:
             send_checkpoint(action_token, mac, "ansible_finished", {"returncode": -1, "error": str(e)}, level="error")
-        update_install(install_id, ansible_status="failed")
+        update_install(install_id, _fixture=pinned is not None, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
     final = "success" if rc == 0 else "failed"
@@ -3158,11 +3176,11 @@ def run_playbook(job: dict) -> None:
     # Option A : self-block déterministe sinon, badge phase Post-installation
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
     # succès/échec, level=error si rc!=0.
-    if action_id and action_token and mac:
+    if not pinned and action_id and action_token and mac:
         cp_level = "error" if rc != 0 else None
         send_checkpoint(action_token, mac, "ansible_finished", {"returncode": rc}, level=cp_level)
 
-    update_install(install_id, ansible_status=final)
+    update_install(install_id, _fixture=pinned is not None, ansible_status=final)
     update_machine_status(job["machine_id"], machine_final)
 
 
