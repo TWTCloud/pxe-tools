@@ -38,7 +38,7 @@ pub(super) fn serve(
                 "Confirmation invalide\n",
             ));
         };
-        return match selection::confirm(path, preset, id)? {
+        return match selection::confirm(path, preset, id).unwrap_or(None) {
             Some(job) => Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}"))),
             None => Ok(plain(
                 StatusCode::CONFLICT,
@@ -48,7 +48,16 @@ pub(super) fn serve(
     }
     let mut html =
         String::from("<p>Qualification synthétique : aucune installation ni action machine.</p>");
-    match selection::open(path, preset)? {
+    let view = match selection::open(path, preset) {
+        Ok(view) => view,
+        Err(_) => {
+            return Ok(plain(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Source de qualification indisponible. Lancement refusé.\n",
+            ))
+        }
+    };
+    match view {
         Some(view) => {
             html.push_str(if view.current {
                 "<p role=\"status\">courant</p>"

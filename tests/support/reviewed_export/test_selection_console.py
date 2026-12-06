@@ -138,6 +138,26 @@ def check(root, binary, origin, database, env, client, request, rows, change):
     assert rows("SELECT job_type FROM init_jobs WHERE job_type != ?", (JOB,)) == []
     print('PASS deux sources : Config/Infra relus, dérive Infra refusée, fermeture sauvegardée ; corruption refusée, aucune action, machine ou autre job.')
 
+    # Source settings cannot opt into another path or a network protocol.
+    count = len(jobs())
+    for forbidden in ('https://outside.example/repo.git', 'ssh://outside.example/repo.git',
+                      str(root / 'origin.git')):
+        change("UPDATE settings SET value=? WHERE key='selection_config_fixture'", (forbidden,))
+        status, _, page = editor()
+        assert status == 503 and b'outside.example' not in page
+        assert editor(form=approval)[0] == 409 and len(jobs()) == count
+    change("UPDATE settings SET value=? WHERE key='selection_config_fixture'", (str(config.bare),))
+
+    # Fixture closure is data only: an executable-looking payload cannot be approved.
+    sentinel = root / 'must-not-exist'
+    infra.write(DEPS[2], {'shell': 'touch ' + str(sentinel)})
+    infra.commit()
+    status, _, page = editor()
+    assert status == 200 and 'copie datée'.encode() in page
+    assert editor(form=approval)[0] == 409 and len(jobs()) == count
+    assert not sentinel.exists()
+    print('PASS gardes : protocoles HTTPS/SSH et autre chemin refusés ; contenu script hors schéma non approuvable, aucun effet.')
+
     # The dispatcher entry point must reject a different product job, never execute it.
     unrelated = change("INSERT INTO init_jobs(job_type,status) VALUES('machine:shutdown:123','pending')")
     refused = subprocess.run([binary, '--run-reviewed-selection', database, str(unrelated)],
