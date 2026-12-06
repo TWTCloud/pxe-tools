@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{enqueue, invalid, not_found, repository_configured, ROUTE};
+use super::{enqueue, invalid, not_found, legacy_export_enabled, ROUTE};
 use crate::web::{admin::escape, plain, setup::redirect, ui::debian_configurator, ErrorBox, Reply};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -757,7 +757,7 @@ pub(super) fn serve(
             params![id, mode, recipe],
         )?;
     }
-    if repository_configured(&tx)? {
+    if legacy_export_enabled(&tx)? {
         enqueue(
             &tx,
             &format!("preset:push_github:{id}"),

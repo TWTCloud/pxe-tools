@@ -82,26 +82,32 @@ pub(crate) fn git_sync_enabled(db: &Connection) -> rusqlite::Result<bool> {
     }
 }
 
+pub(crate) fn reviewed_export_qualification(db: &Connection) -> rusqlite::Result<bool> {
+    Ok(setting(db, "preset_reviewed_export_qualification")? == "on")
+}
+
 fn presets(db: &Connection) -> rusqlite::Result<Option<(String, &'static str)>> {
     if !git_sync_enabled(db)? {
         return Ok(None);
     }
+    let qualification = reviewed_export_qualification(db)?;
     if db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM init_jobs WHERE status IN ('pending','running')
-           AND (job_type LIKE 'preset:push_github:%' OR job_type LIKE 'preset:delete_github:%'
-              OR job_type LIKE 'preset:pull_github%'))",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE status IN ('pending','running')
+           AND (job_type LIKE 'preset:pull_github%'
+                OR (NOT ?1 AND (job_type LIKE 'preset:push_github:%'
+                               OR job_type LIKE 'preset:delete_github:%'))))",
+        [qualification],
         |row| row.get::<_, bool>(0),
     )? {
         return Ok(None);
     }
     let failed = db
         .query_row(
-            "SELECT job_type FROM init_jobs AS j WHERE status='failed'
+            "SELECT job_type FROM init_jobs AS j WHERE status='failed' AND NOT ?1
          AND (job_type LIKE 'preset:push_github:%' OR job_type LIKE 'preset:delete_github:%')
          AND id=(SELECT MAX(id) FROM init_jobs WHERE job_type=j.job_type)
          AND ended_at<=datetime('now','-5 minutes') ORDER BY id LIMIT 1",
-            [],
+            [qualification],
             |row| row.get::<_, String>(0),
         )
         .optional()?;

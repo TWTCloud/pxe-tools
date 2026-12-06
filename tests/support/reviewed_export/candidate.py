@@ -43,7 +43,7 @@ def encode(obj):
     return json.dumps(obj,sort_keys=True,separators=(',',':')).encode()
 
 def validate(db, repo, row, worker, explicit, parent, expected_blob, deps):
-    require(explicit and db.execute('SELECT enabled FROM export_option').fetchone()[0]==1)
+    require(explicit)
     # Full, typed equality against externally supplied synthetic examples. No DB row may approve itself.
     worker._check_preset_export(row)
     require(row['root_login_mode']=='disabled' and row['ansible_role']=='base')
@@ -56,6 +56,8 @@ def validate(db, repo, row, worker, explicit, parent, expected_blob, deps):
         worker._check_preset_file_name(PATH, worker._preset_file_name(contents), row['name'])
     body=encode({key:row[key] for key in FIELDS})
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        require(db.execute("SELECT enabled FROM export_option").fetchone()[0] == 1)
         prior = db.execute("SELECT id,manifest,parent_blob FROM reviewed_exports WHERE origin=? AND parent=? AND body=?",
                            (str(repo.resolve()),parent,body)).fetchone()
         if prior:

@@ -224,7 +224,7 @@ pub(super) fn serve(
         if account.allows(Permission::Ansible) {
             content.push_str(r#"<a class="button button--quiet" href="/settings/ansible">Dépôt Git et Ansible</a>"#);
         }
-        if repository_configured(db)? {
+        if crate::worker::schedule::git_sync_enabled(db)? {
             content.push_str(r#"<form method="post" action="/presets/pull-github"><button class="button--quiet">Synchroniser depuis Git</button></form>"#);
         }
         content.push_str("</div>");
@@ -395,7 +395,7 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
         Err(error) if error.is::<rusqlite::Error>() => return Err(error),
         Err(error) => return Ok(import_form(Some(&error.to_string()))),
     };
-    if repository_configured(&tx)? {
+    if legacy_export_enabled(&tx)? {
         enqueue(
             &tx,
             &format!("preset:push_github:{id}"),
@@ -459,7 +459,7 @@ fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Res
 <a class="button button--quiet" href="{ROUTE}/{id}/duplicate">Dupliquer le modèle</a></div>"#
         )?;
     }
-    if repository_configured(db)? {
+    if legacy_export_enabled(db)? {
         write!(
             html,
             r#"<form method="post" action="{ROUTE}/{id}/push-github"><button>Publier le modèle dans le dépôt Ansible</button></form>"#
@@ -553,7 +553,7 @@ fn duplicate(
             not_found()
         });
     };
-    if repository_configured(&tx)? {
+    if legacy_export_enabled(&tx)? {
         enqueue(
             &tx,
             &format!("preset:push_github:{copied}"),
@@ -599,7 +599,7 @@ fn change(
     let Some((old_name, variant, cipher)) = old else {
         return Ok(not_found());
     };
-    let synchronize = repository_configured(&tx)?;
+    let synchronize = legacy_export_enabled(&tx)?;
     let target = match (route, method) {
         (Route::Push(_), Method::POST) if fields.is_empty() && synchronize => {
             format!(
@@ -756,8 +756,9 @@ fn not_found() -> Reply {
     plain(StatusCode::NOT_FOUND, "Modèle introuvable\n")
 }
 
-fn repository_configured(db: &Connection) -> rusqlite::Result<bool> {
-    crate::worker::schedule::git_sync_enabled(db)
+fn legacy_export_enabled(db: &Connection) -> rusqlite::Result<bool> {
+    Ok(crate::worker::schedule::git_sync_enabled(db)?
+        && !crate::worker::schedule::reviewed_export_qualification(db)?)
 }
 
 fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {
@@ -812,7 +813,7 @@ pub(super) fn pull(path: &Path) -> Result<Reply, ErrorBox> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !repository_configured(&tx)? {
+    if !crate::worker::schedule::git_sync_enabled(&tx)? {
         return Ok(plain(
             StatusCode::CONFLICT,
             "Aucun dépôt Git actif pour les modèles\n",
@@ -892,7 +893,7 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
             "Ce nom de modèle est déjà utilisé\n",
         ));
     }
-    if repository_configured(&tx)? {
+    if legacy_export_enabled(&tx)? {
         let id = tx.last_insert_rowid();
         enqueue(
             &tx,

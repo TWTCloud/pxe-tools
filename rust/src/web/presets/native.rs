@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{enqueue, invalid, repository_configured, valid_password, valid_profile_name, ROUTE};
+use super::{enqueue, invalid, legacy_export_enabled, valid_password, valid_profile_name, ROUTE};
 use crate::{
     connect, deployment_model, preseed,
     web::{admin::escape, plain, setup::redirect, winpe::Editions, ErrorBox, Reply},
@@ -210,7 +210,7 @@ pub(super) fn save(
             params![id, name, version, login, hash, advanced],
         )?;
         if let Some(old) = current.filter(|old| old.name != name) {
-            if repository_configured(&tx)? {
+            if legacy_export_enabled(&tx)? {
                 super::enqueue_removal(&tx, &old.name)?;
             }
         }
@@ -223,7 +223,7 @@ pub(super) fn save(
         )?;
         tx.last_insert_rowid()
     };
-    if repository_configured(&tx)? {
+    if legacy_export_enabled(&tx)? {
         enqueue(
             &tx,
             &format!("preset:push_github:{id}"),

@@ -810,7 +810,22 @@ def _preset_has_unpublished_changes(db, row) -> bool:
 
 
 
+def _reviewed_export_qualification(db) -> bool:
+    row = db.execute(
+        "SELECT value FROM settings WHERE key='preset_reviewed_export_qualification'"
+    ).fetchone()
+    return row is not None and row["value"] == "on"
+
+
+def _require_legacy_preset_export() -> None:
+    with db_connect() as db:
+        qualification = _reviewed_export_qualification(db)
+    if qualification:
+        raise ValueError("Écriture Git historique désactivée en mode qualification")
+
+
 def _push_preset_repository(env: dict, log_lines: list[str]) -> None:
+    _require_legacy_preset_export()
     branch = _verify_repository_remote(push=True)
     def run_git(cmd, env=None):
         return _run_git(cmd, WORKDIR, env, log_lines)
@@ -909,6 +924,7 @@ def run_preset_push_github(job: dict) -> None:
         return _run_git(cmd, WORKDIR, env, log_lines)
 
     try:
+        _require_legacy_preset_export()
         with db_connect() as db:
             row = db.execute("SELECT * FROM presets WHERE id=?", (preset_id,)).fetchone()
         if not row:
@@ -1006,6 +1022,7 @@ def run_preset_delete_github(job: dict) -> None:
     update_init_job(job_id, status="running", started_at=now(), updated_at=now())
     log_lines = []
     try:
+        _require_legacy_preset_export()
         if not os.path.isdir(os.path.join(WORKDIR, ".git")):
             raise RuntimeError("Dépôt Ansible absent")
         env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()}
@@ -1147,7 +1164,8 @@ def run_preset_pull_github(job: dict) -> None:
             path = os.path.join(host_vars_dir, fname)
             slug = fname[:-5]
             with db_connect() as db:
-                deleting = db.execute(
+                qualification = _reviewed_export_qualification(db)
+                deleting = not qualification and db.execute(
                     "SELECT 1 FROM init_jobs WHERE job_type = ? "
                     "AND status IN ('pending', 'running') LIMIT 1",
                     (f"preset:delete_github:{slug}",),
@@ -1167,7 +1185,7 @@ def run_preset_pull_github(job: dict) -> None:
                     local = db.execute(
                         "SELECT * FROM presets WHERE name = ?", (imported_name,)
                     ).fetchone()
-                    pending_push = local and db.execute(
+                    pending_push = local and not qualification and db.execute(
                         "SELECT 1 FROM init_jobs WHERE job_type = ? "
                         "AND status IN ('pending', 'running') LIMIT 1",
                         (f"preset:push_github:{local['id']}",),
@@ -1262,19 +1280,22 @@ def enqueue_auto_preset_pull() -> None:
     if not db_setting("ansible_repo_url", "") or not os.path.isdir(os.path.join(WORKDIR, ".git")):
         return
     with db_connect() as db:
+        qualification = _reviewed_export_qualification(db)
         busy = db.execute(
             "SELECT 1 FROM init_jobs WHERE status IN ('pending', 'running') "
-            "AND (job_type LIKE 'preset:push_github:%' "
-            "OR job_type LIKE 'preset:delete_github:%' "
-            "OR job_type LIKE 'preset:pull_github%') LIMIT 1"
+            "AND (job_type LIKE 'preset:pull_github%' OR "
+            "(NOT ? AND (job_type LIKE 'preset:push_github:%' "
+            "OR job_type LIKE 'preset:delete_github:%'))) LIMIT 1",
+            (qualification,),
         ).fetchone()
         if busy:
             return
         failed = db.execute(
-            "SELECT id, job_type FROM init_jobs AS j WHERE status = 'failed' "
+            "SELECT id, job_type FROM init_jobs AS j WHERE status = 'failed' AND NOT ? "
             "AND (job_type LIKE 'preset:push_github:%' OR job_type LIKE 'preset:delete_github:%') "
             "AND id = (SELECT MAX(id) FROM init_jobs WHERE job_type = j.job_type) "
-            "AND ended_at <= datetime('now', '-5 minutes') ORDER BY id LIMIT 1"
+            "AND ended_at <= datetime('now', '-5 minutes') ORDER BY id LIMIT 1",
+            (qualification,),
         ).fetchone()
         if failed:
             job_type = failed["job_type"]
