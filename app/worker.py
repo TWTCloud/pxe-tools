@@ -754,6 +754,40 @@ def _preset_sync_payload(row) -> dict:
     return payload
 
 
+# No product export contract has been approved. Tests inject one reviewed,
+# entirely synthetic document. Never obtain this authority from preset input.
+_REVIEWED_PRESET_EXPORTS = ()
+
+
+def _check_preset_export(payload):
+    # Only typed equality of the full document is accepted. New schema fields
+    # fail closed, even if an ordinary equality comparison would coerce a bool.
+    forbidden = ("admin_user_password_cipher", "admin_user_pwhash",
+                 "admin_user_pubkeys", "based_on_machine_id", "ansible_extra_vars",
+                 "partition_custom_json", "advanced_config_json", "pre_wipe_mode_json")
+    if any(payload.get(key) is not None for key in forbidden):
+        raise ValueError("Export du modèle refusé ; copie SQLite conservée")
+    if not any(payload.keys() == reviewed.keys() and all(
+            type(value) is type(reviewed[key]) and value == reviewed[key]
+            for key, value in payload.items()) for reviewed in _REVIEWED_PRESET_EXPORTS):
+        raise ValueError("Export du modèle refusé ; copie SQLite conservée")
+
+
+def _require_clean_export_base():
+    # Reject pre-existing staged, unstaged or untracked content and any legacy
+    # outgoing commits, including a secret added and removed in the same range.
+    def read(*args):
+        result = subprocess.run(["git", "-c", "safe.directory=*", *args], cwd=WORKDIR,
+                                capture_output=True)
+        if result.returncode:
+            raise ValueError("Base locale de publication non vérifiable")
+        return result.stdout
+
+    if read("status", "--porcelain=v1", "-z", "--untracked-files=all") or (
+            read("rev-parse", "HEAD") != read("rev-parse", "FETCH_HEAD^{commit}")):
+        raise ValueError("Base locale de publication non qualifiée ; copie conservée")
+
+
 def _preset_sync_hash(payload: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -880,6 +914,7 @@ def run_preset_push_github(job: dict) -> None:
         if not row:
             raise RuntimeError(f"preset id={preset_id} introuvable")
         preset = _preset_sync_payload(row)
+        _check_preset_export(preset)
         name = preset.get("name") or f"preset-{preset_id}"
         slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-") or f"preset-{preset_id}"
         log_lines.append(f"[worker] preset name={name!r} → slug={slug!r}\n")
@@ -891,6 +926,7 @@ def run_preset_push_github(job: dict) -> None:
 
         _pull_preset_repository(log_lines)
         _verify_repository_remote(push=True)
+        _require_clean_export_base()
         update_init_job(job_id, progress_percent=30, updated_at=now())
         flush_log()
 
@@ -975,6 +1011,7 @@ def run_preset_delete_github(job: dict) -> None:
         env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()}
         _pull_preset_repository(log_lines)
         _verify_repository_remote(push=True)
+        _require_clean_export_base()
         rel_path = f"{_preset_relative_directory()}/{slug}.json"
         with _preset_file_change(rel_path, env, log_lines) as target:
             if os.path.isfile(target):
