@@ -518,7 +518,7 @@ if ($machine === null) {
         // reboot → boucle GRUB infinie qui ne redescend jamais dans le ramdisk.
         // On re-boote le ramdisk discovery (idem 'inventorying') : discover.sh
         // re-POST l'inventaire (→ /api/discovery repose awaiting_action_until à
-        // NOW+1h) puis poll /api/discovery-action (wait → banner d'attente ;
+        // échéance de découverte) puis poll /api/discovery-action (wait → banner d'attente ;
         // reboot/poweroff sur action admin). La machine reste donc vivante en
         // poll au lieu de boucler, et réagit à une assignation de preset en ≤5s.
         // tested/failed/wiped surtout : avant 2026-06-10 ils tombaient dans le

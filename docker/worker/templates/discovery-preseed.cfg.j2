@@ -52,7 +52,7 @@ d-i preseed/early_command string \
 
 # partman/early_command : drivers SATA/NVMe chargés → /sys/block peuplé, /sys/class/net OK.
 # discover.sh collecte hardware (CPU, RAM, disks, NICs, IPs, SMART), POST à /api/discovery,
-# puis entre en boucle de poll /api/discovery-action (≤1h) — c'est lui qui décide
+# puis entre en boucle de poll /api/discovery-action (délai configurable) — c'est lui qui décide
 # du poweroff/reboot via l'API. Le poweroff externe ci-dessous n'est exécuté que
 # si discover.sh est inaccessible (HTTP 404 ou réseau down) OU s'il exit après son poll.
 #

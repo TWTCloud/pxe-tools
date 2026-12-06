@@ -277,8 +277,8 @@ fn cancel(
     set_machine_status(db, id, &device.status, "discovered")?;
     db.execute(
         "UPDATE machines SET next_action=NULL, awaiting_action_until=CASE WHEN ?2
-              THEN datetime('now','+1 hour') END WHERE id=?1",
-        params![id, in_session],
+              THEN datetime('now',?3 || ' minutes') END WHERE id=?1",
+        params![id, in_session, crate::discovery::wait_minutes(db)?],
     )?;
     log_event(
         db,
