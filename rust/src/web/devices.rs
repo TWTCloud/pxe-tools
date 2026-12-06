@@ -902,6 +902,7 @@ fn record_plan(
     tx.execute("INSERT INTO actions(machine_id,type,status,token,created_by) VALUES(?,'install_only','pending',?,?)",
                params![id, token, username])?;
     let action = tx.last_insert_rowid();
+    crate::worker::installation_source_fixture::bind(tx, action, id, preset, &snapshot)?;
     snapshot["_pending_action_id"] = json!(action);
     if let Some((test, _)) = diagnostic {
         snapshot["wake_now"] = json!(true);

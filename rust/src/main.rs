@@ -201,6 +201,10 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 .parse()?;
             return worker::ansible::retry(Path::new(config), id);
         }
+        if flag == "--run-reviewed-installation-fixture" && Path::new(config).is_absolute() {
+            let id = path.to_str().ok_or("Invalid fixture installation ID")?.parse()?;
+            return worker::ansible::run_source_fixture(Path::new(config), id);
+        }
         if flag == "--run-reviewed-selection" && Path::new(config).is_absolute() {
             let id = path.to_str().ok_or("Invalid qualification job ID")?.parse()?;
             return worker::service::run_selection_fixture(Path::new(config), id);

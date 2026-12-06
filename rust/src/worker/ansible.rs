@@ -78,6 +78,10 @@ pub(super) fn dispatch_installation(
         return Ok(true);
     }
     let config: Value = serde_json::from_str(&config).unwrap_or_default();
+    if super::installation_source_fixture::consume(&tx, path, id, machine, action, &config)? {
+        tx.commit()?;
+        return Ok(true);
+    }
     let role = config["ansible_role"].as_str().unwrap_or_default().trim();
     let (machine_status, status, message) =
         if role == "proxmox_ve" || config["variant"] == "proxmox-ve" {
@@ -224,4 +228,15 @@ fn requeue(db: &Connection, action: i64) -> rusqlite::Result<Result<i64, String>
         Some(action),
     )?;
     Ok(Ok(installation))
+}
+
+/// Exercise the existing installation dispatcher with a callback that can never
+/// execute a playbook. This entry point requires the temporary fixture guard.
+pub(crate) fn run_source_fixture(path: &Path, id: i64) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let db=connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    if !super::installation_source_fixture::requested() || pending_installation(&db,true)? != Some(id) {
+        return Err("Not the pending installation fixture".into());
+    }
+    dispatch_installation(&db,path,true,true,|_|Err("Real executor forbidden in fixture".into()))?;
+    Ok(())
 }

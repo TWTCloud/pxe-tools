@@ -77,6 +77,9 @@ pub(super) fn form(
     if can_ansible {
         preset_ansible::deployment(db, &mut html)?;
     }
+    if crate::worker::installation_source_fixture::initial(db, &mut html).is_err() {
+        return Ok(rejected(StatusCode::CONFLICT, "Source de qualification indisponible ; lancement refusé."));
+    }
     html.push_str("<button>Vérifier l’installation</button></form>");
     Ok(page(
         ConsoleSection::Devices,
@@ -208,6 +211,9 @@ pub(super) fn submit(
     if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
         return Ok(rejected(StatusCode::UNPROCESSABLE_ENTITY, reason));
     }
+    if let Err(_) = crate::worker::installation_source_fixture::prepare(&tx, path, selection.preset, &mut snapshot) {
+        return Ok(rejected(StatusCode::CONFLICT, "Source de qualification indisponible ou non autorisée ; relisez l’aperçu."));
+    }
     let fingerprint = super::review_fingerprint(json!({
         "machine":id,"model":selection.preset,"image":selection.image,"snapshot":snapshot,
         "targets":review,"erase":wipe,
@@ -264,6 +270,7 @@ pub(super) fn submit(
                 }
                 html.push_str("</ul>");
             }
+            crate::worker::installation_source_fixture::review(&snapshot, &mut html)?;
             let preset = selection.preset;
             let image = selection.image;
             write!(

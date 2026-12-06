@@ -30,7 +30,7 @@ pub(crate) fn visible(db: &Connection) -> rusqlite::Result<bool> {
     Ok(super::reviewed_export::visible(db)?
         && std::env::var_os("PXE_SELECTION_FIXTURE_ROOT").is_some())
 }
-fn scope(db: &Connection, database: &Path) -> Result<Value, Error> {
+pub(super) fn scope(db: &Connection, database: &Path) -> Result<Value, Error> {
     if !visible(db)? {
         return Err("Qualification inactive".into());
     }
@@ -64,7 +64,7 @@ fn scope(db: &Connection, database: &Path) -> Result<Value, Error> {
     }
     Ok(sources)
 }
-fn digest(raw: &str) -> String {
+pub(super) fn digest(raw: &str) -> String {
     Sha256::digest(raw.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -155,7 +155,7 @@ impl Budget {
         Ok(json!({"oid":fields[2],"sha256":digest(&content),"content":content}))
     }
 }
-fn capture(sources: &Value) -> Result<Value, Error> {
+pub(super) fn capture(sources: &Value) -> Result<Value, Error> {
     if sources.as_object().ok_or("Invalid sources")?.is_empty() {
         return Ok(
             json!({"mode":"local","model":{"name":"Modèle local fictif"},"revisions":{},"files":{}}),
