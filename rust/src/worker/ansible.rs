@@ -37,12 +37,20 @@ fn pending_installation(db: &Connection, enabled: bool) -> rusqlite::Result<Opti
         .optional()
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FixtureDispatch {
+    Rust,
+    Python,
+}
+
 pub(super) fn dispatch_installation(
     db: &Connection,
     path: &Path,
     enabled: bool,
     unlocked: bool,
     playbook: impl FnOnce(i64) -> Result<(), Box<dyn Error + Send + Sync>>,
+    #[cfg(test)] fixture: FixtureDispatch,
 ) -> Result<bool, Box<dyn Error + Send + Sync>> {
     let Some(id) = pending_installation(db, enabled)? else {
         return Ok(false);
@@ -78,6 +86,15 @@ pub(super) fn dispatch_installation(
         return Ok(true);
     }
     let config: Value = serde_json::from_str(&config).unwrap_or_default();
+    #[cfg(test)]
+    if fixture == FixtureDispatch::Python {
+        if super::installation_source_fixture::approved(&tx, path, machine, action, &config)?.is_none() {
+            return Err("Missing required fixture proof".into());
+        }
+        tx.commit()?;
+        playbook(id)?;
+        return Ok(true);
+    }
     if super::installation_source_fixture::consume(&tx, path, id, machine, action, &config)? {
         tx.commit()?;
         return Ok(true);
@@ -237,6 +254,10 @@ pub(crate) fn run_source_fixture(path: &Path, id: i64) -> Result<(), Box<dyn Err
     if !super::installation_source_fixture::requested() || pending_installation(&db,true)? != Some(id) {
         return Err("Not the pending installation fixture".into());
     }
-    dispatch_installation(&db,path,true,true,|_|Err("Real executor forbidden in fixture".into()))?;
+    dispatch_installation(
+        &db, path, true, true, |_| Err("Real executor forbidden in fixture".into()),
+        #[cfg(test)]
+        FixtureDispatch::Rust,
+    )?;
     Ok(())
 }

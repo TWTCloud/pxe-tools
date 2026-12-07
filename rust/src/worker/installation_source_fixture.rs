@@ -156,19 +156,18 @@ pub(crate) fn bind(
     db.execute("INSERT INTO action_fixture_sources(action_id,machine_id,preset_id,receipt,digest) VALUES (?1,?2,?3,?4,?5)",params![action,machine,preset,raw,digest(&raw)])?;
     Ok(())
 }
-pub(crate) fn consume(
+pub(super) fn approved(
     db: &Connection,
     path: &Path,
-    installation: i64,
     machine: i64,
     action: Option<i64>,
     plan: &Value,
-) -> Result<bool, Error> {
+) -> Result<Option<(i64, String)>, Error> {
     let Some(embedded) = plan.get(KEY) else {
         return if requested() {
             Err("No approved installation source".into())
         } else {
-            Ok(false)
+            Ok(None)
         };
     };
     validate(db, path, embedded)?;
@@ -181,8 +180,22 @@ pub(crate) fn consume(
     if hash != digest(&raw) || serde_json::from_str::<Value>(&raw)? != *embedded {
         return Err("Changed action source receipt".into());
     }
+    Ok(Some((action, hash)))
+}
+
+pub(crate) fn consume(
+    db: &Connection,
+    path: &Path,
+    installation: i64,
+    machine: i64,
+    action: Option<i64>,
+    plan: &Value,
+) -> Result<bool, Error> {
+    let Some((action, hash)) = approved(db, path, machine, action, plan)? else {
+        return Ok(false);
+    };
     // Consume only the durable receipt. No Git read, clone, fetch, script or host operation.
-    let effect = json!({"kind":"synthetic-only","installation":installation,"action":action,"machine":machine,"source":embedded["source"]});
+    let effect = json!({"kind":"synthetic-only","installation":installation,"action":action,"machine":machine,"source":plan[KEY]["source"]});
     db.execute("INSERT INTO installation_fixture_effects(installation_id,action_id,receipt_digest,effect) VALUES (?1,?2,?3,?4)",params![installation,action,hash,effect.to_string()])?;
     db.execute("UPDATE installations SET ansible_status='success',ansible_log='Fixture : reçu consommé sans exécution de playbook.',ended_at=CURRENT_TIMESTAMP WHERE id=?1 AND ansible_status='pending'",[installation])?;
     Ok(true)

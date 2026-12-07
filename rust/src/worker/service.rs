@@ -152,9 +152,12 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
                 }
                 return Ok(true);
             }
-            ansible::dispatch_installation(&db, &database, ansible_enabled, unlocked, |id| {
-                worker.python("playbook", Some(&database), Some(id))
-            })
+            ansible::dispatch_installation(
+                &db, &database, ansible_enabled, unlocked,
+                |id| worker.python("playbook", Some(&database), Some(id)),
+                #[cfg(test)]
+                ansible::FixtureDispatch::Rust,
+            )
         })();
         match work {
             Ok(true) => continue,
@@ -432,7 +435,13 @@ impl Worker<'_> {
     }
 
     fn python(&self, step: &str, database: Option<&Path>, id: Option<i64>) -> Result<(), ErrorBox> {
-        let mut child = Command::new("/usr/bin/python3");
+        self.run_python(Path::new("/usr/bin/python3"), step, database, id)
+    }
+
+    fn run_python(
+        &self, interpreter: &Path, step: &str, database: Option<&Path>, id: Option<i64>,
+    ) -> Result<(), ErrorBox> {
+        let mut child = Command::new(interpreter);
         child
             .arg(self.helper)
             .arg("--rust-worker-step")
@@ -463,6 +472,39 @@ impl Worker<'_> {
              ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
             [state.to_string()],
         )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod installation_dispatch_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the disposable Python fixture driver"]
+    fn dispatches_installation_to_python() -> Result<(), ErrorBox> {
+        let root = PathBuf::from(env::var("PXE_SELECTION_FIXTURE_ROOT")?).canonicalize()?;
+        let config = root.join("db.conf");
+        let database = root.join("db.sqlite");
+        let helper = root.join("launch_fixture.py");
+        let interpreter = PathBuf::from(env::var("PXE_TEST_PYTHON")?);
+        let inert = Path::new("/dev/null");
+        let worker = Worker {
+            config: &config, helper: &helper, scripts: inert.into(), templates: inert.into(),
+            postboot: inert.into(), tftp: inert.into(), workspace: inert.into(), unlock: inert.into(),
+        };
+        let db = open(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let result = ansible::dispatch_installation(
+            &db, &database, true, true,
+            |id| worker.run_python(&interpreter, "playbook", Some(&database), Some(id)),
+            ansible::FixtureDispatch::Python,
+        );
+        let expected = env::var("PXE_TEST_DISPATCH_REFUSAL")?;
+        if expected.is_empty() {
+            assert!(result?);
+        } else {
+            assert_eq!(result.unwrap_err().to_string(), expected);
+        }
         Ok(())
     }
 }
