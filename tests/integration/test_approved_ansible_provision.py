@@ -171,7 +171,16 @@ def prepare_through_console(root, binary, config, database, master):
                 db.execute("INSERT INTO users(username,password_hash,permissions) SELECT 'reader',password_hash,? FROM users WHERE is_admin=1", (1 << 16,))
             assert client.request(page, form=approval, authorization='reader:fixture-password')[0] == 403
             assert request(page, form={**approval, 'digest': '0' * 64})[0] == 409
-            assert request(page, form=approval)[0] == 303
+            (repo / 'host_vars/fixture.json').write_text('{"ignored":"new revision, same approved paths"}')
+            git(repo, 'add', '.')
+            previous, approved = approved, commit()
+            assert previous != approved
+            subprocess.run(['/usr/bin/python3', worker, '--rust-worker-step', 'runtime', config, database],
+                           env=runtime_env, check=True, timeout=30)
+            assert request(page, form=approval)[0] == 409
+            with closing(sqlite3.connect(database)) as db:
+                assert db.execute("SELECT value FROM settings WHERE key='ansible_approved_source:base'").fetchone() is None
+            assert request(page, form=form_for_revision(approved))[0] == 303
             with closing(sqlite3.connect(database)) as db:
                 raw, = db.execute("SELECT value FROM settings WHERE key='ansible_approved_source:base'").fetchone()
             receipt = json.loads(raw)
@@ -208,7 +217,7 @@ def prepare_through_console(root, binary, config, database, master):
                 db.execute("UPDATE machines SET status='installed' WHERE id=1")
                 # Simulate the OS handoff only. The approval and action above come from HTTP.
                 db.execute('DELETE FROM init_jobs')
-            print('PASS HTTPS console : droits, origine, reçu expiré, approbation explicite et confirmation Debian.', flush=True)
+            print('PASS HTTPS console : droits, origine, révision du formulaire obsolète, approbation explicite et confirmation Debian.', flush=True)
         finally:
             server.terminate()
 
