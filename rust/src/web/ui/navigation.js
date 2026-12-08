@@ -26,6 +26,75 @@ if (location.hash === '#suppression-modele') {
   if (deletion) deletion.open = true;
 }
 (() => {
+  const dialog = document.getElementById('quick-search');
+  if (typeof dialog?.showModal !== 'function') return;
+  const input = dialog.querySelector('input[type="search"]');
+  const entries = [...dialog.querySelectorAll('[data-search-entry]')];
+  const empty = dialog.querySelector('[data-search-empty]');
+  const normalize = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr');
+  const labels = entries.map(link => normalize(`${link.dataset.searchGroup || ''} ${link.textContent}`));
+  let opener;
+
+  function filter() {
+    const terms = normalize(input.value).trim().split(/\s+/);
+    entries.forEach((link, index) => { link.hidden = !terms.every(term => labels[index].includes(term)); });
+    empty.hidden = entries.some(link => !link.hidden);
+  }
+
+  function open(button) {
+    if (dialog.open) return;
+    const drawer = document.getElementById('mobile-navigation');
+    if (document.querySelector('dialog[open]:not(#mobile-navigation)')) return;
+    opener = button instanceof HTMLElement ? button : null;
+    if (drawer?.open) {
+      opener = document.querySelector('.mobile-toggle');
+      drawer.close();
+    }
+    input.value = '';
+    filter();
+    dialog.showModal();
+    input.focus();
+  }
+
+  for (const button of document.querySelectorAll('[data-search-open]')) {
+    button.hidden = false;
+    button.addEventListener('click', () => open(button));
+  }
+  document.addEventListener('keydown', event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
+    if (document.querySelector('dialog[open]:not(#mobile-navigation):not(#quick-search)')) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (dialog.open) dialog.close();
+    else open(document.activeElement);
+  });
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    if (opener?.isConnected && opener.getClientRects().length) {
+      opener.focus({preventScroll: true});
+    }
+  });
+  input.addEventListener('input', filter);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dialog.close();
+      return;
+    }
+    const first = entries.find(link => !link.hidden);
+    if (event.key === 'ArrowDown' && first) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+})();
+
+(() => {
   const form = document.querySelector('[data-media-upload]');
   if (!form) return;
   const button = form.querySelector('button[type="submit"]');
@@ -114,19 +183,16 @@ if (location.hash === '#suppression-modele') {
 
 (() => {
   const sidebar = document.querySelector('[data-sidebar]');
-  const toggle = sidebar?.querySelector('[data-sidebar-toggle]');
-  if (!toggle) return;
-  const footer = toggle.parentElement;
-  const label = toggle.querySelector('.sidebar-toggle-label');
+  const toggle = document.querySelector('[data-sidebar-toggle]');
+  if (!sidebar || !toggle) return;
+  const footer = sidebar.querySelector('.sidebar-footer');
   let compact = root.hasAttribute('data-sidebar-compact');
   let peek = root.hasAttribute('data-sidebar-peek');
-  let suppress = false;
 
   function apply() {
     root.toggleAttribute('data-sidebar-compact', compact);
     root.toggleAttribute('data-sidebar-peek', compact && peek);
     const text = compact ? 'Déplier le panneau' : 'Replier le panneau';
-    label.textContent = text;
     toggle.title = text;
     toggle.setAttribute('aria-label', text);
     toggle.setAttribute('aria-expanded', String(!compact || peek));
@@ -138,20 +204,18 @@ if (location.hash === '#suppression-modele') {
     document.documentElement.classList.add('sidebar-motion');
   }));
   toggle.addEventListener('click', () => {
-    suppress = sidebar.matches(':hover');
     peek = false;
     compact = !compact;
     try { localStorage.setItem(sidebarPreference, compact ? '1' : '0'); } catch { /* Apply for this page. */ }
     apply();
   });
   const openOnHover = event => {
-    if (!compact || peek || suppress || !desktop.matches || event.pointerType === 'touch'
-        || event.clientY >= footer.getBoundingClientRect().top) return;
+    if (!compact || peek || !desktop.matches || event.pointerType === 'touch'
+        || footer?.contains(event.target)) return;
     peek = true;
     apply();
   };
   function closePeek() {
-    suppress = false;
     if (!peek) return;
     peek = false;
     apply();
@@ -225,12 +289,14 @@ if (location.hash === '#suppression-modele') {
       menu.querySelector('summary').focus();
     });
     menu.addEventListener('focusout', event => {
-      if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+      const next = event.relatedTarget;
+      // A label click in the drawer may briefly focus the dialog before its radio.
+      if (next && next !== menu.closest('dialog') && !menu.contains(next)) menu.open = false;
     });
   }
   document.addEventListener('pointerdown', event => {
     for (const menu of menus) {
-      if (menu.classList.contains('profile-menu') && !menu.contains(event.target)) menu.open = false;
+      if (!menu.contains(event.target)) menu.open = false;
     }
   });
 })();

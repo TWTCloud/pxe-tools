@@ -208,10 +208,18 @@ pub(super) fn submit(
     if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
         return Ok(rejected(StatusCode::UNPROCESSABLE_ENTITY, reason));
     }
-    let fingerprint = super::review_fingerprint(json!({
+    let source_digest = match super::approved_sources::selected(&tx, &snapshot) {
+        Ok(source) => source.as_deref().map(super::approved_sources::fingerprint),
+        Err(_) => return Ok(rejected(StatusCode::CONFLICT, "Reçu des sources Ansible indisponible ou invalide.")),
+    };
+    let mut review_plan = json!({
         "machine":id,"model":selection.preset,"image":selection.image,"snapshot":snapshot,
         "targets":review,"erase":wipe,
-    }))?;
+    });
+    if let Some(digest) = &source_digest {
+        review_plan["ansible_source"] = json!(digest);
+    }
+    let fingerprint = super::review_fingerprint(review_plan)?;
     match route {
         Route::Review => {
             let mut html = String::from(
@@ -244,6 +252,10 @@ pub(super) fn submit(
                 html.push_str("<h2>Provisionnement Ansible</h2><p>Playbook · ");
                 escape(&mut html, role);
                 html.push_str("</p>");
+            }
+
+            if let Some(digest) = &source_digest {
+                write!(html, "<p>Sources Ansible approuvées · SHA-256 <code>{digest}</code></p>")?;
             }
 
             if !wipe.is_empty() {
