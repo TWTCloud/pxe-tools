@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Apply a confirmed upgrade from the native, signed PXE Tools APT source."""
+"""Apply a confirmed package operation from the signed PXE Tools APT source."""
 
 from contextlib import closing
 import json
@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.request import urlopen
 
 KEY = 'apt_console_update'
 CORE = 'pxe-tools'
@@ -80,6 +82,89 @@ def legacy_source():
     return entries in ([f'{prefix} stable main'], [f'{prefix}/ stable main'])
 
 
+
+def system_release():
+    values = {}
+    for line in Path('/etc/os-release').read_text(encoding='utf-8').splitlines():
+        key, separator, value = line.partition('=')
+        if separator and key in ('ID', 'PRETTY_NAME', 'VERSION_ID'):
+            parsed = shlex.split(value)
+            if len(parsed) == 1:
+                values[key] = parsed[0]
+    return values
+
+
+def debian_stable_version():
+    # Download only the signed release metadata. Its fields are consumed
+    # after verification with the Debian archive keys installed on the server.
+    with urlopen('https://deb.debian.org/debian/dists/stable/InRelease', timeout=8) as response:
+        data = response.read(256 * 1024 + 1)
+    if len(data) > 256 * 1024:
+        raise ValueError('Debian InRelease is too large')
+    verified = subprocess.run(
+        ['/usr/bin/gpgv', '--keyring', '/usr/share/keyrings/debian-archive-keyring.gpg',
+         '--output', '-', '-'],
+        input=data, capture_output=True, check=True, timeout=5,
+    ).stdout.decode('utf-8')
+    fields = {}
+    for line in verified.splitlines():
+        field, _, value = line.partition(': ')
+        if field in ('Origin', 'Suite', 'Version'):
+            fields[field] = value
+    version = fields.get('Version', '')
+    if fields.get('Origin') != 'Debian' or fields.get('Suite') != 'stable' or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', version):
+        raise ValueError('Invalid Debian stable release metadata')
+    return version
+
+
+def system_packages():
+    # Use the host's cached APT indexes and simulate a non-removing upgrade.
+    # This does not run dpkg, refresh the system's indexes or change its sources.
+    lists = Path('/var/lib/apt/lists')
+    if not any(lists.glob('*_Packages*')):
+        return None
+    output = subprocess.check_output(
+        ['/usr/bin/apt-get', '-o', 'Dir::Cache::pkgcache=', '-o', 'Dir::Cache::srcpkgcache=',
+         '--simulate', '--with-new-pkgs', 'upgrade'],
+        env=ENVIRONMENT, text=True, timeout=25,
+    )
+    packages = []
+    for line in output.splitlines():
+        match = re.match(r'^Inst ([a-z0-9][a-z0-9+.:\-]*) \[([^ ]+)\] \(([^ )]+)', line)
+        if not match:
+            continue  # Newly pulled dependencies have no installed version.
+        name, installed, candidate = match.groups()
+        if name.split(':', 1)[0] not in (CORE, MODULE) and all(
+                VERSION.fullmatch(version) for version in (installed, candidate)):
+            packages.append({'name': name, 'installed': installed, 'candidate': candidate})
+    return sorted(packages, key=lambda package: package['name'])
+
+
+def system_updates():
+    result = {}
+    try:
+        release = system_release()
+        result['name'] = release.get('PRETTY_NAME', '')[:120]
+        if release.get('ID') == 'debian':
+            installed = release.get('VERSION_ID', '')
+            debian_version = Path('/etc/debian_version').read_text(encoding='ascii').strip()
+            if re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', debian_version):
+                installed = debian_version
+                result['name'] = f'Debian {installed}'
+            stable = debian_stable_version()
+            if VERSION.fullmatch(installed) and subprocess.run(
+                    ['/usr/bin/dpkg', '--compare-versions', stable, 'gt', installed],
+                    env=ENVIRONMENT, check=False, timeout=5).returncode == 0:
+                result['debian_available'] = stable
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'PXE Tools system release check: {error}', file=sys.stderr)
+    try:
+        result['packages'] = system_packages()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'PXE Tools system packages check: {error}', file=sys.stderr)
+    return result
+
+
 def apt_progress(command, event, report, **options):
     """Read the APT progress protocol without mixing it with the service journal."""
     reader, writer = os.pipe()
@@ -131,24 +216,36 @@ class Apt:
                 versions[package] = version
         return versions
 
-    def candidates(self, installed):
+    def refresh(self):
         subprocess.run(
             ['/usr/bin/apt-get', *self.options, '-o', 'APT::Update::Error-Mode=any', 'update'],
             env=ENVIRONMENT, check=True,
         )
-        held = set(subprocess.check_output(
+        return set(subprocess.check_output(
             ['/usr/bin/apt-mark', 'showhold'], env=ENVIRONMENT, text=True,
         ).splitlines())
+
+    def candidate(self, package):
+        policy = subprocess.check_output(
+            ['/usr/bin/apt-cache', *self.options, 'policy', package],
+            env=ENVIRONMENT, text=True,
+        )
+        return next((line.split(':', 1)[1].strip() for line in policy.splitlines()
+                     if line.startswith('  Candidate:')), '')
+
+    def module_candidate(self):
+        if MODULE in self.refresh():
+            return None
+        version = self.candidate(MODULE)
+        return version if VERSION.fullmatch(version) else None
+
+    def candidates(self, installed):
+        held = self.refresh()
         result = {}
         for package, current in installed.items():
             if package in held:
                 continue
-            policy = subprocess.check_output(
-                ['/usr/bin/apt-cache', *self.options, 'policy', package],
-                env=ENVIRONMENT, text=True,
-            )
-            candidate = next((line.split(':', 1)[1].strip() for line in policy.splitlines()
-                              if line.startswith('  Candidate:')), '')
+            candidate = self.candidate(package)
             if VERSION.fullmatch(candidate) and subprocess.run(
                 ['/usr/bin/dpkg', '--compare-versions', candidate, 'gt', current],
                 env=ENVIRONMENT, check=False,
@@ -156,7 +253,7 @@ class Apt:
                 result[package] = candidate
         return result
 
-    def install(self, candidates, report):
+    def install(self, candidates, report, *, module_core_version=None):
         # Authenticate the selected PXE Tools packages against the dedicated
         # signed repository, then resolve system dependencies with normal APT sources.
         with tempfile.TemporaryDirectory(prefix='packages-', dir=self.work) as directory:
@@ -178,11 +275,19 @@ class Apt:
             report('prepare', None)
             subprocess.run(['/usr/bin/apt-get', *APT_SECURITY, 'update'], env=ENVIRONMENT, check=True)
             report('apply', None)
+            if module_core_version is None:
+                policy = ['--only-upgrade']
+                pins = []
+            else:
+                if set(candidates) != {MODULE} or not VERSION.fullmatch(module_core_version):
+                    raise RuntimeError('Invalid optional module installation plan')
+                policy = []
+                pins = [f'{CORE}={module_core_version}']
             apt_progress(
                 ['/usr/bin/apt-get', *APT_SECURITY, '-o', 'DPkg::Lock::Timeout=60',
                  '-o', 'DPkg::Options::=--force-confdef', '-o', 'DPkg::Options::=--force-confold',
-                 '--no-remove', '--no-install-recommends', '--only-upgrade', '--assume-yes',
-                 'install', *packages],
+                 '--no-remove', '--no-install-recommends', *policy, '--assume-yes',
+                 'install', *packages, *pins],
                 'pmstatus', lambda value: report('apply', value),
             )
 
@@ -198,14 +303,25 @@ def set_state(db, state, **values):
     db.commit()
 
 
-def reboot(db, state, busy):
+def installation_complete(db, state, installed, **values):
+    if state.get('install_module') is True and state.get('activate_module') is True and MODULE in installed:
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('ansible_enabled','on') "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP"
+        )
+    set_state(db, state, phase='installed', installed=installed, candidates={},
+              step=None, progress=None, **values)
+
+
+def reboot(db, state, blockers):
+    active = []
     try:
         current = BOOT_ID.read_text(encoding='ascii').strip()
         if not REBOOT_REQUIRED.is_file() or current != state.get('reboot_boot_id'):
             phase = 'installed'
         elif not 0 <= time.time() - state.get('reboot_requested_at', 0) < 90:
             phase = 'reboot_failed'
-        elif busy(db):
+        elif (active := blockers(db)):
             phase = 'reboot_busy'
         else:
             subprocess.run(
@@ -216,15 +332,15 @@ def reboot(db, state, busy):
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f'PXE Tools reboot: {error}', file=sys.stderr)
         phase = 'reboot_failed'
-    set_state(db, state, phase=phase)
+    set_state(db, state, phase=phase, blockers=active)
 
 
-def process(db, apt, busy, *, recover=False):
+def process(db, apt, blockers, *, recover=False):
     db.execute('BEGIN IMMEDIATE')
     state = get_state(db)
     phase = state.get('phase')
     if phase == 'reboot_queued' and not recover:
-        reboot(db, state, busy)
+        reboot(db, state, blockers)
         return
     if phase in ('checking', 'installing'):
         installed = apt.installed() if apt else Apt.installed()
@@ -232,34 +348,53 @@ def process(db, apt, busy, *, recover=False):
         finished = phase == 'installing' and candidates and all(
             installed.get(package) == version for package, version in candidates.items()
         )
-        set_state(db, state, phase='installed' if finished else 'failed', installed=installed,
-                  step=None if finished else state.get('step'), progress=None,
-                  candidates={} if finished else candidates, checked_at=int(time.time()))
+        if finished:
+            installation_complete(db, state, installed, checked_at=int(time.time()))
+        else:
+            set_state(db, state, phase='failed', installed=installed, progress=None,
+                      checked_at=int(time.time()))
         return
     if recover or phase not in ('queued', 'install_queued'):
         db.rollback()
         return
     installing = phase == 'install_queued'
+    install_module = installing and state.get('install_module') is True
     approved = state.get('candidates', {})
-    set_state(db, state, phase='installing' if installing else 'checking', step='verify', progress=None)
+    set_state(db, state, phase='installing' if installing else 'checking',
+              step='verify', progress=None, blockers=[])
     try:
+        if not installing:
+            set_state(db, state, system=system_updates())
         installed = apt.installed() if apt else Apt.installed()
         if CORE not in installed or apt is None:
             set_state(db, state, phase='unavailable', installed=installed, candidates={},
                       checked_at=int(time.time()))
             return
-        candidates = apt.candidates(installed)
+        core_version = installed[CORE]
+        if install_module:
+            if MODULE in installed:
+                installation_complete(db, state, installed, checked_at=int(time.time()))
+                return
+            version = apt.module_candidate()
+            if version is None:
+                set_state(db, state, phase='unavailable', installed=installed, candidates={},
+                          checked_at=int(time.time()))
+                return
+            candidates = {MODULE: version}
+        else:
+            candidates = apt.candidates(installed)
         set_state(db, state, installed=installed, candidates=candidates, checked_at=int(time.time()))
         if not installing:
             set_state(db, state, phase='available' if candidates else 'up_to_date')
             return
-        if candidates != approved or not candidates:
+        if not install_module and (candidates != approved or not candidates):
             set_state(db, state, phase='changed' if candidates else 'up_to_date')
             return
-        active = busy(db)
+        active = blockers(db)
         if active:
-            print(f'Active PXE operations: {", ".join(active)}', file=sys.stderr)
-            set_state(db, state, phase='busy')
+            labels = ', '.join(f"{entry['source']} id={entry['id']}" for entry in active)
+            print(f'Active PXE operations: {labels}', file=sys.stderr)
+            set_state(db, state, phase='busy', blockers=active)
             return
         set_state(db, state, step='download', progress=None)
 
@@ -273,11 +408,18 @@ def process(db, apt, busy, *, recover=False):
                 db.rollback()
                 print(f'PXE Tools APT progress: {error}', file=sys.stderr)
 
-        apt.install(candidates, report)
+        apt.install(candidates, report, module_core_version=core_version if install_module else None)
         installed = apt.installed()
         if any(installed.get(package) != version for package, version in candidates.items()):
             raise RuntimeError('APT did not configure the requested package versions')
-        set_state(db, state, phase='installed', installed=installed, candidates={}, step=None, progress=None)
+        if install_module:
+            if installed.get(CORE) != core_version:
+                raise RuntimeError('PXE Tools changed version while installing the optional module')
+            subprocess.run(
+                ['/usr/bin/systemctl', 'try-restart', '--no-block', 'pxe-tools-worker.service'],
+                env=ENVIRONMENT, check=True,
+            )
+        installation_complete(db, state, installed)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f'PXE Tools APT update: {error}', file=sys.stderr)
         set_state(db, state, phase='failed', checked_at=int(time.time()))
@@ -300,7 +442,7 @@ def main():
             elif legacy_source():
                 source = LEGACY_SOURCE
         apt = Apt(source, LISTS) if source else None
-        process(db, apt, lifecycle_class.busy, recover=bool(arguments))
+        process(db, apt, lifecycle_class.blockers, recover=bool(arguments))
 
 
 if __name__ == '__main__':

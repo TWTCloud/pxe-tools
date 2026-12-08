@@ -15,6 +15,7 @@ mod device_ansible;
 mod device_operations;
 mod device_settings;
 mod devices;
+mod fleet;
 mod hardware_context;
 mod hostnames;
 mod images;
@@ -24,6 +25,7 @@ mod media_upload;
 mod notifications;
 mod onboarding;
 mod overview;
+mod preset_ansible;
 mod presets;
 mod profile;
 mod proxmox;
@@ -81,6 +83,12 @@ use tokio::{
 type ErrorBox = Box<dyn Error + Send + Sync>;
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
+
+pub(crate) fn windows_boot_target(
+    db: &rusqlite::Connection,
+) -> Result<Option<(Ipv4Addr, String)>, ErrorBox> {
+    devices::windows::boot_target(db)
+}
 
 struct Site {
     database: PathBuf,
@@ -538,7 +546,7 @@ async fn connection<S>(
 }
 
 async fn windows_editions(site: &Site) -> Arc<winpe::Editions> {
-    let root = site.assets.winpe_root();
+    let root = site.assets.http_root().to_owned();
     Arc::new(
         task::spawn_blocking(move || {
             winpe::Editions::load(&root).unwrap_or_else(|error| {
@@ -568,7 +576,8 @@ async fn dispatch(
         if !testing_port {
             return plain(StatusCode::GONE, "Ce port de console a été fermé.\n");
         }
-        if !matches!(path, console_port::ROUTE | "/login") && !path.starts_with("/console-assets/")
+        if !matches!(path, console_port::ROUTE | sessions::ROUTE | "/login")
+            && !path.starts_with("/console-assets/")
         {
             return setup::redirect(StatusCode::SEE_OTHER, console_port::ROUTE);
         }
@@ -700,23 +709,33 @@ async fn dispatch(
     if path.starts_with(proxmox::PREFIX) {
         return proxmox::serve(site, path, &parts.method, body, peer, local, secure).await;
     }
-    let setup_allowed = site.pxe_ip.is_none()
-        && (peer.is_loopback()
-            || (local.is_private() && matches!(peer, IpAddr::V4(address) if address.is_private())));
-    if secure && readable && path == "/admin/" && setup_allowed {
-        if let Some(reply) = site.setup.landing(&site.database).await {
+    let setup_network = peer.is_loopback()
+        || (local.is_private() && matches!(peer, IpAddr::V4(address) if address.is_private()));
+    let pxe_active = site.pxe_ip.is_some();
+    let setup_allowed = setup_network && !pxe_active;
+    let setup_on_console = setup_allowed && listener.port() == https_port;
+    if secure && readable && setup_on_console && matches!(path, "/admin/" | "/login") {
+        if let Some(reply) = site.setup.landing(&site.database, StatusCode::FOUND).await {
             return reply;
         }
     }
     if matches!(
         path,
-        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin"
+        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS
     ) {
-        if !secure || !setup_allowed {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        // The old listener can still be active while the reset worker stops PXE.
+        let reset_view = readable && matches!(path, "/init" | setup::RESET_STATUS);
+        if !secure || !setup_network || (pxe_active && !reset_view) {
+            return setup::not_found();
         }
         if readable {
-            return site.setup.page(path, &site.database, &parts.headers).await;
+            if path == setup::RESET_STATUS {
+                return setup::reset_status(&site.database, pxe_active).await;
+            }
+            return site
+                .setup
+                .page(path, &site.database, &parts.headers, pxe_active)
+                .await;
         }
         if parts.method == Method::POST && matches!(path, "/init/code" | "/init/db" | "/init/admin")
         {
@@ -759,6 +778,15 @@ async fn dispatch(
             Ok(form) => form,
             Err(reply) => return reply,
         };
+        if setup_on_console {
+            if let Some(reply) = site
+                .setup
+                .landing(&site.database, StatusCode::SEE_OTHER)
+                .await
+            {
+                return reply;
+            }
+        }
         return site
             .admin
             .login(&parts, peer, &site.database, Some(form))
@@ -791,26 +819,41 @@ async fn dispatch(
         };
         return site.admin.serve(&parts, peer, &site.database, action).await;
     }
-    if path == notifications::ROUTE {
+    if matches!(path, notifications::ROUTE | sessions::ROUTE) {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
-        if !readable {
+        let session = path == sessions::ROUTE;
+        if !readable && !(session && parts.method == Method::POST) {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
         }
-        return site
-            .admin
-            .serve(&parts, peer, &site.database, admin::Action::Notifications)
-            .await;
+        if !readable {
+            let valid_origin = if listener.port() == https_port {
+                admin_origin(&parts.headers, peer, site)
+            } else {
+                admin_origin_on(&parts.headers, HOST.as_str(), site, Some(listener.port()))
+            };
+            if !valid_origin {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+        }
+        let action = if session {
+            admin::Action::Session
+        } else {
+            admin::Action::Notifications
+        };
+        return site.admin.serve(&parts, peer, &site.database, action).await;
     }
-    if matches!(path, "/admin/" | "/admin/inventaire") && readable {
+    if matches!(path, "/admin/" | "/admin/inventaire" | fleet::FRAGMENT) && readable {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
-        return site
-            .admin
-            .serve(&parts, peer, &site.database, admin::Action::Devices)
-            .await;
+        let action = if path == "/admin/" {
+            admin::Action::Home
+        } else {
+            admin::Action::Devices
+        };
+        return site.admin.serve(&parts, peer, &site.database, action).await;
     }
     if path == overview::ROUTE && readable {
         if !secure {
@@ -870,7 +913,7 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Preset(route, form),
+                admin::Action::Preset(route, form, site.assets.http_root().to_owned()),
             )
             .await;
     }
@@ -938,6 +981,26 @@ async fn dispatch(
             .admin
             .serve(&parts, peer, &site.database, admin::Action::Jobs(view))
             .await;
+    }
+    if let Some(id) = devices::windows::route(path) {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        let form = if readable {
+            None
+        } else if parts.method == Method::POST {
+            if !admin_origin(&parts.headers, peer, site) {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+            match read_form(&parts.headers, body, 4096).await {
+                Ok(form) => Some(form),
+                Err(reply) => return reply,
+            }
+        } else {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        };
+        let action = admin::Action::WindowsTarget(id, windows_editions(site).await, site.winpe_client, form);
+        return site.admin.serve(&parts, peer, &site.database, action).await;
     }
     if let Some(id) = devices::linux::route(path) {
         if !secure {
@@ -1145,7 +1208,7 @@ async fn dispatch(
             (certificates::ACME_ROUTE, None) => {
                 return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n")
             }
-            (presets::ROUTE, form) => admin::Action::Presets(form),
+            (presets::ROUTE, form) => admin::Action::Presets(form, site.assets.http_root().to_owned()),
             (winpe::SETTINGS, form) => admin::Action::Windows(windows_editions(site).await, form),
             _ => unreachable!("matched settings path"),
         };
@@ -1278,20 +1341,99 @@ async fn dispatch(
             _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Menu Linux indisponible\n"),
         };
     }
-    let winpe = winpe::allowed(site.winpe_client, peer);
+    let winpe = if site.winpe_client.is_some() {
+        winpe::allowed(site.winpe_client, peer)
+    } else if matches!(path, "/boot.ipxe" | winpe::BOOT)
+        || path.starts_with(winpe::STOCK)
+        || path.starts_with(winpe::LAUNCHER)
+    {
+        let config = site.database.clone();
+        let path = path.to_owned();
+        task::spawn_blocking(move || winpe::scheduled(&config, peer, &path))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    if winpe && parts.method == Method::POST {
+        let report = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| {
+            let (key, name) = tail.split_once('/')?;
+            let stage = match name {
+                "installed" => devices::windows::Report::Applied,
+                "first-boot" => devices::windows::Report::FirstBoot,
+                _ => return None,
+            };
+            Some((key.to_owned(), stage))
+        });
+        if let Some((key, stage)) = report {
+            let config = site.database.clone();
+            let success = task::spawn_blocking(move || winpe::report(&config, &key, peer, stage))
+                .await.ok().and_then(Result::ok).unwrap_or(false);
+            return if success {
+                plain(StatusCode::NO_CONTENT, "")
+            } else {
+                plain(StatusCode::NOT_FOUND, "Not found\n")
+            };
+        }
+    }
     if winpe && readable {
-        if path == winpe::BOOT {
-            let editions = windows_editions(site).await;
-            if matches!(editions.as_ref(), winpe::Editions::Legacy) {
-                return winpe::script(server, site.http_port, None);
+        if let Some((key, winpe::SECURE_ANSWER)) =
+            path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
+        {
+            if !secure || parts.method != Method::GET {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
             }
             let config = site.database.clone();
-            let selected = task::spawn_blocking(move || editions.selected(&config))
+            let key = key.to_owned();
+            let port = site.http_port;
+            return match task::spawn_blocking(move || winpe::secure_answer(&config, &key, peer, server, port)).await {
+                Ok(Ok(Some(reply))) => reply,
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Not found\n"),
+                _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows answer file unavailable\n"),
+            };
+        }
+        if let Some((key, name @ ("pxe-start.cmd" | "winpeshl.ini" | winpe::HELPER | winpe::ANSWER))) =
+            path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
+        {
+            let root = site.assets.http_root().to_owned();
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let port = site.http_port;
+            let pin = site.tls.pin();
+            let authorized = task::spawn_blocking(move || winpe::installer(&config, &root, &key, peer, server, port, (https_port, &pin)))
+                .await.ok().and_then(Result::ok).flatten();
+            let Some(installer) = authorized else {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
+            };
+            return match name {
+                "pxe-start.cmd" => winpe::response(installer.commands),
+                winpe::ANSWER => installer.answer.map_or_else(
+                    || plain(StatusCode::NOT_FOUND, "Not found\n"), winpe::response,
+                ),
+                "winpeshl.ini" => winpe::response(winpe::startup_settings()),
+                _ => site.assets.windows_helper(&parts.headers, parts.method == Method::HEAD).await,
+            };
+        }
+        if path == winpe::BOOT {
+            let editions = windows_editions(site).await;
+            let config = site.database.clone();
+            let mac = form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
+                .find_map(|(key, value)| (key == "mac").then(|| value.into_owned()));
+            let head = parts.method == Method::HEAD;
+            let selected = task::spawn_blocking(move || editions.selected(&config, mac.as_deref(), peer, head))
                 .await
                 .ok()
+                .and_then(Result::ok)
                 .flatten();
             return match selected {
-                Some(edition) => winpe::script(server, site.http_port, Some(&edition)),
+                Some(winpe::BootEdition::Legacy) => winpe::script(server, site.http_port, None),
+                Some(winpe::BootEdition::Disk { label }) => winpe::disk_script(&label),
+                Some(winpe::BootEdition::Imported(edition)) => winpe::script(server, site.http_port, Some(&edition)),
+                Some(winpe::BootEdition::Stock { edition, key, interactive_answer }) => {
+                    winpe::stock_script(server, site.http_port, &edition, &key, interactive_answer)
+                }
                 None => plain(
                     StatusCode::CONFLICT,
                     "Choisissez une édition Windows dans la console\n",

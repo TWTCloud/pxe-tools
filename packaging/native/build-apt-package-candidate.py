@@ -18,6 +18,7 @@ def main() -> None:
     parser.add_argument('--architecture', choices=('amd64', 'arm64'), default='amd64')
     parser.add_argument('--maintainer', required=True, help='one maintainer name and email')
     parser.add_argument('--rust-binary', type=Path, required=True, help='native Linux Rust binary')
+    parser.add_argument('--windows-helper', type=Path, help='compiled Windows x64 WinPE helper')
     parser.add_argument('--rust-notices', type=Path, help='include the Rust runtime and crate notices in the package')
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location('pxe_package_builder', Path(__file__).with_name('build-local-package.py'))
@@ -28,7 +29,7 @@ def main() -> None:
     builder.build(args.destination, args.version, package_name='pxe-tools',
                   architecture=args.architecture, maintainer=args.maintainer,
                   rust_binary=args.rust_binary, rust_guided=True,
-                  rust_notices=args.rust_notices)
+                  rust_notices=args.rust_notices, windows_helper=args.windows_helper)
     print('Built unpublished PXE Tools package:', args.destination)
 
 

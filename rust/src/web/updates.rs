@@ -2,20 +2,24 @@
 
 use super::{admin::escape, jobs::json_reply, plain, setup::redirect, ui, ErrorBox, Reply};
 use crate::{
-    apt_updates::{self, Phase, State, Step},
+    apt_updates::{self, Phase, State, Step, SystemUpdates},
     connect,
 };
 use hyper::{body::Bytes, StatusCode};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::Serialize;
 use serde_json::json;
 use std::{collections::BTreeMap, env, fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/settings/updates";
 pub(super) const STATUS: &str = "/settings/updates/status";
+const AUTO_CHECK: &str = "apt_console_auto_check";
+const LOGIN_CHECK_INTERVAL: i64 = 60;
+const PERIODIC_CHECK_INTERVAL: i64 = 6 * 3600;
 const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases";
 const PACKAGES: [(&str, &str); 2] = [
     ("pxe-tools", "PXE Tools"),
-    ("pxe-tools-ansible", "Module Ansible"),
+    (apt_updates::ANSIBLE, "Module Ansible"),
 ];
 
 pub(super) fn serve(
@@ -39,38 +43,45 @@ pub(super) fn serve(
             ));
         }
         let state = State::read(db)?;
-        return status(StatusCode::OK, &state);
+        return status(StatusCode::OK, db, &state);
     }
     let Some(form) = form else {
-        return page(&State::read(db)?);
+        return page(db, &State::read(db)?);
     };
     let fields: Vec<_> = form_urlencoded::parse(&form).collect();
     let mut database = connect(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut state = State::read(&tx)?;
     match fields.as_slice() {
+        [(key, value)] if key == "action" && matches!(value.as_ref(), "auto-enable" | "auto-disable") => {
+            let automatic = value == "auto-enable";
+            super::onboarding::store(&tx, AUTO_CHECK, if automatic { "on" } else { "off" })?;
+            tx.commit()?;
+            if wants_json {
+                return json_reply(StatusCode::OK, json!({ "automatic": automatic }));
+            }
+        }
         [(key, value)] if key == "action" && matches!(value.as_ref(), "check" | "auto") => {
-            let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
-            if !state.phase.pending() && (value == "check" || now - state.checked_at >= 6 * 3600) {
-                state.phase = Phase::Queued;
-                state.step = None;
-                state.progress = None;
-                super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+            if value == "check"
+                || (check_due(&state, PERIODIC_CHECK_INTERVAL) && automatic_check(&tx)?)
+            {
+                queue_check(&tx, &mut state)?;
             }
             tx.commit()?;
             if value == "auto" || wants_json {
-                return status(StatusCode::OK, &state);
+                return status(StatusCode::OK, db, &state);
             }
         }
         [(key, action), (plan_key, plan)]
             if key == "action" && action == "install" && plan_key == "plan" =>
         {
             if state.phase.pending()
+                || state.install_module
                 || state.candidates.is_empty()
                 || plan.as_ref() != serde_json::to_string(&state.candidates)?
             {
                 if wants_json {
-                    return status(StatusCode::CONFLICT, &state);
+                    return status(StatusCode::CONFLICT, db, &state);
                 }
                 return Ok(plain(
                     StatusCode::CONFLICT,
@@ -80,16 +91,36 @@ pub(super) fn serve(
             state.phase = Phase::InstallQueued;
             state.step = None;
             state.progress = None;
+            state.blockers.clear();
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
             if wants_json {
-                return status(StatusCode::OK, &state);
+                return status(StatusCode::OK, db, &state);
+            }
+        }
+        [(key, action)] if key == "action" && action == "install-ansible" => {
+            if state.phase.pending() {
+                return if wants_json {
+                    status(StatusCode::CONFLICT, db, &state)
+                } else {
+                    Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
+                };
+            }
+            if apt_updates::module_installed() {
+                return Ok(redirect(StatusCode::SEE_OTHER, super::ansible_settings::ROUTE));
+            }
+            super::onboarding::store(&tx, "ansible_enabled", "off")?;
+            state.queue_module_install(false);
+            super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+            tx.commit()?;
+            if wants_json {
+                return status(StatusCode::OK, db, &state);
             }
         }
         [(key, action)] if key == "action" && action == "reboot" => {
             let Some(boot_id) = apt_updates::boot_id().filter(|_| can_reboot(&state)) else {
                 return if wants_json {
-                    status(StatusCode::CONFLICT, &state)
+                    status(StatusCode::CONFLICT, db, &state)
                 } else {
                     Ok(plain(
                         StatusCode::CONFLICT,
@@ -98,12 +129,13 @@ pub(super) fn serve(
                 };
             };
             state.phase = Phase::RebootQueued;
+            state.blockers.clear();
             state.reboot_boot_id = boot_id;
             state.reboot_requested_at = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
             super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
             tx.commit()?;
             if wants_json {
-                return status(StatusCode::OK, &state);
+                return status(StatusCode::OK, db, &state);
             }
         }
         _ => {
@@ -114,6 +146,41 @@ pub(super) fn serve(
         }
     }
     Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
+}
+
+fn automatic_check(db: &Connection) -> rusqlite::Result<bool> {
+    Ok(crate::setting(db, AUTO_CHECK)? != "off")
+}
+
+pub(super) fn schedule_login_check(path: &Path) -> Result<(), ErrorBox> {
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if crate::setting(&tx, "wizard_completed")? == "1" && automatic_check(&tx)? {
+        let mut state = State::read(&tx)?;
+        if check_due(&state, LOGIN_CHECK_INTERVAL) {
+            queue_check(&tx, &mut state)?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn check_due(state: &State, interval: i64) -> bool {
+    let age = crate::now().saturating_sub(state.checked_at);
+    !state.phase.pending() && !(0..interval).contains(&age)
+}
+
+fn queue_check(db: &Connection, state: &mut State) -> Result<(), ErrorBox> {
+    if !state.phase.pending() {
+        state.phase = Phase::Queued;
+        state.install_module = false;
+        state.activate_module = false;
+        state.step = None;
+        state.progress = None;
+        state.blockers.clear();
+        super::onboarding::store(db, apt_updates::KEY, &serde_json::to_string(state)?)?;
+    }
+    Ok(())
 }
 
 fn installed_versions(state: &State) -> BTreeMap<String, String> {
@@ -159,19 +226,175 @@ fn progress(state: &State) -> Option<u8> {
         .flatten()
 }
 
-fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
+#[derive(Serialize)]
+struct BlockingActivity {
+    title: String,
+    href: String,
+    detail: Option<String>,
+}
+
+fn blocked(state: &State) -> bool {
+    matches!(state.phase, Phase::Busy | Phase::RebootBusy)
+}
+
+fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingActivity>, ErrorBox> {
+    let mut activities = Vec::new();
+    if !blocked(state) {
+        return Ok(activities);
+    }
+
+    for activity in &state.blockers {
+        let id = activity.id;
+        let (title, href, detail) = match activity.source.as_str() {
+            "init_jobs" => {
+                let kind: Option<String> = db
+                    .query_row("SELECT job_type FROM init_jobs WHERE id=?1", [id], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
+                let label = super::jobs::title(kind.as_deref().unwrap_or_default());
+                (format!("{label} #{id}"), format!("/jobs/{id}"), None)
+            }
+            "machines" => {
+                let inventory = db
+                    .query_row(
+                        "SELECT COALESCE(NULLIF(TRIM(hostname), ''), mac), status,
+                                EXISTS(SELECT 1 FROM boot_sessions WHERE machine_id=?1)
+                                OR EXISTS(SELECT 1 FROM discoveries WHERE machine_id=?1)
+                         FROM machines WHERE id=?1",
+                        [id],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, bool>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let (title, detail) = match inventory {
+                    Some((name, status, false)) if status == "inventorying" => (
+                        format!("Inventaire #{id} · {name}"),
+                        Some("Détecté sur le réseau. Le serveur attend encore le démarrage du client de découverte.".to_owned()),
+                    ),
+                    Some((name, status, _)) => {
+                        let detail = match status.as_str() {
+                            "inventorying" => Some("Inventaire en cours"),
+                            "installing" => Some("Installation en cours"),
+                            "wiping" => Some("Effacement en cours"),
+                            "testing" => Some("Diagnostic des disques en cours"),
+                            _ => None,
+                        };
+                        (format!("Inventaire #{id} · {name}"), detail.map(str::to_owned))
+                    }
+                    None => (format!("Inventaire #{id}"), None),
+                };
+                (title, format!("/admin/inventaire/{id}"), detail)
+            }
+            "os_images" => {
+                let image = db
+                    .query_row(
+                        "SELECT distro, COALESCE(version_full, version), arch FROM os_images WHERE id=?1",
+                        [id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+                    )
+                    .optional()?;
+                let title = image.map_or_else(
+                    || format!("Téléchargement de l’image #{id}"),
+                    |(distro, version, arch)| {
+                        format!(
+                            "Téléchargement · {} {version} · {arch}",
+                            crate::deployment_model::label(&distro)
+                        )
+                    },
+                );
+                (title, "/settings/images".to_owned(), None)
+            }
+            "discoveries" => {
+                let machine: Option<i64> = db
+                    .query_row(
+                        "SELECT machine_id FROM discoveries WHERE id=?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let href = machine.map_or_else(
+                    || "/activity".to_owned(),
+                    |id| format!("/admin/inventaire/{id}"),
+                );
+                (format!("Découverte #{id}"), href, None)
+            }
+            "task_phases" => {
+                let task = db
+                    .query_row(
+                        "SELECT task_type, task_id FROM task_phases WHERE id=?1",
+                        [id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                    )
+                    .optional()?;
+                let (label, href) = match task {
+                    Some((kind, task_id)) if kind == "ansible" => (
+                        format!("Provisionnement Ansible #{task_id}"),
+                        format!("/installations/{task_id}"),
+                    ),
+                    Some((kind, task_id)) if kind == "install" => (
+                        format!("Phase de l’installation #{task_id}"),
+                        format!("/installations/{task_id}"),
+                    ),
+                    Some((kind, task_id)) if kind == "wipe" => (
+                        format!("Phase de l’effacement #{task_id}"),
+                        format!("/wipes/{task_id}"),
+                    ),
+                    _ => (
+                        format!("Phase d’une tâche PXE #{id}"),
+                        "/activity".to_owned(),
+                    ),
+                };
+                (label, href, None)
+            }
+            "actions" => (format!("Opération PXE #{id}"), format!("/tasks/{id}"), None),
+            "installations" => (
+                format!("Installation #{id}"),
+                format!("/installations/{id}"),
+                None,
+            ),
+            "wipes" => (
+                format!("Effacement des disques #{id}"),
+                format!("/wipes/{id}"),
+                None,
+            ),
+            "disk_tests" => (
+                format!("Test des disques #{id}"),
+                format!("/disktests/{id}"),
+                None,
+            ),
+            _ => continue,
+        };
+        activities.push(BlockingActivity {
+            title,
+            href,
+            detail,
+        });
+    }
+    Ok(activities)
+}
+
+fn status(code: StatusCode, db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     let installed = installed_versions(state);
     json_reply(
         code,
         json!({
             "phase": state.phase,
-            "available": !state.candidates.is_empty(),
+            "available": !state.install_module && !state.candidates.is_empty(),
             "message": message(state),
+            "blockers": blocking_activities(db, state)?,
             "progress": progress(state),
             "stage": stage(state),
             "reboot_required": can_reboot(state),
             "release_notes": release_notes(state, &installed),
             "installed": installed,
+            "install_module": state.install_module,
+            "system": state.system,
             "candidates": state.candidates,
             "plan": serde_json::to_string(&state.candidates)?,
         }),
@@ -179,6 +402,25 @@ fn status(code: StatusCode, state: &State) -> Result<Reply, ErrorBox> {
 }
 
 fn message(state: &State) -> &'static str {
+    if state.install_module {
+        match state.phase {
+            Phase::InstallQueued => return "Préparation de l’installation du module Ansible…",
+            Phase::Installing => {
+                return match state.step {
+                    Some(Step::Download) => "Téléchargement du module Ansible…",
+                    Some(Step::Prepare) => "Vérification des dépendances du module Ansible…",
+                    Some(Step::Apply) => "Installation du module Ansible…",
+                    _ => "Vérification du paquet Ansible…",
+                }
+            }
+            Phase::Installed => return "Le module Ansible est installé.",
+            Phase::Unavailable => return "Le module Ansible est introuvable dans le dépôt APT signé de PXE Tools.",
+            Phase::Failed if matches!(state.step, None | Some(Step::Verify)) => {
+                return "Impossible de préparer l’installation du module Ansible.";
+            }
+            _ => {}
+        }
+    }
     match state.phase {
         Phase::Idle => "Recherchez les nouvelles versions pour cette instance.",
         Phase::Queued | Phase::Checking => "Recherche des mises à jour…",
@@ -189,8 +431,8 @@ fn message(state: &State) -> &'static str {
             Some(Step::Apply) => "Installation des paquets…",
             _ => "Vérification de la version à installer…",
         },
-        Phase::Available => "Une mise à jour est disponible.",
-        Phase::UpToDate => "PXE Tools est à jour.",
+        Phase::Available => "Une mise à jour est disponible pour PXE Tools ou ses modules.",
+        Phase::UpToDate => "PXE Tools et les modules installés sont à jour.",
         Phase::Installed => "Mise à jour terminée.",
         Phase::Busy => "Des tâches PXE sont en cours. Réessayez lorsqu’elles sont terminées.",
         Phase::Changed => "La version proposée a changé. Vérifiez-la avant de l’installer.",
@@ -209,78 +451,98 @@ fn message(state: &State) -> &'static str {
     }
 }
 
-fn page(state: &State) -> Result<Reply, ErrorBox> {
+fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     let phase = serde_json::to_string(&state.phase)?;
     let pending = state.phase.pending();
     let disabled = if pending { " disabled" } else { "" };
     let installed = installed_versions(state);
+    let available = !state.install_module && !state.candidates.is_empty();
+    let automatic = automatic_check(db)?;
     let mut html = format!(
-        r#"<section class="panel update-center" aria-labelledby="update-heading" data-update-phase="{}">
+        r#"<div class="update-layout" data-update-phase="{}"><section class="panel update-center" aria-labelledby="update-heading">
 <header class="update-status">
-<div class="update-header"><h2 id="update-heading">PXE Tools</h2><a data-update-notes href=""#,
+<div class="update-header"><h2 id="update-heading">État des paquets</h2>
+<a class="update-link" data-update-notes href=""#,
         phase.trim_matches('"'),
     );
     escape(&mut html, &release_notes(state, &installed));
-    write!(
-        html,
-        r#"">Notes de version</a></div>
-<p class="update-message" id="update-message" data-update-message role="status">{}</p>
-<div class="update-progress" data-update-activity{}>
-<ol class="update-stages" aria-label="Étapes de la mise à jour" data-update-stages{}>"#,
-        message(state),
-        if pending { "" } else { " hidden" },
-        if stage(state).is_some() {
-            ""
-        } else {
-            " hidden"
-        },
-    )?;
-    for (number, label) in [
-        (1, "Vérification"),
-        (2, "Téléchargement"),
-        (3, "Installation"),
-    ] {
-        let current = match stage(state) {
-            Some(active) if active == number => r#" aria-current="step""#,
-            Some(active) if active > number => r#" data-done="true""#,
-            _ => "",
-        };
-        write!(html, "<li{current}>{label}</li>")?;
-    }
     let percent = progress(state);
     write!(
         html,
-        r#"</ol>
+        r#"">{notes_icon}Notes de version</a></div>
+<div class="update-state">
+<p class="update-message" id="update-message" data-update-message role="status">{}</p>
+<span class="update-percent" aria-hidden="true" data-update-percent>{}</span>
+</div>
+<div class="update-progress" data-update-activity{}>
 <div class="update-progress-row">
 <progress id="update-progress" max="100" aria-labelledby="update-message" data-update-progress"#,
+        message(state),
+        percent
+            .map(|value| format!("{value} %"))
+            .unwrap_or_default(),
+        if pending { "" } else { " hidden" },
+        notes_icon = ui::icon(
+            "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M8 13h8 M8 17h8"
+        ),
     )?;
     if let Some(percent) = percent {
         write!(html, r#" value="{percent}""#)?;
     }
+    html.push_str("></progress></div></div></header>");
+    let blockers = blocking_activities(db, state)?;
     write!(
         html,
-        r#"></progress><span class="update-percent" aria-hidden="true" data-update-percent>{}</span>
-</div></div>
-</header>
-<dl class="update-packages">"#,
-        percent
-            .map(|percent| format!("{percent} %"))
-            .unwrap_or_default(),
+        r#"<section class="update-blockers" data-update-blockers aria-labelledby="update-blockers-heading"{}>
+<h3 id="update-blockers-heading">Blocages à la dernière tentative</h3>
+<p class="update-blockers-empty" data-update-blockers-empty{}>Aucun détail n’a été enregistré. <a href="/activity">Consulter l’activité</a></p>
+<ul role="list" data-update-blockers-list{}>"#,
+        if blocked(state) { "" } else { " hidden" },
+        if blockers.is_empty() { "" } else { " hidden" },
+        if blockers.is_empty() { " hidden" } else { "" },
     )?;
+    for blocker in blockers {
+        html.push_str(r#"<li><a href=""#);
+        escape(&mut html, &blocker.href);
+        html.push_str(r#"">"#);
+        escape(&mut html, &blocker.title);
+        html.push_str("</a>");
+        if let Some(detail) = blocker.detail {
+            html.push_str("<span>");
+            escape(&mut html, &detail);
+            html.push_str("</span>");
+        }
+        html.push_str("</li>");
+    }
+    html.push_str(r#"</ul></section><dl class="update-packages">"#);
     for (package, label) in PACKAGES {
         let installed = installed.get(package);
         let available = state.candidates.get(package);
-        let hidden = if package != "pxe-tools" && installed.is_none() && available.is_none() {
+        let hidden = if package == apt_updates::ANSIBLE
+            && !state.install_module
+            && installed.is_none()
+            && available.is_none()
+        {
             " hidden"
         } else {
             ""
         };
         write!(
             html,
-            r#"<div class="update-package" data-update-package="{package}"{hidden}><dt>{label}</dt>
-<dd><div><span>Version installée</span> <strong data-update-installed>"#
+            r#"<div class="update-package" data-update-package="{package}"{hidden}><dt><span>{label}</span>"#
         )?;
-        escape(&mut html, installed.map_or("À vérifier", String::as_str));
+        if package == apt_updates::ANSIBLE {
+            write!(
+                html,
+                r#"<a class="update-link" href="{}">Paramètres du module</a>"#,
+                super::ansible_settings::ROUTE,
+            )?;
+        }
+        html.push_str(
+            r#"</dt><dd><div><span>Version installée</span> <strong data-update-installed>"#,
+        );
+        let fallback = if package == "pxe-tools" { "À vérifier" } else { "—" };
+        escape(&mut html, installed.map_or(fallback, String::as_str));
         html.push_str(
             r#"</strong></div><div><span>Version disponible</span> <strong data-update-candidate>"#,
         );
@@ -289,31 +551,22 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
     }
     write!(
         html,
-        r#"</dl>
+        r##"</dl>
 <footer class="update-actions">
 <form method="post" action="{ROUTE}" data-update-action="check">
 <input type="hidden" name="action" value="check"><button class="button--quiet"{disabled}>Vérifier les mises à jour</button></form>
-<form method="post" action="{ROUTE}" data-update-action="install"{}>
-<input type="hidden" name="action" value="install"><input type="hidden" name="plan" value=""#,
-        if state.candidates.is_empty() {
-            " hidden"
-        } else {
-            ""
-        },
-    )?;
-    escape(&mut html, &serde_json::to_string(&state.candidates)?);
-    write!(
-        html,
-        r#""><button{disabled}>Installer la mise à jour</button></form>
-</footer>
-<details class="update-diagnostic" data-update-diagnostic{}>
-<summary>Consulter le journal sur le serveur</summary>
-<pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details>"#,
+<a class="button" href="#update-review" data-update-review-open{review_hidden}>Voir la mise à jour</a>
+{preferences}</footer>
+<div class="update-diagnostic" data-update-diagnostic{}>
+<details><summary>Consulter le journal sur le serveur</summary>
+<pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details></div>"##,
         if matches!(state.phase, Phase::Failed | Phase::RebootFailed) {
             ""
         } else {
             " hidden"
         },
+        review_hidden = if available { "" } else { " hidden" },
+        preferences = update_preferences(automatic),
     )?;
     write!(
         html,
@@ -334,5 +587,169 @@ fn page(state: &State) -> Result<Reply, ErrorBox> {
         )?;
     }
     html.push_str("</section>");
+    system_section(&mut html, &state.system)?;
+    review(&mut html, state, &installed, available, disabled, automatic)?;
+    html.push_str("</div>");
     Ok(ui::page(ui::ConsoleSection::Updates, "Mises à jour", &html))
+}
+
+fn update_preferences(automatic: bool) -> String {
+    let action = if automatic { "auto-disable" } else { "auto-enable" };
+    format!(
+        r#"<form class="update-preferences" method="post" action="{ROUTE}" data-update-preferences>
+<button class="update-switch" type="submit" role="switch" aria-checked="{automatic}" name="action" value="{action}"><span aria-hidden="true"></span>Vérifier automatiquement les mises à jour</button>
+<p class="update-preference-feedback" role="status"></p></form>"#,
+    )
+}
+
+fn review(
+    html: &mut String,
+    state: &State,
+    installed: &BTreeMap<String, String>,
+    available: bool,
+    disabled: &str,
+    automatic: bool,
+) -> Result<(), ErrorBox> {
+    let changes: Vec<_> = PACKAGES.into_iter()
+        .filter(|(package, _)| available && state.candidates.contains_key(*package))
+        .collect();
+    let (primary, _) = changes.first().copied().unwrap_or(PACKAGES[0]);
+    let title = if primary == apt_updates::ANSIBLE {
+        "Mise à jour du module Ansible"
+    } else {
+        "Mise à jour de PXE Tools"
+    };
+
+    write!(html, r##"<dialog id="update-review" class="update-review" aria-labelledby="update-review-title">
+<header class="update-review-header">
+<h2 id="update-review-title" tabindex="-1" autofocus>{title}</h2>
+<div class="update-review-tools">
+<span class="update-review-installed" title="Version installée" data-update-review-installed>"##)?;
+    escape(html, installed.get(primary).map_or("—", String::as_str));
+    write!(html, r##"</span>
+<a class="button button--quiet update-review-close" href="#update-heading" data-update-review-close aria-label="Fermer">{}</a>
+</div></header>
+<div class="update-review-body">
+<div class="update-review-available">{}
+<span>Nouvelle version disponible</span><strong data-update-review-candidate>"##,
+        ui::icon("M6 6l12 12M18 6L6 18"),
+        ui::icon("M12 3v12m-5-5 5 5 5-5 M4 16v4h16v-4"),
+    )?;
+    escape(html, state.candidates.get(primary).map_or("—", String::as_str));
+    write!(html, r#"</strong></div>
+<div class="update-review-summary">
+<p>La console peut être momentanément indisponible pendant l’installation.</p>
+<dl class="update-review-versions" data-update-review-list{}>"#,
+        if changes.len() > 1 { "" } else { " hidden" },
+    )?;
+    for (package, label) in changes.into_iter().skip(1) {
+        write!(html, "<div><dt>{label}</dt><dd><span>Installée</span><strong>")?;
+        escape(html, installed.get(package).map_or("—", String::as_str));
+        html.push_str("</strong></dd><dd><span>Disponible</span><strong>");
+        escape(html, &state.candidates[package]);
+        html.push_str("</strong></dd></div>");
+    }
+    write!(html, r#"</dl></div><div class="update-review-info">{}<p>Avant l’installation, consultez les <a data-update-notes href=""#,
+        ui::icon("M12 11v5 M12 8h.01 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0"),
+    )?;
+    escape(html, &release_notes(state, installed));
+    write!(html, r##"">notes de version</a>.</p></div>
+{}
+</div><footer class="update-review-actions">
+<a class="button button--quiet" href="#update-heading" data-update-review-close>Annuler</a>
+<form method="post" action="{ROUTE}" data-update-action="install"{}>
+<input type="hidden" name="action" value="install"><input type="hidden" name="plan" value=""##,
+        update_preferences(automatic),
+        if available { "" } else { " hidden" },
+    )?;
+    escape(html, &serde_json::to_string(&state.candidates)?);
+    write!(html, r#""><button{disabled}>Installer la mise à jour</button></form></footer></dialog>"#)?;
+    Ok(())
+}
+
+fn system_section(html: &mut String, system: &SystemUpdates) -> std::fmt::Result {
+    html.push_str(r#"<section class="panel update-system" aria-labelledby="update-system-title">
+<header class="update-header"><h2 id="update-system-title">Système du serveur</h2>
+<span class="update-system-version" data-update-system-name>"#);
+    escape(html, &system.name);
+    write!(html, r#"</span></header>
+<div class="update-system-release" data-update-system-release{}>
+<strong data-update-debian-version>"#,
+        if system.debian_available.is_some() { "" } else { " hidden" },
+    )?;
+    if let Some(version) = &system.debian_available {
+        html.push_str("Debian ");
+        escape(html, version);
+        html.push_str(" est disponible");
+    }
+    html.push_str(r#"</strong><a class="update-link" href="https://www.debian.org/releases/stable/">Notes de Debian</a></div>
+<p class="update-system-status" data-update-system-status role="status">"#);
+    match system.packages.as_deref() {
+        None if system.name.is_empty() => html.push_str("Vérifiez les mises à jour pour consulter les paquets du serveur."),
+        None => html.push_str("Impossible de lire les mises à jour système dans les index APT locaux."),
+        Some([]) => html.push_str("Aucune mise à jour système dans les index APT locaux."),
+        Some([_]) => html.push_str("1 paquet système peut être mis à jour."),
+        Some(packages) => write!(html, "{} paquets système peuvent être mis à jour.", packages.len())?,
+    }
+    write!(html, r#"</p><details class="update-system-details" data-update-system-details{}>
+<summary>Afficher les paquets</summary>
+<div class="update-system-table"><table aria-label="Mises à jour système"><thead>
+<tr><th scope="col">Paquet</th><th scope="col">Installée</th><th scope="col">Disponible</th></tr>
+</thead><tbody data-update-system-packages>"#,
+        if system.packages.as_ref().is_some_and(|packages| !packages.is_empty()) { "" } else { " hidden" },
+    )?;
+    for package in system.packages.iter().flatten() {
+        html.push_str(r#"<tr><th scope="row">"#);
+        escape(html, &package.name);
+        html.push_str("</th><td>");
+        escape(html, &package.installed);
+        html.push_str("</td><td>");
+        escape(html, &package.candidate);
+        html.push_str("</td></tr>");
+    }
+    html.push_str(r#"</tbody></table></div></details>
+<p class="update-system-help">Les paquets système sont affichés d’après les index APT locaux. Leur installation se fait depuis le gestionnaire de paquets du serveur.</p>
+</section>"#);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apt_updates::BlockerRef;
+
+    #[test]
+    fn apt_update_explains_a_dhcp_only_inventory_blocker() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO machines(id,mac,status) VALUES(2,'02:00:00:00:00:33','inventorying');
+             INSERT INTO init_jobs(id,job_type,status) VALUES(8,'bootstrap:refresh_catalog_v2','running');",
+        ).unwrap();
+        let mut state: State = serde_json::from_str(r#"{"phase":"busy"}"#).unwrap();
+        assert!(blocking_activities(&db, &state).unwrap().is_empty());
+        state.blockers = vec![
+            BlockerRef {
+                source: "init_jobs".to_owned(),
+                id: 8,
+            },
+            BlockerRef {
+                source: "machines".to_owned(),
+                id: 2,
+            },
+        ];
+        let entries = blocking_activities(&db, &state).unwrap();
+        assert_eq!(entries[0].href, "/jobs/8");
+        assert_eq!(entries[0].title, "Mise à jour de la liste des systèmes #8");
+        assert_eq!(entries[1].href, "/admin/inventaire/2");
+        assert_eq!(entries[1].title, "Inventaire #2 · 02:00:00:00:00:33");
+        assert!(entries[1]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("démarrage du client de découverte"));
+        state.phase = Phase::Available;
+        assert!(blocking_activities(&db, &state).unwrap().is_empty());
+    }
 }

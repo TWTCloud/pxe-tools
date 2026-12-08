@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::pxe::{log_event, machine_for_mac, menu_label, normalize_mac, parse_subnet};
+use crate::pxe::{
+    log_event, machine_for_mac, menu_label, normalize_mac, parse_subnet, set_machine_status,
+};
 use crate::{header, linux_install, response, setting, HttpResponse, TEXT};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -126,6 +128,9 @@ pub fn serve(
         _ => "discovery",
     };
     let boot = if let (Some(id), Some(mac)) = (id, mac.as_deref()) {
+        if menu == "discovery" && machine.as_ref().is_some_and(|m| m.status == "unknown") {
+            set_machine_status(&tx, id, "unknown", "inventorying")?;
+        }
         let action = tx.query_row(
             "SELECT id, type FROM actions WHERE machine_id = ? AND status IN ('pending','running')
              ORDER BY id DESC LIMIT 1",
@@ -217,6 +222,16 @@ pub fn serve(
             .and_then(|m| normalize_mac(&m.mac))
             .unwrap_or_default();
         let distro = machine.and_then(machine_codename).unwrap_or(default_distro);
+        let install_image = machine
+            .filter(|_| selected == "install")
+            .and_then(|machine| {
+                let config: Value = serde_json::from_str(machine.config.as_deref()?).ok()?;
+                config["version_full"].as_str()
+                    .filter(|version| version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        && crate::images::safe_netboot_component(version))
+                    .map(|version| format!("debian/{version}"))
+            })
+            .unwrap_or_else(|| distro.to_owned());
         template
             .replace("\\$", "$")
             .replace(
@@ -232,6 +247,7 @@ pub fn serve(
             .replace("$hostname", hostname)
             .replace("$default_distro", default_distro)
             .replace("$distro", distro)
+            .replace("$install_image", &install_image)
             .replace("$default_arch", arch)
             .replace("$proto", proto)
             .replace(
@@ -323,7 +339,7 @@ fn codename(raw: &str) -> Option<&'static str> {
 fn machine_codename(machine: &Machine) -> Option<&'static str> {
     let config: Value =
         serde_json::from_str(machine.config.as_deref().unwrap_or_default()).unwrap_or_default();
-    let name = machine.codename.as_deref().or(config["codename"].as_str());
+    let name = config["codename"].as_str().filter(|name| !name.trim().is_empty()).or(machine.codename.as_deref());
     name.and_then(|name| codename(&name.trim().to_ascii_lowercase()))
         .or_else(
             || match config["version_full"].as_str()?.split('.').next()? {
@@ -354,4 +370,41 @@ fn arp_mac(peer: Ipv4Addr) -> Option<String> {
 
 fn reply(status: u16, body: impl Into<String>) -> HttpResponse {
     response(status, TEXT, body).with_header(header("Cache-Control", "no-store"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dhcp_observation_does_not_start_inventory_but_serving_discovery_does() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO settings(key,value) VALUES
+             ('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1');",
+        )
+        .unwrap();
+        let mac = "02:00:00:00:00:33";
+        let client = Ipv4Addr::new(192, 0, 2, 22);
+        crate::pxe::boot_events::dhcp(&mut db, &Default::default(), mac, Some(client), true)
+            .unwrap();
+        let status = |db: &Connection| {
+            db.query_row("SELECT status FROM machines WHERE mac=?1", [mac], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(status(&db), "unknown");
+
+        serve(&mut db, Some(client.into()), mac, "amd64", None).unwrap();
+        assert_eq!(status(&db), "inventorying");
+        let menu: String = db
+            .query_row("SELECT default_menu FROM boot_sessions", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(menu, "discovery");
+    }
 }

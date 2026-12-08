@@ -1,5 +1,10 @@
 # Publication APT par Worker
 
+Avant chaque publication, ouvrir la console de la version candidate et contrôler
+visuellement les écrans concernés sur ordinateur et sur mobile, en thèmes clair
+et sombre. Vérifier aussi les états qui modifient la mise en page, comme un
+téléchargement en cours, un message d’erreur ou une confirmation ouverte.
+
 Pour chaque version APT, ajouter les notes du socle et du module Ansible
 dans `packaging/changelogs/`, au format Debian et sous le nom
 `PAQUET_VERSION_changelog`. Le premier en-tête donne le nom et la version
@@ -31,12 +36,35 @@ Le dépôt prévu est `https://packages.pxetools.com/apt/`, avec la clé publiqu
 plateforme dont le parcours a été validé ; MySQL et MariaDB ne sont pas pris en
 charge par le paquet natif.
 
-Le paquet est construit sur main protégée après les tests applicatifs. La
-release GitHub et `release-manifest.json` identifient le commit, le run et le
-SHA-256 du paquet approuvé. Le workflow compare les octets à l'artefact de ce
-run, puis signe un index APT valable sept jours avec la sous-clé de production.
-Quand l'artefact de construction a expiré, le renouvellement exige une preuve
-signée correspondante dans le dépôt précédemment publié.
+### Publication des artefacts qualifiés sur la PR
+
+1. Préparer la version et les changelogs dans une PR du dépôt vers `main`.
+   Attendre le succès des workflows candidats APT et Docker pour le SHA exact.
+   Noter leurs identifiants de run et vérifier visuellement cette version.
+2. Garder la branche à jour avec `main`, puis utiliser la fusion avec commit de
+   merge pour conserver le SHA testé. Créer le tag de version sur ce SHA,
+   qui est le deuxième parent du commit de fusion. La publication vérifie que
+   la PR est fusionnée dans l’historique de `main` protégée et que son arbre
+   Git est strictement identique à celui de la version testée.
+3. Télécharger l’artefact `pxe-debian-package` du run APT réussi et joindre
+   ses paquets à la release GitHub. Dans `release-manifest.json`, renseigner
+   `source_commit`, `build_run_id`, le numéro de PR dans `candidate_pr`
+   (entier JSON) et les SHA-256 des paquets. Faire valider le manifeste sur
+   `main`, puis lancer `apt-release-prepare.yml` sur cette branche.
+
+La publication vérifie les métadonnées du run GitHub, le succès des tests,
+le tag, les métadonnées Debian et les SHA-256. Elle compare les octets des
+paquets GitHub à l’artefact immuable du run, puis signe un index valable sept
+jours. Le run doit avoir réussi à sa première tentative. Les artefacts de PR
+sont disponibles trois jours. Une fois publié, le dépôt signé fournit la
+preuve nécessaire au renouvellement si l’artefact a expiré.
+
+Une fusion squash, une différence de contenu ou un candidat indisponible
+impose le circuit de construction sur `main` protégée. Déclencher
+`apt-package-candidate.yml` sur `main` et omettre `candidate_pr` dans le
+manifeste. Le contrôle applicatif post-fusion réutilise la preuve APT du
+candidat quand il retrouve cette fusion exacte et le run réussi. Dans les
+autres cas, il exécute la suite sur le commit intégré.
 
 Le manifeste peut aussi approuver le module facultatif `pxe-tools-ansible` en
 ajoutant ensemble `ansible_version`, `ansible_package_asset` et
@@ -90,7 +118,7 @@ s'applique aussi à chaque futur paquet, et le nombre d'assets conservés est
 limité par l'offre Cloudflare.
 
 La release GitHub accepte au maximum 1 000 assets et chaque snapshot est limité
-à 512 Mio (archive et contenu extrait) par le vérificateur. Le workflow bloque
+à 1 Gio (archive et contenu extrait) par le vérificateur. Le workflow bloque
 à 950 assets. Avant ce seuil, créer une nouvelle release publique nommée
 `apt-snapshots-<identifiant>`, y copier le dernier asset de snapshot **exact**,
 vérifier son SHA-256 et sa correspondance avec `InRelease` public, puis modifier
@@ -114,13 +142,17 @@ snapshot public avant toute nouvelle publication.
 
 ## Publication Docker
 
-Le workflow manuel `docker-release.yml` construit les images amd64 et arm64
-sur des runners natifs à partir du tag approuvé. Il vérifie le démarrage et la
-génération des chargeurs PXE, puis rapproche les versions installées des
-index de sources Debian authentifiés. Les offres de sources correspondant
-aux empreintes des images testées sont attachées à la release GitHub avant
-l'envoi au registre. Les archives de sources et de reliage des outils
-statiques font l'objet du même contrôle que pour APT.
+Le workflow `docker-release.yml` construit et teste les images amd64 et arm64
+sur des runners natifs. Il vérifie le démarrage et la génération des chargeurs
+PXE, puis rapproche les versions installées des index de sources Debian
+authentifiés. Pour publier les images qualifiées sur la PR, déclencher sur
+`main` avec le tag et les deux paramètres `candidate_pr` et `candidate_run`.
+Le workflow vérifie le run et la fusion, récupère les deux images déjà
+testées et compare leur identité aux offres de sources jointes à la release.
+Si un candidat doit être reconstruit, déclencher le workflow avec le seul
+tag approuvé pour construire et tester avant publication. Les archives de
+sources et de reliage des outils statiques font l’objet du même contrôle
+que pour APT.
 
 Le registre prévu pour la version publique est
 `ghcr.io/twtcloud/pxe-tools`. Une publication crée un index

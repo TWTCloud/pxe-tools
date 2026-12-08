@@ -358,7 +358,7 @@ class Lifecycle:
         return True
 
     @staticmethod
-    def busy(connection):
+    def blockers(connection, limit=10):
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not tables:
             return []  # Deliberately unconfigured empty SQLite fixture.
@@ -368,10 +368,15 @@ class Lifecycle:
             # schema is not silently interpreted as an idle instance.
             if table not in tables:
                 raise RuntimeError('cannot establish quiescence with this database schema')
-            row = connection.execute(f'SELECT id FROM {table} WHERE {predicate} LIMIT 1').fetchone()
-            if row:
-                result.append(table + ' id=' + str(row[0]))
+            rows = connection.execute(
+                f'SELECT id FROM {table} WHERE {predicate} ORDER BY id LIMIT ?', (limit,),
+            )
+            result.extend({'source': table, 'id': ident} for ident, in rows)
         return result
+
+    @classmethod
+    def busy(cls, connection):
+        return [f"{entry['source']} id={entry['id']}" for entry in cls.blockers(connection, limit=1)]
 
     def stop(self, state, frozen):
         if frozen:

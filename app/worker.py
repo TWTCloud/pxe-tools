@@ -36,7 +36,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Callable, Optional
 from database_selection import select_database
 from image_delete import (cleanup_committed, components as image_delete_components,
@@ -2170,7 +2170,33 @@ def publish_ansible_runtime_status() -> None:
             state = 'ready'
         except RuntimeError:
             state = 'unavailable'
-    db_set_setting('ansible_runtime_status', json.dumps({'state':state, 'checked_at':int(time.time())}))
+    status = {'state': state, 'checked_at': int(time.time())}
+    scope = [db_setting(key, '') for key in (
+        'ansible_repo_url', 'ansible_repo_branch', 'ansible_repo_profile', 'ansible_playbooks_dir'
+    )]
+    if scope[2].strip():
+        status['profile_fingerprint'] = hashlib.sha256('\0'.join(scope).encode()).hexdigest()
+        try:
+            _verify_repository_remote()
+            profile = _repository_profile(scope[2].strip())
+            status['playbooks'] = sorted(profile['playbooks'])
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+    db_set_setting('ansible_runtime_status', json.dumps(status))
+    candidate = {}
+    if (scope[2].strip() and db_setting("ansible_approved_sources") == "on"
+            and "playbooks" in status):
+        try:
+            candidate = _repository_scope_module().approved_sources(WORKDIR, scope[2].strip())
+            from ansible_approved_sources import MAX_RECEIPT_BYTES
+            if len(json.dumps(candidate, ensure_ascii=False).encode()) > MAX_RECEIPT_BYTES:
+                candidate = {}
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+    if candidate:
+        candidate.update(profile_fingerprint=status["profile_fingerprint"], checked_at=status["checked_at"])
+    if candidate or db_setting("ansible_approved_candidate"):
+        db_set_setting("ansible_approved_candidate", json.dumps(candidate, ensure_ascii=False) if candidate else "")
 
 
 def ansible_needs_vault(job: dict) -> bool:
@@ -2869,6 +2895,22 @@ def run_playbook(job: dict) -> None:
         append_install_log(install_id, "[worker] Hostname manquant, abort.\n")
         return
 
+    from ansible_approved_sources import approved_workspace, materialize
+    try:
+        with db_connect() as db:
+            approved = approved_workspace(db, job, config, role)
+    except (OSError, ValueError, RecursionError, sqlite3.Error):
+        append_install_log(install_id, "[worker] Reçu des sources Ansible refusé ou indisponible.\n")
+        update_install(install_id, ansible_status="failed")
+        return
+
+    if approved is not None:
+        inventory = os.environ.get("ANSIBLE_INVENTORY", "")
+        if not os.path.isabs(inventory) or not os.path.isfile(inventory):
+            append_install_log(install_id, "[worker] Un inventaire Ansible explicite est requis pour les sources approuvées.\n")
+            update_install(install_id, ansible_status="failed")
+            return
+
     try:
         ansible_executable, ansible_uid, ansible_gid, ansible_options = resolve_ansible_runtime()
     except RuntimeError as error:
@@ -2879,28 +2921,32 @@ def run_playbook(job: dict) -> None:
 
     update_install(install_id, ansible_status="running", started_at=now())
 
-    # Le rôle peut avoir été ajouté au dépôt depuis la dernière installation.
-    # On synchronise avant de vérifier la présence du playbook.
-    if not ensure_ansible_repository_current(lambda msg: append_install_log(install_id, msg)):
-        append_install_log(install_id, "[worker] Actualisation du dépôt Ansible impossible.\n")
-        update_install(install_id, ansible_status="failed")
-        update_machine_status(job["machine_id"], "failed")
-        return
+    if approved is None:
+        # Le rôle peut avoir été ajouté au dépôt depuis la dernière installation.
+        # On synchronise avant de vérifier la présence du playbook.
+        if not ensure_ansible_repository_current(lambda msg: append_install_log(install_id, msg)):
+            append_install_log(install_id, "[worker] Actualisation du dépôt Ansible impossible.\n")
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
 
-    try:
-        playbook = _repository_playbook(role)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        append_install_log(install_id, f"[worker] Profil de provisionnement refusé : {error}\n")
-        update_install(install_id, ansible_status="failed")
-        update_machine_status(job["machine_id"], "failed")
-        return
-    full_path = os.path.join(WORKDIR, playbook)
-    if not os.path.isfile(full_path):
-        msg = f"[worker] Playbook non trouvé : {full_path}\n"
-        append_install_log(install_id, msg)
-        update_install(install_id, ansible_status="failed")
-        update_machine_status(job["machine_id"], "failed")
-        return
+        try:
+            playbook = _repository_playbook(role)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            append_install_log(install_id, f"[worker] Profil de provisionnement refusé : {error}\n")
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
+        full_path = os.path.join(WORKDIR, playbook)
+        if not os.path.isfile(full_path):
+            msg = f"[worker] Playbook non trouvé : {full_path}\n"
+            append_install_log(install_id, msg)
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
+
+    else:
+        playbook = approved[0]
 
     if action_id and action_token and mac:
         append_install_log(
@@ -2967,8 +3013,6 @@ def run_playbook(job: dict) -> None:
             install_id, action_id,
         )
 
-    append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={WORKDIR}\n\n")
-
     # Rendu postboot.sh + service pour cette action (idempotent).
     # POURQUOI ici aussi : le rendu primaire est fait par Worker_CTRL à la
     # création de l'action (preseed/late_command wget /postboot/{action_id}/).
@@ -2979,12 +3023,38 @@ def run_playbook(job: dict) -> None:
         if pxe_ip_setting:
             render_postboot_for_action(int(action_id), str(action_token), str(mac), pxe_ip_setting)
 
+    if approved is not None:
+        try:
+            with db_connect() as db:
+                current = approved_workspace(db, job, config, role, install_status="running")
+            if current != approved:
+                raise ValueError("Approved source changed")
+        except (OSError, ValueError, RecursionError, sqlite3.Error):
+            append_install_log(install_id, "[worker] Reçu des sources Ansible refusé avant lancement.\n")
+            update_install(install_id, ansible_status="failed")
+            return
+
     try:
-        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+        workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
+                     else nullcontext((WORKDIR, playbook)))
+        with workspace as (execution_dir, selected_playbook), \
+                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+            execution_env = ansible_subprocess_env(vault_path)
+            if approved is not None:
+                # The inventory is deployment configuration. Do not inherit
+                # repository paths, plug-in paths or a mutable Ansible config.
+                execution_env = {key: value for key, value in execution_env.items()
+                                 if not key.startswith('ANSIBLE_') or key in {
+                                     'ANSIBLE_INVENTORY', 'ANSIBLE_HOST_KEY_CHECKING',
+                                     'ANSIBLE_VAULT_PASSWORD_FILE'}}
+                execution_env.update(ANSIBLE_CONFIG=os.path.join(execution_dir, ".pxe-ansible.cfg"),
+                                     ANSIBLE_ROLES_PATH=os.path.join(execution_dir, 'roles'))
+            append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
+            cmd[1] = selected_playbook
             proc = subprocess.Popen(
                 cmd,
-                cwd=WORKDIR,
-                env=ansible_subprocess_env(vault_path),
+                cwd=execution_dir,
+                env=execution_env,
                 pass_fds=(vault_fd,),
                 **ansible_options,
                 stdout=subprocess.PIPE,

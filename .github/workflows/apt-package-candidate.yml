@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/apt-package-candidate.yml
+      - .github/workflows/application-ci.yml
+      - packaging/ci/verify_candidate.py
       - packaging/ci/release-version.txt
       - packaging/ci/collect-rust-notices.py
       - packaging/changelogs/**
@@ -15,7 +17,13 @@ permissions:
 
 jobs:
   application-behavior:
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/application-ci.yml
+    with:
+      source: ${{ github.event.pull_request.head.sha || github.sha }}
 
   ansible:
     if: >-
@@ -90,15 +98,20 @@ jobs:
           binary=rust/target/release/pxe-tools-rust
           strip "$binary"
           rustup run 1.96.0 python3 packaging/ci/collect-rust-notices.py "$RUNNER_TEMP/rust-notices"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64-posix
+          helper="$RUNNER_TEMP/pxe-winpe.exe"
+          bash tools/windows-pxe/build.sh "$helper"
           package="$RUNNER_TEMP/package/pxe-tools_${asset_version}_$ARCH.deb"
           python3 packaging/native/build-apt-package-candidate.py "$package" --version "$version" --architecture "$ARCH" \
-            --rust-binary "$binary" --rust-notices "$RUNNER_TEMP/rust-notices" --maintainer 'PXE Tools <security@pxetools.com>'
+            --rust-binary "$binary" --rust-notices "$RUNNER_TEMP/rust-notices" --windows-helper "$helper" --maintainer 'PXE Tools <security@pxetools.com>'
           [[ "$(dpkg-deb --field "$package" Package)" == pxe-tools ]]
           [[ "$(dpkg-deb --field "$package" Version)" == "$version" ]]
           [[ "$(dpkg-deb --field "$package" Architecture)" == "$ARCH" ]]
           [[ "$(stat -c %s "$package")" -le 26214400 ]]
           dpkg-deb --contents "$package" > "$RUNNER_TEMP/package-content.txt"
           awk '$NF == "./usr/lib/pxe-tools/pxe-tools-rust" && $1 == "-rwxr-xr-x" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
+          awk '$NF == "./usr/lib/pxe-tools/static-bin/pxe-winpe.exe" && $1 == "-rw-r--r--" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
           stat -c 'Rust .deb: %s bytes' "$package"
           {
             echo "PXE_GUIDED_DEB=$package"
@@ -137,6 +150,16 @@ jobs:
           pattern: pxe-apt-*
           path: ${{ runner.temp }}/package
           merge-multiple: true
+      - name: Verify pull request candidate
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: |
+          set -euo pipefail
+          bash packaging/ci/verify-clean-checkout.sh "$SOURCE"
+          jq -er --arg repo "$GITHUB_REPOSITORY" --arg source "$SOURCE" '
+            select(.pull_request.base.ref == "main" and .pull_request.base.repo.full_name == $repo
+              and .pull_request.head.repo.full_name == $repo and .pull_request.head.sha == $source)
+            | .number | select(type == "number" and . > 0)
+          ' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/package/pull-request.txt"
       - name: Assemble the verified packages and the optional Ansible module
         run: |
           set -euo pipefail

@@ -15,20 +15,42 @@
     }
   }
 
-  const field = document.getElementById('setup-command');
+  const command = document.getElementById('setup-command');
   const button = document.getElementById('copy-setup-command');
   const feedback = document.getElementById('setup-command-feedback');
-  if (!field || !button || !feedback) return;
+  if (!command || !button || !feedback) return;
 
+  let attempt = 0;
+  let resetTimer;
   button.addEventListener('click', async () => {
+    const currentAttempt = ++attempt;
+    clearTimeout(resetTimer);
+    feedback.textContent = '';
+    delete feedback.dataset.error;
+
     try {
-      await navigator.clipboard.writeText(field.value);
-      feedback.textContent = 'Commande copiée.';
+      await navigator.clipboard.writeText(command.textContent);
     } catch {
-      field.focus();
-      field.select();
-      feedback.textContent = 'Commande sélectionnée. Vous pouvez la copier.';
+      if (currentAttempt !== attempt) return;
+      delete button.dataset.copied;
+      const selection = window.getSelection();
+      if (selection) {
+        const range = document.createRange();
+        range.selectNodeContents(command);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      feedback.dataset.error = 'true';
+      feedback.textContent = 'Copie automatique indisponible. Copiez la commande manuellement.';
+      return;
     }
+    if (currentAttempt !== attempt) return;
+    button.dataset.copied = 'true';
+    feedback.textContent = 'Commande copiée.';
+    resetTimer = setTimeout(() => {
+      delete button.dataset.copied;
+      feedback.textContent = '';
+    }, 2500);
   });
   button.hidden = false;
 })();

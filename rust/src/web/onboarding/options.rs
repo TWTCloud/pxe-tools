@@ -14,7 +14,7 @@ use crate::{
 use hyper::StatusCode;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, env, fmt::Write};
+use std::{collections::HashMap, fmt::Write};
 
 pub(super) const ROUTE: &str = "/init/options";
 
@@ -93,6 +93,15 @@ impl Options {
         &self,
         db: &Connection,
     ) -> Result<Option<(StatusCode, &'static str)>, ErrorBox> {
+        if self.ansible
+            && !crate::apt_updates::enabled()
+            && !ansible_settings::module_available(db)?
+        {
+            return Ok(Some((
+                StatusCode::CONFLICT,
+                "Préparez l’environnement Ansible avant d’activer le module.",
+            )));
+        }
         if iso_storage::validate(&self.directory).is_err() {
             return Ok(Some((
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -166,16 +175,24 @@ pub(super) fn page(
     html.push_str(r#"<div class="wizard-grid"><fieldset class="form-stack"><legend>Stockage des ISO</legend>
 <p>Vous pourrez télécharger ou importer vos systèmes depuis Images PXE une fois la console ouverte.</p>"#);
     images::storage_field(&mut html, &options.directory)?;
-    write!(
-        html,
-        r#"</fieldset><fieldset class="form-stack"><legend>Ansible et Git</legend>
-<label class="check-label"><input type="checkbox" name="ansible" value="on"{}> Activer le module Ansible</label>"#,
-        if options.ansible { " checked" } else { "" }
-    )?;
-    match (ansible_settings::runtime_status(db)?, env::var("PXE_SERVICE_MANAGER").as_deref()) {
-        ("prêt", _) => html.push_str("<p class=\"muted\">Le module est déjà disponible.</p>"),
-        (_, Ok("systemd")) => html.push_str("<p class=\"muted\">Si le module est absent du serveur, installez-le avec <code>sudo apt install pxe-tools-ansible</code>. L’assistant peut se terminer entre-temps.</p>"),
-        _ => html.push_str("<p class=\"muted\">Ansible exécute vos playbooks après l’installation. Configurez son environnement d’exécution dans le déploiement si nécessaire.</p>"),
+    html.push_str(r#"</fieldset><fieldset class="form-stack"><legend>Ansible et Git</legend>"#);
+    let installed = ansible_settings::module_available(db)?;
+    if installed || crate::apt_updates::enabled() {
+        let action = if installed {
+            "Activer le module Ansible"
+        } else {
+            "Installer et activer le module Ansible"
+        };
+        write!(
+            html,
+            r#"<label class="check-label"><input type="checkbox" name="ansible" value="on"{}> {action}</label>"#,
+            if options.ansible { " checked" } else { "" }
+        )?;
+        if !installed {
+            html.push_str(r#"<p class="muted">Le module s’installe à la validation de l’assistant. Vous pourrez suivre sa progression dans Mises à jour.</p>"#);
+        }
+    } else {
+        html.push_str("<p class=\"muted\">Préparez l’environnement Ansible de ce déploiement pour pouvoir activer le module.</p>");
     }
     write!(
         html,
@@ -211,12 +228,25 @@ pub(super) fn page(
             512,
         ),
     ] {
+        let described = if key == "repo_profile" {
+            r#" aria-describedby="wizard-profile-help""#
+        } else {
+            ""
+        };
         write!(
             html,
-            r#"<div class="field"><label for="wizard-{key}">{label}</label><input id="wizard-{key}" name="{key}" maxlength="{limit}" spellcheck="false" autocomplete="off" placeholder="{hint}" value=""#
+            r#"<div class="field"><label for="wizard-{key}">{label}</label><input id="wizard-{key}" name="{key}" maxlength="{limit}" spellcheck="false" autocomplete="off" placeholder="{hint}"{described} value=""#
         )?;
         escape(&mut html, value);
-        html.push_str(r#""></div>"#);
+        html.push_str(r#"">"#);
+        if key == "repo_profile" {
+            write!(
+                html,
+                r#"<small id="wizard-profile-help">{}</small>"#,
+                ansible_settings::PROFILE_PATH_HELP
+            )?;
+        }
+        html.push_str("</div>");
     }
     html.push_str(r#"<p class="muted">Pour un dépôt privé, configurez la clé d’accès sur le serveur. La synchronisation apparaît dans Tâches après la validation.</p>
 </div></fieldset></div><div class="form-actions wizard-footer">

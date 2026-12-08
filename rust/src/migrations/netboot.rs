@@ -264,8 +264,10 @@ mod tests {
         )
         .unwrap();
         for _ in 0..2 {
-            normalize_current_images(&mut db, |release| release.fallback.map(str::to_owned))
-                .unwrap();
+            normalize_current_images(&mut db, |release| {
+                (release.major == 13).then(|| "13.5.0".to_owned())
+            })
+            .unwrap();
         }
         let direct: i64 = db.query_row(
             "SELECT COUNT(*) FROM os_images WHERE extract_method='direct' AND status='pending'

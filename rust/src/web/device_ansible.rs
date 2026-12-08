@@ -214,8 +214,8 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String) -> Result<(), 
         r#"<form method="post" action="/admin/inventaire/{id}/ansible/pull"><button>Synchroniser le dépôt</button></form>
 <form method="post" action="/admin/inventaire/{id}/ansible/redeploy"><button>Redéployer le rôle</button></form>
 <form method="post" action="/admin/inventaire/{id}/ansible/retry"><button>Réessayer une exécution en échec</button></form>
-<form method="post" action="/admin/inventaire/{id}/auto-deploy"><label><input type="checkbox" name="auto_deploy" value="1"{checked}> Redéployer après les changements GitHub qui concernent cet appareil</label>
-<button>Enregistrer le redéploiement automatique</button></form>"#
+<form class="form-stack" method="post" action="/admin/inventaire/{id}/auto-deploy"><label class="check-label"><input type="checkbox" name="auto_deploy" value="1"{checked}> Redéployer après les changements GitHub qui concernent cet appareil</label>
+<div class="form-actions"><button>Enregistrer le redéploiement automatique</button></div></form>"#
     )?;
     Ok(())
 }

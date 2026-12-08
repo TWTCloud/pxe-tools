@@ -55,6 +55,10 @@ pub const PROXMOX_ISOS: [(&str, &str); 2] = [
     ),
 ];
 pub const RHEL_PREFIX: &str = "/pxe/rhel9/";
+const WINDOWS_ISO_HOSTS: &[&str] = &[
+    "software.download.prss.microsoft.com",
+    "software-static.download.prss.microsoft.com",
+];
 type ErrorBox = Box<dyn Error + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
@@ -105,7 +109,7 @@ pub fn download_hosts() -> Vec<String> {
         .collect()
 }
 
-fn allowed_url(value: &str) -> bool {
+fn allowed_url(kind: &str, value: &str) -> bool {
     if value.len() > 4096 || value.contains(['#', '\\']) {
         return false;
     }
@@ -115,10 +119,16 @@ fn allowed_url(value: &str) -> bool {
     let Some(authority) = uri.authority() else {
         return false;
     };
+    let hostname = authority.host().to_ascii_lowercase();
+    let official_windows = kind == "windows-iso" && WINDOWS_ISO_HOSTS.contains(&hostname.as_str())
+        && uri.path().strip_prefix("/dbazure/").is_some_and(|filename| {
+            filename.to_ascii_lowercase().ends_with(".iso")
+                && filename.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        });
     uri.scheme_str() == Some("https")
         && !authority.as_str().contains('@')
         && authority.port_u16().is_none_or(|port| port == 443)
-        && download_hosts().contains(&authority.host().to_ascii_lowercase())
+        && (official_windows || download_hosts().contains(&hostname))
 }
 
 impl Import {
@@ -171,7 +181,7 @@ impl Import {
                 self.profile.is_empty()
             })
             && (if self.remote {
-                allowed_url(&self.source)
+                allowed_url(&self.kind, &self.source)
             } else {
                 self.source.len() <= 200
                     && self
@@ -270,9 +280,9 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "UPDATE init_jobs SET status=?2,message=?3,
-         progress_percent=CASE WHEN ?4 AND ?2='failed' THEN progress_percent ELSE 100 END,
+         progress_percent=CASE WHEN ?2='failed' THEN progress_percent ELSE 100 END,
          ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
-        params![id, state, message, redhat],
+        params![id, state, message],
     )?;
     if state == "success" && !redhat {
         tx.execute("DELETE FROM settings WHERE key=?1", [&key])?;
@@ -337,12 +347,17 @@ fn prepare(
     let mut summary = None;
     for line in reader.lines() {
         let Ok(line) = line else { break };
-        if redhat {
+        if redhat || request.kind == "windows-iso" {
             if let Some(pct) = line
                 .strip_prefix("progress:")
                 .and_then(|value| value.parse().ok())
             {
-                if let Some(message) = redhat_progress(pct) {
+                let message = if redhat {
+                    redhat_progress(pct)
+                } else {
+                    windows_progress(pct)
+                };
+                if let Some(message) = message {
                     progress(pct, message);
                     continue;
                 }
@@ -372,6 +387,15 @@ fn redhat_progress(percent: u8) -> Option<&'static str> {
         15..=80 => "Téléchargement du DVD depuis Red Hat",
         85 => "Vérification de l’empreinte SHA-256 du DVD",
         95 => "Extraction des fichiers de démarrage et des dépôts RHEL",
+        _ => return None,
+    })
+}
+
+fn windows_progress(percent: u8) -> Option<&'static str> {
+    Some(match percent {
+        15..=80 => "Téléchargement de l’ISO Windows",
+        85 => "Vérification de l’empreinte SHA-256 de l’ISO",
+        95 => "Préparation de WinPE et lecture des éditions Windows",
         _ => return None,
     })
 }

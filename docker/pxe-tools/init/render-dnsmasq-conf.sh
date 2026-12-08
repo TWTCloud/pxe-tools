@@ -184,11 +184,16 @@ PYCODE
         UEFI_DHCP_BOOT=""
         UEFI_PXE_SERVICES=""
         if [ "$UEFI_ENABLED" = "true" ]; then
-            UEFI_DHCP_BOOT="dhcp-boot=tag:efi-x86,${UEFI_BOOTLOADER},,${PXE_IP}
+            if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ]; then
+                UEFI_DHCP_BOOT=$(python3 /opt/pxe-tools/scripts/boot-network-files.py windows-proxy \
+                    "$PXE_IP" "$UEFI_BOOTLOADER") || fail_config "règles de démarrage Windows invalides"
+            else
+                UEFI_DHCP_BOOT="dhcp-boot=tag:efi-x86,${UEFI_BOOTLOADER},,${PXE_IP}
 dhcp-boot=tag:efi-x86-ebc,${UEFI_BOOTLOADER},,${PXE_IP}
-dhcp-boot=tag:efi-arm64,${UEFI_ARM64_BOOTLOADER},,${PXE_IP}"
-            UEFI_PXE_SERVICES="pxe-service=x86-64_EFI,\"Install reseau (UEFI x86_64)\",${UEFI_BOOTLOADER},${PXE_IP}
-pxe-service=BC_EFI,\"Install reseau (UEFI BC)\",${UEFI_BOOTLOADER},${PXE_IP}
+pxe-service=x86-64_EFI,\"Install reseau (UEFI x86_64)\",${UEFI_BOOTLOADER},${PXE_IP}
+pxe-service=BC_EFI,\"Install reseau (UEFI BC)\",${UEFI_BOOTLOADER},${PXE_IP}"
+            fi
+            UEFI_PXE_SERVICES="dhcp-boot=tag:efi-arm64,${UEFI_ARM64_BOOTLOADER},,${PXE_IP}
 pxe-service=ARM64_EFI,\"Install reseau (UEFI ARM64)\",${UEFI_ARM64_BOOTLOADER},${PXE_IP}"
         fi
 

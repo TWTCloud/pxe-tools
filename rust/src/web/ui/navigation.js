@@ -21,6 +21,79 @@ try {
 } catch { /* Optional state. */ }
 
 document.addEventListener('DOMContentLoaded', () => {
+if (location.hash === '#suppression-modele') {
+  const deletion = document.getElementById('suppression-modele');
+  if (deletion) deletion.open = true;
+}
+(() => {
+  const dialog = document.getElementById('quick-search');
+  if (typeof dialog?.showModal !== 'function') return;
+  const input = dialog.querySelector('input[type="search"]');
+  const entries = [...dialog.querySelectorAll('[data-search-entry]')];
+  const empty = dialog.querySelector('[data-search-empty]');
+  const normalize = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr');
+  const labels = entries.map(link => normalize(`${link.dataset.searchGroup || ''} ${link.textContent}`));
+  let opener;
+
+  function filter() {
+    const terms = normalize(input.value).trim().split(/\s+/);
+    entries.forEach((link, index) => { link.hidden = !terms.every(term => labels[index].includes(term)); });
+    empty.hidden = entries.some(link => !link.hidden);
+  }
+
+  function open(button) {
+    if (dialog.open) return;
+    const drawer = document.getElementById('mobile-navigation');
+    if (document.querySelector('dialog[open]:not(#mobile-navigation)')) return;
+    opener = button instanceof HTMLElement ? button : null;
+    if (drawer?.open) {
+      opener = document.querySelector('.mobile-toggle');
+      drawer.close();
+    }
+    input.value = '';
+    filter();
+    dialog.showModal();
+    input.focus();
+  }
+
+  for (const button of document.querySelectorAll('[data-search-open]')) {
+    button.hidden = false;
+    button.addEventListener('click', () => open(button));
+  }
+  document.addEventListener('keydown', event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
+    if (document.querySelector('dialog[open]:not(#mobile-navigation):not(#quick-search)')) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (dialog.open) dialog.close();
+    else open(document.activeElement);
+  });
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    if (opener?.isConnected && opener.getClientRects().length) {
+      opener.focus({preventScroll: true});
+    }
+  });
+  input.addEventListener('input', filter);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dialog.close();
+      return;
+    }
+    const first = entries.find(link => !link.hidden);
+    if (event.key === 'ArrowDown' && first) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+})();
+
 (() => {
   const form = document.querySelector('[data-media-upload]');
   if (!form) return;
@@ -51,6 +124,7 @@ document.addEventListener('DOMContentLoaded', () => {
     upload.open('POST', url);
     upload.setRequestHeader('Content-Type', 'application/octet-stream');
     upload.setRequestHeader('Accept', 'application/json');
+    upload.setRequestHeader(consoleRequestHeader, '1');
     upload.upload.addEventListener('progress', ({lengthComputable, loaded, total}) => {
       if (lengthComputable) {
         progress.value = Math.floor(100 * loaded / total);
@@ -60,6 +134,8 @@ document.addEventListener('DOMContentLoaded', () => {
       status.textContent = 'Fichier envoyé. Enregistrement de la tâche…';
     });
     upload.addEventListener('load', () => {
+      reconnectIfNeeded(upload.status, upload.getResponseHeader('X-PXE-Login-Required'),
+        upload.getResponseHeader('X-PXE-Session-Ended'));
       if (upload.status === 201) {
         try {
           const {job} = JSON.parse(upload.responseText);
@@ -253,15 +329,14 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
-  for (const trigger of document.querySelectorAll('[data-account-open]')) {
+  for (const trigger of document.querySelectorAll('[data-account-open], [data-form-open]')) {
     const dialog = document.getElementById(trigger.hash.slice(1));
     if (typeof dialog?.showModal !== 'function') continue;
     const form = dialog.querySelector('form');
     const body = dialog.querySelector('.account-dialog-body');
-    const cancel = dialog.querySelector('[data-account-close]');
+    const cancel = dialog.querySelector('[data-account-close], [data-form-close]');
     const submit = form.querySelector('button[type="submit"]');
     const error = form.querySelector('.account-dialog-error');
-    const submitLabel = submit.textContent;
 
     trigger.addEventListener('click', event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -278,9 +353,18 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     dialog.addEventListener('close', () => {
       form.reset();
-      error.hidden = true;
+      if (error) error.hidden = true;
       body.scrollTop = 0;
+      trigger.focus({ preventScroll: true });
     });
+    if (dialog.hasAttribute('data-dialog-reopen')) {
+      dialog.removeAttribute('data-dialog-reopen');
+      dialog.showModal();
+      error?.focus();
+    }
+    // Token forms return the one-time secret. Factory reset has its own lifecycle.
+    if (!trigger.hasAttribute('data-account-open')) continue;
+    const submitLabel = submit.textContent;
     form.addEventListener('submit', async event => {
       if (!dialog.open) return;
       event.preventDefault();
@@ -290,7 +374,7 @@ document.addEventListener('DOMContentLoaded', () => {
       error.hidden = true;
       let message = 'Impossible d’enregistrer le compte. Réessayez.';
       try {
-        const response = await fetch(form.getAttribute('action'), {
+        const response = await consoleFetch(form.getAttribute('action'), {
           method: 'POST',
           body: new URLSearchParams(new FormData(form)),
         });
@@ -325,7 +409,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const status = menu.querySelector('[data-notification-status]');
   const list = menu.querySelector('[data-notification-list]');
   const read = menu.querySelector('[data-notification-read]');
-  const readIcon = menu.querySelector('[data-notification-read-icon]').content;
+  const filters = menu.querySelectorAll('[data-notification-filter]');
+  const markIcons = menu.querySelector('[data-notification-mark-icons]').content;
   const announcement = document.querySelector('[data-notification-announcement]');
   const key = 'pxe-notifications:' + menu.dataset.account;
   const date = new Intl.DateTimeFormat('fr', { dateStyle: 'short', timeStyle: 'short' });
@@ -333,24 +418,38 @@ document.addEventListener('DOMContentLoaded', () => {
   let snapshot = '';
   let loading = false;
   let expired = false;
-  let seen = loadSeen();
+  let error = '';
+  let filter = 'all';
+  let seen = loadSeen() ?? new Set();
+  let canStore = true;
 
   function loadSeen() {
     try {
       const values = JSON.parse(localStorage.getItem(key));
-      if (Array.isArray(values)) return new Set(values.slice(-100));
+      return new Set(Array.isArray(values) ? values.slice(-100) : []);
     } catch {
-      // Reading still works when browser storage is unavailable.
+      return null;
     }
-    return new Set();
   }
 
-  function unread() {
+  function update() {
     const pending = entries.filter(entry => !seen.has(entry.key)).length;
+    const active = document.activeElement;
+    let focusWasHidden = false;
     for (const row of list.children) {
       const marked = seen.has(row.dataset.key);
       row.classList.toggle('is-unread', !marked);
-      row.querySelector('[data-notification-read-item]').hidden = marked;
+      row.hidden = filter === 'unread' && marked;
+      focusWasHidden ||= row.hidden && row.contains(active);
+      const mark = row.querySelector('[data-notification-mark]');
+      const action = marked ? 'Marquer comme non lue' : 'Marquer comme lue';
+      mark.setAttribute('aria-label', action);
+      mark.title = action;
+      mark.children[0].toggleAttribute('hidden', marked);
+      mark.children[1].toggleAttribute('hidden', !marked);
+    }
+    for (const button of filters) {
+      button.setAttribute('aria-pressed', String(button.dataset.notificationFilter === filter));
     }
     const label = pending > 1 ? `${pending} notifications non lues` : '1 notification non lue';
     const message = pending ? label : '';
@@ -359,11 +458,25 @@ document.addEventListener('DOMContentLoaded', () => {
     count.textContent = pending;
     count.hidden = !pending;
     read.disabled = !pending;
+    if (panel.open && (focusWasHidden || (active === read && read.disabled))) {
+      menu.querySelector('[data-notification-filter][aria-pressed="true"]').focus({ preventScroll: true });
+    }
+    const visible = filter === 'all' ? entries.length : pending;
+    let feedback = error;
+    if (!feedback && !snapshot) feedback = 'Chargement des notifications…';
+    if (!feedback && !visible) {
+      feedback = filter === 'unread' ? 'Aucune notification non lue.' : 'Aucune notification récente.';
+    }
+    if (status.textContent !== feedback) status.textContent = feedback;
+    status.hidden = !feedback;
   }
 
   function render(items) {
     const version = JSON.stringify(items);
-    if (version === snapshot) return;
+    if (version === snapshot) {
+      update();
+      return;
+    }
     snapshot = version;
     entries = items;
     const active = document.activeElement;
@@ -395,19 +508,18 @@ document.addEventListener('DOMContentLoaded', () => {
       const mark = document.createElement('button');
       mark.type = 'button';
       mark.className = 'button button--quiet notification-mark';
-      mark.dataset.notificationReadItem = '';
-      mark.setAttribute('aria-label', 'Marquer comme lue');
-      mark.title = 'Marquer comme lue';
-      mark.append(readIcon.cloneNode(true));
+      mark.dataset.notificationMark = '';
+      mark.append(markIcons.cloneNode(true));
       body.append(heading, detail);
       row.append(body, mark);
       if (entry.key === focused) focusedRow = row;
       return row;
     }));
-    unread();
+    update();
     if (focused && panel.open) {
-      const mark = focusedRow?.querySelector('button:not([hidden])');
-      const target = (active.matches('button') && mark) || focusedRow?.querySelector('a') || panel.querySelector('form button');
+      const row = focusedRow?.hidden ? null : focusedRow;
+      const target = (active.matches('button') && row?.querySelector('button')) ||
+        row?.querySelector('a') || menu.querySelector('[data-notification-filter][aria-pressed="true"]');
       target.focus({ preventScroll: true });
     }
   }
@@ -419,18 +531,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(menu.dataset.notifications, {
+      const response = await consoleFetch(menu.dataset.notifications, {
         headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller.signal,
       });
       expired = response.redirected || [401, 403].includes(response.status);
       if (!response.ok || expired) throw new Error();
+      error = '';
       render(await response.json());
-      status.hidden = entries.length > 0;
-      if (!status.hidden) status.textContent = 'Aucune notification récente.';
     } catch {
+      error = expired ? 'Reconnectez-vous pour recevoir les notifications.' : 'Notifications indisponibles. Un nouvel essai aura lieu automatiquement.';
       if (expired) render([]);
-      status.hidden = false;
-      status.textContent = expired ? 'Reconnectez-vous pour recevoir les notifications.' : 'Notifications indisponibles. Un nouvel essai aura lieu automatiquement.';
+      else update();
     } finally {
       clearTimeout(timeout);
       loading = false;
@@ -438,27 +549,34 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function remember(keys) {
-    seen = new Set([...loadSeen(), ...seen, ...keys].slice(-100));
-    try { localStorage.setItem(key, JSON.stringify([...seen])); } catch { /* Keep this tab usable. */ }
-    unread();
+  function setRead(keys, marked) {
+    if (canStore) seen = loadSeen() ?? seen;
+    for (const key of keys) {
+      seen.delete(key);
+      if (marked) seen.add(key);
+    }
+    seen = new Set([...seen].slice(-100));
+    if (canStore) {
+      try { localStorage.setItem(key, JSON.stringify([...seen])); } catch { canStore = false; }
+    }
+    update();
   }
 
-  read.addEventListener('click', () => {
-    if (document.activeElement === read) panel.querySelector('form button').focus();
-    remember(entries.map(entry => entry.key));
-  });
+  for (const button of filters) {
+    button.addEventListener('click', () => {
+      filter = button.dataset.notificationFilter;
+      update();
+    });
+  }
+  read.addEventListener('click', () => setRead(entries.map(entry => entry.key), true));
   list.addEventListener('click', event => {
-    const action = event.target.closest('a, [data-notification-read-item]');
-    const row = action?.closest('li');
-    if (!row) return;
-    if (action.matches('button')) row.querySelector('a').focus();
-    remember([row.dataset.key]);
+    const row = event.target.closest('[data-notification-mark]')?.closest('li');
+    if (row) setRead([row.dataset.key], row.classList.contains('is-unread'));
   });
   window.addEventListener('storage', event => {
-    if (event.key === key) {
-      seen = loadSeen();
-      unread();
+    if (canStore && (event.key === key || event.key === null)) {
+      seen = loadSeen() ?? seen;
+      update();
     }
   });
   if (typeof panel.showModal !== 'function') return;
@@ -480,7 +598,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (menu.hasAttribute('data-check-updates') && !document.querySelector('[data-update-phase]')) {
     const checkUpdates = () => {
       if (expired || document.hidden) return;
-      fetch('/settings/updates', {
+      consoleFetch('/settings/updates', {
         method: 'POST', headers: { Accept: 'application/json' },
         body: new URLSearchParams({ action: 'auto' }), cache: 'no-store',
         signal: AbortSignal.timeout(8000),
@@ -502,7 +620,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(body ? route : route + '/status', {
+      const response = await consoleFetch(body ? route : route + '/status', {
         headers: { Accept: 'application/json' },
         cache: 'no-store',
         signal: controller.signal,
@@ -525,16 +643,32 @@ document.addEventListener('DOMContentLoaded', () => {
   const activity = panel.querySelector('[data-update-activity]');
   const progress = panel.querySelector('[data-update-progress]');
   const percent = panel.querySelector('[data-update-percent]');
-  const stages = panel.querySelector('[data-update-stages]');
   const message = panel.querySelector('[data-update-message]');
-  const notes = panel.querySelector('[data-update-notes]');
+  const notes = panel.querySelectorAll('[data-update-notes]');
+  const review = panel.querySelector('#update-review');
+  const reviewOpen = panel.querySelector('[data-update-review-open]');
+  const reviewTitle = review.querySelector('h2');
+  const reviewInstalled = review.querySelector('[data-update-review-installed]');
+  const reviewCandidate = review.querySelector('[data-update-review-candidate]');
+  const preferences = panel.querySelectorAll('[data-update-preferences]');
+  const reviewList = panel.querySelector('[data-update-review-list]');
+  const systemName = panel.querySelector('[data-update-system-name]');
+  const systemRelease = panel.querySelector('[data-update-system-release]');
+  const debianVersion = panel.querySelector('[data-update-debian-version]');
+  const systemStatus = panel.querySelector('[data-update-system-status]');
+  const systemDetails = panel.querySelector('[data-update-system-details]');
+  const systemPackages = panel.querySelector('[data-update-system-packages]');
   const diagnostic = panel.querySelector('[data-update-diagnostic]');
+  const blockers = panel.querySelector('[data-update-blockers]');
+  const blockersList = panel.querySelector('[data-update-blockers-list]');
+  const blockersEmpty = panel.querySelector('[data-update-blockers-empty]');
   const packages = panel.querySelectorAll('[data-update-package]');
   let phase = panel.dataset.updatePhase;
   let deadline = 0;
   let tracking = false;
   let operation;
   let unconfirmed = false;
+  let reviewRequested = false;
 
   function announce(text) {
     if (message.textContent !== text) message.textContent = text;
@@ -543,45 +677,118 @@ document.addEventListener('DOMContentLoaded', () => {
   function setTracking(active) {
     tracking = active;
     activity.hidden = !active;
+    if (!active) renderProgress(null);
     checkButton.setAttribute('aria-disabled', String(active));
     installButton.setAttribute('aria-disabled', String(active || pending(phase)));
+    reviewOpen.setAttribute('aria-disabled', String(active || pending(phase)));
     reboot.querySelector('button').disabled = active;
     checkButton.disabled = installButton.disabled = false;
   }
 
-  function renderProgress(stage, value) {
-    stages.hidden = stage == null;
-    Array.from(stages.children).forEach((item, index) => {
-      if (index + 1 === stage) item.setAttribute('aria-current', 'step');
-      else item.removeAttribute('aria-current');
-      item.toggleAttribute('data-done', index + 1 < stage);
-    });
+  function renderProgress(value) {
     if (value == null) progress.removeAttribute('value');
     else progress.value = value;
     percent.textContent = value == null ? '' : value + ' %';
   }
 
-  function renderResult(update) {
+  function openRequestedReview() {
+    if (!reviewRequested || tracking || pending(phase)) return;
+    reviewRequested = false;
+    if (!reviewOpen.hidden) review.showModal();
+  }
+
+  function renderPackages(update) {
     for (const row of packages) {
       const name = row.dataset.updatePackage;
       const installed = update.installed[name];
       const candidate = update.candidates[name];
-      row.querySelector('[data-update-installed]').textContent = installed ?? 'À vérifier';
+      row.querySelector('[data-update-installed]').textContent = installed ?? (name === 'pxe-tools' ? 'À vérifier' : '—');
       row.querySelector('[data-update-candidate]').textContent = candidate ?? '—';
-      row.hidden = name !== 'pxe-tools' && !installed && !candidate;
+      const hidden = name !== 'pxe-tools' && !update.install_module && !installed && !candidate;
+      if (hidden && row.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
+      row.hidden = hidden;
     }
+    for (const link of notes) link.href = update.release_notes;
+  }
+
+  function textElement(tag, text) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    return element;
+  }
+
+  function renderSystem(system) {
+    systemName.textContent = system?.name ?? '';
+    const release = system?.debian_available;
+    systemRelease.hidden = !release;
+    debianVersion.textContent = release ? 'Debian ' + release + ' est disponible' : '';
+    const rows = system?.packages;
+    const count = rows?.length ?? 0;
+    systemStatus.textContent = rows == null
+      ? (system?.name ? 'Impossible de lire les mises à jour système dans les index APT locaux.'
+        : 'Vérifiez les mises à jour pour consulter les paquets du serveur.')
+      : count === 0 ? 'Aucune mise à jour système dans les index APT locaux.'
+        : count === 1 ? '1 paquet système peut être mis à jour.' : count + ' paquets système peuvent être mis à jour.';
+    systemDetails.hidden = count === 0;
+    if (!count) systemDetails.open = false;
+    systemPackages.replaceChildren(...(rows ?? []).map(packageInfo => {
+      const line = document.createElement('tr');
+      const name = textElement('th', packageInfo.name);
+      name.scope = 'row';
+      line.append(name, textElement('td', packageInfo.installed), textElement('td', packageInfo.candidate));
+      return line;
+    }));
+  }
+
+  function renderResult(update) {
     install.elements.plan.value = update.plan;
-    if (!update.available && install.contains(document.activeElement)) {
+    reviewOpen.hidden = install.hidden = !update.available;
+    if (!update.available && (review.contains(document.activeElement) || document.activeElement === reviewOpen)) {
+      if (review.open) review.close();
       checkButton.focus({ preventScroll: true });
     }
-    install.hidden = !update.available;
-    notes.href = update.release_notes;
+    const changes = Array.from(packages).filter(row => update.available && update.candidates[row.dataset.updatePackage]);
+    const primary = changes[0]?.dataset.updatePackage ?? 'pxe-tools';
+    const isModule = primary === 'pxe-tools-ansible';
+    reviewTitle.textContent = isModule ? 'Mise à jour du module Ansible' : 'Mise à jour de PXE Tools';
+    reviewInstalled.textContent = update.installed[primary] ?? '—';
+    reviewCandidate.textContent = update.candidates[primary] ?? '—';
+    reviewList.hidden = changes.length < 2;
+    reviewList.replaceChildren(...changes.slice(1).map(row => {
+      const name = row.dataset.updatePackage;
+      const item = document.createElement('div');
+      item.append(textElement('dt', row.querySelector('dt span').textContent));
+      for (const [label, version] of [['Installée', update.installed[name] ?? '—'], ['Disponible', update.candidates[name]]]) {
+        const slot = document.createElement('dd');
+        slot.append(textElement('span', label), textElement('strong', version));
+        item.append(slot);
+      }
+      return item;
+    }));
+    renderSystem(update.system);
     if (!update.reboot_required) {
       if (restart.contains(document.activeElement)) checkButton.focus({ preventScroll: true });
       restart.querySelector('details').open = false;
     }
     restart.hidden = !update.reboot_required;
     diagnostic.hidden = !['failed', 'reboot_failed'].includes(update.phase);
+    const entries = update.blockers ?? [];
+    blockersList.replaceChildren(...entries.map(entry => {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = entry.href;
+      link.textContent = entry.title;
+      item.append(link);
+      if (entry.detail) {
+        const detail = document.createElement('span');
+        detail.textContent = entry.detail;
+        item.append(detail);
+      }
+      return item;
+    }));
+    blockersEmpty.hidden = entries.length > 0;
+    blockersList.hidden = entries.length === 0;
+    blockers.hidden = !['busy', 'reboot_busy'].includes(update.phase);
   }
 
   async function poll(body) {
@@ -596,6 +803,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const requestUnconfirmed = unconfirmed && !body && update.phase === phase;
         phase = panel.dataset.updatePhase = update.phase;
         unconfirmed = false;
+        renderPackages(update);
         if (!pending(phase)) {
           setTracking(false);
           renderResult(update);
@@ -604,6 +812,7 @@ document.addEventListener('DOMContentLoaded', () => {
             : 'La version proposée a changé. Vérifiez-la avant de l’installer.');
           else if (requestUnconfirmed) announce('La demande a échoué. Réessayez.');
           else announce(update.message);
+          openRequestedReview();
           return;
         }
         if (['install_queued', 'installing'].includes(phase)) operation = 'install';
@@ -613,7 +822,7 @@ document.addEventListener('DOMContentLoaded', () => {
           restart.hidden = true;
           restart.querySelector('details').open = false;
         }
-        renderProgress(update.stage, update.progress);
+        renderProgress(update.progress);
         announce(update.message);
       } else if (body) {
         unconfirmed = true;
@@ -640,7 +849,8 @@ document.addEventListener('DOMContentLoaded', () => {
     deadline = Date.now() + (operation === 'reboot' ? 3 : 26) * 60_000;
     setTracking(true);
     if (body) {
-      renderProgress(operation === 'install' ? 1 : null, null);
+      blockers.hidden = true;
+      renderProgress(null);
       announce({
         install: 'Préparation de l’installation…',
         reboot: 'Demande de redémarrage en cours…',
@@ -650,13 +860,94 @@ document.addEventListener('DOMContentLoaded', () => {
     poll(body);
   }
 
+  let savingPreference = false;
+  for (const form of preferences) {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (savingPreference) return;
+      const button = form.querySelector('button');
+      const feedback = form.querySelector('p');
+      feedback.textContent = '';
+      savingPreference = true;
+      button.setAttribute('aria-busy', 'true');
+      try {
+        const { response, update } = await request(new URLSearchParams({ action: button.value }));
+        if (!response.ok || typeof update?.automatic !== 'boolean') {
+          throw new Error('Preference not saved');
+        }
+        for (const preference of preferences) {
+          const control = preference.querySelector('button');
+          control.setAttribute('aria-checked', String(update.automatic));
+          control.value = update.automatic ? 'auto-disable' : 'auto-enable';
+          preference.querySelector('p').textContent = '';
+        }
+      } catch {
+        feedback.textContent = 'Impossible d’enregistrer la préférence. Réessayez.';
+      } finally {
+        savingPreference = false;
+        button.removeAttribute('aria-busy');
+      }
+    });
+  }
+
+  if (typeof review.showModal === 'function') {
+    const target = new URL(location.href);
+    if (target.searchParams.get('review') === '1' || target.hash === '#update-review') {
+      target.searchParams.delete('review');
+      if (target.hash === '#update-review') target.hash = '';
+      history.replaceState(history.state, '', target.pathname + target.search + target.hash);
+      reviewRequested = true;
+      openRequestedReview();
+    }
+    reviewOpen.setAttribute('aria-haspopup', 'dialog');
+    reviewOpen.addEventListener('click', event => {
+      event.preventDefault();
+      if (!tracking && !pending(phase)) review.showModal();
+    });
+    for (const close of review.querySelectorAll('[data-update-review-close]')) {
+      close.addEventListener('click', event => {
+        event.preventDefault();
+        review.close();
+      });
+    }
+    review.addEventListener('close', () => {
+      (reviewOpen.hidden || tracking ? checkButton : reviewOpen).focus({ preventScroll: true });
+    });
+  }
   for (const form of [check, install, reboot]) {
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (!tracking && (form === check || !pending(phase))) follow(form);
+      if (tracking || (form !== check && pending(phase))) return;
+      if (form === install && review.open) review.close();
+      if (form === install && location.hash === '#update-review') {
+        history.replaceState(history.state, '', location.pathname + location.search);
+      }
+      follow(form);
     });
   }
   if (pending(phase)) follow();
+})();
+
+(() => {
+  if (!document.querySelector('[data-image-progress]')) return;
+
+  document.addEventListener('click', event => {
+    const link = event.target.closest('[data-image-delete-open], [data-image-delete-close]');
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+
+    if (link.hasAttribute('data-image-delete-open')) {
+      const dialog = document.getElementById(link.hash.slice(1));
+      if (typeof dialog?.showModal !== 'function') return;
+      event.preventDefault();
+      link.focus({ preventScroll: true });
+      dialog.showModal();
+    } else {
+      const dialog = link.closest('dialog[open]');
+      if (!dialog) return;
+      event.preventDefault();
+      dialog.close();
+    }
+  });
 })();
 
 (() => {
@@ -669,7 +960,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function poll() {
     try {
-      const response = await fetch(url, { cache: 'no-store' });
+      const response = await consoleFetch(url, { cache: 'no-store' });
       if (response.redirected || [401, 403, 404].includes(response.status)) return;
       if (response.ok) {
         const next = new DOMParser().parseFromString(await response.text(), 'text/html')
@@ -723,6 +1014,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const previous = rail.querySelector('[data-tab-scroll="-1"]');
   const next = rail.querySelector('[data-tab-scroll="1"]');
   if (!tabs.length || panels.some(panel => !panel)) return;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
   function activate(index, reveal = false) {
     tabs.forEach((tab, position) => {
@@ -731,14 +1023,50 @@ document.addEventListener('DOMContentLoaded', () => {
       tab.tabIndex = selected ? 0 : -1;
       panels[position].hidden = !selected;
     });
-    if (reveal) tabs[index].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (reveal) revealTab(tabs[index]);
   }
 
   function updateArrows() {
-    const overflow = list.scrollWidth > rail.clientWidth + 1;
-    previous.hidden = next.hidden = !overflow;
-    previous.disabled = list.scrollLeft <= 1;
-    next.disabled = list.scrollLeft + list.clientWidth >= list.scrollWidth - 1;
+    const canScrollBack = !previous.hidden && list.scrollLeft > 1;
+    const canScrollForward = !next.hidden && list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    previous.setAttribute('aria-disabled', String(!canScrollBack));
+    next.setAttribute('aria-disabled', String(!canScrollForward));
+    previous.tabIndex = canScrollBack ? 0 : -1;
+    next.tabIndex = canScrollForward ? 0 : -1;
+    rail.toggleAttribute('data-overflow-start', canScrollBack);
+    rail.toggleAttribute('data-overflow-end', canScrollForward);
+  }
+
+  function updateLayout() {
+    const focused = document.activeElement;
+    // Measure the tabs without the gutters, which exist only while the list overflows.
+    const width = tabs.at(-1).getBoundingClientRect().right - tabs[0].getBoundingClientRect().left;
+    const scrollable = width > list.clientWidth + 1;
+    rail.toggleAttribute('data-scrollable', scrollable);
+    previous.hidden = next.hidden = !scrollable;
+    updateArrows();
+    const selected = list.querySelector('[aria-selected="true"]');
+    if (!scrollable && (focused === previous || focused === next)) selected.focus({ preventScroll: true });
+    revealTab(selected);
+  }
+
+  function tabViewport() {
+    const bounds = list.getBoundingClientRect();
+    const edge = parseFloat(getComputedStyle(list).scrollPaddingInlineStart) || 0;
+    return {
+      left: bounds.left + (previous.hidden ? 0 : edge),
+      right: bounds.right - (next.hidden ? 0 : edge),
+    };
+  }
+
+  function revealTab(tab, behavior = 'auto') {
+    const viewport = tabViewport();
+    const bounds = tab.getBoundingClientRect();
+    if (bounds.left < viewport.left - 1) {
+      list.scrollBy({ left: bounds.left - viewport.left, behavior });
+    } else if (bounds.right > viewport.right + 1) {
+      list.scrollBy({ left: bounds.right - viewport.right, behavior });
+    }
   }
 
   tabs.forEach((tab, index) => {
@@ -763,20 +1091,27 @@ document.addEventListener('DOMContentLoaded', () => {
     activate(target, true);
     tabs[target].focus({ preventScroll: true });
   });
+  list.addEventListener('focusin', event => {
+    if (tabs.includes(event.target)) revealTab(event.target);
+  });
   for (const arrow of [previous, next]) {
     arrow.addEventListener('click', () => {
-      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      list.scrollBy({ left: Number(arrow.dataset.tabScroll) * list.clientWidth,
-        behavior: reducedMotion ? 'auto' : 'smooth' });
+      if (arrow.getAttribute('aria-disabled') === 'true') return;
+      const viewport = tabViewport();
+      const target = arrow === next
+        ? tabs.find(tab => tab.getBoundingClientRect().right > viewport.right + 1)
+        : tabs.findLast(tab => tab.getBoundingClientRect().left < viewport.left - 1);
+      if (target) revealTab(target, reducedMotion.matches ? 'auto' : 'smooth');
     });
   }
   list.addEventListener('scroll', updateArrows, { passive: true });
-  activate(0);
+  const linked = panels.findIndex(panel => '#' + panel.id === location.hash);
+  activate(Math.max(0, linked));
   rail.hidden = false;
-  const observer = new ResizeObserver(updateArrows);
+  const observer = new ResizeObserver(updateLayout);
   observer.observe(rail);
   tabs.forEach(tab => observer.observe(tab));
-  updateArrows();
+  updateLayout();
 })();
 
 (() => {
@@ -784,9 +1119,12 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!form) return;
   const submit = form.querySelector('button[type="submit"]');
   function update() {
-    const count = [...form.elements].filter(input => input.name === 'image' && input.checked).length;
+    const selection = [...form.elements].filter(input => ['image', 'remove'].includes(input.name) && input.checked);
+    const count = selection.length;
     submit.disabled = count === 0;
-    submit.textContent = count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
+    submit.textContent = selection.some(input => input.name === 'remove')
+      ? `Vérifier la sélection (${count})`
+      : count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
   }
   form.closest('#catalogue').addEventListener('change', update);
   window.addEventListener('pageshow', update);
@@ -794,17 +1132,38 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
-  const status = document.querySelector('#catalogue [data-catalog-refresh]');
+  const catalog = document.getElementById('catalogue');
+  const status = catalog?.querySelector('[data-catalog-refresh]');
+  if (!status) return;
+  const form = catalog.querySelector('[data-catalog-refresh-form]');
+  const button = form?.querySelector('button');
+  const label = status.querySelector('[data-catalog-refresh-label]');
+  const meter = status.querySelector('[data-catalog-refresh-progress]');
+  const progress = meter.querySelector('progress');
+  const percent = meter.querySelector('.update-percent');
   const pending = state => state === 'pending' || state === 'running';
-  if (!status || !pending(status.dataset.catalogRefresh)) return;
+  let tracking = false;
+  let failures = 0;
+
+  function setTracking(active) {
+    tracking = active;
+    if (button) button.setAttribute('aria-disabled', String(active));
+  }
+
+  function render(state, message, value = null) {
+    status.dataset.catalogRefresh = state;
+    if (label.textContent !== message) label.textContent = message;
+    meter.hidden = state !== 'requesting' && !pending(state);
+    if (value === null) progress.removeAttribute('value');
+    else if (progress.getAttribute('value') !== value) progress.setAttribute('value', value);
+    percent.textContent = value === null ? '' : value + ' %';
+  }
 
   async function updateVersions() {
-    const response = await fetch('/settings/images/add', { cache: 'no-store' });
-    if (response.redirected || [401, 403, 404].includes(response.status)) return true;
-    if (!response.ok) return false;
+    const response = await consoleFetch('/settings/images/add', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (!response.ok || response.redirected) return false;
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const catalog = document.getElementById('catalogue');
-    const image = 'input[name="image"]';
+    const image = ':is(input[name="image"], input[name="remove"])';
     const selection = new Set([...catalog.querySelectorAll(`${image}:checked`)]
       .map(input => input.getAttribute('aria-label')));
     const focused = catalog.contains(document.activeElement) && document.activeElement.matches(image)
@@ -828,25 +1187,61 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function poll() {
     try {
-      const response = await fetch('/settings/images/refresh-button', { cache: 'no-store' });
-      if (response.redirected || [401, 403, 404].includes(response.status)) return;
-      if (response.ok) {
-        const next = new DOMParser().parseFromString(await response.text(), 'text/html')
-          .querySelector('[data-catalog-refresh]');
-        if (!next) return;
-        const state = next.dataset.catalogRefresh;
-        status.dataset.catalogRefresh = state;
-        if (status.innerHTML !== next.innerHTML) status.replaceChildren(...next.childNodes);
-        if (state === 'success' && await updateVersions()) return;
-        if (state !== 'success' && !pending(state)) return;
+      const response = await consoleFetch('/settings/images/refresh-button', {
+        cache: 'no-store', signal: AbortSignal.timeout(8000),
+      });
+      if (response.redirected || [401, 403].includes(response.status)) {
+        setTracking(false);
+        render('failed', 'Reconnectez-vous pour actualiser.');
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const next = new DOMParser().parseFromString(await response.text(), 'text/html')
+        .querySelector('[data-catalog-refresh]');
+      const message = next?.querySelector('[data-catalog-refresh-label]')?.textContent;
+      if (!message) throw new Error();
+      const state = next.dataset.catalogRefresh;
+      if (state === 'success' && !(await updateVersions())) throw new Error();
+      render(state, message, next.querySelector('progress').getAttribute('value'));
+      failures = 0;
+      if (!pending(state)) {
+        setTracking(false);
+        return;
       }
     } catch {
-      // Retry while the console is temporarily unavailable.
+      if (++failures >= 3) {
+        setTracking(false);
+        render('failed', 'Suivi indisponible. Réessayez.');
+        return;
+      }
     }
     setTimeout(poll, 2000);
   }
 
-  setTimeout(poll, 1000);
+  form?.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (tracking) return;
+    failures = 0;
+    setTracking(true);
+    render('requesting', 'Actualisation demandée…');
+    try {
+      const response = await consoleFetch(form.action, {
+        method: 'POST', body: new URLSearchParams(new FormData(form)),
+        redirect: 'manual', signal: AbortSignal.timeout(8000),
+      });
+      // The regular form redirects to the catalogue. Follow the job instead.
+      if (!response.ok && response.type !== 'opaqueredirect') throw new Error();
+    } catch {
+      setTracking(false);
+      render('failed', 'Demande non confirmée. Réessayez.');
+      return;
+    }
+    poll();
+  });
+  if (pending(status.dataset.catalogRefresh)) {
+    setTracking(true);
+    setTimeout(poll, 1000);
+  }
 })();
 
 (() => {
@@ -861,7 +1256,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       if (!document.hidden && !list.contains(document.activeElement)) {
         url.searchParams.set('sig', list.dataset.sig);
-        const response = await fetch(url, { cache: 'no-store' });
+        const response = await consoleFetch(url, { cache: 'no-store' });
         if (response.redirected || [401, 403, 404].includes(response.status)) return;
         if (response.status === 200) {
           const next = new DOMParser().parseFromString(await response.text(), 'text/html')
@@ -886,31 +1281,179 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
-  const panel = document.querySelector('[data-rhel-job]');
-  if (!panel) return;
+  const panel = document.querySelector('[data-network-job]');
+  if (!panel || !['pending', 'running'].includes(panel.dataset.networkState)) return;
+  const reconnect = panel.querySelector('[data-network-reconnect]');
+  const progress = panel.querySelector('[data-network-progress]');
+  const phases = new Map([...panel.querySelectorAll('[data-network-phase]')]
+    .map(element => [element.dataset.networkPhase, element]));
 
   async function refresh() {
     try {
-      const response = await fetch(panel.dataset.rhelJob, { cache: 'no-store' });
-      if (response.redirected || [401, 403, 404].includes(response.status)) return;
-      if (response.ok) {
-        const { status, message, progress_percent } = await response.json();
-        if (status !== panel.dataset.rhelState) {
-          location.reload();
+      if (!document.hidden) {
+        const response = await consoleFetch(panel.dataset.networkJob, {
+          cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000),
+        });
+        if (!response.ok || response.redirected) throw new Error();
+        const { status } = await response.json();
+        const phase = phases.has(status) ? status : 'failed';
+        if (phase !== panel.dataset.networkState) {
+          phases.get(panel.dataset.networkState).hidden = true;
+          phases.get(phase).hidden = false;
+          panel.dataset.networkState = phase;
+        }
+        reconnect.hidden = true;
+        if (!['pending', 'running'].includes(phase)) {
+          progress.hidden = true;
           return;
         }
-        const label = panel.querySelector('[role="status"]');
-        if (message && message !== label.textContent) label.textContent = message;
-        panel.querySelector('progress').value = progress_percent;
-        panel.querySelector('span').textContent = progress_percent + ' %';
       }
     } catch {
-      // Keep showing the last reported progress until the console responds again.
+      reconnect.hidden = false;
     }
     setTimeout(refresh, 2500);
   }
 
-  setTimeout(refresh, 1000);
+  refresh();
+})();
+
+(() => {
+  function initialize() {
+    const journal = document.querySelector('[data-job-journal]');
+    const tools = journal?.querySelector('[data-journal-tools]');
+    if (!tools || journal.hasAttribute('data-journal-ready')) return;
+    journal.setAttribute('data-journal-ready', '');
+    const sizes = [80, 90, 100, 115, 130, 150];
+    const key = 'pxe-journal-text-size';
+    const buttons = [...tools.querySelectorAll('[data-journal-step]')];
+    const output = tools.querySelector('[data-journal-size]');
+    let index = 2;
+    try {
+      const saved = sizes.indexOf(Number(localStorage.getItem(key)));
+      if (saved >= 0) index = saved;
+    } catch { /* Keep the default in this tab. */ }
+
+    function render() {
+      journal.dataset.journalZoom = String(sizes[index]);
+      output.value = sizes[index] + ' %';
+      buttons[0].disabled = index === 0;
+      buttons[1].disabled = index === sizes.length - 1;
+    }
+
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        index += Number(button.dataset.journalStep);
+        render();
+        if (button.disabled) buttons.find(control => !control.disabled).focus();
+        try { localStorage.setItem(key, String(sizes[index])); } catch { /* Optional preference. */ }
+      });
+    }
+    render();
+    tools.hidden = false;
+  }
+  initialize();
+  document.addEventListener('pxe:live-fragments', initialize);
+})();
+
+(() => {
+  const selectedJob = document.querySelector('.job-item[aria-current="true"]');
+  if (selectedJob) document.addEventListener('pxe:live-fragments', () => {
+    const badge = document.querySelector('.job-detail-pane .job-detail-heading .status-badge');
+    if (badge) selectedJob.querySelector('.status-badge')?.replaceWith(badge.cloneNode(true));
+  });
+
+  let panels = [...document.querySelectorAll('[data-live-fragment]')];
+  if (!panels.length) return;
+  const url = panels[0].dataset.liveFragment;
+  panels = panels.filter(panel => panel.dataset.liveFragment === url);
+  let lastResponse = '';
+  let countdown;
+
+  function tick() {
+    const clock = panels[0].querySelector('[data-power-until]');
+    if (!clock) return;
+    const seconds = Math.max(0, Number(clock.dataset.powerUntil) - Math.floor(Date.now() / 1000));
+    clock.textContent = `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')} s`;
+  }
+
+  function reading() {
+    const selection = document.getSelection();
+    return panels.some(panel => panel.contains(document.activeElement)
+      || (selection && !selection.isCollapsed && panel.contains(selection.anchorNode)));
+  }
+
+  function updateSelection(form) {
+    if (!form) return;
+    const options = [...form.querySelectorAll('input[name="machine_ids[]"]')];
+    const count = options.filter(input => input.checked).length;
+    const all = form.querySelector('[data-fleet-all]');
+    all.closest('label').hidden = false;
+    all.checked = !!options.length && count === options.length;
+    all.indeterminate = count > 0 && count < options.length;
+    form.querySelector('[data-fleet-count]').textContent = count ? `${count} sélectionné${count > 1 ? 's' : ''}` : '';
+    for (const button of form.querySelectorAll('button[formaction]')) button.disabled = count === 0;
+  }
+
+  for (const part of panels) updateSelection(part.querySelector('[data-fleet-selection]'));
+  document.addEventListener('change', event => {
+    const form = event.target.closest('[data-fleet-selection]');
+    if (!form) return;
+    if (event.target.matches('[data-fleet-all]')) {
+      for (const input of form.querySelectorAll('input[name="machine_ids[]"]')) input.checked = event.target.checked;
+    }
+    updateSelection(form);
+  });
+
+  async function refresh() {
+    try {
+      if (!document.hidden && !reading()) {
+        const response = await consoleFetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        if (response.redirected || [401, 403, 404].includes(response.status)) {
+          clearInterval(countdown);
+          return;
+        }
+        if (response.ok) {
+          const html = await response.text();
+          if (html !== lastResponse && !reading()) {
+            const nextPanels = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[data-live-fragment]')];
+            panels = panels.map(panel => {
+              const next = nextPanels.find(candidate => candidate.dataset.liveFragment === url
+                && candidate.dataset.livePart === panel.dataset.livePart);
+              if (!next) return panel;
+              const expanded = Array.from(panel.querySelectorAll('details'), item => item.open);
+              next.querySelectorAll('details').forEach((item, index) => { item.open = !!expanded[index]; });
+              const selected = new Set([...panel.querySelectorAll('input[name="machine_ids[]"]:checked')].map(input => input.value));
+              const nextSelection = next.querySelector('[data-fleet-selection]');
+              if (nextSelection) {
+                for (const input of nextSelection.querySelectorAll('input[name="machine_ids[]"]')) input.checked = selected.has(input.value);
+                updateSelection(nextSelection);
+              }
+              const previousLog = panel.querySelector('[data-live-log]');
+              const nextLog = next.querySelector('[data-live-log]');
+              const previousTop = previousLog?.scrollTop;
+              const tail = previousLog && previousLog.scrollHeight - previousLog.clientHeight - previousTop < 12;
+              panel.replaceWith(next);
+              if (previousLog && nextLog) nextLog.scrollTop = tail ? nextLog.scrollHeight : previousTop;
+              return next;
+            });
+            lastResponse = html;
+            document.dispatchEvent(new Event('pxe:live-fragments'));
+            tick();
+            if (panels.every(panel => panel.hasAttribute('data-live-terminal'))) return;
+          }
+        }
+      }
+    } catch {
+      // A brief disconnect leaves the latest observation visible.
+    }
+    setTimeout(refresh, 5000);
+  }
+
+  if (url.endsWith('/suivi')) {
+    tick();
+    countdown = setInterval(tick, 1000);
+  }
+  if (panels.some(panel => !panel.hasAttribute('data-live-terminal'))) setTimeout(refresh, 5000);
 })();
 
 (() => {
@@ -928,5 +1471,77 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   syncMode();
 })();
+for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
+  const manual = preset.form.querySelector('[data-deploy-manual]');
+  const imageSelect = preset.form.querySelector('[data-deploy-image]');
+  const notice = preset.form.querySelector('[data-deploy-media-notice]');
+  const message = notice.querySelector('[data-deploy-media-message]');
+  const recovery = notice.querySelector('[data-deploy-media-link]');
+  const choice = notice.querySelector('[data-deploy-replace]');
+  const replace = choice.querySelector('input');
+  const catalog = recovery.getAttribute('href');
+  const images = [...imageSelect.options].filter(option => option.value);
+  const update = () => {
+    const model = preset.selectedOptions[0];
+    const hasModel = !!model?.value;
+    if (manual) manual.hidden = manual.disabled = hasModel;
+    const sameSystem = image => !hasModel || image.dataset.system === model.dataset.system;
+    const compatible = image => sameSystem(image) &&
+      (!hasModel || ((!model.dataset.version || image.dataset.version === model.dataset.version) &&
+        (!model.dataset.series || image.dataset.series === model.dataset.series)));
+    const missing = !images.some(compatible);
+    const canReplace = missing && hasModel && images.some(sameSystem);
+    notice.hidden = !missing;
+    choice.hidden = replace.disabled = !canReplace;
+    if (!canReplace) replace.checked = false;
+    if (missing) {
+      const pin = hasModel && (model.dataset.version || model.dataset.series);
+      message.textContent = hasModel
+        ? (pin ? `L’image ${pin} du modèle est indisponible pour cette cible.` : 'Aucune image du modèle n’est prête pour cette cible.')
+        : 'Aucune image n’est prête pour cette cible.';
+      const system = hasModel && model.dataset.system;
+      recovery.href = system
+        ? '/settings/images#catalog-panel-' + (system === 'rhel' ? 'rhel9' : system)
+        : catalog;
+    }
+    for (const image of images) {
+      const allowed = compatible(image) || (canReplace && replace.checked && sameSystem(image));
+      image.disabled = image.hidden = !allowed;
+      if (image.selected && !allowed) imageSelect.value = '';
+    }
+  };
+  preset.addEventListener('change', () => {
+    replace.checked = false;
+    update();
+  });
+  replace.addEventListener('change', update);
+  update();
+}
+
 }, { once: true });
 })();
+
+
+for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
+  const disk = preset.form.querySelector('[data-winpe-disk]');
+  const setup = preset.form.querySelector('[data-winpe-setup]');
+  const account = preset.form.querySelector('[data-winpe-account]');
+  const update = () => {
+    const stock = preset.selectedOptions[0]?.hasAttribute('data-winpe-stock') === true;
+    const automatic = stock && setup.querySelector('[value="unattended"]').checked;
+    disk.hidden = !stock;
+    disk.disabled = !stock;
+    setup.hidden = !stock;
+    setup.disabled = !stock;
+    account.hidden = !automatic;
+    account.disabled = !automatic;
+    for (const input of disk.elements ?? disk.querySelectorAll('select, input')) input.required = stock;
+    for (const input of account.querySelectorAll('input, select')) input.required = automatic;
+    if (!automatic) account.querySelector('[name="password"]').value = '';
+  };
+  preset.addEventListener('change', update);
+  setup.addEventListener('change', event => {
+    if (event.target.name === 'setup_mode') update();
+  });
+  update();
+}

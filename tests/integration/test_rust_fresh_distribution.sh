@@ -117,19 +117,22 @@ docker exec "$container" bash -ec '
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
     page=$(curl -kfsS --max-time 5 "$origin/init/code")
     [[ "$page" == *"/console-assets/style.css"* && "$page" == *"id=\"copy-setup-command\""* ]]
-    [[ "$page" == *"data-wizard-layout=\"split\""* && "$page" == *"class=\"setup-help\""* ]]
+    if [[ "$page" == *"data-wizard-layout=\"split\""* || "$page" != *"id=\"setup-code\""*"class=\"setup-help\""* ]]; then
+        echo "The code step must show its help below the code field in one column." >&2
+        exit 1
+    fi
     test "$(grep -o "name=\"code\"" <<< "$page" | wc -l)" -eq 1
     [[ "$page" != *"name=\"username\""* && "$page" != *"$code"* ]]
     css=$(curl -kfsS --max-time 5 "$origin/console-assets/style.css")
     [[ "$css" == *".setup-command-row"* ]]
     if [[ "$variant" == apt ]]; then
         test "$(dpkg-query -S /usr/bin/pxe-tools)" = "pxe-tools: /usr/bin/pxe-tools"
-        [[ "$page" == *"value=\"sudo pxe-tools setup\" readonly"* ]]
+        [[ "$page" == *"<code id=\"setup-command\">sudo pxe-tools setup</code>"* ]]
         output=$(pxe-tools setup)
         [[ "$output" == *"https://$address/init/welcome#code=$code"* ]]
         if runuser -u nobody -- pxe-tools setup; then exit 1; fi
     else
-        [[ "$page" == *"value=\"cat /run/pxe-tools-rust-guided/setup-code\" readonly"* ]]
+        [[ "$page" == *"<code id=\"setup-command\">cat /run/pxe-tools-rust-guided/setup-code</code>"* ]]
     fi
     request=(curl -ksS --max-time 5 -o /dev/null -w "%{http_code} %{redirect_url}" -H "Origin: $origin")
     account=(--data-urlencode "username=setup-fixture" --data-urlencode "password=fixture-only-password"
@@ -200,6 +203,19 @@ docker exec "$container" bash -ec '
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 422
     printf "pxe-iso-storage-v1\n" > "$iso_volume/.pxe-iso-storage-v1"
     chmod 0644 "$iso_volume/.pxe-iso-storage-v1"
+    mkdir -m 0755 "$iso_volume/Images PXE"
+    ln -s /etc "$iso_volume/lien"
+    iso_browser="$iso_settings/browse"
+    test "$("${dns_client[@]}" "${status[@]}" "$iso_browser")" = 401
+    iso_roots=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_browser")
+    [[ "$iso_roots" == *"\"path\":\"/srv\""* ]]
+    iso_folders=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume" "$iso_browser")
+    [[ "$iso_folders" == *"\"selectable\":true"* && "$iso_folders" == *"\"name\":\"Images PXE\""* && "$iso_folders" != *"\"name\":\"lien\""* ]]
+    iso_child=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume/Images PXE" "$iso_browser")
+    [[ "$iso_child" == *"\"selectable\":false"* && "$iso_child" == *"\"parent\":\"$iso_volume\""* ]]
+    for inaccessible in /etc "$iso_volume/lien" "$iso_volume/../../etc"; do
+        test "$("${dns_client[@]}" "${status[@]}" --cookie "$fixture/session" --get --data-urlencode "path=$inaccessible" "$iso_browser")" = 404
+    done
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 303
     iso_page=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_settings")
     [[ "$iso_page" == *"<code>$iso_volume/inbox</code>"* ]]
@@ -231,11 +247,45 @@ docker exec "$container" bash -ec '
     fi
 ' _ "$variant" "$address" "$server_name.$search_domain" "$search_domain"
 if [[ "$variant" == apt ]]; then
+    docker exec -i "$container" bash -es <<'ANSIBLE_ONBOARDING'
+        set -euo pipefail
+        origin=https://127.0.0.1
+        session=$(mktemp)
+        client=(curl -ksS --max-time 8 --cookie "$session")
+        post=(-H "Origin: $origin" -o /dev/null -w '%{http_code} %{redirect_url}')
+        db=(sqlite3 -batch /var/lib/pxe-tools/pxe-tools.sqlite)
+        systemctl stop pxe-tools-worker.service
+        trap 'rm -f "$session"; systemctl start pxe-tools-worker.service' EXIT
+        trap 'printf "APT onboarding failed at line %s\n" "$LINENO" >&2' ERR
+        test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
+            -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
+        test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/options"
+        page=$("${client[@]}" -f "$origin/init/options")
+        [[ "$page" == *'s’installe à la validation de l’assistant'* ]]
+        test "$("${client[@]}" "${post[@]}" -d ansible=on "$origin/init/options")" = "303 $origin/init/done"
+        test -z "$("${db[@]}" "SELECT value FROM settings WHERE key='apt_console_update'")"
+        plan=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_network'")
+        options=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_options'")
+        test "$("${client[@]}" "${post[@]}" --data-urlencode "plan=$plan" --data-urlencode "options=$options" \
+            -d confirmation=yes "$origin/init/complete")" = "303 $origin/settings/updates"
+        test "$("${db[@]}" "SELECT json_extract(value,'$.phase','$.install_module','$.activate_module') FROM settings WHERE key='apt_console_update'")" = '["install_queued",true,true]'
+        test "$("${db[@]}" "SELECT value FROM settings WHERE key='ansible_enabled'")" = off
+        # Reset the queue for the independent package installation test below.
+        "${db[@]}" "DELETE FROM settings WHERE key='apt_console_update'"
+ANSIBLE_ONBOARDING
     # Exercise the web updater with a signed package that pulls a new Debian dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg
+    if [[ -n "${PXE_GUIDED_ANSIBLE_DEB:-}" ]]; then
+        docker cp "$PXE_GUIDED_ANSIBLE_DEB" "$container:/var/tmp/pxe-tools-ansible.deb"
+    fi
     docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"
     docker exec "$container" python3 /var/tmp/test_apt_console_update.py "${PXE_TEST_APT_VERSION:-0.1.0~guided1}"
+    docker exec "$container" bash -ec '
+        page=$(curl -kfsS --max-time 8 --user setup-fixture:fixture-only-password https://127.0.0.1/settings/updates)
+        [[ "$page" == *"Système du serveur"* && "$page" == *"Debian "* ]]
+        [[ "$page" == *"data-update-system-packages"* && "$page" == *"data-update-system-name"* ]]
+    '
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
         set -euo pipefail
         systemctl stop pxe-tools-worker.service
@@ -437,7 +487,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     for tab in windows proxmox rhel9; do
         [[ "$catalog" == *"role=\"tab\" id=\"catalog-tab-$tab\" aria-controls=\"catalog-panel-$tab\""* ]]
     done
-    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'href="/presets#windows"'*'id="catalog-panel-proxmox"'* ]]
+    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'href="/presets/new/windows"'*'id="catalog-panel-proxmox"'* ]]
     [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'id="catalog-panel-rhel9"'* ]]
     [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
     windows_form=$("${client[@]}" "$route/media?kind=windows-iso")
@@ -495,6 +545,26 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     [[ "$("${client[@]}" "$route")" != *"action=\"/settings/images/$rescue\""* ]]
     sqlite3 "$database" "INSERT INTO settings(key,value) VALUES('alpine_boot_menus_version','$alpine_version')"
     [[ "$("${client[@]}" "$route")" == *"action=\"/settings/images/$rescue\""* ]]
+    if [[ "$1" == apt ]]; then
+        # The unprivileged reservation receives the configured APT root in
+        # PXE_HTTP_ROOT only. Never acknowledge staging in this probe.
+        test "$("${client[@]}" "${post[@]}" --data '_method=DELETE' "$route/$rescue")" = 303
+        deletion=$(sqlite3 "$database" "UPDATE init_jobs SET status='running'
+            WHERE job_type='image:delete:$rescue' AND status='pending' RETURNING id")
+        [[ "$deletion" =~ ^[1-9][0-9]*$ ]]
+        reserve_cmd=(
+            env -i LANG=C.UTF-8 "PXE_HTTP_ROOT=$http"
+            /usr/bin/setpriv --reuid=www-data --regid=www-data --clear-groups --no-new-privs --
+            /usr/lib/pxe-tools/pxe-tools-rust --reserve-image-deletion "$rescue" "$deletion" "$database"
+        )
+        if reservation=$("${reserve_cmd[@]}" < /dev/null 2>"$fixture/reserve-error"); then
+            echo 'Deletion reservation unexpectedly committed without staging' >&2
+            exit 1
+        fi
+        [[ "$reservation" == READY ]] || { cat "$fixture/reserve-error" >&2; exit 1; }
+        test "$(sqlite3 "$database" "SELECT status FROM os_images WHERE id=$rescue")" = downloaded
+        sqlite3 "$database" "DELETE FROM init_jobs WHERE id=$deletion"
+    fi
     sqlite3 "$database" "DELETE FROM settings WHERE key='alpine_boot_menus_version'"
     for arch in amd64 arm64; do
         rm -- "$alpine_tree/$arch/"{.alpine-ready,linux,initrd.gz,modloop,service.apkovl.tar.gz}
@@ -526,4 +596,41 @@ if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86
         set +a
         exec python3 -
     ' < tests/integration/test_alpine_service_boot.py
+fi
+
+if [[ "$variant" == apt ]]; then
+    docker exec -i "$container" bash -es <<'DIRECT_APT_PURGE'
+        set -euo pipefail
+        wants=/etc/systemd/system/multi-user.target.wants
+        systemctl enable pxe-tools.target pxe-tools-admin.target
+        for unit in pxe-tools.target pxe-tools-admin.target; do
+            test -L "$wants/$unit"
+        done
+        ln -s /var/tmp/other-test.service "$wants/other-test.service"
+        packages=(pxe-tools)
+        if [[ -f /var/tmp/pxe-tools-ansible.deb ]]; then
+            packages+=(pxe-tools-ansible)
+        fi
+        # The optional module requires the worker to be stopped before dpkg removes it.
+        systemctl stop pxe-tools-worker.service
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y "${packages[@]}"
+        for unit in pxe-tools.target pxe-tools-admin.target; do
+            test ! -L "$wants/$unit"
+        done
+        test "$(readlink "$wants/other-test.service")" = /var/tmp/other-test.service
+        test -s /var/lib/pxe-tools/pxe-tools.sqlite
+
+        # Run the same maintainer script against an offline root, including
+        # a historical relative link and an administrator's replacement.
+        fixture=$(mktemp -d)
+        dpkg-deb --control /var/tmp/pxe-tools.deb "$fixture/control"
+        offline="$fixture/root$wants"
+        mkdir -p "$offline"
+        ln -s ../../../../lib/systemd/system/pxe-tools.target "$offline/pxe-tools.target"
+        ln -s /etc/systemd/system/custom-admin.target "$offline/pxe-tools-admin.target"
+        DPKG_ROOT="$fixture/root" bash "$fixture/control/postrm" purge
+        test ! -L "$offline/pxe-tools.target"
+        test "$(readlink "$offline/pxe-tools-admin.target")" = /etc/systemd/system/custom-admin.target
+        printf 'Direct APT purge removed the PXE activation links and preserved instance data.\n'
+DIRECT_APT_PURGE
 fi

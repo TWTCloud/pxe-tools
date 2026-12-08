@@ -5,12 +5,14 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 if os.environ.get('PXE_APT_PROOF_FIXTURE') != '1':
     raise SystemExit('Run only with PXE_APT_PROOF_FIXTURE=1 in a disposable environment')
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT/'packaging/ci'))
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)

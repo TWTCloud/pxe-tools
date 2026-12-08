@@ -77,7 +77,6 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
         if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
     done
-    systemctl disable pxe-tools.target pxe-tools-admin.target >/dev/null 2>&1 || true
 fi
 '''
 POSTINST = '''#!/bin/sh
@@ -131,7 +130,60 @@ fi
 '''
 POSTRM = '''#!/bin/sh
 set -eu
-if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    # The unit files are already gone. Remove the exact activation links even
+    # when there is no running systemd or the uninstaller has masked the units.
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "${DPKG_ROOT:-/}" <<'PXE_ACTIVATION_LINKS'
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import stat
+import sys
+
+root = Path(sys.argv[1])
+parts = ('etc', 'systemd', 'system', 'multi-user.target.wants')
+directory = '/' + '/'.join(parts)
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+try:
+    with ExitStack() as opened:
+        parent = os.open(root, flags)
+        opened.callback(os.close, parent)
+        for part in parts:
+            parent = os.open(part, flags, dir_fd=parent)
+            opened.callback(os.close, parent)
+            info = os.fstat(parent)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise OSError('untrusted activation directory')
+
+        for unit in ('pxe-tools.target', 'pxe-tools-admin.target'):
+            try:
+                info = os.stat(unit, dir_fd=parent, follow_symlinks=False)
+                if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
+                    continue
+                target = os.readlink(unit, dir_fd=parent)
+                for base in ('/usr/lib/systemd/system', '/lib/systemd/system'):
+                    destination = f'{base}/{unit}'
+                    if target in (destination, '../../../..' + destination):
+                        if not os.path.lexists(root / destination.lstrip('/')):
+                            os.unlink(unit, dir_fd=parent)
+                        break
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f'PXE Tools: cannot clean {directory}/{unit}: {error}', file=sys.stderr)
+except FileNotFoundError:
+    pass
+except OSError as error:
+    print(f'PXE Tools: cannot inspect {directory}: {error}', file=sys.stderr)
+PXE_ACTIVATION_LINKS
+    else
+        echo 'PXE Tools: Python is unavailable. Check the PXE activation links in /etc/systemd/system/multi-user.target.wants.' >&2
+    fi
+fi
+if [ "${DPKG_ROOT:-/}" = / ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
 if [ "$1" = abort-upgrade ] && [ -d /run/systemd/system ]; then
     python3 - abort <<'PXE_UPGRADE_LIFECYCLE'
 @@PXE_UPGRADE_LIFECYCLE@@
@@ -181,7 +233,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
           architecture: str = 'amd64',
           maintainer: str = 'PXE Tools local test <maintainers@example.invalid>',
           rust_binary: Path | None = None, rust_guided: bool = False,
-          rust_notices: Path | None = None,
+          rust_notices: Path | None = None, windows_helper: Path | None = None,
           upgrade_fixture: bool = False) -> None:
     if package_name not in ('pxe-tools-local-test', 'pxe-tools'):
         raise ValueError('unsupported package name')
@@ -204,6 +256,16 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         if (len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01'
                 or int.from_bytes(header[18:20], 'little') != machine):
             raise ValueError('The Rust binary must be a Linux ELF for the package architecture')
+    if windows_helper is not None:
+        if (not rust_guided or windows_helper.is_symlink() or not windows_helper.is_file()
+                or not 64 <= windows_helper.stat().st_size <= 512 * 1024):
+            raise ValueError('Use the compiled Windows x64 helper with the guided package')
+        with windows_helper.open('rb') as helper:
+            header = helper.read(64)
+            helper.seek(int.from_bytes(header[60:64], 'little'))
+            signature = helper.read(6)
+        if not header.startswith(b'MZ') or signature != b'PE\0\0\x64\x86':
+            raise ValueError('The helper must be a Windows x64 PE executable')
     if not re.fullmatch(r'[^<>\r\n]{1,100} <[A-Za-z0-9._+\-]+@[A-Za-z0-9.\-]+>', maintainer):
         raise ValueError('maintainer must be a single name and email address')
     if not destination.is_absolute() or not destination.parent.is_dir():
@@ -224,7 +286,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         (control/'control').write_text(CONTROL.format(
             version=version, package_name=package_name, architecture=architecture,
             grub_dependencies=GRUB_DEPENDENCIES[architecture],
-            guided_dependencies='default-dbus-system-bus | dbus-system-bus, ' if rust_guided else '',
+            guided_dependencies='default-dbus-system-bus | dbus-system-bus, wimtools, ' if rust_guided else '',
             nginx_dependency='' if rust_guided else 'nginx, ',
             php_dependencies='' if rust_guided else PHP_DEPENDENCIES,
             shim_dependency='shim-signed, ' if architecture == 'amd64' else '',
@@ -354,6 +416,10 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             for path in folder.glob('*.sh'): path.chmod(0o755)
         for path in (root/'usr/lib/pxe-tools/static-bin').iterdir():
             if path.is_file() and path.suffix != '.md': path.chmod(0o755)
+        if windows_helper is not None:
+            staged_helper = root/'usr/lib/pxe-tools/static-bin/pxe-winpe.exe'
+            shutil.copyfile(windows_helper, staged_helper)
+            staged_helper.chmod(0o644)
         # Normalize only the staging tree, not the checkout. copytree and
         # copy2 preserve source modes regardless of the builder's umask.
         for path in (root, *root.rglob('*')):
@@ -374,8 +440,9 @@ if __name__ == '__main__':
     parser.add_argument('--version',default='0.0.1~local2')
     parser.add_argument('--architecture', choices=GRUB_DEPENDENCIES, default='amd64')
     parser.add_argument('--rust-binary', type=Path, required=True, help='path to the native Rust binary')
+    parser.add_argument('--windows-helper', type=Path, help='compiled Windows x64 WinPE helper')
     parser.add_argument('--rust-guided', action='store_true', help=argparse.SUPPRESS)
     args=parser.parse_args()
     build(args.destination, args.version, architecture=args.architecture, rust_binary=args.rust_binary,
-          rust_guided=True)
+          rust_guided=True, windows_helper=args.windows_helper)
     print('Experimental local package built:',args.destination)

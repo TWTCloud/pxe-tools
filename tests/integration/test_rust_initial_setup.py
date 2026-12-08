@@ -75,6 +75,10 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
 
     assert client.request('/', secure=False)[:2] == (302, client.origin+'/admin/')
     assert client.request('/admin/')[:2] == (302, '/init/welcome')
+    stale_login = {'username': 'operator', 'password': 'fixture-password'}
+    assert client.request('/login?next=%2Fadmin%2Finventaire')[:2] == (302, '/init/welcome')
+    assert client.request('/login', form=stale_login)[:2] == (303, '/init/welcome')
+    assert client.request('/login', form=stale_login, origin='https://outside.example')[0] == 403
     assert client.request('/init/db', secure=False)[0] == 404
     for route in ('/pxe/preseed.cfg', '/pxe/grub.cfg', '/preseed.php', '/grub.php'):
         assert client.request(route, secure=False)[0] == 404
@@ -102,10 +106,21 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
             assert db.execute('SELECT COUNT(*) FROM users').fetchone() == (0,)
             job = db.execute("INSERT INTO init_jobs(job_type) VALUES('system:factory_reset_wipe')").lastrowid
         assert client.request('/admin/')[:2] == (302, '/init')
-        assert 'Réinitialisation PXE en cours'.encode() in client.request('/init')[2]
+        assert client.request('/login')[:2] == (302, '/init')
+        assert client.request('/login', form=stale_login)[:2] == (303, '/init')
+        assert b'data-reset-progress' in client.request('/init')[2]
+        assert client.request('/init/reset-status', secure=False)[0] == 404
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending'}
         assert create('reset-race')[0] == 409
         with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE init_jobs SET status='failed' WHERE id=?", (job,))
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'failed'}
+        assert 'Réinitialisation interrompue'.encode() in client.request('/init')[2]
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute('DELETE FROM init_jobs WHERE id=?', (job,))
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'ready'}
+        assert client.request('/login')[:2] == (302, '/init/welcome')
+        assert client.request('/login', form=stale_login)[:2] == (303, '/init/welcome')
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = dict(zip(('operator','other'), pool.map(create, ('operator','other')), strict=True))
@@ -114,6 +129,7 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
     assert results[winner][1] == '/admin/inventaire'
     assert create('replacement')[0] == 409
     assert client.request('/init/admin')[:2] == (302, '/admin/inventaire')
+    assert b'name="password"' in client.request('/login')[2]
     assert client.request('/admin/inventaire')[0] == 401
     assert client.request('/admin/inventaire', authorization=winner+':fixture-password')[0] == 200
     assert json.loads(config.read_text()) == {'driver': 'sqlite', 'path': str(database)}
@@ -138,6 +154,18 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     assert form[0] == 200 and b'name="password"' in form[2]
     assert client.request('/login', secure=False)[0] == 404
     assert client.request('/logout')[0] == 405
+    notifications = '/admin/notifications'
+    headers = {}
+    assert client.request(notifications, response_headers=headers)[0] == 401
+    assert headers['www-authenticate'].startswith('Basic ')
+    assert client.request(notifications, authorization=authorization)[0] == 200
+    for background in ({'Sec-Fetch-Mode': 'cors', 'Accept': 'application/json'},
+                       {'X-PXE-Console-Request': '1'}):
+        headers = {}
+        assert client.request(notifications, extra_headers=background, response_headers=headers)[0] == 401
+        assert headers['x-pxe-login-required'] == '1' and 'www-authenticate' not in headers
+    navigation = {**browser, 'Sec-Fetch-Mode': 'navigate'}
+    assert client.request('/admin/profile', form={}, extra_headers=navigation)[:2] == (303, '/login')
 
     username, password = authorization.split(':', 1)
     credentials = {'username': username, 'password': password, 'next': inventory_page}
@@ -151,7 +179,7 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
         assert result[:2] == (303, expected), result
         cookie = headers['set-cookie']
         assert all(attribute in cookie for attribute in ('; Path=/', '; Secure', '; HttpOnly',
-                                                         '; SameSite=Strict', '; Max-Age=28800'))
+                                                         '; SameSite=Strict', '; Max-Age=86400'))
         assert cookie.startswith('__Host-pxe-session=')
         return {**browser, 'Cookie': cookie.partition(';')[0]}
 
@@ -166,6 +194,16 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     active = sign_in({**credentials, 'next': '/%2fevil.example'}, target, current=previous)
     assert active['Cookie'] != previous['Cookie']
     assert client.request('/admin/inventaire', extra_headers=previous)[0] == 302
+    headers = {}
+    assert client.request(notifications, extra_headers={**previous, 'Sec-Fetch-Mode': 'same-origin'},
+                          response_headers=headers)[0] == 401
+    assert headers['x-pxe-login-required'] == '1' and 'www-authenticate' not in headers
+    assert client.request(notifications,
+                          extra_headers={**active, 'X-PXE-Console-Request': '1'})[0] == 200
+    assert client.request(inventory_page, authorization=username+':wrong',
+                          extra_headers=navigation)[:2] == (302, '/login?' + urlencode({'next': inventory_page}))
+    assert client.request(inventory_page, authorization=username+':wrong',
+                          extra_headers={**active, **navigation})[0] == 200
 
     assert client.request('/logout', form={}, extra_headers=active, origin='https://other.example')[0] == 403
     assert client.request('/admin/inventaire', extra_headers=active)[0] == 200
@@ -174,6 +212,83 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     assert 'Max-Age=0' in headers['set-cookie']
     assert client.request('/admin/inventaire', extra_headers=active)[0] == 302
     print('Rust browser login, secure session, origin checks, token rotation and logout verified', flush=True)
+
+
+def verify_session_idle(client, database, authorization, directory):
+    endpoint = '/admin/session'
+    navigation = {'Accept': 'text/html', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-User': '?1'}
+    background = {'X-PXE-Console-Request': '1'}
+    setting = 'session_idle_minutes'
+    username, password = authorization.split(':', 1)
+
+    def sign_in():
+        response_headers = {}
+        assert client.request('/login', form={'username': username, 'password': password},
+                              response_headers=response_headers)[0] == 303
+        cookie = response_headers['set-cookie'].partition(';')[0]
+        token = cookie.split('=', 1)[1]
+        stored = directory/('rust-' + sha256(token.encode()).hexdigest())
+        return {'Cookie': cookie}, stored
+
+    def age(file, seconds):
+        then = time.time() - seconds
+        os.utime(file, (then, then))
+
+    previous, previous_file = sign_in()
+    assert json.loads(previous_file.read_text())['idle_minutes'] == 480
+    assert client.request('/settings', form={setting: '1'})[0] == 401
+    for value in ('0', '481', '1.5'):
+        invalid = client.request('/settings', authorization=authorization, form={setting: value})
+        assert invalid[0] == 422 and 'Choisissez un nombre entier'.encode() in invalid[2]
+    saved = client.request('/settings', authorization=authorization, form={setting: '1'})
+    assert saved[:2] == (303, '/settings?session=updated#console-sessions')
+    assert 'Délai enregistré.'.encode() in client.request(saved[1].split('#')[0], authorization=authorization)[2]
+    age(previous_file, 62)
+    assert client.request(endpoint, extra_headers={**previous, **background})[0] == 200
+    active, stored = sign_in()
+    try:
+        assert json.loads(stored.read_text())['idle_minutes'] == 1
+        assert client.request(endpoint, secure=False, extra_headers=active)[0] == 404
+        assert client.request(endpoint, authorization=authorization)[0] == 403
+        age(stored, 35)
+        stamp = stored.stat().st_mtime_ns
+        assert client.request(endpoint, extra_headers={**active, **background})[0] == 200
+        assert client.request('/admin/notifications', extra_headers={**active, **background})[0] == 200
+        assert client.request(endpoint, form={}, origin='https://outside.example',
+                              extra_headers={**active, **background})[0] == 403
+        assert stored.stat().st_mtime_ns == stamp
+        assert client.request(endpoint, form={}, extra_headers={**active, **background})[0] == 200
+        assert stored.stat().st_mtime_ns > stamp
+        age(stored, 35)
+        stamp = stored.stat().st_mtime_ns
+        assert client.request('/admin/inventaire', extra_headers={**active, **navigation})[0] == 200
+        assert stored.stat().st_mtime_ns > stamp
+
+        age(stored, 65)
+        headers = {}
+        assert client.request(endpoint, form={}, extra_headers={**active, **background},
+                              response_headers=headers)[0] == 401
+        assert headers['x-pxe-session-ended'] == 'idle' and 'www-authenticate' not in headers
+        target = '/admin/inventaire?page=2'
+        result = client.request(target, extra_headers={**active, **navigation})
+        assert result[:2] == (302, '/login?' + urlencode({'next': target, 'reason': 'idle'}))
+        assert 'déconnecté après une période d’inactivité'.encode() in client.request(result[1])[2]
+        assert client.request('/admin/profile', form={}, extra_headers={**active, **navigation})[:2] == (
+            303, '/login?reason=idle')
+        # Older session files still enforce the original absolute limit and can explain why.
+        original = json.loads(previous_file.read_text())
+        original.pop('idle_minutes')
+        original['expires'] = int(time.time()) - 1
+        previous_file.write_text(json.dumps(original))
+        headers = {}
+        assert client.request(endpoint, extra_headers={**previous, **background},
+                              response_headers=headers)[0] == 401
+        assert headers['x-pxe-session-ended'] == 'expired'
+        assert 'durée maximale'.encode() in client.request('/login?reason=expired')[2]
+    finally:
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('DELETE FROM settings WHERE key=?', (setting,))
+    print('Rust idle and absolute session expiry, activity and protected setting verified', flush=True)
 
 
 class ConfirmationInputs(HTMLParser):
@@ -223,7 +338,12 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
             return
 
     assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/options')
-    assert request('/init/options', form={'ansible':'on'})[:2] == (303, '/init/done')
+    if not packaged:
+        assert request('/init/options', form={'ansible':'on'})[0] == 409
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ansible_runtime_status',?)",
+                       [json.dumps({'state':'ready', 'checked_at':int(time.time())})])
+    assert request('/init/options', form={} if packaged else {'ansible':'on'})[:2] == (303, '/init/done')
     fields = ConfirmationInputs(request('/init/done')[2]).values
     assert request('/init/complete', form={**fields, 'plan':'old', 'confirmation':'yes'})[0] == 422
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/admin/inventaire')
@@ -231,10 +351,10 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     with closing(sqlite3.connect(database)) as db, db:
         values = dict(db.execute('SELECT key,value FROM settings'))
         assert values['wizard_completed']=='1' and values['pxe_enabled']=='off'
-        assert values['ansible_enabled']=='on' and values['preset_git_enabled']=='off'
+        assert values['ansible_enabled']==('off' if packaged else 'on') and values['preset_git_enabled']=='off'
         assert 'rust_wizard_network' not in values and 'rust_wizard_options' not in values
         db.execute("UPDATE settings SET value='off' WHERE key='ansible_enabled'")
-        db.execute("DELETE FROM settings WHERE key='preset_git_enabled'")
+        db.execute("DELETE FROM settings WHERE key IN ('preset_git_enabled','ansible_runtime_status')")
     print('Rust wizard finalized the console-only setup and refused a replay', flush=True)
 
 
@@ -505,12 +625,27 @@ def verify_factory_reset(client, database, authorization, credentials, http, tft
         old_job = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture:retired','success')").lastrowid
         db.execute("INSERT INTO settings(key,value) VALUES('reset_fixture','old configuration')")
     headers = {}
-    result = client.request(endpoint, form=confirmation, authorization=authorization, response_headers=headers)
-    assert result[:2] == (303, '/init'), result
+    result = client.request(endpoint, form=confirmation, authorization=authorization, response_headers=headers,
+                            extra_headers={'Accept': 'application/json'})
+    assert result[:2] == (202, None) and json.loads(result[2]) == {'state': 'pending'}, result
     assert 'Max-Age=0' in headers['set-cookie']
 
     deadline = time.monotonic() + 110
+    ready = False
     while time.monotonic() < deadline:
+        # A stopped listener is expected. An accepting listener must never answer 404 to setup.
+        try:
+            progress = client.request('/init/reset-status')
+            entry = client.request('/init')
+        except OSError:
+            pass
+        else:
+            assert progress[0] in (200, 503) and entry[0] in (200, 302, 503), (progress[:2], entry[:2])
+            if progress[0] == 200:
+                state = json.loads(progress[2])['state']
+                assert state in ('pending', 'ready'), state
+                if state == 'ready' and entry[:2] == (302, '/init/welcome'):
+                    ready = True
         with closing(sqlite3.connect(database)) as db:
             outcome = db.execute("SELECT id,status,message FROM init_jobs WHERE job_type='system:factory_reset_wipe'").fetchone()
             boot = dict(db.execute("SELECT job_type,status FROM init_jobs WHERE id>? AND job_type LIKE 'bootstrap:%'",
@@ -518,7 +653,7 @@ def verify_factory_reset(client, database, authorization, credentials, http, tft
         if outcome:
             assert outcome[0] > old_job
             assert outcome[1] != 'failed', outcome[2]
-            if outcome[1] == 'success' and boot.get('bootstrap:generate_mok') == 'success' and all(
+            if ready and outcome[1] == 'success' and boot.get('bootstrap:generate_mok') == 'success' and all(
                     kind in boot for kind in ('bootstrap:install_pxe_bins','bootstrap:build_grub','bootstrap:render_templates')):
                 break
             assert boot.get('bootstrap:generate_mok') != 'failed', boot
@@ -538,6 +673,7 @@ def verify_factory_reset(client, database, authorization, credentials, http, tft
     client.ready()
     assert client.request('/admin/inventaire', authorization=authorization)[0] == 401
     assert client.request('/init')[:2] == (302, '/init/welcome')
+    assert client.request('/login')[:2] == (302, '/init/welcome')
     code = (credentials/'setup-code').read_text().strip()
     new_auth = {'code':code, 'username':'after-reset', 'password':'fixture-password', 'password_confirm':'fixture-password'}
     assert client.request('/init/admin', form=new_auth)[:2] == (303, '/admin/inventaire')
@@ -726,13 +862,37 @@ def verify_image_console(client, database, authorization, http_root):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO os_images(distro,version,version_full,arch,status,enabled) "
                    "VALUES('debian','13.1-console','13.1-console','arm64','downloaded',1)")
+    with closing(sqlite3.connect(database)) as db, db:
+        model = db.execute(
+            "INSERT INTO presets(name,distro,version_full,admin_user_login) "
+            "VALUES('Test <ISO>','debian','13.0-console','fixture')",
+        ).lastrowid
+    usage = action(f'/{image}/usage')
+    assert usage[0] == 200 and b'Test &lt;ISO&gt;' in usage[2]
+    assert action('/add', form={'remove': image, 'confirm_remove': 'yes'})[0] == 409
+    assert action(f'/{image}', form={'_method': 'DELETE'})[0] == 409
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE presets SET version_full='13.1-console' WHERE id=?", [model])
+        candidate = db.execute(
+            "INSERT INTO catalog_entries(distro,version_full,arch) VALUES('debian','13.9-console','arm64')"
+        ).lastrowid
+    mixed = {'image': candidate, 'remove': image}
+    preview = action('/add', form=mixed)
+    assert preview[0] == 200 and b'13.9-console' in preview[2] and b'13.0-console' in preview[2]
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type=?", [f'image:delete:{image}']).fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM os_images WHERE version_full='13.9-console'").fetchone() == (0,)
     assert action(f'/{image}/toggle', form={'enabled':'0'})[0] == 303
+    assert action('/add', form={**mixed, 'confirm_remove':'yes'})[:2] == (303, endpoint)
     queued = action(f'/{image}',form={'_method':'DELETE'})
     assert queued[0] == 303 and queued[1].startswith('/jobs/'),queued
-    assert action(f'/{image}',form={'_method':'DELETE'})[:2] == queued[:2]
     assert action(f'/{image}/toggle',form={'enabled':'1'})[0] == 409
     assert (original_files/'linux').read_bytes() == b'fixture'
     with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT status FROM os_images WHERE version_full='13.9-console'").fetchone() == ('pending',)
+        db.execute("DELETE FROM os_images WHERE version_full='13.9-console'")
+        db.execute("DELETE FROM catalog_entries WHERE id=?", [candidate])
+        db.execute("DELETE FROM presets WHERE id=?", [model])
         record, = db.execute("SELECT log FROM init_jobs WHERE job_type=?",[f'image:delete:{image}']).fetchone()
         assert json.loads(record) == {'id':image,'distro':'debian','version':'13.0-console',
                                       'version_full':'13.0-console','arch':'arm64'}
@@ -751,10 +911,14 @@ def verify_job_console(client, database, authorization):
     assert client.request('/api/init-job-status?job_type=bootstrap:restart_dnsmasq')[0] == 401
     page = client.request('/jobs', authorization=authorization)
     assert page[0] == 200 and endpoint.encode() in page[2]
-    assert b'jobs-table' in page[2] and b'Activation du r' in page[2] and b'Application r' in page[2]
-    assert b'status-badge--active' in page[2]
-    page = client.request(endpoint, authorization=authorization)
+    assert b'jobs-board--split' in page[2] and b'Activation du r' in page[2] and b'Application r' in page[2]
+    assert b'status-badge--active' in page[2] and b'&lt;fixture-log&gt;' in page[2]
+    assert f'href="{endpoint}" aria-current="true"'.encode() in page[2]
+    running = client.request('/jobs?status=running', authorization=authorization)[2]
+    assert f'href="{endpoint}?status=running" aria-current="true"'.encode() in running
+    page = client.request(endpoint+'?status=running', authorization=authorization)
     assert page[0] == 200 and b'&lt;fixture-log&gt;' in page[2]
+    assert b'data-job-open' in page[2] and b'href="/jobs?status=running">Retour' in page[2]
     poll = client.request(endpoint+'/poll', authorization=authorization)
     assert poll[0] == 200 and b'30 %' in poll[2]
     status = client.request(endpoint+'/status', authorization=authorization)
@@ -939,7 +1103,9 @@ def verify_activity(client, database, authorization):
                           authorization=authorization)[0] == 204
     detail = request(f'/tasks/{action}')[2]
     checklist = request(f'/tasks/{action}/checklist')[2]
-    assert checklist.startswith(b'<section id="checklist">') and checklist in detail
+    assert checklist.startswith(b'<section id="checklist" ')
+    assert f'data-live-fragment="/tasks/{action}/checklist"'.encode() in checklist
+    assert b'data-live-terminal' not in checklist and checklist in detail
     assert ' · Reçue</li>'.encode() in checklist and action_token.encode() not in checklist
     assert request(f'/tasks/install-{finished}')[:2] == (301, f'/tasks/{action}')
     assert request(f'/tasks/install-{legacy}')[0] == 404
@@ -1031,6 +1197,9 @@ def verify_appliance_settings(client, database, authorization):
     assert request('/settings/ipxe', form={'ipxe_enabled':'on'})[:2] == (303, '/settings/ipxe')
     assert request('/settings/regenerate-mok', form={})[0] == 422
     assert request('/settings/apply-config', form={})[:2] == (303, '/settings')
+    tasks_route = '/settings/configuration/tasks'
+    assert client.request(tasks_route)[0] == 401
+    assert request(tasks_route, form={})[0] == 405
     with closing(sqlite3.connect(database)) as db, db:
         settings = dict(db.execute('SELECT key,value FROM settings'))
         assert json.loads(settings['default_dns']) == ['192.0.2.5','192.0.2.6']
@@ -1048,6 +1217,17 @@ def verify_appliance_settings(client, database, authorization):
         db.execute("""CREATE TRIGGER refuse_rust_settings_fixture_job BEFORE INSERT ON init_jobs
                    WHEN NEW.job_type='bootstrap:render_templates'
                    BEGIN SELECT RAISE(ABORT, 'test rollback'); END""")
+    tasks = request(tasks_route)[2]
+    assert b'data-live-terminal' not in tasks and 'En attente'.encode() in tasks
+    assert all(f'href="/jobs/{job}"'.encode() in tasks for job in ids)
+    assert 'Création des menus de démarrage'.encode() in tasks
+    assert tasks in request('/settings')[2]
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executemany("UPDATE init_jobs SET status=? WHERE id=?", zip(('success', 'success', 'failed'), ids))
+    finished = request(tasks_route)[2]
+    assert b'data-live-terminal' in finished and 'Échec'.encode() in finished
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executemany("UPDATE init_jobs SET status='pending' WHERE id=?", ((job,) for job in ids))
     assert request('/settings/ipxe', form={})[0] == 503
     with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT value FROM settings WHERE key='ipxe_enabled'").fetchone() == ('on',)
@@ -1318,7 +1498,16 @@ def verify_authentik_proxy(server, client, env, registry, authorization):
     print('Rust accepted Authentik only from a trusted peer and verified forwarded HTTPS origin', flush=True)
 
 
-def verify_guided_install(client, database, authorization):
+def debian_boot_fixture(http_root, version, *arches):
+    for arch in arches:
+        folder = http_root / 'netboot' / 'debian' / version / arch
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ('linux', 'initrd.gz'):
+            (folder / name).write_bytes(b'debian boot fixture')
+
+
+def verify_guided_install(client, database, authorization, http_root):
+    debian_boot_fixture(http_root, '13.7.0', 'arm64')
     pull = '/presets/pull-github'
     assert client.request(pull,form={},authorization=authorization)[0]==409
     with closing(sqlite3.connect(database)) as db, db:
@@ -1414,6 +1603,100 @@ def verify_guided_install(client, database, authorization):
     print('Rust guided scheduling rejected stale identity and replay, and atomically queued the selected install', flush=True)
 
 
+def verify_debian_configurator(client, database, authorization, http_root):
+    debian_boot_fixture(http_root, '12.14.9', 'amd64')
+    def request(path, **kwargs):
+        return client.request(path, authorization=authorization, **kwargs)
+
+    mac = '02:00:00:00:22:19'
+    disk = '/dev/vda'
+    hardware = {
+        'inventory': {'boot_mode': 'BIOS'},
+        'boot_mac': mac,
+        'interfaces': [{'mac': mac}],
+        'disks': [{'name': 'vda', 'serial': 'CONFIGURATOR-FIXTURE', 'size_bytes': 12_000_000_000}],
+    }
+    recipe = {
+        'target_disks': [disk],
+        'disks': [{'path': disk, 'partitions': [
+            {'id': 'bios', 'size_mb': 2, 'fs': 'biosgrub'},
+            {'id': 'boot', 'size_mb': 512, 'fs': 'ext4', 'mount': '/boot'},
+            {'id': 'pv', 'fill': True, 'fs': 'lvm-pv'},
+        ]}],
+        'vgs': [{'name': 'system', 'pvs': ['pv']}],
+        'logical_volumes': [{'name': 'root', 'vg': 'system', 'size_mb': 2048, 'fs': 'ext4', 'mount': '/'}],
+    }
+    scope = {
+        'ansible_repo_url': 'https://github.com/example/fixture.git',
+        'ansible_repo_branch': 'main',
+        'ansible_repo_profile': 'pxe-profile.json',
+        'ansible_playbooks_dir': '/home/ansible/ansible',
+    }
+    runtime = {
+        'checked_at': int(time.time()),
+        'state': 'ready',
+        'profile_fingerprint': sha256('\0'.join(scope.values()).encode()).hexdigest(),
+        'playbooks': ['baseline', 'hardened'],
+    }
+    settings = {**scope, 'ansible_enabled': 'on', 'pxe_enabled': 'on',
+                'ansible_runtime_status': json.dumps(runtime)}
+    with closing(sqlite3.connect(database)) as db, db:
+        before = {key: db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+                  for key in settings}
+        db.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", settings.items())
+        password, = db.execute("SELECT admin_user_pwhash FROM presets WHERE name='Debian <test>'").fetchone()
+        device = db.execute(
+            "INSERT INTO machines(mac,hostname,status,boot_arch,inventory_json) VALUES(?,?,'discovered','amd64',?)",
+            (mac, 'configurator-fixture', json.dumps(hardware)),
+        ).lastrowid
+        model = db.execute(
+            """INSERT INTO presets(name,distro,codename,admin_user_login,admin_user_pwhash,based_on_machine_id)
+               VALUES('Debian configurateur','debian','bookworm','fixture',?,?)""", (password, device),
+        ).lastrowid
+        image = db.execute(
+            """INSERT INTO os_images(distro,version,version_full,codename,arch,extract_method,enabled,status)
+               VALUES('debian','12.14.9','12.14.9','bookworm','amd64','iso_extract',1,'downloaded')""",
+        ).lastrowid
+    try:
+        path = f'/presets/{model}'
+        assert b'data-debian-configurator' in request(path+'/options')[2]
+        options = {'partition_mode': 'custom', 'partition_recipe': json.dumps(recipe),
+                   'disk_constraints': json.dumps({disk: 'CONFIGURATOR-FIXTURE'}),
+                   'mirror_country': 'manual', 'disable_services': 'true'}
+        assert request(path+'/options', form=options)[0] == 303
+        assert b'<option value="baseline"' in request(path)[2]
+        edit = {'_method': 'PUT', 'name': 'Debian configurateur', 'login': 'fixture',
+                'ansible_extra_vars': '{"tier":"base"}'}
+        assert request(path, form={**edit, 'ansible_role': 'outside'})[0] == 422
+        assert request(path, form={**edit, 'ansible_role': 'baseline'})[0] == 303
+        target = f'/admin/inventaire/{device}/install'
+        plan = {'hostname': 'configurator-fixture', 'image': image, 'preset': model,
+                'ansible_mode': 'override', 'ansible_role': 'hardened', 'ansible_extra_vars': '{"tier":"target"}'}
+        preview = request(target+'-preview', form=plan)
+        assert preview[0] == 200 and b'CONFIGURATOR-FIXTURE' in preview[2] and b'hardened' in preview[2], preview
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE settings SET value='changed' WHERE key='ansible_repo_branch'")
+        confirmation = {**ConfirmationInputs(preview[2]).values, 'confirm': 'yes'}
+        assert request(target+'/advanced', form=confirmation)[0] == 422
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE settings SET value='main' WHERE key='ansible_repo_branch'")
+        assert request(target+'/advanced', form=confirmation)[0] == 303
+        with closing(sqlite3.connect(database)) as db:
+            snapshot = json.loads(db.execute("SELECT install_config_json FROM machines WHERE id=?", (device,)).fetchone()[0])
+            assert (snapshot['codename'], snapshot['version_full'], snapshot['ansible_role']) == ('bookworm', '12.14.9', 'hardened')
+            assert json.loads(snapshot['ansible_extra_vars']) == {'tier': 'target'}
+            assert db.execute("SELECT ansible_role FROM presets WHERE id=?", (model,)).fetchone() == ('baseline',)
+            assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type=?", (f'preset:push_github:{model}',)).fetchone() == (1,)
+    finally:
+        with closing(sqlite3.connect(database)) as db, db:
+            for key, original in before.items():
+                if original is None:
+                    db.execute('DELETE FROM settings WHERE key=?', (key,))
+                else:
+                    db.execute('UPDATE settings SET value=? WHERE key=?', (original[0], key))
+    print('Debian model, LVM editor payload and scoped Ansible deployment override verified', flush=True)
+
+
 def verify_disk_diagnostics(client, database, authorization):
     def request(path, **kwargs):
         return client.request(path, authorization=authorization, **kwargs)
@@ -1472,8 +1755,94 @@ def verify_disk_diagnostics(client, database, authorization):
         assert db.execute("SELECT status FROM init_jobs WHERE job_type=?",
                           [f'action:render_postboot:{pending}']).fetchone() == ('failed',)
         assert db.execute("SELECT status FROM machines WHERE id=?",[device]).fetchone()==('discovered',)
+    multi = {'mode:/dev/vda:FIXTURE-DISK-TEST':'smart_short',
+             'mode:/dev/vdb:UNTESTED-FIXTURE':'badblocks_long_ro', 'parallel':'1'}
+    assert request(path,form={**multi,'mode:/dev/vdb:STALE':'smart_short'})[0] == 409
+    assert request(path,form={**multi,'mode:/dev/vdb:UNTESTED-FIXTURE':'badblocks_fixed_rw'})[0] == 422
+    status, location, _ = request(path,form=multi)
+    assert status == 303 and location.startswith('/tasks/'), (status,location)
+    with closing(sqlite3.connect(database)) as db:
+        parallel, raw = db.execute("SELECT parallel,jobs_json FROM disk_tests WHERE action_id=?",
+                                   (int(location.rsplit('/',1)[1]),)).fetchone()
+        assert parallel == 1
+        assert [(job['identity']['value'],job['mode']) for job in json.loads(raw)] == [
+            ('FIXTURE-DISK-TEST','smart_short'),('UNTESTED-FIXTURE','badblocks_long_ro'),
+        ]
+    assert request(path+'-cancel',form={})[0] == 303
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("UPDATE settings SET value='off' WHERE key='pxe_enabled'")
     print('Rust scheduled Debian after qualification of the selected disk and cancelled both linked actions', flush=True)
+
+
+def verify_inventory_detail(client, database, authorization):
+    def request(path):
+        status, _, body = client.request(path, authorization=authorization)
+        assert status == 200, (status,path)
+        return body.decode()
+
+    serial = 'FIXTURE-INVENTORY-SERIAL'
+    inventory = {'inventory': {'cpu_model': '<fixture-cpu>', 'memory_kb': 1048576, 'secure_boot': True, 'boot_mode': 'UEFI',
+                              'vendor': 'Fixture', 'product': '<inventory-model>'},
+                 'discovery_ip': '192.0.2.15', 'memory_modules': [{'locator': 'DIMM-A1'}],
+                 'interfaces': [{'name': 'eth0', 'ipv4': ['192.0.2.15/24']}],
+                 'disks': [{'name': '/dev/vda', 'size_bytes': 1000000000, 'serial': serial,
+                            'partitions': [{'path': '/dev/vda1', 'uuid': 'fixture-partition-uuid'}],
+                            'filesystem': {}, 'metadata_collection': {'filesystem_status': 'available'}}]}
+    jobs = [{'disk': '/dev/vda', 'mode': 'smart_short', 'identity': {'kind': 'serial', 'value': serial}}]
+    result = {'disk': '/dev/vda', 'mode': 'smart_short', 'serial': serial, 'verdict': 'passed',
+              'evidence': {'schema': 1, 'tool': 'smartctl', 'type': 'short', 'status': 'completed',
+                           'start_exit_code': 0, 'new_entry': True, 'passed': True}}
+    with closing(sqlite3.connect(database)) as db, db:
+        device = db.execute("INSERT INTO machines(mac,hostname,inventory_json,last_seen_at,next_action,boot_arch) VALUES(?,?,?,CURRENT_TIMESTAMP,'reboot','amd64')",
+                            ('02:00:00:00:09:39','fixture-inventory-detail',json.dumps(inventory))).lastrowid
+        db.execute("INSERT INTO boot_sessions(machine_id,mac,default_menu,selected_menu,token) VALUES(?,?,'discovery','localboot',?)",
+                   (device,'02:00:00:00:09:39','inventory-private-boot-token'))
+        old = db.execute("INSERT INTO disk_tests(machine_id,jobs_json,results_json,job_status) VALUES(?,?,?,'success')",
+                         (device,json.dumps(jobs),json.dumps([result]))).lastrowid
+        smart = json.dumps({'serial_number': serial, 'rotation_rate': 0, 'smart_status': {'passed': True}})
+        db.executemany("INSERT INTO disk_smart_snapshots(machine_id,test_id,serial,phase,smart_json) VALUES(?,?,?,?,?)",
+                       [(device,old,serial,phase,smart) for phase in ('before','after')])
+        active = db.execute("INSERT INTO disk_tests(machine_id,jobs_json,progress_json,job_status,log) VALUES(?,?,?,'running',?)",
+                            (device,json.dumps(jobs),json.dumps({'/dev/vda': {'pct': 72}}),'<fixture-journal>')).lastrowid
+    path = f'/admin/inventaire/{device}'
+    assert client.request(path+'/suivi')[0] == 401
+    body = request(path)
+    assert f'href="{path}/deploy"' in body
+    systems = request(path+'/deploy')
+    assert f'href="{path}/install"' in systems and f'href="{path}/install/windows"' in systems
+    for expected in ('&lt;fixture-cpu&gt;', '1,0 Gio', 'DIMM-A1', '192.0.2.15/24', 'fixture-partition-uuid',
+                     'Incomplet', '>B</span>', f'/disktests/{old}', 'localboot', 'Annuler l’instruction'):
+        assert expected in body, expected
+    assert 'inventory-private-boot-token' not in body and '<fixture-cpu>' not in body
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT INTO machine_events(machine_id,message) VALUES(?,'<fixture-live>')", (device,))
+    assert '&lt;fixture-live&gt;' in request(path+'/suivi')
+    operation = request(f'/disktests/{active}/log')
+    assert '72 %' in operation and '&lt;fixture-journal&gt;' in operation and 'data-live-terminal' not in operation
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE disk_tests SET job_status='failed' WHERE id=?", (active,))
+    assert 'data-live-terminal' in request(f'/disktests/{active}/log')
+    with closing(sqlite3.connect(database)) as db, db:
+        operation = db.execute("INSERT INTO actions(machine_id,type,status,token) VALUES(?,'disktest','running',?)",
+                               (device,secrets.token_hex(32))).lastrowid
+        unrelated = db.execute("INSERT INTO machines(mac,hostname,inventory_json) VALUES(?,?,'malformed')",
+                               ('02:00:00:00:09:40','other-fleet-device')).lastrowid
+    fleet = '/admin/inventaire'
+    parameters = urlencode({'q': '192.0.2.15', 'group': 'running', 'sort': 'recent', 'page': 9})
+    listing = request(fleet+'?'+parameters)
+    assert '1 résultat sur' in listing and 'Page 1 sur 1' in listing
+    assert '&lt;inventory-model&gt;' in listing and f'href="/tasks/{operation}"' in listing
+    assert 'other-fleet-device' not in listing
+    assert not 'fleet-filters' in request(fleet+'/list-fragment?'+parameters)
+    assert 'Aucun appareil ne correspond' in request(fleet+'?q=192.0.2.15%25')
+    assert 'other-fleet-device' in request(fleet+'?q=other-fleet-device&sort=status')
+    for action in ('bulk', 'bulk-delete'):
+        selected = request(f'{fleet}/{action}?'+urlencode([('machine_ids[]',device)]))
+        assert f'name="machine_ids[]" value="{device}" checked' in selected
+        assert f'name="machine_ids[]" value="{unrelated}"' not in selected
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE actions SET status='success' WHERE id=?", (operation,))
+    print('Rust detailed inventory, drive history and live fragments verified', flush=True)
 
 
 def verify_disk_wipe(client, database, authorization):
@@ -1521,7 +1890,8 @@ def verify_disk_wipe(client, database, authorization):
     print('Rust console required explicit wipe confirmation and bound both disk identities in one operation', flush=True)
 
 
-def verify_custom_partition_review(client, database, authorization):
+def verify_custom_partition_review(client, database, authorization, http_root):
+    debian_boot_fixture(http_root, '13.7.0', 'amd64')
     def request(path, **kwargs):
         return client.request(path, authorization=authorization, **kwargs)
 
@@ -1642,7 +2012,8 @@ def verify_custom_partition_review(client, database, authorization):
           flush=True)
 
 
-def verify_bulk_deployment(client, database, authorization):
+def verify_bulk_deployment(client, database, authorization, http_root):
+    debian_boot_fixture(http_root, '13.91.0', 'amd64', 'arm64')
     def post(path, form, **options):
         return client.request('/admin/inventaire/bulk-'+path, form=form, authorization=authorization, **options)
 
@@ -2634,7 +3005,24 @@ def verify_ansible_settings(client, database, authorization, key, vault, workdir
     assert client.request('/settings/ansible')[0] == 401
     assert request(secure=False)[0] == 404
     assert request('/settings/ansible/vault-unlock')[0] == 405
-    assert b'Module Ansible' in request()[2]
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("DELETE FROM settings WHERE key='ansible_runtime_status'")
+    absent = request()[2]
+    assert b'Module Ansible' in absent and b'name="ansible_enabled"' not in absent
+    assert b'type="checkbox" name="preset_git_enabled"' in absent
+    assert request(form={'ansible_enabled':'on'})[0] == 409
+    assert request(form={'section':'git','repo_branch':'fixture/git'})[0] == 303
+    assert request(form={'section':'git','ansible_enabled':'on'})[0] == 422
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT INTO settings(key,value) VALUES('ansible_runtime_status',?)",
+                   [json.dumps({'state':'ready','checked_at':int(time.time())})])
+    assert request(form={'section': 'module', 'target_user': ''})[:2] == (303, '/settings/ansible')
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT value FROM settings WHERE key='ansible_target_user'").fetchone() == ('ansible',)
+    defaults = request()[2]
+    assert b'name="target_user" placeholder="ansible"' in defaults and b'-target_user-help" value=""' in defaults
+    assert b'<code>' + str(workdir).encode() + b'</code>' in defaults and b'name="playbooks_dir"' not in defaults
+    assert b'personal-access-tokens/new?' in defaults and b'host_vars/' in defaults
     form = {
         'ansible_enabled':'on','repo_url':'git@example.test:team/provisioning.git',
         'repo_branch':'release/next','repo_profile':'pxe/profile.json',
@@ -2798,6 +3186,7 @@ def local(binary):
         verify_browser_login(client, database, authorization, first_run=True)
         verify_configuration(client, database, authorization, packaged=False)
         verify_browser_login(client, database, authorization)
+        verify_session_idle(client, database, authorization, sessions)
         verify_private_acme(client, credentials, authorization, root)
         imported = root/'imported'
         imported.mkdir()
@@ -2820,10 +3209,12 @@ def local(binary):
         stack.callback(schedule_server.terminate)
         updated.ready(schedule_server)
         verify_device_settings(updated, database, authorization)
-        verify_guided_install(updated, database, authorization)
-        verify_custom_partition_review(updated, database, authorization)
-        verify_bulk_deployment(updated, database, authorization)
+        verify_guided_install(updated, database, authorization, public)
+        verify_custom_partition_review(updated, database, authorization, public)
+        verify_debian_configurator(updated, database, authorization, public)
+        verify_bulk_deployment(updated, database, authorization, public)
         verify_disk_diagnostics(updated, database, authorization)
+        verify_inventory_detail(updated, database, authorization)
         verify_disk_wipe(updated, database, authorization)
         verify_device_operations(updated, database, authorization)
         verify_device_ansible(updated, database, authorization)

@@ -24,7 +24,7 @@ TAG = Path('packaging/ci/snapshot-release-tag.txt').read_text().strip()
 if not re.fullmatch(r'apt-snapshots(?:-[a-z0-9]+)*', TAG):
     raise ValueError('invalid persistent snapshot release tag')
 RELEASE_URL = 'https://packages.pxetools.com/apt/dists/stable/InRelease'
-MAX_SNAPSHOT = 512 * 1024 * 1024
+MAX_SNAPSHOT = 1024 * 1024 * 1024
 
 
 def gh(*args: str) -> bytes:

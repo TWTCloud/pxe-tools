@@ -78,10 +78,10 @@ test "$(curl --interface 203.0.113.2 -sS --max-time 4 -o /dev/null -w '%{http_co
     http://198.19.77.2/discovery-preseed.cfg)" = 404
 GUEST
 
-probe_lan() {
-    local id=$1 server_ip=$2 other=$3 pid
+probe_uefi() {
+    local id=$1 server_ip=$2 expected=$3 pid
     pid=$(docker inspect --format '{{.State.Pid}}' "$name-client-$id")
-    sudo nsenter -t "$pid" -n python3 - "$server_ip" <<'PYTHON'
+    sudo nsenter -t "$pid" -n python3 - "$server_ip" "$expected" <<'PYTHON'
 import json
 import os
 import socket
@@ -134,8 +134,14 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
     packet[242] = 3
     reply = exchange((sys.argv[1], 4011))
     filename = reply[108:236].split(b'\0', 1)[0]
-    assert filename == b'grubnetx64.efi', filename
+    assert filename == sys.argv[2].encode('ascii'), filename
 PYTHON
+}
+
+probe_lan() {
+    local id=$1 server_ip=$2 other=$3 pid
+    probe_uefi "$id" "$server_ip" grubnetx64.efi
+    pid=$(docker inspect --format '{{.State.Pid}}' "$name-client-$id")
     local tftp menu seed install mac="02:00:00:00:ae:0$id"
     tftp=$(sudo nsenter -t "$pid" -n curl --noproxy '*' -fsS --max-time 8 "tftp://$server_ip/pxelinux.cfg/default")
     menu=$(sudo nsenter -t "$pid" -n curl --noproxy '*' -fsS --max-time 8 "http://$server_ip/pxe/grub.cfg?mac=$mac")
@@ -166,3 +172,26 @@ PYTHON
 }
 probe_lan a 203.0.113.2 198.19.77.2
 probe_lan b 198.19.77.2 203.0.113.2
+
+windows_mac=$(docker exec "$name-client-a" cat /sys/class/net/eth0/address)
+publish_windows_host() {
+    docker exec -i "$server" bash -es -- "$variant" "$1" <<'GUEST'
+set -euo pipefail
+if [[ -n "$2" ]]; then
+    printf '%s,set:pxe-windows\n' "$2" > /run/pxe-tools-windows-hosts
+else
+    : > /run/pxe-tools-windows-hosts
+fi
+chmod 644 /run/pxe-tools-windows-hosts
+if [[ "$1" == apt ]]; then
+    systemctl kill --kill-whom=main --signal=HUP pxe-tools-dnsmasq.service
+else
+    /command/s6-svc -h /run/service/dnsmasq
+fi
+GUEST
+}
+publish_windows_host "$windows_mac"
+probe_uefi a 203.0.113.2 windows-x64/ipxe-shim.efi
+probe_uefi b 198.19.77.2 grubnetx64.efi
+publish_windows_host ''
+probe_uefi a 203.0.113.2 grubnetx64.efi

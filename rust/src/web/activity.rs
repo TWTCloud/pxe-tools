@@ -167,9 +167,9 @@ impl View {
                 let (legacy, kind) = Operation::from_segment(endpoint.strip_prefix("tasks/")?)?;
                 Some(Self::Legacy(legacy, kind, Some(id)))
             }
-            ("installations", "") => Some(Self::Installation(id)),
-            ("wipes", "") => Some(Self::Wipe(id)),
-            ("disktests", "") => Some(Self::DiskTest(id)),
+            ("installations", "" | "log") => Some(Self::Installation(id)),
+            ("wipes", "" | "log") => Some(Self::Wipe(id)),
+            ("disktests", "" | "log" | "progress") => Some(Self::DiskTest(id)),
             ("actions", "force-complete") => Some(Self::ForceComplete(id)),
             ("installations", "cancel") => Some(Self::CancelInstallation(id)),
             ("actions", "log/install") => Some(Self::Download(id, Journal::Install)),
@@ -218,9 +218,9 @@ impl View {
             Self::DeviceProgress(id) => progress::fragment(db, *id),
             Self::Checklist(id) => task(db, *id, catalog, true),
             Self::Legacy(id, kind, bound) => legacy_task(db, *id, kind, *bound),
-            Self::Installation(id) => operation(db, *id, &Operation::Install),
-            Self::Wipe(id) => operation(db, *id, &Operation::Wipe),
-            Self::DiskTest(id) => operation(db, *id, &Operation::DiskTest),
+            Self::Installation(id) => operation(db, *id, &Operation::Install, path.ends_with("/log")),
+            Self::Wipe(id) => operation(db, *id, &Operation::Wipe, path.ends_with("/log")),
+            Self::DiskTest(id) => operation(db, *id, &Operation::DiskTest, path.ends_with("/log") || path.ends_with("/progress")),
             Self::ForceComplete(id) => close(db_path, *id, false),
             Self::CancelInstallation(id) => close(db_path, *id, true),
             Self::Download(id, journal) => download(db, *id, journal),
@@ -243,7 +243,7 @@ fn legacy_task(
         )
         .optional()?;
     match row {
-        Some((machine, _)) if bound == Some(machine) => operation(db, id, kind),
+        Some((machine, _)) if bound == Some(machine) => operation(db, id, kind, false),
         Some((_, Some(action))) if bound.is_none() => Ok(redirect(
             StatusCode::MOVED_PERMANENTLY,
             format!("/tasks/{action}"),
@@ -444,12 +444,14 @@ fn entry_title<'a>(source: &str, kind: &'a str) -> &'a str {
 pub(super) fn recent(db: &Connection, html: &mut String, can_logs: bool) -> Result<(), ErrorBox> {
     let mut stmt = db.prepare(ACTIVITY)?;
     let mut rows = stmt.query(params!["", "", 0, "", 5, 0])?;
-    let mut row = rows.next()?;
-    if row.is_none() {
-        html.push_str(r#"<p class="record-meta">Les dernières opérations apparaîtront ici.</p>"#);
+    let Some(first) = rows.next()? else {
+        html.push_str(
+            r#"<p class="overview-empty">Les dernières opérations apparaîtront ici.</p>"#,
+        );
         return Ok(());
-    }
-    html.push_str(r#"<ul class="overview-list">"#);
+    };
+    html.push_str(r#"<table class="overview-table overview-activity-table" aria-labelledby="overview-activity"><thead><tr><th scope="col">Opération</th><th scope="col" class="overview-extra">Cible</th><th scope="col">État</th><th scope="col" class="overview-date">Activité (UTC)</th></tr></thead><tbody>"#);
+    let mut row = Some(first);
     while let Some(item) = row {
         let id: i64 = item.get(0)?;
         let source: String = item.get(1)?;
@@ -457,29 +459,36 @@ pub(super) fn recent(db: &Connection, html: &mut String, can_logs: bool) -> Resu
         let status: String = item.get(3)?;
         let target: String = item.get(5)?;
         let updated: Option<String> = item.get(7)?;
-        html.push_str("<li><div>");
+        html.push_str(r#"<tr><th scope="row">"#);
         if can_logs || source == "action" {
-            write!(html, r#"<a class="overview-entry" href="{}/{id}">"#, entry_route(&source))?;
+            write!(
+                html,
+                r#"<a class="operation-name" href="{}/{id}">"#,
+                entry_route(&source)
+            )?;
             escape(html, entry_title(&source, &kind));
             html.push_str("</a>");
         } else {
-            html.push_str("<strong>");
             escape(html, entry_title(&source, &kind));
-            html.push_str("</strong>");
         }
-        html.push_str(r#"<span class="record-meta">"#);
+        html.push_str(r#"<span class="record-meta overview-mobile-target">"#);
         escape(html, &target);
-        if let Some(updated) = updated.as_deref().filter(|date| !date.is_empty()) {
-            html.push_str(" · ");
-            escape(html, updated);
-            html.push_str(" UTC");
-        }
-        html.push_str("</span></div>");
+        html.push_str(r#"</span></th><td class="overview-extra">"#);
+        escape(html, &target);
+        html.push_str("</td><td>");
         status_badge(html, &status, status_label(&status));
-        html.push_str("</li>");
+        html.push_str(r#"</td><td class="overview-date">"#);
+        escape(
+            html,
+            updated
+                .as_deref()
+                .filter(|date| !date.is_empty())
+                .unwrap_or("—"),
+        );
+        html.push_str("</td></tr>");
         row = rows.next()?;
     }
-    html.push_str("</ul>");
+    html.push_str("</tbody></table>");
     Ok(())
 }
 
@@ -635,7 +644,8 @@ fn task(db: &Connection, id: i64, catalog: &Catalog, fragment: bool) -> Result<R
         return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
     };
     let terminal = matches!(state.as_str(), "success" | "failed" | "cancelled");
-    let mut output = String::from("<section id=\"checklist\"><p>");
+    let terminal_attribute = if terminal { " data-live-terminal" } else { "" };
+    let mut output = format!(r#"<section id="checklist" class="panel" data-live-fragment="/tasks/{id}/checklist"{terminal_attribute}><p>"#);
     escape(&mut output, &target);
     output.push_str(" · ");
     escape(&mut output, &kind);
@@ -701,7 +711,7 @@ fn task(db: &Connection, id: i64, catalog: &Catalog, fragment: bool) -> Result<R
     Ok(page(ConsoleSection::Activity, "Suivi de la tâche", &output))
 }
 
-fn operation(db: &Connection, id: i64, kind: &Operation) -> Result<Reply, ErrorBox> {
+fn operation(db: &Connection, id: i64, kind: &Operation, fragment: bool) -> Result<Reply, ErrorBox> {
     let (table, state, log, title) = kind.columns();
     // The route controls the three identifiers, and only the row ID is user input.
     let Some((target, state, log)) = db
@@ -724,7 +734,8 @@ fn operation(db: &Connection, id: i64, kind: &Operation) -> Result<Reply, ErrorB
     else {
         return Ok(plain(StatusCode::NOT_FOUND, "Opération introuvable\n"));
     };
-    let mut output = String::from("<p>");
+    let terminal = if matches!(state.as_str(), "pending" | "running" | "in_progress") { "" } else { " data-live-terminal" };
+    let mut output = format!(r#"<section class="panel" data-live-fragment="/{table}/{id}/log"{terminal}><p>"#);
     escape(&mut output, &target);
     output.push_str(" · ");
     escape(
@@ -738,12 +749,59 @@ fn operation(db: &Connection, id: i64, kind: &Operation) -> Result<Reply, ErrorB
             },
         ),
     );
-    output.push_str("</p><pre>");
+    output.push_str("</p>");
+    if matches!(kind, Operation::DiskTest) {
+        disk_progress(db, id, &mut output)?;
+    }
+    output.push_str(r#"<pre data-live-log tabindex="0" aria-label="Journal de l’opération">"#);
     escape(&mut output, &log);
     output.push_str("</pre>");
     if table == "installations" && state == "in_progress" {
         write!(output, "<details><summary>Clôturer le suivi</summary><form method=\"post\" action=\"/installations/{id}/cancel\"><p>Cette commande clôture le suivi dans PXE Tools. L’installation peut continuer sur l’appareil.</p><button>Confirmer la clôture</button></form></details>")?;
     }
+    output.push_str("</section>");
+    if fragment {
+        return Ok(Response::builder().header("Content-Type", "text/html; charset=utf-8")
+            .header("Cache-Control", "no-store").body(bytes(output))?);
+    }
     output.push_str("<a href=\"/activity\">Activité</a>");
     Ok(page(ConsoleSection::Activity, title, &output))
+}
+
+fn disk_progress(db: &Connection, id: i64, html: &mut String) -> Result<(), ErrorBox> {
+    let (jobs, progress): (String, Option<String>) = db.query_row(
+        "SELECT jobs_json,progress_json FROM disk_tests WHERE id=?1", [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let jobs: serde_json::Value = serde_json::from_str(&jobs).unwrap_or_default();
+    let progress: serde_json::Value = progress.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    html.push_str(r#"<h2>Progression par disque</h2><ul class="overview-list">"#);
+    for job in crate::pxe::array_values(&jobs) {
+        let Some(disk) = job["disk"].as_str() else { continue };
+        let measure = &progress[disk];
+        html.push_str("<li><div><strong>");
+        escape(html, disk);
+        html.push_str("</strong><p class=\"record-meta\">");
+        escape(html, super::devices::diagnostic_mode_label(job["mode"].as_str().unwrap_or_default()));
+        html.push_str("</p></div>");
+        if let Some(percent) = measure["pct"].as_u64() {
+            let percent = percent.min(100);
+            write!(html, r#"<div><progress aria-label="Progression du test" value="{percent}" max="100"></progress> {percent} %"#)?;
+            if let Some(pass) = measure["pass"].as_u64().filter(|number| *number > 0) {
+                write!(html, " · Passe {pass}")?;
+            }
+            if let Some(bad) = measure["bad"].as_u64() {
+                write!(html, " · {bad} bloc(s) défectueux")?;
+            }
+            if let Some(eta) = measure["eta_s"].as_u64() {
+                write!(html, "<small class=\"record-meta\">Temps restant estimé {} min {} s</small>", eta / 60, eta % 60)?;
+            }
+            html.push_str("</div>");
+        } else {
+            html.push_str("<span class=\"record-meta\">Progression indisponible</span>");
+        }
+        html.push_str("</li>");
+    }
+    html.push_str("</ul>");
+    Ok(())
 }

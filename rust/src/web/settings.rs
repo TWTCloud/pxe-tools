@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    admin, ansible_settings, onboarding, plain,
+    access::{self, Account},
+    admin, ansible_settings, onboarding, plain, sessions,
     setup::redirect,
     ui::{page, ConsoleSection},
     updates, ErrorBox, Reply,
 };
-use crate::{connect, setting, worker::factory_reset as reset_job};
-use hyper::{body::Bytes, StatusCode};
+use crate::{connect, setting, worker::{bootstrap, factory_reset as reset_job}};
+use hyper::{body::Bytes, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{collections::HashMap, net::Ipv4Addr, path::Path};
 
 pub(super) const NETWORK: &str = "/settings/network";
 pub(super) const IPXE: &str = "/settings/ipxe";
+const CONFIGURATION_TASKS: &str = "/settings/configuration/tasks";
+const IPXE_TASKS: &str = "/settings/ipxe/tasks";
+const CONFIGURATION_JOB_IDS: &str = "appliance_last_job_ids";
+const IPXE_JOB_IDS: &str = "ipxe_job_ids";
 const APPLY_NETWORK: &[(&str, &str)] = &[
     ("bootstrap:build_grub", "Préparation du chargeur UEFI"),
     (
@@ -28,6 +33,7 @@ const APPLY_NETWORK: &[(&str, &str)] = &[
 #[derive(Clone, Copy)]
 pub(super) enum Route {
     General,
+    ConfigurationTasks,
     Network,
     Updates,
     UpdateStatus,
@@ -35,6 +41,7 @@ pub(super) enum Route {
     VaultUnlock,
     Dns,
     Ipxe,
+    IpxeTasks,
     RebuildGrub,
     RegenerateMok,
     Apply,
@@ -46,6 +53,7 @@ impl Route {
     pub(super) fn for_path(path: &str) -> Option<Self> {
         Some(match path {
             "/settings" => Self::General,
+            CONFIGURATION_TASKS => Self::ConfigurationTasks,
             NETWORK => Self::Network,
             updates::ROUTE => Self::Updates,
             updates::STATUS => Self::UpdateStatus,
@@ -53,6 +61,7 @@ impl Route {
             ansible_settings::VAULT => Self::VaultUnlock,
             "/settings/default-dns" => Self::Dns,
             IPXE => Self::Ipxe,
+            IPXE_TASKS => Self::IpxeTasks,
             "/settings/rebuild-grub" => Self::RebuildGrub,
             "/settings/regenerate-mok" => Self::RegenerateMok,
             "/settings/apply-config" => Self::Apply,
@@ -77,6 +86,8 @@ impl Route {
         db_path: &Path,
         form: Option<Bytes>,
         wants_json: bool,
+        account: &Account,
+        query: &str,
     ) -> Result<Reply, ErrorBox> {
         if matches!(self, Self::Updates | Self::UpdateStatus) {
             return updates::serve(
@@ -90,11 +101,34 @@ impl Route {
         if matches!(self, Self::Ansible | Self::VaultUnlock) {
             return ansible_settings::serve(db, db_path, matches!(self, Self::VaultUnlock), form);
         }
+        let can_logs = account.allows(super::access::Permission::Logs);
+        let task_feed = match self {
+            Self::ConfigurationTasks => Some((CONFIGURATION_JOB_IDS, CONFIGURATION_TASKS)),
+            Self::IpxeTasks => Some((IPXE_JOB_IDS, IPXE_TASKS)),
+            _ => None,
+        };
+        if let Some((tracking, url)) = task_feed {
+            if form.is_some() {
+                return Ok(plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n"));
+            }
+            let mut html = String::new();
+            add_jobs(&mut html, db, tracking, url, can_logs)?;
+            return Ok(Response::builder()
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Cache-Control", "no-store")
+                .body(super::bytes(html))?);
+        }
         let Some(form) = form else {
             return match self {
-                Self::General => self.general(db),
-                Self::Network => self.network(db),
-                Self::Ipxe => self.ipxe(db),
+                Self::General => {
+                    let saved = form_urlencoded::parse(query.as_bytes())
+                        .any(|(key, value)| key == "session" && value == "updated");
+                    self.general(
+                        db, can_logs, account, saved.then_some((StatusCode::OK, "Délai enregistré.")),
+                    )
+                }
+                Self::Network => self.network(db, None),
+                Self::Ipxe => self.ipxe(db, can_logs),
                 _ => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Method not allowed\n",
@@ -109,25 +143,48 @@ impl Route {
             {
                 return Ok(invalid());
             }
-            return reset(db_path, factory);
+            return reset(db_path, factory, wants_json);
         }
         let mut database = connect(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let target = match self {
             Self::Updates | Self::UpdateStatus => unreachable!("handled above"),
             Self::Ansible | Self::VaultUnlock => unreachable!("handled above"),
+            Self::ConfigurationTasks | Self::IpxeTasks => unreachable!("handled above"),
             Self::ResetDevices | Self::FactoryReset => unreachable!("handled above"),
             Self::General => {
                 let [(key, value)] = input.as_slice() else {
                     return Ok(invalid());
                 };
-                if key != "discovery_boot_proto" || !matches!(value.as_ref(), "http" | "tftp") {
-                    return Ok(invalid());
+                match key.as_ref() {
+                    "discovery_boot_proto" if matches!(value.as_ref(), "http" | "tftp") => {
+                        super::onboarding::store(&tx, key, value)?;
+                        "/settings"
+                    }
+                    sessions::IDLE_KEY => {
+                        if !account.admin || account.is_external() {
+                            return Ok(access::denied());
+                        }
+                        let Some(minutes) = sessions::parse_idle_minutes(value) else {
+                            return self.general(
+                                &tx,
+                                can_logs,
+                                account,
+                                Some((
+                                    StatusCode::UNPROCESSABLE_ENTITY,
+                                    "Choisissez un nombre entier de minutes compris entre 1 et 480.",
+                                )),
+                            );
+                        };
+                        super::onboarding::store(&tx, key, &minutes.to_string())?;
+                        "/settings?session=updated#console-sessions"
+                    }
+                    _ => return Ok(invalid()),
                 }
-                super::onboarding::store(&tx, key, value)?;
-                "/settings"
             }
             Self::Network => {
+                let rejected =
+                    |message| self.network(&tx, Some((StatusCode::UNPROCESSABLE_ENTITY, message)));
                 let mut fields = HashMap::new();
                 for (key, value) in input {
                     if !matches!(
@@ -140,28 +197,35 @@ impl Route {
                             | "dhcp_proxy_cidr"
                     ) && !onboarding::network_address_field(&key)
                     {
-                        return Ok(invalid());
+                        return rejected(
+                            "Le formulaire réseau a changé. Rechargez la page puis réessayez.",
+                        );
                     }
                     if fields
                         .insert(key.into_owned(), value.into_owned())
                         .is_some()
                     {
-                        return Ok(invalid());
+                        return rejected(
+                            "Le formulaire réseau a changé. Rechargez la page puis réessayez.",
+                        );
                     }
                 }
-                let Some(plan) = onboarding::Network::parse(&fields) else {
-                    return Ok(plain(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "Sélectionnez une IPv4 attribuée par interface, sur des sous-réseaux distincts. Le sous-réseau DHCP personnalisé est réservé à une seule interface.\n",
-                    ));
+                let plan = match onboarding::Network::parse(&fields) {
+                    Ok(plan) => plan,
+                    Err(message) => return rejected(message),
                 };
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
+                    [bootstrap::APPLY_NETWORK], |row| row.get::<_, bool>(0),
+                )? {
+                    return self.network(&tx, Some((StatusCode::CONFLICT, "Une application du réseau est déjà en cours. Réessayez quand elle est terminée.")));
+                }
                 plan.save(&tx)?;
-                let jobs = if plan.enabled() {
-                    APPLY_NETWORK
-                } else {
-                    &APPLY_NETWORK[2..]
-                };
-                enqueue(&tx, jobs, "appliance_last_job_ids")?;
+                enqueue(
+                    &tx,
+                    &[(bootstrap::APPLY_NETWORK, "Application des réglages réseau enregistrés")],
+                    CONFIGURATION_JOB_IDS,
+                )?;
                 NETWORK
             }
             Self::Dns => {
@@ -198,7 +262,7 @@ impl Route {
                 enqueue(
                     &tx,
                     &[("bootstrap:render_templates", "Préparation des menus iPXE")],
-                    "ipxe_job_ids",
+                    IPXE_JOB_IDS,
                 )?;
                 "/settings/ipxe"
             }
@@ -219,7 +283,7 @@ impl Route {
                     Self::Apply if input.is_empty() => APPLY_NETWORK,
                     _ => return Ok(invalid()),
                 };
-                enqueue(&tx, jobs, "appliance_last_job_ids")?;
+                enqueue(&tx, jobs, CONFIGURATION_JOB_IDS)?;
                 "/settings"
             }
         };
@@ -227,42 +291,63 @@ impl Route {
         Ok(redirect(StatusCode::SEE_OTHER, target))
     }
 
-    fn network(self, db: &Connection) -> Result<Reply, ErrorBox> {
-        let mut html = String::from(
-            r#"<nav class="page-links"><a href="/settings">Paramètres PXE</a></nav>
-<section class="panel panel--form">"#,
+    fn network(
+        self,
+        db: &Connection,
+        error: Option<(StatusCode, &str)>,
+    ) -> Result<Reply, ErrorBox> {
+        let mut html = format!(
+            r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="/settings">{}Retour aux paramètres PXE</a></nav>"#,
+            super::ui::icon(super::ui::ARROW_LEFT),
         );
+        if let Some((_, message)) = error {
+            html.push_str(r#"<p class="network-form-error" role="alert">"#);
+            admin::escape(&mut html, message);
+            html.push_str("</p>");
+        }
+        super::jobs::network_feedback(db, &mut html)?;
+        html.push_str(r#"<section class="panel panel--form">"#);
         html.push_str(&onboarding::network_form(
             Some(&onboarding::Network::current(db)?),
             NETWORK,
             "Enregistrer et appliquer",
         ));
-        add_jobs(&mut html, db, "appliance_last_job_ids")?;
         html.push_str("</section>");
-        Ok(page(ConsoleSection::Network, "Réseau PXE", &html))
+        let mut response = page(ConsoleSection::Network, "Réseau PXE", &html);
+        if let Some((code, _)) = error {
+            *response.status_mut() = code;
+        }
+        Ok(response)
     }
 
-    fn general(self, db: &Connection) -> Result<Reply, ErrorBox> {
+    fn general(
+        self,
+        db: &Connection,
+        can_logs: bool,
+        account: &Account,
+        session_feedback: Option<(StatusCode, &str)>,
+    ) -> Result<Reply, ErrorBox> {
         let mut html = String::from(
             r#"<div class="panel-grid">
 <div class="panel-stack">
 <section class="panel"><h2>Découverte réseau</h2>
 <form class="form-stack" method="post" action="/settings">
-<div class="field"><label for="discovery-protocol">Protocole</label>
-<select id="discovery-protocol" name="discovery_boot_proto">"#,
+<div class="field"><label for="discovery-protocol">Protocole de transfert de l’image de découverte</label>
+<select id="discovery-protocol" name="discovery_boot_proto" aria-describedby="discovery-protocol-help">"#,
         );
         let protocol = setting(db, "discovery_boot_proto")?;
         if protocol == "tftp" {
             html.push_str(
-                r#"<option value="http">HTTP</option><option value="tftp" selected>TFTP</option>"#,
+                r#"<option value="http">HTTP (recommandé)</option><option value="tftp" selected>TFTP (compatibilité)</option>"#,
             );
         } else {
             html.push_str(
-                r#"<option value="http" selected>HTTP</option><option value="tftp">TFTP</option>"#,
+                r#"<option value="http" selected>HTTP (recommandé)</option><option value="tftp">TFTP (compatibilité)</option>"#,
             );
         }
         html.push_str(
-            r#"</select></div><div class="form-actions"><button>Enregistrer le protocole</button></div></form></section>
+            r#"</select><small id="discovery-protocol-help">Gardez HTTP pour charger rapidement l’image de découverte. Si le menu PXE s’affiche mais que l’image ne se charge pas, essayez TFTP, notamment sur un appareil ancien ou une VM. Les autres opérations suivent le mode choisi dans l’inventaire.</small></div>
+<div class="form-actions"><button>Enregistrer le protocole</button></div></form></section>
 <section class="panel"><h2>DNS par défaut</h2><form class="form-stack" method="post" action="/settings/default-dns">"#,
         );
         let mut addresses =
@@ -278,46 +363,114 @@ impl Route {
         }
         html.push_str(r#"<div class="form-actions"><button>Enregistrer les DNS</button></div></form></section></div>
 <div class="panel-stack">
-<section class="panel"><h2>Configuration PXE</h2>
-<div class="form-actions">
+<section class="panel pxe-maintenance"><h2>Configuration PXE</h2>"#);
+        if account.admin {
+            html.push_str(r#"<div class="pxe-maintenance-actions">
 <form method="post" action="/settings/apply-config"><button>Appliquer la configuration</button></form>
 <form method="post" action="/settings/rebuild-grub"><button class="button--quiet">Reconstruire GRUB</button></form>
 </div>
-<details class="maintenance-form"><summary>Renouveler la clé Secure Boot</summary>
+<details class="pxe-key-maintenance"><summary>Renouveler la clé Secure Boot</summary>
 <form class="form-stack" method="post" action="/settings/regenerate-mok"><p>Les clients qui utilisent la clé Secure Boot actuelle devront enrôler la nouvelle clé.</p>
 <label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le changement de clé</label>
-<div class="form-actions"><button class="button--danger">Régénérer la clé MOK</button></div></form></details>"#);
-        add_jobs(&mut html, db, "appliance_last_job_ids")?;
-        html.push_str(r#"</section></div></div><section class="settings-reset"><h2>Réinitialisation</h2>
-<details><summary>Réinitialiser le parc</summary>
-<form class="form-stack" method="post" action="/settings/reset"><p>Les fiches d’appareils et leurs historiques seront supprimés. La configuration de l’appliance et les modèles sont conservés.</p>
-<div class="field"><label for="reset-devices">Saisissez RESET</label><input id="reset-devices" name="confirm" required autocomplete="off"></div>
-<div class="form-actions"><button class="button--danger">Réinitialiser le parc</button></div></form></details>
-<details><summary>Réinitialiser l’appliance</summary>
-<form class="form-stack" method="post" action="/settings/factory-reset">
-<p>Les comptes, paramètres, modèles, inventaires, images de démarrage et clés MOK de cette instance seront supprimés. Le PXE sera désactivé. Accédez ensuite à la console locale avec le code de configuration pour recréer le compte.</p>
-<div class="field"><label for="factory-reset">Saisissez REINITIALISER</label><input id="factory-reset" name="confirm" required autocomplete="off"></div>
-<div class="form-actions"><button class="button--danger">Réinitialiser l’appliance</button></div></form></details></section>"#);
-        Ok(page(ConsoleSection::Settings, "Paramètres PXE", &html))
+<div class="form-actions"><button class="button--danger">Renouveler la clé</button></div></form></details>"#);
+        }
+        add_jobs(&mut html, db, CONFIGURATION_JOB_IDS, CONFIGURATION_TASKS, can_logs)?;
+        html.push_str("</section></div></div>");
+        if account.admin && !account.is_external() {
+            html.push_str(r#"<section class="panel panel--form console-session-settings" id="console-sessions" aria-labelledby="console-sessions-title">
+<h2 id="console-sessions-title">Sessions de la console</h2>"#);
+            if let Some((status, message)) = session_feedback {
+                html.push_str(if status == StatusCode::OK {
+                    r#"<p class="profile-feedback" role="status">"#
+                } else {
+                    r#"<p class="profile-feedback profile-feedback--error" role="alert">"#
+                });
+                admin::escape(&mut html, message);
+                html.push_str("</p>");
+            }
+            let value = sessions::idle_minutes(db)?;
+            let max = sessions::MAX_MINUTES;
+            let field = sessions::IDLE_KEY;
+            html.push_str(&format!(r#"<form class="form-stack" method="post" action="/settings#console-sessions">
+<div class="field"><label for="session-idle-minutes">Délai d’inactivité (minutes)</label>
+<input id="session-idle-minutes" name="{field}" type="number" inputmode="numeric" min="1" max="{max}" value="{value}" aria-describedby="session-idle-help" required>
+<small id="session-idle-help">De 1 à {max} minutes. Le délai s’applique aux comptes locaux à leur prochaine connexion. Une session dure au plus 8 heures.</small></div>
+<div class="form-actions"><button>Enregistrer le délai</button></div></form></section>"#));
+        }
+        if account.admin {
+            html.push_str(RESET_CONTROLS);
+        }
+        let mut reply = page(ConsoleSection::Settings, "Paramètres PXE", &html);
+        if let Some((status, _)) = session_feedback {
+            *reply.status_mut() = status;
+        }
+        Ok(reply)
     }
 
-    fn ipxe(self, db: &Connection) -> Result<Reply, ErrorBox> {
+    fn ipxe(self, db: &Connection, can_logs: bool) -> Result<Reply, ErrorBox> {
         let checked = if setting(db, "ipxe_enabled")? == "on" {
             " checked"
         } else {
             ""
         };
         let mut html = format!(
-            r#"<p><a href="/settings">Paramètres PXE</a></p>
-<form method="post" action="/settings/ipxe"><label><input type="checkbox" name="ipxe_enabled"{checked}> Afficher l’entrée iPXE dans les menus de démarrage</label>
-<button>Enregistrer</button></form>"#
+            r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="/settings">{}Retour aux paramètres PXE</a></nav>
+<section class="panel panel--form ipxe-settings"><div class="form-stack">
+<div><h2>Quand utiliser iPXE ?</h2>
+<p>Activez cette option si votre procédure de déploiement utilise iPXE pour charger un script ou un menu de démarrage par HTTP. Une entrée iPXE apparaîtra dans le menu PXE. Pour le parcours habituel de découverte ou d’installation, laissez la case décochée.</p></div>
+<details><summary>Compatibilité avec Secure Boot</summary>
+<p>Sur un client UEFI protégé par Secure Boot, le chargeur iPXE doit être reconnu par le client. Si l’entrée iPXE est refusée, revenez au menu PXE habituel.</p></details>
+<form class="form-stack" method="post" action="/settings/ipxe">
+<label class="check-label"><input type="checkbox" name="ipxe_enabled"{checked} aria-describedby="ipxe-help"> Ajouter l’entrée iPXE au menu de démarrage</label>
+<p class="muted" id="ipxe-help">PXE Tools régénère les menus après l’enregistrement. L’entrée est proposée au prochain démarrage réseau.</p>
+<div class="form-actions"><button type="submit">Enregistrer</button></div></form></div></section>"#,
+            super::ui::icon(super::ui::ARROW_LEFT),
         );
-        add_jobs(&mut html, db, "ipxe_job_ids")?;
+        add_jobs(&mut html, db, IPXE_JOB_IDS, IPXE_TASKS, can_logs)?;
         Ok(page(ConsoleSection::Ipxe, "Démarrage iPXE", &html))
     }
 }
 
-fn reset(path: &Path, factory: bool) -> Result<Reply, ErrorBox> {
+const RESET_CONTROLS: &str = r##"
+<section class="panel settings-reset" id="zone-danger" aria-labelledby="zone-danger-title">
+<header class="settings-reset-header"><h2 id="zone-danger-title">Zone de danger</h2>
+<p>Ces opérations effacent définitivement des données de PXE Tools.</p></header>
+<ul class="settings-reset-list" role="list">
+<li><div><h3>Inventaire</h3><p>Supprime les fiches, leur historique et les menus PXE propres à chaque appareil. Les comptes, réglages et modèles sont conservés.</p></div>
+<a class="button button--danger" href="#reset-inventory-dialog" aria-haspopup="dialog" data-form-open>Effacer l’inventaire</a></li>
+<li><div><h3>Instance PXE Tools</h3><p>Efface la configuration, les comptes et les données de l’instance, puis relance l’assistant de configuration.</p></div>
+<a class="button button--danger" href="#factory-reset-dialog" aria-haspopup="dialog" data-form-open>Réinitialiser PXE Tools</a></li>
+</ul></section>
+
+<dialog class="account-dialog" id="reset-inventory-dialog" aria-labelledby="reset-inventory-title">
+<form method="post" action="/settings/reset">
+<header class="account-dialog-header"><h2 id="reset-inventory-title" tabindex="-1" autofocus>Effacer l’inventaire</h2></header>
+<div class="account-dialog-body form-stack">
+<p>Les fiches et l’historique des découvertes, des installations et des opérations seront supprimés. PXE Tools demandera ensuite le nettoyage des menus propres à chaque appareil.</p>
+<div class="field"><label for="reset-devices">Saisissez <code>RESET</code> pour confirmer</label>
+<input id="reset-devices" name="confirm" pattern="RESET" required autocomplete="off" spellcheck="false"></div></div>
+<footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
+<button class="button--danger" type="submit">Effacer définitivement</button></footer></form></dialog>
+
+<dialog class="account-dialog" id="factory-reset-dialog" aria-labelledby="factory-reset-title">
+<form method="post" action="/settings/factory-reset" data-factory-reset>
+<header class="account-dialog-header"><h2 id="factory-reset-title" tabindex="-1" autofocus>Réinitialiser PXE Tools</h2></header>
+<div class="account-dialog-body form-stack">
+<div class="form-stack" data-reset-confirmation>
+<p>Cette opération supprime l’inventaire, les comptes et leurs jetons, les paramètres, les modèles, le catalogue local et les fichiers de démarrage. Les clés d’enrôlement Secure Boot (MOK) gérées par cette instance seront aussi supprimées.</p>
+<p>Le démarrage PXE sera désactivé. Munissez-vous du code de configuration pour recréer un compte dans l’assistant.</p>
+<div class="field"><label for="factory-reset">Saisissez <code>REINITIALISER</code> pour confirmer</label>
+<input id="factory-reset" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div>
+<p class="account-dialog-error" role="alert" tabindex="-1" hidden></p></div>
+<div class="reset-progress" data-reset-progress hidden>
+<p class="wizard-catalog-loading" role="status"><span aria-hidden="true"></span><strong data-reset-message>Réinitialisation en cours…</strong></p>
+<p class="record-meta">L’assistant s’ouvrira automatiquement dès que le serveur sera prêt.</p>
+</div></div>
+<footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
+<button class="button--danger" type="submit">Confirmer la réinitialisation</button></footer></form></dialog>
+"##;
+
+fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Reply, ErrorBox> {
     let _menus = match crate::menu_store::Menus::lock_configured() {
         Ok(menus) => menus,
         Err(error) => {
@@ -334,7 +487,7 @@ fn reset(path: &Path, factory: bool) -> Result<Reply, ErrorBox> {
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if factory {
-        return factory_reset(tx);
+        return factory_reset(tx, wants_json);
     }
     tx.execute("DELETE FROM machines", [])?;
     tx.execute(
@@ -347,7 +500,7 @@ fn reset(path: &Path, factory: bool) -> Result<Reply, ErrorBox> {
     Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}")))
 }
 
-fn factory_reset(tx: rusqlite::Transaction<'_>) -> Result<Reply, ErrorBox> {
+fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Reply, ErrorBox> {
     if reset_job::pending(&tx)? {
         return Ok(plain(
             StatusCode::CONFLICT,
@@ -383,7 +536,15 @@ fn factory_reset(tx: rusqlite::Transaction<'_>) -> Result<Reply, ErrorBox> {
         [reset_job::JOB],
     )?;
     tx.commit()?;
-    Ok(super::sessions::cookie("", "/init"))
+    if !wants_json {
+        return Ok(super::sessions::cookie("", "/init"));
+    }
+    let mut reply = super::jobs::json_reply(
+        StatusCode::ACCEPTED,
+        serde_json::json!({ "state": "pending" }),
+    )?;
+    super::sessions::set_cookie(&mut reply, "");
+    Ok(reply)
 }
 
 fn invalid() -> Reply {
@@ -407,19 +568,9 @@ fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<(),
     Ok(())
 }
 
-fn add_jobs(html: &mut String, db: &Connection, tracking: &str) -> Result<(), ErrorBox> {
-    use std::fmt::Write;
+fn add_jobs(
+    html: &mut String, db: &Connection, tracking: &str, url: &str, can_logs: bool,
+) -> Result<(), ErrorBox> {
     let jobs = serde_json::from_str::<Vec<i64>>(&setting(db, tracking)?).unwrap_or_default();
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    html.push_str("<ul>");
-    for job in jobs.into_iter().filter(|id| *id > 0).take(16) {
-        write!(
-            html,
-            r#"<li><a href="/jobs/{job}">Suivre la tâche {job}</a></li>"#
-        )?;
-    }
-    html.push_str("</ul>");
-    Ok(())
+    super::jobs::task_links(html, db, &jobs, url, can_logs)
 }

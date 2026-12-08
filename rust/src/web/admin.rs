@@ -13,11 +13,11 @@ use crate::{configured_database, connect};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hyper::{
     body::Bytes,
-    header::{ACCEPT, AUTHORIZATION, LOCATION, WWW_AUTHENTICATE},
+    header::{ACCEPT, AUTHORIZATION, WWW_AUTHENTICATE},
     http::request::Parts,
     Response, StatusCode,
 };
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, OpenFlags};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
@@ -27,8 +27,7 @@ use std::{
 };
 use tokio::{sync::Semaphore, task};
 
-const PAGE_SIZE: usize = 100;
-const DEVICE_STATES: &[(&str, &str)] = &[
+pub(super) const DEVICE_STATES: &[(&str, &str)] = &[
     ("unknown", "Inconnu"),
     ("inventorying", "Inventaire en cours"),
     ("discovered", "Détecté"),
@@ -43,7 +42,13 @@ const DEVICE_STATES: &[(&str, &str)] = &[
     ("tested", "Diagnostic terminé"),
 ];
 
+pub(super) fn device_status_label(status: &str) -> &str {
+    DEVICE_STATES.iter().find(|(key, _)| *key == status)
+        .map_or(status, |(_, label)| *label)
+}
+
 pub(super) enum Action {
+    Home,
     Devices,
     Overview(
         Option<Ipv4Addr>,
@@ -60,11 +65,12 @@ pub(super) enum Action {
     Register(Option<Bytes>),
     Bulk(super::devices::bulk::Route, Option<Bytes>),
     Images(super::images::Route, Option<Bytes>, Option<String>),
-    Presets(Option<Bytes>),
-    Preset(super::presets::Route, Option<Bytes>),
+    Presets(Option<Bytes>, PathBuf),
+    Preset(super::presets::Route, Option<Bytes>, PathBuf),
     PullPresets,
     Jobs(super::jobs::View),
     Windows(Arc<super::winpe::Editions>, Option<Bytes>),
+    WindowsTarget(i64, Arc<super::winpe::Editions>, Option<Ipv4Addr>, Option<Bytes>),
     Activity(super::activity::View, Arc<crate::monitoring::Catalog>),
     Settings(super::settings::Route, Option<Bytes>),
     ConsolePort(super::console_port::Visit),
@@ -75,6 +81,7 @@ pub(super) enum Action {
     Tokens(Option<Bytes>, bool),
     Profile(Option<Bytes>),
     Notifications,
+    Session,
     MediaUpload,
 }
 
@@ -91,22 +98,26 @@ impl Action {
             Self::Devices => DevicesRead,
             Self::Overview(..) => SettingsRead,
             Self::Device(route, form) => route.permission(method, form.as_deref()),
-            Self::Linux(..) => Deploy,
+            Self::Linux(..) | Self::WindowsTarget(..) => Deploy,
             Self::Register(..) => DevicesEdit,
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
-            Self::Images(super::images::Route::Storage, ..) => Admin,
+            Self::Images(super::images::Route::Storage | super::images::Route::StorageBrowser, ..) => {
+                Admin
+            }
             Self::Images(..) | Self::Windows(..) => select(ImagesRead, ImagesEdit),
             Self::Presets(..) => select(PresetsRead, PresetsEdit),
             Self::Preset(
                 Preset::New
+                | Preset::NewFor(_)
                 | Preset::Import
                 | Preset::Detail(_)
                 | Preset::Snapshot(_)
                 | Preset::Push(_)
                 | Preset::Duplicate(_)
                 | Preset::Options(_),
+                _,
                 _,
             )
             | Self::PullPresets => PresetsEdit,
@@ -136,13 +147,18 @@ impl Action {
             Self::Settings(Setting::General | Setting::Dns | Setting::Ipxe, _) => {
                 select(SettingsRead, SettingsEdit)
             }
+            Self::Settings(Setting::ConfigurationTasks | Setting::IpxeTasks, _) => SettingsRead,
             Self::Settings(..)
             | Self::ConsolePort(..)
             | Self::Setup(..)
             | Self::Certificates(..)
             | Self::Acme(..)
             | Self::Users(..) => Admin,
-            Self::Tokens(..) | Self::Profile(_) | Self::Notifications => return None,
+            Self::Home
+            | Self::Tokens(..)
+            | Self::Profile(_)
+            | Self::Notifications
+            | Self::Session => return None,
         })
     }
 }
@@ -199,7 +215,14 @@ impl Console {
             _ => return auth_unavailable(),
         }
         let Some(form) = form else {
-            return sessions::login_page(next, None, StatusCode::OK);
+            let expiry = form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == "reason")
+                .and_then(|(_, value)| sessions::Expiry::parse(&value));
+            return sessions::login_page(
+                next,
+                expiry.map(sessions::Expiry::message),
+                StatusCode::OK,
+            );
         };
         let mut username = None;
         let mut password = None;
@@ -261,16 +284,25 @@ impl Console {
                 return Some(unauthorized());
             }
             let account = access::account(&db, &username, false).ok()??;
-            let next = if matches!(next.as_str(), "/admin/" | "/admin/inventaire") && !account.allows(Permission::DevicesRead) {
+            let setup_pending = account.admin && crate::setting(&db, "wizard_completed").ok()? != "1";
+            let next = if next == "/admin/inventaire" && !account.allows(Permission::DevicesRead) {
                 ui::home(&account)
-            } else if !account.admin || crate::setting(&db, "wizard_completed").ok()? == "1" {
-                &next
-            } else {
+            } else if setup_pending {
                 "/init/network"
+            } else {
+                &next
             };
+            let idle_minutes = sessions::idle_minutes(&db).ok()?;
             let token = sessions
-                .issue(username, &hash, epoch, current_token.as_deref())
+                .issue(username, &hash, epoch, idle_minutes, current_token.as_deref())
                 .ok()?;
+            if account.admin && !setup_pending && crate::apt_updates::enabled() {
+                drop(task::spawn_blocking(move || {
+                    if let Err(error) = super::updates::schedule_login_check(&db_path) {
+                        eprintln!("APT update check at login: {error}");
+                    }
+                }));
+            }
             Some(sessions::cookie(&token, next))
         })
         .await;
@@ -309,26 +341,22 @@ impl Console {
         config: &Path,
         action: Action,
     ) -> Reply {
-        if request.uri.path() == "/admin/" {
-            return Response::builder()
-                .status(StatusCode::FOUND)
-                .header(LOCATION, "/admin/inventaire")
-                .body(bytes(""))
-                .expect("valid admin redirect");
-        }
         let identity = match std::env::var("AUTH_MODE").unwrap_or_default().as_str() {
             "" | "local" => {
-                if request.headers.contains_key(AUTHORIZATION) {
+                let token = sessions::token(&request.headers);
+                let use_basic = request.headers.contains_key(AUTHORIZATION)
+                    && !(token.is_some() && sessions::browser_request(&request.headers));
+                if use_basic {
                     let Some((username, password)) =
                         single(&request.headers, AUTHORIZATION.as_str()).and_then(credentials)
                     else {
-                        return unauthorized();
+                        return sessions::login_required(request, None);
                     };
                     Identity::Basic(username, password)
-                } else if let Some(token) = sessions::token(&request.headers) {
+                } else if let Some(token) = token {
                     Identity::Session(token)
                 } else {
-                    return sessions::login_required(request);
+                    return sessions::login_required(request, None);
                 }
             }
             "authentik" => {
@@ -356,8 +384,13 @@ impl Console {
             Identity::Session(token) if changing_password => Some(token.clone()),
             _ => None,
         };
-        let missing_session =
-            matches!(identity, Identity::Session(_)).then(|| sessions::login_required(request));
+        let login_required = matches!(identity, Identity::Session(_) | Identity::Basic(..))
+            .then(|| sessions::login_required(request, None));
+        let activity = if matches!(action, Action::Session) {
+            request.method == hyper::Method::POST
+        } else {
+            sessions::user_navigation(&request.headers)
+        };
         let page = request
             .uri
             .query()
@@ -378,32 +411,46 @@ impl Console {
             .is_some_and(|value| value == "application/json");
         let reply = task::spawn_blocking(move || {
             let mut authenticated = false;
+            let mut session_ended = None;
             let reply = (|| {
                 let db_path = configured_database(&config)?;
                 let db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-                let (username, external) = match identity {
+                let (username, external, remaining) = match identity {
                     Identity::Basic(username, password) => {
                         if !sessions::password_hash(&db, &username)
                             .ok()?
                             .is_some_and(|hash| bcrypt::verify(password, &hash).unwrap_or(false))
                         {
-                            return Some(unauthorized());
+                            return login_required;
                         }
-                        (username, false)
+                        (username, false, None)
                     }
-                    Identity::Session(token) => {
-                        let Some(username) = sessions.user(&db, &token).ok()? else {
-                            return missing_session;
-                        };
-                        (username, false)
-                    }
-                    Identity::Forwarded(username) => (username, true),
+                    Identity::Session(token) => match sessions.check(&db, &token, activity).ok()? {
+                        sessions::SessionAccess::Active { user, remaining } => {
+                            (user, false, Some(remaining))
+                        }
+                        sessions::SessionAccess::Ended(expiry) => {
+                            session_ended = Some(expiry);
+                            return None;
+                        }
+                        sessions::SessionAccess::Invalid => return login_required,
+                    },
+                    Identity::Forwarded(username) => (username, true, None),
                 };
                 authenticated = true;
+                if matches!(action, Action::Session) {
+                    return Some(match remaining {
+                        Some(remaining) => super::jobs::json_reply(
+                            StatusCode::OK,
+                            serde_json::json!({ "remaining": remaining }),
+                        ).ok()?,
+                        None => plain(StatusCode::FORBIDDEN, "Local browser session required\n"),
+                    });
+                }
                 let Some(account) = access::account(&db, &username, external).ok()? else {
                     return Some(access::denied());
                 };
-                let _navigation = ui::navigation_for(&account);
+                let _navigation = ui::navigation_for(&account, remaining);
                 if action
                     .permission(&method)
                     .is_some_and(|permission| !account.allows(permission))
@@ -421,6 +468,9 @@ impl Console {
                         *response.status_mut() = StatusCode::FORBIDDEN;
                         response
                     });
+                }
+                if matches!(action, Action::Home) {
+                    return Some(super::setup::redirect(StatusCode::FOUND, ui::home(&account)));
                 }
                 if let Action::Users(form) = &action {
                     return access::users(&db, &db_path, &account, form.as_deref()).ok();
@@ -449,7 +499,7 @@ impl Console {
                 }
                 if let Action::Device(route, form) = &action {
                     return route
-                        .serve(&db, &db_path, &method, form.as_deref(), &username)
+                        .serve(&db, &db_path, &method, form.as_deref(), &account)
                         .ok();
                 }
                 if let Action::Linux(id, root, repositories, form) = &action {
@@ -461,6 +511,7 @@ impl Console {
                         repositories,
                         form.as_deref(),
                         &username,
+                        &query,
                     )
                     .ok();
                 }
@@ -469,29 +520,35 @@ impl Console {
                 }
                 if let Action::Bulk(route, form) = &action {
                     return route
-                        .serve(&db, &db_path, form.as_deref(), &username, page)
+                        .serve(&db, &db_path, form.as_deref(), &username, page, &query)
                         .ok();
                 }
                 if let Action::Activity(view, catalog) = &action {
                     return view.serve(&db, &db_path, &path, &query, page, catalog).ok();
                 }
                 if let Action::Jobs(view) = &action {
-                    return view.serve(&db, &db_path, page).ok();
+                    return view.serve(&db, &db_path, page, &query, &account).ok();
+                }
+                if let Action::WindowsTarget(id, editions, client, form) = &action {
+                    return super::devices::windows::serve(&db, &db_path, *id, editions, *client, form.as_deref()).ok();
                 }
                 if let Action::Windows(editions, form) = &action {
                     return editions.settings(&db, &db_path, form.as_deref()).ok();
                 }
-                if let Action::Presets(form) = &action {
-                    return super::presets::serve(&db, &db_path, form.as_deref(), page).ok();
+                if let Action::Presets(form, winpe_root) = &action {
+                    return super::presets::serve(&db, &db_path, form.as_deref(), page, &account, winpe_root).ok();
                 }
-                if let Action::Preset(route, form) = &action {
-                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref(), account.allows(Permission::Admin))
+                if let Action::Preset(route, form, winpe_root) = &action {
+                    return super::presets::item(*route, &method, &db, &db_path, form.as_deref(), &account, winpe_root)
                         .ok();
                 }
                 if let Action::PullPresets = &action {
                     return super::presets::pull(&db_path).ok();
                 }
                 if let Action::Images(route, form, proxmox) = &action {
+                    if matches!(*route, super::images::Route::StorageBrowser) {
+                        return super::images::browse_storage(&db, &query).ok();
+                    }
                     return Some(super::images::serve(
                         *route,
                         &method,
@@ -521,18 +578,19 @@ impl Console {
                     });
                 }
                 if let Action::Settings(route, form) = action {
-                    return route.serve(&db, &db_path, form, wants_json).ok();
+                    return route.serve(&db, &db_path, form, wants_json, &account, &query).ok();
                 }
                 if let Action::ConsolePort(visit) = action {
                     return visit.serve(&db, &username).ok();
                 }
-                render_devices(&db, page, &query).ok()
+                super::fleet::render(&db, &account, page, &query, path == super::fleet::FRAGMENT).ok()
             })();
-            (reply, authenticated)
+            (reply, authenticated, session_ended)
         })
         .await;
         match reply {
-            Ok((reply, authenticated)) => {
+            Ok((_, _, Some(expiry))) => sessions::login_required(request, Some(expiry)),
+            Ok((reply, authenticated, None)) => {
                 if authenticated
                     && (!changing_password
                         || reply
@@ -630,128 +688,6 @@ pub(super) fn unauthorized() -> Reply {
         .header("Cache-Control", "no-store")
         .body(bytes("Authentication required\n"))
         .expect("valid challenge response")
-}
-
-fn render_devices(db: &Connection, page: u32, query: &str) -> rusqlite::Result<Reply> {
-    let mut search = String::new();
-    let mut state = "";
-    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-        if key == "q" {
-            search = value.trim().chars().take(120).collect();
-        } else if key == "status" {
-            state = DEVICE_STATES
-                .iter()
-                .find(|(key, _)| *key == value)
-                .map_or("", |(key, _)| *key);
-        }
-    }
-    let pattern = format!(
-        "%{}%",
-        search
-            .replace('!', "!!")
-            .replace('%', "!%")
-            .replace('_', "!_")
-    );
-    let mut rows = db.prepare(
-        "SELECT COALESCE(hostname,''), mac, status, id FROM machines
-         WHERE (?1='' OR status=?1) AND (?2='%%' OR hostname LIKE ?2 ESCAPE '!' OR mac LIKE ?2 ESCAPE '!')
-         ORDER BY id LIMIT ?3 OFFSET ?4",
-    )?;
-    let mut rows = rows.query(params![
-        state,
-        pattern,
-        PAGE_SIZE as u64 + 1,
-        u64::from(page - 1) * PAGE_SIZE as u64
-    ])?;
-    let mut html = String::from(
-        r#"<nav class="device-actions inventory-actions" aria-label="Actions de l’inventaire">
-<a class="button" href="/admin/inventaire/new">Ajouter un appareil</a>
-<a class="button button--quiet" href="/admin/inventaire/bulk">Déployer par lots</a>
-<a class="button button--quiet" href="/admin/inventaire/bulk-delete">Supprimer par lots</a></nav>"#,
-    );
-    if crate::setting(db, "wizard_completed")? != "1" {
-        html.push_str(r#"<p><a href="/init/network">Poursuivre la configuration initiale</a></p>"#);
-    }
-    html.push_str(r#"<form class="panel filter-form inventory-filters" method="get" action="/admin/inventaire" aria-label="Filtrer l’inventaire">
-<div class="field"><label for="inventory-search">Recherche</label><input id="inventory-search" name="q" type="search" maxlength="120" placeholder="Nom d’hôte ou adresse MAC" value=""#);
-    escape(&mut html, &search);
-    html.push_str(r#""></div><div class="field"><label for="inventory-filter">État</label><select id="inventory-filter" name="status"><option value="">Tous les états</option>"#);
-    for &(key, label) in DEVICE_STATES {
-        let selected = if key == state { " selected" } else { "" };
-        html.push_str(&format!(
-            r#"<option value="{key}"{selected}>{label}</option>"#
-        ));
-    }
-    html.push_str(r#"</select></div><div class="form-actions"><button>Filtrer</button><a class="button button--quiet" href="/admin/inventaire">Effacer les filtres</a></div></form>"#);
-    html.push_str(r#"<div class="table-region device-inventory" role="region" aria-label="Inventaire des appareils" tabindex="0"><table role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Nom d’hôte</th><th scope="col" role="columnheader">Adresse MAC</th><th scope="col" role="columnheader">État</th></tr></thead><tbody role="rowgroup">"#);
-    let mut count = 0;
-    let mut has_next = false;
-    while let Some(row) = rows.next()? {
-        if count == PAGE_SIZE {
-            has_next = true;
-            break;
-        }
-        let id = row.get::<_, i64>(3)?;
-        html.push_str(&format!(
-            r#"<tr class="inventory-row" role="row"><td class="inventory-host" role="cell"><a href="/admin/inventaire/{id}">"#
-        ));
-        let hostname = row.get::<_, String>(0)?;
-        escape(
-            &mut html,
-            if hostname.is_empty() {
-                "Ouvrir"
-            } else {
-                &hostname
-            },
-        );
-        html.push_str("</a></td>");
-        html.push_str(r#"<td class="table-mac" role="cell">"#);
-        escape(&mut html, &row.get::<_, String>(1)?);
-        html.push_str(
-            r#"</td><td class="inventory-state" role="cell"><span class="device-state">"#,
-        );
-        let status: String = row.get(2)?;
-        escape(
-            &mut html,
-            DEVICE_STATES
-                .iter()
-                .find(|(key, _)| *key == status)
-                .map_or(status.as_str(), |(_, label)| *label),
-        );
-        html.push_str("</span></td>");
-        html.push_str("</tr>");
-        count += 1;
-    }
-    if count == 0 {
-        html.push_str(if search.is_empty() && state.is_empty() {
-            r#"<tr role="row"><td colspan="3" class="table-empty" role="cell"><strong>Aucun appareil dans l’inventaire</strong>Les appareils détectés par PXE apparaîtront ici.</td></tr>"#
-        } else {
-            r#"<tr role="row"><td colspan="3" class="table-empty" role="cell">Aucun appareil ne correspond aux filtres.</td></tr>"#
-        });
-    }
-    html.push_str("</tbody></table></div>");
-    if page > 1 || has_next {
-        html.push_str(r#"<nav aria-label="Pagination">"#);
-        let link = |number: u32| {
-            form_urlencoded::Serializer::new(String::new())
-                .append_pair("page", &number.to_string())
-                .append_pair("q", &search)
-                .append_pair("status", state)
-                .finish()
-        };
-        if page > 1 {
-            html.push_str(r#"<a rel="prev" href="/admin/inventaire?"#);
-            escape(&mut html, &link(page - 1));
-            html.push_str(r#"">Précédente</a> "#);
-        }
-        if has_next && page < u32::MAX {
-            html.push_str(r#"<a rel="next" href="/admin/inventaire?"#);
-            escape(&mut html, &link(page + 1));
-            html.push_str(r#"">Suivante</a>"#);
-        }
-        html.push_str("</nav>");
-    }
-    Ok(ui::page(ConsoleSection::Devices, "Inventaire", &html))
 }
 
 pub(super) fn escape(output: &mut String, value: &str) {

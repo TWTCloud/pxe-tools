@@ -64,6 +64,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     };
     super::recover(&database)?;
     enqueue_initial(&database, &worker.tftp)?;
+    super::windows_boot::watch(config.to_path_buf(), database.clone(), &worker.scripts)?;
     if let Err(error) =
         crate::apt_updates::dispatch(&open(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?, true)
     {
@@ -256,13 +257,13 @@ fn next_init(db: &Connection, vault_locked: bool) -> rusqlite::Result<Option<(i6
              SELECT 1 FROM init_jobs WHERE job_type IN ('bootstrap:generate_mok','bootstrap:regen_mok')
                AND status IN ('pending','running')
          ))
-         AND NOT (job_type='bootstrap:build_grub' AND EXISTS(
+         AND NOT (job_type IN ('bootstrap:build_grub',?6) AND EXISTS(
              SELECT 1 FROM init_jobs WHERE job_type='bootstrap:generate_mok' AND status IN ('pending','running')
          ))
          AND NOT (job_type=?5 AND EXISTS(
              SELECT 1 FROM init_jobs WHERE job_type=?4 AND status IN ('pending','running')
          )) ORDER BY id LIMIT 1",
-        params![vault_locked, catalog_blocked, schedule::AUTO_CATALOG, crate::alpine::JOB, crate::web::ACTIVATE_PXE],
+        params![vault_locked, catalog_blocked, schedule::AUTO_CATALOG, crate::alpine::JOB, crate::web::ACTIVATE_PXE, bootstrap::APPLY_NETWORK],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()
 }
@@ -435,6 +436,7 @@ impl Worker<'_> {
     fn runtime(&self, database: &Path) -> Result<(), ErrorBox> {
         if env::var("PXE_ANSIBLE_MODE").as_deref().unwrap_or("volume") != "volume"
             || env::var_os("PXE_ANSIBLE_RUNTIME").is_some_and(|runtime| !runtime.is_empty())
+            || !setting(&open(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?, "ansible_repo_profile")?.trim().is_empty()
         {
             return self.python("runtime", Some(database), None);
         }

@@ -36,6 +36,9 @@ def fixture(database, http, case):
             target['version_full'] = 'different'
         db.execute("INSERT INTO init_jobs(id,job_type,status,log) VALUES(3,'image:delete:1','running',?)",
                    (json.dumps(target),))
+        if case == 'linked-model':
+            db.execute("INSERT INTO presets(name,distro,version_full,admin_user_login) "
+                       "VALUES('Model attached after queuing','debian','13.0','fixture')")
         if case in ('active', 'wipe'):
             config = {'distro': 'trixie', 'version_full': '13.0'}
             db.execute("""INSERT INTO machines(id,mac,status,boot_arch,install_config_json)
@@ -90,6 +93,12 @@ def main():
             expected = [(1,)] if case=='last-image' else [(2,)] if case=='commit' else [(1,),(2,)]
             assert results[0][2] == expected, (case, results)
     print('Rust/PHP image reservation parity, lock lifetime and rollback verified')
+    with tempfile.TemporaryDirectory(prefix='pxe-image-model-') as tmp:
+        root = Path(tmp).resolve()
+        database, http = root/'test.sqlite', root/'http'
+        fixture(database, http, 'linked-model')
+        assert run(commands[1], http, database, 'linked-model', php=False) == (False, b'', [(1,), (2,)])
+    print('Rust refused a deletion when a model was attached after the request')
 
 
 if __name__ == '__main__':

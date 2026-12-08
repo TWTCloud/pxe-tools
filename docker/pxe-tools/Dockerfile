@@ -43,7 +43,7 @@ RUN set -eu; \
     debian-archive-keyring \
     # ISO extraction pour catalogue v2 (Debian/Ubuntu netinst → vmlinuz+initrd).
     # Fournit `7z` ; p7zip-full n'est plus qu'un paquet de transition vers 7zip.
-    7zip xorriso \
+    7zip xorriso wimtools \
     # Templates / envsubst
     gettext-base \
     # GRUB EFI signé MOK
@@ -211,6 +211,7 @@ ENTRYPOINT ["/init"]
 FROM rust:1.96.0-trixie AS rust-build
 WORKDIR /source
 COPY rust/ rust/
+COPY tools/windows-pxe/start.cmd tools/windows-pxe/winpeshl.ini tools/windows-pxe/unattend.xml tools/windows-pxe/
 COPY app/db/schema.sqlite.sql app/db/schema.sqlite.sql
 COPY app/public/favicon.svg app/public/favicon.svg
 COPY app/public/fonts/mona-sans-latin-wght-normal.woff2 app/public/fonts/
@@ -236,11 +237,20 @@ COPY rust/assets/pxe/alpine-* rust/assets/pxe/
 RUN python3 rust/packaging/stage-runtime.py /source /runtime \
     && chmod -R go-w /runtime
 
+FROM debian:trixie-slim AS windows-pxe-build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /source
+COPY tools/windows-pxe/build.sh tools/windows-pxe/pxe-winpe.c tools/windows-pxe/
+RUN bash tools/windows-pxe/build.sh /pxe-winpe.exe
+
 FROM appliance AS rust-guided
 ENV PXE_RUST_GUIDED=1 PXE_RUST_DIRECT_HTTP=1 TLS_DIR=/var/lib/pxe-tools-tls
 RUN install -d -o root -g root -m 0700 /var/lib/pxe-tools-tls
 VOLUME ["/var/lib/pxe-tools-tls"]
 COPY --from=rust-build /source/rust/target/release/pxe-tools-rust /usr/lib/pxe-tools/pxe-tools-rust
+COPY --from=windows-pxe-build --chmod=0644 /pxe-winpe.exe /srv/http/static-bin/pxe-winpe.exe
 COPY --from=rust-build /source/rust-notices/ /usr/share/doc/pxe-tools/rust/
 COPY --chmod=0755 rust/packaging/start-guided.sh /usr/lib/pxe-tools/start-rust-guided.sh
 COPY --from=rust-runtime-files /runtime/ /
