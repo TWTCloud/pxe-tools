@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 mod advanced;
-mod approved_sources;
+pub(super) mod approved_sources;
 pub(super) mod bulk;
 mod diagnostics;
 mod disk_history;

@@ -2,6 +2,7 @@
 
 use super::{
     admin::escape,
+    devices::approved_sources,
     onboarding::store,
     plain,
     setup::redirect,
@@ -116,6 +117,21 @@ pub(super) fn serve(
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let group = match fields.remove("section").as_deref() {
+        Some("approve-sources") => {
+            let Some(role) = fields.get("role").filter(|role| super::presets::valid_playbook(role)) else {
+                return Ok(invalid("Playbook invalide\n"));
+            };
+            let current = approved_sources::candidate(&tx)?
+                .and_then(|candidate| approved_sources::receipt(&candidate, role));
+            let Some(receipt) = current.filter(|receipt| fields.len() == 2
+                && fields.get("digest").is_some_and(|value| *value == approved_sources::fingerprint(receipt)))
+            else {
+                return Ok(plain(StatusCode::CONFLICT, "Les sources ont changé. Relisez les fichiers avant de les approuver.\n"));
+            };
+            store(&tx, &format!("ansible_approved_source:{role}"), &receipt)?;
+            tx.commit()?;
+            return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
+        }
         Some("git") => "git",
         Some("module") => "module",
         None => "",
@@ -204,6 +220,7 @@ fn render(
     }
     html.push_str("</section>");
     render_git(db, &mut html)?;
+    render_approved_sources(db, &mut html)?;
     if installed {
         let pending = if vault_dir().join("unlock").is_file() {
             "Déverrouillage en attente"
@@ -224,6 +241,43 @@ fn render(
         *reply.status_mut() = StatusCode::CONFLICT;
     }
     Ok(reply)
+}
+
+fn render_approved_sources(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
+    if setting(db, "ansible_approved_sources")? != "on" {
+        return Ok(());
+    }
+    html.push_str(r#"<section class="panel panel--form"><h2>Sources Ansible approuvées</h2>"#);
+    if let Some(candidate) = approved_sources::candidate(db)? {
+        let revision = candidate["revision"].as_str().unwrap_or_default();
+        if let (Some(playbooks), Some(files)) = (candidate["playbooks"].as_object(), candidate["files"].as_object()) {
+            html.push_str("<p>Révision vérifiée <code>");
+            escape(html, revision);
+            html.push_str("</code>. Vérifiez ces fichiers dans le dépôt avant de les approuver.</p><ul>");
+            for (file, entry) in files {
+                html.push_str("<li><code>");
+                escape(html, file);
+                html.push_str("</code> · SHA-256 <code>");
+                escape(html, entry["sha256"].as_str().unwrap_or_default());
+                html.push_str("</code></li>");
+            }
+            html.push_str("</ul>");
+            for role in playbooks.keys().filter(|role| super::presets::valid_playbook(role)) {
+                let Some(receipt) = approved_sources::receipt(&candidate, role) else { continue };
+                if setting(db, &format!("ansible_approved_source:{role}"))? == receipt {
+                    html.push_str("<p>Approuvé : <code>");
+                    escape(html, role);
+                    html.push_str("</code></p>");
+                } else {
+                    write!(html, r#"<form method="post" action="{ROUTE}"><input type="hidden" name="section" value="approve-sources"><input type="hidden" name="digest" value="{}"><button name="role" value="{role}">Approuver les fichiers pour {role}</button></form>"#, approved_sources::fingerprint(&receipt))?;
+                }
+            }
+        }
+    } else {
+        html.push_str("<p>En attente d’un profil Git vérifié contenant la liste <code>ansible_approval_paths</code>.</p>");
+    }
+    html.push_str("</section>");
+    Ok(())
 }
 
 fn render_git(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
@@ -292,7 +346,9 @@ fn render_git(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
     if !profile.is_empty() {
         html.push_str(r#"<p class="muted">Pour revenir à un dépôt complet, préparez un clone complet avant d’effacer le chemin du profil.</p>"#);
     }
-    html.push_str("</div></details>");
+    let approval_checked = if setting(db, "ansible_approved_sources")? == "on" { " checked" } else { "" };
+    write!(html, r#"<label class="check-label"><input type="checkbox" name="approved_sources" value="on"{approval_checked}> Exiger une approbation des sources Ansible</label>
+<small>Déclarez les fichiers à approuver dans <code>ansible_approval_paths</code> dans le profil Git. La liste doit inclure les playbooks et leurs dépendances.</small></div></details>"#)?;
 
     write!(
         html,
@@ -497,6 +553,7 @@ fn git_settings(
         !matches!(
             key.as_ref(),
             "preset_git_enabled"
+                | "approved_sources"
                 | "repo_url"
                 | "repo_branch"
                 | "repo_profile"
@@ -529,7 +586,13 @@ fn git_settings(
     if !profile_allowed(profile, &directory) {
         return Ok(Err("Profil Git invalide ou clone partiel encore actif\n"));
     }
+    let approved = match value("approved_sources") {
+        Some("on") if !repo.is_empty() && !profile.is_empty() => "on",
+        None | Some("off") => "off",
+        _ => return Ok(Err("L’approbation Ansible exige un dépôt et un profil Git.\n")),
+    };
     let mut values = vec![
+        ("ansible_approved_sources", approved.to_owned()),
         ("preset_git_enabled", enabled.to_owned()),
         ("ansible_repo_url", repo.to_owned()),
         ("ansible_repo_branch", branch.to_owned()),

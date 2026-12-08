@@ -197,7 +197,46 @@ def _profile(root, profile_path, ref, env):
     profile = {"schema_version": 1, "name": name.strip(" \t\n\r\0\v"), "profile_path": profile_path,
                "presets_path": presets, "paths": paths, "playbooks": dict(playbooks),
                "scope_paths": scopes}
+    approval = data.get("ansible_approval_paths")
+    if approval is not None:
+        if not isinstance(approval, list) or not 1 <= len(approval) <= 256:
+            raise ScopeError("ansible_approval_paths needs one to 256 explicit files")
+        approved = [_path(path, "ansible_approval_paths") for path in approval]
+        if len(set(approved)) != len(approved) or any(
+            tree.get(path, ("", "", ""))[:2] != ("100644", "blob")
+            or not _covered(path, paths, tree) or _covered(path, [presets], tree)
+            or path == profile_path for path in approved
+        ) or not set(playbooks.values()).issubset(approved):
+            raise ScopeError("approved files must be regular, in scope and outside the model directory")
+        profile["ansible_approval_paths"] = approved
     return profile, tree
+
+
+def approved_sources(workdir, profile_path):
+    """Snapshot only explicit files, reading immutable objects from one commit."""
+    from hashlib import sha256
+    from ansible_approved_sources import MAX_RECEIPT_BYTES, _PATH
+
+    root = _repository(workdir, mutable=False)
+    env = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+    commit = _commit(root, "HEAD", env)
+    profile, tree = _profile(root, profile_path, commit, env)
+    paths = profile.get("ansible_approval_paths", [])
+    files = {}
+    remaining = MAX_RECEIPT_BYTES
+    for path in paths:
+        if not _PATH.fullmatch(path) or len(path) > 250:
+            raise ScopeError("unsupported approved file path")
+        oid = tree[path][2]
+        size = int(_git(root, ["cat-file", "-s", oid], env).stdout)
+        if size > remaining:
+            raise ScopeError("approved source exceeds byte limit")
+        contents = _git(root, ["cat-file", "blob", oid], env).stdout
+        remaining -= len(contents)
+        files[path] = {"content": contents.decode("utf-8"), "sha256": sha256(contents).hexdigest()}
+    if _commit(root, "HEAD", env) != commit:
+        raise ScopeError("repository changed during source verification")
+    return {"revision": commit, "files": files, "playbooks": profile["playbooks"] if paths else {}}
 
 
 def load_profile(workdir, profile_path, env=None, *, ref="HEAD", log=None):

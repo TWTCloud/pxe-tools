@@ -7,6 +7,30 @@ use sha2::{Digest, Sha256};
 
 use super::ErrorBox;
 
+pub(in crate::web) fn candidate(db: &rusqlite::Connection) -> Result<Option<Value>, ErrorBox> {
+    let candidate: Value = serde_json::from_str(&setting(db, "ansible_approved_candidate")?)
+        .unwrap_or_default();
+    let scope: Vec<_> = ["ansible_repo_url", "ansible_repo_branch", "ansible_repo_profile", "ansible_playbooks_dir"]
+        .iter().map(|key| setting(db, key)).collect::<rusqlite::Result<_>>()?;
+    let now = crate::now();
+    if setting(db, "ansible_approved_sources")? != "on"
+        || scope[0].is_empty() || scope[2].is_empty()
+        || candidate["profile_fingerprint"] != fingerprint(&scope.join("\0"))
+        || !candidate["checked_at"].as_i64().is_some_and(|time| (now - 180..=now + 30).contains(&time))
+    {
+        return Ok(None);
+    }
+    Ok(Some(candidate))
+}
+
+pub(in crate::web) fn receipt(candidate: &Value, role: &str) -> Option<String> {
+    let playbook = candidate["playbooks"].get(role)?.as_str()?;
+    Some(serde_json::json!({
+        "schema_version": 1, "role": role, "revisions": {"Config": candidate["revision"]},
+        "playbook": playbook, "files": candidate["files"],
+    }).to_string())
+}
+
 /// A receipt is approved by the operator who administers the provisioning
 /// settings. Bind its exact bytes to the installation action in the same tx.
 pub(super) fn selected(tx: &Transaction<'_>, plan: &Value) -> Result<Option<String>, ErrorBox> {
@@ -20,7 +44,8 @@ pub(super) fn selected(tx: &Transaction<'_>, plan: &Value) -> Result<Option<Stri
         return Ok(None);
     }
     let raw = setting(tx, &format!("ansible_approved_source:{role}"))?;
-    if raw.is_empty() || raw.len() > 2 * 1024 * 1024 {
+    let current = candidate(tx)?.and_then(|current| receipt(&current, role));
+    if raw.is_empty() || raw.len() > 2 * 1024 * 1024 || current.as_deref() != Some(&raw) {
         return Err("Reçu des sources Ansible absent ou trop volumineux.".into());
     }
     let receipt: Value = serde_json::from_str(&raw)?;
@@ -75,7 +100,7 @@ pub(super) fn selected(tx: &Transaction<'_>, plan: &Value) -> Result<Option<Stri
     Ok(Some(raw))
 }
 
-pub(super) fn fingerprint(raw: &str) -> String {
+pub(in crate::web) fn fingerprint(raw: &str) -> String {
     Sha256::digest(raw.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))

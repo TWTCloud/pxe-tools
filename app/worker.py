@@ -2183,6 +2183,20 @@ def publish_ansible_runtime_status() -> None:
         except (ValueError, OSError, subprocess.SubprocessError):
             pass
     db_set_setting('ansible_runtime_status', json.dumps(status))
+    candidate = {}
+    if (scope[2].strip() and db_setting("ansible_approved_sources") == "on"
+            and "playbooks" in status):
+        try:
+            candidate = _repository_scope_module().approved_sources(WORKDIR, scope[2].strip())
+            from ansible_approved_sources import MAX_RECEIPT_BYTES
+            if len(json.dumps(candidate, ensure_ascii=False).encode()) > MAX_RECEIPT_BYTES:
+                candidate = {}
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+    if candidate:
+        candidate.update(profile_fingerprint=status["profile_fingerprint"], checked_at=status["checked_at"])
+    if candidate or db_setting("ansible_approved_candidate"):
+        db_set_setting("ansible_approved_candidate", json.dumps(candidate, ensure_ascii=False) if candidate else "")
 
 
 def ansible_needs_vault(job: dict) -> bool:
