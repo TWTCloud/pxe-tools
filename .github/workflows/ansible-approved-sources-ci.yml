@@ -17,6 +17,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
       - name: Build the normal Rust worker
         env:
@@ -40,7 +41,9 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/source,readonly" \
             --workdir /source pxe-tools-application-test:local bash -ec '
               groupadd --system pxe-tools-ansible
-              useradd --system --gid pxe-tools-ansible --create-home \
+              useradd --system --gid pxe-tools-ansible --no-create-home \
                 --home-dir /var/lib/pxe-tools-ansible/home pxe-tools-ansible
+              install -d -m 0755 /var/lib/pxe-tools-ansible
+              install -d -m 0700 -o pxe-tools-ansible -g pxe-tools-ansible /var/lib/pxe-tools-ansible/home
               python3 -B tests/integration/test_approved_ansible_provision.py /source/rust/target/debug/pxe-tools-rust
             '

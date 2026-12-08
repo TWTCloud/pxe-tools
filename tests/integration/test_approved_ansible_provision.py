@@ -19,6 +19,14 @@ FILES = {
     'playbooks/base.yml': '''- hosts: all
   gather_facts: false
   pre_tasks:
+    - name: Read the effective execution account
+      ansible.builtin.command: /usr/bin/id -un
+      changed_when: false
+      register: approved_account
+    - name: Confirm the dedicated unprivileged account
+      ansible.builtin.assert:
+        that: approved_account.stdout == "pxe-tools-ansible"
+        success_msg: Effective account is pxe-tools-ansible
     - name: Hash the five approved files
       ansible.builtin.stat:
         path: "{{ playbook_dir }}/../{{ item.key }}"
@@ -29,6 +37,7 @@ FILES = {
       ansible.builtin.assert:
         that:
           - item.stat.checksum == item.item.value
+        success_msg: Approved file checksum matched
       loop: "{{ approved_check.results }}"
   roles: [base]
 ''',
@@ -161,7 +170,9 @@ def exercise(root, binary, fault):
                 assert 'LOCAL_WORKSPACE_BYTES' in transcript
             else:
                 assert 'Confirm every checksum' in transcript
-                assert transcript.count('All assertions passed') == len(FILES), transcript
+                assert 'Effective account is pxe-tools-ansible' in transcript
+                print('Compte effectif vérifié par le playbook : pxe-tools-ansible')
+                assert transcript.count('Approved file checksum matched') == len(FILES), transcript
                 print('SHA-256 vérifiés par le playbook :', json.dumps(
                     {path: digest(content) for path, content in FILES.items()}, sort_keys=True))
                 assert 'PINNED_APPROVED_BYTES' in transcript and 'PINNED_APPROVED_DEPENDENCY' in transcript
