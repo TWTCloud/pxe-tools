@@ -161,6 +161,9 @@ def exercise(root, binary, fault):
                 assert 'LOCAL_WORKSPACE_BYTES' in transcript
             else:
                 assert 'Confirm every checksum' in transcript
+                assert transcript.count('All assertions passed') == len(FILES), transcript
+                print('SHA-256 vérifiés par le playbook :', json.dumps(
+                    {path: digest(content) for path, content in FILES.items()}, sort_keys=True))
                 assert 'PINNED_APPROVED_BYTES' in transcript and 'PINNED_APPROVED_DEPENDENCY' in transcript
                 assert 'LATER_UNAPPROVED_BYTES' not in transcript
             assert 'ansible-playbook exit code = 0' in transcript

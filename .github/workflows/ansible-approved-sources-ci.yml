@@ -1,0 +1,46 @@
+name: Approved Ansible sources qualification
+
+on:
+  push:
+    branches: [codex/ansible-approved-sources]
+
+permissions:
+  contents: read
+
+jobs:
+  approved-ansible-sources:
+    name: Approved Ansible sources (Debian 13)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build the normal Rust worker
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git show --no-patch --format='Commit testé %H, parent %P' HEAD
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --manifest-path rust/Cargo.toml --locked --bin pxe-tools-rust
+          sha256sum rust/target/debug/pxe-tools-rust
+      - name: Build the existing Debian 13 test image
+        run: docker build --tag pxe-tools-application-test:local tests/ci
+      - name: Run real Ansible with a disposable local inventory
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --cap-drop ALL \
+            --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add KILL --cap-add SETUID --cap-add SETGID \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,exec,size=256m \
+            --env GITHUB_ACTIONS=true \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/source,readonly" \
+            --workdir /source pxe-tools-application-test:local bash -ec '
+              groupadd --system pxe-tools-ansible
+              useradd --system --gid pxe-tools-ansible --create-home \
+                --home-dir /var/lib/pxe-tools-ansible/home pxe-tools-ansible
+              python3 -B tests/integration/test_approved_ansible_provision.py /source/rust/target/debug/pxe-tools-rust
+            '
