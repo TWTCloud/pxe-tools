@@ -26,6 +26,75 @@ if (location.hash === '#suppression-modele') {
   if (deletion) deletion.open = true;
 }
 (() => {
+  const dialog = document.getElementById('quick-search');
+  if (typeof dialog?.showModal !== 'function') return;
+  const input = dialog.querySelector('input[type="search"]');
+  const entries = [...dialog.querySelectorAll('[data-search-entry]')];
+  const empty = dialog.querySelector('[data-search-empty]');
+  const normalize = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr');
+  const labels = entries.map(link => normalize(`${link.dataset.searchGroup || ''} ${link.textContent}`));
+  let opener;
+
+  function filter() {
+    const terms = normalize(input.value).trim().split(/\s+/);
+    entries.forEach((link, index) => { link.hidden = !terms.every(term => labels[index].includes(term)); });
+    empty.hidden = entries.some(link => !link.hidden);
+  }
+
+  function open(button) {
+    if (dialog.open) return;
+    const drawer = document.getElementById('mobile-navigation');
+    if (document.querySelector('dialog[open]:not(#mobile-navigation)')) return;
+    opener = button instanceof HTMLElement ? button : null;
+    if (drawer?.open) {
+      opener = document.querySelector('.mobile-toggle');
+      drawer.close();
+    }
+    input.value = '';
+    filter();
+    dialog.showModal();
+    input.focus();
+  }
+
+  for (const button of document.querySelectorAll('[data-search-open]')) {
+    button.hidden = false;
+    button.addEventListener('click', () => open(button));
+  }
+  document.addEventListener('keydown', event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
+    if (document.querySelector('dialog[open]:not(#mobile-navigation):not(#quick-search)')) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (dialog.open) dialog.close();
+    else open(document.activeElement);
+  });
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    if (opener?.isConnected && opener.getClientRects().length) {
+      opener.focus({preventScroll: true});
+    }
+  });
+  input.addEventListener('input', filter);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dialog.close();
+      return;
+    }
+    const first = entries.find(link => !link.hidden);
+    if (event.key === 'ArrowDown' && first) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+})();
+
+(() => {
   const form = document.querySelector('[data-media-upload]');
   if (!form) return;
   const button = form.querySelector('button[type="submit"]');
