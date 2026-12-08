@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 mod advanced;
+pub(super) mod approved_sources;
 pub(super) mod bulk;
 mod diagnostics;
 mod disk_history;
@@ -902,6 +903,7 @@ fn record_plan(
     tx.execute("INSERT INTO actions(machine_id,type,status,token,created_by) VALUES(?,'install_only','pending',?,?)",
                params![id, token, username])?;
     let action = tx.last_insert_rowid();
+    approved_sources::bind(tx, action, id, &mut snapshot)?;
     snapshot["_pending_action_id"] = json!(action);
     if let Some((test, _)) = diagnostic {
         snapshot["wake_now"] = json!(true);
@@ -962,6 +964,7 @@ fn record_reinstall(
         params![id, token, username],
     )?;
     let action = tx.last_insert_rowid();
+    approved_sources::bind(tx, action, id, &mut snapshot)?;
     snapshot["_pending_action_id"] = json!(action);
     let chain = json!({"hostname":snapshot["hostname"],"domain":snapshot["domain"],"install_config":snapshot});
     wipe::track(tx, id, action, wipe, "reboot", Some(&chain))?;
