@@ -116,9 +116,11 @@ def make_initrd(root, initrd, archive_tree):
         ("hook.sh", "usr/lib/pxe-fixture/hook"),
         ("debconf-set.sh", "usr/lib/pxe-fixture/bin/debconf-set"),
         ("report.sh", "usr/lib/pxe-fixture/report"),
-        # Debian trixie installs 01early_command, 10umount_target and 30parted.
-        ("after-early.sh", "lib/partman/init.d/02pxe-fixture-observe"),
-        ("commit-stop.sh", "lib/partman/commit.d/00pxe-fixture-stop"),
+        # The Trixie netboot initrd already has lib -> usr/lib. An overlay
+        # directory named lib would replace that symlink during unpacking.
+        # Debian installs 01early_command before the observer and 30parted after it.
+        ("after-early.sh", "usr/lib/partman/init.d/02pxe-fixture-observe"),
+        ("commit-stop.sh", "usr/lib/partman/commit.d/00pxe-fixture-stop"),
     ):
         dest = overlay / target
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -198,6 +200,8 @@ def observe_guest(command, case, case_dir, timeout):
                         raise RuntimeError("d-i stopped before the expected observation")
                     output.extend(chunk)
                     log.write(chunk)
+                if b"Kernel panic - not syncing:" in output:
+                    raise RuntimeError(f"d-i {case}: kernel panic on serial console")
                 if len(output) > 8 * 1024 * 1024:
                     raise RuntimeError("installer serial output exceeded the fixture limit")
                 clean, observed = markers(output)
