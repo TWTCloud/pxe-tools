@@ -23,6 +23,14 @@ on:
         type: choice
         options: ['1', '5', '1-lvm']
         default: '1'
+      partman_debconf_refusals:
+        description: Run only the Debian amd64 Partman refusal fixture
+        type: boolean
+        default: false
+      partman_candidate:
+        description: Exact harness commit for the Partman refusal fixture
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -100,9 +108,56 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  partman-debconf:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.partman_debconf_refusals &&
+      github.repository == 'TWTCloud/pxe-tools' &&
+      github.ref == 'refs/heads/codex/debian-partman-refus-debconf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PXE_HARNESS_SHA: ${{ inputs.partman_candidate }}
+      PXE_APPLICATION_SHA: 870d61a28420bc2d6fa4067d22613a1d624f67ee
+    steps:
+      - name: Validate the requested candidate and runner architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          [[ "$PXE_HARNESS_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$PXE_HARNESS_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the harness and build the exact application revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PXE_HARNESS_SHA"
+          python3 -B tests/integration/test_rust_partman_debconf_refusal.py --check-source
+          application="$RUNNER_TEMP/pxe-partman-application"
+          git worktree add --detach "$application" "$PXE_APPLICATION_SHA"
+          test "$(git -C "$application" rev-parse HEAD)" = "$PXE_APPLICATION_SHA"
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --locked --release --manifest-path "$application/rust/Cargo.toml"
+      - name: Exercise Debian Installer with two disposable disks
+        shell: bash
+        env:
+          PXE_RUST_PARTMAN_DEBCONF_TEST: '1'
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends cpio gpgv qemu-system-x86
+          python3 -B tests/integration/test_rust_partman_debconf_refusal.py \
+            --rust "$RUNNER_TEMP/pxe-partman-application/rust/target/release/pxe-tools-rust" \
+            --fetch-inputs --accel tcg
+
   first-boot:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.partman_debconf_refusals) ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
        (github.event.label.name == 'ci:pxe-debian' || github.event.label.name == 'ci:pxe-raid-lvm'
         || github.event.label.name == 'ci:rust-distributions'))

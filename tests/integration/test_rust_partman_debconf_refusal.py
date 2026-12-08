@@ -47,10 +47,11 @@ def git(*args):
 def check_source():
     head = git("rev-parse", "HEAD")
     subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", APPLICATION, head], check=True)
-    protected = ("rust", "app", "docker", "packaging", ".github/workflows")
+    protected = ("rust", "app", "docker", "packaging", ".github/workflows",
+                 ":(exclude).github/workflows/pxe-debian-first-boot.yml")
     for revisions in ((APPLICATION, head), (head,)):
         subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", *revisions, "--", *protected], check=True)
-    print(f"Harness checkout: {head}; unchanged application and workflows: {APPLICATION}", flush=True)
+    print(f"Harness checkout: {head}; unchanged application: {APPLICATION}", flush=True)
     return head
 
 

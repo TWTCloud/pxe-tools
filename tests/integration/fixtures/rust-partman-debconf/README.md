@@ -18,7 +18,7 @@ Dans les deux cas négatifs, l’observateur acquitte le dialogue natif « Faile
 
 ## Exécution à autoriser
 
-Le mode statique vérifie l’ascendance et l’absence de modifications applicatives ou de workflow dans le commit ou la copie de travail.
+Le mode statique vérifie l’ascendance et l’absence de modifications applicatives dans le commit ou la copie de travail. Parmi les workflows, seule la modification de la recette Debian est admise.
 
 ```sh
 python3 -B tests/integration/test_rust_partman_debconf_refusal.py --check-source
@@ -34,4 +34,4 @@ PXE_RUST_PARTMAN_DEBCONF_TEST=1 python3 -B tests/integration/test_rust_partman_d
 
 Le chemin normal demande KVM. `--accel tcg` est un choix explicite possible sur le runner autorisé. L’hôte récupère les index et paquets publics Debian via les helpers existants. L’invité accède uniquement au miroir de la fixture sur le réseau QEMU restreint. `--inputs` remplace le téléchargement initial, mais le miroir existant peut encore récupérer les paquets authentifiés depuis Debian. Le job doit conserver l’empreinte du binaire testé, les empreintes des médias, les marqueurs d-i et les empreintes des deux disques par cas.
 
-Le workflow public actuel ne possède aucun sélecteur pour invoquer ce harnais. L’accord restant couvre le push du lot de recette et l’ajout ciblé d’un point d’entrée manuel amd64 sur le workflow existant, limité au SHA de recette, puis un lancement unique. Les contrôles ordinaires d’une PR et le libellé de la recette Debian générale n’exécutent pas cette commande. Aucun workflow n’est modifié par ce lot.
+Pour le déclenchement dédié du workflow Debian, sélectionner la branche de #246, activer `partman_debconf_refusals` et renseigner le SHA de recette dans `partman_candidate`. Le job vérifie ces références avant de construire le binaire du SHA applicatif dans un checkout séparé. Ce mode utilise TCG sur le runner amd64 standard et désactive la matrice de premier démarrage pour cette exécution.
