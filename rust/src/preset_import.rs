@@ -56,8 +56,11 @@ pub(crate) fn run(config: &Path) -> Result<(), ErrorBox> {
     // create or edit a model while the worker imports another file.
     if request.create_only {
         let name = request.preset.get("name").and_then(Value::as_str)
+            .map(php_trim)
             .ok_or("Le nom du modèle doit être textuel pour la création seule.")?;
-        let name = php_trim(name);
+        if name.is_empty() {
+            return Err("Le nom du modèle est requis".into());
+        }
         let existing: Option<i64> = tx.query_row(
             "SELECT id FROM presets WHERE name=?1", [name], |row| row.get(0)
         ).optional()?;

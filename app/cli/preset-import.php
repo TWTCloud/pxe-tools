@@ -9,11 +9,12 @@ declare(strict_types=1);
  *   php /app/cli/preset-import.php --json-file=/path/to/preset.json
  *   cat preset.json | php /app/cli/preset-import.php --stdin
  *   php /app/cli/preset-import.php --json-file=/path/to/preset.json --validate-only
+ *   --create-only crée les modèles absents et conserve les modèles existants.
  *   --validate-only performs the same validation and prints a credential-free
  *   review, without writing a preset or scheduling an operation.
  *
  * Exit codes :
- *   0  succès — stdout = {"action":"updated"|"created","id":N,"name":"..."}
+ *   0  succès — stdout = {"action":"updated"|"created"|"unchanged"|"preserved","id":N,"name":"..."}
  *   1  erreur de validation ou erreur DB
  *   2  erreur d'usage (args manquants, fichier illisible, JSON invalide)
  *

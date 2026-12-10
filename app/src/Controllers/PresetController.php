@@ -613,14 +613,38 @@ final class PresetController
     }
 
     /**
-     * Point d'entrée non-HTTP (CLI worker) : upsert d'un preset depuis un
-     * payload JSON déjà décodé. Retourne le résultat `upsertByName` ou lève
-     * une exception listant les erreurs de validation.
+     * Point d'entrée non-HTTP (CLI worker). L'amorçage conserve les noms
+     * existants ; l'import ordinaire peut mettre à jour le modèle.
      *
      * @param array<string,mixed> $payload
-     * @return array{action: 'updated'|'created'|'unchanged', id: int, name: string}
+     * @return array{action: 'updated'|'created'|'unchanged'|'preserved', id: int, name: string}
      */
     public static function importFromArray(array $payload, bool $createOnly = false): array
+    {
+        if (!$createOnly) {
+            return self::storeImportedPreset($payload);
+        }
+        if (!is_string($payload['name'] ?? null)) {
+            throw new \InvalidArgumentException('Le nom du modèle doit être textuel pour la création seule.');
+        }
+        $name = trim($payload['name']);
+        $db = Db::get();
+        $db->exec('BEGIN IMMEDIATE');
+        try {
+            $id = $name === '' ? null : Preset::findIdByName($name);
+            $result = $id === null
+                ? self::storeImportedPreset($payload)
+                : ['action' => 'preserved', 'id' => $id, 'name' => $name];
+            $db->exec('COMMIT');
+            return $result;
+        } catch (\Throwable $e) {
+            $db->exec('ROLLBACK');
+            throw $e;
+        }
+    }
+
+    /** @param array<string,mixed> $payload */
+    private static function storeImportedPreset(array $payload): array
     {
         $ctrl = new self();
         $data = $ctrl->dataFromJsonPayload($payload);
@@ -628,7 +652,7 @@ final class PresetController
         if (!empty($errors)) {
             throw new \RuntimeException('Validation failed: ' . implode(' ; ', $errors));
         }
-        $res = Preset::upsertByName($data, $createOnly);
+        $res = Preset::upsertByName($data);
         return ['action' => $res['action'], 'id' => $res['id'], 'name' => $data['name']];
     }
 
