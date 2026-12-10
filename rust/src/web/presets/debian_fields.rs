@@ -58,14 +58,27 @@ fn shown(key: &str, value: &str) -> String {
     }
 }
 
-pub(super) fn render(db: &Connection, id: i64, html: &mut String) -> Result<(), ErrorBox> {
+pub(super) fn render(
+    db: &Connection,
+    id: i64,
+    html: &mut String,
+    draft: Option<&super::options::Fields<'_>>,
+) -> Result<(), ErrorBox> {
     let values = current(db, id)?;
     html.push_str(r#"<fieldset class="panel"><legend>Système et compte installé</legend><div class="debian-fields">"#);
     for &(key, label, limit) in FIELDS {
         if key == "network_mode" {
             html.push_str(r#"</div></fieldset><fieldset class="panel"><legend>Réseau du système installé</legend><div class="debian-fields">"#);
         }
-        let value = shown(key, &values[key]);
+        let saved = shown(key, &values[key]);
+        let value = match draft {
+            Some(_) if key == "admin_user_pubkeys" => String::new(),
+            Some(fields) => fields
+                .get(key)
+                .filter(|value| value.len() <= limit && !value.chars().any(char::is_control))
+                .map_or(saved, |value| value.to_string()),
+            None => saved,
+        };
         let class = if key == "admin_user_pubkeys" {
             "field debian-field-wide"
         } else {

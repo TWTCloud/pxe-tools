@@ -98,6 +98,7 @@ const BELL: &str = "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 
 const SIDEBAR: &str =
     "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.5 0v16";
 const SETTINGS_ICON: &str = "M4 6h5m4 0h7M4 12h11m4 0h1M4 18h2m4 0h10M9 4v4m6 2v4m-9 2v4";
+const SEARCH: &str = "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0zm-2.5 5.5 4.5 4.5";
 const CHECK: &str = "m5 12 4 4L19 6";
 const ENVELOPE: &str = "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm-1 2 9 6 9-6";
 
@@ -497,29 +498,26 @@ fn profile_menu(account: &Account, links: &str, drawer: bool) -> String {
         .take(2)
         .collect();
     let mut html = format!(
-        r#"<details class="{menu}"><summary class="button button--quiet"><span class="profile-avatar" aria-hidden="true">"#
+        r#"<details class="{menu}"><summary class="button button--quiet" aria-label="Menu du compte « "#
     );
+    escape(&mut html, &account.username);
+    html.push_str(r#" »"><span class="profile-avatar" aria-hidden="true">"#);
     if initials.is_empty() {
         html.push_str(&icon(PERSON));
     } else {
         escape(&mut html, &initials);
     }
-    html.push_str(r#"</span><span class="profile-name">"#);
+    html.push_str(r#"</span><span class="profile-identity"><span class="profile-name" title=""#);
     escape(&mut html, &account.username);
-    html.push_str("</span>");
-    if drawer {
-        html.push_str(&icon(CHEVRON));
-    }
+    html.push_str(r#"">"#);
+    escape(&mut html, &account.username);
+    html.push_str(if account.admin {
+        r#"</span><small class="profile-role">Administrateur</small></span>"#
+    } else {
+        r#"</span><small class="profile-role">Accès personnalisé</small></span>"#
+    });
+    html.push_str(&icon(CHEVRON));
     write!(html, r#"</summary><div class="{options}">"#).expect("write to String");
-    if !drawer {
-        html.push_str(r#"<p class="profile-account">"#);
-        escape(&mut html, &account.username);
-        html.push_str(if account.admin {
-            "<small>Administrateur</small></p>"
-        } else {
-            "<small>Accès personnalisé</small></p>"
-        });
-    }
     html.push_str(links);
     html.push_str(&appearance(drawer));
     if !account.is_external() {
@@ -648,6 +646,36 @@ pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
     )
 }
 
+fn quick_search(show: impl Fn(ConsoleSection) -> bool) -> (String, String) {
+    let trigger = format!(
+        r#"<button type="button" class="button--quiet quick-search-trigger" data-search-open hidden aria-label="Recherche rapide" aria-haspopup="dialog" aria-controls="quick-search" aria-keyshortcuts="Control+k Meta+k">{}<span>Recherche rapide</span></button>"#,
+        icon(SEARCH)
+    );
+    let mut dialog = format!(r#"<dialog id="quick-search" class="quick-search" aria-labelledby="quick-search-title">
+<header><h2 id="quick-search-title">Recherche rapide</h2><form method="dialog"><button type="submit" class="button--quiet" aria-label="Fermer la recherche">{}</button></form></header>"#, icon(CLOSE));
+    if show(ConsoleSection::Devices) {
+        dialog.push_str(r#"<form action="/admin/inventaire" method="get" role="search" class="quick-search-form"><div class="field"><label for="quick-search-query">Rubrique, nom d’hôte, adresse IP ou MAC</label><input type="search" id="quick-search-query" name="q" autocomplete="off" maxlength="120" autofocus></div><button class="button--quiet">Rechercher dans l’inventaire</button></form>"#);
+    } else {
+        dialog.push_str(r#"<div class="field"><label for="quick-search-query">Rubrique</label><input type="search" id="quick-search-query" autocomplete="off" maxlength="120" autofocus></div>"#);
+    }
+    dialog.push_str(r#"<nav aria-label="Rubriques" class="quick-search-links">"#);
+    for &(_, links) in &NAVIGATION {
+        for &(path, name, section, _) in links {
+            if show(section) {
+                write!(dialog, r#"<a href="{path}" data-search-entry>{name}</a>"#).expect("write to String");
+            }
+        }
+    }
+    for &(path, name, section) in SETTINGS_LINKS {
+        if show(section) {
+            write!(dialog, r#"<a href="{path}" data-search-entry data-search-group="Paramètres">{name}</a>"#)
+                .expect("write to String");
+        }
+    }
+    dialog.push_str(r#"</nav><p class="record-meta" data-search-empty role="status" hidden>Aucune rubrique ne correspond.</p></dialog>"#);
+    (trigger, dialog)
+}
+
 fn console(
     section: ConsoleSection,
     title: &str,
@@ -656,9 +684,9 @@ fn console(
     action: Option<(&str, &str)>,
 ) -> Reply {
     let brand = brand();
-    let (mask, actions, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
+    let (mask, notices, profile, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
         context.as_ref().map_or_else(
-            || (u16::MAX, String::new(), String::new()),
+            || (u16::MAX, String::new(), String::new(), String::new()),
             |nav| {
                 let notices = super::notifications::available_to(&nav.account)
                     .then(|| notification_menu(&nav.account))
@@ -666,13 +694,17 @@ fn console(
                 let links = profile_links(&nav.account, section);
                 let profile = profile_menu(&nav.account, &links, false);
                 let drawer = profile_menu(&nav.account, &links, true);
-                (nav.mask, format!("{notices}{profile}"), drawer)
+                (nav.mask, notices, profile, drawer)
             },
         )
     });
     let show = |section: ConsoleSection| section.bit() & mask != 0;
-    let home = visible_home(show);
-    let mut navigation = String::new();
+    let home = if show(ConsoleSection::Overview) {
+        "/overview"
+    } else {
+        visible_home(show)
+    };
+    let (mut navigation, search) = quick_search(show);
     for (group, links) in NAVIGATION {
         if !links.iter().any(|(_, _, item, _)| show(*item)) {
             continue;
@@ -721,18 +753,24 @@ fn console(
         }
         navigation.push_str("</div></details>");
     }
+    let footer = if profile.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<footer class="sidebar-footer">{profile}</footer>"#)
+    };
     let mut layout = format!(
         r##"<a class="skip-link" href="#main">Aller au contenu</a>
 <div class="workspace"><aside class="sidebar" data-sidebar>
 <a class="brand-link" href="{home}" aria-label="PXE Tools">{brand}</a>
 <nav class="rail" id="desktop-navigation" aria-label="Navigation principale">{navigation}</nav>
-<footer class="sidebar-footer"><button type="button" class="button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}<span class="sidebar-toggle-label">Replier le panneau</span></button></footer>
+{footer}
 </aside><div class="console-body">
-<header class="masthead"><a class="brand-link" href="{home}">{brand}</a><span class="masthead-label">Console d’administration</span>
-<div class="masthead-actions">{actions}<button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button></div></header>
+<header class="masthead"><a class="brand-link" href="{home}">{brand}</a>
+<span class="masthead-label">Console d’administration</span>
+<div class="masthead-actions"><button type="button" class="button button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}</button>{notices}<button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button></div></header>
 <dialog id="mobile-navigation" class="mobile-drawer" aria-label="Navigation PXE Tools">
-<div class="drawer-body"><div class="drawer-header">{brand}<form method="dialog"><button type="submit" class="button button--quiet drawer-close" aria-label="Fermer le menu" autofocus>{}</button></form></div>
-{drawer_profile}<nav class="rail" aria-label="Navigation principale">{navigation}</nav></div></dialog>
+<div class="drawer-body"><div class="drawer-header"><a class="brand-link" href="{home}">{brand}</a><form method="dialog"><button type="submit" class="button button--quiet drawer-close" aria-label="Fermer le menu" autofocus>{}</button></form></div>
+<nav class="rail" aria-label="Navigation principale">{navigation}</nav>{drawer_profile}</div></dialog>
 <main id="main" class="console-main" tabindex="-1">"##,
         icon(SIDEBAR),
         icon(MENU),
@@ -753,6 +791,7 @@ fn console(
     }
     layout.push_str(content);
     layout.push_str("</main></div></div>");
+    layout.push_str(&search);
     document(
         "console",
         title,
@@ -875,4 +914,30 @@ pub(super) fn asset(path: &str, head: bool) -> Option<Reply> {
             .body(bytes(if head { &[] } else { data }))
             .expect("valid console asset"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_menu_names_its_purpose_and_account_in_both_layouts() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let username = r#"Équipe "PXE" & <ops>"#;
+        let account = super::super::access::account(&db, username, true)
+            .unwrap()
+            .unwrap();
+
+        for drawer in [false, true] {
+            let menu = profile_menu(&account, "", drawer);
+            assert!(menu.contains(
+                r#"<summary class="button button--quiet" aria-label="Menu du compte « Équipe &quot;PXE&quot; &amp; &lt;ops&gt; »">"#,
+            ));
+            assert!(menu.contains(
+                r#"<span class="profile-name" title="Équipe &quot;PXE&quot; &amp; &lt;ops&gt;">Équipe &quot;PXE&quot; &amp; &lt;ops&gt;</span>"#,
+            ));
+        }
+    }
 }
