@@ -943,8 +943,8 @@ def run_preset_pull_github(job: dict) -> None:
     Deux variantes via job_type :
       - 'preset:pull_github'           → pull manuel (déclenché par l'UI)
       - 'preset:pull_github:autoseed'  → seed initial DR (hook bootstrap)
-        skip silencieux si la table presets a déjà des entrées ou si le
-        flag settings.presets_seeded='1' est posé.
+        commence sur une table vide ; une reprise crée uniquement les modèles
+        absents. Le marqueur passe de pending à 1 après un succès complet.
     """
     job_id = job["id"]
     job_type = job["job_type"]
@@ -964,21 +964,22 @@ def run_preset_pull_github(job: dict) -> None:
         return _run_git(cmd, WORKDIR, env, log_lines)
 
     try:
-        # Autoseed : double garde (count + flag) pour ne jamais écraser une
-        # DB déjà peuplée par l'utilisateur après un premier seed.
-        if is_autoseed:
-            with db_connect() as db:
-                existing = db.execute("SELECT COUNT(*) AS n FROM presets").fetchone()
-                seeded = db.execute(
-                    "SELECT value FROM settings WHERE key='presets_seeded'"
-                ).fetchone()
-            if (existing and existing["n"] > 0) or (seeded and seeded["value"] == "1"):
-                log_lines.append("[worker] autoseed skip : presets déjà présents ou flag posé\n")
-                flush_log()
-                update_init_job(job_id, status="success", ended_at=now(),
-                                updated_at=now(), progress_percent=100,
-                                message="Autoseed skip (presets déjà présents)")
-                return
+        # Une actualisation périodique peut arriver avant le prochain
+        # amorçage. Tant que le marqueur est en attente, elle doit créer seule.
+        with db_connect() as db:
+            seeded = db.execute("SELECT value FROM settings WHERE key='presets_seeded'").fetchone()
+            pending = seeded is not None and seeded["value"] == "pending"
+            skip_seed = is_autoseed and not pending and (
+                (seeded is not None and seeded["value"] == "1")
+                or db.execute("SELECT 1 FROM presets LIMIT 1").fetchone() is not None
+            )
+        if skip_seed:
+            log_lines.append("[worker] amorçage ignoré : base peuplée ou amorçage terminé\n")
+            flush_log()
+            update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
+                            progress_percent=100, message="Amorçage ignoré : base peuplée ou amorçage terminé")
+            return
+        is_autoseed = is_autoseed or pending
 
         repo_url = db_setting("ansible_repo_url", "")
         if not repo_url:
@@ -999,6 +1000,8 @@ def run_preset_pull_github(job: dict) -> None:
         preset_directory = profile["presets_path"] if profile else "host_vars"
         host_vars_dir = os.path.join(WORKDIR, preset_directory)
         if not os.path.isdir(host_vars_dir):
+            if pending:
+                raise RuntimeError("Amorçage incomplet : dossier des modèles absent")
             log_lines.append(f"[worker] aucun dossier {preset_directory}/ dans le repo, rien à importer\n")
             flush_log()
             update_init_job(job_id, status="success", ended_at=now(),
@@ -1019,6 +1022,8 @@ def run_preset_pull_github(job: dict) -> None:
             files = sorted(f for f in os.listdir(host_vars_dir)
                            if f.endswith(".json") and os.path.isfile(os.path.join(host_vars_dir, f)))
         if not files:
+            if pending:
+                raise RuntimeError("Amorçage incomplet : aucun modèle dans le dépôt")
             log_lines.append(f"[worker] {preset_directory}/ est vide, rien à importer\n")
             flush_log()
             update_init_job(job_id, status="success", ended_at=now(),
@@ -1035,6 +1040,17 @@ def run_preset_pull_github(job: dict) -> None:
 
             import_preset = prepare_preset_import()
 
+        if is_autoseed:
+            with db_connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("""INSERT INTO settings(key,value)
+                            SELECT 'presets_seeded','pending' WHERE NOT EXISTS(SELECT 1 FROM presets)
+                            ON CONFLICT(key) DO UPDATE SET value='pending' WHERE settings.value <> '1'""")
+                marker = db.execute("SELECT value FROM settings WHERE key='presets_seeded'").fetchone()
+                if not marker or marker["value"] != "pending":
+                    raise RuntimeError("Amorçage interrompu : la base a changé avant le premier import")
+        preserved = 0
+        deferred = 0
         created = 0
         updated = 0
         unchanged = 0
@@ -1050,6 +1066,7 @@ def run_preset_pull_github(job: dict) -> None:
                     (f"preset:delete_github:{slug}",),
                 ).fetchone()
             if deleting:
+                deferred += 1
                 log_lines.append(f"[worker]   {fname} → import différé (suppression locale à publier)\n")
                 continue
             # Une modification locale sauvegardée pendant ce pull attend son
@@ -1058,26 +1075,30 @@ def run_preset_pull_github(job: dict) -> None:
             try:
                 with open(path, encoding="utf-8") as source:
                     payload = json.load(source)
-                imported_name = payload.get("name")
-                with db_connect() as db:
-                    local = db.execute(
-                        "SELECT * FROM presets WHERE name = ?", (imported_name,)
-                    ).fetchone()
-                    pending_push = local and db.execute(
-                        "SELECT 1 FROM init_jobs WHERE job_type = ? "
-                        "AND status IN ('pending', 'running') LIMIT 1",
-                        (f"preset:push_github:{local['id']}",),
-                    ).fetchone()
-                    unpublished = local and _preset_has_unpublished_changes(db, local)
-                if pending_push:
-                    log_lines.append(f"[worker]   {fname} → import différé (modification locale à publier)\n")
-                    continue
-                if unpublished:
-                    skipped += 1
-                    log_lines.append(
-                        f"[worker]   {fname} → import ignoré : le modèle a été modifié localement "
-                        "sans être publié sur GitHub (l'enregistrer dans l'interface le publie)\n")
-                    continue
+                if not is_autoseed and isinstance(payload, dict):
+                    imported_name = payload.get("name")
+                    if isinstance(imported_name, str):
+                        # Match the PHP and Rust importers before looking for a local edit.
+                        imported_name = imported_name.strip(" \t\n\r\0\v")
+                    with db_connect() as db:
+                        local = db.execute(
+                            "SELECT * FROM presets WHERE name = ?", (imported_name,)
+                        ).fetchone()
+                        pending_push = local and db.execute(
+                            "SELECT 1 FROM init_jobs WHERE job_type = ? "
+                            "AND status IN ('pending', 'running') LIMIT 1",
+                            (f"preset:push_github:{local['id']}",),
+                        ).fetchone()
+                        unpublished = local and _preset_has_unpublished_changes(db, local)
+                    if pending_push:
+                        log_lines.append(f"[worker]   {fname} → import différé (modification locale à publier)\n")
+                        continue
+                    if unpublished:
+                        skipped += 1
+                        log_lines.append(
+                            f"[worker]   {fname} → import ignoré : le modèle a été modifié localement "
+                            "sans être publié sur GitHub (l'enregistrer dans l'interface le publie)\n")
+                        continue
             except (OSError, ValueError, AttributeError):
                 pass  # Le CLI d'import remontera l'erreur du fichier invalide.
             if rust_guided:
@@ -1088,28 +1109,38 @@ def run_preset_pull_github(job: dict) -> None:
                         "repository_profile": profile_path,
                         "allowed_roles": list(profile["playbooks"]) if profile else None,
                     }
+                    if is_autoseed:
+                        request["create_only"] = True
                     r = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True, timeout=30)
                 else:
                     r = subprocess.CompletedProcess(command, 2, stderr="Modèle JSON invalide.")
             else:
-                r = import_preset(path)
+                r = import_preset(path, create_only=True) if is_autoseed else import_preset(path)
             if r.returncode == 0:
                 try:
                     out = json.loads(r.stdout.strip())
                     name = out.get("name", fname)
                     action = out.get("action", "?")
                     log_lines.append(f"[worker]   {fname} → {action} (name={name!r}, id={out.get('id')})\n")
+                    if is_autoseed and action == "preserved":
+                        preserved += 1
+                        continue
+                    if is_autoseed and action != "created":
+                        raise ValueError("Résultat inattendu en création seule")
                     if action == "created":
                         created += 1
                     elif action == "updated":
                         updated += 1
                     elif action == "unchanged":
                         unchanged += 1
+                    else:
+                        raise ValueError("Résultat d’import inconnu")
                     with db_connect() as db:
                         synced = db.execute("SELECT * FROM presets WHERE name = ?", (name,)).fetchone()
                         if synced:
                             _remember_preset_sync(db, synced["id"], _preset_sync_payload(synced))
                 except Exception as parse_err:
+                    failed += 1
                     log_lines.append(f"[worker]   {fname} → success mais stdout illisible : {parse_err}\n")
             else:
                 failed += 1
@@ -1121,11 +1152,16 @@ def run_preset_pull_github(job: dict) -> None:
             flush_log()
 
         summary = f"{created} créé(s), {updated} mis à jour, {unchanged} inchangé(s), {failed} échec(s)"
+        if preserved:
+            summary += f", {preserved} déjà présent(s) conservé(s)"
+        if deferred:
+            summary += f", {deferred} différé(s)"
         if skipped:
             summary += f", {skipped} ignoré(s) (modifications locales non publiées)"
         log_lines.append(f"[worker] terminé : {summary}\n")
 
-        if is_autoseed and (created + updated) > 0:
+        incomplete = failed > 0 or (is_autoseed and deferred > 0)
+        if is_autoseed and not incomplete:
             with db_connect() as db:
                 db.execute(
                     "INSERT INTO settings (key, value) VALUES ('presets_seeded', '1') "
@@ -1134,7 +1170,7 @@ def run_preset_pull_github(job: dict) -> None:
             log_lines.append("[worker] flag settings.presets_seeded=1 posé\n")
 
         flush_log()
-        final = "failed" if failed > 0 else "success"
+        final = "failed" if incomplete else "success"
         update_init_job(job_id, status=final, ended_at=now(), updated_at=now(),
                         progress_percent=100, message=summary)
         print(f"[worker] {job_type} → {final} ({summary})", flush=True)
@@ -3267,41 +3303,24 @@ def bootstrap_ansible_workspace() -> None:
     if not sync_presets:
         return
 
-    # 2. Autoseed disaster-recovery : si la table presets est vide ET le flag
-    #    presets_seeded n'est pas posé, enqueue un job pull_github:autoseed.
-    #    Le handler vérifiera à nouveau la double garde avant d'agir (anti-race
-    #    avec un éventuel premier import manuel concurrent).
+    # 2. Un amorçage commence sur une base vide ou reprend après un échec.
+    # Le handler refait la vérification avant le premier import.
+    if not os.path.isdir(os.path.join(WORKDIR, ".git")):
+        return
     try:
         with db_connect() as db:
-            n = db.execute("SELECT COUNT(*) AS n FROM presets").fetchone()
-            seeded = db.execute(
-                "SELECT value FROM settings WHERE key='presets_seeded'"
-            ).fetchone()
-            repo = db.execute(
-                "SELECT value FROM settings WHERE key='ansible_repo_url'"
-            ).fetchone()
-        if (
-            (n is None or n["n"] == 0)
-            and not (seeded and seeded["value"] == "1")
-            and (repo and repo["value"])
-            and os.path.isdir(os.path.join(WORKDIR, ".git"))
-        ):
-            with db_connect() as db:
-                existing_job = db.execute(
-                    "SELECT id FROM init_jobs WHERE job_type='preset:pull_github:autoseed' "
-                    "AND status IN ('pending','running') LIMIT 1"
-                ).fetchone()
-                if not existing_job:
-                    db.execute(
-                        "INSERT INTO init_jobs (job_type, status, message) "
-                        "VALUES ('preset:pull_github:autoseed', 'pending', ?)",
-                        ("Seed initial des modèles depuis GitHub (disaster-recovery)",),
-                    )
-                    print("[worker] autoseed enqueued (preset:pull_github:autoseed)", flush=True)
-                else:
-                    print("[worker] autoseed déjà en attente, skip enqueue", flush=True)
-        else:
-            print("[worker] autoseed inutile (presets présents, flag posé, repo absent ou pas cloné)", flush=True)
+            queued = db.execute("""
+                INSERT INTO init_jobs (job_type, status, message)
+                SELECT 'preset:pull_github:autoseed', 'pending', ?
+                WHERE EXISTS(SELECT 1 FROM settings WHERE key='ansible_repo_url' AND value <> '')
+                  AND NOT EXISTS(SELECT 1 FROM settings WHERE key='presets_seeded' AND value='1')
+                  AND (NOT EXISTS(SELECT 1 FROM presets)
+                       OR EXISTS(SELECT 1 FROM settings WHERE key='presets_seeded' AND value='pending'))
+                  AND NOT EXISTS(SELECT 1 FROM init_jobs WHERE job_type LIKE 'preset:pull_github%'
+                                 AND status IN ('pending', 'running'))
+            """, ("Seed initial des modèles depuis GitHub (disaster-recovery)",))
+            if queued.rowcount:
+                print("[worker] autoseed enqueued (preset:pull_github:autoseed)", flush=True)
     except Exception as e:
         print(f"[worker] autoseed enqueue failed: {e}", flush=True)
 
@@ -3375,11 +3394,6 @@ def main() -> None:
         time.sleep(POLL_INTERVAL)
         waited += POLL_INTERVAL
 
-    try:
-        bootstrap_ansible_workspace()
-    except Exception as e:
-        print(f"[worker] bootstrap_ansible_workspace failed: {e}", file=sys.stderr, flush=True)
-
     if os.environ.get("PXE_RUST_GUIDED") == "1":
         try:
             recovered = subprocess.run(
@@ -3408,6 +3422,11 @@ def main() -> None:
                 print(f"[worker] reaped {reaped_img} os_images zombie(s) status=downloading → pending", flush=True)
         except Exception as e:
             print(f"[worker] reaper os_images failed: {e}", file=sys.stderr, flush=True)
+
+    try:
+        bootstrap_ansible_workspace()
+    except Exception as e:
+        print(f"[worker] bootstrap_ansible_workspace failed: {e}", file=sys.stderr, flush=True)
 
     # Enqueue les jobs bootstrap si nécessaire (au premier démarrage du container)
     try:
