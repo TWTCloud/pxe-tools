@@ -1,37 +1,40 @@
-# Recette d-i du garde-disque Rust
+# Recette Hyper-V PC HP du garde-disque Debian amd64
 
-La PR #246 est le candidat applicatif `870d61a28420bc2d6fa4067d22613a1d624f67ee`. Ce harnais démarre directement le noyau et l’initrd Debian Trixie amd64 vérifiés, avec la recette Partman, le miroir Debian authentifié et le transfert HTTP par socket Unix des fixtures existantes. Il vérifie l’étape Partman indépendamment du DHCP PXE, de Discovery, de la console et du post-OS. Le rendu vient du véritable serveur Rust sur une base SQLite jetable contenant un seul profil synthétique. Le harnais compare le script embarqué à l’asset du candidat et soumet le hook à d-i avec ses arguments inchangés.
+Le candidat applicatif de la PR #246 est `870d61a28420bc2d6fa4067d22613a1d624f67ee`. Le serveur PXE et la VM cliente ont des rôles séparés. Réutiliser la même VM cliente nommée, le switch de test et les deux disques de recette. Effectuer les cas en série. L’ancien mode GitHub Actions de ce lot est retiré. Les contrôles sans VM peuvent tourner sur GitHub Actions.
 
-## Critères
+## Rendre le banc admissible
 
-Chaque cas démarre avec deux fichiers disque bruts neufs et inscriptibles, aux contenus distincts, et mesure le SHA-256 de leur contenu intégral avant et après QEMU. Le hook relève dans sysfs les deux séries effectivement vues. La cible du garde est `/dev/vda`, série `PXE-TEST-ONE`. Le disque témoin `/dev/vdb`, série `PXE-TEST-TWO`, est la valeur initiale lue dans Debconf pour les deux clés.
+- Relever les UUID Hyper-V du serveur de test et du client, la génération/architecture du client, sa seule MAC de recette, les rattachements, le type et l’ID du switch ainsi que tous ses ports. Relever les deux VHDX de recette avec leur chemin, leur identifiant, leur chaîne de différenciation et leur emplacement contrôleur. Vérifier depuis Discovery puis dans d-i les deux WWID NAA réellement lus et les attributs `MSFT / VIRTUAL DISK`. Le nom VHDX sert uniquement au repérage sur l’hôte.
+- Exiger un segment de recette sans pont ni relais DHCP/PXE vers le parc. Le VLAN 10 du switch Ethernet externe ne fournit pas cette preuve. La seule carte de recette du client et l’interface de recette du serveur sont les seuls ports invités autorisés sur ce segment. Si le serveur a une interface de gestion, établir qu’il ne route ni ne relaie entre ces interfaces. Vérifier un seul répondeur. Préparer sur ce réseau un miroir Debian Trixie signé et accessible depuis d-i, avec les udebs nécessaires.
+- Réserver le seul client avec sa MAC (bail et offre PXE), utiliser un menu BIOS individuel, et limiter les chemins TFTP et HTTP de la recette à ce client sur le segment de test. Vérifier l’absence du profil de recette dans le menu générique et son refus depuis une autre identité avant toute confirmation. Le calque recontrôle également l’unique MAC et les deux WWID avant d’appeler le garde. Un écart laisse le hook bloqué sans rendre la main à Partman.
+- Vérifier le point de contrôle propre et hors tension, son association à la VM et aux deux disques, et l’absence d’autre utilisateur du banc. Créer le point une fois seulement si le jeu réutilisable est attesté et l’opération autorisée. Une installation initiale propre est faite une fois si elle est nécessaire. Le point doit contenir l’état stable des deux disques et de la configuration de boot, avec l’ISO de lecture seule disponible séparément.
 
-| Cas | Observation nécessaire |
+## Préparer le profil ciblé
+
+1. Vérifier la version Debian 13 amd64, les signatures et les empreintes des médias. Sur le serveur de recette, identifier le binaire issu du SHA applicatif. Dans la console de ce serveur, créer l’action de recette pour la seule fiche du client, en partitionnement guidé sur le WWID cible, GRUB par défaut, sans pré-effacement. Capturer dans un dossier privé la réponse réelle du moteur Rust pour cette action depuis le chemin interne autorisé. Le helper compare le script embarqué à l’asset du commit et vérifie l’argument WWID. L’instrumentation utilise une réponse d-i de fixture avec partitionnement regular/atomic et incorpore uniquement le hook applicatif. Elle ne sert pas la réponse complète, ses secrets ou ses callbacks.
+2. Préparer chacun des trois dossiers séparément. Exemple de forme, où toutes les valeurs d’identité et d’adresse proviennent du relevé du banc admis.
+
+   ```bash
+   python3 -B tests/integration/test_rust_partman_debconf_refusal.py \
+     --case positive --client-mac "$CLIENT_MAC" \
+     --target-wwid "$TARGET_NAA" --witness-wwid "$WITNESS_NAA" \
+     --server "$LAB_IP" --rendered-preseed "$PRIVATE_PRESEED" \
+     --initrd "$VERIFIED_INITRD" --initrd-sha256 "$VERIFIED_INITRD_SHA256" \
+     --output "$PRIVATE_CASE_DIR"
+   ```
+
+3. Publier seulement le noyau vérifié et les sorties de la fixture propre au passage. Utiliser dans le menu du client `auto=true priority=critical console=tty0 url=<URL privée du preseed du cas>` et l’initrd de ce même cas. Le lien Debian `lib → usr/lib` est préservé. Privilégier la console VMConnect. Si un noyau panique ou qu’un prérequis échoue, arrêter le passage, conserver la trace et restaurer le client.
+
+## Trois passages indépendants
+
+Pour chaque passage, restaurer le point propre et vérifier l’identité du client et la chaîne effective des deux disques. Démarrer au besoin sur un média de lecture indépendant, sans réseau, sans automontage, sans activation LVM et sans écriture sur les VHDX. Mettre les deux périphériques dédiés en lecture seule au niveau bloc pour le relevé et utiliser `disk-digests.sh "$TARGET_NAA" "$WITNESS_NAA"` depuis ce média. Le script exige la lecture seule et calcule les SHA-256 du contenu logique intégral des deux disques avec leurs WWID et tailles. Éteindre sans restaurer, puis démarrer par PXE. Pour le passage d-i, les deux VHDX sont présentés normalement, afin que l’absence d’écriture soit observable. Après le cas, démarrer à nouveau sur le média indépendant sans restauration préalable, capturer les mêmes empreintes, comparer au relevé initial, puis restaurer le point propre même en cas d’échec. Si une empreinte après essai est impossible à obtenir, consigner le manque avant de restaurer et garder le cas non qualifié.
+
+| Cas | Traces attendues |
 |---|---|
-| `partman-auto/disk` | Le double refuse uniquement l’écriture de `/dev/vda` dans cette clé. Le garde annonce l’échec, renvoie 1 et ne tente aucune écriture GRUB. La vraie valeur Partman est la sentinelle d’invalidation et la vraie valeur GRUB reste `/dev/vdb`. |
-| `grub-installer/bootdev` | Partman accepte d’abord la cible attendue. Le double refuse uniquement l’écriture de cette cible dans la clé GRUB. Le garde annonce l’échec, renvoie 1, invalide Partman et laisse GRUB sur `/dev/vdb`. |
-| Témoin positif | Les deux écritures sont transmises à Debconf. Le garde annonce le succès, renvoie 0, les deux valeurs lues sont `/dev/vda`, et Partman atteint la barrière placée en tête de `commit.d`. |
+| `positive` | `INITIAL` lie la MAC, les deux WWID et les anciennes valeurs Debconf égales au disque témoin. Les deux écritures sont acceptées. `REPORT success`, `EXIT 0` et les deux clés désignent la cible. `AFTER_EARLY` puis `BEFORE_COMMIT` attestent la poursuite et le témoin s’immobilise avant les écritures. |
+| `partman-auto/disk` | Le double refuse cette seule clé pour le disque cible. Le garde annonce `failed`, retourne 1 et ne tente aucune écriture GRUB. La vraie valeur Partman est la sentinelle d’invalidation et GRUB reste sur le témoin. |
+| `grub-installer/bootdev` | Partman accepte d’abord la cible, puis le double refuse l’écriture GRUB pour cette cible. Le garde annonce `failed`, retourne 1, invalide Partman et laisse GRUB sur le témoin. |
 
-Dans les deux cas négatifs, l’observateur acquitte le dialogue natif « Failed to run preseeded command » puis exige une trace native de refus de configuration de `partman-base` ou de retour au menu en laissant le composant non configuré. Le marqueur au début de la suite d’initialisation, placé après `01early_command` et avant `30parted`, fait échouer le test s’il est atteint. Le marqueur `commit.d`, un changement d’empreinte, une trace incomplète ou un délai expiré font également échouer la qualification. Seules les écritures sélectionnées et la remontée HTTP du garde sont simulées. Les autres écritures et les lectures passent par Debconf dans l’invité.
+Les refus ne sont validés qu’après **acquittement du dialogue natif**, observation du refus ou de la sortie sans configuration de `partman-base` dans le journal d-i, aucune trace `AFTER_EARLY` ni `BEFORE_COMMIT` et empreintes inchangées des deux disques. Conserver la capture de l’acquittement, `/run/pxe-partman-fixture.log` et le passage pertinent de `/var/log/syslog` avant extinction. Si Partman reprend, la validation échoue même si les empreintes restent identiques. Une absence de marqueur seule, un délai ou un noyau paniqué donnent un cas non qualifié. Ce risque est motivé par la lecture du paquet [preseed 1.125](https://packages.debian.org/source/trixie/preseed), dont le traitement de l’erreur peut rendre la main après acquittement.
 
-**Point ouvert sur le candidat.** Le [paquet preseed 1.125 de Debian 13](https://packages.debian.org/source/trixie/preseed) enregistre le code du hook puis appelle `db_input` et `db_go` en tolérant leurs échecs. Son script [partman-base 237](https://packages.debian.org/source/trixie/debian-installer/partman-base) poursuit l’initialisation si cet appel revient à zéro. L’acquittement peut donc laisser Partman reprendre malgré le statut du garde. Le test doit signaler toute reprise observée, même si les empreintes restent intactes. Les résultats shell antérieurs n’établissent pas l’arrêt dans d-i.
-
-## Exécution à autoriser
-
-Le mode statique vérifie l’ascendance et l’absence de modifications applicatives dans le commit ou la copie de travail. Parmi les workflows, seule la modification de la recette Debian est admise.
-
-```sh
-python3 -B tests/integration/test_rust_partman_debconf_refusal.py --check-source
-```
-
-Pour une exécution réelle, employer un job public GitHub Actions `ubuntu-24.04` amd64 jetable, sans secret, sans montage de périphérique de stockage hôte et sans accès à un réseau privé. Reprendre le checkout sur un SHA explicite et le toolchain verrouillé du [workflow Debian existant](../../../../.github/workflows/pxe-debian-first-boot.yml). Le checkout doit inclure son ancêtre applicatif. Dans ce job uniquement, avec QEMU x86, cpio, gpgv, Python 3.11+ et la chaîne Rust disponibles, construire et lancer en utilisateur non privilégié.
-
-```bash
-cargo +1.96.0 build --locked --release --manifest-path rust/Cargo.toml
-PXE_RUST_PARTMAN_DEBCONF_TEST=1 python3 -B tests/integration/test_rust_partman_debconf_refusal.py \
-  --rust rust/target/release/pxe-tools-rust --fetch-inputs
-```
-
-Le chemin normal demande KVM. `--accel tcg` est un choix explicite possible sur le runner autorisé. L’hôte récupère les index et paquets publics Debian via les helpers existants. L’invité accède uniquement au miroir de la fixture sur le réseau QEMU restreint. `--inputs` remplace le téléchargement initial, mais le miroir existant peut encore récupérer les paquets authentifiés depuis Debian. Le job doit conserver l’empreinte du binaire testé, les empreintes des médias, les marqueurs d-i et les empreintes des deux disques par cas.
-
-Pour le déclenchement dédié du workflow Debian, sélectionner la branche de #246, activer `partman_debconf_refusals` et renseigner le SHA de recette dans `partman_candidate`. Le job vérifie ces références avant de construire le binaire du SHA applicatif dans un checkout séparé. Ce mode utilise TCG sur le runner amd64 standard et désactive la matrice de premier démarrage pour cette exécution.
+Retirer le menu ciblé et l’action de recette en fin de fenêtre depuis les points d’entrée de l’application. Relever l’état propre restauré et le retrait des actifs temporaires. Ne pas déplacer ni créer de switch ou de disque tant qu’une ressource admise convient.

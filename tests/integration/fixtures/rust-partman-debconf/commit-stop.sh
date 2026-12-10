@@ -1,5 +1,5 @@
 #!/bin/sh
 # SPDX-License-Identifier: LGPL-3.0-only
-printf 'PXE_FIXTURE_BEFORE_COMMIT\n' >/dev/ttyS0
-# Wait for the host to stop QEMU. Never enter the later commit hooks.
+/usr/lib/pxe-fixture/mark BEFORE_COMMIT
+# Hold before the native commit hooks until the operator stops the client.
 while :; do sleep 60; done
