@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-APP = Path(os.environ.get("PXE_TEST_APP_DIR", Path(__file__).resolve().parents[2] / "app"))
+app_dir = os.environ.get("PXE_TEST_APP_DIR")
+APP = Path(app_dir) if app_dir else Path(__file__).resolve().parents[2] / "app"
 BINARY = os.environ.get("PXE_TEST_RUST_BINARY")
 FIXTURE_HASH = "$6$fixture$" + "A" * 86
 DEBIAN_MODEL = {
