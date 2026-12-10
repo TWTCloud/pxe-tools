@@ -1077,6 +1077,9 @@ def run_preset_pull_github(job: dict) -> None:
                     payload = json.load(source)
                 if not is_autoseed and isinstance(payload, dict):
                     imported_name = payload.get("name")
+                    if isinstance(imported_name, str):
+                        # Match the PHP and Rust importers before looking for a local edit.
+                        imported_name = imported_name.strip(" \t\n\r\0\v")
                     with db_connect() as db:
                         local = db.execute(
                             "SELECT * FROM presets WHERE name = ?", (imported_name,)

@@ -197,11 +197,24 @@ class PartialSeed(unittest.TestCase):
                     self.assertEqual(history(),original)
                     queue_seed()
                     self.assertEqual(db.execute("SELECT count(*) FROM init_jobs").fetchone(), (3,))
+                    # A routine synchronization must still see the local edit
+                    # when the repository name contains surrounding spaces.
+                    (folder / "beta.json").write_text(json.dumps(dict(second, description="remote edit")))
+                    commit()
+                    git(origin, "fetch", str(writer), "refs/heads/main:refs/heads/main")
+                    db.execute("INSERT INTO init_jobs(job_type,status) VALUES('preset:pull_github','pending')")
+                    db.commit()
+                    status, message = run_pending()
+                    self.assertEqual(status, "success", message)
+                    self.assertEqual(db.execute("SELECT description FROM presets WHERE name='beta'").fetchone(),
+                                     ("remote edit",))
+                    self.assertEqual(db.execute("SELECT * FROM presets WHERE name='alpha'").fetchone(), local)
+
                     # A populated database with no prior seed must never start a recovery.
                     db.execute("DELETE FROM settings WHERE key='presets_seeded'")
                     db.commit()
                     queue_seed()
-                    self.assertEqual(db.execute("SELECT count(*) FROM init_jobs").fetchone(), (3,))
+                    self.assertEqual(db.execute("SELECT count(*) FROM init_jobs").fetchone(), (4,))
                     self.assertEqual(history(),original)
 
 
