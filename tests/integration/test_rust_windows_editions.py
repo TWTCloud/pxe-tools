@@ -223,9 +223,12 @@ def check_catalog_selection(database, tls, auth, form_headers):
         assert db.execute("""SELECT distro,version_full,arch FROM os_images WHERE status='pending'
                              AND version_full IN ('13.99','45') ORDER BY distro,arch""").fetchall() == choices
     page = request(catalogue, tls=tls, headers=auth)[2]
-    assert 'Ajoutée'.encode() in page
+    for version, count in (('13.99', 2), ('45', 1)):
+        row = re.search(rb'<tr><th scope="row" class="catalog-version">'
+                        + re.escape(version.encode()) + rb'(?: |<).*?</tr>', page, re.S)
+        assert row and row[0].count('Téléchargement en cours'.encode()) == count
     for identifier in ids:
-        assert f'type="checkbox" name="image" value="{identifier}"'.encode() not in page
+        assert f'type="checkbox" form="catalog-selection" name="image" value="{identifier}"'.encode() not in page
 
 
 def check_model_systems(database, tls, auth, form_headers):
