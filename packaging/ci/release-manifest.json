@@ -1,14 +1,14 @@
 {
-  "version": "0.1.0~beta52",
-  "release_tag": "v0.1.0-beta52",
-  "source_commit": "b25baaffa0d363824ccb1b7d88e0abbee791067b",
-  "build_run_id": "48885606649",
-  "candidate_pr": 252,
-  "ansible_version": "0.1.0~beta52",
-  "package_asset": "pxe-tools_0.1.0-beta52_amd64.deb",
-  "package_sha256": "2d9be5c1f19acfc702d11b625c1a2e192cbb4e360a0e491f0cba1a40dd568c25",
-  "arm64_package_asset": "pxe-tools_0.1.0-beta52_arm64.deb",
-  "arm64_package_sha256": "1f428db3c8f413c7282f765e6b7159179924b34a00d94f5a24ba6b42b0a28cb3",
-  "ansible_package_asset": "pxe-tools-ansible_0.1.0-beta52_all.deb",
-  "ansible_package_sha256": "6df6c35b654fe649886fb53c0f39d2751e3d1547c11e29d5b3eded6f9819255d"
+  "version": "0.1.0~beta53",
+  "release_tag": "v0.1.0-beta53",
+  "source_commit": "ab01759e88f38a04132dacbdff4577893d411bb0",
+  "build_run_id": "48890611603",
+  "candidate_pr": 255,
+  "ansible_version": "0.1.0~beta53",
+  "package_asset": "pxe-tools_0.1.0-beta53_amd64.deb",
+  "package_sha256": "eb1bc6d29e6a735f443dee67eb9247cf97f0d28cecac0dfc6b6636b37f9c911f",
+  "arm64_package_asset": "pxe-tools_0.1.0-beta53_arm64.deb",
+  "arm64_package_sha256": "6f50a0083532bc72cd8cef9ebc04486bd5ac65466ec0aac70a6f60e68f383842",
+  "ansible_package_asset": "pxe-tools-ansible_0.1.0-beta53_all.deb",
+  "ansible_package_sha256": "fc568378d924ebd940a2336bc039df1de7c4d88046b4d9c40491dcd31405fa9a"
 }
