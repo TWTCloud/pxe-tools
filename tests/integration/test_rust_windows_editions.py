@@ -1349,6 +1349,10 @@ def check_lan(binary, root, tls, env):
 
 def verify_restored_console(secure, private, admin, database, plan, http_root):
     network = '/settings/network'
+    media = http_root/'netboot'/'debian'/'12.14.0'/'amd64'
+    media.mkdir(parents=True, exist_ok=True)
+    (media/'linux').write_bytes(b'test kernel')
+    (media/'initrd.gz').write_bytes(b'test initrd')
     image_status = request('/api/images-status', **secure, headers=admin)
     assert image_status[0] == 200
     assert b'data-state="pending"' in image_status[2] and b'data-state="downloaded"' in image_status[2]
@@ -1360,7 +1364,8 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
         db.execute("UPDATE os_images SET status='pending',progress_percent=0 WHERE distro='ubuntu'")
     images = request('/settings/images', **secure, headers=admin)[2]
     assert b'/console-assets/debian.svg' in images and b'/console-assets/ubuntu.svg' in images
-    assert b'/settings/images/media?kind=windows-iso' in images and b'Confirmer la suppression' in images
+    assert b'/settings/images/media?kind=windows-iso' in images
+    assert 'Dernière image de découverte et de secours'.encode() in images
     windows_media = request('/settings/images/media?kind=windows-iso', **secure, headers=admin)[2]
     assert b'<input name="kind" type="hidden" value="windows-iso">' in windows_media
     assert b'type="file" accept=".iso"' in windows_media and b'DVD RHEL' not in windows_media
@@ -1373,17 +1378,14 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     for section in (b'id="overview-networks"', b'id="overview-services"',
                     b'id="overview-activity"', b'id="overview-files"'):
         assert section in overview
-    with sqlite3.connect(database) as db:
-        db.execute("UPDATE os_images SET enabled=1,status='downloaded' WHERE distro='debian' AND version_full='12.14.0'")
-    media = http_root/'netboot'/'debian'/'12.14.0'/'amd64'
-    media.mkdir(parents=True, exist_ok=True)
-    (media/'linux').write_bytes(b'test kernel')
-    (media/'initrd.gz').write_bytes(b'test initrd')
     overview = request('/overview', **secure, headers=admin)[2]
     assert b'1 disponible' in overview and b'Debian 12.14.0' in overview
     (media/'initrd.gz').unlink()
     overview = request('/overview', **secure, headers=admin)[2]
     assert b'0 disponibles' in overview and 'Fichiers absents ou illisibles'.encode() in overview
+    damaged = request('/settings/images', **secure, headers=admin)[2]
+    assert b'<dialog class="image-delete-dialog"' in damaged
+    assert b'name="_method" value="DELETE"' in damaged
     network_page = request(network, **secure, headers=admin)[2]
     assert b'name="dhcp_proxy_cidr"' in network_page
     assert b'name="role" value="console" checked' in network_page
