@@ -91,6 +91,11 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
             if crate::apt_updates::dispatch(&db, false)? {
                 return Ok(false);
             }
+            if crate::web::onboarding_git_pending(&db)? {
+                if let Err(error) = worker.python("onboarding-git", Some(&database), None) {
+                    eprintln!("[worker] Lecture des branches Git : {error}");
+                }
+            }
             let ansible_enabled = setting(&db, "ansible_enabled")? == "on";
             let git_enabled = schedule::git_sync_enabled(&db)?;
             let workspace_enabled = git_enabled || ansible_enabled;

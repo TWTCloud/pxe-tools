@@ -55,14 +55,16 @@ impl Probe {
     }
 }
 
-pub(super) fn current(db: &Connection, repository: &str) -> Result<Option<Probe>, ErrorBox> {
+pub(super) fn fresh(db: &Connection) -> rusqlite::Result<Option<Probe>> {
     let value: Option<String> = db.query_row(
         "SELECT value FROM settings WHERE key=?1 AND updated_at >= datetime('now', '-5 minutes')",
         [KEY], |row| row.get(0),
     ).optional()?;
-    let mut probe = value
-        .and_then(|value| serde_json::from_str::<Probe>(&value).ok())
-        .filter(|probe| probe.repository == repository);
+    Ok(value.and_then(|value| serde_json::from_str(&value).ok()))
+}
+
+pub(super) fn current(db: &Connection, repository: &str) -> Result<Option<Probe>, ErrorBox> {
+    let mut probe = fresh(db)?.filter(|probe| probe.repository == repository);
     if let Some(probe) = &mut probe {
         probe.branches.retain(|branch| valid_branch(branch));
         probe.branches.sort_unstable();

@@ -358,6 +358,11 @@ fn pending(db: &Connection) -> rusqlite::Result<bool> {
         && setting(db, "pxe_enabled")? != "on")
 }
 
+pub(crate) fn onboarding_git_pending(db: &Connection) -> rusqlite::Result<bool> {
+    Ok(pending(db)?
+        && git_probe::fresh(db)?.is_some_and(|probe| probe.state == git_probe::State::Pending))
+}
+
 fn draft(db: &Connection) -> Result<Option<Network>, ErrorBox> {
     let saved = setting(db, NETWORK_DRAFT)?;
     if saved.is_empty() {
