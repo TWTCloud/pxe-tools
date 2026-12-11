@@ -6,17 +6,19 @@ use super::{
 use hyper::{body::Bytes, StatusCode};
 use rusqlite::Connection;
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    net::TcpSocket,
-    task::JoinSet,
+    net::{TcpListener, TcpSocket},
+    sync::mpsc::UnboundedSender,
+    task::JoinHandle,
     time::{sleep_until, Instant},
 };
 
@@ -80,61 +82,115 @@ fn persist(config: &Path, port: u16) -> Result<(), ErrorBox> {
     Ok(result?)
 }
 
-pub(super) struct ConsolePort(Mutex<State>);
+pub(super) struct ConsolePort(Mutex<State>, UnboundedSender<ErrorBox>);
 
 struct State {
-    active: Https,
+    http: ListenerSet,
+    active: ListenerSet,
     trial: Option<Trial>,
 }
 
-struct Https {
+struct ListenerSet {
     port: u16,
-    listeners: JoinSet<()>,
+    listeners: BTreeMap<Ipv4Addr, JoinHandle<()>>,
 }
 
-impl Https {
-    fn bind(site: &Arc<Site>, port: u16) -> Result<Self, ErrorBox> {
-        let sockets = site
-            .addresses
-            .iter()
-            .map(|address| {
-                let socket = TcpSocket::new_v4()?;
-                socket.set_reuseaddr(true)?;
-                socket.bind(SocketAddr::from((*address, port)))?;
-                socket.listen(128)
-            })
-            .collect::<io::Result<Vec<_>>>()
-            .map_err(|error| {
-                format!("Unable to listen for console HTTPS on port {port}: {error}")
-            })?;
-        let mut listeners = JoinSet::new();
-        for socket in sockets {
-            let weak = Arc::downgrade(site);
-            let connections = site.connections.clone();
-            listeners.spawn(async move {
-                if let Err(error) = accept(socket, true, weak, connections).await {
-                    eprintln!("HTTPS listener on port {port} stopped: {error}");
-                }
-            });
+impl ListenerSet {
+    fn new(port: u16) -> Self {
+        Self {
+            port,
+            listeners: BTreeMap::new(),
         }
-        Ok(Self { port, listeners })
+    }
+
+    fn bind(&self, address: Ipv4Addr) -> io::Result<TcpListener> {
+        let socket = TcpSocket::new_v4()?;
+        socket.set_reuseaddr(true)?;
+        socket.bind(SocketAddr::from((address, self.port)))?;
+        socket.listen(128)
+    }
+
+    fn start(
+        &mut self,
+        site: &Arc<Site>,
+        address: Ipv4Addr,
+        socket: TcpListener,
+        http_errors: Option<UnboundedSender<ErrorBox>>,
+    ) {
+        let weak = Arc::downgrade(site);
+        let connections = site.connections.clone();
+        let port = self.port;
+        let task = tokio::spawn(async move {
+            if let Err(error) = accept(socket, http_errors.is_none(), weak, connections).await {
+                if let Some(sender) = http_errors {
+                    let _ = sender.send(error);
+                } else {
+                    eprintln!("HTTPS listener on {address}:{port} stopped: {error}");
+                }
+            }
+        });
+        self.listeners.insert(address, task);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remove_absent(&mut self, addresses: &[Ipv4Addr], stopped: &mut Vec<JoinHandle<()>>) {
+        let removed: Vec<_> = self
+            .listeners
+            .keys()
+            .copied()
+            .filter(|address| !addresses.contains(address))
+            .collect();
+        for address in removed {
+            let task = self.listeners.remove(&address).expect("known listener");
+            task.abort();
+            stopped.push(task);
+        }
     }
 }
 
-impl Drop for Https {
+impl Drop for ListenerSet {
     fn drop(&mut self) {
-        self.listeners.abort_all();
+        for task in self.listeners.values() {
+            task.abort();
+        }
     }
 }
 
 struct Trial {
-    listener: Https,
+    listener: ListenerSet,
     owner: String,
     token: String,
     deadline: Instant,
 }
 
 impl State {
+    fn add_address(
+        &mut self,
+        site: &Arc<Site>,
+        address: Ipv4Addr,
+        http_errors: &UnboundedSender<ErrorBox>,
+    ) -> io::Result<()> {
+        let http = self.http.bind(address)?;
+        let https = self.active.bind(address)?;
+        self.http
+            .start(site, address, http, Some(http_errors.clone()));
+        self.active.start(site, address, https, None);
+        if let Some(trial) = &mut self.trial {
+            match trial.listener.bind(address) {
+                Ok(socket) => trial.listener.start(site, address, socket, None),
+                Err(error) => {
+                    eprintln!("HTTPS port trial cancelled after a LAN address change: {error}");
+                    self.trial = None;
+                }
+            }
+        }
+        println!(
+            "PXE Tools Rust HTTP/HTTPS ready on {address}:{} and {address}:{}",
+            self.http.port, self.active.port
+        );
+        Ok(())
+    }
+
     fn discard_expired(&mut self) {
         if self
             .trial
@@ -147,20 +203,62 @@ impl State {
 }
 
 impl ConsolePort {
-    pub(super) fn new(port: u16) -> Self {
-        Self(Mutex::new(State {
-            active: Https {
-                port,
-                listeners: JoinSet::new(),
-            },
-            trial: None,
-        }))
+    pub(super) fn new(http: u16, https: u16, http_errors: UnboundedSender<ErrorBox>) -> Self {
+        Self(
+            Mutex::new(State {
+                http: ListenerSet::new(http),
+                active: ListenerSet::new(https),
+                trial: None,
+            }),
+            http_errors,
+        )
     }
 
-    pub(super) fn start(&self, site: &Arc<Site>) -> Result<(), ErrorBox> {
+    pub(super) fn start(&self, site: &Arc<Site>, addresses: Vec<Ipv4Addr>) -> Result<(), ErrorBox> {
         let mut state = self.0.lock().expect("console port state");
-        state.active = Https::bind(site, state.active.port)?;
+        for address in addresses {
+            if let Err(error) = state.add_address(site, address, &self.1) {
+                if address == Ipv4Addr::LOCALHOST || error.kind() != io::ErrorKind::AddrNotAvailable
+                {
+                    return Err(format!("Unable to listen on {address}: {error}").into());
+                }
+                eprintln!("Waiting for PXE Tools address {address}: {error}");
+            }
+        }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn reconcile(
+        &self,
+        site: &Arc<Site>,
+        addresses: Vec<Ipv4Addr>,
+    ) -> Vec<JoinHandle<()>> {
+        let mut state = self.0.lock().expect("console port state");
+        let mut stopped = Vec::new();
+        state.discard_expired();
+        state.http.remove_absent(&addresses, &mut stopped);
+        state.active.remove_absent(&addresses, &mut stopped);
+        if let Some(trial) = &mut state.trial {
+            trial.listener.remove_absent(&addresses, &mut stopped);
+        }
+        for address in addresses {
+            if !state.active.listeners.contains_key(&address) {
+                if let Err(error) = state.add_address(site, address, &self.1) {
+                    eprintln!("Unable to listen on {address}: {error}");
+                }
+            }
+        }
+        stopped
+    }
+
+    pub(super) fn contains_address(&self, address: Ipv4Addr) -> bool {
+        self.0
+            .lock()
+            .expect("console port state")
+            .active
+            .listeners
+            .contains_key(&address)
     }
 
     pub(super) fn active(&self) -> u16 {
@@ -218,13 +316,23 @@ impl Visit {
                 return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
             }
             let token = crate::random_token()?;
-            let listener = match Https::bind(&self.site, port) {
-                Ok(listener) => listener,
+            let mut listener = ListenerSet::new(port);
+            let sockets = state
+                .active
+                .listeners
+                .keys()
+                .map(|&address| listener.bind(address).map(|socket| (address, socket)))
+                .collect::<io::Result<Vec<_>>>();
+            let sockets = match sockets {
+                Ok(sockets) => sockets,
                 Err(error) => {
                     eprintln!("{error}");
                     return Ok(self.render(&state, user, Some((StatusCode::CONFLICT, "Ce port ne peut pas être ouvert. Vérifiez qu’il est disponible sur les adresses de PXE Tools."))));
                 }
             };
+            for (address, socket) in sockets {
+                listener.start(&self.site, address, socket, None);
+            }
             let deadline = Instant::now() + TRIAL_DURATION;
             state.trial = Some(Trial {
                 listener,

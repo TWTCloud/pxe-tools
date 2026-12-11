@@ -96,6 +96,79 @@ assert not hasattr(module['Reconciler'], 'reconcile')
 PYMODULE
             systemctl stop pxe-tools-dnsmasq-tail.service pxe-tools-dnsmasq.service
 APT_GUEST
+        docker exec -i "$container" bash -es <<'LATE_ADDRESS_GUEST'
+            set -euo pipefail
+            unit=pxe-tools-pxe-http.service
+            cert=/run/pxe-tools-rust-guided/cert.pem
+            other=198.51.100.254/32
+            cidr=$(ip -o -4 address show up scope global | awk '$2 == "eth0" {print $4}')
+            [[ "$cidr" =~ ^[0-9.]+/[0-9]+$ ]]
+            address=${cidr%/*}
+            default_route=$(ip -4 route show default)
+            [[ "$default_route" != *$'\n'* ]]
+            read -r -a route <<< "$default_route"
+
+            restore_address() {
+                ip -4 address add "$cidr" broadcast + dev eth0
+                if [[ -n "$default_route" && "$(ip -4 route show default)" != "$default_route" ]]; then
+                    ip -4 route replace "${route[@]}"
+                fi
+            }
+
+            console_bound_to() {
+                local port ip expected actual
+                for port in 80 443; do
+                    expected=$(for ip in "$@"; do printf '%s:%s\n' "$ip" "$port"; done | sort)
+                    actual=$(ss -Hltn "sport = :$port" | awk '{print $4}' | sort)
+                    [[ "$actual" == "$expected" ]] || return 1
+                done
+            }
+
+            wait_for_listeners() {
+                for _ in {1..50}; do
+                    if console_bound_to "$@"; then return; fi
+                    sleep .2
+                done
+                printf 'Expected the console listeners only on %s\n' "$*" >&2
+                ss -Hltn '( sport = :80 or sport = :443 )' >&2
+                return 1
+            }
+
+            assert_same_service() {
+                systemctl is-active --quiet "$unit"
+                test "$(systemctl show --property=MainPID --value "$unit")" = "$pid"
+            }
+
+            client=(curl -fsS --noproxy '*' --max-time 5 --cacert "$cert")
+            ip -4 address del "$cidr" dev eth0
+            test -z "$(ip -o -4 address show up scope global)"
+            # Start the installed service in the same address order as a late DHCP lease.
+            systemctl restart "$unit"
+            pid=$(systemctl show --property=MainPID --value "$unit")
+            test "$(readlink "/proc/$pid/exe")" = /usr/lib/pxe-tools/pxe-tools-rust
+            wait_for_listeners 127.0.0.1
+            test "$("${client[@]}" https://127.0.0.1/healthz)" = ok
+
+            ip -4 address add "$other" dev eth0
+            restore_address
+            wait_for_listeners 127.0.0.1 "$address"
+            test "$("${client[@]}" -o /tmp/pxe-late-address.html -w '%{http_code}' \
+                "https://$address/init/welcome")" = 200
+            grep -q 'id="wizard-title"' /tmp/pxe-late-address.html
+            assert_same_service
+            test -z "$(ss -Hlun '( sport = :67 or sport = :69 or sport = :4011 )')"
+
+            ip -4 address del "$cidr" dev eth0
+            wait_for_listeners 127.0.0.1
+            test "$("${client[@]}" https://127.0.0.1/healthz)" = ok
+            assert_same_service
+
+            ip -4 address del "$other" dev eth0
+            restore_address
+            wait_for_listeners 127.0.0.1 "$address"
+            assert_same_service
+            printf 'Packaged systemd console followed IPv4 arrival and removal without a restart or PXE listeners.\n'
+LATE_ADDRESS_GUEST
         ;;
     docker)
         docker network create --internal "$container" >/dev/null

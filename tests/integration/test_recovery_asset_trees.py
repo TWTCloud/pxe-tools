@@ -80,6 +80,8 @@ def main():
         assert (restored/'http/preseed example.php').read_text()=='fixture-generated-secret'
         assert (restored/'tftp/pxelinux.cfg/default').stat().st_mode & 0o777 == 0o640
         assert (restored/'tftp').stat().st_mode & 0o777 == 0o750
+        # Release each checked restore before extracting the next large fixture.
+        shutil.rmtree(restored)
         # Version 4 accepts only generated relative aliases to complete in-tree images.
         initrd=http/'netboot/debian/13/amd64/initrd.gz'; initrd.write_bytes(b'fixture-initrd')
         alias=http/'netboot/trixie/amd64'; alias.symlink_to('../debian/13/amd64')
@@ -103,6 +105,7 @@ def main():
             stream.seek(tampered.stat().st_size//2); byte=stream.read(1); stream.seek(-1,1); stream.write(bytes([byte[0]^1]))
         rejected(lambda:restore_recovery(tampered,root/'tampered-assets-output',password))
         assert not (root/'tampered-assets-output').exists()
+        tampered.unlink()
         # Linux reports ru_maxrss in KiB; the 32 MiB file should be streamed.
         if resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > 256 * 1024:
             raise AssertionError('Recovery used excessive memory for a streamed fixture')
@@ -112,6 +115,8 @@ def main():
             export_recovery(db,key,a,password,**flags,**flags_one)
             restore_recovery(a,out,password)
             assert (out/category).is_dir() and not (out/('tftp' if category=='http' else 'http')).exists()
+            shutil.rmtree(out)
+            a.unlink()
         cli=[sys.executable,str(ROOT/'app/cli/recovery-backup.py'),'--passphrase-fd','0']
         cli_archive=root/'cli-assets.gpg'; cli_output=root/'cli-assets'
         consent=['--confirm-stopped','--include-accounts','--include-inventory','--include-secrets','--include-master-key']

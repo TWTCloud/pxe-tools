@@ -3,6 +3,8 @@
 mod access;
 mod acme;
 mod activity;
+#[cfg(target_os = "linux")]
+mod address_events;
 mod admin;
 mod ansible_settings;
 mod ansible_webhook;
@@ -99,7 +101,6 @@ struct Site {
     catalog: Arc<monitoring::Catalog>,
     pxe_ip: Option<Ipv4Addr>,
     boot_networks: Option<Vec<crate::boot_networks::Network>>,
-    addresses: Vec<Ipv4Addr>,
     local_names: Vec<String>,
     console_port: console_port::ConsolePort,
     http_port: u16,
@@ -161,19 +162,20 @@ pub fn serve(config: &Path) -> Result<(), ErrorBox> {
 }
 
 async fn run(config: &Path) -> Result<(), ErrorBox> {
+    #[cfg(target_os = "linux")]
+    let address_events = match address_events::AddressEvents::subscribe() {
+        Ok(events) => Some(events),
+        Err(error) => {
+            eprintln!("Unable to observe PXE Tools address changes: {error}");
+            None
+        }
+    };
     let boot_networks = crate::boot_networks::active(config, true)?;
     let pxe_ip = match &boot_networks {
         Some(networks) => networks.first().map(|network| network.address),
         None => active_pxe_address(config)?,
     };
-    let mut addresses = admin_addresses()?;
-    if let Some(networks) = &boot_networks {
-        addresses.extend(networks.iter().map(|network| network.address));
-    } else {
-        addresses.extend(pxe_ip);
-    }
-    addresses.sort_unstable();
-    addresses.dedup();
+    let addresses = listener_addresses(boot_networks.as_deref(), pxe_ip)?;
     let public_host = env::var("PXE_PUBLIC_HOST")
         .ok()
         .filter(|name| !name.is_empty())
@@ -198,15 +200,15 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
             .map(PathBuf::from)
             .ok_or("HTTP_ROOT is required")?,
     )?;
+    let (listener_errors, mut http_error) = tokio::sync::mpsc::unbounded_channel();
     let site = Arc::new(Site {
         database: config.to_owned(),
         assets,
         catalog: Arc::new(serde_json::from_str(include_str!("checkpoints.json"))?),
         pxe_ip,
         boot_networks,
-        addresses,
         local_names: admin_hostnames(),
-        console_port: console_port::ConsolePort::new(https_port),
+        console_port: console_port::ConsolePort::new(http_port, https_port, listener_errors),
         http_port,
         winpe_client: winpe::configured_client()?,
         rhel_repositories: linux_boot::RhelRepositories::from_environment(),
@@ -218,36 +220,34 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         tls,
         acme_challenge,
     });
-    let mut listeners = Vec::new();
-    for &address in &site.addresses {
-        let listener = TcpListener::bind((address, http_port))
-            .await
-            .map_err(|error| format!("Unable to listen on {address}:{http_port}: {error}"))?;
-        listeners.push(listener);
-    }
-    site.console_port.start(&site)?;
-    let mut servers = task::JoinSet::new();
-    for listener in listeners {
-        servers.spawn(accept(
-            listener,
-            false,
-            Arc::downgrade(&site),
-            site.connections.clone(),
-        ));
+    site.console_port.start(&site, addresses)?;
+    #[cfg(target_os = "linux")]
+    if let Some(events) = address_events {
+        task::spawn(events.watch(site.clone()));
     }
     let tls = site.tls.clone();
     let challenge = site.acme_challenge.clone();
     task::spawn(async move { acme::run(tls.acme_configuration(), &challenge, &tls).await });
     notify_ready().map_err(|error| format!("Systemd readiness notification: {error}"))?;
-    for address in &site.addresses {
-        println!(
-            "PXE Tools Rust HTTP/HTTPS ready on {address}:{http_port} and {address}:{https_port}"
-        );
-    }
     tokio::select! {
-        result = servers.join_next() => result.ok_or("HTTP listeners unavailable")??,
+        error = http_error.recv() => Err(error.unwrap_or_else(|| "HTTP listeners unavailable".into())),
         signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
     }
+}
+
+fn listener_addresses(
+    boot_networks: Option<&[crate::boot_networks::Network]>,
+    pxe_ip: Option<Ipv4Addr>,
+) -> Result<Vec<Ipv4Addr>, ErrorBox> {
+    let mut addresses = admin_addresses()?;
+    if let Some(networks) = boot_networks {
+        addresses.extend(networks.iter().map(|network| network.address));
+    } else {
+        addresses.extend(pxe_ip);
+    }
+    addresses.sort_unstable();
+    addresses.dedup();
+    Ok(addresses)
 }
 
 pub(crate) fn admin_hostnames() -> Vec<String> {
@@ -1624,7 +1624,7 @@ fn admin_authority(headers: &HeaderMap, header: &str, site: &Site) -> Option<Aut
     let name = host.host();
     (name
         .parse::<Ipv4Addr>()
-        .is_ok_and(|ip| site.addresses.contains(&ip))
+        .is_ok_and(|ip| site.console_port.contains_address(ip))
         || name.eq_ignore_ascii_case("localhost")
         || known_dns_name(site, name)
         || site.tls.allowed_acme_host(name)
