@@ -1201,11 +1201,13 @@ def verify_git_options(root, secure, admin, database):
         code, _, body = request(endpoint, **secure, headers=admin, form=form)
         return code, json.loads(body)
 
+    git_env = {**os.environ, 'PXE_DB_PATH': str(database), 'PYTHONPATH': str(ROOT/'app'),
+               'GIT_SSL_CAINFO': str(root/'cert.pem'), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
+               'NO_PROXY': LAN, 'no_proxy': LAN}
+
     def run_worker(**overrides):
         subprocess.run([sys.executable, '-B', '-c', 'from worker import process_wizard_git_probe; process_wizard_git_probe()'],
-                       env={**os.environ, 'PXE_DB_PATH': str(database), 'PYTHONPATH': str(ROOT/'app'),
-                            'GIT_SSL_CAINFO': str(root/'cert.pem'), 'GIT_CONFIG_GLOBAL': os.devnull, **overrides},
-                       check=True, timeout=15)
+                       env={**git_env, **overrides}, check=True, timeout=15)
 
     cert = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     cert.load_cert_chain(root/'cert.pem', root/'key.pem')
@@ -1224,9 +1226,12 @@ def verify_git_options(root, secure, admin, database):
             assert api('check', repository.replace('https://', 'http://'))[0] == 422
             status, pending = api('check', repository)
             assert status == 200 and pending['state'] == 'pending' and not pending['branches']
+            git_http = subprocess.run(['git', 'ls-remote', '--symref', '--', repository, 'HEAD', 'refs/heads/*'],
+                                      env=git_env, capture_output=True, timeout=10)
+            assert git_http.returncode == 0, git_http.stderr.decode(errors='replace')
             run_worker()
             status, result = api('status', repository, pending['id'])
-            assert status == 200 and result['state'] == 'ready'
+            assert status == 200 and result['state'] == 'ready', (status, result.get('state'), result.get('message'))
             assert result['branches'] == ['release/next', 'stable'] and result['default_branch'] == 'stable'
             choices = {'git': 'on', 'repo_url': repository, 'git_probe': result['id']}
             assert request(endpoint, **secure, headers=admin, form={**choices, 'repo_branch': 'missing'})[0] == 422
@@ -1404,6 +1409,8 @@ def check_lan(binary, root, tls, env):
             assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
             verify_git_options(root, secure, admin, runtime/'install.sqlite')
             assert request('/init/options', **secure, form={}, headers=admin)[0] == 303
+            with sqlite3.connect(runtime/'install.sqlite') as db:
+                assert db.execute("SELECT 1 FROM settings WHERE key='rust_wizard_git_probe'").fetchone() is None
             _, pending_media = wizard_page('/init/done', 'Validation', headers=admin)
             assert b'name="confirmation" value="yes"' in pending_media
             assert "en arrière-plan".encode() in pending_media

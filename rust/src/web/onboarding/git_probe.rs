@@ -87,6 +87,11 @@ pub(super) fn start(db: &Connection, repository: &str) -> Result<Probe, ErrorBox
     Ok(probe)
 }
 
+pub(super) fn clear(db: &Connection) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM settings WHERE key=?1", [KEY])?;
+    Ok(())
+}
+
 pub(super) fn accepts(
     db: &Connection,
     options: &options::Options,

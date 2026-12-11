@@ -460,6 +460,9 @@ fn change(
             return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
                 "Vérifiez le dépôt, puis choisissez une branche détectée.")));
         }
+        if !options.git {
+            git_probe::clear(&tx)?;
+        }
         store(&tx, OPTIONS_DRAFT, &serde_json::to_string(&options)?)?;
         tx.commit()?;
         return Ok(redirect(StatusCode::SEE_OTHER, "/init/done"));
@@ -530,6 +533,7 @@ fn change(
     store(&tx, "https_enabled", "on")?;
     store(&tx, "network_override", "off")?;
     store(&tx, "wizard_completed", "1")?;
+    git_probe::clear(&tx)?;
     tx.execute(
         "DELETE FROM settings WHERE key IN (?1, ?2, 'rust_wizard_image', 'rust_wizard_additional_images', 'init_completed')",
         params![NETWORK_DRAFT, OPTIONS_DRAFT],
