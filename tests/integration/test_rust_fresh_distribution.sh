@@ -110,6 +110,13 @@ docker exec "$container" bash -ec '
     dns_name="$3"
     search_domain="$4"
     origin=https://127.0.0.1
+    redirect_origin="https://$address"
+    redirect=(curl -fsS --max-time 5 --cacert /run/pxe-tools-rust-guided/cert.pem
+              -o /dev/null -w "%{http_code} %{redirect_url}")
+    test "$("${redirect[@]}" "$redirect_origin/init/network")" = "302 $redirect_origin/init/welcome"
+    test "$("${redirect[@]}" -b __Host-pxe-session=00000000000000000000000000000000 \
+        "$redirect_origin/init/network")" = "302 $redirect_origin/init/welcome"
+    printf "Fresh onboarding redirects to the welcome page with or without a stale session (%s)\n" "$variant"
     code=$(</run/pxe-tools-rust-guided/setup-code)
     [[ "$code" =~ ^[0-9a-f]{4}(-[0-9a-f]{4}){2}$ ]]
     welcome=$(curl -kfsS --max-time 5 "$origin/init/welcome")
@@ -586,7 +593,8 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
 CATALOG_GUEST
 bash tests/integration/test_rust_multinetwork.sh "$container" "$variant"
 printf 'Fresh Rust distribution ready for setup over HTTPS (%s)\n' "$variant"
-if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 && -c /dev/kvm ]]; then
+# Package qualification runs natively even on a runner which exposes KVM.
+if [[ "$variant" == apt && "${PXE_TEST_ALPINE_KVM:-}" == 1 && "$(uname -m)" == x86_64 && -c /dev/kvm ]]; then
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends qemu-system-x86 ipxe-qemu
     docker exec -i -e PXE_DISPOSABLE_ALPINE_BOOT=1 "$container" bash -ec '
