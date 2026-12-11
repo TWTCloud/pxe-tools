@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Serve two synthetic local Git repositories over HTTPS for integration tests."""
+"""Serve synthetic local Git repositories over HTTPS for integration tests."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import ssl
@@ -11,17 +12,37 @@ from urllib.parse import urlsplit
 
 
 def prepare_repositories(root):
-    bare = root/'branches.git'
-    empty = root/'empty.git'
-    for path in (bare, empty):
+    for path in (root/'branches.git', root/'empty.git', root/'legacy.git', root/'invalid.git'):
         subprocess.run(['git', 'init', '--bare', '--initial-branch=stable', path], capture_output=True, check=True)
-    git = ['git', '--git-dir', bare]
-    tree = subprocess.check_output([*git, 'mktree'], input=b'').decode().strip()
-    commit = subprocess.check_output(
-        [*git, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit-tree', tree, '-m', 'Fixture'],
-    ).decode().strip()
-    for branch in ('stable', 'release/next'):
-        subprocess.run([*git, 'update-ref', f'refs/heads/{branch}', commit], check=True)
+
+    def profile(name):
+        return json.dumps({'schema_version': 1, 'name': name, 'presets_path': 'models',
+                           'paths': ['models', 'site.yml'], 'playbooks': {'debian': 'site.yml'}}).encode()
+
+    def branch(repository, name, files, directories=()):
+        git = ['git', '--git-dir', root/repository]
+
+        def tree(blobs, children=()):
+            entries = bytearray()
+            for label, content in blobs.items():
+                blob = subprocess.check_output([*git, 'hash-object', '-w', '--stdin'], input=content).strip()
+                entries.extend(b'100644 blob ' + blob + b'\t' + label.encode() + b'\n')
+            for label, children_blobs in children:
+                entries.extend(b'040000 tree ' + tree(children_blobs) + b'\t' + label.encode() + b'\n')
+            return subprocess.check_output([*git, 'mktree'], input=entries).strip()
+
+        revision = subprocess.check_output(
+            [*git, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+             'commit-tree', tree(files, directories).decode(), '-m', 'Fixture'],
+        ).decode().strip()
+        subprocess.run([*git, 'update-ref', f'refs/heads/{name}', revision], check=True)
+
+    playbook = {'site.yml': b'---\n[]\n'}
+    standard = ('.pxe-tools', {'repository.json': profile('Debian du banc')})
+    branch('branches.git', 'stable', playbook, (standard, ('pxe', {'special.json': profile('Profil spécial')})))
+    branch('branches.git', 'release/next', {**playbook, 'pxe-profile.json': profile('Recette suivante')}, (standard,))
+    branch('legacy.git', 'stable', playbook)
+    branch('invalid.git', 'stable', {'pxe-profile.json': b'{"schema_version": 0}'})
 
 
 def git_server(root, host, certificate, key):

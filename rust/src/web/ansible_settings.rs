@@ -613,7 +613,7 @@ fn git_settings(
     Ok(Ok((values, None)))
 }
 
-fn profile_allowed(profile: &str, directory: &str) -> bool {
+pub(super) fn profile_allowed(profile: &str, directory: &str) -> bool {
     valid_profile(profile)
         && (!profile.is_empty()
             || fs::symlink_metadata(workdir(directory).join(".git/info/sparse-checkout")).is_err())

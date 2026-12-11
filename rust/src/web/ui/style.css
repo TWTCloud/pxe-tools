@@ -1976,6 +1976,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-intro { margin: 0 0 var(--space-5); color: var(--muted); }
 .wizard-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-5); }
 fieldset:has(#wizard-git:not(:checked)) .wizard-git-fields { display: none; }
+.wizard-git-fields [hidden] { display: none; }
 .wizard-grid .wizard-intro { margin: 0; }
 .wizard .wizard-footer {
   justify-content: flex-end;
