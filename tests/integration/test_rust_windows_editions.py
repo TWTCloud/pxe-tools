@@ -942,7 +942,8 @@ def verify_access(secure, private, admin, database):
     assert request('/admin/', **secure, headers=observer)[:2] == (302, '/admin/inventaire')
     visible = request('/admin/inventaire', **secure, headers=observer)
     assert visible[0] == 200 and personal.encode() in visible[2] and users.encode() not in visible[2]
-    assert b'class="profile-name">observer<' in visible[2] and b'action="/logout"' in visible[2]
+    assert re.search(rb'<span class="profile-name"[^>]*>observer</span>', visible[2])
+    assert b'action="/logout"' in visible[2]
     assert request(profile, **secure)[0] == 401
     identity = request(profile, **secure, headers=observer)
     assert identity[0] == 200 and b'<h1>Mon profil</h1>' in identity[2] and b'name="current"' in identity[2]
