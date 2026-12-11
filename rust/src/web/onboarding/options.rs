@@ -206,7 +206,7 @@ pub(super) fn page(
     let ready = probe.as_ref().is_some_and(git_probe::Probe::usable);
     let waiting = probe.as_ref().is_some_and(git_probe::Probe::waiting);
     let (intent, button) = if waiting { ("refresh", "Actualiser les branches") } else { ("check", "Vérifier le dépôt") };
-    let feedback = probe.as_ref().map_or("Vérifiez le dépôt pour afficher ses branches.", git_probe::Probe::status);
+    let git_status = probe.as_ref().map_or("Vérifiez le dépôt pour afficher ses branches.", git_probe::Probe::status);
     let probe_id = probe.as_ref().map_or("", |probe| probe.id.as_str());
     html.push_str(r#"<div class="field"><label for="wizard-repo_url">URL du dépôt</label>
 <input id="wizard-repo_url" name="repo_url" inputmode="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://github.com/organisation/configuration.git" value=""#);
@@ -233,7 +233,7 @@ pub(super) fn page(
         }
     }
     html.push_str(r#"</select><small id="wizard-git-status" role="status">"#);
-    escape(&mut html, feedback);
+    escape(&mut html, git_status);
     html.push_str(r#"</small></div><input type="hidden" name="git_probe" value=""#);
     escape(&mut html, probe_id);
     html.push_str(r#"">
