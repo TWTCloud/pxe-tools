@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{draft_options, field};
+use super::{draft_options, field, git_probe};
 use crate::{
     iso_storage, setting,
     web::{
@@ -41,11 +41,7 @@ impl Options {
             ansible: setting(db, "ansible_enabled")? == "on",
             git,
             repository: if git { repository } else { String::new() },
-            branch: if branch.trim().is_empty() {
-                "main".to_owned()
-            } else {
-                branch
-            },
+            branch: if git { branch } else { String::new() },
             profile: if git {
                 setting(db, "ansible_repo_profile")?
             } else {
@@ -59,6 +55,7 @@ impl Options {
             !matches!(
                 key.as_str(),
                 "directory" | "ansible" | "git" | "repo_url" | "repo_branch" | "repo_profile"
+                    | "git_probe" | "git_lookup"
             )
         }) || !matches!(field(fields, "ansible"), "" | "on")
             || !matches!(field(fields, "git"), "" | "on")
@@ -76,11 +73,7 @@ impl Options {
             } else {
                 String::new()
             },
-            branch: if !git || branch.is_empty() {
-                "main".to_owned()
-            } else {
-                branch.to_owned()
-            },
+            branch: if git { branch.to_owned() } else { String::new() },
             profile: if git {
                 field(fields, "repo_profile").to_owned()
             } else {
@@ -122,7 +115,7 @@ impl Options {
     }
 }
 
-fn repository_url(value: &str) -> bool {
+pub(super) fn repository_url(value: &str) -> bool {
     if value.is_empty()
         || value.len() > 1024
         || value.contains(['?', '#'])
@@ -165,7 +158,7 @@ pub(super) fn page(
     };
     let mut html = String::from(
         r#"<p class="wizard-intro">Ces choix sont facultatifs. Vous pourrez les modifier depuis les paramètres.</p>
-<form class="form-stack" method="post" action="/init/options">"#,
+<form class="form-stack" method="post" action="/init/options" data-wizard-git>"#,
     );
     if let Some((_, message)) = feedback {
         html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
@@ -205,52 +198,52 @@ pub(super) fn page(
     } else {
         ""
     };
-    for (key, label, value, hint, limit) in [
-        (
-            "repo_url",
-            "URL du dépôt",
-            repo,
-            "https://github.com/organisation/configuration.git",
-            1024,
-        ),
-        (
-            "repo_branch",
-            "Branche",
-            options.branch.as_str(),
-            "main",
-            255,
-        ),
-        (
-            "repo_profile",
-            "Profil JSON (facultatif)",
-            options.profile.as_str(),
-            "pxe-profile.json",
-            512,
-        ),
-    ] {
-        let described = if key == "repo_profile" {
-            r#" aria-describedby="wizard-profile-help""#
+    let probe = if options.git && !repo.is_empty() {
+        git_probe::current(db, repo)?
+    } else {
+        None
+    };
+    let ready = probe.as_ref().is_some_and(git_probe::Probe::usable);
+    let waiting = probe.as_ref().is_some_and(git_probe::Probe::waiting);
+    let (intent, button) = if waiting { ("refresh", "Actualiser les branches") } else { ("check", "Vérifier le dépôt") };
+    let feedback = probe.as_ref().map_or("Vérifiez le dépôt pour afficher ses branches.", git_probe::Probe::status);
+    let probe_id = probe.as_ref().map_or("", |probe| probe.id.as_str());
+    html.push_str(r#"<div class="field"><label for="wizard-repo_url">URL du dépôt</label>
+<input id="wizard-repo_url" name="repo_url" inputmode="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://github.com/organisation/configuration.git" value=""#);
+    escape(&mut html, repo);
+    write!(html, r#""></div>
+<div class="form-actions"><button type="submit" class="button--quiet" name="git_lookup" value="{intent}">{button}</button></div>
+<div class="field"><label for="wizard-repo_branch">Branche</label>
+<select id="wizard-repo_branch" name="repo_branch" aria-describedby="wizard-git-status"{} data-previous=""#,
+        if ready { "" } else { " disabled" })?;
+    escape(&mut html, &options.branch);
+    html.push_str(r#""><option value="">Choisir une branche</option>"#);
+    if let Some(probe) = &probe {
+        let selected = if probe.branches.contains(&options.branch) {
+            Some(options.branch.as_str())
         } else {
-            ""
+            probe.default_branch.as_deref()
         };
-        write!(
-            html,
-            r#"<div class="field"><label for="wizard-{key}">{label}</label><input id="wizard-{key}" name="{key}" maxlength="{limit}" spellcheck="false" autocomplete="off" placeholder="{hint}"{described} value=""#
-        )?;
-        escape(&mut html, value);
-        html.push_str(r#"">"#);
-        if key == "repo_profile" {
-            write!(
-                html,
-                r#"<small id="wizard-profile-help">{}</small>"#,
-                ansible_settings::PROFILE_PATH_HELP
-            )?;
+        for branch in &probe.branches {
+            html.push_str(r#"<option value=""#);
+            escape(&mut html, branch);
+            html.push_str(if selected == Some(branch.as_str()) { r#"" selected>"# } else { r#"">"# });
+            escape(&mut html, branch);
+            html.push_str("</option>");
         }
-        html.push_str("</div>");
     }
+    html.push_str(r#"</select><small id="wizard-git-status" role="status">"#);
+    escape(&mut html, feedback);
+    html.push_str(r#"</small></div><input type="hidden" name="git_probe" value=""#);
+    escape(&mut html, probe_id);
+    html.push_str(r#"">
+<div class="field"><label for="wizard-repo_profile">Profil JSON (facultatif)</label><input id="wizard-repo_profile" name="repo_profile" maxlength="512" spellcheck="false" autocomplete="off" placeholder="pxe-profile.json" aria-describedby="wizard-profile-help" value=""#);
+    escape(&mut html, &options.profile);
+    write!(html, r#""><small id="wizard-profile-help">{}</small></div>"#,
+        ansible_settings::PROFILE_PATH_HELP)?;
     html.push_str(r#"<p class="muted">Pour un dépôt privé, configurez la clé d’accès sur le serveur. La synchronisation apparaît dans Tâches après la validation.</p>
 </div></fieldset></div><div class="form-actions wizard-footer">
-<a class="button button--quiet" href="/init/network">Retour</a><button type="submit">Suivant</button></div></form>"#);
+<a class="button button--quiet" href="/init/network">Retour</a><button type="submit" data-wizard-next>Suivant</button></div></form>"#);
     Ok(ui::wizard(
         Some(WizardStep::Options),
         "Stockage et intégrations",

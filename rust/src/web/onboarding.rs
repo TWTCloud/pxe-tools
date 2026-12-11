@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod git_probe;
 mod options;
 
 use super::{
@@ -431,12 +432,33 @@ fn change(
         return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
     }
     if endpoint == options::ROUTE {
+        if fields.contains_key("git_probe_action") {
+            let reply = git_probe::request(&tx, fields)?;
+            tx.commit()?;
+            return Ok(reply);
+        }
         let options = match options::Options::parse(fields) {
             Ok(options) => options,
             Err(message) => return options::page(&tx, None, Some((StatusCode::UNPROCESSABLE_ENTITY, message))),
         };
+        if matches!(field(fields, "git_lookup"), "check" | "refresh") && options.git {
+            if !options::repository_url(&options.repository) {
+                return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
+                    git_probe::INVALID_REPOSITORY)));
+            }
+            if field(fields, "git_lookup") == "check" {
+                git_probe::start(&tx, &options.repository)?;
+            }
+            let reply = options::page(&tx, Some(&options), None)?;
+            tx.commit()?;
+            return Ok(reply);
+        }
         if let Some(feedback) = options.problem(&tx)? {
             return options::page(&tx, Some(&options), Some(feedback));
+        }
+        if options.git && !git_probe::accepts(&tx, &options, field(fields, "git_probe"))? {
+            return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
+                "Vérifiez le dépôt, puis choisissez une branche détectée.")));
         }
         store(&tx, OPTIONS_DRAFT, &serde_json::to_string(&options)?)?;
         tx.commit()?;
