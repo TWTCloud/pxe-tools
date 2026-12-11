@@ -442,7 +442,7 @@ fn change(
             tx.commit()?;
             return Ok(reply);
         }
-        let options = match options::Options::parse(fields) {
+        let mut options = match options::Options::parse(fields) {
             Ok(options) => options,
             Err(message) => return options::page(&tx, None, Some((StatusCode::UNPROCESSABLE_ENTITY, message))),
         };
@@ -452,18 +452,27 @@ fn change(
                     git_probe::INVALID_REPOSITORY)));
             }
             if field(fields, "git_lookup") == "check" {
-                git_probe::start(&tx, &options.repository)?;
+                let profile = field(fields, "git_profile_path");
+                if (!options.branch.is_empty() && !ansible_settings::valid_branch(&options.branch))
+                    || !ansible_settings::valid_profile(profile)
+                {
+                    return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
+                        "Choisissez une branche valide et indiquez un chemin de profil relatif au dépôt.")));
+                }
+                git_probe::start(&tx, &options.repository, &options.branch, profile)?;
             }
             let reply = options::page(&tx, Some(&options), None)?;
             tx.commit()?;
             return Ok(reply);
         }
+        if options.git && !git_probe::resolve(&tx, &mut options, field(fields, "git_probe"),
+            field(fields, "git_profile_path"),
+            field(fields, "git_whole_repository") == "on")? {
+            return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
+                git_probe::INVALID_SELECTION)));
+        }
         if let Some(feedback) = options.problem(&tx)? {
             return options::page(&tx, Some(&options), Some(feedback));
-        }
-        if options.git && !git_probe::accepts(&tx, &options, field(fields, "git_probe"))? {
-            return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
-                "Vérifiez le dépôt, puis choisissez une branche détectée.")));
         }
         if !options.git {
             git_probe::clear(&tx)?;

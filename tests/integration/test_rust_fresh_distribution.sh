@@ -339,13 +339,15 @@ if [[ "$variant" == apt ]]; then
             [[ "$state" == pending || "$state" == running ]] || break
             sleep 1
         done
-        python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["state"]=="ready",p["state"]; assert p["branches"]==["release/next","stable"] and p["default_branch"]=="stable"' <<< "$result"
+        python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["state"]=="ready",p; assert p["default_branch"]==p["inspected_branch"]=="stable"; assert p["profile_state"]=="found" and p["profiles"]==[{"name":"Debian du banc","path":".pxe-tools/repository.json"}],p' <<< "$result"
         test "$("${client[@]}" "${post[@]}" --data-urlencode "repo_url=$repository" \
-            --data-urlencode "git_probe=$probe" -d 'git=on&repo_branch=release%2Fnext' \
+            --data-urlencode "git_probe=$probe" -d git=on \
             "$origin/init/options")" = "303 $origin/init/done"
         page=$("${client[@]}" -f "$origin/init/options")
-        [[ "$page" == *'<option value="release/next" selected>release/next</option>'* ]]
-        printf '%s\n' 'Packaged systemd worker verified Git HTTPS and branch selection through onboarding.'
+        [[ "$page" == *'<option value="stable" selected>stable</option>'* && "$page" == *'Profil « Debian du banc » détecté.'* ]]
+        draft=$("${db[@]}" "SELECT json_extract(value,'$.branch','$.profile') FROM settings WHERE key='rust_wizard_options'")
+        [[ "$draft" == '["stable",".pxe-tools/repository.json"]' ]]
+        printf '%s\n' 'Packaged systemd worker verified automatic branch and PXE profile selection over HTTPS.'
         systemctl stop pxe-tools-worker.service
         test "$("${client[@]}" "${post[@]}" -d ansible=on "$origin/init/options")" = "303 $origin/init/done"
         test -z "$("${db[@]}" "SELECT value FROM settings WHERE key='apt_console_update'")"

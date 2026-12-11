@@ -3,16 +3,24 @@
 document.addEventListener('DOMContentLoaded', () => {
   const form = document.querySelector('[data-wizard-git]');
   if (!form) return;
-  const { git, repo_url: repository, repo_branch: branch, git_probe: probe, git_lookup: verify } = form.elements;
+  const {
+    git, repo_url: repository, repo_branch: branch, repo_profile: profile,
+    git_profile_path: explicitProfile, git_whole_repository: whole, git_probe: probe, git_lookup: verify,
+  } = form.elements;
   const status = form.querySelector('#wizard-git-status');
+  const profileField = form.querySelector('#wizard-git-profiles');
+  const wholeField = form.querySelector('#wizard-git-whole');
+  const advanced = form.querySelector('#wizard-git-advanced');
   const next = form.querySelector('[data-wizard-next]');
-  const placeholder = branch.firstElementChild.cloneNode(true);
-  const initialMessage = 'Vérifiez le dépôt pour afficher ses branches.';
-  let remembered = branch.dataset.previous;
+  const branchPlaceholder = branch.firstElementChild.cloneNode(true);
+  const profilePlaceholder = profile.firstElementChild.cloneNode(true);
+  const initialMessage = 'Vérifiez le dépôt pour trouver ses profils PXE.';
   let active;
 
   function validRepository(value) {
-    if (value.length > 1024 || /[\s?#]/.test(value) || !value.endsWith('.git')) return false;
+    if (value.length > 1024 || /[\s?#]/.test(value)) return false;
+    if (/^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/?$/.test(value)) return true;
+    if (!value.endsWith('.git')) return false;
     if (/^git@[A-Za-z0-9._-]+:.+\.git$/.test(value)) return true;
     try {
       const { protocol, hostname, username, password, pathname } = new URL(value);
@@ -23,39 +31,75 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function controls() {
     verify.disabled = !git.checked || !validRepository(repository.value.trim()) || Boolean(active);
-    next.disabled = git.checked && (branch.disabled || !branch.value);
+    const profileChosen = probe.dataset.profileReady === 'yes' && (profile.disabled || profile.value);
+    next.disabled = git.checked && (!probe.value || (!profileChosen && (whole.disabled || !whole.checked)));
   }
 
-  function clearChoices(message) {
-    branch.replaceChildren(placeholder.cloneNode(true));
-    branch.disabled = true;
+  function clearResult(message) {
+    profile.replaceChildren(profilePlaceholder.cloneNode(true));
+    profile.disabled = profileField.hidden = true;
+    whole.checked = false;
+    whole.disabled = wholeField.hidden = true;
     probe.value = '';
+    probe.dataset.profileReady = 'no';
     status.textContent = message;
   }
 
-  function invalidate() {
+  function invalidate(repositoryChanged) {
     const previous = active;
     active = undefined;
     previous?.abort();
-    remembered = '';
-    clearChoices(initialMessage);
+    if (repositoryChanged) {
+      branch.replaceChildren(branchPlaceholder.cloneNode(true));
+      branch.disabled = true;
+      branch.dataset.default = '';
+      explicitProfile.value = '';
+    }
+    clearResult(initialMessage);
     controls();
+  }
+
+  function showResult(result, requested) {
+    branch.replaceChildren(branchPlaceholder.cloneNode(true));
+    for (const name of result.branches) branch.add(new Option(name, name));
+    branch.dataset.default = result.default_branch || '';
+    branch.value = result.inspected_branch || requested || '';
+    branch.disabled = !result.branches.length;
+    if (result.branches.length && !result.inspected_branch) advanced.open = true;
+
+    const profiles = result.profile_state === 'found' ? result.profiles : [];
+    probe.dataset.profileReady = profiles.length ? 'yes' : 'no';
+    profile.disabled = profileField.hidden = profiles.length < 2;
+    if (profiles.length > 1) {
+      for (const { name, path } of profiles) {
+        const sharedName = profiles.filter(other => other.name === name).length > 1;
+        profile.add(new Option(sharedName ? name + ' (' + path + ')' : name, path));
+      }
+    }
+    whole.disabled = wholeField.hidden = !(result.profile_state === 'missing' && result.whole_allowed);
+    probe.value = result.id;
   }
 
   async function check(knownId) {
     const url = repository.value.trim();
     if (active || !git.checked || !validRepository(url)) return;
-    remembered = branch.value || remembered;
+    const requested = branch.value === branch.dataset.default ? '' : branch.value;
     const attempt = new AbortController();
+    const profilePath = explicitProfile.value.trim();
+    explicitProfile.value = profilePath;
     active = attempt;
     const timer = setTimeout(() => attempt.abort(), 35000);
-    clearChoices('Connexion au dépôt…');
+    clearResult('Recherche de la branche et des profils PXE…');
     controls();
     try {
       let id = knownId;
       while (active === attempt) {
         const body = new URLSearchParams({ repo_url: url, git_probe_action: id ? 'status' : 'check' });
         if (id) body.set('git_probe', id);
+        else {
+          if (requested) body.set('repo_branch', requested);
+          if (profilePath) body.set('git_profile_path', profilePath);
+        }
         const response = await consoleFetch(form.action, { method: 'POST', body, signal: attempt.signal });
         if (returningToLogin) return;
         const result = await response.json();
@@ -63,11 +107,7 @@ document.addEventListener('DOMContentLoaded', () => {
         status.textContent = result.message;
         if (!response.ok) return;
         if (result.state === 'ready') {
-          if (!result.branches.length) return;
-          for (const name of result.branches) branch.add(new Option(name, name));
-          branch.value = result.branches.includes(remembered) ? remembered : result.default_branch || '';
-          branch.disabled = false;
-          probe.value = result.id;
+          showResult(result, requested);
           return;
         }
         if (!['pending', 'running'].includes(result.state)) return;
@@ -87,9 +127,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  repository.addEventListener('input', invalidate);
-  git.addEventListener('change', invalidate);
-  branch.addEventListener('change', controls);
+  repository.addEventListener('input', () => invalidate(true));
+  git.addEventListener('change', () => invalidate(false));
+  branch.addEventListener('change', () => invalidate(false));
+  explicitProfile.addEventListener('input', () => invalidate(false));
+  profile.addEventListener('change', controls);
+  whole.addEventListener('change', controls);
   form.addEventListener('submit', event => {
     if (event.submitter !== verify) return;
     event.preventDefault();

@@ -1161,8 +1161,8 @@ def verify_git_options(root, secure, admin, database):
     endpoint = '/init/options'
     prepare_repositories(root)
 
-    def api(action, repo, identifier=None):
-        form = {'git_probe_action': action, 'repo_url': repo}
+    def api(action, repo, identifier=None, **options):
+        form = {'git_probe_action': action, 'repo_url': repo, **options}
         if identifier is not None:
             form['git_probe'] = identifier
         code, _, body = request(endpoint, **secure, headers=admin, form=form)
@@ -1174,7 +1174,18 @@ def verify_git_options(root, secure, admin, database):
 
     def run_worker(**overrides):
         subprocess.run([sys.executable, '-B', '-c', 'from worker import process_wizard_git_probe; process_wizard_git_probe()'],
-                       env={**git_env, **overrides}, check=True, timeout=15)
+                       env={**git_env, **overrides}, check=True, timeout=25)
+
+    def check(repo, **options):
+        code, started = api('check', repo, **options)
+        assert code == 200 and started['state'] == 'pending'
+        run_worker()
+        code, result = api('status', repo, started['id'])
+        assert code == 200 and result['state'] == 'ready', (code, result)
+        return result
+
+    def submit(form):
+        return request(endpoint, **secure, headers=admin, form=form)[:2]
 
     with git_server(root, LAN, root/'cert.pem', root/'key.pem') as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -1197,16 +1208,57 @@ def verify_git_options(root, secure, admin, database):
             status, result = api('status', repository, pending['id'])
             assert status == 200 and result['state'] == 'ready', (status, result.get('state'), result.get('message'))
             assert result['branches'] == ['release/next', 'stable'] and result['default_branch'] == 'stable'
+            assert result['inspected_branch'] == 'stable' and result['profile_state'] == 'found'
+            assert result['profiles'] == [{'name': 'Debian du banc', 'path': '.pxe-tools/repository.json'}]
             choices = {'git': 'on', 'repo_url': repository, 'git_probe': result['id']}
-            assert request(endpoint, **secure, headers=admin, form={**choices, 'repo_branch': 'missing'})[0] == 422
-            assert request(endpoint, **secure, headers=admin, form={**choices, 'repo_branch': 'release/next'})[:2] == (303, '/init/done')
+            assert submit({**choices, 'repo_branch': 'release/next'})[0] == 422
+            assert submit({**choices, 'repo_profile': 'pxe/special.json'})[0] == 422
+            assert submit({**choices, 'git_whole_repository': 'on'})[0] == 422
+            assert submit(choices) == (303, '/init/done')
+            with sqlite3.connect(database) as db:
+                draft = db.execute("SELECT value FROM settings WHERE key='rust_wizard_options'").fetchone()[0]
+            assert (json.loads(draft)['branch'], json.loads(draft)['profile']) == ('stable', '.pxe-tools/repository.json')
+
+            advanced = check(repository, repo_branch='release/next')
+            assert advanced['inspected_branch'] == 'release/next' and advanced['profile_state'] == 'found'
+            assert [profile['name'] for profile in advanced['profiles']] == ['Debian du banc', 'Recette suivante']
+            selection = {**choices, 'git_probe': advanced['id'], 'repo_branch': 'release/next'}
+            assert submit(selection)[0] == 422
+            assert submit({**selection, 'repo_profile': 'pxe-profile.json'}) == (303, '/init/done')
             page = request(endpoint, **secure, headers=admin)[2]
             assert b'<option value="release/next" selected>release/next</option>' in page
+            assert b'<option value="pxe-profile.json" selected>Recette suivante</option>' in page
             print('Onboarding Git rendered fixture:', base64.b64encode(gzip.compress(page)).decode())
+
+            explicit = check(repository, git_profile_path='pxe/special.json')
+            assert explicit['profiles'] == [{'name': 'Profil spécial', 'path': 'pxe/special.json'}]
+            explicit_choices = {**choices, 'git_probe': explicit['id'], 'git_profile_path': 'pxe/special.json'}
+            assert submit({**explicit_choices, 'git_profile_path': 'pxe-profile.json'})[0] == 422
+            assert submit(explicit_choices) == (303, '/init/done')
+
+            legacy = base + '/legacy.git'
+            missing = check(legacy)
+            legacy_choices = {'git': 'on', 'repo_url': legacy, 'git_probe': missing['id']}
+            assert missing['profile_state'] == 'missing' and missing['whole_allowed']
+            assert submit(legacy_choices)[0] == 422
+            assert submit({**legacy_choices, 'git_whole_repository': 'on'}) == (303, '/init/done')
+            with sqlite3.connect(database) as db:
+                db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ansible_approved_sources','on')")
+            try:
+                assert not api('status', legacy, missing['id'])[1]['whole_allowed']
+                assert submit({**legacy_choices, 'git_whole_repository': 'on'})[0] == 422
+            finally:
+                with sqlite3.connect(database) as db:
+                    db.execute("DELETE FROM settings WHERE key='ansible_approved_sources'")
+
+            invalid = base + '/invalid.git'
+            malformed = check(invalid)
+            assert malformed['profile_state'] == 'invalid' and malformed['profiles'] == []
+            assert submit({'git': 'on', 'repo_url': invalid, 'git_probe': malformed['id'], 'git_whole_repository': 'on'})[0] == 422
             empty_repo = base+'/empty.git'
             _, new = api('check', empty_repo)
-            assert api('status', repository, result['id'])[0] == 409
-            assert request(endpoint, **secure, headers=admin, form={**choices, 'repo_branch': 'stable'})[0] == 422
+            assert api('status', invalid, malformed['id'])[0] == 409
+            assert submit(choices)[0] == 422
             run_worker()
             _, result = api('status', empty_repo, new['id'])
             assert result['state'] == 'ready' and result['branches'] == []
@@ -1220,7 +1272,7 @@ def verify_git_options(root, secure, admin, database):
         finally:
             server.shutdown()
             thread.join()
-    print('Verified authenticated Git branch discovery over TLS, Git defaults, missing access, and stale requests.')
+    print('Verified Git branches and profiles over TLS, explicit legacy fallback, missing access, and stale requests.')
 
 
 def check_lan(binary, root, tls, env):

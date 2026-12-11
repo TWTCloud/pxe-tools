@@ -33,6 +33,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -576,13 +577,16 @@ def _git_ssh_cmd() -> str:
     return shlex.join(args)
 
 
-def _read_repository_refs(repository: str) -> bytes:
+def _wizard_git_env() -> dict:
     env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd(), "GIT_TERMINAL_PROMPT": "0",
-           "GIT_ALLOW_PROTOCOL": "https:ssh"}
+           "GIT_ALLOW_PROTOCOL": "https:ssh", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         env.pop(key, None)
-    command = ["git", "ls-remote", "--symref", "--", repository, "HEAD", "refs/heads/*"]
-    deadline = time.monotonic() + 10
+    return env
+
+
+def _bounded_git_probe(command: list[str], env: dict, timeout: int) -> bytes:
+    deadline = time.monotonic() + timeout
     output = bytearray()
     with subprocess.Popen(command, cwd="/", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True) as process:
@@ -591,15 +595,15 @@ def _read_repository_refs(repository: str) -> bytes:
                 selector.register(process.stdout, selectors.EVENT_READ)
                 while True:
                     if not selector.select(max(0, deadline - time.monotonic())):
-                        raise TimeoutError("Git reference lookup timed out")
+                        raise TimeoutError("Git discovery timed out")
                     chunk = os.read(process.stdout.fileno(), 8192)
                     if not chunk:
                         break
                     output.extend(chunk)
                     if len(output) > 256 * 1024:
-                        raise ValueError("Git reference list exceeds the limit")
+                        raise ValueError("Git discovery output exceeds the limit")
             if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
-                raise ValueError("Git reference lookup failed")
+                raise ValueError("Git discovery failed")
         except (OSError, ValueError, subprocess.SubprocessError):
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -609,7 +613,7 @@ def _read_repository_refs(repository: str) -> bytes:
     return bytes(output)
 
 
-def _wizard_git_result(repository: str) -> dict:
+def _wizard_git_result(repository: str, branch: str = "", profile: str = "", current=lambda: True) -> dict:
     ssh = repository.startswith(("ssh://", "git@"))
     if not (ssh or repository.startswith("https://")):
         return {"state": "failed"}
@@ -617,12 +621,13 @@ def _wizard_git_result(repository: str) -> dict:
     if ssh and key and not os.path.isfile(key):
         return {"state": "ssh_unavailable"}
     try:
-        output = _read_repository_refs(repository)
+        env = _wizard_git_env()
+        output = _bounded_git_probe(["git", "ls-remote", "--symref", "--", repository, "HEAD", "refs/heads/*"], env, 10)
     except FileNotFoundError:
         return {"state": "git_unavailable"}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {"state": "failed"}
-    branches = set()
+    branches = {}
     default_branch = None
     for line in output.splitlines():
         value, _, ref = line.partition(b"\t")
@@ -630,12 +635,34 @@ def _wizard_git_result(repository: str) -> dict:
         if ref == b"HEAD" and value.startswith(b"ref: " + prefix):
             default_branch = value.removeprefix(b"ref: " + prefix).decode("ascii", errors="replace")
         if ref.startswith(prefix) and re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", value):
-            branch = ref.removeprefix(prefix)
-            if len(branch) <= 255 and re.fullmatch(rb"[A-Za-z0-9][A-Za-z0-9_./-]*", branch):
-                branches.add(branch.decode("ascii"))
+            name = ref.removeprefix(prefix)
+            if len(name) <= 255 and re.fullmatch(rb"[A-Za-z0-9][A-Za-z0-9_./-]*", name):
+                branches[name.decode("ascii")] = value.decode("ascii")
     if len(branches) > 512:
         return {"state": "failed"}
-    return {"state": "ready", "branches": sorted(branches), "default_branch": default_branch}
+    result = {"state": "ready", "branches": sorted(branches), "default_branch": default_branch}
+    selected = branch or default_branch
+    if selected not in branches or not current():
+        return result
+    try:
+        with tempfile.TemporaryDirectory(prefix="pxe-git-discovery-") as temporary:
+            scope = _repository_scope_module()
+            scope._branch(selected, env)
+            # Keep the shallow pack bounded even if the server advertises a very large tree.
+            limit_file_size = """import os, resource, sys
+limit = 64 * 1024 * 1024
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+            _bounded_git_probe([
+                sys.executable, "-c", limit_file_size,
+                "git", "-c", "fetch.unpackLimit=1", "clone", "--no-checkout", "--single-branch", "--no-tags",
+                "--depth=1", "--filter=blob:limit=131073", "--branch", selected, "--", repository, temporary,
+            ], env, 12)
+            state, profiles = scope.discover_profiles(temporary, branches[selected], env, profile)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        state, profiles = "unavailable", []
+    return {**result, "inspected_branch": selected, "profile_state": state, "profiles": profiles}
 
 
 def process_wizard_git_probe() -> None:
@@ -654,7 +681,14 @@ def process_wizard_git_probe() -> None:
         claimed = json.dumps({**probe, "state": "running"})
         if db.execute("UPDATE settings SET value=? WHERE key=? AND value=?", (claimed, key, original)).rowcount != 1:
             return
-    result = json.dumps({**probe, **_wizard_git_result(probe["repository"])})
+    def current():
+        with db_connect() as check:
+            return check.execute("""
+                SELECT 1 FROM settings WHERE key=? AND value=? AND updated_at >= datetime('now', '-5 minutes')
+            """, (key, claimed)).fetchone() is not None
+
+    result = json.dumps({**probe, **_wizard_git_result(
+        probe["repository"], probe.get("requested_branch", ""), probe.get("requested_profile", ""), current)})
     with db_connect() as db:
         db.execute("UPDATE settings SET value=? WHERE key=? AND value=?", (result, key, claimed))
 

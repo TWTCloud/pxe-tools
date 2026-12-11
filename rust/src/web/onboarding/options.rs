@@ -54,8 +54,16 @@ impl Options {
         if fields.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "directory" | "ansible" | "git" | "repo_url" | "repo_branch" | "repo_profile"
-                    | "git_probe" | "git_lookup"
+                "directory"
+                    | "ansible"
+                    | "git"
+                    | "repo_url"
+                    | "repo_branch"
+                    | "repo_profile"
+                    | "git_probe"
+                    | "git_lookup"
+                    | "git_profile_path"
+                    | "git_whole_repository"
             )
         }) || !matches!(field(fields, "ansible"), "" | "on")
             || !matches!(field(fields, "git"), "" | "on")
@@ -69,11 +77,15 @@ impl Options {
             ansible: field(fields, "ansible") == "on",
             git,
             repository: if git {
-                field(fields, "repo_url").to_owned()
+                normalized_repository(field(fields, "repo_url"))
             } else {
                 String::new()
             },
-            branch: if git { branch.to_owned() } else { String::new() },
+            branch: if git {
+                branch.to_owned()
+            } else {
+                String::new()
+            },
             profile: if git {
                 field(fields, "repo_profile").to_owned()
             } else {
@@ -107,12 +119,39 @@ impl Options {
         if self.git
             && (!repository_url(&self.repository)
                 || !ansible_settings::valid_branch(&self.branch)
-                || !ansible_settings::valid_profile(&self.profile))
+                || !ansible_settings::valid_profile(&self.profile)
+                || (self.profile.is_empty() && !git_probe::whole_repository_allowed(db)?))
         {
-            return Ok(Some((StatusCode::UNPROCESSABLE_ENTITY, "Indiquez un dépôt Git sans identifiants dans l’URL, une branche et, si nécessaire, le chemin relatif du profil JSON.")));
+            return Ok(Some((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                git_probe::INVALID_SELECTION,
+            )));
         }
         Ok(None)
     }
+}
+
+pub(super) fn normalized_repository(value: &str) -> String {
+    let value = value.trim();
+    if let Some((owner, repository)) = value
+        .strip_prefix("https://github.com/")
+        .and_then(|path| path.trim_end_matches('/').split_once('/'))
+    {
+        let literal = |part: &str| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        };
+        if literal(owner) && literal(repository) {
+            return if repository.ends_with(".git") {
+                format!("https://github.com/{owner}/{repository}")
+            } else {
+                format!("https://github.com/{owner}/{repository}.git")
+            };
+        }
+    }
+    value.to_owned()
 }
 
 pub(super) fn repository_url(value: &str) -> bool {
@@ -205,43 +244,127 @@ pub(super) fn page(
     };
     let ready = probe.as_ref().is_some_and(git_probe::Probe::usable);
     let waiting = probe.as_ref().is_some_and(git_probe::Probe::waiting);
-    let (intent, button) = if waiting { ("refresh", "Actualiser les branches") } else { ("check", "Vérifier le dépôt") };
-    let git_status = probe.as_ref().map_or("Vérifiez le dépôt pour afficher ses branches.", git_probe::Probe::status);
+    let (intent, button) = if waiting {
+        ("refresh", "Actualiser")
+    } else {
+        ("check", "Vérifier le dépôt")
+    };
+    let whole_allowed = git_probe::whole_repository_allowed(db)?;
+    let show_whole = whole_allowed
+        && probe
+            .as_ref()
+            .is_some_and(|probe| probe.profile_state == Some(git_probe::ProfileState::Missing));
+    let profiles = probe
+        .as_ref()
+        .filter(|probe| probe.profile_state == Some(git_probe::ProfileState::Found))
+        .map_or(&[][..], |probe| probe.profiles.as_slice());
+    let show_profiles = profiles.len() > 1;
+    let git_status = probe.as_ref().map_or_else(
+        || "Vérifiez le dépôt pour trouver ses profils PXE.".to_owned(),
+        |probe| probe.status(whole_allowed),
+    );
     let probe_id = probe.as_ref().map_or("", |probe| probe.id.as_str());
+    let selected = probe.as_ref().and_then(|probe| {
+        probe.inspected_branch.as_deref().or_else(|| {
+            probe
+                .branches
+                .iter()
+                .find(|branch| *branch == &probe.requested_branch)
+                .map(String::as_str)
+        })
+    });
+    let profile_path = probe.as_ref().map_or_else(
+        || options.profile.as_str(),
+        |probe| probe.requested_profile.as_str(),
+    );
+    let advanced = probe.as_ref().is_some_and(|probe| {
+        (probe.usable() && probe.inspected_branch.is_none()) || !probe.requested_branch.is_empty()
+    }) || !profile_path.is_empty();
     html.push_str(r#"<div class="field"><label for="wizard-repo_url">URL du dépôt</label>
-<input id="wizard-repo_url" name="repo_url" inputmode="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://github.com/organisation/configuration.git" value=""#);
+<input id="wizard-repo_url" name="repo_url" inputmode="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://github.com/organisation/configuration" aria-describedby="wizard-git-access wizard-git-status" value=""#);
     escape(&mut html, repo);
-    write!(html, r#""></div>
+    write!(
+        html,
+        r#""><small id="wizard-git-access">Pour un dépôt privé, utilisez l’URL SSH et ajoutez la clé publique du serveur aux clés de déploiement du dépôt.</small></div>
 <div class="form-actions"><button type="submit" class="button--quiet" name="git_lookup" value="{intent}">{button}</button></div>
+<p id="wizard-git-status" class="muted" role="status">"#
+    )?;
+    escape(&mut html, &git_status);
+    write!(
+        html,
+        r#"</p>
+<div id="wizard-git-profiles" class="field"{}><label for="wizard-repo_profile">Profil à utiliser</label>
+<select id="wizard-repo_profile" name="repo_profile"{}><option value="">Choisir un profil</option>"#,
+        if show_profiles { "" } else { " hidden" },
+        if show_profiles { "" } else { " disabled" }
+    )?;
+    if show_profiles {
+        for profile in profiles {
+            html.push_str(r#"<option value=""#);
+            escape(&mut html, &profile.path);
+            html.push_str(if options.profile == profile.path {
+                r#"" selected>"#
+            } else {
+                r#"">"#
+            });
+            escape(&mut html, &profile.name);
+            if profiles
+                .iter()
+                .filter(|other| other.name == profile.name)
+                .count()
+                > 1
+            {
+                html.push_str(" (");
+                escape(&mut html, &profile.path);
+                html.push(')');
+            }
+            html.push_str("</option>");
+        }
+    }
+    write!(
+        html,
+        r#"</select></div>
+<label id="wizard-git-whole" class="check-label"{}><input type="checkbox" name="git_whole_repository" value="on"{}> Utiliser le dépôt entier</label>
+<details id="wizard-git-advanced"{}><summary>Options avancées</summary>
+<div class="form-stack">
 <div class="field"><label for="wizard-repo_branch">Branche</label>
-<select id="wizard-repo_branch" name="repo_branch" aria-describedby="wizard-git-status"{} data-previous=""#,
-        if ready { "" } else { " disabled" })?;
-    escape(&mut html, &options.branch);
+<select id="wizard-repo_branch" name="repo_branch"{} data-default=""#,
+        if show_whole { "" } else { " hidden" },
+        if show_whole { "" } else { " disabled" },
+        if advanced { " open" } else { "" },
+        if ready { "" } else { " disabled" }
+    )?;
+    escape(
+        &mut html,
+        probe
+            .as_ref()
+            .and_then(|probe| probe.default_branch.as_deref())
+            .unwrap_or(""),
+    );
     html.push_str(r#""><option value="">Choisir une branche</option>"#);
     if let Some(probe) = &probe {
-        let selected = if probe.branches.contains(&options.branch) {
-            Some(options.branch.as_str())
-        } else {
-            probe.default_branch.as_deref()
-        };
         for branch in &probe.branches {
             html.push_str(r#"<option value=""#);
             escape(&mut html, branch);
-            html.push_str(if selected == Some(branch.as_str()) { r#"" selected>"# } else { r#"">"# });
+            html.push_str(if selected == Some(branch.as_str()) {
+                r#"" selected>"#
+            } else {
+                r#"">"#
+            });
             escape(&mut html, branch);
             html.push_str("</option>");
         }
     }
-    html.push_str(r#"</select><small id="wizard-git-status" role="status">"#);
-    escape(&mut html, git_status);
-    html.push_str(r#"</small></div><input type="hidden" name="git_probe" value=""#);
+    html.push_str(r#"</select></div>
+<div class="field"><label for="wizard-git_profile_path">Chemin d’un profil précis</label>
+<input id="wizard-git_profile_path" name="git_profile_path" maxlength="512" spellcheck="false" autocomplete="off" value=""#);
+    escape(&mut html, profile_path);
+    html.push_str(r#""><small>Si le profil n’est pas détecté, indiquez le chemin du fichier dans le dépôt et vérifiez à nouveau.</small></div></div></details>
+<input type="hidden" name="git_probe" data-profile-ready=""#);
+    html.push_str(if profiles.is_empty() { "no" } else { "yes" });
+    html.push_str(r#"" value=""#);
     escape(&mut html, probe_id);
     html.push_str(r#"">
-<div class="field"><label for="wizard-repo_profile">Profil JSON (facultatif)</label><input id="wizard-repo_profile" name="repo_profile" maxlength="512" spellcheck="false" autocomplete="off" placeholder="pxe-profile.json" aria-describedby="wizard-profile-help" value=""#);
-    escape(&mut html, &options.profile);
-    write!(html, r#""><small id="wizard-profile-help">{}</small></div>"#,
-        ansible_settings::PROFILE_PATH_HELP)?;
-    html.push_str(r#"<p class="muted">Pour un dépôt privé, configurez la clé d’accès sur le serveur. La synchronisation apparaît dans Tâches après la validation.</p>
 </div></fieldset></div><div class="form-actions wizard-footer">
 <a class="button button--quiet" href="/init/network">Retour</a><button type="submit" data-wizard-next>Suivant</button></div></form>"#);
     Ok(ui::wizard(

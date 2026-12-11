@@ -26,6 +26,7 @@ _PATH_SEGMENT = re.compile(r"[A-Za-z0-9_.-]+\Z")
 _ROLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _REDIRECT_ENV = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
 _BOOTSTRAP_MARKER = "pxe-scope-bootstrap.json"
+_PROFILE_PATHS = (".pxe-tools/repository.json", "pxe/profile.json", "pxe-profile.json", "pxe-tools.json")
 
 
 def _environment(env):
@@ -122,20 +123,19 @@ def _json_object(pairs):
     return result
 
 
-def _profile(root, profile_path, ref, env):
+def _profile(root, profile_path, ref, env, *, committed_tree=None):
     profile_path = _path(profile_path, "profile_path")
     if not profile_path.endswith(".json"):
         raise ScopeError("profile_path must name a JSON manifest")
-    commit = _commit(root, ref, env)
-    tree = _tree(root, commit, env)
+    tree = _tree(root, _commit(root, ref, env), env) if committed_tree is None else committed_tree.copy()
     entry = tree.get(profile_path)
     if entry is None:
         raise ScopeError(f"profile {profile_path} is missing at the candidate commit")
     if entry[0] not in {"100644", "100755"} or entry[1] != "blob":
         raise ScopeError("the profile must be a tracked regular file")
-    raw = _git(root, ["show", commit + ":" + profile_path], env).stdout
-    if len(raw) > 128 * 1024:
+    if int(_git(root, ["cat-file", "-s", entry[2]], env).stdout) > 128 * 1024:
         raise ScopeError("profile is too large")
+    raw = _git(root, ["cat-file", "blob", entry[2]], env).stdout
     try:
         # bytes input lets json.loads autodetect UTF-16/32 and strip a UTF-8
         # BOM. PHP's validator accepts only the canonical UTF-8 representation.
@@ -245,6 +245,23 @@ def load_profile(workdir, profile_path, env=None, *, ref="HEAD", log=None):
     profile, _ = _profile(root, profile_path, ref, env)
     _log(log, "PXE profile validated from a committed tree")
     return profile
+
+
+def discover_profiles(workdir, ref, env, path=None):
+    """Return validated profile names and paths from one fetched commit."""
+    root = _repository(workdir, env, mutable=False)
+    commit = _commit(root, ref, env)
+    tree = _tree(root, commit, env)
+    candidates = [path] if path else [candidate for candidate in _PROFILE_PATHS if candidate in tree]
+    profiles = []
+    for candidate in candidates:
+        try:
+            profile, _ = _profile(root, candidate, commit, env, committed_tree=tree)
+        except ScopeError:
+            continue
+        profiles.append({"name": profile["name"], "path": candidate})
+    state = "found" if profiles else "invalid" if candidates else "missing"
+    return state, sorted(profiles, key=lambda profile: (profile["name"].casefold(), profile["path"]))
 
 
 def _mark_bootstrap(root, branch, env):
