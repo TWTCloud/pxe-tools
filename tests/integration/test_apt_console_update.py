@@ -211,7 +211,7 @@ def main():
     assert page.count(b'<details class="profile-menu">') == 1
     assert b'data-notifications="/admin/notifications"' in page
     assert b'data-check-updates' in page and b'data-update-notice' not in page
-    assert b'<span class="profile-name">setup-fixture</span>' in page
+    assert b'<span class="profile-name" title="setup-fixture">setup-fixture</span>' in page
     assert b'href="/admin/profile/tokens"' in page and b'action="/logout"' in page
     assert request(ROUTE + '/status', authenticate=False)[0] == 401
     assert request(ROUTE, {'action': 'auto'}, origin='https://example.invalid')[0] == 403
