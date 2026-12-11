@@ -286,21 +286,67 @@ docker exec "$container" bash -ec '
     fi
 ' _ "$variant" "$address" "$server_name.$search_domain" "$search_domain"
 if [[ "$variant" == apt ]]; then
+    test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+    docker cp "$test_dir/fixtures/git_https.py" "$container:/var/tmp/pxe-git-fixture.py"
     docker exec -i "$container" bash -es <<'ANSIBLE_ONBOARDING'
         set -euo pipefail
         origin=https://127.0.0.1
         session=$(mktemp)
+        git_fixture=$(mktemp -d)
+        override=/run/systemd/system/pxe-tools-worker.service.d/90-git-fixture.conf
+        server_pid=
         client=(curl -ksS --max-time 8 --cookie "$session")
         post=(-H "Origin: $origin" -o /dev/null -w '%{http_code} %{redirect_url}')
         db=(sqlite3 -batch /var/lib/pxe-tools/pxe-tools.sqlite)
+        cleanup_onboarding() {
+            if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi
+            rm -f "$session" "$override"
+            rm -rf "$git_fixture"
+            systemctl daemon-reload
+            systemctl start pxe-tools-worker.service
+        }
         systemctl stop pxe-tools-worker.service
-        trap 'rm -f "$session"; systemctl start pxe-tools-worker.service' EXIT
+        trap cleanup_onboarding EXIT
         trap 'printf "APT onboarding failed at line %s\n" "$LINENO" >&2' ERR
         test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
         test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/options"
         page=$("${client[@]}" -f "$origin/init/options")
         [[ "$page" == *'s’installe à la validation de l’assistant'* ]]
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
+            -addext 'subjectAltName=IP:127.0.0.1' -keyout "$git_fixture/key.pem" \
+            -out "$git_fixture/cert.pem" 2>/dev/null
+        python3 -B /var/tmp/pxe-git-fixture.py "$git_fixture" 127.0.0.1 \
+            "$git_fixture/cert.pem" "$git_fixture/key.pem" > "$git_fixture/port" &
+        server_pid=$!
+        for _ in {1..50}; do
+            [[ ! -s "$git_fixture/port" ]] || break
+            sleep .1
+        done
+        read -r port < "$git_fixture/port"
+        repository="https://127.0.0.1:$port/branches.git"
+        mkdir -p "$(dirname "$override")"
+        printf '[Service]\nEnvironment=GIT_SSL_CAINFO=%s/cert.pem\n' "$git_fixture" > "$override"
+        probe_post=(-H "Origin: $origin" --data-urlencode "repo_url=$repository")
+        result=$("${client[@]}" -f "${probe_post[@]}" -d git_probe_action=check "$origin/init/options")
+        probe=$(python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["state"]=="pending"; print(p["id"])' <<< "$result")
+        systemctl daemon-reload
+        systemctl start pxe-tools-worker.service
+        for _ in {1..30}; do
+            result=$("${client[@]}" -f "${probe_post[@]}" -d git_probe_action=status \
+                --data-urlencode "git_probe=$probe" "$origin/init/options")
+            state=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])' <<< "$result")
+            [[ "$state" == pending || "$state" == running ]] || break
+            sleep 1
+        done
+        python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["state"]=="ready",p["state"]; assert p["branches"]==["release/next","stable"] and p["default_branch"]=="stable"' <<< "$result"
+        test "$("${client[@]}" "${post[@]}" --data-urlencode "repo_url=$repository" \
+            --data-urlencode "git_probe=$probe" -d 'git=on&repo_branch=release%2Fnext' \
+            "$origin/init/options")" = "303 $origin/init/done"
+        page=$("${client[@]}" -f "$origin/init/options")
+        [[ "$page" == *'<option value="release/next" selected>release/next</option>'* ]]
+        printf '%s\n' 'Packaged systemd worker verified Git HTTPS and branch selection through onboarding.'
+        systemctl stop pxe-tools-worker.service
         test "$("${client[@]}" "${post[@]}" -d ansible=on "$origin/init/options")" = "303 $origin/init/done"
         test -z "$("${db[@]}" "SELECT value FROM settings WHERE key='apt_console_update'")"
         plan=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_network'")

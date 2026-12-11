@@ -19,9 +19,11 @@ import tempfile
 from threading import Thread
 import time
 import tomllib
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 from xml.etree import ElementTree
 from zipfile import ZipFile
+
+from fixtures.git_https import git_server, prepare_repositories
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1157,43 +1159,7 @@ def verify_authentik_access(binary, config, secure, origin, env):
 
 def verify_git_options(root, secure, admin, database):
     endpoint = '/init/options'
-    bare = root/'branches.git'
-    empty = root/'empty.git'
-    for path in (bare, empty):
-        subprocess.run(['git', 'init', '--bare', '--initial-branch=stable', path], capture_output=True, check=True)
-    git = ['git', '--git-dir', bare]
-    tree = subprocess.check_output([*git, 'mktree'], input=b'').decode().strip()
-    commit = subprocess.check_output(
-        [*git, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit-tree', tree, '-m', 'Fixture'],
-    ).decode().strip()
-    for branch in ('stable', 'release/next'):
-        subprocess.run([*git, 'update-ref', f'refs/heads/{branch}', commit], check=True)
-
-    class GitHTTP(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
-        def serve_git(self):
-            route = urlsplit(self.path)
-            size = int(self.headers.get('Content-Length', '0'))
-            payload = self.rfile.read(size) if size else b''
-            response = subprocess.run(['git', 'http-backend'], input=payload, capture_output=True, check=True, env={
-                **os.environ, 'GIT_PROJECT_ROOT': str(root), 'GIT_HTTP_EXPORT_ALL': '1',
-                'PATH_INFO': route.path, 'QUERY_STRING': route.query, 'REQUEST_METHOD': self.command,
-                'CONTENT_TYPE': self.headers.get('Content-Type', ''), 'CONTENT_LENGTH': str(size),
-                'HTTP_GIT_PROTOCOL': self.headers.get('Git-Protocol', ''),
-            }).stdout
-            header, data = response.split(b'\r\n\r\n', 1)
-            fields = dict(line.decode().split(': ', 1) for line in header.split(b'\r\n'))
-            self.send_response(int(fields.pop('Status', '200').split()[0]))
-            fields['Content-Length'] = str(len(data))
-            for name, value in fields.items():
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(data)
-
-        do_GET = serve_git
-        do_POST = serve_git
+    prepare_repositories(root)
 
     def api(action, repo, identifier=None):
         form = {'git_probe_action': action, 'repo_url': repo}
@@ -1210,10 +1176,7 @@ def verify_git_options(root, secure, admin, database):
         subprocess.run([sys.executable, '-B', '-c', 'from worker import process_wizard_git_probe; process_wizard_git_probe()'],
                        env={**git_env, **overrides}, check=True, timeout=15)
 
-    cert = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    cert.load_cert_chain(root/'cert.pem', root/'key.pem')
-    with ThreadingHTTPServer((LAN, 0), GitHTTP) as server:
-        server.socket = cert.wrap_socket(server.socket, server_side=True)
+    with git_server(root, LAN, root/'cert.pem', root/'key.pem') as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
