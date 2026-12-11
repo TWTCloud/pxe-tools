@@ -23,6 +23,35 @@ cleanup() {
 }
 trap cleanup EXIT
 
+capture_onboarding() {
+    local address="$1" browser capture pin viewport theme page stem
+    local -a browser_args theme_args
+    browser=$(command -v google-chrome || command -v chromium)
+    capture="$(dirname -- "$PXE_GUIDED_DEB")/onboarding-screenshots"
+    mkdir -p "$capture"
+    pin=$(docker exec "$container" cat /run/pxe-tools-rust-guided/cert.pem |
+        openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |
+        openssl dgst -sha256 -binary | openssl base64 -A)
+    browser_args=(--headless --no-sandbox --disable-dev-shm-usage --disable-background-networking
+        --no-proxy-server --incognito "--ignore-certificate-errors-spki-list=$pin"
+        --virtual-time-budget=1200)
+    for theme in light dark; do
+        theme_args=()
+        if [[ "$theme" == dark ]]; then theme_args+=(--force-dark-mode); fi
+        for viewport in 1120,900 390,844; do
+            for page in network code; do
+                stem="$capture/$page-$theme-${viewport/,/x}"
+                timeout 20 "$browser" "${browser_args[@]}" "${theme_args[@]}" "--window-size=$viewport" \
+                    --dump-dom "--screenshot=$stem.png" "https://$address/init/$page" > "$stem.html"
+                grep -q "data-theme=\"$theme\"" "$stem.html"
+                grep -q 'id="wizard-title"' "$stem.html"
+                test -s "$stem.png"
+                unlink "$stem.html"
+            done
+        done
+    done
+}
+
 case "$variant" in
     apt)
         docker run -d --name "$container" --privileged --cgroupns private \
@@ -104,6 +133,9 @@ address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddre
 test -n "$address"
 docker exec "$container" curl -fsS --max-time 5 --cacert /run/pxe-tools-rust-guided/cert.pem \
     "https://$address/init/welcome" >/dev/null
+if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 ]]; then
+    capture_onboarding "$address"
+fi
 docker exec "$container" bash -ec '
     variant="$1"
     address="$2"
