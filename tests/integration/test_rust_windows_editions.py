@@ -1186,6 +1186,7 @@ def verify_git_options(root, secure, admin, database):
             header, data = response.split(b'\r\n\r\n', 1)
             fields = dict(line.decode().split(': ', 1) for line in header.split(b'\r\n'))
             self.send_response(int(fields.pop('Status', '200').split()[0]))
+            fields['Content-Length'] = str(len(data))
             for name, value in fields.items():
                 self.send_header(name, value)
             self.end_headers()
