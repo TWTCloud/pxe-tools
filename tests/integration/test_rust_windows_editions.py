@@ -1266,6 +1266,7 @@ def check_lan(binary, root, tls, env):
             finally:
                 config.write_bytes(original_config)
             _, network_page = wizard_page('/init/network', 'Réseau', headers=admin)
+            print('Verified onboarding redirects, session boundaries and an unavailable configuration.')
             assert b'name="role" value="proxy" checked' in network_page
             assert b'Ajouter PXE au DHCP existant' in network_page
             assert b'Votre DHCP continue' in network_page
@@ -1293,7 +1294,8 @@ def check_lan(binary, root, tls, env):
             assert b'<details open><summary>Saisir les' in manual_network
             _, options = wizard_page('/init/options', 'Options', headers=admin)
             assert 'Stockage des ISO'.encode() in options
-            assert b'name="ansible"' in options and b'name="git"' in options
+            assert b'name="git"' in options
+            assert b'name="ansible"' not in options and 'Préparez l’environnement Ansible'.encode() in options
             assert request('/init/images', **secure, headers=admin)[:2] == (302, '/init/options')
             assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
             assert request('/init/options', **secure, form={}, headers=admin)[0] == 303
