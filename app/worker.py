@@ -27,6 +27,7 @@ import pwd
 import re
 import selectors
 import shlex
+import signal
 import socket
 import sqlite3
 import stat
@@ -573,6 +574,89 @@ def _git_ssh_cmd() -> str:
     if key:
         args += ["-i", key, "-o", "IdentitiesOnly=yes"]
     return shlex.join(args)
+
+
+def _read_repository_refs(repository: str) -> bytes:
+    env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd(), "GIT_TERMINAL_PROMPT": "0",
+           "GIT_ALLOW_PROTOCOL": "https:ssh"}
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        env.pop(key, None)
+    command = ["git", "ls-remote", "--symref", "--", repository, "HEAD", "refs/heads/*"]
+    deadline = time.monotonic() + 10
+    output = bytearray()
+    with subprocess.Popen(command, cwd="/", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    if not selector.select(max(0, deadline - time.monotonic())):
+                        raise TimeoutError("Git reference lookup timed out")
+                    chunk = os.read(process.stdout.fileno(), 8192)
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    if len(output) > 256 * 1024:
+                        raise ValueError("Git reference list exceeds the limit")
+            if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                raise ValueError("Git reference lookup failed")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+    return bytes(output)
+
+
+def _wizard_git_result(repository: str) -> dict:
+    ssh = repository.startswith(("ssh://", "git@"))
+    if not (ssh or repository.startswith("https://")):
+        return {"state": "failed"}
+    key = os.environ.get("PXE_GIT_SSH_KEY", "").strip()
+    if ssh and key and not os.path.isfile(key):
+        return {"state": "ssh_unavailable"}
+    try:
+        output = _read_repository_refs(repository)
+    except FileNotFoundError:
+        return {"state": "git_unavailable"}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"state": "failed"}
+    branches = set()
+    default_branch = None
+    for line in output.splitlines():
+        value, _, ref = line.partition(b"\t")
+        prefix = b"refs/heads/"
+        if ref == b"HEAD" and value.startswith(b"ref: " + prefix):
+            default_branch = value.removeprefix(b"ref: " + prefix).decode("ascii", errors="replace")
+        if ref.startswith(prefix) and re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", value):
+            branch = ref.removeprefix(prefix)
+            if len(branch) <= 255 and re.fullmatch(rb"[A-Za-z0-9][A-Za-z0-9_./-]*", branch):
+                branches.add(branch.decode("ascii"))
+    if len(branches) > 512:
+        return {"state": "failed"}
+    return {"state": "ready", "branches": sorted(branches), "default_branch": default_branch}
+
+
+def process_wizard_git_probe() -> None:
+    key = "rust_wizard_git_probe"
+    with db_connect() as db:
+        row = db.execute("""
+            SELECT value FROM settings WHERE key=? AND updated_at >= datetime('now', '-5 minutes')
+            AND NOT EXISTS (SELECT 1 FROM settings WHERE key='wizard_completed' AND value='1')
+        """, (key,)).fetchone()
+        if row is None:
+            return
+        original = row["value"]
+        probe = json.loads(original)
+        if probe["state"] != "pending":
+            return
+        claimed = json.dumps({**probe, "state": "running"})
+        if db.execute("UPDATE settings SET value=? WHERE key=? AND value=?", (claimed, key, original)).rowcount != 1:
+            return
+    result = json.dumps({**probe, **_wizard_git_result(probe["repository"])})
+    with db_connect() as db:
+        db.execute("UPDATE settings SET value=? WHERE key=? AND value=?", (result, key, claimed))
 
 
 def _run_git(cmd, cwd: str, env: dict | None = None, log_lines: list[str] | None = None):
@@ -3458,6 +3542,8 @@ def main() -> None:
                 time.sleep(POLL_INTERVAL)
                 continue
             database_wait_reason = None
+            if os.environ.get("PXE_RUST_GUIDED") == "1":
+                process_wizard_git_probe()
             if time.monotonic() - last_ansible_runtime_check >= 60:
                 last_ansible_runtime_check = time.monotonic()
                 publish_ansible_runtime_status()

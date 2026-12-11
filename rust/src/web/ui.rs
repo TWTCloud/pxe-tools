@@ -20,6 +20,7 @@ static STYLE_VERSION: LazyLock<String> =
 const NAVIGATION_SCRIPT: &str = include_str!("ui/navigation.js");
 const CONSOLE_REQUEST: &str = include_str!("ui/console-request.js");
 const ISO_STORAGE_BROWSER: &str = include_str!("ui/iso-storage-browser.js");
+const WIZARD_GIT: &str = include_str!("ui/wizard-git.js");
 const TOKEN_EXPIRY_SCRIPT: &str = include_str!("ui/token-expiry.js");
 const NETWORK_FORM_SCRIPT: &str = include_str!("ui/network-form.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
@@ -38,7 +39,7 @@ static CONSOLE_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
 });
 static OPTIONS_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(
-        format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{ISO_STORAGE_BROWSER}"),
+        format!("{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{ISO_STORAGE_BROWSER}\n{WIZARD_GIT}"),
         true,
     )
 });

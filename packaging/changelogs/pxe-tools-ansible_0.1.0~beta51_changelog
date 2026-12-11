@@ -1,0 +1,249 @@
+pxe-tools-ansible (0.1.0~beta51) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta51.
+
+ -- PXE Tools <security@pxetools.com>  Fri, 11 Dec 2026 22:34:09 +0100
+
+pxe-tools-ansible (0.1.0~beta50) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta50.
+
+ -- PXE Tools <security@pxetools.com>  Fri, 11 Dec 2026 20:11:56 +0100
+
+pxe-tools-ansible (0.1.0~beta49) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta49.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 02 Dec 2026 12:20:37 +0100
+
+pxe-tools-ansible (0.1.0~beta48) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta48.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 02 Dec 2026 11:37:40 +0100
+
+pxe-tools-ansible (0.1.0~beta47) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta47.
+
+ -- PXE Tools <security@pxetools.com>  Tue, 01 Dec 2026 12:33:28 +0100
+
+pxe-tools-ansible (0.1.0~beta46) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta46.
+
+ -- PXE Tools <security@pxetools.com>  Tue, 01 Dec 2026 06:30:10 +0100
+
+pxe-tools-ansible (0.1.0~beta45) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta45.
+
+ -- PXE Tools <security@pxetools.com>  Tue, 01 Dec 2026 05:02:55 +0100
+
+pxe-tools-ansible (0.1.0~beta44) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta44.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 30 Nov 2026 08:57:43 +0100
+
+pxe-tools-ansible (0.1.0~beta43) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta43.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 30 Nov 2026 05:38:51 +0100
+
+pxe-tools-ansible (0.1.0~beta42) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta42.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 23:55:04 +0100
+
+pxe-tools-ansible (0.1.0~beta41) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta41.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 14:09:42 +0100
+
+pxe-tools-ansible (0.1.0~beta40) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta40.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 13:48:04 +0100
+
+pxe-tools-ansible (0.1.0~beta39) stable; urgency=medium
+
+  * Mettre à niveau le module facultatif avec le socle PXE Tools bêta 39.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 09:19:44 +0100
+
+pxe-tools-ansible (0.1.0~beta38) stable; urgency=medium
+
+  * Mettre à niveau le module facultatif avec le socle PXE Tools bêta 38.
+  * Permettre l’installation du module depuis la console des mises à jour APT.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 08:17:11 +0100
+
+pxe-tools-ansible (0.1.0~beta37) stable; urgency=medium
+
+  * Afficher les playbooks autorisés par le profil Git dans le configurateur Debian.
+  * Choisir un playbook et ses variables pour une installation donnée.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 00:00:00 +0100
+
+pxe-tools-ansible (0.1.0~beta36) stable; urgency=medium
+
+  * Mettre à niveau le module facultatif avec le socle PXE Tools bêta 36.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 00:00:00 +0100
+
+pxe-tools-ansible (0.1.0~beta35) stable; urgency=medium
+
+  * Mettre à niveau le module facultatif avec le socle PXE Tools bêta 35.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 00:00:00 +0100
+
+pxe-tools-ansible (0.1.0~beta34) stable; urgency=medium
+
+  * Synchroniser le module facultatif avec le socle bêta 34.
+  * Utiliser le playbook référencé par le modèle Debian lors du provisionnement.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta33) stable; urgency=medium
+
+  * Synchroniser la version du module facultatif avec le socle bêta 33.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta32) stable; urgency=medium
+
+  * Synchroniser la version du module facultatif avec le socle bêta 32.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta31) stable; urgency=medium
+
+  * Synchroniser la version du module facultatif avec le socle bêta 31.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta30) stable; urgency=medium
+
+  * Synchroniser la version du module facultatif avec le socle bêta 30.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta29) stable; urgency=medium
+
+  * Synchroniser la version du module facultatif avec le socle bêta 29.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta28) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta28.
+
+ -- PXE Tools <security@pxetools.com>  Fri, 27 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta27) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta27.
+
+ -- PXE Tools <security@pxetools.com>  Fri, 27 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta26) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta26.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta25) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta25.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta24) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta24.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta23) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta23.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta22) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta22.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta21) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta21.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta20) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta20.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta19) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta19.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta18) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta18.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta17) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta17.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta16) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta16.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta15) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta15.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta14) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta14.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta13) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle Rust amd64 et arm64.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools-ansible (0.1.0~beta12) stable; urgency=medium
+
+  * Distribuer le module Ansible facultatif pour les serveurs amd64 et arm64.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 23 Nov 2026 07:59:30 +0000
+
+pxe-tools-ansible (0.1.0~beta11) stable; urgency=medium
+
+  * Lancer Ansible après confirmation du premier démarrage du système installé.
+  * Utiliser le compte technique configuré pour les nouvelles installations Debian.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 23 Nov 2026 05:54:08 +0000

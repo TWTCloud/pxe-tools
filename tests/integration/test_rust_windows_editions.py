@@ -3,6 +3,7 @@
 """Exercise the Windows and Linux installer menus in an isolated network namespace."""
 import base64
 from ctypes import CDLL, c_char_p
+import gzip
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +19,7 @@ import tempfile
 from threading import Thread
 import time
 import tomllib
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -1154,6 +1155,111 @@ def verify_authentik_access(binary, config, secure, origin, env):
     print('Verified trusted SSO transition from legacy access to explicit administrator and viewer accounts.')
 
 
+def verify_git_options(root, secure, admin, database):
+    endpoint = '/init/options'
+    bare = root/'branches.git'
+    empty = root/'empty.git'
+    for path in (bare, empty):
+        subprocess.run(['git', 'init', '--bare', '--initial-branch=stable', path], capture_output=True, check=True)
+    git = ['git', '--git-dir', bare]
+    tree = subprocess.check_output([*git, 'mktree'], input=b'').decode().strip()
+    commit = subprocess.check_output(
+        [*git, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit-tree', tree, '-m', 'Fixture'],
+    ).decode().strip()
+    for branch in ('stable', 'release/next'):
+        subprocess.run([*git, 'update-ref', f'refs/heads/{branch}', commit], check=True)
+
+    class GitHTTP(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def serve_git(self):
+            route = urlsplit(self.path)
+            size = int(self.headers.get('Content-Length', '0'))
+            payload = self.rfile.read(size) if size else b''
+            response = subprocess.run(['git', 'http-backend'], input=payload, capture_output=True, check=True, env={
+                **os.environ, 'GIT_PROJECT_ROOT': str(root), 'GIT_HTTP_EXPORT_ALL': '1',
+                'PATH_INFO': route.path, 'QUERY_STRING': route.query, 'REQUEST_METHOD': self.command,
+                'CONTENT_TYPE': self.headers.get('Content-Type', ''), 'CONTENT_LENGTH': str(size),
+                'HTTP_GIT_PROTOCOL': self.headers.get('Git-Protocol', ''),
+            }).stdout
+            header, data = response.split(b'\r\n\r\n', 1)
+            fields = dict(line.decode().split(': ', 1) for line in header.split(b'\r\n'))
+            self.send_response(int(fields.pop('Status', '200').split()[0]))
+            fields['Content-Length'] = str(len(data))
+            for name, value in fields.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = serve_git
+        do_POST = serve_git
+
+    def api(action, repo, identifier=None):
+        form = {'git_probe_action': action, 'repo_url': repo}
+        if identifier is not None:
+            form['git_probe'] = identifier
+        code, _, body = request(endpoint, **secure, headers=admin, form=form)
+        return code, json.loads(body)
+
+    git_env = {**os.environ, 'PXE_DB_PATH': str(database), 'PYTHONPATH': str(ROOT/'app'),
+               'GIT_SSL_CAINFO': str(root/'cert.pem'), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
+               'NO_PROXY': LAN, 'no_proxy': LAN}
+
+    def run_worker(**overrides):
+        subprocess.run([sys.executable, '-B', '-c', 'from worker import process_wizard_git_probe; process_wizard_git_probe()'],
+                       env={**git_env, **overrides}, check=True, timeout=15)
+
+    cert = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    cert.load_cert_chain(root/'cert.pem', root/'key.pem')
+    with ThreadingHTTPServer((LAN, 0), GitHTTP) as server:
+        server.socket = cert.wrap_socket(server.socket, server_side=True)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f'https://{LAN}:{server.server_port}'
+            repository = base+'/branches.git'
+            form = {'git_probe_action': 'check', 'repo_url': repository}
+            assert request(endpoint, **secure, form=form)[0] == 403
+            assert request(endpoint, **secure, headers={**admin, 'Origin': 'https://other.invalid'}, form=form)[0] == 403
+            anonymous = {'Origin': admin['Origin'], 'Content-Type': 'application/x-www-form-urlencoded'}
+            assert request(endpoint, **secure, headers=anonymous, form=form)[0] == 401
+            assert api('check', repository.replace('https://', 'http://'))[0] == 422
+            status, pending = api('check', repository)
+            assert status == 200 and pending['state'] == 'pending' and not pending['branches']
+            git_http = subprocess.run(['git', 'ls-remote', '--symref', '--', repository, 'HEAD', 'refs/heads/*'],
+                                      env=git_env, capture_output=True, timeout=10)
+            assert git_http.returncode == 0, git_http.stderr.decode(errors='replace')
+            run_worker()
+            status, result = api('status', repository, pending['id'])
+            assert status == 200 and result['state'] == 'ready', (status, result.get('state'), result.get('message'))
+            assert result['branches'] == ['release/next', 'stable'] and result['default_branch'] == 'stable'
+            choices = {'git': 'on', 'repo_url': repository, 'git_probe': result['id']}
+            assert request(endpoint, **secure, headers=admin, form={**choices, 'repo_branch': 'missing'})[0] == 422
+            assert request(endpoint, **secure, headers=admin, form={**choices, 'repo_branch': 'release/next'})[:2] == (303, '/init/done')
+            page = request(endpoint, **secure, headers=admin)[2]
+            assert b'<option value="release/next" selected>release/next</option>' in page
+            print('Onboarding Git rendered fixture:', base64.b64encode(gzip.compress(page)).decode())
+            empty_repo = base+'/empty.git'
+            _, new = api('check', empty_repo)
+            assert api('status', repository, result['id'])[0] == 409
+            assert request(endpoint, **secure, headers=admin, form={**choices, 'repo_branch': 'stable'})[0] == 422
+            run_worker()
+            _, result = api('status', empty_repo, new['id'])
+            assert result['state'] == 'ready' and result['branches'] == []
+            _, pending = api('check', repository)
+            run_worker(PATH=str(root/'no-git'))
+            assert api('status', repository, pending['id'])[1]['state'] == 'git_unavailable'
+            ssh_repo = 'git@example.invalid:repo.git'
+            _, pending = api('check', ssh_repo)
+            run_worker(PXE_GIT_SSH_KEY=str(root/'missing-key'))
+            assert api('status', ssh_repo, pending['id'])[1]['state'] == 'ssh_unavailable'
+        finally:
+            server.shutdown()
+            thread.join()
+    print('Verified authenticated Git branch discovery over TLS, Git defaults, missing access, and stale requests.')
+
+
 def check_lan(binary, root, tls, env):
     runtime = root/'lan'
     runtime.mkdir(mode=0o700)
@@ -1302,7 +1408,10 @@ def check_lan(binary, root, tls, env):
             assert b'name="ansible"' not in options and 'Préparez l’environnement Ansible'.encode() in options
             assert request('/init/images', **secure, headers=admin)[:2] == (302, '/init/options')
             assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
+            verify_git_options(root, secure, admin, runtime/'install.sqlite')
             assert request('/init/options', **secure, form={}, headers=admin)[0] == 303
+            with sqlite3.connect(runtime/'install.sqlite') as db:
+                assert db.execute("SELECT 1 FROM settings WHERE key='rust_wizard_git_probe'").fetchone() is None
             _, pending_media = wizard_page('/init/done', 'Validation', headers=admin)
             assert b'name="confirmation" value="yes"' in pending_media
             assert "en arrière-plan".encode() in pending_media
