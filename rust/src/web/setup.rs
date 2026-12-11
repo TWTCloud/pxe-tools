@@ -77,6 +77,21 @@ impl Wizard {
         }
     }
 
+    pub(super) async fn resume_before_login(
+        &self,
+        config: &Path,
+        headers: &HeaderMap,
+    ) -> Option<Reply> {
+        let next = match read_stage(config).await? {
+            Stage::Database | Stage::Admin if self.authorized(headers) => "/init/admin",
+            Stage::Database => "/init/welcome",
+            Stage::Admin => "/init/code",
+            Stage::Resetting | Stage::ResetFailed => "/init",
+            Stage::Closed => return None,
+        };
+        Some(redirect(StatusCode::FOUND, next))
+    }
+
     pub(super) async fn page(
         &self,
         path: &str,

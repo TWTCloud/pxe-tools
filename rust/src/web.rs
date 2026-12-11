@@ -1085,6 +1085,16 @@ async fn dispatch(
             )
             .await;
     }
+    let onboarding_route = onboarding::is_route(path);
+    if secure && readable && setup_allowed && onboarding_route {
+        if let Some(reply) = site
+            .setup
+            .resume_before_login(&site.database, &parts.headers)
+            .await
+        {
+            return reply;
+        }
+    }
     if secure
         && readable
         && path == "/init/network"
@@ -1093,7 +1103,7 @@ async fn dispatch(
     {
         return setup::redirect(StatusCode::FOUND, "/settings/network");
     }
-    if onboarding::is_route(path) {
+    if onboarding_route {
         if !secure || !setup_allowed {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }

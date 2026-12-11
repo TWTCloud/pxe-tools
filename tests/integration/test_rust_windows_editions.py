@@ -223,9 +223,12 @@ def check_catalog_selection(database, tls, auth, form_headers):
         assert db.execute("""SELECT distro,version_full,arch FROM os_images WHERE status='pending'
                              AND version_full IN ('13.99','45') ORDER BY distro,arch""").fetchall() == choices
     page = request(catalogue, tls=tls, headers=auth)[2]
-    assert 'Ajoutée'.encode() in page
+    for version, count in (('13.99', 2), ('45', 1)):
+        row = re.search(rb'<tr><th scope="row" class="catalog-version">'
+                        + re.escape(version.encode()) + rb'(?: |<).*?</tr>', page, re.S)
+        assert row and row[0].count('Téléchargement en cours'.encode()) == count
     for identifier in ids:
-        assert f'type="checkbox" name="image" value="{identifier}"'.encode() not in page
+        assert f'type="checkbox" form="catalog-selection" name="image" value="{identifier}"'.encode() not in page
 
 
 def check_model_systems(database, tls, auth, form_headers):
@@ -942,7 +945,8 @@ def verify_access(secure, private, admin, database):
     assert request('/admin/', **secure, headers=observer)[:2] == (302, '/admin/inventaire')
     visible = request('/admin/inventaire', **secure, headers=observer)
     assert visible[0] == 200 and personal.encode() in visible[2] and users.encode() not in visible[2]
-    assert b'class="profile-name">observer<' in visible[2] and b'action="/logout"' in visible[2]
+    assert re.search(rb'<span class="profile-name"[^>]*>observer</span>', visible[2])
+    assert b'action="/logout"' in visible[2]
     assert request(profile, **secure)[0] == 401
     identity = request(profile, **secure, headers=observer)
     assert identity[0] == 200 and b'<h1>Mon profil</h1>' in identity[2] and b'name="current"' in identity[2]
@@ -1178,6 +1182,18 @@ def check_lan(binary, root, tls, env):
             assert request('/', **private, headers={'Host': 'other.invalid'})[:2] == (302, origin+'/admin/')
             assert request('/admin/', **secure)[:2] == (302, '/init/welcome')
             assert request('/init/welcome', host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            onboarding_paths = (
+                '/init/network', '/init/options', '/init/images', '/init/done', '/init/complete',
+                '/init/network?from=settings',
+            )
+            stale = {'Cookie': '__Host-pxe-session=' + '0'*32}
+            for path in onboarding_paths:
+                assert request(path, **secure)[:2] == (302, '/init/welcome')
+                assert request(path, **secure, headers=stale)[:2] == (302, '/init/welcome')
+            assert request('/init/network', **secure, method='HEAD')[:2] == (302, '/init/welcome')
+            assert request('/init/network', host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            assert request('/init/network', **private)[0] == 404
+            assert request('/admin/inventaire', **secure)[0] == 401
 
             def wizard_page(path, phase, *, headers=None, form=None, expected=200):
                 status, content_type, document = request(
@@ -1225,13 +1241,36 @@ def check_lan(binary, root, tls, env):
             assert b'Code de configuration invalide' in invalid_code and b'b'*48 not in invalid_code
             assert request('/init/admin', **secure, form={'code':'a'*48},
                            headers={**headers, 'Origin':'https://other.invalid'})[0] == 403
+            assert request('/init/network', **secure, headers=headers, form={'role':'console'})[0] == 401
+            status, grant, _ = request('/init/code', **secure, headers=headers, form={'code':'a'*48},
+                                       response_header='Set-Cookie')
+            assert status == 303 and grant
+            setup_headers = {**headers, 'Cookie': grant.partition(';')[0]}
+            assert not config.exists()
+            for path in onboarding_paths:
+                assert request(path, **secure, headers=setup_headers)[:2] == (302, '/init/admin')
+            assert request('/init/db', **secure, headers=headers,
+                           form={'code':'a'*48})[:2] == (303, '/init/admin')
+            assert request('/init/network', **secure, headers=stale)[:2] == (302, '/init/code')
+            assert request('/init/network', **secure, headers=setup_headers)[:2] == (302, '/init/admin')
             credentials = {'username':'lan-admin', 'password':'fixture-lan-password'}
-            assert request('/init/admin', **secure, headers=headers,
-                           form={**credentials,'password_confirm': credentials['password'],'code':'a'*48})[:2] == (303,'/admin/inventaire')
+            assert request('/init/admin', **secure, headers=setup_headers,
+                           form={**credentials, 'password_confirm': credentials['password']})[:2] == (303, '/login')
+            login = '/login?next=%2Finit%2Fnetwork'
+            assert request('/init/network', **secure)[:2] == (302, login)
+            assert request('/init/network', **secure, headers=stale)[:2] == (302, login)
+            assert request('/init/network?from=settings', **secure)[:2] == (302, '/settings/network')
             assert request('/login', **secure, headers=headers, form=credentials)[0] == 303
             authorization = base64.b64encode(b'lan-admin:fixture-lan-password').decode()
             admin = {'Authorization': 'Basic ' + authorization, **headers}
+            original_config = config.read_bytes()
+            try:
+                config.write_text('{')
+                assert request('/init/network', **secure, headers=admin) == (503, None, b'Console unavailable\n')
+            finally:
+                config.write_bytes(original_config)
             _, network_page = wizard_page('/init/network', 'Réseau', headers=admin)
+            print('Verified onboarding redirects, session boundaries and an unavailable configuration.')
             assert b'name="role" value="proxy" checked' in network_page
             assert b'Ajouter PXE au DHCP existant' in network_page
             assert b'Votre DHCP continue' in network_page
@@ -1259,7 +1298,8 @@ def check_lan(binary, root, tls, env):
             assert b'<details open><summary>Saisir les' in manual_network
             _, options = wizard_page('/init/options', 'Options', headers=admin)
             assert 'Stockage des ISO'.encode() in options
-            assert b'name="ansible"' in options and b'name="git"' in options
+            assert b'name="git"' in options
+            assert b'name="ansible"' not in options and 'Préparez l’environnement Ansible'.encode() in options
             assert request('/init/images', **secure, headers=admin)[:2] == (302, '/init/options')
             assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
             assert request('/init/options', **secure, form={}, headers=admin)[0] == 303
@@ -1312,6 +1352,10 @@ def check_lan(binary, root, tls, env):
 
 def verify_restored_console(secure, private, admin, database, plan, http_root):
     network = '/settings/network'
+    media = http_root/'netboot'/'debian'/'12.14.0'/'amd64'
+    media.mkdir(parents=True, exist_ok=True)
+    (media/'linux').write_bytes(b'test kernel')
+    (media/'initrd.gz').write_bytes(b'test initrd')
     image_status = request('/api/images-status', **secure, headers=admin)
     assert image_status[0] == 200
     assert b'data-state="pending"' in image_status[2] and b'data-state="downloaded"' in image_status[2]
@@ -1323,7 +1367,8 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
         db.execute("UPDATE os_images SET status='pending',progress_percent=0 WHERE distro='ubuntu'")
     images = request('/settings/images', **secure, headers=admin)[2]
     assert b'/console-assets/debian.svg' in images and b'/console-assets/ubuntu.svg' in images
-    assert b'/settings/images/media?kind=windows-iso' in images and b'Confirmer la suppression' in images
+    assert b'/settings/images/media?kind=windows-iso' in images
+    assert 'Dernière image de découverte et de secours'.encode() in images
     windows_media = request('/settings/images/media?kind=windows-iso', **secure, headers=admin)[2]
     assert b'<input name="kind" type="hidden" value="windows-iso">' in windows_media
     assert b'type="file" accept=".iso"' in windows_media and b'DVD RHEL' not in windows_media
@@ -1336,17 +1381,14 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     for section in (b'id="overview-networks"', b'id="overview-services"',
                     b'id="overview-activity"', b'id="overview-files"'):
         assert section in overview
-    with sqlite3.connect(database) as db:
-        db.execute("UPDATE os_images SET enabled=1,status='downloaded' WHERE distro='debian' AND version_full='12.14.0'")
-    media = http_root/'netboot'/'debian'/'12.14.0'/'amd64'
-    media.mkdir(parents=True, exist_ok=True)
-    (media/'linux').write_bytes(b'test kernel')
-    (media/'initrd.gz').write_bytes(b'test initrd')
     overview = request('/overview', **secure, headers=admin)[2]
     assert b'1 disponible' in overview and b'Debian 12.14.0' in overview
     (media/'initrd.gz').unlink()
     overview = request('/overview', **secure, headers=admin)[2]
     assert b'0 disponibles' in overview and 'Fichiers absents ou illisibles'.encode() in overview
+    damaged = request('/settings/images', **secure, headers=admin)[2]
+    assert b'<dialog class="image-delete-dialog"' in damaged
+    assert b'name="_method" value="DELETE"' in damaged
     network_page = request(network, **secure, headers=admin)[2]
     assert b'name="dhcp_proxy_cidr"' in network_page
     assert b'name="role" value="console" checked' in network_page
