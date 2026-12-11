@@ -1178,6 +1178,18 @@ def check_lan(binary, root, tls, env):
             assert request('/', **private, headers={'Host': 'other.invalid'})[:2] == (302, origin+'/admin/')
             assert request('/admin/', **secure)[:2] == (302, '/init/welcome')
             assert request('/init/welcome', host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            onboarding_paths = (
+                '/init/network', '/init/options', '/init/images', '/init/done', '/init/complete',
+                '/init/network?from=settings',
+            )
+            stale = {'Cookie': '__Host-pxe-session=' + '0'*32}
+            for path in onboarding_paths:
+                assert request(path, **secure)[:2] == (302, '/init/welcome')
+                assert request(path, **secure, headers=stale)[:2] == (302, '/init/welcome')
+            assert request('/init/network', **secure, method='HEAD')[:2] == (302, '/init/welcome')
+            assert request('/init/network', host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            assert request('/init/network', **private)[0] == 404
+            assert request('/admin/inventaire', **secure)[0] == 401
 
             def wizard_page(path, phase, *, headers=None, form=None, expected=200):
                 status, content_type, document = request(
@@ -1225,12 +1237,34 @@ def check_lan(binary, root, tls, env):
             assert b'Code de configuration invalide' in invalid_code and b'b'*48 not in invalid_code
             assert request('/init/admin', **secure, form={'code':'a'*48},
                            headers={**headers, 'Origin':'https://other.invalid'})[0] == 403
+            assert request('/init/network', **secure, headers=headers, form={'role':'console'})[0] == 401
+            status, grant, _ = request('/init/code', **secure, headers=headers, form={'code':'a'*48},
+                                       response_header='Set-Cookie')
+            assert status == 303 and grant
+            setup_headers = {**headers, 'Cookie': grant.partition(';')[0]}
+            assert not config.exists()
+            for path in onboarding_paths:
+                assert request(path, **secure, headers=setup_headers)[:2] == (302, '/init/admin')
+            assert request('/init/db', **secure, headers=headers,
+                           form={'code':'a'*48})[:2] == (303, '/init/admin')
+            assert request('/init/network', **secure, headers=stale)[:2] == (302, '/init/code')
+            assert request('/init/network', **secure, headers=setup_headers)[:2] == (302, '/init/admin')
             credentials = {'username':'lan-admin', 'password':'fixture-lan-password'}
-            assert request('/init/admin', **secure, headers=headers,
-                           form={**credentials,'password_confirm': credentials['password'],'code':'a'*48})[:2] == (303,'/admin/inventaire')
+            assert request('/init/admin', **secure, headers=setup_headers,
+                           form={**credentials, 'password_confirm': credentials['password']})[:2] == (303, '/login')
+            login = '/login?next=%2Finit%2Fnetwork'
+            assert request('/init/network', **secure)[:2] == (302, login)
+            assert request('/init/network', **secure, headers=stale)[:2] == (302, login)
+            assert request('/init/network?from=settings', **secure)[:2] == (302, '/settings/network')
             assert request('/login', **secure, headers=headers, form=credentials)[0] == 303
             authorization = base64.b64encode(b'lan-admin:fixture-lan-password').decode()
             admin = {'Authorization': 'Basic ' + authorization, **headers}
+            original_config = config.read_bytes()
+            try:
+                config.write_text('{')
+                assert request('/init/network', **secure, headers=admin) == (503, None, b'Console unavailable\n')
+            finally:
+                config.write_bytes(original_config)
             _, network_page = wizard_page('/init/network', 'Réseau', headers=admin)
             assert b'name="role" value="proxy" checked' in network_page
             assert b'Ajouter PXE au DHCP existant' in network_page

@@ -307,7 +307,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     def request(path, **kwargs):
         return client.request(path, authorization=authorization, **kwargs)
 
-    assert client.request('/init/network')[0] == 401
+    assert client.request('/init/network')[:2] == (302, '/login?next=%2Finit%2Fnetwork')
     assert client.request('/init/network', secure=False)[0] == 404
     assert request('/init/network')[0] == 200
     assert request('/init/done')[:2] == (302, '/init/network')
