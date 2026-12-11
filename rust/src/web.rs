@@ -39,7 +39,10 @@ mod winpe;
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
-pub(crate) use onboarding::{activate_initial_network, finish_pxe_address, queue_initial_activation, refresh_pxe_address, ACTIVATE_PXE};
+pub(crate) use onboarding::{
+    activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
+    refresh_pxe_address, ACTIVATE_PXE,
+};
 pub(crate) use setup::adopt_existing_database;
 
 use crate::{configured_database, handle_request, monitoring, setting, PxeRequest, Routes};

@@ -3624,6 +3624,8 @@ def rust_worker_step(step: str, config: str, database: str = "", identifier: str
     DB_PATH = selected
     if step == "startup" and not identifier:
         bootstrap_ansible_workspace()
+    elif step == "onboarding-git" and not identifier:
+        process_wizard_git_probe()
     elif step == "runtime" and not identifier:
         publish_ansible_runtime_status()
     elif step == "job":
