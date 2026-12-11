@@ -78,7 +78,8 @@ et les fichiers persistants. [Guide de sauvegarde et de restauration](docs/backu
 
 ## Versions et sources
 
-- [Version bêta applicative v0.1.0-beta49](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta49) avec notes de version, paquets APT, empreintes et offres de sources Docker par architecture.
+- [Bêta APT v0.1.0-beta50](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta50) avec notes de version, paquets et empreintes.
+- [Offres de sources Docker pour v0.1.0-beta49](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta49) pour les images publiées.
 - [GitHub Container Registry](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools) avec les images publiées.
 - [Sources et matériaux de reliage des utilitaires embarqués](https://github.com/TWTCloud/pxe-tools/releases/tag/sources-2026-11-12) pour les outils statiques inclus dans les distributions.
 
