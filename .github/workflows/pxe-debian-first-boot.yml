@@ -23,20 +23,29 @@ on:
         type: choice
         options: ['1', '5', '1-lvm']
         default: '1'
+      partman_fixture_binary:
+        description: Build only the pinned Partman amd64 test binary on its PR branch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 jobs:
   hyperv-fixture-binary:
     if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.ref != 'codex/debian-partman-refus-debconf' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.label.name == 'ci:hyperv-fixture-binary' || github.event.label.name == 'ci:linux-pxe-media')
+      (github.event_name == 'workflow_dispatch' && inputs.partman_fixture_binary &&
+       github.repository == 'TWTCloud/pxe-tools' &&
+       github.ref == 'refs/heads/codex/debian-partman-refus-debconf') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.ref != 'codex/debian-partman-refus-debconf' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.label.name == 'ci:hyperv-fixture-binary' || github.event.label.name == 'ci:linux-pxe-media'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      PXE_SOURCE: ${{ github.event.pull_request.head.sha }}
+      PXE_SOURCE: >-
+        ${{ github.event_name == 'workflow_dispatch' && '870d61a28420bc2d6fa4067d22613a1d624f67ee'
+            || github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -55,7 +64,27 @@ jobs:
           cd "$fixture"
           sha256sum pxe-tools-rust > SHA256SUMS
           printf '%s\n' "$PXE_SOURCE" > source-commit.txt
+      - name: Record the Partman binary provenance
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/pxe-hyperv-fixture"
+          manifest="$fixture/PROVENANCE.txt"
+          {
+            printf 'repository=%s\nworkflow_run=%s\nworkflow_sha=%s\nsource_commit=%s\n' \
+              "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$PXE_SOURCE"
+            printf 'package_version=%s\n' "$(cat packaging/ci/release-version.txt)"
+            sed -n '/^version = /{p;q;}' rust/Cargo.toml
+            rustc +1.96.0 --version --verbose
+            sha256sum rust/Cargo.lock
+            LC_ALL=C readelf --file-header "$fixture/pxe-tools-rust"
+            LC_ALL=C readelf --version-info "$fixture/pxe-tools-rust"
+          } > "$manifest"
+          cd "$fixture"
+          sha256sum --check SHA256SUMS
       - name: Verify media preparation and installer menus in an isolated network namespace
+        if: github.event_name == 'pull_request'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends p7zip-full genisoimage
@@ -94,7 +123,7 @@ jobs:
           expected=$(stat --format=%s "$prepared/source.iso" "$prepared/linux" "$prepared/initrd.gz" | awk '{size += $1} END {printf "%.0f\n",size}')
           test "$(sqlite3 "$fixture/db.sqlite" 'SELECT status || char(32) || size_bytes FROM os_images WHERE id=1')" = "downloaded $expected"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event.label.name == 'ci:hyperv-fixture-binary'
+        if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'ci:hyperv-fixture-binary'
         with:
           name: pxe-hyperv-rust-amd64
           path: ${{ runner.temp }}/pxe-hyperv-fixture/
@@ -103,7 +132,7 @@ jobs:
 
   first-boot:
     if: >-
-      (github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' && !inputs.partman_fixture_binary &&
        github.ref != 'refs/heads/codex/debian-partman-refus-debconf') ||
       (github.event.pull_request.head.ref != 'codex/debian-partman-refus-debconf' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
