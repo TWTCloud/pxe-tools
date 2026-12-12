@@ -90,9 +90,9 @@ impl Probe {
                 (Some(ProfileState::Invalid), _) => "Aucun profil PXE valide trouvé. Vérifiez le manifeste ou indiquez son chemin dans les options avancées.",
                 _ => "La vérification des profils PXE a échoué. Vérifiez à nouveau le dépôt.",
             },
-            State::Failed => "Connexion impossible. Vérifiez l’URL et l’accès Git sur le serveur, puis réessayez.",
+            State::Failed => "PXE Tools n’a pas pu lire le dépôt. Vérifiez son adresse. S’il est privé, suivez les étapes pour donner accès au serveur.",
             State::GitUnavailable => "Git est indisponible sur le serveur. Installez Git, ou décochez la synchronisation pour continuer.",
-            State::SshUnavailable => "La clé SSH Git configurée est introuvable. Préparez l’accès SSH sur le serveur, ou décochez la synchronisation pour continuer.",
+            State::SshUnavailable => "Le serveur ne trouve pas la clé SSH configurée pour Git. Suivez le guide de préparation de la clé, puis réessayez.",
         };
         plain.to_owned()
     }
