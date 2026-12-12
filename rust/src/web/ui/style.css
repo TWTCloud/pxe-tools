@@ -1619,7 +1619,10 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .iso-storage-chooser input { width: 100%; }
 [data-iso-storage-open][hidden], .iso-storage-dialog [hidden] { display: none; }
 .iso-storage-defaults code { overflow-wrap: anywhere; }
-.iso-storage-defaults .wizard-summary { margin-block: var(--space-2) 0; }
+.iso-storage-defaults dl { margin: var(--space-2) 0 0; }
+.iso-storage-defaults dt { font-weight: 600; }
+.iso-storage-defaults dd { margin: 0; }
+.iso-storage-defaults dd + dt { margin-block-start: var(--space-2); }
 .iso-storage-dialog { width: min(36rem, calc(100% - var(--space-5))); }
 .iso-storage-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .iso-browser-header { border-block-end: 1px solid var(--line); }

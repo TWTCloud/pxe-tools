@@ -935,7 +935,7 @@ pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Re
         folder = icon("M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
     )?;
     html.push_str(r#"<div class="iso-storage-defaults"><strong>Chemins par défaut</strong>
-<dl class="wizard-summary"><dt>Fichiers à importer</dt><dd><code>"#);
+<dl><dt>Fichiers à importer</dt><dd><code>"#);
     escape(html, &iso_storage::inbox("").to_string_lossy());
     html.push_str("</code></dd><dt>Téléchargements temporaires des ISO</dt><dd><code>/var/tmp</code> (Debian et Ubuntu). Pour les autres médias, sous <code>");
     escape(html, &iso_storage::http_root().to_string_lossy());

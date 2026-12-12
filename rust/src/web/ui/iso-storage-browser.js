@@ -102,6 +102,7 @@ document.addEventListener('DOMContentLoaded', () => {
     showPreparation = true;
     preparation.open = true;
     dialog.close();
+    preparation.querySelector('summary').focus();
   });
   dialog.querySelector('[data-iso-storage-cancel]').addEventListener('click', () => dialog.close());
   choose.addEventListener('click', () => {
@@ -109,11 +110,7 @@ document.addEventListener('DOMContentLoaded', () => {
     dialog.close();
   });
   dialog.addEventListener('close', () => {
-    if (showPreparation) {
-      showPreparation = false;
-      preparation.querySelector('summary').focus();
-    } else {
-      trigger.focus({ preventScroll: true });
-    }
+    if (!showPreparation) trigger.focus({ preventScroll: true });
+    showPreparation = false;
   });
 }, { once: true });
