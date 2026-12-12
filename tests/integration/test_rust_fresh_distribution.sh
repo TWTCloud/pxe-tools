@@ -234,7 +234,7 @@ docker exec "$container" bash -ec '
         exit 1
     fi
     test "$(grep -o "name=\"code\"" <<< "$page" | wc -l)" -eq 1
-    [[ "$page" == *'id="setup-code" name="code" type="text" inputmode="numeric"'* ]]
+    [[ "$page" == *"id=\"setup-code\" name=\"code\" type=\"text\" inputmode=\"numeric\""* ]]
     [[ "$page" != *"name=\"username\""* && "$page" != *"$code"* ]]
     css=$(curl -kfsS --max-time 5 "$origin/console-assets/style.css")
     [[ "$css" == *".setup-command-row"* ]]
