@@ -315,12 +315,15 @@ docker exec "$container" bash -ec '
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 422
     printf "pxe-iso-storage-v1\n" > "$iso_volume/.pxe-iso-storage-v1"
     chmod 0644 "$iso_volume/.pxe-iso-storage-v1"
-    mkdir -m 0755 "$iso_volume/Images PXE" "$iso_volume/lecture-seule"
+    mkdir -m 0755 "$iso_volume/Images PXE"
     mkdir -m 0700 "$iso_volume/prive"
     mkdir -m 0775 "$iso_volume/partage"
-    printf "pxe-iso-storage-v1\n" > "$iso_volume/lecture-seule/.pxe-iso-storage-v1"
-    mount --bind "$iso_volume/lecture-seule" "$iso_volume/lecture-seule"
-    mount -o remount,bind,ro "$iso_volume/lecture-seule"
+    if [[ "$variant" == apt ]]; then
+        mkdir -m 0755 "$iso_volume/lecture-seule"
+        printf "pxe-iso-storage-v1\n" > "$iso_volume/lecture-seule/.pxe-iso-storage-v1"
+        mount --bind "$iso_volume/lecture-seule" "$iso_volume/lecture-seule"
+        mount -o remount,bind,ro "$iso_volume/lecture-seule"
+    fi
     ln -s /etc "$iso_volume/lien"
     iso_browser="$iso_settings/browse"
     test "$("${dns_client[@]}" "${status[@]}" "$iso_browser")" = 401
@@ -335,9 +338,10 @@ assert data[\"selectable\"] and data[\"parent\"] == \"/srv\", data
 assert entries[\"Images PXE\"][\"unavailable\"] is None, entries
 assert \"ouvrir ce dossier\" in entries[\"prive\"][\"unavailable\"], entries
 assert \"protégé en écriture\" in entries[\"partage\"][\"unavailable\"], entries
-assert \"lecture seule\" in entries[\"lecture-seule\"][\"note\"], entries
+if sys.argv[1] == \"apt\":
+    assert \"lecture seule\" in entries[\"lecture-seule\"][\"note\"], entries
 assert \"lien\" not in entries, entries
-" <<< "$iso_folders"
+" "$variant" <<< "$iso_folders"
     iso_child=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume/Images PXE" "$iso_browser")
     [[ "$iso_child" == *"\"selectable\":false"* && "$iso_child" == *"\"parent\":\"$iso_volume\""* ]]
     [[ "$iso_child" == *"fichier d’autorisation manque"* ]]
@@ -345,10 +349,12 @@ assert \"lien\" not in entries, entries
     printf "pxe-iso-storage-v1\n" > "$iso_volume/Images PXE/.pxe-iso-storage-v1"
     iso_child=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume/Images PXE" "$iso_browser")
     [[ "$iso_child" == *"\"selectable\":true"* ]]
-    read_only=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume/lecture-seule" "$iso_browser")
-    [[ "$read_only" == *"\"selectable\":false"* && "$read_only" == *"lecture seule"* ]]
-    test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume/lecture-seule" "$iso_settings")" = 422
-    umount "$iso_volume/lecture-seule"
+    if [[ "$variant" == apt ]]; then
+        read_only=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume/lecture-seule" "$iso_browser")
+        [[ "$read_only" == *"\"selectable\":false"* && "$read_only" == *"lecture seule"* ]]
+        test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume/lecture-seule" "$iso_settings")" = 422
+        umount "$iso_volume/lecture-seule"
+    fi
     for inaccessible in /etc "$iso_volume/lien" "$iso_volume/../../etc" "$iso_volume/prive" "$iso_volume/partage"; do
         test "$("${dns_client[@]}" "${status[@]}" --cookie "$fixture/session" --get --data-urlencode "path=$inaccessible" "$iso_browser")" = 404
     done
