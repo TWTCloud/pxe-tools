@@ -107,10 +107,10 @@ impl Options {
                 "Préparez l’environnement Ansible avant d’activer le module.",
             )));
         }
-        if iso_storage::validate(&self.directory).is_err() {
+        if iso_storage::validate_choice(&self.directory).is_err() {
             return Ok(Some((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Le dossier ISO est inaccessible ou son fichier d’autorisation est absent.",
+                "Vérifiez le montage en lecture-écriture, les droits du dossier et son fichier d’autorisation.",
             )));
         }
         if self.directory != iso_storage::configured(db)? && iso_storage::busy(db)? {

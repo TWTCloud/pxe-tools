@@ -867,29 +867,17 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
 <dt>Fichiers de démarrage PXE</dt><dd><code>"#,
     );
     escape(&mut html, &iso_storage::http_root().to_string_lossy());
-    html.push_str("</code></dd><dt>Import de fichiers locaux</dt><dd><code>");
-    escape(
-        &mut html,
-        &iso_storage::inbox(&configured).to_string_lossy(),
-    );
-    html.push_str("</code></dd><dt>Téléchargements temporaires</dt><dd>");
-    if configured.is_empty() {
-        html.push_str(
-            "<code>/var/tmp</code> pour Debian et Ubuntu, stockage HTTP pour les autres médias.",
-        );
-    } else {
-        html.push_str("<code>");
+    html.push_str("</code></dd>");
+    if !configured.is_empty() {
+        html.push_str("<dt>Import de fichiers locaux</dt><dd><code>");
+        escape(&mut html, &iso_storage::inbox(&configured).to_string_lossy());
+        html.push_str("</code></dd><dt>Téléchargements temporaires des ISO</dt><dd><code>");
         escape(&mut html, &configured);
-        html.push_str("</code>");
+        html.push_str("</code></dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
+        escape(&mut html, &Path::new(&configured).join("pxe-netboot-iso").to_string_lossy());
+        html.push_str("</code> · nouvelles préparations</dd>");
     }
-    html.push_str("</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
-    let retained = if configured.is_empty() {
-        iso_storage::http_root().join("netboot")
-    } else {
-        Path::new(&configured).join("pxe-netboot-iso")
-    };
-    escape(&mut html, &retained.to_string_lossy());
-    html.push_str("</code> · nouvelles préparations</dd></dl>");
+    html.push_str("</dl>");
     if let Some((_, message)) = feedback {
         html.push_str(r#"<p class="profile-feedback profile-feedback--error" role="alert">"#);
         escape(&mut html, message);
@@ -924,24 +912,43 @@ pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Re
     escape(html, configured);
     write!(
         html,
-        r#"" maxlength="1024" placeholder="Emplacement par défaut" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help">
+        r#"" maxlength="1024" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help">
 <button class="button--quiet" type="button" aria-haspopup="dialog" aria-controls="iso-storage-dialog" data-iso-storage-open hidden>{folder}Parcourir</button>
 <dialog id="iso-storage-dialog" class="iso-storage-dialog" aria-labelledby="iso-storage-title">
 <header class="iso-browser-header"><h2 id="iso-storage-title">Choisir un dossier</h2>
-<div class="iso-browser-location"><button type="button" class="button--quiet" data-iso-storage-up>Remonter</button>
-<p data-iso-storage-location tabindex="-1">Emplacements du serveur</p></div></header>
+<div class="iso-browser-location">
+<p data-iso-storage-location tabindex="-1">Espaces autorisés</p>
+<button type="button" class="button--quiet" data-iso-storage-roots hidden>Espaces autorisés</button>
+</div></header>
 <div class="iso-browser-body">
+<p class="muted" data-iso-storage-scope>Cette vue liste uniquement les espaces de stockage autorisés par PXE Tools.</p>
 <ul aria-label="Dossiers" data-iso-storage-list></ul>
-<p class="muted" role="status" data-iso-storage-status></p></div>
+<p class="muted iso-browser-status" role="status" data-iso-storage-status></p>
+<div class="iso-browser-refresh" data-iso-storage-refresh hidden>
+<button type="button" class="button--quiet" data-iso-storage-preparation>Préparer un dossier</button>
+<button type="button" class="button--quiet" data-iso-storage-reload>Actualiser</button>
+</div></div>
 <footer class="iso-browser-actions"><button class="button--quiet" type="button" data-iso-storage-cancel>Annuler</button>
 <button type="button" data-iso-storage-choose disabled>Choisir ce dossier</button></footer>
 </dialog></div>
-<small id="iso-storage-help">Parcourez les dossiers du serveur ou saisissez leur chemin. Laissez le champ vide pour utiliser les emplacements par défaut.</small></div>"#,
+<small id="iso-storage-help">Saisissez le chemin d’un dossier préparé ou laissez le champ vide pour utiliser les chemins par défaut.</small></div>"#,
         folder = icon("M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
     )?;
-    html.push_str(r#"<details><summary>Préparer un dossier sur un autre volume</summary>
-<p>Montez le volume sur le serveur. Dans Docker, rendez aussi le dossier accessible dans le conteneur. Le dossier, ses parents et son fichier d’autorisation doivent appartenir à root et être protégés en écriture. Le fichier lisible <code>.pxe-iso-storage-v1</code> doit contenir <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne. Placez les fichiers à importer dans le sous-dossier <code>inbox</code>.</p>
-<p>Ce réglage s’applique aux fichiers à importer, aux téléchargements temporaires et aux ISO conservées après préparation d’Ubuntu et de Proxmox. Laissez montés les volumes utilisés par les images déjà prêtes.</p>
+    html.push_str(r#"<div class="iso-storage-defaults"><strong>Chemins par défaut</strong>
+<dl class="wizard-summary"><dt>Fichiers à importer</dt><dd><code>"#);
+    escape(html, &iso_storage::inbox("").to_string_lossy());
+    html.push_str("</code></dd><dt>Téléchargements temporaires des ISO</dt><dd><code>/var/tmp</code> (Debian et Ubuntu). Pour les autres médias, sous <code>");
+    escape(html, &iso_storage::http_root().to_string_lossy());
+    html.push_str("</code>.</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd>Sous <code>");
+    escape(html, &iso_storage::http_root().join("netboot").to_string_lossy());
+    html.push_str("</code></dd></dl></div>");
+    html.push_str(r#"<details id="iso-storage-preparation"><summary>Utiliser un autre volume</summary>
+<p>Montez le volume en lecture-écriture sur le serveur. Créez un dossier dédié en tant que <code>root</code>.</p>"#);
+    if std::env::var("PXE_SERVICE_MANAGER").as_deref() == Ok("s6") {
+        html.push_str("<p>Montez aussi ce dossier dans les conteneurs de la console et du worker, au même chemin. Choisissez le chemin visible dans les conteneurs.</p>");
+    }
+    html.push_str(r#"<p>Dans le dossier, créez un fichier lisible <code>.pxe-iso-storage-v1</code> contenant <code>pxe-iso-storage-v1</code> sur une ligne terminée par un retour à la ligne. Le dossier, ses parents et le fichier doivent appartenir à <code>root</code>. Réservez l’écriture à <code>root</code>.</p>
+<p>Revenez dans <strong>Parcourir</strong>, actualisez la liste et choisissez le dossier. Déposez les fichiers à importer dans son sous-dossier <code>inbox</code>.</p><p>Gardez montés les volumes des images déjà préparées.</p>
 </details>"#);
     Ok(())
 }
@@ -959,10 +966,10 @@ fn save_storage(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    if iso_storage::validate(value).is_err() {
+    if iso_storage::validate_choice(value).is_err() {
         return storage_page(&db, Some((
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Ce répertoire est inaccessible ou l’hôte ne l’a pas autorisé. Vérifiez le montage et le fichier d’autorisation.",
+            "Vérifiez le montage en lecture-écriture, les droits du dossier et son fichier d’autorisation.",
         )));
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
