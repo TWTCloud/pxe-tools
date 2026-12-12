@@ -8,6 +8,9 @@ document.addEventListener('DOMContentLoaded', () => {
     git_profile_path: explicitProfile, git_whole_repository: whole, git_probe: probe, git_lookup: verify,
   } = form.elements;
   const status = form.querySelector('#wizard-git-status');
+  const privateHelp = form.querySelector('#wizard-git-private');
+  const deployKeys = form.querySelector('#wizard-git-deploy-keys');
+  const useSsh = form.querySelector('#wizard-git-use-ssh');
   const profileField = form.querySelector('#wizard-git-profiles');
   const wholeField = form.querySelector('#wizard-git-whole');
   const advanced = form.querySelector('#wizard-git-advanced');
@@ -35,6 +38,25 @@ document.addEventListener('DOMContentLoaded', () => {
     next.disabled = git.checked && (!probe.value || (!profileChosen && (whole.disabled || !whole.checked)));
   }
 
+  function githubRepository(value) {
+    if (!validRepository(value)) return null;
+    const match = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/?$/.exec(value);
+    if (!match) return null;
+    const owner = match[1];
+    const name = match[2].replace(/\.git$/, '');
+    if (!name || [owner, name].some(part => part === '.' || part === '..')) return null;
+    return { ssh: `git@github.com:${owner}/${name}.git`, settings: `https://github.com/${owner}/${name}/settings/keys` };
+  }
+
+  function updatePrivateHelp() {
+    const value = repository.value.trim();
+    const github = githubRepository(value);
+    deployKeys.hidden = !github;
+    if (github) deployKeys.href = github.settings;
+    else deployKeys.removeAttribute('href');
+    useSsh.hidden = !github || !value.startsWith('https://');
+  }
+
   function clearResult(message) {
     profile.replaceChildren(profilePlaceholder.cloneNode(true));
     profile.disabled = profileField.hidden = true;
@@ -50,6 +72,7 @@ document.addEventListener('DOMContentLoaded', () => {
     active = undefined;
     previous?.abort();
     if (repositoryChanged) {
+      updatePrivateHelp();
       branch.replaceChildren(branchPlaceholder.cloneNode(true));
       branch.disabled = true;
       branch.dataset.default = '';
@@ -110,6 +133,9 @@ document.addEventListener('DOMContentLoaded', () => {
           showResult(result, requested);
           return;
         }
+        if (result.state === 'failed' || result.state === 'ssh_unavailable') {
+          privateHelp.open = true;
+        }
         if (!['pending', 'running'].includes(result.state)) return;
         id = result.id;
         await new Promise(resolve => setTimeout(resolve, 750));
@@ -128,6 +154,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   repository.addEventListener('input', () => invalidate(true));
+  useSsh.addEventListener('click', () => {
+    const github = githubRepository(repository.value.trim());
+    if (!github) return;
+    repository.value = github.ssh;
+    invalidate(true);
+    status.textContent = 'Adresse SSH renseignée. Après avoir ajouté la clé sur GitHub, vérifiez le dépôt.';
+    repository.focus();
+  });
   git.addEventListener('change', () => invalidate(false));
   branch.addEventListener('change', () => invalidate(false));
   explicitProfile.addEventListener('input', () => invalidate(false));
@@ -141,6 +175,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const pendingId = verify.value === 'refresh' ? probe.value : '';
   verify.value = 'check';
   verify.textContent = 'Vérifier le dépôt';
+  updatePrivateHelp();
   controls();
   if (pendingId) check(pendingId);
 });

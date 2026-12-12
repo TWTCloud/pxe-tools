@@ -1228,6 +1228,8 @@ def verify_git_options(root, secure, admin, database):
             page = request(endpoint, **secure, headers=admin)[2]
             assert b'<option value="release/next" selected>release/next</option>' in page
             assert b'<option value="pxe-profile.json" selected>Recette suivante</option>' in page
+            assert b'<details id="wizard-git-private">' in page
+            assert b'id="wizard-git-use-ssh"' in page and b'docs/git-private-access.md' in page
             print('Onboarding Git rendered fixture:', base64.b64encode(gzip.compress(page)).decode())
 
             explicit = check(repository, git_profile_path='pxe/special.json')
@@ -1265,6 +1267,15 @@ def verify_git_options(root, secure, admin, database):
             _, pending = api('check', repository)
             run_worker(PATH=str(root/'no-git'))
             assert api('status', repository, pending['id'])[1]['state'] == 'git_unavailable'
+            inaccessible = base + '/inaccessible.git'
+            _, pending = api('check', inaccessible)
+            run_worker()
+            _, failure = api('status', inaccessible, pending['id'])
+            assert failure['state'] == 'failed' and 'Vérifiez son adresse' in failure['message']
+            refresh = {'git': 'on', 'repo_url': inaccessible, 'git_lookup': 'refresh'}
+            status, _, page = request(endpoint, **secure, headers=admin, form=refresh)
+            assert status == 200 and b'<details id="wizard-git-private" open>' in page
+            assert b'Add deploy key' in page and b'V\xc3\xa9rifiez son adresse' in page
             ssh_repo = 'git@example.invalid:repo.git'
             _, pending = api('check', ssh_repo)
             run_worker(PXE_GIT_SSH_KEY=str(root/'missing-key'))
