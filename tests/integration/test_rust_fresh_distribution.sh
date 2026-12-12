@@ -223,7 +223,7 @@ docker exec "$container" bash -ec '
         "$redirect_origin/init/network")" = "302 $redirect_origin/init/welcome"
     printf "Fresh onboarding redirects to the welcome page with or without a stale session (%s)\n" "$variant"
     code=$(</run/pxe-tools-rust-guided/setup-code)
-    [[ "$code" =~ ^[0-9a-f]{4}(-[0-9a-f]{4}){2}$ ]]
+    [[ "$code" =~ ^[0-9]{4}(-[0-9]{4}){3}$ ]]
     welcome=$(curl -kfsS --max-time 5 "$origin/init/welcome")
     [[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" == *"href=\"/init/code\""* ]]
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
@@ -234,6 +234,7 @@ docker exec "$container" bash -ec '
         exit 1
     fi
     test "$(grep -o "name=\"code\"" <<< "$page" | wc -l)" -eq 1
+    [[ "$page" == *'id="setup-code" name="code" type="text" inputmode="numeric"'* ]]
     [[ "$page" != *"name=\"username\""* && "$page" != *"$code"* ]]
     css=$(curl -kfsS --max-time 5 "$origin/console-assets/style.css")
     [[ "$css" == *".setup-command-row"* ]]
