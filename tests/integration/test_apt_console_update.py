@@ -288,7 +288,21 @@ def main():
     query = subprocess.run(['dpkg-query', '-W', '-f=${db:Status-Status}', 'hello'],
                            capture_output=True, text=True)
     assert query.stdout != 'installed'
-    assert request(ROUTE, {'action': 'check'})[0] == 303
+    probe = command(
+        'runuser', '-u', 'www-data', '--', '/usr/bin/python3', '-B', '-c', """
+import runpy
+import sys
+from pathlib import Path
+probe = runpy.run_path(sys.argv[1])['probe_available']
+probe.__globals__.update(SOURCE=Path(sys.argv[2]), official_source=lambda: True)
+probe()
+""", UPDATER, WORK/'fixture.list', capture_output=True, text=True,
+    )
+    assert json.loads(probe.stdout) == {'installed': current, 'candidate': target}
+    command('systemctl', 'stop', 'pxe-tools-worker.service')
+    with sqlite3.connect(db_path) as db:
+        db.execute("DELETE FROM settings WHERE key='apt_console_update'")
+    command('systemctl', 'start', 'pxe-tools-worker.service')
     wait_for('available')
     code, page = request(ROUTE)
     assert code == 200 and target.encode() in page and b'Installer la mise' in page

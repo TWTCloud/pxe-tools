@@ -66,7 +66,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     enqueue_initial(&database, &worker.tftp)?;
     super::windows_boot::watch(config.to_path_buf(), database.clone(), &worker.scripts)?;
     if crate::apt_updates::enabled() {
-        if let Err(error) = crate::web::schedule_startup_check(&database) {
+        if let Err(error) = crate::web::schedule_automatic_check(&database) {
             eprintln!("[worker] Vérification APT au démarrage : {error}");
         }
     }

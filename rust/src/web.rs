@@ -47,7 +47,7 @@ pub(crate) use onboarding::{
     refresh_pxe_address, ACTIVATE_PXE,
 };
 pub(crate) use setup::adopt_existing_database;
-pub(crate) use updates::schedule_startup_check;
+pub(crate) use updates::schedule_automatic_check;
 
 use crate::{configured_database, handle_request, monitoring, setting, PxeRequest, Routes};
 use http::uri::Authority;

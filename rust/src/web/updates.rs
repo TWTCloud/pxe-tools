@@ -155,18 +155,10 @@ fn automatic_check(db: &Connection) -> rusqlite::Result<bool> {
     Ok(crate::setting(db, AUTO_CHECK)? != "off")
 }
 
-pub(super) fn schedule_login_check(path: &Path) -> Result<(), ErrorBox> {
-    schedule_automatic_check(path, true)
-}
-
-pub(crate) fn schedule_startup_check(path: &Path) -> Result<(), ErrorBox> {
-    schedule_automatic_check(path, false)
-}
-
-fn schedule_automatic_check(path: &Path, after_login: bool) -> Result<(), ErrorBox> {
+pub(crate) fn schedule_automatic_check(path: &Path) -> Result<(), ErrorBox> {
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if (!after_login || crate::setting(&tx, "wizard_completed")? == "1") && automatic_check(&tx)? {
+    if crate::setting(&tx, "wizard_completed")? == "1" && automatic_check(&tx)? {
         let mut state = State::read(&tx)?;
         if check_due(&state, LOGIN_CHECK_INTERVAL) {
             queue_check(&tx, &mut state)?;
