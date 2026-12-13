@@ -637,6 +637,8 @@ if [[ "$variant" == docker ]]; then
 fi
 printf 'HTTPS port trial, confirmation and restart passed (%s)\n' "$variant"
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-curl' < tests/integration/fixtures/catalog_curl.py
+docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-gpgv' < tests/integration/fixtures/proxmox_catalog_tool.py
+docker exec -i "$container" bash -c 'cat > /tmp/pxe-proxmox-release.gpg' < docker/pxe-tools/keyrings/pxe-proxmox-release.gpg
 docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     set -euo pipefail
     if [[ "$1" == apt ]]; then
@@ -657,8 +659,11 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     fixture=$(mktemp -d /var/tmp/pxe-catalog.XXXXXXXX)
     trap 'rm -rf -- "$fixture"' EXIT
     install -m 0755 /tmp/pxe-catalog-curl "$fixture/curl"
+    install -m 0755 /tmp/pxe-catalog-gpgv "$fixture/gpgv"
+    install -m 0644 /tmp/pxe-proxmox-release.gpg "$fixture/pxe-proxmox-release.gpg"
     test "$("$fixture/curl" https://deb.debian.org/debian/dists/trixie/Release)" = 'Version: 13.8'
-    PATH="$fixture:$PATH" /usr/lib/pxe-tools/pxe-tools-rust --refresh-catalog "$config"
+    PXE_TEST_PROXMOX_CATALOG="$fixture" PATH="$fixture:$PATH" \
+        /usr/lib/pxe-tools/pxe-tools-rust --refresh-catalog "$config"
     test "$(sqlite3 "$database" "SELECT count(DISTINCT distro) FROM catalog_entries")" = 6
     test "$(sqlite3 "$database" "SELECT group_concat(arch) FROM catalog_entries
       WHERE distro='debian' AND version_full='14-testing' AND codename='forky' AND channel='testing'")" = amd64
@@ -686,7 +691,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
         [[ "$catalog" == *"role=\"tab\" id=\"catalog-tab-$tab\" aria-controls=\"catalog-panel-$tab\""* ]]
     done
     [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'href="/presets/new/windows"'*'id="catalog-panel-proxmox"'* ]]
-    [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'id="catalog-panel-rhel9"'* ]]
+    [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'value="9.3-1/amd64"'*'value="9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
     [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
     windows_form=$("${client[@]}" "$route/media?kind=windows-iso")
     [[ "$windows_form" == *'type="file" accept=".iso"'* && "$windows_form" != *'DVD Red Hat'* ]]
