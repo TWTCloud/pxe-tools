@@ -43,8 +43,12 @@ def verify(manifest: dict, release: dict, build: dict, jobs: dict, package: Path
         raise ValueError('Invalid Debian version')
     if tag_commit != source:
         raise ValueError('Release tag does not point to the approved product commit')
+    # A beta may initially be a prerelease, then become GitHub's latest release
+    # after APT publication. A stable version must never be a prerelease.
+    prerelease = release.get('prerelease')
     if (release.get('tag_name') != tag or release.get('draft') is not False
-            or not release.get('published_at') or release.get('prerelease') is not ('~' in version)):
+            or not release.get('published_at') or not isinstance(prerelease, bool)
+            or (prerelease and '~' not in version)):
         raise ValueError('Published release status or tag is inconsistent')
     if 'candidate_pr' in manifest:
         if candidate is None:

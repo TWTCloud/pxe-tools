@@ -78,8 +78,14 @@ class SnapshotTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'build run'):
             approved.verify(manifest,release,changed,jobs,package,vf,source)
         changed=dict(release,prerelease=False)
+        approved.verify(manifest,changed,build,jobs,package,vf,source)
+        for invalid in (None, 'false'):
+            with self.assertRaisesRegex(ValueError,'release status'):
+                approved.verify(manifest,dict(release,prerelease=invalid),build,jobs,package,vf,source)
+        vf.write_text('1.0\n')
         with self.assertRaisesRegex(ValueError,'release status'):
-            approved.verify(manifest,changed,build,jobs,package,vf,source)
+            approved.verify(dict(manifest,version='1.0'),release,build,jobs,package,vf,source)
+        vf.write_text(version+'\n')
         data=package.read_bytes()
         try:
             package.write_bytes(data+b'changed')

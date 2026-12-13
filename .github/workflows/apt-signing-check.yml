@@ -40,6 +40,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_apt_module_proof.py' -v
       - name: Verify release asset selection
         run: python3 -m unittest discover -s tests -p 'test_release_asset.py' -v
+      - name: Verify approved release highlighting
+        run: python3 -m unittest discover -s tests -p 'test_highlight_release.py' -v
       - name: Verify CI signer with disposable keys
         run: PXE_CI_SIGNING_FIXTURE=1 PXE_STATIC_WRANGLER=1 bash tests/integration/test_ci_signing_candidate.sh
 
