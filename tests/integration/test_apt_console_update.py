@@ -220,6 +220,9 @@ def main():
 
     command('systemctl', 'stop', 'pxe-tools-worker.service')
     try:
+        command('systemctl', 'stop', 'pxe-tools-apt-update.service')
+        with sqlite3.connect(db_path) as db:
+            db.execute("DELETE FROM settings WHERE key='apt_console_update'")
         assert request(ROUTE, {'action': 'auto-disable'}, authenticate=False)[0] == 401
         assert request(ROUTE, {'action': 'auto-disable'}, origin='https://example.invalid')[0] == 403
         assert request(ROUTE, {'action': 'auto-disable'})[0] == 303
@@ -288,16 +291,17 @@ def main():
     query = subprocess.run(['dpkg-query', '-W', '-f=${db:Status-Status}', 'hello'],
                            capture_output=True, text=True)
     assert query.stdout != 'installed'
-    probe = command(
-        'runuser', '-u', 'www-data', '--', '/usr/bin/python3', '-B', '-c', """
+    probe = subprocess.run(
+        ['runuser', '-u', 'www-data', '--', '/usr/bin/python3', '-B', '-c', """
 import runpy
 import sys
 from pathlib import Path
 probe = runpy.run_path(sys.argv[1])['probe_available']
 probe.__globals__.update(SOURCE=Path(sys.argv[2]), official_source=lambda: True)
 probe()
-""", UPDATER, WORK/'fixture.list', capture_output=True, text=True,
+""", UPDATER, WORK/'fixture.list'], capture_output=True, text=True,
     )
+    assert probe.returncode == 0, probe.stderr
     assert json.loads(probe.stdout) == {'installed': current, 'candidate': target}
     command('systemctl', 'stop', 'pxe-tools-worker.service')
     with sqlite3.connect(db_path) as db:
