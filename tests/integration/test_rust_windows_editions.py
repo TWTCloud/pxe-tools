@@ -1377,6 +1377,43 @@ def verify_git_options(root, secure, admin, database):
     print('Verified Git branches and profiles over TLS, explicit legacy fallback, missing access, and stale requests.')
 
 
+def check_startup_update(binary, root, tls, env):
+    runtime = root/'startup-update'
+    runtime.mkdir()
+    config = runtime/'db.conf'
+    (runtime/'docker-update.py').write_text(
+        'import json, sys\n'
+        'assert sys.argv[1:] == ["0.1.0~beta55"]\n'
+        'print(json.dumps({"installed":"v0.1.0-beta55", "candidate":"v0.1.0-beta57"}))\n')
+    service_env = {**env, 'PXE_SETUP_IN_CONTAINER': '1', 'PXE_DOCKER_IMAGE_VERSION': '0.1.0~beta55',
+                   'BOOTSTRAP_SCRIPTS_DIR': str(runtime)}
+    secure = {'host': LAN, 'source': LAN_CLIENT, 'tls': tls}
+    endpoint = '/init/update-status'
+    with subprocess.Popen([binary, '--serve-guided', config], env=service_env) as service:
+        try:
+            for _ in range(60):
+                try:
+                    status, _, page = request(endpoint, **secure)
+                    if status == 200 and b'ghcr.io/twtcloud/pxe-tools:v0.1.0-beta57' in page:
+                        break
+                except OSError:
+                    pass
+                time.sleep(.2)
+            else:
+                raise AssertionError('The Docker startup update notice did not appear')
+            for path in ('/init/welcome', '/init/code'):
+                status, _, page = request(path, **secure)
+                assert status == 200 and b'v0.1.0-beta57' in page
+                assert b'docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools' in page
+            assert request(endpoint, host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            assert request(endpoint, host=LAN, source=LAN_CLIENT)[0] == 404
+            assert request(endpoint, **secure, form={'action': 'install'})[0] == 405
+            assert not config.exists()
+        finally:
+            service.terminate()
+    print('Verified the Docker update proposal on first launch, before database or account creation.')
+
+
 def check_lan(binary, root, tls, env):
     runtime = root/'lan'
     runtime.mkdir(mode=0o700)
@@ -1762,6 +1799,7 @@ def main(binary):
                'PXE_RHEL9_AMD64_REPO': 'http://192.0.2.99:8090/rhel/9/',
                'PXE_RHEL9_ARM64_REPO': 'http://192.0.2.99/rhel/9/?secret=fixture'}
         check_lan(binary, root, tls, env)
+        check_startup_update(binary, root, tls, env)
         with subprocess.Popen([binary, '--serve-guided', config], env=env) as service:
             try:
                 for _ in range(80):

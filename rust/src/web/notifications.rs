@@ -67,6 +67,7 @@ pub(super) fn available_to(account: &Account) -> bool {
     account.allows(Permission::DevicesRead)
         || account.allows(Permission::ActivityRead)
         || updates_for(account)
+        || (account.admin && super::startup_updates::docker_enabled())
 }
 
 pub(super) fn updates_for(account: &Account) -> bool {
@@ -78,6 +79,17 @@ pub(super) fn feed(db: &Connection, account: &Account) -> Result<Reply, ErrorBox
     if updates_for(account) {
         if let Some(notice) = update(&State::read(db)?) {
             notices.push(notice);
+        }
+    } else if account.admin {
+        if let Some(version) = super::startup_updates::docker_candidate() {
+            notices.push(Notice {
+                key: format!("docker-update:{version}"),
+                title: "Mise à jour de PXE Tools disponible",
+                detail: version,
+                href: super::updates::ROUTE.to_owned(),
+                tone: "info",
+                at: None,
+            });
         }
     }
     notices.extend(recent(

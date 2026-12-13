@@ -357,6 +357,10 @@ async fn read_stage(config: &Path) -> Option<Stage> {
         .ok()
 }
 
+pub(super) async fn before_account(config: &Path) -> bool {
+    matches!(read_stage(config).await, Some(Stage::Database | Stage::Admin))
+}
+
 fn stage(config: &Path) -> Result<Stage, ErrorBox> {
     match fs::symlink_metadata(config) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Stage::Database),

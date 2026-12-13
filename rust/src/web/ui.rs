@@ -24,6 +24,7 @@ const WIZARD_GIT: &str = include_str!("ui/wizard-git.js");
 const TOKEN_EXPIRY_SCRIPT: &str = include_str!("ui/token-expiry.js");
 const NETWORK_FORM_SCRIPT: &str = include_str!("ui/network-form.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
+const STARTUP_UPDATES_SCRIPT: &str = include_str!("ui/startup-updates.js");
 const RESET_PROGRESS_SCRIPT: &str = include_str!("ui/reset-progress.js");
 const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
 const THEME_SCRIPT: &str = include_str!("ui/theme.js");
@@ -48,8 +49,9 @@ static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
         "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\ndocument.addEventListener('DOMContentLoaded', () => {{\n{DEBIAN_CONFIGURATOR}\n}}, {{once: true}});"
     ), true)
 });
-static SETUP_SCRIPT: LazyLock<PageScript> =
-    LazyLock::new(|| PageScript::new(Some(SETUP_COMMAND_SCRIPT), false));
+static SETUP_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::new(Some(&format!("{SETUP_COMMAND_SCRIPT}\n{STARTUP_UPDATES_SCRIPT}")), true)
+});
 static RESET_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(format!("{THEME_SCRIPT}\n{RESET_PROGRESS_SCRIPT}"), true)
 });
@@ -153,6 +155,7 @@ pub(super) fn wizard_with_setup_code(
     };
     let content = format!(
         r#"<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
+{update_notice}
 <form class="form-stack" method="post" action="/init/code">
 {fields}
 <aside class="setup-help" aria-labelledby="setup-help-title">
@@ -169,7 +172,8 @@ pub(super) fn wizard_with_setup_code(
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
 </aside>
-<div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>"#
+<div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>"#,
+        update_notice = super::startup_updates::welcome_notice(),
     );
     wizard_document(
         Some(WizardStep::Code),
@@ -184,8 +188,10 @@ pub(super) fn wizard_welcome() -> Reply {
     wizard_document(
         None,
         "Bienvenue dans PXE Tools",
-        r#"<p class="wizard-intro">Créez votre compte d’administration. Vous pourrez ensuite choisir le réseau, le stockage des ISO et les intégrations de votre serveur.</p>
+        &format!(r#"<p class="wizard-intro">Créez votre compte d’administration. Vous pourrez ensuite choisir le réseau, le stockage des ISO et les intégrations de votre serveur.</p>
+{}
 <div class="form-actions"><a class="button" id="setup-continue" href="/init/code">Commencer</a></div>"#,
+            super::startup_updates::welcome_notice()),
         StatusCode::OK,
         Some(&SETUP_SCRIPT),
     )
@@ -338,7 +344,8 @@ impl ConsoleSection {
             Self::Certificates | Self::Accounts | Self::Network | Self::Ansible | Self::Console => {
                 account.admin
             }
-            Self::Updates => account.admin && crate::apt_updates::enabled(),
+            Self::Updates => account.admin
+                && (crate::apt_updates::enabled() || super::startup_updates::docker_enabled()),
             Self::Tokens | Self::Profile => true,
         }
     }

@@ -74,6 +74,12 @@ Open `https://<server-ipv4>/admin/` and enter the setup code. Store backups
 of the database, encryption key, and persistent files together.
 [Backup and restore guide](docs/backup-restore.md)
 
+PXE Tools checks for updates at startup. The setup assistant can show a newer
+version before the first account is created. For APT it offers the server
+commands, and administrators can also use **Settings → Updates** after signing in.
+For Docker, the console proposes an image published for the host architecture
+and shows how to update the existing Compose service from the Docker host.
+
 ## Releases and sources
 
 - [APT prerelease v0.1.0-beta52](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta52) with release notes, packages, and checksums.

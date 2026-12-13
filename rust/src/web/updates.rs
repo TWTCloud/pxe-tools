@@ -30,6 +30,9 @@ pub(super) fn serve(
     wants_json: bool,
 ) -> Result<Reply, ErrorBox> {
     if !apt_updates::enabled() {
+        if super::startup_updates::docker_enabled() && !status_only && form.is_none() {
+            return Ok(super::startup_updates::docker_page());
+        }
         return Ok(plain(
             StatusCode::NOT_FOUND,
             "Mises à jour APT indisponibles\n",
@@ -153,9 +156,17 @@ fn automatic_check(db: &Connection) -> rusqlite::Result<bool> {
 }
 
 pub(super) fn schedule_login_check(path: &Path) -> Result<(), ErrorBox> {
+    schedule_automatic_check(path, true)
+}
+
+pub(crate) fn schedule_startup_check(path: &Path) -> Result<(), ErrorBox> {
+    schedule_automatic_check(path, false)
+}
+
+fn schedule_automatic_check(path: &Path, after_login: bool) -> Result<(), ErrorBox> {
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if crate::setting(&tx, "wizard_completed")? == "1" && automatic_check(&tx)? {
+    if (!after_login || crate::setting(&tx, "wizard_completed")? == "1") && automatic_check(&tx)? {
         let mut state = State::read(&tx)?;
         if check_due(&state, LOGIN_CHECK_INTERVAL) {
             queue_check(&tx, &mut state)?;

@@ -1,0 +1,6 @@
+pxe-tools (0.1.0~beta57) stable; urgency=medium
+
+  * Vérifier les mises à jour dès le démarrage et les proposer dans l’assistant APT ou Docker avant la création du compte.
+  * Afficher aux administrateurs Docker la version publiée pour leur architecture et les étapes de mise à jour du service.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 13 Dec 2026 12:39:54 +0100
