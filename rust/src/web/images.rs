@@ -143,7 +143,7 @@ pub(super) fn serve(
         (Route::ImageUsage(id), None) => image_usage(db, id, account),
         (Route::Media(kind), None) => media_form(db, kind),
         (Route::Media(kind), Some(form)) => queue_media(path, kind, form),
-        (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(path, form, proxmox),
+        (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(db, path, form, proxmox),
         (Route::RedHat, None) if can_edit => redhat_form(None),
         (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
         (Route::RedHat, _) => Ok(plain(StatusCode::FORBIDDEN, "Accès refusé\n")),
@@ -329,8 +329,12 @@ fn queue_media(path: &Path, expected_kind: Option<&str>, form: &[u8]) -> Result<
         remote: source.starts_with("https://"),
         redhat_token: None,
         uploaded: false,
+        proxmox_version: None,
     };
-    if expected_kind.is_some_and(|kind| kind != request.kind) || !request.valid() {
+    if request.kind == "proxmox"
+        || expected_kind.is_some_and(|kind| kind != request.kind)
+        || !request.valid()
+    {
         return Ok(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Type de média, source ou empreinte invalide\n",
@@ -417,6 +421,7 @@ fn queue_redhat(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         remote: false,
         redhat_token: token.map(|token| token.trim().to_owned()),
         uploaded: false,
+        proxmox_version: None,
     };
     if !request.valid() {
         return redhat_form(Some(
@@ -426,17 +431,30 @@ fn queue_redhat(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     enqueue_media(path, request)
 }
 
-fn queue_proxmox(path: &Path, form: &[u8], configuration: Option<&str>) -> Result<Reply, ErrorBox> {
+fn queue_proxmox(
+    db: &Connection,
+    path: &Path,
+    form: &[u8],
+    configuration: Option<&str>,
+) -> Result<Reply, ErrorBox> {
     let mut fields = form_urlencoded::parse(form);
-    let Some((name, arch)) = fields.next() else {
+    let Some((name, value)) = fields.next().filter(|_| fields.next().is_none()) else {
         return Ok(invalid());
     };
-    let Some((_, sha)) = media::PROXMOX_ISOS
-        .into_iter()
-        .find(|(arch_id, _)| *arch_id == arch)
-        .filter(|_| name == "arch" && fields.next().is_none())
-    else {
+    let choice = match name.as_ref() {
+        "image" => value.split_once('/'),
+        "arch" => Some((crate::catalog::proxmox::LEGACY_VERSION, value.as_ref())),
+        _ => None,
+    };
+    let Some((version, arch)) = choice else {
         return Ok(invalid());
+    };
+    let catalogue = crate::catalog::proxmox::snapshot(db)?;
+    let Some(image) = catalogue.images.into_iter().find(|image| image.version == version && image.arch == arch) else {
+        return Ok(plain(
+            StatusCode::CONFLICT,
+            "Cette ISO ne figure plus dans le catalogue Proxmox VE. Revenez au catalogue pour choisir une image disponible.\n",
+        ));
     };
     let Some(configuration) = configuration else {
         return Ok(plain(
@@ -446,12 +464,13 @@ fn queue_proxmox(path: &Path, form: &[u8], configuration: Option<&str>) -> Resul
     };
     let request = media::Import {
         kind: "proxmox".into(),
-        source: arch.into_owned(),
-        sha256: sha.into(),
+        source: image.arch,
+        sha256: image.sha256,
         profile: configuration.into(),
         remote: false,
         redhat_token: None,
         uploaded: false,
+        proxmox_version: Some(image.version),
     };
     enqueue_media(path, request)
 }
@@ -1541,7 +1560,7 @@ fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
     let mut available = false;
     for (code, title) in tabs {
         if matches!(code, "windows" | "proxmox" | "rhel9") {
-            catalog_media(&mut html, code, can_edit)?;
+            catalog_media(&mut html, code, can_edit, db)?;
             continue;
         }
         let mut rows = query.query(rusqlite::params![code, CATALOG_PER_DISTRIBUTION as i64])?;
@@ -1603,7 +1622,7 @@ fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
     Ok(html)
 }
 
-fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), ErrorBox> {
+fn catalog_media(html: &mut String, code: &str, can_edit: bool, db: &Connection) -> Result<(), ErrorBox> {
     let (name, description) = match code {
         "windows" => ("Windows", "Importez une ISO de Windows 10 ou 11 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média."),
         "proxmox" => ("Proxmox VE", "Téléchargez et préparez l’ISO officielle pour une installation automatisée par le réseau."),
@@ -1613,12 +1632,9 @@ fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), Er
     write!(
         html,
         r#"<section id="catalog-panel-{code}" class="catalog-panel catalog-media-panel" aria-labelledby="catalog-heading-{code}">
-<div class="panel catalog-media-body"><h3 id="catalog-heading-{code}">{name}"#,
+<div class="panel catalog-media-body"><h3 id="catalog-heading-{code}">{name}</h3>
+<p class="record-meta">{description}</p>"#,
     )?;
-    if code == "proxmox" {
-        write!(html, " {}", media::PROXMOX_VERSION)?;
-    }
-    write!(html, r#"</h3><p class="record-meta">{description}</p>"#)?;
     if can_edit {
         match code {
             "windows" => write!(
@@ -1626,15 +1642,37 @@ fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), Er
                 r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Importer une ISO Windows</a>
 <a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a></div>"#,
             )?,
-            "proxmox" => write!(
-                html,
-                r#"<p class="record-meta" id="proxmox-requirements">8 Gio libres sur le serveur et au moins 6 Gio de RAM sur le client PXE.</p>
+            "proxmox" => {
+                let catalogue = crate::catalog::proxmox::snapshot(db)?;
+                if catalogue.images.is_empty() {
+                    let message = if catalogue.unavailable {
+                        "Impossible de vérifier le catalogue officiel Proxmox VE. Réessayez avec « Actualiser le catalogue »."
+                    } else if catalogue.checked {
+                        "Aucune ISO compatible n’est actuellement publiée par Proxmox VE."
+                    } else {
+                        "Cliquez sur « Actualiser le catalogue » pour rechercher les ISO officielles de Proxmox VE."
+                    };
+                    write!(html, r#"<p role="status">{message}</p><p><a href="https://download.proxmox.com/iso/">ISO officielles Proxmox</a></p>"#)?;
+                } else {
+                    if catalogue.unavailable {
+                        html.push_str(r#"<p role="status">La source Proxmox VE est indisponible. Les dernières images vérifiées sont affichées.</p>"#);
+                    }
+                    write!(html, r#"<p class="record-meta" id="proxmox-requirements">Prévoyez 8 Gio libres sur ce serveur et au moins 6 Gio de RAM sur l’appareil à installer.</p>
 <form method="post" action="{ROUTE}/proxmox" class="catalog-media-form form-actions">
-<label class="field"><span>Architecture</span><select name="arch" aria-describedby="proxmox-requirements" required>
-<option value="amd64">Intel / AMD</option><option value="arm64">ARM64</option></select></label>
-<button type="submit" aria-describedby="proxmox-requirements">Préparer l’ISO</button>
-<a class="button button--quiet" href="https://www.proxmox.com/">Site officiel</a></form>"#,
-            )?,
+<label class="field"><span>Version et architecture de l’appareil</span><select name="image" required>"#)?;
+                    for image in catalogue.images {
+                        let label = if image.arch == "amd64" { "Intel / AMD" } else { "ARM64" };
+                        html.push_str(r#"<option value=""#);
+                        escape(html, &format!("{}/{}", image.version, image.arch));
+                        html.push_str(r#"">"#);
+                        escape(html, &format!("{} · {label}", image.version));
+                        html.push_str("</option>");
+                    }
+                    html.push_str(r#"</select></label>
+<button type="submit" aria-describedby="proxmox-requirements">Télécharger et préparer l’ISO</button>
+<a class="button button--quiet" href="https://download.proxmox.com/iso/">ISO officielles Proxmox</a></form>"#);
+                }
+            }
             "rhel9" => write!(
                 html,
                 r#"<div class="form-actions"><a class="button" href="{REDHAT_ROUTE}">Télécharger depuis Red Hat</a>

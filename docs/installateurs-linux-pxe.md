@@ -18,10 +18,19 @@ carte réseau avant le partitionnement.
 
 ## Proxmox VE
 
-Dans **Images → Ajouter une image → Proxmox VE**, choisissez l’architecture
-du client et lancez **Télécharger et préparer**. PXE Tools télécharge l’ISO
-officielle de Proxmox VE 9.2-1 ainsi que l’assistant de l’éditeur, vérifie les
+Dans **Images → Ajouter une image → Proxmox VE**, choisissez la version
+et l’architecture de l’appareil, puis cliquez sur **Télécharger et préparer
+l’ISO**. **Actualiser le catalogue** et l’actualisation automatique lisent
+l’index signé de Proxmox. Les ISO VE compatibles avec la préparation PXE
+(depuis 9.2-1) apparaissent et disparaissent au fil des publications. Si
+l’index est indisponible ou sa signature invalide, les dernières entrées
+vérifiées restent affichées avec un message. Les médias déjà préparés restent
+utilisables.
+
+PXE Tools prend l’ISO et l’assistant sur `download.proxmox.com`, vérifie leurs
 empreintes, puis prépare le noyau, l’initrd et l’ISO avec `prepare-iso --pxe`.
+La page de suivi indique la progression du téléchargement de l’ISO et
+l’étape en cours jusqu’à l’enregistrement du média.
 Prévoyez au moins 8 Gio libres sur le serveur et 6 Gio de mémoire sur le client
 pour charger l’ISO en RAM.
 
@@ -35,7 +44,7 @@ DHCP, le format ext4 et les paramètres régionaux France.
 
 PXE Tools fournit le fichier de réponse en HTTPS à l’installateur du client
 sélectionné. L’ISO préparée référence l’empreinte du certificat TLS du serveur.
-Relancez **Télécharger et préparer** après un changement de certificat, de
+Relancez **Télécharger et préparer l’ISO** après un changement de certificat, de
 port HTTPS ou d’adresse PXE. Le suivi distingue la fin de l’installation et
 le premier démarrage du système, signalé après le lancement de `pveproxy`
 sur le port 8006.
@@ -51,5 +60,5 @@ externe doit autoriser uniquement les clients prévus et imposer une sélection
 explicite du disque. Les clients PXE peuvent lire les trois fichiers de média,
 donc gardez les mots de passe, les jetons et les réponses sur le serveur HTTPS.
 
-[ISO officielles Proxmox VE](https://www.proxmox.com/en/downloads/proxmox-virtual-environment/) ·
+[ISO officielles Proxmox VE](https://download.proxmox.com/iso/) ·
 [Assistant Proxmox et préparation PXE](https://github.com/proxmox/pve-installer/tree/master/proxmox-auto-install-assistant)
