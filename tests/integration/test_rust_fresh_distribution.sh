@@ -223,7 +223,7 @@ docker exec "$container" bash -ec '
         "$redirect_origin/init/network")" = "302 $redirect_origin/init/welcome"
     printf "Fresh onboarding redirects to the welcome page with or without a stale session (%s)\n" "$variant"
     code=$(</run/pxe-tools-rust-guided/setup-code)
-    [[ "$code" =~ ^[0-9]{4}(-[0-9]{4}){3}$ ]]
+    [[ "$code" =~ ^[0-9]{4}-[0-9]{4}$ ]]
     welcome=$(curl -kfsS --max-time 5 "$origin/init/welcome")
     [[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" == *"href=\"/init/code\""* ]]
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
@@ -259,16 +259,26 @@ docker exec "$container" bash -ec '
     test "$("${request[@]}" -b "__Host-pxe-setup=0123456789abcdef0123456789abcdef" "$origin/init/admin" "${account[@]}")" = "403 "
     test ! -e /etc/pxe-tools/db.conf
     setup_cookie=$(mktemp)
-    submitted="${code^^}"
-    test "$("${request[@]}" -c "$setup_cookie" "$origin/init/code" --data-urlencode "code=${submitted//-/ }")" = "303 $origin/init/admin"
+    test "$("${request[@]}" "$origin/init/code" --data-urlencode "code=${code//-/}")" = "303 $origin/init/admin"
+    test "$("${request[@]}" -c "$setup_cookie" "$origin/init/code" --data-urlencode "code=${code//-/ }")" = "303 $origin/init/admin"
     grep -q "^#HttpOnly_.*__Host-pxe-setup" "$setup_cookie"
     test ! -e /etc/pxe-tools/db.conf
     account_page=$(curl -kfsS --max-time 5 -b "$setup_cookie" "$origin/init/admin")
     [[ "$account_page" == *"name=\"username\""* && "$account_page" != *"name=\"code\""* ]]
     [[ "$account_page" == *"data-wizard-layout=\"split\""* && "$account_page" == *"class=\"wizard-grid wizard-account-fields\""* ]]
+    for path in /init/code /init/db /init/admin /init/db /init/admin; do
+        test "$("${request[@]}" "$origin$path" --data-urlencode "code=$wrong_code")" = "403 "
+    done
+    throttle_headers=$(mktemp)
+    test "$("${request[@]}" -D "$throttle_headers" "$origin/init/code" --data-urlencode "code=$code")" = "429 "
+    grep -qi "^retry-after: [1-9]" "$throttle_headers"
+    rm "$throttle_headers"
+    for path in /init/db /init/admin; do
+        test "$("${request[@]}" "$origin$path" "${account[@]}" --data-urlencode "code=$code")" = "429 "
+    done
+    test ! -e /etc/pxe-tools/db.conf
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "303 $origin/login"
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "403 "
-    test "$("${request[@]}" "$origin/init/code" --data-urlencode "code=$code")" = "409 "
     rm "$setup_cookie"
     curl -kfsS --max-time 5 --user setup-fixture:fixture-only-password "$origin/admin/inventaire" >/dev/null
 

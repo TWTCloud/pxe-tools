@@ -12,8 +12,8 @@ trap 'rm -f -- "$setup_code"' EXIT
 python3 - > "$setup_code" <<'PYTHON'
 import secrets
 
-code = f'{secrets.randbelow(10**16):016d}'
-print('-'.join(code[i:i+4] for i in range(0, len(code), 4)))
+code = f'{secrets.randbelow(10**8):08d}'
+print(f'{code[:4]}-{code[4:]}')
 PYTHON
 install -o root -g www-data -m 0440 "$setup_code" "$CREDENTIALS_DIRECTORY/setup-code"
 rm -f -- "$setup_code"
