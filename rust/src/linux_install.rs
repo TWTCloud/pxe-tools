@@ -38,6 +38,7 @@ impl Plan {
                 Source::Rpm { distro, version } => {
                     crate::catalog::rpm_repository(distro, version, &self.arch).is_some()
                 }
+                Source::Proxmox(version) => crate::catalog::proxmox::version(version).is_some(),
                 _ => true,
             }
             && normalize_mac(&self.boot_mac).as_deref() == Some(self.boot_mac.as_str())

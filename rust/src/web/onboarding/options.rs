@@ -244,6 +244,9 @@ pub(super) fn page(
     };
     let ready = probe.as_ref().is_some_and(git_probe::Probe::usable);
     let waiting = probe.as_ref().is_some_and(git_probe::Probe::waiting);
+    let private_help = probe.as_ref().is_some_and(|probe| {
+        matches!(probe.state, git_probe::State::Failed | git_probe::State::SshUnavailable)
+    });
     let (intent, button) = if waiting {
         ("refresh", "Actualiser")
     } else {
@@ -285,7 +288,7 @@ pub(super) fn page(
     escape(&mut html, repo);
     write!(
         html,
-        r#""><small id="wizard-git-access">Pour un dépôt privé, utilisez l’URL SSH et ajoutez la clé publique du serveur aux clés de déploiement du dépôt.</small></div>
+        r#""><small id="wizard-git-access">Collez l’adresse habituelle du dépôt. Pour un dépôt privé, suivez « Donner accès à un dépôt privé ».</small></div>
 <div class="form-actions"><button type="submit" class="button--quiet" name="git_lookup" value="{intent}">{button}</button></div>
 <p id="wizard-git-status" class="muted" role="status">"#
     )?;
@@ -293,10 +296,22 @@ pub(super) fn page(
     write!(
         html,
         r#"</p>
+<details id="wizard-git-private"{private_open}>
+<summary>Donner accès à un dépôt privé</summary>
+<div class="form-stack">
+<p>PXE Tools se connecte depuis son serveur. Votre session GitHub dans le navigateur ne lui donne pas accès au dépôt.</p>
+<ol>
+<li>Munissez-vous de la clé SSH publique du serveur PXE Tools. <a href="https://github.com/TWTCloud/pxe-tools/blob/main/docs/git-private-access.md" target="_blank" rel="noopener noreferrer">Préparer la clé sur le serveur</a>.</li>
+<li>Dans le dépôt GitHub, ouvrez <strong>Settings → Deploy keys → Add deploy key</strong>. Collez la clé publique et laissez l’accès en écriture décoché. <a id="wizard-git-deploy-keys" target="_blank" rel="noopener noreferrer" hidden>Ouvrir les clés de déploiement de ce dépôt</a></li>
+<li>Sur la page du dépôt, ouvrez <strong>Code → SSH</strong> et collez cette adresse dans le champ URL. <button id="wizard-git-use-ssh" type="button" class="button--quiet" hidden>Utiliser l’adresse SSH de ce dépôt</button> Puis cliquez sur <strong>Vérifier le dépôt</strong>.</li>
+</ol>
+<p>Pour terminer l’assistant sans configurer Git maintenant, décochez la synchronisation.</p>
+</div></details>
 <div id="wizard-git-profiles" class="field"{}><label for="wizard-repo_profile">Profil à utiliser</label>
 <select id="wizard-repo_profile" name="repo_profile"{}><option value="">Choisir un profil</option>"#,
         if show_profiles { "" } else { " hidden" },
-        if show_profiles { "" } else { " disabled" }
+        if show_profiles { "" } else { " disabled" },
+        private_open = if private_help { " open" } else { "" },
     )?;
     if show_profiles {
         for profile in profiles {

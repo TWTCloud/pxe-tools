@@ -5,6 +5,11 @@
 from hashlib import sha256
 import sys
 
+PROXMOX_SUMS = (
+    f"{'a' * 64}  proxmox-ve_9.3-1.iso\n"
+    f"{'b' * 64}  proxmox-ve_9.3-1-arm64.iso"
+)
+
 
 def indexes():
     digest = sha256(b'verified replacement').hexdigest()
@@ -30,6 +35,10 @@ def indexes():
         return f'{digest} *ubuntu-24.04.7-live-server-arm64.iso'
     if url == 'https://old-releases.ubuntu.com/releases/24.04/':
         return '<a href="ubuntu-24.04.10-live-server-amd64.iso">ISO</a>'
+    if url == 'https://download.proxmox.com/iso/SHA256SUMS':
+        return PROXMOX_SUMS
+    if url == 'https://download.proxmox.com/iso/SHA256SUMS.asc':
+        return sha256((PROXMOX_SUMS + '\n').encode()).hexdigest()
     if url.endswith('/.treeinfo') and url.startswith(tuple(roots)):
         if '/46/Server/aarch64/' in url:
             return '[checksums]\nimages/boot.iso = sha256:' + digest

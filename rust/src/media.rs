@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::{connect, instance_secrets, setting};
+use crate::{catalog::proxmox, connect, instance_secrets, setting};
 use hyper::Uri;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -43,17 +43,6 @@ pub const RHEL_DVDS: [(&str, &str, &str, &str); 4] = [
         "1da7c7f9b30f2587d44f8ef6b34b2a27f2f0571bf09da6046195a74df275fa92",
     ),
 ];
-pub const PROXMOX_VERSION: &str = "9.2-1";
-pub const PROXMOX_ISOS: [(&str, &str); 2] = [
-    (
-        "amd64",
-        "4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c",
-    ),
-    (
-        "arm64",
-        "b1619dcd1f5b1a6d67d77b59e7e2fa2033174551d1e1b9dc22b2171ec093abbd",
-    ),
-];
 pub const RHEL_PREFIX: &str = "/pxe/rhel9/";
 const WINDOWS_ISO_HOSTS: &[&str] = &[
     "software.download.prss.microsoft.com",
@@ -72,6 +61,8 @@ pub struct Import {
     pub uploaded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redhat_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxmox_version: Option<String>,
 }
 
 pub fn windows_kind(value: &str) -> bool {
@@ -148,9 +139,12 @@ impl Import {
         }
         if self.kind == "proxmox" {
             let mut parts = self.profile.split(':');
+            let version = self.proxmox_version.as_deref().unwrap_or(proxmox::LEGACY_VERSION);
             return !self.remote
                 && self.redhat_token.is_none()
-                && PROXMOX_ISOS.contains(&(self.source.as_str(), self.sha256.as_str()))
+                && matches!(self.source.as_str(), "amd64" | "arm64")
+                && proxmox::version(version).is_some()
+                && digest(&self.sha256)
                 && parts
                     .next()
                     .is_some_and(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
@@ -159,6 +153,9 @@ impl Import {
                     .is_some_and(|port| port.parse::<u16>().is_ok_and(|port| port > 0))
                 && parts.next().is_some_and(digest)
                 && parts.next().is_none();
+        }
+        if self.proxmox_version.is_some() {
+            return false;
         }
         if let Some(token) = &self.redhat_token {
             return self.kind == "rhel9"
@@ -347,20 +344,16 @@ fn prepare(
     let mut summary = None;
     for line in reader.lines() {
         let Ok(line) = line else { break };
-        if redhat || request.kind == "windows-iso" {
-            if let Some(pct) = line
-                .strip_prefix("progress:")
-                .and_then(|value| value.parse().ok())
-            {
-                let message = if redhat {
-                    redhat_progress(pct)
-                } else {
-                    windows_progress(pct)
-                };
-                if let Some(message) = message {
-                    progress(pct, message);
-                    continue;
-                }
+        if let Some(pct) = line.strip_prefix("progress:").and_then(|value| value.parse().ok()) {
+            let message = match request.kind.as_str() {
+                "proxmox" => proxmox_progress(pct),
+                "windows-iso" => windows_progress(pct),
+                "rhel9" if redhat => redhat_progress(pct),
+                _ => None,
+            };
+            if let Some(message) = message {
+                progress(pct, message);
+                continue;
             }
         }
         summary = Some(line);
@@ -387,6 +380,17 @@ fn redhat_progress(percent: u8) -> Option<&'static str> {
         15..=80 => "Téléchargement du DVD depuis Red Hat",
         85 => "Vérification de l’empreinte SHA-256 du DVD",
         95 => "Extraction des fichiers de démarrage et des dépôts RHEL",
+        _ => return None,
+    })
+}
+
+fn proxmox_progress(percent: u8) -> Option<&'static str> {
+    Some(match percent {
+        15..=80 => "Téléchargement de l’ISO Proxmox VE",
+        85 => "Vérification de l’empreinte SHA-256 de l’ISO",
+        88 => "Téléchargement et vérification de l’assistant Proxmox VE",
+        90 => "Préparation de l’ISO et des fichiers de démarrage PXE",
+        95 => "Enregistrement du média dans le stockage PXE",
         _ => return None,
     })
 }

@@ -295,3 +295,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 packaging/ci/wait-worker-release.py "$RUNNER_TEMP/candidate/snapshot/dists/stable/InRelease"
+      - name: Highlight the approved GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/ci/highlight-release.py packaging/ci/release-manifest.json
