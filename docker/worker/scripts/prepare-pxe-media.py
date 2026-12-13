@@ -379,7 +379,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return load("proxmox_media", "proxmox-media.py").prepare(
-                request, root, download, windows.fingerprint, directory, MediaError, iso_storage,
+                request, root, download, windows.fingerprint, directory, MediaError, progress, iso_storage,
             )
     if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
             or not SHA256.fullmatch(sha)

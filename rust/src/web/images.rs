@@ -329,6 +329,7 @@ fn queue_media(path: &Path, expected_kind: Option<&str>, form: &[u8]) -> Result<
         remote: source.starts_with("https://"),
         redhat_token: None,
         uploaded: false,
+        proxmox_version: None,
     };
     if expected_kind.is_some_and(|kind| kind != request.kind) || !request.valid() {
         return Ok(plain(
@@ -417,6 +418,7 @@ fn queue_redhat(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         remote: false,
         redhat_token: token.map(|token| token.trim().to_owned()),
         uploaded: false,
+        proxmox_version: None,
     };
     if !request.valid() {
         return redhat_form(Some(
@@ -427,14 +429,22 @@ fn queue_redhat(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
 }
 
 fn queue_proxmox(path: &Path, form: &[u8], configuration: Option<&str>) -> Result<Reply, ErrorBox> {
-    let mut fields = form_urlencoded::parse(form);
-    let Some((name, arch)) = fields.next() else {
+    let mut arch = None;
+    let mut version = None;
+    for (name, value) in form_urlencoded::parse(form) {
+        match name.as_ref() {
+            "arch" if arch.is_none() => arch = Some(value),
+            "version" if version.is_none() => version = Some(value),
+            _ => return Ok(invalid()),
+        }
+    }
+    let Some(arch) = arch else {
         return Ok(invalid());
     };
-    let Some((_, sha)) = media::PROXMOX_ISOS
-        .into_iter()
-        .find(|(arch_id, _)| *arch_id == arch)
-        .filter(|_| name == "arch" && fields.next().is_none())
+    let Some(sha) = media::proxmox_sha256(
+        version.as_deref().unwrap_or(media::PROXMOX_LEGACY_VERSION),
+        &arch,
+    )
     else {
         return Ok(invalid());
     };
@@ -452,6 +462,7 @@ fn queue_proxmox(path: &Path, form: &[u8], configuration: Option<&str>) -> Resul
         remote: false,
         redhat_token: None,
         uploaded: false,
+        proxmox_version: version.map(|version| version.into_owned()),
     };
     enqueue_media(path, request)
 }
@@ -1613,12 +1624,9 @@ fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), Er
     write!(
         html,
         r#"<section id="catalog-panel-{code}" class="catalog-panel catalog-media-panel" aria-labelledby="catalog-heading-{code}">
-<div class="panel catalog-media-body"><h3 id="catalog-heading-{code}">{name}"#,
+<div class="panel catalog-media-body"><h3 id="catalog-heading-{code}">{name}</h3>
+<p class="record-meta">{description}</p>"#,
     )?;
-    if code == "proxmox" {
-        write!(html, " {}", media::PROXMOX_VERSION)?;
-    }
-    write!(html, r#"</h3><p class="record-meta">{description}</p>"#)?;
     if can_edit {
         match code {
             "windows" => write!(
@@ -1626,15 +1634,23 @@ fn catalog_media(html: &mut String, code: &str, can_edit: bool) -> Result<(), Er
                 r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Importer une ISO Windows</a>
 <a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a></div>"#,
             )?,
-            "proxmox" => write!(
-                html,
-                r#"<p class="record-meta" id="proxmox-requirements">8 Gio libres sur le serveur et au moins 6 Gio de RAM sur le client PXE.</p>
+            "proxmox" => {
+                write!(html, r#"<p class="record-meta" id="proxmox-requirements">Prévoyez 8 Gio libres sur ce serveur et au moins 6 Gio de RAM sur l’appareil à installer.</p>
 <form method="post" action="{ROUTE}/proxmox" class="catalog-media-form form-actions">
-<label class="field"><span>Architecture</span><select name="arch" aria-describedby="proxmox-requirements" required>
+<label class="field"><span>Version de Proxmox VE</span><select name="version" required>"#)?;
+                for release in media::PROXMOX_RELEASES.iter() {
+                    html.push_str(r#"<option value=""#);
+                    escape(html, &release.version);
+                    html.push_str(r#"">"#);
+                    escape(html, &release.version);
+                    html.push_str("</option>");
+                }
+                html.push_str(r#"</select></label>
+<label class="field"><span>Architecture de l’appareil</span><select name="arch" required>
 <option value="amd64">Intel / AMD</option><option value="arm64">ARM64</option></select></label>
-<button type="submit" aria-describedby="proxmox-requirements">Préparer l’ISO</button>
-<a class="button button--quiet" href="https://www.proxmox.com/">Site officiel</a></form>"#,
-            )?,
+<button type="submit" aria-describedby="proxmox-requirements">Télécharger et préparer l’ISO</button>
+<a class="button button--quiet" href="https://download.proxmox.com/iso/">ISO officielles Proxmox</a></form>"#);
+            }
             "rhel9" => write!(
                 html,
                 r#"<div class="form-actions"><a class="button" href="{REDHAT_ROUTE}">Télécharger depuis Red Hat</a>

@@ -204,7 +204,7 @@ fn handle(
     let Some(machine) = install::machine(&tx, &mac, false)? else {
         return Ok(missing());
     };
-    if version != media::PROXMOX_VERSION
+    if media::proxmox_sha256(version, &arch).is_none()
         || !plan.valid()
         || plan.client != peer
         || plan.arch != arch
