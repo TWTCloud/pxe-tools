@@ -59,6 +59,15 @@ jours. Le run doit avoir réussi à sa première tentative. Les artefacts de PR
 sont disponibles trois jours. Une fois publié, le dépôt signé fournit la
 preuve nécessaire au renouvellement si l’artefact a expiré.
 
+Après déploiement et vérification de l'index APT public, le workflow nomme la
+release GitHub selon son tag `v…` et la marque comme dernière release, même si
+sa version contient `beta`. GitHub la considère alors comme une release normale ;
+le suffixe du tag et la version Debian indiquent toujours son caractère bêta.
+Le contrôle de provenance accepte les deux statuts pendant cette transition.
+La mise en avant exige que le manifeste de `main` soit encore identique et que
+les fichiers publiés correspondent à ses empreintes. Les releases techniques
+de sources et de snapshots ainsi que leurs liens restent disponibles.
+
 Une fusion squash, une différence de contenu ou un candidat indisponible
 impose le circuit de construction sur `main` protégée. Déclencher
 `apt-package-candidate.yml` sur `main` et omettre `candidate_pr` dans le
