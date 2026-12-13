@@ -57,9 +57,9 @@ with `sudo apt install --no-install-recommends pxe-tools-ansible`.
 Use the Compose file and image from the same beta release.
 
 ```sh
-git clone --branch v0.1.0-beta49 --depth 1 https://github.com/TWTCloud/pxe-tools.git
+git clone --branch v0.1.0-beta57 --depth 1 https://github.com/TWTCloud/pxe-tools.git
 cd pxe-tools
-export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta49
+export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta57
 docker pull "$PXE_TOOLS_IMAGE"
 docker compose -f compose/docker-compose.yml up -d
 ```
@@ -83,7 +83,7 @@ and shows how to update the existing Compose service from the Docker host.
 ## Releases and sources
 
 - [Latest APT release](https://github.com/TWTCloud/pxe-tools/releases/latest) with release notes, packages, and checksums.
-- [Docker source offers for v0.1.0-beta49](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta49) for the published container images.
+- [Docker source offers for v0.1.0-beta57](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta57) for the published container images.
 - [GitHub Container Registry](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools) with the published images.
 - [Bundled helper sources and relinking materials](https://github.com/TWTCloud/pxe-tools/releases/tag/sources-2026-11-12) for the static utilities included in the distributions.
 
