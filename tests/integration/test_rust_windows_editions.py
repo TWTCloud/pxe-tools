@@ -198,7 +198,8 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
         'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets/new/windows"'),
-        'proxmox': (b'<form method="post" action="/settings/images/proxmox"', b'href="https://www.proxmox.com/"'),
+        'proxmox': (b'<form method="post" action="/settings/images/proxmox"',
+                    b'href="https://download.proxmox.com/iso/"'),
         'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
     }.items():
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
@@ -633,10 +634,8 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     })
     progress = [(int(percent), message) for percent, message in (
         line.split(' ', 1) for line in (root/'proxmox-progress').read_text().splitlines())]
-    assert progress[0] == (15, 'Téléchargement de l’ISO Proxmox VE')
-    assert all(15 < percent <= 80 and message == progress[0][1] for percent, message in progress[1:-4])
-    assert len(progress) > 5
-    assert progress[-4:] == [
+    assert progress == [
+        *((percent, 'Téléchargement de l’ISO Proxmox VE') for percent in (15, 35, 55, 80)),
         (85, 'Vérification de l’empreinte SHA-256 de l’ISO'),
         (88, 'Téléchargement et vérification de l’assistant Proxmox VE'),
         (90, 'Préparation de l’ISO et des fichiers de démarrage PXE'),
@@ -697,7 +696,7 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     assert request(answer, json_body=identity, **secure)[0] == 404
     checkpoint = '/api/internal/checkpoint?'+urlencode({'mac': mac,'code':'os_first_boot','ack':'1'})
     assert request(checkpoint, form={}, headers={'Authorization':'Bearer '+token}, **public_request)[2] == b'accepted\n'
-    print('Proxmox PXE answer, pinned TLS, disk selection, webhook and first-boot receipt verified.')
+    print('Proxmox VE 9.3-1 selection, transfer and preparation progress, PXE answer, disk selection and callbacks verified with a fixture.')
 
 
 def create_iso(path, tree, files):
