@@ -217,6 +217,7 @@ COPY app/public/favicon.svg app/public/favicon.svg
 COPY app/public/fonts/mona-sans-latin-wght-normal.woff2 app/public/fonts/
 COPY app/public/img/distros/*.svg app/public/img/distros/
 COPY docker/worker/templates/preseed-base.cfg.j2 docker/worker/templates/
+COPY docker/pxe-tools/keyrings/pxe-proxmox-release.gpg docker/pxe-tools/keyrings/
 COPY packaging/ci/collect-rust-notices.py /source/collect-rust-notices.py
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rust-docs
