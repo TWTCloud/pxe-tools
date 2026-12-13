@@ -4,7 +4,7 @@
   if (fragment.has('code')) {
     history.replaceState(history.state, '', location.pathname + location.search);
     const [code, duplicate] = fragment.getAll('code');
-    if (duplicate === undefined && /^(?:[a-f0-9]{4}(?:-[a-f0-9]{4}){2}|[a-f0-9]{12}|[a-f0-9]{48})$/i.test(code)) {
+    if (duplicate === undefined && /^(?:[0-9]{4}(?:-[0-9]{4}){3}|[0-9]{16}|[a-f0-9]{4}(?:-[a-f0-9]{4}){2}|[a-f0-9]{12}|[a-f0-9]{48})$/i.test(code)) {
       const next = document.getElementById('setup-continue');
       const input = document.getElementById('setup-code');
       if (next) next.hash = 'code=' + encodeURIComponent(code);

@@ -1,0 +1,5 @@
+pxe-tools-ansible (0.1.0~beta58) stable; urgency=medium
+
+  * Distribuer le module facultatif avec le socle 0.1.0~beta58.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 13 Dec 2026 20:00:49 +0100
