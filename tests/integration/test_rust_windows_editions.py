@@ -612,9 +612,16 @@ def check_proxmox_catalogue(binary, root, database, env):
         digest_index = ''.join(f'{digest * 64}  {name}\n' for digest, name in rows)
         (fixture/'SHA256SUMS').write_text(digest_index)
         (fixture/'SHA256SUMS.asc').write_text(sha256(digest_index.encode()).hexdigest() if valid else 'invalid')
-        subprocess.run([binary, '--refresh-catalog', config], check=True, timeout=30, env={
-            **env, 'PATH': f"{fixture}:{env['PATH']}", 'PXE_TEST_PROXMOX_CATALOG': str(fixture),
-        })
+        fixture_env = {**env, 'PATH': f"{fixture}:{env['PATH']}",
+                       'PXE_TEST_PROXMOX_CATALOG': str(fixture), 'TMPDIR': str(fixture)}
+        assert subprocess.check_output(
+            [fixture/'curl', 'https://download.proxmox.com/iso/SHA256SUMS'],
+            env=fixture_env, timeout=5).decode() == digest_index
+        signature = subprocess.run(
+            [fixture/'gpgv', '--homedir', fixture, '--keyring', fixture/key.name,
+             fixture/'SHA256SUMS.asc', fixture/'SHA256SUMS'], env=fixture_env, timeout=5)
+        assert signature.returncode == (0 if valid else 1)
+        subprocess.run([binary, '--refresh-catalog', config], check=True, timeout=30, env=fixture_env)
         with sqlite3.connect(db_path) as db:
             data, = db.execute("SELECT value FROM settings WHERE key='proxmox_iso_catalog'").fetchone()
         return data, json.loads(data)
@@ -623,7 +630,7 @@ def check_proxmox_catalogue(binary, root, database, env):
                  ('d', 'proxmox-ve_9.3-1-arm64.iso'), ('9', 'proxmox-ve_9.1-1.iso')]
     other = [('b', 'proxmox-backup-server_4.2-1.iso')]
     _, first = refresh(available + other + [('e', 'proxmox-ve_9.10-1.iso')])
-    assert [image['version'] for image in first['images']] == ['9.10-1', '9.3-1', '9.3-1', '9.2-1']
+    assert [image['version'] for image in first['images']] == ['9.10-1', '9.3-1', '9.3-1', '9.2-1'], first
     _, untrusted = refresh(other, valid=False)
     assert untrusted['unavailable'] and untrusted['images'] == first['images']
     _, ambiguous = refresh(available + [('f', 'proxmox-ve_9.3-1.iso')])
