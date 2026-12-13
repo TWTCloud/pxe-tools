@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -14,7 +15,6 @@ from tempfile import TemporaryDirectory
 from retained_iso import RECORD, retain, volume_path
 
 LEGACY_VERSION = "9.2-1"
-RELEASES = json.loads(Path(__file__).with_name("proxmox-releases.json").read_text(encoding="utf-8"))
 ASSISTANT = "9.2.13"
 ISO_HOST = "download.proxmox.com"
 ASSISTANT_HASH = {
@@ -26,11 +26,12 @@ ASSISTANT_HASH = {
 def prepare(request, root, download, fingerprint, directory, error, progress, iso_storage=None):
     arch = request["source"]
     version = request.get("proxmox_version", LEGACY_VERSION)
-    sha256 = next((release["iso_sha256"].get(arch) for release in RELEASES
-                   if release["version"] == version), None)
+    sha256 = request["sha256"]
     address, port, pin = request["profile"].split(":")
     ip = IPv4Address(address)
-    if (sha256 is None or request["sha256"] != sha256 or request["remote"]
+    if (arch not in ("amd64", "arm64") or request["remote"]
+            or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}-[0-9]{1,4}", version)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha256)
             or ip.is_unspecified or ip.is_loopback or ip.is_multicast or not 0 < int(port) <= 65535
             or len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin)):
         raise error("Configuration du média Proxmox invalide.")
@@ -40,7 +41,7 @@ def prepare(request, root, download, fingerprint, directory, error, progress, is
     parent = directory(root, f"netboot/proxmox/{version}")
     target = parent / arch
     marker = target / ".managed-answer"
-    metadata = json.dumps({"pin": pin, "authority": f"{ip}:{port}"}, sort_keys=True)
+    metadata = json.dumps({"pin": pin, "authority": f"{ip}:{port}", "source_sha256": sha256}, sort_keys=True)
     identity = ("proxmox", version, arch)
     cached_iso = (target / "source.iso" if iso_storage is None
                   else volume_path(iso_storage, identity, directory))

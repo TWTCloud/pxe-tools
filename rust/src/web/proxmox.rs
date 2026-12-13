@@ -4,7 +4,7 @@ use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
     configured_database, connect, install,
     linux_install::{authority, Plan, Source},
-    media, pxe, setting,
+    pxe, setting,
 };
 use http_body_util::{BodyExt, Limited};
 use hyper::{body::Incoming, header, Method, Response, StatusCode};
@@ -204,8 +204,7 @@ fn handle(
     let Some(machine) = install::machine(&tx, &mac, false)? else {
         return Ok(missing());
     };
-    if media::proxmox_sha256(version, &arch).is_none()
-        || !plan.valid()
+    if !plan.valid()
         || plan.client != peer
         || plan.arch != arch
         || plan.boot_mac != boot_mac

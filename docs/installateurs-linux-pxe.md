@@ -19,13 +19,18 @@ carte réseau avant le partitionnement.
 ## Proxmox VE
 
 Dans **Images → Ajouter une image → Proxmox VE**, choisissez la version
-(9.3-1 ou 9.2-1) et l’architecture de l’appareil, puis cliquez sur
-**Télécharger et préparer l’ISO**. Le catalogue intégré associe chaque version
-proposée à son empreinte officielle. PXE Tools prend l’ISO et l’assistant sur
-`download.proxmox.com`, vérifie leurs empreintes, puis prépare le noyau,
-l’initrd et l’ISO avec `prepare-iso --pxe`. La page de suivi indique la
-progression du téléchargement de l’ISO et l’étape en cours jusqu’à
-l’enregistrement du média.
+et l’architecture de l’appareil, puis cliquez sur **Télécharger et préparer
+l’ISO**. **Actualiser le catalogue** et l’actualisation automatique lisent
+l’index signé de Proxmox. Les ISO VE compatibles avec la préparation PXE
+(depuis 9.2-1) apparaissent et disparaissent au fil des publications. Si
+l’index est indisponible ou sa signature invalide, les dernières entrées
+vérifiées restent affichées avec un message. Les médias déjà préparés restent
+utilisables.
+
+PXE Tools prend l’ISO et l’assistant sur `download.proxmox.com`, vérifie leurs
+empreintes, puis prépare le noyau, l’initrd et l’ISO avec `prepare-iso --pxe`.
+La page de suivi indique la progression du téléchargement de l’ISO et
+l’étape en cours jusqu’à l’enregistrement du média.
 Prévoyez au moins 8 Gio libres sur le serveur et 6 Gio de mémoire sur le client
 pour charger l’ISO en RAM.
 

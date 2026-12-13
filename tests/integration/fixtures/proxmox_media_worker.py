@@ -51,7 +51,7 @@ class OfficialMirror:
 def fixture_digest(path):
     if path.name == iso_name:
         assert path.stat().st_size == len(iso_payload)
-        return pve.RELEASES[0]["iso_sha256"]["amd64"]
+        return "c" * 64
     assert path.name == package and path.read_bytes() == b"fixture package"
     return pve.ASSISTANT_HASH["amd64"]
 

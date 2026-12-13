@@ -595,6 +595,48 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     print('Ubuntu Autoinstall and RPM Kickstart console actions, private seeds and first-boot callbacks verified.')
 
 
+def check_proxmox_catalogue(binary, root, database, env):
+    fixture = root/'proxmox-catalogue'
+    fixture.mkdir()
+    for tool in ('curl', 'gpgv'):
+        shutil.copyfile(ROOT/'tests/integration/fixtures/proxmox_catalog_tool.py', fixture/tool)
+        (fixture/tool).chmod(0o755)
+    key = ROOT/'docker/pxe-tools/keyrings/pxe-proxmox-release.gpg'
+    shutil.copyfile(key, fixture/key.name)
+    db_path, config = fixture/'catalogue.sqlite', fixture/'catalogue.json'
+    config.write_text(json.dumps({'driver': 'sqlite', 'path': str(db_path)}))
+    with sqlite3.connect(db_path) as db:
+        db.executescript((ROOT/'app/db/schema.sqlite.sql').read_text())
+
+    def refresh(rows, valid=True):
+        digest_index = ''.join(f'{digest * 64}  {name}\n' for digest, name in rows)
+        (fixture/'SHA256SUMS').write_text(digest_index)
+        (fixture/'SHA256SUMS.asc').write_text(sha256(digest_index.encode()).hexdigest() if valid else 'invalid')
+        subprocess.run([binary, '--refresh-catalog', config], check=True, timeout=30, env={
+            **env, 'PATH': f"{fixture}:{env['PATH']}", 'PXE_TEST_PROXMOX_CATALOG': str(fixture),
+        })
+        with sqlite3.connect(db_path) as db:
+            data, = db.execute("SELECT value FROM settings WHERE key='proxmox_iso_catalog'").fetchone()
+        return data, json.loads(data)
+
+    available = [('a', 'proxmox-ve_9.2-1-arm64.iso'), ('c', 'proxmox-ve_9.3-1.iso'),
+                 ('d', 'proxmox-ve_9.3-1-arm64.iso'), ('9', 'proxmox-ve_9.1-1.iso')]
+    other = [('b', 'proxmox-backup-server_4.2-1.iso')]
+    _, first = refresh(available + other + [('e', 'proxmox-ve_9.10-1.iso')])
+    assert [image['version'] for image in first['images']] == ['9.10-1', '9.3-1', '9.3-1', '9.2-1']
+    _, untrusted = refresh(other, valid=False)
+    assert untrusted['unavailable'] and untrusted['images'] == first['images']
+    _, ambiguous = refresh(available + [('f', 'proxmox-ve_9.3-1.iso')])
+    assert ambiguous['unavailable'] and ambiguous['images'] == first['images']
+    _, empty = refresh(other)
+    assert empty['checked'] and not empty['unavailable'] and empty['images'] == []
+    data, refreshed = refresh(available + other)
+    assert [image['version'] for image in refreshed['images']] == ['9.3-1', '9.3-1', '9.2-1']
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO settings(key,value) VALUES('proxmox_iso_catalog',?)", (data,))
+    print('Proxmox signed catalogue refresh, numeric sorting, removal and cache preservation verified with fixtures.')
+
+
 def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     pin = sha256(ssl.PEM_cert_to_DER_cert((root/'cert.pem').read_text())).hexdigest()
     address = f'{SERVER}:{HTTPS}'
@@ -602,12 +644,18 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     (media/'.managed-answer').write_text(json.dumps({'authority': address, 'pin': pin}))
     endpoint = '/settings/images/proxmox'
     page = request('/settings/images/add', tls=tls, headers=auth)[2]
+    page = page.split(b'<section id="catalog-panel-proxmox"', 1)[1].split(b'</section>', 1)[0]
     assert endpoint.encode() in page
-    options = page.split(b'<select name="version" required>', 1)[1].split(b'</select>', 1)[0]
-    assert options.index(b'value="9.3-1"') < options.index(b'value="9.2-1"')
-    assert request(endpoint, tls=tls, form={'arch':'amd64', 'version':'9.1-1'}, headers=headers)[0] == 422
-    assert request(endpoint, tls=tls, form=[('arch','amd64'), ('version','9.3-1'), ('version','9.2-1')],
+    options = page.split(b'<select name="image" required>', 1)[1].split(b'</select>', 1)[0]
+    assert options.index(b'value="9.3-1/amd64"') < options.index(b'value="9.2-1/arm64"')
+    assert b'value="9.2-1/amd64"' not in options and b'9.10-1' not in options
+    for unavailable in ('9.1-1/amd64', '9.10-1/amd64', '9.2-1/amd64'):
+        assert request(endpoint, tls=tls, form={'image': unavailable}, headers=headers)[0] == 409
+    assert request(endpoint, tls=tls, form=[('image','9.3-1/amd64'), ('image','9.2-1/arm64')],
                    headers=headers)[0] == 422
+    assert request(MEDIA, tls=tls, headers=headers, form={
+        'kind': 'proxmox', 'source': 'amd64', 'profile': f'{address}:{pin}', 'sha256': 'c' * 64,
+    })[0] == 422
     status, job, _ = request(endpoint, tls=tls, form={'arch':'arm64'}, headers=headers)
     assert status == 303 and job.startswith('/jobs/')
     with sqlite3.connect(database) as db:
@@ -615,16 +663,16 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
                          ('media_import_request_'+job.rsplit('/', 1)[1],)).fetchone()
         queued = json.loads(row[0])
         assert queued['source'] == 'arm64' and queued['profile'] == f'{address}:{pin}'
-        assert 'proxmox_version' not in queued
+        assert queued['proxmox_version'] == '9.2-1'
 
-    status, location, _ = request(endpoint, tls=tls, form={'arch':'amd64', 'version':'9.3-1'}, headers=headers)
+    status, location, _ = request(endpoint, tls=tls, form={'image':'9.3-1/amd64'}, headers=headers)
     assert status == 303 and location.startswith('/jobs/')
     job = location.rsplit('/',1)[1]
     with sqlite3.connect(database) as db:
         saved, = db.execute('SELECT value FROM settings WHERE key=?', ('media_import_request_'+job,)).fetchone()
     queued = json.loads(saved)
     assert queued['source'] == 'amd64' and queued['proxmox_version'] == '9.3-1'
-    assert queued['sha256'] == 'cc4fc97b9ac3a5712ad5b665195753571923a18e11f5c2ebb113fdc29a50bd36'
+    assert queued['sha256'] == 'c' * 64
     fixture = root/'proxmox-scripts'
     fixture.mkdir()
     shutil.copyfile(ROOT/'tests/integration/fixtures/proxmox_media_worker.py', fixture/'prepare-pxe-media.py')
@@ -644,7 +692,9 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     assert 'Proxmox VE 9.3-1 amd64 prêt'.encode() in request(location, tls=tls, headers=auth)[2]
     prepared = public/'netboot/proxmox/9.3-1/amd64'
     assert (prepared/'source.iso').read_bytes() == b'fixture Proxmox 9.3-1'
-    assert json.loads((prepared/'.managed-answer').read_text()) == {'authority': address, 'pin': pin}
+    assert json.loads((prepared/'.managed-answer').read_text()) == {
+        'authority': address, 'pin': pin, 'source_sha256': 'c' * 64,
+    }
     with sqlite3.connect(database) as db:
         mac = '02:00:00:00:73:01'
         inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT,
@@ -1748,6 +1798,7 @@ def main(binary):
                 check_windows_model(database, tls, auth, form_headers)
                 check_windows_iso_models(public, database, tls, auth, form_headers)
                 check_linux(tls, auth, form_headers, root)
+                check_proxmox_catalogue(binary, root, database, env)
                 check_catalog_selection(database, tls, auth, form_headers)
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)
                 check_automatic_linux(database, tls, auth, form_headers, rhel_sha)

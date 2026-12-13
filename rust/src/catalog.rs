@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+pub(crate) mod proxmox;
+
 use crate::{configured_database, connect};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -503,17 +505,20 @@ pub(crate) fn refresh(config: &Path) -> Result<(), ErrorBox> {
         .ok()
         .and_then(|id| id.parse().ok())
         .filter(|id| *id > 0);
-    let total = refresh_entries(&mut db, job, |url| fetch_text(url, "5"))?;
+    let mut total = refresh_entries(&mut db, job, |url| fetch_text(url, "5"))?;
+    publish(&db, job, 88, "Lecture du catalogue officiel Proxmox VE…");
+    let proxmox = proxmox::refresh(&db, |url| fetch_text(url, "5"))?;
+    total += proxmox.unwrap_or_default();
     let http = env::var_os("HTTP_ROOT")
         .filter(|dir| !dir.is_empty())
         .unwrap_or_else(|| "/srv/http".into());
     requeue_outdated_images(&db, Path::new(&http), |url| fetch_text(url, "10"))?;
-    publish(
-        &db,
-        job,
-        100,
-        &format!("Catalogue à jour ({total} entrées découvertes)"),
-    );
+    let message = if proxmox.is_some() {
+        format!("Catalogue à jour ({total} entrées découvertes)")
+    } else {
+        format!("Catalogue actualisé ({total} entrées découvertes). Source Proxmox VE indisponible.")
+    };
+    publish(&db, job, 100, &message);
     Ok(())
 }
 

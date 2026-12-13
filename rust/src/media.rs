@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::{connect, instance_secrets, setting};
+use crate::{catalog::proxmox, connect, instance_secrets, setting};
 use hyper::Uri;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
     error::Error,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::LazyLock,
 };
 
 pub const JOB: &str = "media:prepare";
@@ -45,28 +43,6 @@ pub const RHEL_DVDS: [(&str, &str, &str, &str); 4] = [
         "1da7c7f9b30f2587d44f8ef6b34b2a27f2f0571bf09da6046195a74df275fa92",
     ),
 ];
-pub const PROXMOX_LEGACY_VERSION: &str = "9.2-1";
-
-#[derive(Deserialize)]
-pub struct ProxmoxRelease {
-    pub version: String,
-    iso_sha256: BTreeMap<String, String>,
-}
-
-pub static PROXMOX_RELEASES: LazyLock<Vec<ProxmoxRelease>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../docker/worker/scripts/proxmox-releases.json"))
-        .expect("bundled Proxmox release metadata must be valid")
-});
-
-pub fn proxmox_sha256(version: &str, arch: &str) -> Option<&'static str> {
-    PROXMOX_RELEASES
-        .iter()
-        .find(|release| release.version == version)?
-        .iso_sha256
-        .get(arch)
-        .map(String::as_str)
-}
-
 pub const RHEL_PREFIX: &str = "/pxe/rhel9/";
 const WINDOWS_ISO_HOSTS: &[&str] = &[
     "software.download.prss.microsoft.com",
@@ -163,10 +139,12 @@ impl Import {
         }
         if self.kind == "proxmox" {
             let mut parts = self.profile.split(':');
-            let version = self.proxmox_version.as_deref().unwrap_or(PROXMOX_LEGACY_VERSION);
+            let version = self.proxmox_version.as_deref().unwrap_or(proxmox::LEGACY_VERSION);
             return !self.remote
                 && self.redhat_token.is_none()
-                && proxmox_sha256(version, &self.source) == Some(self.sha256.as_str())
+                && matches!(self.source.as_str(), "amd64" | "arm64")
+                && proxmox::version(version).is_some()
+                && digest(&self.sha256)
                 && parts
                     .next()
                     .is_some_and(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
