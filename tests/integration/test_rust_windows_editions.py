@@ -612,9 +612,16 @@ def check_proxmox_catalogue(binary, root, database, env):
         digest_index = ''.join(f'{digest * 64}  {name}\n' for digest, name in rows)
         (fixture/'SHA256SUMS').write_text(digest_index)
         (fixture/'SHA256SUMS.asc').write_text(sha256(digest_index.encode()).hexdigest() if valid else 'invalid')
-        subprocess.run([binary, '--refresh-catalog', config], check=True, timeout=30, env={
-            **env, 'PATH': f"{fixture}:{env['PATH']}", 'PXE_TEST_PROXMOX_CATALOG': str(fixture),
-        })
+        fixture_env = {**env, 'PATH': f"{fixture}:{env['PATH']}",
+                       'PXE_TEST_PROXMOX_CATALOG': str(fixture), 'TMPDIR': str(fixture)}
+        assert subprocess.check_output(
+            [fixture/'curl', 'https://download.proxmox.com/iso/SHA256SUMS'],
+            env=fixture_env, timeout=5).decode() == digest_index
+        signature = subprocess.run(
+            [fixture/'gpgv', '--homedir', fixture, '--keyring', fixture/key.name,
+             fixture/'SHA256SUMS.asc', fixture/'SHA256SUMS'], env=fixture_env, timeout=5)
+        assert signature.returncode == (0 if valid else 1)
+        subprocess.run([binary, '--refresh-catalog', config], check=True, timeout=30, env=fixture_env)
         with sqlite3.connect(db_path) as db:
             data, = db.execute("SELECT value FROM settings WHERE key='proxmox_iso_catalog'").fetchone()
         return data, json.loads(data)
@@ -623,7 +630,7 @@ def check_proxmox_catalogue(binary, root, database, env):
                  ('d', 'proxmox-ve_9.3-1-arm64.iso'), ('9', 'proxmox-ve_9.1-1.iso')]
     other = [('b', 'proxmox-backup-server_4.2-1.iso')]
     _, first = refresh(available + other + [('e', 'proxmox-ve_9.10-1.iso')])
-    assert [image['version'] for image in first['images']] == ['9.10-1', '9.3-1', '9.3-1', '9.2-1']
+    assert [image['version'] for image in first['images']] == ['9.10-1', '9.3-1', '9.3-1', '9.2-1'], first
     _, untrusted = refresh(other, valid=False)
     assert untrusted['unavailable'] and untrusted['images'] == first['images']
     _, ambiguous = refresh(available + [('f', 'proxmox-ve_9.3-1.iso')])
@@ -1377,6 +1384,43 @@ def verify_git_options(root, secure, admin, database):
     print('Verified Git branches and profiles over TLS, explicit legacy fallback, missing access, and stale requests.')
 
 
+def check_startup_update(binary, root, tls, env):
+    runtime = root/'startup-update'
+    runtime.mkdir()
+    config = runtime/'db.conf'
+    (runtime/'docker-update.py').write_text(
+        'import json, sys\n'
+        'assert sys.argv[1:] == ["0.1.0~beta55"]\n'
+        'print(json.dumps({"installed":"v0.1.0-beta55", "candidate":"v0.1.0-beta57"}))\n')
+    service_env = {**env, 'PXE_SETUP_IN_CONTAINER': '1', 'PXE_DOCKER_IMAGE_VERSION': '0.1.0~beta55',
+                   'BOOTSTRAP_SCRIPTS_DIR': str(runtime)}
+    secure = {'host': LAN, 'source': LAN_CLIENT, 'tls': tls}
+    endpoint = '/init/update-status'
+    with subprocess.Popen([binary, '--serve-guided', config], env=service_env) as service:
+        try:
+            for _ in range(60):
+                try:
+                    status, _, page = request(endpoint, **secure)
+                    if status == 200 and b'ghcr.io/twtcloud/pxe-tools:v0.1.0-beta57' in page:
+                        break
+                except OSError:
+                    pass
+                time.sleep(.2)
+            else:
+                raise AssertionError('The Docker startup update notice did not appear')
+            for path in ('/init/welcome', '/init/code'):
+                status, _, page = request(path, **secure)
+                assert status == 200 and b'v0.1.0-beta57' in page
+                assert b'docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools' in page
+            assert request(endpoint, host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            assert request(endpoint, host=LAN, source=LAN_CLIENT)[0] == 404
+            assert request(endpoint, **secure, form={'action': 'install'})[0] == 405
+            assert not config.exists()
+        finally:
+            service.terminate()
+    print('Verified the Docker update proposal on first launch, before database or account creation.')
+
+
 def check_lan(binary, root, tls, env):
     runtime = root/'lan'
     runtime.mkdir(mode=0o700)
@@ -1762,6 +1806,7 @@ def main(binary):
                'PXE_RHEL9_AMD64_REPO': 'http://192.0.2.99:8090/rhel/9/',
                'PXE_RHEL9_ARM64_REPO': 'http://192.0.2.99/rhel/9/?secret=fixture'}
         check_lan(binary, root, tls, env)
+        check_startup_update(binary, root, tls, env)
         with subprocess.Popen([binary, '--serve-guided', config], env=env) as service:
             try:
                 for _ in range(80):

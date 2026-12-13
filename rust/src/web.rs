@@ -34,6 +34,7 @@ mod proxmox;
 mod sessions;
 mod settings;
 mod setup;
+mod startup_updates;
 mod ui;
 mod updates;
 mod winpe;
@@ -46,6 +47,7 @@ pub(crate) use onboarding::{
     refresh_pxe_address, ACTIVATE_PXE,
 };
 pub(crate) use setup::adopt_existing_database;
+pub(crate) use updates::schedule_automatic_check;
 
 use crate::{configured_database, handle_request, monitoring, setting, PxeRequest, Routes};
 use http::uri::Authority;
@@ -221,6 +223,7 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         acme_challenge,
     });
     site.console_port.start(&site, addresses)?;
+    startup_updates::start(config);
     #[cfg(target_os = "linux")]
     if let Some(events) = address_events {
         task::spawn(events.watch(site.clone()));
@@ -724,7 +727,7 @@ async fn dispatch(
     }
     if matches!(
         path,
-        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS
+        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS | startup_updates::STATUS
     ) {
         // The old listener can still be active while the reset worker stops PXE.
         let reset_view = readable && matches!(path, "/init" | setup::RESET_STATUS);
@@ -732,6 +735,13 @@ async fn dispatch(
             return setup::not_found();
         }
         if readable {
+            if path == startup_updates::STATUS {
+                return if setup_on_console && setup::before_account(&site.database).await {
+                    startup_updates::status()
+                } else {
+                    setup::not_found()
+                };
+            }
             if path == setup::RESET_STATUS {
                 return setup::reset_status(&site.database, pxe_active).await;
             }

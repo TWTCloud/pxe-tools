@@ -193,15 +193,22 @@ def apt_progress(command, event, report, **options):
 
 
 class Apt:
-    def __init__(self, source, lists):
+    def __init__(self, source, lists, *, standalone=False):
         lists.mkdir(parents=True, exist_ok=True)
         self.work = lists.parent
+        self.standalone = standalone
+        self.environment = ENVIRONMENT
         self.options = [
             *APT_SECURITY,
             '-o', f'Dir::Etc::sourcelist={source}', '-o', 'Dir::Etc::sourceparts=-',
             '-o', f'Dir::State::lists={lists}',
             '-o', 'Dir::Cache::pkgcache=', '-o', 'Dir::Cache::srcpkgcache=',
         ]
+        if standalone:
+            # APT loads this file before reading any host configuration or hooks.
+            config = self.work / 'apt.conf'
+            config.write_text('Dir::Etc::parts "-";\nDir::Etc::main "/dev/null";\n')
+            self.environment = {**ENVIRONMENT, 'APT_CONFIG': str(config)}
 
     @staticmethod
     def installed():
@@ -216,19 +223,20 @@ class Apt:
                 versions[package] = version
         return versions
 
-    def refresh(self):
+    def refresh(self, *, timeout=None):
         subprocess.run(
             ['/usr/bin/apt-get', *self.options, '-o', 'APT::Update::Error-Mode=any', 'update'],
-            env=ENVIRONMENT, check=True,
+            env=self.environment, check=True, timeout=timeout,
+            stdout=subprocess.DEVNULL if self.standalone else None,
         )
         return set(subprocess.check_output(
-            ['/usr/bin/apt-mark', 'showhold'], env=ENVIRONMENT, text=True,
+            ['/usr/bin/apt-mark', 'showhold'], env=self.environment, text=True, timeout=timeout,
         ).splitlines())
 
     def candidate(self, package):
         policy = subprocess.check_output(
             ['/usr/bin/apt-cache', *self.options, 'policy', package],
-            env=ENVIRONMENT, text=True,
+            env=self.environment, text=True,
         )
         return next((line.split(':', 1)[1].strip() for line in policy.splitlines()
                      if line.startswith('  Candidate:')), '')
@@ -239,8 +247,8 @@ class Apt:
         version = self.candidate(MODULE)
         return version if VERSION.fullmatch(version) else None
 
-    def candidates(self, installed):
-        held = self.refresh()
+    def candidates(self, installed, *, timeout=None):
+        held = self.refresh(timeout=timeout)
         result = {}
         for package, current in installed.items():
             if package in held:
@@ -425,8 +433,25 @@ def process(db, apt, blockers, *, recover=False):
         set_state(db, state, phase='failed', checked_at=int(time.time()))
 
 
+def probe_available():
+    source = SOURCE if official_source() else LEGACY_SOURCE if legacy_source() else None
+    installed = Apt.installed().get(CORE)
+    if source is None or installed is None:
+        raise ValueError('Source APT officielle indisponible')
+    with tempfile.TemporaryDirectory(prefix='pxe-apt-startup-') as work:
+        apt = Apt(source, Path(work) / 'lists', standalone=True)
+        candidate = apt.candidates({CORE: installed}, timeout=18).get(CORE)
+    print(json.dumps({'installed': installed, 'candidate': candidate}))
+
+
 def main():
     _, *arguments = sys.argv
+    if arguments == ['--probe-available']:
+        try:
+            probe_available()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('Vérification APT indisponible')
+        return
     if arguments not in ([], ['--recover']):
         raise SystemExit('Invalid APT update service invocation')
     lifecycle_class = runpy.run_path(str(Path(__file__).with_name('upgrade-lifecycle.py')))['Lifecycle']

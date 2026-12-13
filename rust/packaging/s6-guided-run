@@ -1,3 +1,5 @@
 #!/command/with-contenv sh
 export PXE_SETUP_IN_CONTAINER=1
+PXE_DOCKER_IMAGE_VERSION=$(cat /usr/lib/pxe-tools/release-version.txt)
+export PXE_DOCKER_IMAGE_VERSION
 exec /usr/lib/pxe-tools/start-rust-guided.sh

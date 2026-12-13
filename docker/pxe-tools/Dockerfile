@@ -248,6 +248,7 @@ RUN bash tools/windows-pxe/build.sh /pxe-winpe.exe
 
 FROM appliance AS rust-guided
 ENV PXE_RUST_GUIDED=1 PXE_RUST_DIRECT_HTTP=1 TLS_DIR=/var/lib/pxe-tools-tls
+COPY packaging/ci/release-version.txt /usr/lib/pxe-tools/release-version.txt
 RUN install -d -o root -g root -m 0700 /var/lib/pxe-tools-tls
 VOLUME ["/var/lib/pxe-tools-tls"]
 COPY --from=rust-build /source/rust/target/release/pxe-tools-rust /usr/lib/pxe-tools/pxe-tools-rust

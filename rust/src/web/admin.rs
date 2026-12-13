@@ -298,7 +298,7 @@ impl Console {
                 .ok()?;
             if account.admin && !setup_pending && crate::apt_updates::enabled() {
                 drop(task::spawn_blocking(move || {
-                    if let Err(error) = super::updates::schedule_login_check(&db_path) {
+                    if let Err(error) = super::updates::schedule_automatic_check(&db_path) {
                         eprintln!("APT update check at login: {error}");
                     }
                 }));
