@@ -23,34 +23,64 @@ cleanup() {
 }
 trap cleanup EXIT
 
-capture_onboarding() {
-    local address="$1" browser capture pin viewport theme page stem
+capture_onboarding() (
+    local address="$1" browser capture temp port server viewport theme page stem
     local -a browser_args theme_args
     browser=$(command -v google-chrome || command -v chromium)
     capture="$(dirname -- "$PXE_GUIDED_DEB")/onboarding-screenshots"
     mkdir -p "$capture"
-    pin=$(docker exec "$container" cat /run/pxe-tools-rust-guided/cert.pem |
-        openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |
-        openssl dgst -sha256 -binary | openssl base64 -A)
+    temp=$(mktemp -d)
+    server=
+    trap 'if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; fi; rm -rf -- "$temp"' EXIT
+    docker cp "$container:/var/tmp/pxe-onboarding-pages/." "$temp/"
+    mkdir "$temp/console-assets"
+    docker exec "$container" cat /run/pxe-tools-rust-guided/cert.pem > "$temp/ca.pem"
+    for asset in style.css mona.woff2 mark.svg chevron.svg; do
+        curl --noproxy '*' --cacert "$temp/ca.pem" -fsS --max-time 10 \
+            "https://$address/console-assets/$asset" -o "$temp/console-assets/$asset"
+    done
+    python3 -B tests/integration/fixtures/onboarding_capture.py "$temp" > "$temp/port" &
+    server=$!
+    for _ in {1..50}; do
+        [[ ! -s "$temp/port" ]] || break
+        sleep .1
+    done
+    read -r port < "$temp/port"
     browser_args=(--headless --no-sandbox --disable-dev-shm-usage --disable-background-networking
-        --no-proxy-server --incognito "--ignore-certificate-errors-spki-list=$pin"
-        --virtual-time-budget=1200)
+        --no-proxy-server --no-first-run --disable-extensions --disable-gpu "--user-data-dir=$temp/profile"
+        --timeout=10000)
     for theme in light dark; do
         theme_args=()
         if [[ "$theme" == dark ]]; then theme_args+=(--force-dark-mode); fi
         for viewport in 1120,900 390,844; do
-            for page in network code; do
+            while IFS='|' read -r page title; do
                 stem="$capture/$page-$theme-${viewport/,/x}"
-                timeout 20 "$browser" "${browser_args[@]}" "${theme_args[@]}" "--window-size=$viewport" \
-                    --dump-dom "--screenshot=$stem.png" "https://$address/init/$page" > "$stem.html"
-                grep -q "data-theme=\"$theme\"" "$stem.html"
-                grep -q 'id="wizard-title"' "$stem.html"
+                printf 'Render onboarding screen %s (%s, %s)\n' "$page" "$theme" "$viewport"
+                timeout 30 "$browser" "${browser_args[@]}" "${theme_args[@]}" "--window-size=$viewport" \
+                    --dump-dom "--screenshot=$stem.png" "http://127.0.0.1:$port/$page.html" < /dev/null > "$temp/view.html"
+                grep -q "data-theme=\"$theme\"" "$temp/view.html"
+                grep -Fq "$title" "$temp/view.html"
+                if [[ "$page" == overview ]]; then
+                    grep -Fq 'data-first-steps-spacing="pass"' "$temp/view.html"
+                fi
                 test -s "$stem.png"
-                unlink "$stem.html"
-            done
+            done <<'SCREENS'
+code|id="wizard-title">Configurer PXE Tools</h1>
+account|id="wizard-title">Créer le compte d’administration</h1>
+network|id="wizard-title">Choisir l’usage du réseau</h1>
+options|id="wizard-title">Options facultatives</h1>
+review|id="wizard-title">Vérifier la configuration</h1>
+overview|id="overview-first-steps">Premiers pas</h2>
+SCREENS
         done
     done
-}
+    printf '%s\n' 'Render scrolled inventory header (dark, 1120,900)'
+    timeout 30 "$browser" "${browser_args[@]}" --force-dark-mode --window-size=1120,900 \
+        --dump-dom "--screenshot=$capture/inventory-scroll-dark-1120x900.png" \
+        "http://127.0.0.1:$port/inventory-scroll.html" < /dev/null > "$temp/view.html"
+    grep -Fq 'data-header-scroll="pass"' "$temp/view.html"
+    test -s "$capture/inventory-scroll-dark-1120x900.png"
+)
 
 case "$variant" in
     apt)
@@ -206,10 +236,18 @@ address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddre
 test -n "$address"
 docker exec "$container" curl -fsS --max-time 5 --cacert /run/pxe-tools-rust-guided/cert.pem \
     "https://$address/init/welcome" >/dev/null
+capture_views=0
 if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 ]]; then
-    capture_onboarding "$address"
+    capture_views=1
 fi
-docker exec "$container" bash -ec '
+docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
+    trap "printf \"Assistant fixture failed near line %s\\n\" \$LINENO >&2" ERR
+    capture_page() {
+        if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+            mkdir -p /var/tmp/pxe-onboarding-pages
+            printf "%s\n" "$2" > "/var/tmp/pxe-onboarding-pages/$1.html"
+        fi
+    }
     variant="$1"
     address="$2"
     dns_name="$3"
@@ -225,7 +263,8 @@ docker exec "$container" bash -ec '
     code=$(</run/pxe-tools-rust-guided/setup-code)
     [[ "$code" =~ ^[0-9]{4}-[0-9]{4}$ ]]
     welcome=$(curl -kfsS --max-time 5 "$origin/init/welcome")
-    [[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" == *"href=\"/init/code\""* ]]
+    [[ "$welcome" == *"Configurer PXE Tools"* && "$welcome" == *"action=\"/init/code\""* ]]
+    capture_page code "$welcome"
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
     page=$(curl -kfsS --max-time 5 "$origin/init/code")
     [[ "$page" == *"/console-assets/style.css"* && "$page" == *"id=\"copy-setup-command\""* ]]
@@ -264,6 +303,7 @@ docker exec "$container" bash -ec '
     grep -q "^#HttpOnly_.*__Host-pxe-setup" "$setup_cookie"
     test ! -e /etc/pxe-tools/db.conf
     account_page=$(curl -kfsS --max-time 5 -b "$setup_cookie" "$origin/init/admin")
+    capture_page account "$account_page"
     [[ "$account_page" == *"name=\"username\""* && "$account_page" != *"name=\"code\""* ]]
     [[ "$account_page" == *"aria-current=\"step\""* && "$account_page" == *"class=\"form-stack wizard-account-fields\""* ]]
     wrong_confirmation=$(curl -ksS --max-time 5 -b "$setup_cookie" -H "Origin: $origin" \
@@ -290,7 +330,8 @@ docker exec "$container" bash -ec '
     grep -q "^#HttpOnly_.*__Host-pxe-session" "$browser_session"
     if grep -q "__Host-pxe-setup" "$browser_session"; then exit 1; fi
     after_create=$(curl -kfsS --max-time 5 -b "$browser_session" "$origin/init/network")
-    [[ "$after_create" == *"Réseau PXE"* && "$after_create" == *"Étape 3 sur 5"* ]]
+    [[ "$after_create" == *"Choisir l’usage du réseau"* && "$after_create" == *"Étape 3 sur 4"* ]]
+    capture_page network "$after_create"
     network_error=$(curl -ksS --max-time 5 -b "$browser_session" -H "Origin: $origin" \
       --data "role=proxy&pxe_interface=fixture0&pxe_ip=adresse-incomplète&pxe_subnet=192.0.2.0%2F24" "$origin/init/network")
     [[ "$network_error" == *"id=\"wizard-network-problem\""* && "$network_error" == *"value=\"adresse-incomplète\""* ]]
@@ -311,10 +352,11 @@ docker exec "$container" bash -ec '
     test "$("${dns_client[@]}" "${status[@]}" --cookie-jar "$fixture/session" -H "Origin: $dns_origin" \
         --data "username=setup-fixture&password=fixture-only-password" "$dns_origin/login")" = 303
     network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
-    [[ "$network" == *"Étape 3 sur 5"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
-    [[ "$network" == *"name=\"role\" value=\"proxy\" checked"* && "$network" == *"name=\"network_address_"* ]]
-    [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Suivant"* ]]
+    [[ "$network" == *"Étape 3 sur 4"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
+    [[ "$network" == *"name=\"role\" value=\"console\" checked"* && "$network" == *"name=\"network_address_"* ]]
+    [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Vérifier la configuration"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
+    capture_page inventory "$console"
     [[ "$console" == *"name=\"color-scheme\" content=\"light dark\""* ]]
     [[ "$console" == *"data-sidebar-toggle"* && "$console" == *"aria-controls=\"desktop-navigation\""* ]]
     [[ "$console" == *"class=\"profile-avatar\""* && "$console" == *"class=\"profile-appearance\""* ]]
@@ -460,7 +502,7 @@ assert \"lien\" not in entries, entries
 if [[ "$variant" == apt ]]; then
     test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     docker cp "$test_dir/fixtures/git_https.py" "$container:/var/tmp/pxe-git-fixture.py"
-    docker exec -i "$container" bash -es <<'ANSIBLE_ONBOARDING'
+    docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es <<'ANSIBLE_ONBOARDING'
         set -euo pipefail
         origin=https://127.0.0.1
         session=$(mktemp)
@@ -482,8 +524,16 @@ if [[ "$variant" == apt ]]; then
         trap 'printf "APT onboarding failed at line %s\n" "$LINENO" >&2' ERR
         test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
-        test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/options"
+        test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/done"
+        test "$(curl -ksS --max-time 8 -o /dev/null -w "%{http_code} %{redirect_url}" -H "Origin: $origin" \
+            -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/done"
+        review=$("${client[@]}" -f "$origin/init/done")
+        [[ "$review" == *"Vérifier la configuration"* && "$review" == *"Modifier les options"* ]]
         page=$("${client[@]}" -f "$origin/init/options")
+        if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+            printf '%s\n' "$review" > /var/tmp/pxe-onboarding-pages/review.html
+            printf '%s\n' "$page" > /var/tmp/pxe-onboarding-pages/options.html
+        fi
         [[ "$page" == *'s’installe à la validation de l’assistant'* ]]
         [[ "$page" == *'<code>/var/lib/pxe-tools-http/media/inbox</code>'* ]]
         [[ "$page" == *'<code>/var/tmp</code>'* && "$page" == *'<code>/var/lib/pxe-tools-http/netboot</code>'* ]]
@@ -532,9 +582,17 @@ if [[ "$variant" == apt ]]; then
             -d confirmation=yes "$origin/init/complete")" = "303 $origin/settings/updates"
         test "$("${db[@]}" "SELECT json_extract(value,'$.phase','$.install_module','$.activate_module') FROM settings WHERE key='apt_console_update'")" = '["install_queued",true,true]'
         test "$("${db[@]}" "SELECT value FROM settings WHERE key='ansible_enabled'")" = off
+        overview=$("${client[@]}" -f "$origin/overview?setup=complete")
+        [[ "$overview" == *"Premiers pas"* && "$overview" == *"Le démarrage par le réseau reste désactivé."* ]]
+        if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+            printf '%s\n' "$overview" > /var/tmp/pxe-onboarding-pages/overview.html
+        fi
         # Reset the queue for the independent package installation test below.
         "${db[@]}" "DELETE FROM settings WHERE key='apt_console_update'"
 ANSIBLE_ONBOARDING
+    if [[ "$capture_views" == 1 ]]; then
+        capture_onboarding "$address"
+    fi
     # Exercise the web updater with a signed package that pulls a new Debian dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg

@@ -134,9 +134,9 @@ impl Wizard {
             (Some(Stage::Admin), "/init") if pxe_active => ui::wizard_reset_waiting(),
             _ if pxe_active => not_found(),
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/welcome") => {
-                ui::wizard_welcome()
+                self.code_page(StatusCode::OK)
             }
-            (Some(Stage::Database), "/init") => ui::wizard_welcome(),
+            (Some(Stage::Database), "/init") => self.code_page(StatusCode::OK),
             (Some(Stage::Admin), "/init") => redirect(StatusCode::FOUND, "/init/welcome"),
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
                 self.code_page(StatusCode::OK)
@@ -181,7 +181,7 @@ impl Wizard {
             &format!(
                 r#"{message}
 <div class="field"><label for="setup-code">Code de configuration</label><input id="setup-code" name="code" type="text"{input_mode} autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="setup-code-format setup-code-prefilled" required>
-<small id="setup-code-format">Vous pouvez saisir le code avec ou sans les tirets.</small>
+<small id="setup-code-format">Par exemple <code>0123-4567</code>. Le tiret est facultatif.</small>
 <small id="setup-code-prefilled" role="status" hidden>Le code a été renseigné depuis le lien d’installation.</small></div>"#
             ),
             status,
@@ -310,7 +310,7 @@ impl Wizard {
                         invalid_user.then_some(
                             "Choisissez un identifiant sans deux-points ni caractère de contrôle.",
                         ),
-                        invalid_password.then_some("Choisissez un mot de passe de 8 à 72 octets."),
+                        invalid_password.then_some("Choisissez un mot de passe d’au moins 8 caractères et raccourcissez-le si nécessaire."),
                         mismatch.then_some("Les deux mots de passe doivent correspondre."),
                     ],
                 );
@@ -411,7 +411,8 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         );
         html.push_str("</small></div>");
     }
-    html.push_str(r#"</div><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code">Retour</a><button type="submit">Créer le compte</button></div></form>"#);
+    html.push_str(r#"<div><button class="button--quiet" type="button" data-setup-password-toggle aria-controls="setup-password setup-confirm" hidden>Afficher le mot de passe</button></div>
+</div><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code">Retour au code</a><button type="submit">Créer le compte</button></div></form>"#);
     ui::wizard(
         Some(WizardStep::Account),
         "Créer le compte d’administration",

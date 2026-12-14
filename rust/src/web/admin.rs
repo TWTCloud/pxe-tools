@@ -291,7 +291,7 @@ impl Console {
             let next = if next == "/admin/inventaire" && !account.allows(Permission::DevicesRead) {
                 ui::home(&account)
             } else if setup_pending {
-                "/init/network"
+                super::onboarding::resume(&db, &next).ok()?
             } else {
                 &next
             };

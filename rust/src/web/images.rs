@@ -972,7 +972,7 @@ fn create_storage(db: &Connection, db_path: &Path, form: &[u8]) -> Result<Reply,
 }
 
 pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Result {
-    html.push_str(r#"<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
+    html.push_str(r#"<div class="field"><label for="iso-storage-path">Dossier personnalisé pour les ISO</label>
 <div class="iso-storage-chooser" data-iso-storage-chooser><input id="iso-storage-path" name="directory" value=""#);
     escape(html, configured);
     write!(
@@ -998,8 +998,13 @@ pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Re
 <footer class="iso-browser-actions"><button class="button--quiet" type="button" data-iso-storage-cancel>Annuler</button>
 <button type="button" data-iso-storage-choose disabled>Choisir ce dossier</button></footer>
 </dialog></div>
-<small id="iso-storage-help">Saisissez le chemin d’un dossier préparé ou laissez le champ vide pour utiliser les chemins par défaut.</small></div>"#,
+<small id="iso-storage-help">Laissez le champ vide pour utiliser le dossier d’import par défaut <code>{default_inbox}</code>.</small></div>"#,
         folder = icon("M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
+        default_inbox = {
+            let mut path = String::new();
+            escape(&mut path, &iso_storage::inbox("").to_string_lossy());
+            path
+        },
     )?;
     html.push_str(
         r#"<details class="iso-storage-defaults"><summary>Voir les chemins par défaut</summary>

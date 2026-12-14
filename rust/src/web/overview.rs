@@ -8,7 +8,7 @@ use super::{
     ErrorBox, Reply,
 };
 use crate::{alpine, boot_networks, images, setting};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::{fmt::Write, net::Ipv4Addr, path::Path};
 
 pub(super) const ROUTE: &str = "/overview";
@@ -112,8 +112,61 @@ pub(super) fn show(
             "SELECT EXISTS(SELECT 1 FROM discoveries) OR EXISTS(SELECT 1 FROM machines WHERE last_seen_at IS NOT NULL)",
             [], |row| row.get(0),
         )?;
-        if !images_ready || !network_ready || !client_seen {
-            first_steps(&mut html, images_ready, network_ready, client_seen)?;
+        let deferred = !setting(db, super::onboarding::DEFERRED_NETWORK)?.is_empty();
+        if deferred {
+            let job = db
+                .query_row(
+                    "SELECT id, status FROM init_jobs WHERE job_type=?1 ORDER BY id DESC LIMIT 1",
+                    [super::onboarding::ACTIVATE_PXE],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            if let Some((id, status)) = job {
+                let message = if status == "failed" {
+                    "Le démarrage réseau n’a pas pu être activé."
+                } else {
+                    "PXE Tools prépare le démarrage réseau."
+                };
+                next_step(
+                    &mut html,
+                    message,
+                    "Voir l’activation",
+                    &format!("/jobs/{id}"),
+                )?;
+            } else {
+                next_step(
+                    &mut html,
+                    "Le démarrage réseau est en attente.",
+                    "Vérifier le réseau",
+                    "/settings/network",
+                )?;
+            }
+        } else if active && !network_ready {
+            next_step(
+                &mut html,
+                "Le démarrage réseau ne répond pas encore sur tous les réseaux configurés.",
+                "Vérifier le réseau",
+                "/settings/network",
+            )?;
+        } else if !images_ready {
+            let message = if active {
+                "Ajoutez le système que vous souhaitez faire démarrer."
+            } else {
+                "La console est prête. Le démarrage par le réseau reste désactivé."
+            };
+            next_step(
+                &mut html,
+                message,
+                "Choisir une image",
+                "/settings/images/add",
+            )?;
+        } else if active && !client_seen {
+            next_step(
+                &mut html,
+                "Démarrez un appareil par le réseau. Il apparaîtra dans l’inventaire.",
+                "Ouvrir l’inventaire",
+                "/admin/inventaire",
+            )?;
         }
     }
     html.push_str(r#"<dl class="panel overview-summary" aria-label="État du parc">"#);
@@ -261,38 +314,13 @@ pub(super) fn show(
     ))
 }
 
-fn first_steps(html: &mut String, image: bool, network: bool, client: bool) -> std::fmt::Result {
-    html.push_str(r#"<section class="panel overview-panel" aria-labelledby="overview-first-steps"><h2 id="overview-first-steps">Premiers pas</h2><ol class="overview-first-steps">"#);
-    for (done, title, action, path) in [
-        (
-            image,
-            "Ajouter une image de démarrage",
-            "Choisir une image",
-            "/settings/images/add",
-        ),
-        (
-            network,
-            "Activer le démarrage réseau",
-            "Ouvrir les réglages réseau",
-            "/settings/network",
-        ),
-        (
-            client,
-            "Démarrer un appareil en PXE",
-            "Consulter l’inventaire",
-            "/admin/inventaire",
-        ),
-    ] {
-        write!(html, "<li><span>{title}</span>")?;
-        if done {
-            status_badge(html, "success", "Terminé");
-        } else {
-            write!(html, r#"<a href="{path}">{action}</a>"#)?;
-        }
-        html.push_str("</li>");
-    }
-    html.push_str("</ol></section>");
-    Ok(())
+fn next_step(html: &mut String, message: &str, action: &str, path: &str) -> std::fmt::Result {
+    write!(
+        html,
+        r#"<section class="panel overview-next-step" aria-labelledby="overview-first-steps">
+<div><h2 id="overview-first-steps">Premiers pas</h2><p>{message}</p></div>
+<a class="button" href="{path}">{action}</a></section>"#
+    )
 }
 
 fn summary(html: &mut String, title: &str, value: &str, path: &str) -> std::fmt::Result {

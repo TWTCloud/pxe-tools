@@ -29,7 +29,7 @@ pub(super) struct Options {
 }
 
 impl Options {
-    fn current(db: &Connection) -> Result<Self, ErrorBox> {
+    pub(super) fn current(db: &Connection) -> Result<Self, ErrorBox> {
         if let Some(options) = draft_options(db)? {
             return Ok(options);
         }
@@ -64,13 +64,14 @@ impl Options {
                     | "git_lookup"
                     | "git_profile_path"
                     | "git_whole_repository"
+                    | "continue_without_git"
             )
         }) || !matches!(field(fields, "ansible"), "" | "on")
             || !matches!(field(fields, "git"), "" | "on")
         {
             return Err("Vérifiez les options de configuration.");
         }
-        let git = field(fields, "git") == "on";
+        let git = field(fields, "git") == "on" && field(fields, "continue_without_git") != "yes";
         let branch = field(fields, "repo_branch");
         Ok(Self {
             directory: field(fields, "directory").to_owned(),
@@ -379,10 +380,12 @@ pub(super) fn page(
     escape(&mut html, probe_id);
     html.push_str(r#"">
 </div></fieldset></div><p class="muted" data-wizard-next-hint hidden>Vérifiez le dépôt Git et choisissez le modèle à utiliser pour continuer.</p><div class="form-actions wizard-footer">
-<a class="button button--quiet" href="/init/network">Retour</a><button type="submit" data-wizard-next>Suivant</button></div></form>"#);
+<a class="button button--quiet" href="/init/done">Retour sans enregistrer</a>
+<button type="submit" class="button--quiet" name="continue_without_git" value="yes" data-wizard-skip-git>Continuer sans Git</button>
+<button type="submit" data-wizard-next>Enregistrer les options</button></div></form>"#);
     Ok(ui::wizard(
         Some(WizardStep::Options),
-        "Stockage et intégrations",
+        "Options facultatives",
         &html,
         feedback.map_or(StatusCode::OK, |(status, _)| status),
     ))
