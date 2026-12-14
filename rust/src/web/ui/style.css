@@ -2156,11 +2156,13 @@ fieldset:has(#wizard-git:not(:checked)) .wizard-git-fields { display: none; }
 .network-modes small, .network-address-list small { font-weight: 500; line-height: 1.45; }
 .network-address-list small { display: block; color: var(--muted); }
 .wizard-network { border-block-start: 1px solid var(--line); padding-block-start: var(--space-4); }
-.wizard-network details, .wizard-network > p, .network-modes > p { margin: 0; }
+.wizard-network details, .wizard-network > p, .network-modes > p, .network-advanced p { margin: 0; }
+.network-advanced fieldset { margin-inline: 0; padding: 0; border: 0; min-width: 0; }
+.network-advanced legend { padding: 0; font-weight: 720; }
 form:has(.network-modes input[value="console"]:checked) .wizard-network,
 form:not(:has(.network-modes input[value="proxy"]:checked)) .network-proxy-subnet,
 form:not(:has(.network-modes input[value="server"]:checked)) .network-dhcp-server,
-.network-proxy-subnet[hidden] { display: none; }
+.network-advanced [hidden], .network-advanced[hidden] { display: none; }
 form:not(:has(#install-network option[value="reservation"]:checked)) .install-dhcp-reservation { display: none; }
 .wizard-summary {
   display: grid;
@@ -2183,8 +2185,6 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
     border: 0;
     border-inline-start: 1px solid var(--line);
   }
-  .wizard .network-manual { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .network-manual > p { grid-column: 1 / -1; }
   .wizard .network-address-list { max-height: 11rem; overflow: auto; padding: .25rem; }
   .wizard-image-choices { max-height: 19rem; overflow: auto; padding: .25rem; }
 }

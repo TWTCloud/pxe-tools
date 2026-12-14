@@ -2,26 +2,42 @@
 
 document.addEventListener('DOMContentLoaded', () => {
   for (const form of document.querySelectorAll('[data-network-form]')) {
-    const scope = form.querySelector('[data-proxy-scope]');
-    const subnet = scope.querySelector('input');
-    const notice = form.querySelector('[data-proxy-multiple]');
+    const addresses = Array.from(form.querySelectorAll('input[name^="network_address_"]'));
     const server = form.querySelector('[data-dhcp-server]');
+    const advanced = form.querySelector('[data-network-advanced]');
 
-    function updateProxyScope() {
-      const proxy = form.querySelector('input[name="role"][value="proxy"]').checked;
-      const multiple = form.querySelectorAll('input[name^="network_address_"]:checked').length > 1;
-      const available = proxy && !multiple;
-      scope.hidden = !available;
-      subnet.disabled = !available;
-      notice.hidden = !proxy || !multiple;
-      const servesAddresses = form.querySelector('input[name="role"][value="server"]').checked;
+    function updateNetwork() {
+      const role = form.elements.role.value;
+      const servesAddresses = role === 'server';
+      if (servesAddresses && addresses.filter(input => input.checked).length > 1) {
+        for (const input of addresses) input.checked = false;
+      }
+      addresses.forEach((input, index) => {
+        input.type = servesAddresses ? 'radio' : 'checkbox';
+        input.name = servesAddresses ? 'network_address' : `network_address_${index}`;
+        input.disabled = role === 'console';
+      });
       server.disabled = !servesAddresses;
       for (const input of server.querySelectorAll('[data-dhcp-required]')) {
         input.required = servesAddresses;
       }
+      if (!advanced) return;
+
+      advanced.hidden = servesAddresses || role === 'console';
+      const isSingle = addresses.filter(input => input.checked).length === 1;
+      const clientScope = advanced.querySelector('[data-network-scope]');
+      const customEnabled = form.elements.custom_client_subnet.checked;
+      clientScope.hidden = !isSingle;
+      clientScope.disabled = !isSingle || advanced.hidden;
+      advanced.querySelector('[data-network-scope-note]').hidden = isSingle;
+      advanced.querySelector('[data-custom-client-subnet]').hidden = !customEnabled;
+      form.elements.pxe_subnet.disabled = !customEnabled;
+      const proxyScope = advanced.querySelector('[data-proxy-scope]');
+      proxyScope.hidden = !isSingle || role !== 'proxy';
+      proxyScope.disabled = proxyScope.hidden;
     }
 
-    form.addEventListener('change', updateProxyScope);
-    updateProxyScope();
+    form.addEventListener('change', updateNetwork);
+    updateNetwork();
   }
 }, { once: true });

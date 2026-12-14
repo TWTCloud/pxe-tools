@@ -20,7 +20,7 @@ Ce parcours est un candidat de développement ; il ne modifie pas une installati
 
 Le serveur détecte les adresses IPv4 de ses interfaces et présente une proposition cohérente : interface, adresse actuelle et réseau correspondant. Ces valeurs sont lues sur la machine qui exécute PXE Tools. Une suggestion n'atteste ni le câblage vers les clients, ni la présence d'un DHCP externe, ni l'absence d'un autre serveur PXE.
 
-Une seule connexion utilisable peut être proposée directement. Plusieurs connexions ou adresses, une interface virtuelle ou un réseau inaccessible nécessitent un choix explicite. Un bridge peut être légitime ; il ne faut pas l'écarter systématiquement. Les réglages avancés restent disponibles pour les réseaux distants et les configurations particulières.
+L’assistant présélectionne l’adresse lorsqu’il ne détecte qu’une seule connexion utilisable. S’il trouve plusieurs adresses, sélectionnez les interfaces qui desservent vos appareils. Si aucune adresse IPv4 n’est détectée, vérifiez l’interface dans Debian puis relancez la détection. Pour modifier la portée PXE qui découle du réseau détecté, ouvrez **Paramètres → Réseau PXE → Réglages avancés de démarrage**.
 
 L’assistant propose quatre modes.
 

@@ -76,7 +76,9 @@ window.addEventListener('load', () => {
     const legend = mode.querySelector('legend').getBoundingClientRect();
     const addressHeading = interfaces.getBoundingClientRect();
     const server = form.querySelector('[data-dhcp-server]');
-    if (interfaces.textContent !== 'Interfaces de démarrage'
+    const detected = Array.from(form.querySelectorAll('.network-address-list input'));
+    if (interfaces.textContent !== 'Réseau des appareils à démarrer'
+        || detected.some(input => input.type !== (expectedRole === 'server' ? 'radio' : 'checkbox'))
         || Boolean(addressHeading.height) !== (expectedRole !== 'console')
         || Boolean(server.getBoundingClientRect().height) !== (expectedRole === 'server')) return;
     if (expectedRole !== 'console' && (Math.abs(addressHeading.left - legend.left) >= 1
