@@ -18,6 +18,10 @@
           const html = await response.text();
           if (html !== previous) notice.innerHTML = html;
           previous = html;
+          if (notice.querySelector('[data-startup-installed]')) {
+            // The service issues a new setup code when it starts again.
+            setupCodeFromLink = null;
+          }
           if (response.status === 200) return;
           if (!installing && notice.querySelector('[data-startup-installing]')) {
             installing = true;

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-const setupCodeFromLink = (() => {
+let setupCodeFromLink = (() => {
+  window.addEventListener('hashchange', () => {
+    if (new URLSearchParams(location.hash.slice(1)).has('code')) location.reload();
+  });
   const fragment = new URLSearchParams(location.hash.slice(1));
   if (!fragment.has('code')) return null;
   history.replaceState(history.state, '', location.pathname + location.search);
@@ -13,8 +16,7 @@ const setupCodeFromLink = (() => {
   } else {
     document.addEventListener('click', event => {
       const next = event.target.closest('a[data-setup-next]');
-      // The service generates a new setup code when the update restarts it.
-      if (next && !next.closest('[data-startup-installed]')) next.hash = `code=${encodeURIComponent(code)}`;
+      if (next && setupCodeFromLink) next.hash = `code=${encodeURIComponent(setupCodeFromLink)}`;
     });
   }
   return code;
