@@ -141,4 +141,21 @@ job=$(sqlite3 "$db" "SELECT max(id) FROM init_jobs WHERE job_type='bootstrap:app
 wait_network "$job"
 test -z "$(ss -Hlun '( sport = :67 )')"
 "${admin[@]}" -f "$route" >/dev/null
+python3 -B - "$db" "$image" "$preset" "$dhcp_device" "$fixed_device" <<'PY'
+import sqlite3
+import sys
+
+image, preset, reserved, fixed = map(int, sys.argv[2:])
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('PRAGMA foreign_keys=ON')
+    db.execute("""DELETE FROM init_jobs WHERE job_type IN (
+        SELECT 'action:render_postboot:' || id FROM actions WHERE machine_id IN (?,?)
+    )""", (reserved, fixed))
+    db.execute('DELETE FROM machines WHERE id IN (?,?)', (reserved, fixed))
+    db.execute('DELETE FROM presets WHERE id=?', (preset,))
+    db.execute('DELETE FROM os_images WHERE id=?', (image,))
+    assert not db.execute('SELECT 1 FROM dhcp_reservations WHERE machine_id=?', (reserved,)).fetchone()
+PY
+rm -- "$HTTP_ROOT/netboot/debian/13.63.99/amd64/linux" "$HTTP_ROOT/netboot/debian/13.63.99/amd64/initrd.gz"
+rmdir -- "$HTTP_ROOT/netboot/debian/13.63.99/amd64" "$HTTP_ROOT/netboot/debian/13.63.99"
 printf '%s\n' 'Packaged DHCP assigned and renewed IPv4 on the selected interface only, advertised BIOS and UEFI boot files to PXE clients, and preserved the distinction between DHCP reservation and Debian static IPv4.'

@@ -359,8 +359,14 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     let (summary, history) = inventory::live(db, id, device, account)?;
     output.push_str(&summary);
     inventory::render(&mut output, device, account.admin)?;
-    if let Some(address) = dhcp_server::reserved_address(db, id)? {
-        write!(output, r#"<section class="panel"><h2>Réservation DHCP</h2><p>{address} · adresse réservée à cette interface réseau</p>"#)?;
+    let reservation: Option<(String, String)> = db.query_row(
+        "SELECT address,subnet FROM dhcp_reservations WHERE machine_id=?1", [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?;
+    if let Some((address, subnet)) = reservation {
+        output.push_str(r#"<section class="panel"><h2>Réservation DHCP</h2><p>"#);
+        escape(&mut output, &format!("{address} · réseau {subnet}"));
+        output.push_str("</p>");
         if account.allows(Permission::Deploy) {
             write!(output, r#"<form method="post" action="/admin/inventaire/{id}/dhcp-reservation/remove"><button class="button--quiet">Retirer la réservation</button></form>"#)?;
         }
