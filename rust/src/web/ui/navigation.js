@@ -1519,6 +1519,7 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   const choice = notice.querySelector('[data-deploy-replace]');
   const replace = choice.querySelector('input');
   const catalog = recovery.getAttribute('href');
+  const catalogPage = catalog.split('#')[0];
   const images = [...imageSelect.options].filter(option => option.value);
   const update = () => {
     const model = preset.selectedOptions[0];
@@ -1540,7 +1541,7 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
         : 'Aucune image n’est prête pour cette cible.';
       const system = hasModel && model.dataset.system;
       recovery.href = system
-        ? '/settings/images#catalog-panel-' + (system === 'rhel' ? 'rhel9' : system)
+        ? `${catalogPage}#catalog-panel-${system === 'rhel' ? 'rhel9' : system}`
         : catalog;
     }
     for (const image of images) {

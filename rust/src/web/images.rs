@@ -20,7 +20,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/settings/images";
-const CATALOG: &str = "/settings/images/add";
+pub(super) const CATALOG: &str = "/settings/images/add";
 const STORAGE: &str = "/settings/images/storage";
 pub(super) const MAX_CATALOG_FORM: usize = 16 * 1024;
 const PAGE_SIZE: u64 = 100;
@@ -1564,7 +1564,7 @@ pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit:
     } else {
         html.push_str("Aucune image du modèle n’est prête sur le serveur.");
     }
-    write!(html, r##"</p><div class="form-actions"><a class="button button--quiet" href="{ROUTE}#catalog-panel-{system}">Ouvrir le catalogue</a>"##)?;
+    write!(html, r##"</p><div class="form-actions"><a class="button button--quiet" href="{CATALOG}#catalog-panel-{system}">Ouvrir le catalogue</a>"##)?;
     if can_edit {
         for (catalog_id, release, arch) in missing {
             write!(html, r#"<form method="post" action="{ROUTE}/add"><button name="image" value="{catalog_id}">Télécharger "#)?;
