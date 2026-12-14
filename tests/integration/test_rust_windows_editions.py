@@ -1539,9 +1539,9 @@ def check_lan(binary, root, tls, env):
                 config.write_bytes(original_config)
             _, network_page = wizard_page('/init/network', 'Réseau PXE', headers=admin)
             print('Verified onboarding redirects, session boundaries and an unavailable configuration.')
-            assert b'name="role" value="console" checked' in network_page
+            assert b'name="role" value="proxy" checked' in network_page
             assert 'Faire démarrer mes appareils sur le réseau'.encode() in network_page
-            assert b'Votre routeur ou serveur DHCP' in network_page
+            assert b'un serveur DHCP distinct de PXE Tools.' in network_page
             assert 'Réseaux desservis'.encode() in network_page
             for address in (LAN, LAN_CLIENT):
                 assert re.search(rb'type="checkbox" name="network_address_\d+" value="lo\|'
