@@ -60,6 +60,9 @@ capture_onboarding() (
                     --dump-dom "--screenshot=$stem.png" "http://127.0.0.1:$port/$page.html" < /dev/null > "$temp/view.html"
                 grep -q "data-theme=\"$theme\"" "$temp/view.html"
                 grep -Fq "$title" "$temp/view.html"
+                if [[ "$page" == overview ]]; then
+                    grep -Fq 'data-first-steps-spacing="pass"' "$temp/view.html"
+                fi
                 test -s "$stem.png"
             done <<'SCREENS'
 code|id="wizard-title">Configurer PXE Tools</h1>

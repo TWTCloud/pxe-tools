@@ -317,7 +317,7 @@ pub(super) fn show(
 fn next_step(html: &mut String, message: &str, action: &str, path: &str) -> std::fmt::Result {
     write!(
         html,
-        r#"<section class="panel overview-panel overview-next-step" aria-labelledby="overview-first-steps">
+        r#"<section class="panel overview-next-step" aria-labelledby="overview-first-steps">
 <div><h2 id="overview-first-steps">Premiers pas</h2><p>{message}</p></div>
 <a class="button" href="{path}">{action}</a></section>"#
     )

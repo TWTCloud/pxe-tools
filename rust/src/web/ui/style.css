@@ -2037,6 +2037,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-options-fields > fieldset p { margin: 0; }
 .overview-setup-success { max-width: none; margin: 0; padding: var(--space-3) var(--space-4); background: var(--success-bg); color: var(--success-ink); border-radius: var(--radius); }
 .overview-next-step { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-5); }
+.overview-next-step h2 { margin: 0; font-size: 1.22rem; }
 .overview-next-step p { margin: var(--space-2) 0 0; }
 .wizard .network-modes > .check-label { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
 .wizard .network-modes > .check-label:has(:checked) { border-color: var(--focus); background: var(--blue-pale); }

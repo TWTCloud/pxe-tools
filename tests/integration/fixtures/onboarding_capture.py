@@ -35,6 +35,23 @@ window.addEventListener('load', () => {
     inventory.replace("</body>", scroll_check + "</body>"), encoding="utf-8"
 )
 
+overview = directory / "overview.html"
+overview_check = """<script>
+window.addEventListener('load', () => {
+  const heading = document.getElementById('overview-first-steps');
+  const panel = heading.closest('section');
+  const style = getComputedStyle(panel);
+  if (parseFloat(style.paddingInlineStart) >= 16 && parseFloat(style.paddingBlockStart) >= 16
+      && parseFloat(getComputedStyle(heading).marginBlockStart) === 0) {
+    document.documentElement.dataset.firstStepsSpacing = 'pass';
+  }
+});
+</script>"""
+overview.write_text(
+    overview.read_text(encoding="utf-8").replace("</body>", overview_check + "</body>"),
+    encoding="utf-8",
+)
+
 handler = partial(SimpleHTTPRequestHandler, directory=directory)
 with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
     print(server.server_port, flush=True)
