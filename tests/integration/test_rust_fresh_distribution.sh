@@ -571,6 +571,9 @@ if [[ "$variant" == apt ]]; then
         test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
         ip addr add 203.0.113.1/24 dev eth0
+        setup_scope='role=proxy&network_address_0=eth0%7C203.0.113.1&custom_client_subnet=yes&pxe_subnet=203.0.113.0%2F25&dhcp_proxy_cidr=203.0.113.0%2F26'
+        test "$("${client[@]}" "${post[@]}" -d "$setup_scope" "$origin/init/network")" = "303 $origin/init/options"
+        test "$("${db[@]}" "SELECT json_extract(value,'$.subnet'), json_extract(value,'$.proxy_subnet') FROM settings WHERE key='rust_wizard_network'")" = '203.0.113.0/24|'
         server_draft='role=server&network_address_0=eth0%7C203.0.113.1&dhcp_first=203.0.113.100&dhcp_last=203.0.113.120&dhcp_confirm=yes'
         test "$("${client[@]}" "${post[@]}" -d "$server_draft" "$origin/init/network")" = "303 $origin/init/options"
         test "$("${client[@]}" "${post[@]}" "$origin/init/done")" = "302 $origin/init/options"

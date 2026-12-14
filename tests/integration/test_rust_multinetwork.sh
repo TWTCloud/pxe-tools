@@ -67,6 +67,32 @@ page=$("${auth[@]}" -f "$origin/settings/network")
 [[ "$page" == *'type="checkbox" name="network_address_'* && "$page" == *"$a|203.0.113.2"* && "$page" == *"$b|198.19.77.2"* ]]
 form=(-o /dev/null -w '%{http_code}' -H "Origin: $origin" --data-urlencode role=proxy)
 test "$("${auth[@]}" "${form[@]}" --data-urlencode "network_address_0=$a|203.0.113.2" \
+    --data-urlencode custom_client_subnet=yes --data-urlencode pxe_subnet=203.0.113.0/25 \
+    --data-urlencode dhcp_proxy_cidr=203.0.113.0/26 "$origin/settings/network")" = 303
+page=$("${auth[@]}" -f "$origin/settings/network")
+[[ "$page" == *'name="custom_client_subnet" value="yes" checked'* &&
+    "$page" == *'value="203.0.113.0/25"'* && "$page" == *'value="203.0.113.0/26"'* ]]
+python3 -B - "$a" <<'PYTHON'
+import json
+import sqlite3
+import sys
+
+with sqlite3.connect('/var/lib/pxe-tools/pxe-tools.sqlite') as db:
+    settings = dict(db.execute('SELECT key,value FROM settings'))
+    assert settings['pxe_interface'] == sys.argv[1]
+    assert settings['pxe_ip'] == '203.0.113.2'
+    assert settings['pxe_subnet'] == '203.0.113.0/25'
+    assert settings['dhcp_proxy_network'] == '203.0.113.0'
+    assert settings['dhcp_proxy_netmask'] == '255.255.255.192'
+    job, = json.loads(settings['appliance_last_job_ids'])
+    # Keep the worker paused. The next case applies its own multi-interface setup.
+    result = db.execute(
+        "UPDATE init_jobs SET status='success' WHERE id=? AND job_type='bootstrap:apply_pxe_network' AND status='pending'",
+        (job,),
+    )
+    assert result.rowcount == 1
+PYTHON
+test "$("${auth[@]}" "${form[@]}" --data-urlencode "network_address_0=$a|203.0.113.2" \
     --data-urlencode "network_address_1=$a|203.0.113.2" "$origin/settings/network")" = 422
 test "$("${auth[@]}" "${form[@]}" --data-urlencode "network_address_0=$a|203.0.113.2" \
     --data-urlencode "network_address_1=$b|198.19.77.2" "$origin/settings/network")" = 303
