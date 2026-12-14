@@ -14,6 +14,9 @@ import time
 ZERO = b'\x00' * 4
 COOKIE = b'\x63\x82\x53\x63'
 BOOTP = struct.Struct('!4BI2H4s4s4s4s16s64s128s')
+IPV4 = struct.Struct('!BBHHHBBH4s4s')
+UDP = struct.Struct('!HHHH')
+IP_PROTOCOL = 0x0800
 
 
 def option(code, value):
@@ -39,6 +42,32 @@ def reply_options(data):
     return found
 
 
+def ethernet_frame(mac, payload):
+    datagram = UDP.pack(68, 67, UDP.size + len(payload), 0) + payload
+    header = IPV4.pack(0x45, 0, IPV4.size + len(datagram), 0, 0, 64, 17, 0, ZERO, b'\xff' * 4)
+    checksum = sum(struct.unpack('!10H', header))
+    while checksum > 0xffff:
+        checksum = (checksum & 0xffff) + (checksum >> 16)
+    header = header[:10] + struct.pack('!H', checksum ^ 0xffff) + header[12:]
+    return b'\xff' * 6 + mac + struct.pack('!H', IP_PROTOCOL) + header + datagram
+
+
+def dhcp_datagram(frame):
+    if len(frame) < 14 + IPV4.size + UDP.size or frame[12:14] != b'\x08\x00':
+        return None
+    ip = IPV4.unpack_from(frame, 14)
+    header_size = (ip[0] & 15) * 4
+    if ip[0] >> 4 != 4 or header_size < IPV4.size or ip[6] != 17:
+        return None
+    start = 14 + header_size
+    if len(frame) < start + UDP.size:
+        return None
+    source, destination, length, _ = UDP.unpack_from(frame, start)
+    if (source, destination) != (67, 68):
+        return None
+    return frame[start + UDP.size:start + length], socket.inet_ntoa(ip[-2])
+
+
 def negotiate(args):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
         interface = struct.pack('16s24x', args.interface.encode())
@@ -50,21 +79,25 @@ def negotiate(args):
     if args.arch is not None:
         common += option(60, f'PXEClient:Arch:{args.arch:05d}:UNDI:003016'.encode('ascii'))
         common += option(93, struct.pack('!H', args.arch))
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-        client.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, args.interface.encode() + b'\x00')
-        client.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        client.bind(('0.0.0.0', 68))
+    # Firmware can receive the offer before Linux has installed an IPv4
+    # address and its broadcast route on this interface.
+    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(IP_PROTOCOL)) as client:
+        client.bind((args.interface, 0))
 
         def exchange(request, response, requested=b''):
             packet = header + COOKIE + option(53, bytes((request,))) + common + requested + b'\xff'
-            client.sendto(packet.ljust(300, b'\x00'), ('255.255.255.255', 67))
+            client.sendall(ethernet_frame(mac, packet.ljust(300, b'\x00')))
             deadline = time.monotonic() + 6
             while time.monotonic() < deadline:
                 client.settimeout(max(0.01, deadline - time.monotonic()))
                 try:
-                    data, (host, _) = client.recvfrom(4096)
+                    frame = client.recv(4096)
                 except TimeoutError:
                     return None
+                datagram = dhcp_datagram(frame)
+                if datagram is None:
+                    continue
+                data, host = datagram
                 if len(data) < BOOTP.size + len(COOKIE):
                     continue
                 bootp = BOOTP.unpack_from(data)
@@ -79,7 +112,7 @@ def negotiate(args):
         if args.no_offer:
             assert offer is None, 'DHCP offered a lease outside the selected interface'
             return
-        assert offer is not None, 'No DHCP offer'
+        assert offer is not None, f'No DHCP offer on {args.interface}, architecture {args.arch}'
         bootp, options = offer
         offered = ipaddress.IPv4Address(bootp[8])
         request = option(50, offered.packed) + option(54, options[54])

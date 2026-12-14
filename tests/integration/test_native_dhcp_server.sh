@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LGPL-3.0-only
 # Exercise the installed package in the fresh-distribution container.
-set -euo pipefail
+set -Eeuo pipefail
 [[ -f /.dockerenv && $(hostname -s) == pxe-console-fixture ]]
 client_probe="${1:?DHCP probe required}"
 db=/var/lib/pxe-tools/pxe-tools.sqlite
@@ -15,6 +15,9 @@ fixture=$(mktemp -d)
 trap 'ip netns delete "$outside_namespace" 2>/dev/null || true
       ip netns delete "$client_namespace" 2>/dev/null || true
       rm -rf -- "$fixture"' EXIT
+trap 'printf "DHCP integration failed at line %s\n" "$LINENO" >&2
+      journalctl -u pxe-tools-dnsmasq.service --no-pager -n 25 >&2
+      tail -n 45 /var/lib/pxe-tools-native/log/dnsmasq.log >&2 || true' ERR
 
 admin=(curl -ksS --max-time 8 --user setup-fixture:fixture-only-password)
 post=(-H 'Origin: https://127.0.0.1' -o /dev/null -w '%{http_code}')
@@ -61,6 +64,7 @@ page=$("${admin[@]}" -f "$route")
 [[ "$page" == *'name="role" value="server" checked'* && "$page" == *'value="192.0.2.100"'* ]]
 
 probe=(ip netns exec "$client_namespace" python3 "$client_probe" pxe-dhcp-peer)
+printf '%s\n' 'DHCP lease for an ordinary client on the selected interface'
 ordinary=$("${probe[@]}")
 ip -n "$client_namespace" addr add "$ordinary/24" dev pxe-dhcp-peer
 curl -kfsS --max-time 5 https://127.0.0.1/healthz >/dev/null
@@ -113,6 +117,7 @@ for _ in {1..30}; do
 done
 grep -Fxq "$mac,id:*,192.0.2.40" /run/pxe-tools-dhcp-hosts
 ip -n "$client_namespace" addr del "$ordinary/24" dev pxe-dhcp-peer
+printf '%s\n' 'Reserved lease and BIOS/UEFI boot options'
 reserved=$("${probe[@]}" --first 192.0.2.40 --last 192.0.2.40 --arch 0 --bootfile lpxelinux.0 --client-id 2)
 test "$("${probe[@]}" --first 192.0.2.40 --last 192.0.2.40 --arch 7 --bootfile grubnetx64.efi --client-id 3)" = "$reserved"
 ip -n "$client_namespace" addr add "$reserved/24" dev pxe-dhcp-peer
