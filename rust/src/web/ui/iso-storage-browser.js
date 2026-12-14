@@ -7,24 +7,28 @@ document.addEventListener('DOMContentLoaded', () => {
   if (typeof dialog.showModal !== 'function') return;
   const input = picker.querySelector('input');
   const trigger = picker.querySelector('[data-iso-storage-open]');
-  const roots = dialog.querySelector('[data-iso-storage-roots]');
   const label = dialog.querySelector('[data-iso-storage-location]');
   const scope = dialog.querySelector('[data-iso-storage-scope]');
   const list = dialog.querySelector('[data-iso-storage-list]');
   const status = dialog.querySelector('[data-iso-storage-status]');
   const refresh = dialog.querySelector('[data-iso-storage-refresh]');
-  const preparationLink = refresh.querySelector('[data-iso-storage-preparation]');
-  const preparation = document.getElementById('iso-storage-preparation');
+  const reload = refresh.querySelector('[data-iso-storage-reload]');
+  const newFolder = dialog.querySelector('[data-iso-storage-new]');
+  const nameBox = dialog.querySelector('[data-iso-storage-name-box]');
+  const folderName = nameBox.querySelector('input');
+  const create = dialog.querySelector('[data-iso-storage-create]');
   const choose = dialog.querySelector('[data-iso-storage-choose]');
   let request = 0;
   let current = '';
   let lastLocation = null;
-  let showPreparation = false;
+  let pending = null;
+  let busy = false;
 
-  function folderRow(name, path, unavailable, note) {
+  function folderRow(name, path, unavailable, note, parent = false) {
     const row = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
+    if (parent) row.className = 'iso-browser-parent';
     const title = document.createElement('span');
     title.textContent = name;
     button.append(title);
@@ -44,16 +48,18 @@ document.addEventListener('DOMContentLoaded', () => {
     return row;
   }
 
-  async function browse(path) {
+  async function browse(path, notice = '') {
     const id = ++request;
     lastLocation = path;
     current = '';
     choose.disabled = true;
-    roots.hidden = !path;
     scope.hidden = !!path;
     refresh.hidden = true;
-    list.replaceChildren();
-    label.textContent = path ? 'Dossier courant · ' + path : 'Espaces autorisés';
+    newFolder.hidden = true;
+    nameBox.hidden = true;
+    const rootRow = () => folderRow('..', '', null, 'Revenir aux emplacements de stockage', true);
+    list.replaceChildren(...(path ? [rootRow()] : []));
+    label.textContent = path ? 'Dossier actuel · ' + path : 'Emplacements de stockage';
     label.focus({ preventScroll: true });
     status.textContent = 'Chargement des dossiers…';
     try {
@@ -66,11 +72,17 @@ document.addEventListener('DOMContentLoaded', () => {
       current = contents.path ?? '';
       choose.disabled = !contents.selectable;
       refresh.hidden = false;
+      newFolder.hidden = !contents.can_create;
       const rows = contents.directories.map(directory => folderRow(
         directory.name, directory.path, directory.unavailable, directory.note));
-      if (contents.parent) rows.unshift(folderRow('..  Dossier parent', contents.parent));
+      if (current) {
+        rows.unshift(contents.parent
+          ? folderRow('..', contents.parent, null, 'Dossier parent', true)
+          : rootRow());
+      }
       list.replaceChildren(...rows);
       const messages = [];
+      if (notice) messages.push(notice);
       if (contents.selection_reason) messages.push(contents.selection_reason);
       if (!contents.directories.length) {
         messages.push(current ? 'Aucun sous-dossier à afficher.' : 'Aucun espace de stockage à afficher.');
@@ -81,28 +93,101 @@ document.addEventListener('DOMContentLoaded', () => {
       status.textContent = messages.join(' ');
     } catch {
       if (!dialog.open || id !== request) return;
-      status.textContent = 'Impossible d’ouvrir cet emplacement. Revenez aux espaces autorisés ou réessayez.';
+      status.textContent = 'Impossible d’ouvrir ce dossier. Utilisez « .. » pour revenir ou réessayez.';
       refresh.hidden = false;
+    }
+  }
+
+  async function watchCreation(job, locationRequest) {
+    for (let attempt = 0; attempt < 30 && dialog.open; attempt++) {
+      const response = await consoleFetch('/jobs/' + job.id + '/status', {
+        cache: 'no-store', signal: AbortSignal.timeout?.(8000),
+      });
+      if (!response.ok) break;
+      const result = await response.json();
+      if (result.status === 'success') {
+        pending = null;
+        if (dialog.open && request === locationRequest) {
+          await browse(job.path, 'Dossier créé. Vous pouvez maintenant le choisir.');
+        }
+        return;
+      }
+      if (result.status === 'failed' || result.status === 'skipped') {
+        pending = null;
+        if (request === locationRequest) status.textContent = result.message || 'Impossible de créer le dossier.';
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    if (request === locationRequest) {
+      status.textContent = 'La création est en attente. Utilisez Actualiser pour suivre le résultat.';
+    }
+  }
+
+  async function createFolder() {
+    if (busy) return;
+    const name = folderName.value.trim();
+    if (!pending && (!current || !name)) {
+      status.textContent = 'Saisissez le nom du dossier.';
+      folderName.focus();
+      return;
+    }
+    busy = true;
+    const locationRequest = request;
+    create.disabled = newFolder.disabled = reload.disabled = true;
+    status.textContent = 'Création du dossier…';
+    try {
+      if (!pending) {
+        const response = await consoleFetch('/settings/images/storage/create', {
+          method: 'POST',
+          body: new URLSearchParams({parent: current, name}),
+          signal: AbortSignal.timeout?.(8000),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          if (request === locationRequest) status.textContent = result.error || 'Impossible de créer le dossier.';
+          return;
+        }
+        pending = result;
+      }
+      await watchCreation(pending, locationRequest);
+    } catch {
+      if (request === locationRequest) {
+        status.textContent = pending
+          ? 'Le suivi est indisponible. Utilisez Actualiser pour vérifier le résultat.'
+          : 'La demande n’a pas pu être confirmée. Actualisez la liste avant de réessayer.';
+      }
+    } finally {
+      busy = false;
+      create.disabled = newFolder.disabled = reload.disabled = false;
     }
   }
 
   trigger.hidden = false;
   trigger.addEventListener('click', () => {
     dialog.showModal();
-    browse(lastLocation ?? input.value.trim());
+    if (pending) createFolder();
+    else browse(lastLocation ?? input.value.trim());
   });
   input.addEventListener('input', () => { lastLocation = null; });
   list.addEventListener('click', event => {
     const directory = event.target.closest('[data-directory-path]');
     if (directory) browse(directory.dataset.directoryPath);
   });
-  roots.addEventListener('click', () => browse(''));
-  refresh.querySelector('[data-iso-storage-reload]').addEventListener('click', () => browse(lastLocation));
-  preparationLink.addEventListener('click', () => {
-    showPreparation = true;
-    preparation.open = true;
-    dialog.close();
-    preparation.querySelector('summary').focus();
+  reload.addEventListener('click', () => {
+    if (pending) createFolder();
+    else browse(lastLocation ?? '');
+  });
+  newFolder.addEventListener('click', () => {
+    nameBox.hidden = false;
+    folderName.value = '';
+    folderName.focus();
+  });
+  create.addEventListener('click', createFolder);
+  folderName.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    createFolder();
   });
   dialog.querySelector('[data-iso-storage-cancel]').addEventListener('click', () => dialog.close());
   choose.addEventListener('click', () => {
@@ -110,7 +195,6 @@ document.addEventListener('DOMContentLoaded', () => {
     dialog.close();
   });
   dialog.addEventListener('close', () => {
-    if (!showPreparation) trigger.focus({ preventScroll: true });
-    showPreparation = false;
+    trigger.focus({ preventScroll: true });
   });
 }, { once: true });

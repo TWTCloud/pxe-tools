@@ -19,6 +19,7 @@ pub(super) fn show(
     bound: Option<Ipv4Addr>,
     bound_networks: Option<&[boot_networks::Network]>,
     http_root: &Path,
+    setup_complete: bool,
 ) -> Result<Reply, ErrorBox> {
     let address = setting(db, "pxe_ip")?;
     let interface = setting(db, "pxe_interface")?;
@@ -88,9 +89,34 @@ pub(super) fn show(
         .then(|| images::boot_summary(db, http_root))
         .transpose()?;
 
-    let mut html = String::from(
-        r#"<div class="overview"><dl class="panel overview-summary" aria-label="État du parc">"#,
-    );
+    let mut html = String::from(r#"<div class="overview">"#);
+    let inventory = account.allows(Permission::DevicesRead);
+    let device_count: u64 = if inventory {
+        db.query_row("SELECT COUNT(*) FROM machines", [], |row| row.get(0))?
+    } else {
+        0
+    };
+    if account.admin && setting(db, "wizard_completed")? == "1" {
+        if setup_complete {
+            html.push_str(
+                r#"<p class="overview-setup-success" role="status">Configuration enregistrée.</p>"#,
+            );
+        }
+        let images_ready = boot_images.as_ref().is_some_and(|(count, _)| *count != 0);
+        let network_ready = if networks.is_some() {
+            active && !links.is_empty() && listening == links.len()
+        } else {
+            active && bound.is_some_and(|ip| ip.to_string() == address)
+        };
+        let client_seen: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM discoveries) OR EXISTS(SELECT 1 FROM machines WHERE last_seen_at IS NOT NULL)",
+            [], |row| row.get(0),
+        )?;
+        if !images_ready || !network_ready || !client_seen {
+            first_steps(&mut html, images_ready, network_ready, client_seen)?;
+        }
+    }
+    html.push_str(r#"<dl class="panel overview-summary" aria-label="État du parc">"#);
     let network_summary = if active && networks.is_some() {
         format!("{listening} sur {} en écoute", links.len())
     } else {
@@ -100,14 +126,12 @@ pub(super) fn show(
     status_badge(&mut html, tone, &network_summary);
     html.push_str("</dd></div>");
 
-    let inventory = account.allows(Permission::DevicesRead);
     if inventory {
-        let count: u64 = db.query_row("SELECT COUNT(*) FROM machines", [], |row| row.get(0))?;
-        let label = if count == 1 { "hôte" } else { "hôtes" };
+        let label = if device_count == 1 { "hôte" } else { "hôtes" };
         summary(
             &mut html,
             "Inventaire",
-            &format!("{count} {label}"),
+            &format!("{device_count} {label}"),
             "/admin/inventaire",
         )?;
     }
@@ -235,6 +259,40 @@ pub(super) fn show(
         &html,
         inventory.then_some(("/admin/inventaire", "Ouvrir l’inventaire")),
     ))
+}
+
+fn first_steps(html: &mut String, image: bool, network: bool, client: bool) -> std::fmt::Result {
+    html.push_str(r#"<section class="panel overview-panel" aria-labelledby="overview-first-steps"><h2 id="overview-first-steps">Premiers pas</h2><ol class="overview-first-steps">"#);
+    for (done, title, action, path) in [
+        (
+            image,
+            "Ajouter une image de démarrage",
+            "Choisir une image",
+            "/settings/images/add",
+        ),
+        (
+            network,
+            "Activer le démarrage réseau",
+            "Ouvrir les réglages réseau",
+            "/settings/network",
+        ),
+        (
+            client,
+            "Démarrer un appareil en PXE",
+            "Consulter l’inventaire",
+            "/admin/inventaire",
+        ),
+    ] {
+        write!(html, "<li><span>{title}</span>")?;
+        if done {
+            status_badge(html, "success", "Terminé");
+        } else {
+            write!(html, r#"<a href="{path}">{action}</a>"#)?;
+        }
+        html.push_str("</li>");
+    }
+    html.push_str("</ol></section>");
+    Ok(())
 }
 
 fn summary(html: &mut String, title: &str, value: &str, path: &str) -> std::fmt::Result {

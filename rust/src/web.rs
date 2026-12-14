@@ -761,7 +761,13 @@ async fn dispatch(
             };
             return site
                 .setup
-                .submit(path, &site.database, &parts.headers, &form)
+                .submit(
+                    path,
+                    &site.database,
+                    &parts.headers,
+                    &form,
+                    &site.admin.sessions,
+                )
                 .await;
         }
         return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");

@@ -103,9 +103,12 @@ impl Action {
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
-            Self::Images(super::images::Route::Storage | super::images::Route::StorageBrowser, ..) => {
-                Admin
-            }
+            Self::Images(
+                super::images::Route::Storage
+                | super::images::Route::StorageBrowser
+                | super::images::Route::StorageCreate,
+                ..,
+            ) => Admin,
             Self::Images(..) | Self::Windows(..) => select(ImagesRead, ImagesEdit),
             Self::Presets(..) => select(PresetsRead, PresetsEdit),
             Self::Preset(
@@ -173,7 +176,7 @@ pub(super) struct Console {
     attempts: Mutex<HashMap<IpAddr, (Instant, u8)>>,
     jobs: Semaphore,
     proxies: TrustedProxies,
-    sessions: Sessions,
+    pub(super) sessions: Sessions,
 }
 
 impl Console {
@@ -483,7 +486,7 @@ impl Console {
                 }
                 if let Action::Overview(address, networks, http_root) = &action {
                     return super::overview::show(
-                        &db, &account, *address, networks.as_deref(), http_root,
+                        &db, &account, *address, networks.as_deref(), http_root, query == "setup=complete",
                     ).ok();
                 }
                 if let Action::Tokens(form, personal) = &action {

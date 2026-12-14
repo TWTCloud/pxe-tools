@@ -346,7 +346,10 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     assert request('/init/options', form={} if packaged else {'ansible':'on'})[:2] == (303, '/init/done')
     fields = ConfirmationInputs(request('/init/done')[2]).values
     assert request('/init/complete', form={**fields, 'plan':'old', 'confirmation':'yes'})[0] == 422
-    assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/admin/inventaire')
+    assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/overview?setup=complete')
+    overview = request('/overview?setup=complete')
+    assert overview[0] == 200 and b'Premiers pas' in overview[2]
+    assert b'/settings/images/add' in overview[2] and b'/settings/network' in overview[2]
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[0] == 409
     with closing(sqlite3.connect(database)) as db, db:
         values = dict(db.execute('SELECT key,value FROM settings'))
@@ -380,7 +383,7 @@ def verify_activation(client, database, request, plan, http_root, tftp_root, inp
     assert fields.get('options') and fields.get('plan'), page[2]
     assert request('/init/complete', form={**fields,'options':'old','confirmation':'yes'})[0] == 422
     result = request('/init/complete', form={**fields,'confirmation':'yes'})
-    assert result[:2] == (303, '/admin/inventaire'), result
+    assert result[:2] == (303, '/overview?setup=complete'), result
 
     deadline = time.monotonic() + 85
     jobs = {}

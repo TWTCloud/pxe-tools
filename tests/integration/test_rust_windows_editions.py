@@ -1468,7 +1468,8 @@ def check_lan(binary, root, tls, env):
                 assert status == expected and content_type.startswith('text/html'), (path, status)
                 assert b'class="wizard-main"' in document
                 if phase:
-                    assert b'aria-current="step">' + phase.encode() + b'</li>' in document
+                    current = document.split(b'aria-current="step">', 1)[1].split(b'</li>', 1)[0]
+                    assert b'<span>' + phase.encode() + b'</span>' in current
                 link = re.search(rb'<link rel="stylesheet" href="([^"]+)">', document)
                 assert link and link[1].startswith(b'/console-assets/style.css')
                 return link[1].decode(), document
@@ -1487,7 +1488,7 @@ def check_lan(binary, root, tls, env):
             assert b'id="setup-command"' not in welcome and b'id="setup-continue"' in welcome
             assert request('/init/db', **secure)[:2] == (302, '/init/admin')
             assert request('/init/admin', **secure)[:2] == (302, '/init/code')
-            check_setup_command('/init/code', 'Code')
+            check_setup_command('/init/code', 'Code de configuration')
             style_status, css_type, style = request(css_path, **secure, response_header='Content-Type')
             assert style_status == 200 and css_type.startswith('text/css')
             assert b'.auth-layout' in style and b'.workspace' in style and b'.wizard-main' in style
@@ -1503,7 +1504,7 @@ def check_lan(binary, root, tls, env):
             else:
                 raise AssertionError('The console opened a non-private address')
             headers = {'Origin': origin, 'Content-Type': 'application/x-www-form-urlencoded'}
-            _, invalid_code = wizard_page('/init/admin', 'Compte', headers=headers,
+            _, invalid_code = wizard_page('/init/admin', 'Compte d’administration', headers=headers,
                                           form={'code':'b'*48}, expected=403)
             assert b'Code de configuration invalide' in invalid_code and b'b'*48 not in invalid_code
             assert request('/init/admin', **secure, form={'code':'a'*48},
@@ -1522,7 +1523,7 @@ def check_lan(binary, root, tls, env):
             assert request('/init/network', **secure, headers=setup_headers)[:2] == (302, '/init/admin')
             credentials = {'username':'lan-admin', 'password':'fixture-lan-password'}
             assert request('/init/admin', **secure, headers=setup_headers,
-                           form={**credentials, 'password_confirm': credentials['password']})[:2] == (303, '/login')
+                           form={**credentials, 'password_confirm': credentials['password']})[:2] == (303, '/init/network')
             login = '/login?next=%2Finit%2Fnetwork'
             assert request('/init/network', **secure)[:2] == (302, login)
             assert request('/init/network', **secure, headers=stale)[:2] == (302, login)
@@ -1536,7 +1537,7 @@ def check_lan(binary, root, tls, env):
                 assert request('/init/network', **secure, headers=admin) == (503, None, b'Console unavailable\n')
             finally:
                 config.write_bytes(original_config)
-            _, network_page = wizard_page('/init/network', 'Réseau', headers=admin)
+            _, network_page = wizard_page('/init/network', 'Réseau PXE', headers=admin)
             print('Verified onboarding redirects, session boundaries and an unavailable configuration.')
             assert b'name="role" value="proxy" checked' in network_page
             assert b'Ajouter PXE au DHCP existant' in network_page
@@ -1557,16 +1558,16 @@ def check_lan(binary, root, tls, env):
                     'role': 'proxy', 'interface': 'lo', 'address': LAN, 'subnet': f'{LAN}/32',
                 }
                 assert values.get('pxe_enabled') != 'on' and values.get('dhcp_proxy_enabled') != 'on'
-            _, resumed_network = wizard_page('/init/network', 'Réseau', headers=admin)
+            _, resumed_network = wizard_page('/init/network', 'Réseau PXE', headers=admin)
             assert f'value="lo|{LAN}" checked>'.encode() in resumed_network
             assert request('/init/network', **secure, form=plan, headers=admin)[:2] == (303,'/init/options')
-            _, manual_network = wizard_page('/init/network', 'Réseau', headers=admin)
+            _, manual_network = wizard_page('/init/network', 'Réseau PXE', headers=admin)
             assert f'value="lo|{LAN}" checked>'.encode() not in manual_network
             assert b'<details open><summary>Saisir les' in manual_network
-            _, options = wizard_page('/init/options', 'Options', headers=admin)
+            _, options = wizard_page('/init/options', 'Stockage et intégrations', headers=admin)
             assert 'Stockage des ISO'.encode() in options
             assert b'name="git"' in options
-            assert b'name="ansible"' not in options and 'Préparez l’environnement Ansible'.encode() in options
+            assert b'name="ansible"' not in options
             assert request('/init/images', **secure, headers=admin)[:2] == (302, '/init/options')
             assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
             verify_git_options(root, secure, admin, runtime/'install.sqlite')
@@ -1595,7 +1596,7 @@ def check_lan(binary, root, tls, env):
                 staged, = db.execute("SELECT value FROM settings WHERE key='rust_wizard_options'").fetchone()
             result = request('/init/complete', **secure, headers=admin,
                              form={'confirmation': 'yes', 'plan': draft, 'options': staged})
-            assert result[:2] == (303, '/admin/inventaire')
+            assert result[:2] == (303, '/overview?setup=complete')
             with sqlite3.connect(runtime/'install.sqlite') as db:
                 values = dict(db.execute('SELECT key,value FROM settings'))
                 assert values['wizard_completed'] == '1'

@@ -144,19 +144,7 @@ impl Wizard {
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin")
                 if self.authorized(headers) =>
             {
-                ui::wizard(
-                    Some(WizardStep::Account),
-                    "Créer le compte d’administration",
-                    r#"<form class="form-stack" method="post" action="/init/admin">
-<div class="wizard-grid wizard-account-fields">
-<div class="field"><label for="setup-user">Identifiant</label><input id="setup-user" name="username" autocomplete="username" required maxlength="256"></div>
-<div class="field"><label for="setup-password">Mot de passe</label><input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" aria-describedby="setup-password-help" required><small id="setup-password-help">Au moins 8 caractères.</small></div>
-<div class="field"><label for="setup-confirm">Confirmer le mot de passe</label><input id="setup-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></div>
-</div>
-<div class="form-actions wizard-footer"><button type="submit">Créer le compte</button></div>
-</form>"#,
-                    StatusCode::OK,
-                )
+                account_page("", [None; 3])
             }
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin") => {
                 redirect(StatusCode::FOUND, "/init/code")
@@ -244,6 +232,7 @@ impl Wizard {
         config: &Path,
         headers: &HeaderMap,
         form: &[u8],
+        sessions: &sessions::Sessions,
     ) -> Reply {
         let (step, back) = if path == "/init/admin" {
             (WizardStep::Account, "/init/admin")
@@ -308,19 +297,22 @@ impl Wizard {
             let username = username.trim().to_owned();
             let password = fields.remove("password").unwrap_or_default();
             let confirm = fields.remove("password_confirm").unwrap_or_default();
-            if username.is_empty()
+            let invalid_user = username.is_empty()
                 || username.len() > 256
                 || username.contains(':')
-                || username.chars().any(char::is_control)
-                || !(8..=72).contains(&password.len())
-                || password.contains('\0')
-                || password != confirm
-            {
-                return ui::wizard_error(
-                    step,
-                    StatusCode::BAD_REQUEST,
-                    "Vérifiez l’identifiant, la longueur du mot de passe et sa confirmation.",
-                    back,
+                || username.chars().any(char::is_control);
+            let invalid_password = !(8..=72).contains(&password.len()) || password.contains('\0');
+            let mismatch = password != confirm;
+            if invalid_user || invalid_password || mismatch {
+                return account_page(
+                    &username,
+                    [
+                        invalid_user.then_some(
+                            "Choisissez un identifiant sans deux-points ni caractère de contrôle.",
+                        ),
+                        invalid_password.then_some("Choisissez un mot de passe de 8 à 72 octets."),
+                        mismatch.then_some("Les deux mots de passe doivent correspondre."),
+                    ],
                 );
             }
             Some((username, password))
@@ -330,23 +322,17 @@ impl Wizard {
         };
         let config = config.to_owned();
         let grants = self.grants.clone();
+        let session = granted.then(|| (sessions.clone(), sessions::token(headers)));
         let reply = task::spawn_blocking(move || -> Result<Reply, ErrorBox> {
             // Retain the permit even if the HTTP client disconnects.
             let _permit = permit;
             if let Some((username, password)) = credentials {
-                let reply = create_admin(&config, &username, &password)?;
+                let mut reply = create_admin(&config, &username, &password, session.as_ref())?;
                 if reply.status() == StatusCode::SEE_OTHER {
                     if let Ok(mut grants) = grants.lock() {
                         grants.clear();
                     }
-                    return Ok(setup_cookie(
-                        "",
-                        if granted {
-                            "/login"
-                        } else {
-                            "/admin/inventaire"
-                        },
-                    ));
+                    set_setup_cookie(&mut reply, "");
                 }
                 return Ok(reply);
             }
@@ -374,6 +360,70 @@ impl Wizard {
     }
 }
 
+fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
+    let mut html = String::new();
+    if errors.iter().any(Option::is_some) {
+        html.push_str(r#"<p class="wizard-error" role="alert">Vérifiez les champs signalés, puis ressaisissez le mot de passe.</p>"#);
+    }
+    html.push_str(r#"<form class="form-stack" method="post" action="/init/admin"><div class="form-stack wizard-account-fields">"#);
+    for (index, (id, name, label, attrs)) in [
+        (
+            "setup-user",
+            "username",
+            "Identifiant",
+            r#"autocomplete="username" maxlength="256""#,
+        ),
+        (
+            "setup-password",
+            "password",
+            "Mot de passe",
+            r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+        ),
+        (
+            "setup-confirm",
+            "password_confirm",
+            "Confirmer le mot de passe",
+            r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let invalid = if errors[index].is_some() {
+            r#" aria-invalid="true""#
+        } else {
+            ""
+        };
+        html.push_str(&format!(r#"<div class="field"><label for="{id}">{label}</label><input id="{id}" name="{name}" {attrs}{invalid} aria-describedby="{id}-help" required"#));
+        if index == 0 {
+            html.push_str(r#" value=""#);
+            super::admin::escape(&mut html, username);
+            html.push('"');
+        }
+        html.push_str(&format!(r#"><small id="{id}-help">"#));
+        super::admin::escape(
+            &mut html,
+            errors[index].unwrap_or(if index == 1 {
+                "Au moins 8 caractères."
+            } else {
+                ""
+            }),
+        );
+        html.push_str("</small></div>");
+    }
+    html.push_str(r#"</div><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code">Retour</a><button type="submit">Créer le compte</button></div></form>"#);
+    ui::wizard(
+        Some(WizardStep::Account),
+        "Créer le compte d’administration",
+        &html,
+        if errors.iter().any(Option::is_some) {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::OK
+        },
+    )
+}
+
 pub(super) async fn reset_status(config: &Path, pxe_active: bool) -> Reply {
     let state = match read_stage(config).await {
         Some(Stage::Resetting) => "pending",
@@ -389,14 +439,18 @@ pub(super) async fn reset_status(config: &Path, pxe_active: bool) -> Reply {
 }
 
 fn setup_cookie(token: &str, target: &str) -> Reply {
+    let mut reply = redirect(StatusCode::SEE_OTHER, target);
+    set_setup_cookie(&mut reply, token);
+    reply
+}
+
+fn set_setup_cookie(reply: &mut Reply, token: &str) {
     let age = if token.is_empty() { 0 } else { GRANT_AGE };
     let value =
         format!("{SETUP_COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}");
-    let mut reply = redirect(StatusCode::SEE_OTHER, target);
     reply
         .headers_mut()
-        .insert(SET_COOKIE, value.parse().expect("valid setup cookie"));
-    reply
+        .append(SET_COOKIE, value.parse().expect("valid setup cookie"));
 }
 
 fn normalize_setup_code(code: &str) -> Option<String> {
@@ -600,7 +654,12 @@ pub(crate) fn adopt_existing_database(config: &Path, path: &Path) -> Result<(), 
     write_config(config, path)
 }
 
-fn create_admin(config: &Path, username: &str, password: &str) -> Result<Reply, ErrorBox> {
+fn create_admin(
+    config: &Path,
+    username: &str,
+    password: &str,
+    browser: Option<&(sessions::Sessions, Option<String>)>,
+) -> Result<Reply, ErrorBox> {
     match stage(config)? {
         Stage::Database => initialize_database(config)?,
         Stage::Closed => return Ok(closed()),
@@ -628,7 +687,38 @@ fn create_admin(config: &Path, username: &str, password: &str) -> Result<Reply, 
     )?;
     transaction.execute("DELETE FROM settings WHERE key='rust_setup_pending'", [])?;
     transaction.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, "/admin/inventaire"))
+    let Some((sessions, obsolete)) = browser else {
+        return Ok(redirect(StatusCode::SEE_OTHER, "/admin/inventaire"));
+    };
+    if matches!(
+        std::env::var("AUTH_MODE").unwrap_or_default().as_str(),
+        "" | "local"
+    ) {
+        match first_session(&db, username, &hash, sessions, obsolete.as_deref()) {
+            Ok(token) => return Ok(sessions::cookie(&token, "/init/network")),
+            Err(error) => eprintln!("Initial browser session: {error}"),
+        }
+    }
+    Ok(redirect(StatusCode::SEE_OTHER, "/login"))
+}
+
+fn first_session(
+    db: &Connection,
+    username: &str,
+    hash: &str,
+    sessions: &sessions::Sessions,
+    obsolete: Option<&str>,
+) -> Result<String, ErrorBox> {
+    let idle = sessions::idle_minutes(db)?;
+    if db.execute(
+        "UPDATE users SET last_login_at=CURRENT_TIMESTAMP WHERE username=?1
+         AND COALESCE(managed_password_hash,password_hash)=?2 AND session_epoch=0 AND enabled=1 AND external=0",
+        params![username, hash],
+    )? != 1
+    {
+        return Err("Initial account changed".into());
+    }
+    sessions.issue(username.to_owned(), hash, 0, idle, obsolete)
 }
 
 fn closed() -> Reply {
