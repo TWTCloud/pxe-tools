@@ -279,32 +279,20 @@ fn wizard_document(
             .expect("known wizard step");
         let number = current + 1;
         let total = WizardStep::ALL.len();
-        write!(layout, r#"<div class="wizard-progress"><p>Étape {number} sur {total}</p>
-<progress value="{number}" max="{total}" aria-label="Progression de la configuration"></progress></div>"#)
+        write!(layout, r#"<ol class="wizard-steps" role="list" aria-label="Étapes de configuration · Étape {number} sur {total}">"#)
             .expect("write to String");
-        layout.push_str(r#"<ol class="wizard-steps" aria-label="Étapes de configuration">"#);
         for (index, phase) in WizardStep::ALL.into_iter().enumerate() {
             let attributes = if index == current {
                 r#" aria-current="step""#
-            } else if index < current {
-                r#" data-step-complete"#
             } else {
                 ""
             };
-            let marker = if index < current {
-                icon("m5 12 4 4L19 6")
-            } else {
-                (index + 1).to_string()
-            };
             let label = phase.title();
-            let content = format!(
-                r#"<span class="wizard-step-marker" aria-hidden="true">{marker}</span><span>{label}</span>"#
-            );
             write!(layout, "<li{attributes}>").expect("write to String");
             if let Some(path) = phase.revisit(step) {
-                write!(layout, r#"<a href="{path}">{content}</a>"#).expect("write to String");
+                write!(layout, r#"<a href="{path}">{label}</a>"#).expect("write to String");
             } else {
-                write!(layout, "<div>{content}</div>").expect("write to String");
+                write!(layout, "<div>{label}</div>").expect("write to String");
             }
             if index < current {
                 layout.push_str(r#"<span class="sr-only">Terminée</span>"#);

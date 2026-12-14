@@ -134,28 +134,27 @@ for state, actions in {
 
 step_check = """<script>
 window.addEventListener('load', () => {
-  const stages = [...document.querySelectorAll('.wizard-steps > li')];
-  const labels = stages.map(step => step.querySelector('span:nth-child(2)'));
-  const progress = document.querySelector('.wizard-progress progress');
-  const selected = stages.indexOf(document.querySelector('.wizard-steps [aria-current="step"]')) + 1;
+  const list = document.querySelector('.wizard-steps');
+  const stages = [...list.children];
+  const labels = stages.map(step => step.firstElementChild.textContent);
+  const selected = stages.indexOf(list.querySelector('[aria-current="step"]')) + 1;
   const root = document.documentElement;
-  if (labels.map(label => label.textContent).join('|') !== 'Code|Compte|Réseau PXE|Options|Vérification'
-      || selected !== EXPECTED_STEP || progress.value !== selected || progress.max !== 5
+  if (labels.join('|') !== 'Code|Compte|Réseau PXE|Options|Vérification'
+      || selected !== EXPECTED_STEP || !list.getAttribute('aria-label').endsWith(`Étape ${selected} sur 5`)
       || root.scrollWidth > root.clientWidth + 1
       || stages.some(item => item.clientWidth && item.scrollWidth > item.clientWidth + 1)) return;
   if (selected === 5 && document.querySelector('.wizard-main a')) return;
   root.dataset.wizardOrder = 'pass';
-  if (matchMedia('(min-width: 48rem)').matches) {
-    const gaps = stages.slice(1).map((next, index) => {
-      const marker = next.querySelector('.wizard-step-marker').getBoundingClientRect();
-      return marker.left - labels[index].getBoundingClientRect().right;
-    });
-    const minGap = Math.min(...gaps);
-    if (minGap <= 0 || Math.max(...gaps) - minGap > 1) return;
-  } else if (stages[0].getClientRects().length || !progress.getClientRects().length) {
-    return;
-  }
-  root.dataset.wizardSpacing = 'pass';
+  const rects = stages.map(step => step.getBoundingClientRect());
+  const widths = rects.map(rect => rect.width);
+  const gaps = rects.slice(1).map((next, index) => next.left - rects[index].right);
+  const styles = stages.map(step => getComputedStyle(step));
+  const activeColor = styles[selected - 1].borderTopColor;
+  if (Math.min(...widths) <= 0 || Math.max(...widths) - Math.min(...widths) > 1
+      || Math.min(...gaps) <= 0 || Math.max(...gaps) - Math.min(...gaps) > 1
+      || styles.some(style => style.borderTopWidth !== '3px' || style.borderTopStyle !== 'solid')
+      || styles.filter(style => style.borderTopColor === activeColor).length !== 1) return;
+  root.dataset.wizardTracks = 'pass';
 });
 </script>"""
 
