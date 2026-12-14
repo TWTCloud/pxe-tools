@@ -20,7 +20,7 @@ Ce parcours est un candidat de développement ; il ne modifie pas une installati
 
 Le serveur détecte les adresses IPv4 de ses interfaces et présente une proposition cohérente : interface, adresse actuelle et réseau correspondant. Ces valeurs sont lues sur la machine qui exécute PXE Tools. Une suggestion n'atteste ni le câblage vers les clients, ni la présence d'un DHCP externe, ni l'absence d'un autre serveur PXE.
 
-Une seule connexion utilisable peut être proposée directement. Plusieurs connexions ou adresses, une interface virtuelle ou un réseau inaccessible nécessitent un choix explicite. Un bridge peut être légitime ; il ne faut pas l'écarter systématiquement. Les réglages avancés restent disponibles pour les réseaux distants et les configurations particulières.
+L’assistant présélectionne l’adresse lorsqu’il ne détecte qu’une seule connexion utilisable. S’il trouve plusieurs adresses, sélectionnez les interfaces qui desservent vos appareils. Si aucune adresse IPv4 n’est détectée, vérifiez l’interface dans Debian puis relancez la détection. Pour modifier la portée PXE qui découle du réseau détecté, ouvrez **Paramètres → Réseau PXE → Réglages avancés de démarrage**.
 
 L’assistant propose quatre modes.
 
@@ -56,8 +56,10 @@ reste disponible et indique que le démarrage PXE est suspendu.
 Sur une instance neuve, `sudo pxe-tools setup` fournit un lien HTTPS vers
 l’assistant. Le code se trouve dans le fragment du lien (`#code=…`) et reste
 dans le navigateur jusqu’à la validation du formulaire. Vous pouvez aussi
-saisir le code manuellement. Après validation, créez le compte puis
-connectez-vous avec son identifiant et son mot de passe.
+saisir le code manuellement. Après la création du compte, choisissez le mode
+de démarrage réseau, puis les options de stockage et d’intégration. Le bouton
+**Passer les options** conserve les réglages actuels. La vérification récapitule
+les choix avant **Appliquer la configuration**.
 
 La console Rust en APT et Docker utilise le port HTTPS TCP 443 par défaut.
 Le démarrage utilise TCP 80 en HTTP, UDP 69 pour TFTP et UDP 67/4011 pour le proxy DHCP.

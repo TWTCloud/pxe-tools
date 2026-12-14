@@ -193,6 +193,7 @@ impl Route {
                             | "network_address"
                             | "pxe_interface"
                             | "pxe_ip"
+                            | "custom_client_subnet"
                             | "pxe_subnet"
                             | "dhcp_proxy_cidr"
                     ) && !onboarding::network_address_field(&key)
@@ -211,9 +212,13 @@ impl Route {
                         );
                     }
                 }
-                let plan = match onboarding::Network::parse(&fields) {
+                let plan = match onboarding::Network::parse(&fields, onboarding::NetworkForm::Settings) {
                     Ok(plan) => plan,
-                    Err((_, message)) => return rejected(message),
+                    Err((field, message)) => return self.network_attempt(
+                        &tx,
+                        Some((StatusCode::UNPROCESSABLE_ENTITY, message)),
+                        Some((&fields, field)),
+                    ),
                 };
                 if !plan.reservations_fit(&tx)? {
                     return rejected("La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres.");
@@ -300,6 +305,15 @@ impl Route {
         db: &Connection,
         error: Option<(StatusCode, &str)>,
     ) -> Result<Reply, ErrorBox> {
+        self.network_attempt(db, error, None)
+    }
+
+    fn network_attempt(
+        self,
+        db: &Connection,
+        error: Option<(StatusCode, &str)>,
+        attempted: Option<(&HashMap<String, String>, &str)>,
+    ) -> Result<Reply, ErrorBox> {
         let mut html = format!(
             r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="/settings">{}Retour aux paramètres PXE</a></nav>"#,
             super::ui::icon(super::ui::ARROW_LEFT),
@@ -315,6 +329,7 @@ impl Route {
             Some(&onboarding::Network::current(db)?),
             NETWORK,
             "Enregistrer et appliquer",
+            attempted,
         ));
         html.push_str("</section>");
         let mut response = page(ConsoleSection::Network, "Réseau PXE", &html);

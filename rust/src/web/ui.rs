@@ -51,6 +51,9 @@ static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     ), true)
 });
 static SETUP_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::new(Some(SETUP_COMMAND_SCRIPT), false)
+});
+static WELCOME_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::new(Some(&format!("{SETUP_COMMAND_SCRIPT}\n{STARTUP_UPDATES_SCRIPT}")), true)
 });
 static ACCOUNT_SCRIPT: LazyLock<PageScript> =
@@ -124,14 +127,20 @@ pub(super) enum WizardStep {
 }
 
 impl WizardStep {
-    const ALL: [Self; 4] = [Self::Code, Self::Account, Self::Network, Self::Confirmation];
+    const ALL: [Self; 5] = [
+        Self::Code,
+        Self::Account,
+        Self::Network,
+        Self::Options,
+        Self::Confirmation,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Self::Code => "Code",
-            Self::Account => "Compte d’administration",
+            Self::Account => "Compte",
             Self::Network => "Réseau PXE",
-            Self::Options => "Options facultatives",
+            Self::Options => "Options",
             Self::Confirmation => "Vérification",
         }
     }
@@ -139,7 +148,7 @@ impl WizardStep {
     fn revisit(self, current: Self) -> Option<&'static str> {
         match (self, current) {
             (Self::Code, Self::Account) => Some("/init/code"),
-            (Self::Network, Self::Options | Self::Confirmation) => Some("/init/network"),
+            (Self::Network, Self::Options) => Some("/init/network"),
             _ => None,
         }
     }
@@ -165,6 +174,18 @@ pub(super) fn wizard(
 pub(super) enum SetupCodeHelp {
     Host,
     Container,
+}
+
+pub(super) fn wizard_welcome(update: &str) -> Reply {
+    wizard_document(
+        None,
+        "Bienvenue dans PXE Tools",
+        &format!(
+            r#"<p class="wizard-intro">Après le code de configuration, créez votre compte, choisissez le mode de démarrage réseau et réglez les options de stockage et d’intégration. Vous vérifierez l’ensemble avant de l’appliquer.</p>{update}"#,
+        ),
+        StatusCode::OK,
+        Some(&WELCOME_SCRIPT),
+    )
 }
 
 pub(super) fn wizard_with_setup_code(
@@ -197,13 +218,11 @@ pub(super) fn wizard_with_setup_code(
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
 </div></details>
-<div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>
-{update_notice}"#,
-        update_notice = super::startup_updates::welcome_notice(),
+<div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/welcome">Retour à l’accueil</a><button type="submit">Valider le code</button></div></form>"#,
     );
     wizard_document(
         Some(WizardStep::Code),
-        "Configurer PXE Tools",
+        "Code de configuration",
         &content,
         status,
         Some(&SETUP_SCRIPT),
@@ -254,43 +273,26 @@ fn wizard_document(
         brand()
     );
     if let Some(step) = step {
-        let stage = if step == WizardStep::Options {
-            WizardStep::Confirmation
-        } else {
-            step
-        };
         let current = WizardStep::ALL
             .iter()
-            .position(|phase| *phase == stage)
+            .position(|phase| *phase == step)
             .expect("known wizard step");
         let number = current + 1;
         let total = WizardStep::ALL.len();
-        write!(layout, r#"<div class="wizard-progress"><p>Étape {number} sur {total}</p>
-<progress value="{number}" max="{total}" aria-label="Progression de la configuration"></progress></div>"#)
+        write!(layout, r#"<ol class="wizard-steps" role="list" aria-label="Étapes de configuration · Étape {number} sur {total}">"#)
             .expect("write to String");
-        layout.push_str(r#"<ol class="wizard-steps" aria-label="Étapes de configuration">"#);
         for (index, phase) in WizardStep::ALL.into_iter().enumerate() {
             let attributes = if index == current {
                 r#" aria-current="step""#
-            } else if index < current {
-                r#" data-step-complete"#
             } else {
                 ""
             };
-            let marker = if index < current {
-                icon("m5 12 4 4L19 6")
-            } else {
-                (index + 1).to_string()
-            };
             let label = phase.title();
-            let content = format!(
-                r#"<span class="wizard-step-marker" aria-hidden="true">{marker}</span><span>{label}</span>"#
-            );
             write!(layout, "<li{attributes}>").expect("write to String");
             if let Some(path) = phase.revisit(step) {
-                write!(layout, r#"<a href="{path}">{content}</a>"#).expect("write to String");
+                write!(layout, r#"<a href="{path}">{label}</a>"#).expect("write to String");
             } else {
-                write!(layout, "<div>{content}</div>").expect("write to String");
+                write!(layout, "<div>{label}</div>").expect("write to String");
             }
             if index < current {
                 layout.push_str(r#"<span class="sr-only">Terminée</span>"#);

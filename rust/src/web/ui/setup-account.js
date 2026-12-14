@@ -2,8 +2,7 @@
 (() => {
   const password = document.getElementById('setup-password');
   const confirmation = document.getElementById('setup-confirm');
-  const toggle = document.querySelector('[data-setup-password-toggle]');
-  if (!password || !confirmation || !toggle) return;
+  if (!password || !confirmation) return;
   const encoder = new TextEncoder();
   function check() {
     password.setCustomValidity(encoder.encode(password.value).length > 72
@@ -13,10 +12,17 @@
   }
   password.addEventListener('input', check);
   confirmation.addEventListener('input', check);
-  toggle.hidden = false;
-  toggle.addEventListener('click', () => {
-    const show = password.type === 'password';
-    password.type = confirmation.type = show ? 'text' : 'password';
-    toggle.textContent = show ? 'Masquer le mot de passe' : 'Afficher le mot de passe';
-  });
+  for (const toggle of document.querySelectorAll('[data-setup-password-toggle]')) {
+    const field = document.getElementById(toggle.getAttribute('aria-controls'));
+    const eye = toggle.querySelector('[data-password-show]');
+    const eyeOff = toggle.querySelector('[data-password-hide]');
+    toggle.hidden = false;
+    toggle.addEventListener('click', () => {
+      const show = field.type === 'password';
+      field.type = show ? 'text' : 'password';
+      toggle.setAttribute('aria-label', show ? toggle.dataset.hide : toggle.dataset.show);
+      eye.hidden = show;
+      eyeOff.hidden = !show;
+    });
+  }
 })();

@@ -319,7 +319,8 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
         plan = {'role':'proxy','pxe_interface':'br-setup-test','pxe_ip':'192.0.2.9','pxe_subnet':'192.0.2.0/24'}
         assert request('/init/network', form={**plan,'pxe_ip':'192.0.2.8'})[0] == 422
         assert request('/init/network', form=plan, origin='https://other.example')[0] == 403
-        assert request('/init/network', form=plan)[:2] == (303, '/init/done')
+        assert request('/init/network', form=plan)[:2] == (303, '/init/options')
+        assert request('/init/done')[:2] == (302, '/init/options')
         assert request('/init/images')[:2] == (302, '/init/options')
         assert request('/init/options', form={'directory':'/etc'})[0] == 422
         assert request('/init/options', form={'git':'on', 'repo_url':'https://user:pass@example.invalid/fixture.git'})[0] == 422
@@ -337,7 +338,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
             verify_activation(client, database, request, plan, *boot_fixture)
             return
 
-    assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/done')
+    assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/options')
     if not packaged:
         assert request('/init/options', form={'ansible':'on'})[0] == 409
         with closing(sqlite3.connect(database)) as db, db:

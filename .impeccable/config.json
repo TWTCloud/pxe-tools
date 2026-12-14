@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "mona sans",
+        "files": [
+          "rust/src/web/ui/style.css"
+        ],
+        "createdAt": "2026-12-14T18:43:39.667Z",
+        "reason": "PXE Tools uses its bundled Mona Sans for consistency between onboarding and the console, as documented in the onboarding UI brief."
+      }
+    ]
+  }
+}

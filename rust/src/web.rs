@@ -223,7 +223,7 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         acme_challenge,
     });
     site.console_port.start(&site, addresses)?;
-    startup_updates::start(config);
+    startup_updates::check_installed_docker(config);
     #[cfg(target_os = "linux")]
     if let Some(events) = address_events {
         task::spawn(events.watch(site.clone()));
@@ -738,17 +738,39 @@ async fn dispatch(
     }
     if matches!(
         path,
-        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS | startup_updates::STATUS
+        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS | startup_updates::STATUS | startup_updates::RETRY | startup_updates::INSTALL
     ) {
         // The old listener can still be active while the reset worker stops PXE.
         let reset_view = readable && matches!(path, "/init" | setup::RESET_STATUS);
         if !secure || !setup_network || (pxe_active && !reset_view) {
             return setup::not_found();
         }
+        if matches!(path, startup_updates::RETRY | startup_updates::INSTALL) {
+            if !setup_on_console || !setup::before_account(&site.database).await {
+                return setup::not_found();
+            }
+            if path == startup_updates::INSTALL && !crate::apt_updates::enabled() {
+                return setup::not_found();
+            }
+            if parts.method != Method::POST {
+                return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            }
+            if !admin_origin(&parts.headers, peer, site) {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+            if path == startup_updates::RETRY {
+                return startup_updates::retry(&site.database).await;
+            }
+            let form = match read_form(&parts.headers, body, 512).await {
+                Ok(form) => form,
+                Err(reply) => return reply,
+            };
+            return site.setup.install_startup_update(&site.database, &parts.headers, &form).await;
+        }
         if readable {
             if path == startup_updates::STATUS {
                 return if setup_on_console && setup::before_account(&site.database).await {
-                    startup_updates::status()
+                    startup_updates::status(&site.database).await
                 } else {
                     setup::not_found()
                 };

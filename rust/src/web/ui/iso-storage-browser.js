@@ -8,8 +8,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const input = picker.querySelector('input');
   const trigger = picker.querySelector('[data-iso-storage-open]');
   const label = dialog.querySelector('[data-iso-storage-location]');
-  const scope = dialog.querySelector('[data-iso-storage-scope]');
   const list = dialog.querySelector('[data-iso-storage-list]');
+  const folderIcon = dialog.querySelector('[data-iso-storage-folder-icon]');
+  const parentIcon = dialog.querySelector('[data-iso-storage-parent-icon]');
   const status = dialog.querySelector('[data-iso-storage-status]');
   const refresh = dialog.querySelector('[data-iso-storage-refresh]');
   const reload = refresh.querySelector('[data-iso-storage-reload]');
@@ -31,7 +32,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (parent) row.className = 'iso-browser-parent';
     const title = document.createElement('span');
     title.textContent = name;
-    button.append(title);
+    button.append((parent ? parentIcon : folderIcon).content.cloneNode(true), title);
     if (unavailable) {
       button.setAttribute('aria-disabled', 'true');
     } else {
@@ -53,13 +54,12 @@ document.addEventListener('DOMContentLoaded', () => {
     lastLocation = path;
     current = '';
     choose.disabled = true;
-    scope.hidden = !!path;
     refresh.hidden = true;
     newFolder.hidden = true;
     nameBox.hidden = true;
     const rootRow = () => folderRow('..', '', null, 'Revenir aux emplacements de stockage', true);
     list.replaceChildren(...(path ? [rootRow()] : []));
-    label.textContent = path ? 'Dossier actuel · ' + path : 'Emplacements de stockage';
+    label.textContent = path || 'Emplacements de stockage';
     label.focus({ preventScroll: true });
     status.textContent = 'Chargement des dossiers…';
     try {
@@ -83,9 +83,10 @@ document.addEventListener('DOMContentLoaded', () => {
       list.replaceChildren(...rows);
       const messages = [];
       if (notice) messages.push(notice);
-      if (contents.selection_reason) messages.push(contents.selection_reason);
-      if (current && !contents.can_create && !contents.selection_reason) {
-        messages.push('Vous pouvez choisir ce dossier. Pour créer un dossier, ouvrez un emplacement dédié au stockage.');
+      if (contents.selection_reason) {
+        messages.push(contents.can_create
+          ? 'Choisissez un sous-dossier ou créez-en un ici.'
+          : contents.selection_reason);
       }
       if (!contents.directories.length) {
         messages.push(current ? 'Aucun sous-dossier à afficher.' : 'Aucun espace de stockage à afficher.');

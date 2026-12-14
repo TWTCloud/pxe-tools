@@ -366,11 +366,21 @@ def process(db, apt, blockers, *, recover=False):
         db.rollback()
         return
     installing = phase == 'install_queued'
+    initial_setup = state.get('initial_setup') is True
     install_module = installing and state.get('install_module') is True
     approved = state.get('candidates', {})
     set_state(db, state, phase='installing' if installing else 'checking',
               step='verify', progress=None, blockers=[])
     try:
+        if initial_setup:
+            flags = dict(db.execute(
+                "SELECT key,value FROM settings WHERE key IN "
+                "('rust_setup_pending','admin_created','wizard_completed','pxe_enabled')"))
+            if (not installing or install_module or set(approved) != {CORE}
+                    or flags != {'rust_setup_pending': '1', 'admin_created': '0',
+                                 'wizard_completed': '0', 'pxe_enabled': 'off'}
+                    or db.execute('SELECT EXISTS(SELECT 1 FROM users)').fetchone()[0]):
+                raise RuntimeError('The initial setup package operation is no longer authorized')
         if not installing:
             set_state(db, state, system=system_updates())
         installed = apt.installed() if apt else Apt.installed()
@@ -390,7 +400,7 @@ def process(db, apt, blockers, *, recover=False):
                 return
             candidates = {MODULE: version}
         else:
-            candidates = apt.candidates(installed)
+            candidates = apt.candidates({CORE: installed[CORE]} if initial_setup else installed)
         set_state(db, state, installed=installed, candidates=candidates, checked_at=int(time.time()))
         if not installing:
             set_state(db, state, phase='available' if candidates else 'up_to_date')

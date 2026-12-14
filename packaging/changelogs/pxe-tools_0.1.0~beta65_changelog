@@ -1,0 +1,5 @@
+pxe-tools (0.1.0~beta65) stable; urgency=medium
+
+  * Rétablir l’accueil et la vérification des mises à jour avant la saisie du code.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 14 Dec 2026 16:12:40 +0100

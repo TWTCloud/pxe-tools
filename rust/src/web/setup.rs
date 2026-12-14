@@ -5,6 +5,7 @@ use super::{
     ui::{self, SetupCodeHelp, WizardStep},
     ErrorBox, Reply,
 };
+use crate::apt_updates::{self, Phase, State};
 use crate::{configured_database, connect, setting, worker::factory_reset};
 use hyper::{
     header::{HeaderMap, HeaderValue, CACHE_CONTROL, LOCATION, RETRY_AFTER, SET_COOKIE},
@@ -113,8 +114,7 @@ impl Wizard {
     ) -> Option<Reply> {
         let next = match read_stage(config).await? {
             Stage::Database | Stage::Admin if self.authorized(headers) => "/init/admin",
-            Stage::Database => "/init/welcome",
-            Stage::Admin => "/init/code",
+            Stage::Database | Stage::Admin => "/init/welcome",
             Stage::Resetting | Stage::ResetFailed => "/init",
             Stage::Closed => return None,
         };
@@ -133,11 +133,11 @@ impl Wizard {
             (Some(Stage::ResetFailed), "/init") => ui::wizard_reset_failed(!pxe_active),
             (Some(Stage::Admin), "/init") if pxe_active => ui::wizard_reset_waiting(),
             _ if pxe_active => not_found(),
-            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/welcome") => {
-                self.code_page(StatusCode::OK)
+            (Some(Stage::Database | Stage::Admin), "/init/welcome") | (Some(Stage::Database), "/init") => {
+                ui::wizard_welcome(&super::startup_updates::welcome_notice(config).await)
             }
-            (Some(Stage::Database), "/init") => self.code_page(StatusCode::OK),
             (Some(Stage::Admin), "/init") => redirect(StatusCode::FOUND, "/init/welcome"),
+            (Some(Stage::ResetFailed), "/init/welcome") => self.code_page(StatusCode::OK),
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
                 self.code_page(StatusCode::OK)
             }
@@ -198,6 +198,74 @@ impl Wizard {
         })
     }
 
+    fn check_code(&self, supplied: &str) -> Result<bool, Reply> {
+        let matches_code = normalize_setup_code(supplied)
+            .zip(self.code.as_ref())
+            .is_some_and(|(supplied, expected)| {
+                bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
+            });
+        let Ok(mut attempts) = self.code_attempts.lock() else {
+            return Err(unavailable());
+        };
+        attempts.check(Instant::now(), matches_code).map_err(|delay| {
+            let mut reply = self.code_page(StatusCode::TOO_MANY_REQUESTS);
+            let seconds = delay.as_secs() + u64::from(delay.subsec_nanos() != 0);
+            reply.headers_mut().insert(RETRY_AFTER, seconds.into());
+            reply
+        })
+    }
+
+    pub(super) async fn install_startup_update(
+        &self,
+        config: &Path,
+        headers: &HeaderMap,
+        form: &[u8],
+    ) -> Reply {
+        let fields: Vec<_> = form_urlencoded::parse(form).collect();
+        let (version, code) = match fields.as_slice() {
+            [(key, version)] if key == "version" => (version.as_ref(), ""),
+            [(key, version), (code_key, code)] if key == "version" && code_key == "code" => {
+                (version.as_ref(), code.as_ref())
+            }
+            _ => return plain(StatusCode::BAD_REQUEST, "Demande invalide\n"),
+        };
+        if !self.authorized(headers) {
+            if code.is_empty() {
+                return plain(StatusCode::FORBIDDEN, "Lien de configuration requis\n");
+            }
+            match self.check_code(code) {
+                Ok(true) => {}
+                Ok(false) => return plain(StatusCode::FORBIDDEN, "Lien de configuration requis\n"),
+                Err(reply) => return reply,
+            }
+        }
+        let Some(installed) = super::startup_updates::approved_apt_offer(version) else {
+            return plain(StatusCode::CONFLICT, "L’offre de mise à jour a changé\n");
+        };
+        let Ok(permit) = self.write.clone().try_acquire_owned() else {
+            return plain(StatusCode::CONFLICT, "Configuration en cours\n");
+        };
+        let update = State {
+            phase: Phase::InstallQueued,
+            initial_setup: true,
+            installed: [(apt_updates::CORE.to_owned(), installed)].into(),
+            candidates: [(apt_updates::CORE.to_owned(), version.to_owned())].into(),
+            ..State::default()
+        };
+        let config = config.to_owned();
+        match task::spawn_blocking(move || {
+            let _permit = permit;
+            queue_startup_update(&config, &update)
+        }).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(error)) => {
+                eprintln!("Initial APT update: {error}");
+                unavailable()
+            }
+            Err(_) => unavailable(),
+        }
+    }
+
     async fn validate_code(&self, config: &Path) -> Reply {
         let Ok(_permit) = self.write.try_acquire() else {
             return plain(StatusCode::CONFLICT, "Configuration en cours\n");
@@ -256,22 +324,9 @@ impl Wizard {
         let supplied = fields.remove("code");
         let granted = path == "/init/admin" && supplied.is_none() && self.authorized(headers);
         let valid_code = if let Some(supplied) = supplied.as_deref() {
-            let matches_code = normalize_setup_code(supplied)
-                .zip(self.code.as_ref())
-                .is_some_and(|(supplied, expected)| {
-                    bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
-                });
-            let Ok(mut attempts) = self.code_attempts.lock() else {
-                return unavailable();
-            };
-            match attempts.check(Instant::now(), matches_code) {
+            match self.check_code(supplied) {
                 Ok(valid) => valid,
-                Err(delay) => {
-                    let mut reply = self.code_page(StatusCode::TOO_MANY_REQUESTS);
-                    let seconds = delay.as_secs() + u64::from(delay.subsec_nanos() != 0);
-                    reply.headers_mut().insert(RETRY_AFTER, seconds.into());
-                    return reply;
-                }
+                Err(reply) => return reply,
             }
         } else {
             false
@@ -338,7 +393,7 @@ impl Wizard {
             }
             match stage(&config)? {
                 Stage::Database => {
-                    initialize_database(&config)?;
+                    initialize_database(&config, None)?;
                     Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
                 }
                 Stage::Admin | Stage::ResetFailed => {
@@ -366,24 +421,27 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         html.push_str(r#"<p class="wizard-error" role="alert">Vérifiez les champs signalés, puis ressaisissez le mot de passe.</p>"#);
     }
     html.push_str(r#"<form class="form-stack" method="post" action="/init/admin"><div class="form-stack wizard-account-fields">"#);
-    for (index, (id, name, label, attrs)) in [
+    for (index, (id, name, label, attrs, password_label)) in [
         (
             "setup-user",
             "username",
             "Identifiant",
             r#"autocomplete="username" maxlength="256""#,
+            None,
         ),
         (
             "setup-password",
             "password",
             "Mot de passe",
             r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+            Some("le mot de passe"),
         ),
         (
             "setup-confirm",
             "password_confirm",
             "Confirmer le mot de passe",
             r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+            Some("la confirmation du mot de passe"),
         ),
     ]
     .into_iter()
@@ -394,13 +452,25 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         } else {
             ""
         };
-        html.push_str(&format!(r#"<div class="field"><label for="{id}">{label}</label><input id="{id}" name="{name}" {attrs}{invalid} aria-describedby="{id}-help" required"#));
+        html.push_str(&format!(r#"<div class="field"><label for="{id}">{label}</label>"#));
+        if password_label.is_some() {
+            html.push_str(r#"<div class="setup-password-field">"#);
+        }
+        html.push_str(&format!(r#"<input id="{id}" name="{name}" {attrs}{invalid} aria-describedby="{id}-help" required"#));
         if index == 0 {
             html.push_str(r#" value=""#);
             super::admin::escape(&mut html, username);
             html.push('"');
         }
-        html.push_str(&format!(r#"><small id="{id}-help">"#));
+        html.push('>');
+        if let Some(password_label) = password_label {
+            html.push_str(&format!(
+                r#"<button class="button--quiet setup-password-toggle" type="button" data-setup-password-toggle aria-controls="{id}" aria-label="Afficher {password_label}" data-show="Afficher {password_label}" data-hide="Masquer {password_label}" hidden><span data-password-show>{eye}</span><span data-password-hide hidden>{eye_off}</span></button></div>"#,
+                eye = ui::icon("M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"),
+                eye_off = ui::icon("m3 3 18 18 M10 10a3 3 0 0 0 4 4 M7.2 7.3C3.9 9.1 2 12 2 12s3.6 6 10 6c1.4 0 2.7-.3 3.8-.8 M10.8 6.1 12 6c6.4 0 10 6 10 6s-.8 1.4-2.5 2.9"),
+            ));
+        }
+        html.push_str(&format!(r#"<small id="{id}-help">"#));
         super::admin::escape(
             &mut html,
             errors[index].unwrap_or(if index == 1 {
@@ -411,8 +481,7 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         );
         html.push_str("</small></div>");
     }
-    html.push_str(r#"<div><button class="button--quiet" type="button" data-setup-password-toggle aria-controls="setup-password setup-confirm" hidden>Afficher le mot de passe</button></div>
-</div><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code">Retour au code</a><button type="submit">Créer le compte</button></div></form>"#);
+    html.push_str(r#"</div><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code">Retour au code</a><button type="submit">Créer le compte</button></div></form>"#);
     ui::wizard(
         Some(WizardStep::Account),
         "Créer le compte d’administration",
@@ -544,7 +613,28 @@ fn setup_closed(db: &Connection) -> rusqlite::Result<bool> {
     Ok(users || setting(db, "admin_created")? == "1" || setting(db, "wizard_completed")? == "1")
 }
 
-fn initialize_database(config: &Path) -> Result<(), ErrorBox> {
+fn queue_startup_update(config: &Path, update: &State) -> Result<Reply, ErrorBox> {
+    match stage(config)? {
+        Stage::Database => initialize_database(config, Some(update))?,
+        Stage::Admin => {
+            let path = configured_database(config).ok_or("Invalid SQLite configuration")?;
+            let mut db = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if setup_closed(&tx)? || factory_reset::pending(&tx)?
+                || setting(&tx, "rust_setup_pending")? != "1" || setting(&tx, "pxe_enabled")? != "off"
+                || State::read(&tx)?.phase.pending()
+            {
+                return Ok(plain(StatusCode::CONFLICT, "Configuration ou mise à jour en cours\n"));
+            }
+            super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(update)?)?;
+            tx.commit()?;
+        }
+        _ => return Ok(not_found()),
+    }
+    Ok(redirect(StatusCode::SEE_OTHER, "/init/welcome"))
+}
+
+fn initialize_database(config: &Path, update: Option<&State>) -> Result<(), ErrorBox> {
     let root = std::env::var_os("PXE_SETUP_DATA_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| "/var/lib/pxe-tools".into());
@@ -607,6 +697,12 @@ fn initialize_database(config: &Path) -> Result<(), ErrorBox> {
     } else if setting(&transaction, "rust_setup_pending")? != "1" || setup_closed(&transaction)? {
         return Err("Existing SQLite data requires its original db.conf".into());
     }
+    if let Some(update) = update {
+        if State::read(&transaction)?.phase.pending() || setting(&transaction, "pxe_enabled")? != "off" {
+            return Err("Initial setup already has a pending operation".into());
+        }
+        super::onboarding::store(&transaction, apt_updates::KEY, &serde_json::to_string(update)?)?;
+    }
     transaction.commit()?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     write_config(config, &path)?;
@@ -662,7 +758,7 @@ fn create_admin(
     browser: Option<&(sessions::Sessions, Option<String>)>,
 ) -> Result<Reply, ErrorBox> {
     match stage(config)? {
-        Stage::Database => initialize_database(config)?,
+        Stage::Database => initialize_database(config, None)?,
         Stage::Closed => return Ok(closed()),
         Stage::Resetting => return Ok(resetting()),
         Stage::Admin | Stage::ResetFailed => {}
@@ -676,6 +772,12 @@ fn create_admin(
     }
     if setup_closed(&transaction)? || setting(&transaction, "db_init_done")? != "1" {
         return Ok(closed());
+    }
+    if apt_updates::enabled() {
+        let update = State::read(&transaction)?;
+        if update.initial_setup && update.phase.pending() {
+            return Ok(plain(StatusCode::CONFLICT, "Mise à jour de PXE Tools en cours\n"));
+        }
     }
     transaction.execute(
         "INSERT INTO users(username, password_hash, is_admin) VALUES (?1, ?2, 1)",

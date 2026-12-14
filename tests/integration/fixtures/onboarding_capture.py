@@ -76,7 +76,9 @@ window.addEventListener('load', () => {
     const legend = mode.querySelector('legend').getBoundingClientRect();
     const addressHeading = interfaces.getBoundingClientRect();
     const server = form.querySelector('[data-dhcp-server]');
-    if (interfaces.textContent !== 'Interfaces de démarrage'
+    const detected = Array.from(form.querySelectorAll('.network-address-list input'));
+    if (interfaces.textContent !== 'Réseau des appareils à démarrer'
+        || detected.some(input => input.type !== (expectedRole === 'server' ? 'radio' : 'checkbox'))
         || Boolean(addressHeading.height) !== (expectedRole !== 'console')
         || Boolean(server.getBoundingClientRect().height) !== (expectedRole === 'server')) return;
     if (expectedRole !== 'console' && (Math.abs(addressHeading.left - legend.left) >= 1
@@ -107,7 +109,103 @@ for page, role in {
         encoding="utf-8",
     )
 
-handler = partial(SimpleHTTPRequestHandler, directory=directory)
+welcome_check = """<script>
+window.addEventListener('load', () => {
+  const notice = document.querySelector('[data-startup-update]');
+  const actions = [...notice.querySelectorAll('a[data-setup-next], button, summary')];
+  if (actions.map(action => action.textContent.trim()).join('|') !== EXPECTED_ACTIONS) return;
+  if (document.querySelector('[name="code"]')) return;
+  const root = document.documentElement;
+  if (root.scrollWidth <= root.clientWidth + 1) root.dataset.welcomeAudit = 'pass';
+});
+</script>"""
+
+for state, actions in {
+    "checking": "", "current": "Commencer",
+    "unavailable": "Passer|Réessayer", "available": "Passer|Mettre à jour",
+}.items():
+    source = directory / f"welcome-{state}.html"
+    script = welcome_check.replace("EXPECTED_ACTIONS", json.dumps(actions))
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("</body>", script + "</body>"),
+        encoding="utf-8",
+    )
+
+
+step_check = """<script>
+window.addEventListener('load', () => {
+  const list = document.querySelector('.wizard-steps');
+  const stages = [...list.children];
+  const labels = stages.map(step => step.firstElementChild.textContent);
+  const selected = stages.indexOf(list.querySelector('[aria-current="step"]')) + 1;
+  const root = document.documentElement;
+  if (labels.join('|') !== 'Code|Compte|Réseau PXE|Options|Vérification'
+      || selected !== EXPECTED_STEP || !list.getAttribute('aria-label').endsWith(`Étape ${selected} sur 5`)
+      || root.scrollWidth > root.clientWidth + 1
+      || stages.some(item => item.clientWidth && item.scrollWidth > item.clientWidth + 1)) return;
+  if (selected === 5 && document.querySelector('.wizard-main a')) return;
+  if (selected === 2) {
+    const show = list.querySelector('a');
+    const password = document.querySelector('#setup-password');
+    const confirmation = document.querySelector('#setup-confirm');
+    const toggle = document.querySelector('[aria-controls="setup-password"]');
+    const confirmToggle = document.querySelector('[aria-controls="setup-confirm"]');
+    if (getComputedStyle(show).textDecorationLine !== 'none' || toggle.hidden || confirmToggle.hidden) return;
+    toggle.click();
+    const independentlyVisible = password.type === 'text' && confirmation.type === 'password';
+    toggle.click();
+    confirmToggle.click();
+    const independentlyMasked = password.type === 'password' && confirmation.type === 'text';
+    confirmToggle.click();
+    if (!independentlyVisible || !independentlyMasked || confirmation.type !== 'password') return;
+  }
+  if (selected === 4) {
+    const git = document.querySelector('#wizard-git');
+    const gitFields = document.querySelector('.wizard-git-fields');
+    if (!git.checked && gitFields.getClientRects().length) return;
+  }
+  root.dataset.wizardOrder = 'pass';
+  const rects = stages.map(step => step.getBoundingClientRect());
+  const widths = rects.map(rect => rect.width);
+  const gaps = rects.slice(1).map((next, index) => next.left - rects[index].right);
+  const styles = stages.map(step => getComputedStyle(step));
+  const activeColor = styles[selected - 1].borderTopColor;
+  if (Math.min(...widths) <= 0 || Math.max(...widths) - Math.min(...widths) > 1
+      || Math.min(...gaps) <= 0 || Math.max(...gaps) - Math.min(...gaps) > 1
+      || styles.some(style => style.borderTopWidth !== '3px' || style.borderTopStyle !== 'solid')
+      || styles.filter(style => style.borderTopColor === activeColor).length !== 1) return;
+  root.dataset.wizardTracks = 'pass';
+});
+</script>"""
+
+for page, step in {
+    "code": 1, "account": 2, "network": 3, "network-server": 3, "network-console": 3,
+    "options": 4, "review": 5,
+}.items():
+    source = directory / f"{page}.html"
+    script = step_check.replace("EXPECTED_STEP", str(step))
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("</body>", script + "</body>"),
+        encoding="utf-8",
+    )
+
+
+class OnboardingCaptureHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/init/update-status":
+            # Keep the packaged loading state visible without keeping the browser
+            # capture open for the duration of the polling loop.
+            content = (directory / "welcome-pending-fragment.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+            return
+        super().do_GET()
+
+
+handler = partial(OnboardingCaptureHandler, directory=directory)
 with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
     print(server.server_port, flush=True)
     server.serve_forever()

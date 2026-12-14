@@ -1400,6 +1400,14 @@ def check_startup_update(binary, root, tls, env):
         try:
             for _ in range(60):
                 try:
+                    assert 'Bienvenue dans PXE Tools'.encode() in request('/init/welcome', **secure)[2]
+                    break
+                except OSError:
+                    time.sleep(.2)
+            else:
+                raise AssertionError('The Docker welcome page did not start')
+            for _ in range(60):
+                try:
                     status, _, page = request(endpoint, **secure)
                     if status == 200 and b'ghcr.io/twtcloud/pxe-tools:v0.1.0-beta57' in page:
                         break
@@ -1408,10 +1416,13 @@ def check_startup_update(binary, root, tls, env):
                 time.sleep(.2)
             else:
                 raise AssertionError('The Docker startup update notice did not appear')
-            for path in ('/init/welcome', '/init/code'):
-                status, _, page = request(path, **secure)
-                assert status == 200 and b'v0.1.0-beta57' in page
-                assert b'docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools' in page
+            status, _, page = request('/init/welcome', **secure)
+            assert status == 200 and b'v0.1.0-beta57' in page
+            assert b'docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools' in page
+            assert b'Passer' in page and b'name="code"' not in page
+            assert b'/init/update-install' not in page
+            status, _, page = request('/init/code', **secure)
+            assert status == 200 and b'name="code"' in page and b'v0.1.0-beta57' not in page
             assert request(endpoint, host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
             assert request(endpoint, host=LAN, source=LAN_CLIENT)[0] == 404
             assert request(endpoint, **secure, form={'action': 'install'})[0] == 405
@@ -1484,8 +1495,9 @@ def check_lan(binary, root, tls, env):
                 digest = base64.b64encode(sha256(script).digest()).decode()
                 assert f"script-src 'sha256-{digest}'" in policy.split('; ')
 
-            css_path, welcome = wizard_page('/init/welcome', 'Code')
-            assert b'id="setup-command"' in welcome and b'action="/init/code"' in welcome
+            css_path, welcome = wizard_page('/init/welcome', None)
+            assert 'Bienvenue dans PXE Tools'.encode() in welcome
+            assert b'href="/init/code" data-setup-next' in welcome and b'name="code"' not in welcome
             assert request('/init/db', **secure)[:2] == (302, '/init/admin')
             assert request('/init/admin', **secure)[:2] == (302, '/init/code')
             check_setup_command('/init/code', 'Code')
@@ -1504,7 +1516,7 @@ def check_lan(binary, root, tls, env):
             else:
                 raise AssertionError('The console opened a non-private address')
             headers = {'Origin': origin, 'Content-Type': 'application/x-www-form-urlencoded'}
-            _, invalid_code = wizard_page('/init/admin', 'Compte d’administration', headers=headers,
+            _, invalid_code = wizard_page('/init/admin', 'Compte', headers=headers,
                                           form={'code':'b'*48}, expected=403)
             assert b'Code de configuration invalide' in invalid_code and b'b'*48 not in invalid_code
             assert request('/init/admin', **secure, form={'code':'a'*48},
@@ -1543,7 +1555,9 @@ def check_lan(binary, root, tls, env):
             assert b'name="role" value="proxy" checked' in network_page
             assert 'Garder mon DHCP et ajouter le démarrage PXE'.encode() in network_page
             assert 'Confier le DHCP et le démarrage PXE à PXE Tools'.encode() in network_page
-            assert 'Interfaces de démarrage'.encode() in network_page
+            assert 'Réseau des appareils à démarrer'.encode() in network_page
+            assert all(f'name="{field}"'.encode() not in network_page
+                       for field in ('pxe_ip', 'pxe_subnet', 'dhcp_proxy_cidr'))
             for address in (LAN, LAN_CLIENT):
                 assert re.search(rb'type="checkbox" name="network_address_\d+" value="lo\|'
                                  + re.escape(address.encode()) + rb'">', network_page)
@@ -1551,8 +1565,10 @@ def check_lan(binary, root, tls, env):
             plan = {'role':'proxy', 'pxe_interface':'lo', 'pxe_ip':LAN, 'pxe_subnet':'10.77.0.0/24'}
             assert request('/init/network', **secure, form={**plan, 'network_address_0': 'other|10.77.0.1'},
                            headers=admin)[0] == 422
-            detected = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'pxe_ip': 'invalid'}
-            assert request('/init/network', **secure, form=detected, headers=admin)[:2] == (303,'/init/done')
+            detected = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'pxe_ip': 'invalid',
+                        'custom_client_subnet': 'yes', 'pxe_subnet': '0.0.0.0/0',
+                        'dhcp_proxy_cidr': '0.0.0.0/0'}
+            assert request('/init/network', **secure, form=detected, headers=admin)[:2] == (303,'/init/options')
             with sqlite3.connect(runtime/'install.sqlite') as db:
                 values = dict(db.execute('SELECT key,value FROM settings'))
                 assert json.loads(values['rust_wizard_network']) == {
@@ -1561,16 +1577,16 @@ def check_lan(binary, root, tls, env):
                 assert values.get('pxe_enabled') != 'on' and values.get('dhcp_proxy_enabled') != 'on'
             _, resumed_network = wizard_page('/init/network', 'Réseau PXE', headers=admin)
             assert f'value="lo|{LAN}" checked>'.encode() in resumed_network
-            assert request('/init/network', **secure, form=plan, headers=admin)[:2] == (303,'/init/done')
-            _, manual_network = wizard_page('/init/network', 'Réseau PXE', headers=admin)
-            assert f'value="lo|{LAN}" checked>'.encode() not in manual_network
-            assert b'<details open><summary>Saisir les' in manual_network
-            _, options = wizard_page('/init/options', 'Vérification', headers=admin)
+            assert request('/init/network', **secure, form=plan, headers=admin)[0] == 422
+            with sqlite3.connect(runtime/'install.sqlite') as db:
+                saved, = db.execute("SELECT value FROM settings WHERE key='rust_wizard_network'").fetchone()
+                assert json.loads(saved)['subnet'] == f'{LAN}/32'
+            _, options = wizard_page('/init/options', 'Options', headers=admin)
             assert 'Stockage des ISO'.encode() in options
             assert b'name="git"' in options
             assert b'name="ansible"' not in options
             assert request('/init/images', **secure, headers=admin)[:2] == (302, '/init/options')
-            assert request('/init/done', **secure, headers=admin)[0] == 200
+            assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
             verify_git_options(root, secure, admin, runtime/'install.sqlite')
             assert request('/init/options', **secure, form={}, headers=admin)[0] == 303
             with sqlite3.connect(runtime/'install.sqlite') as db:
@@ -1662,12 +1678,13 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     assert b'<dialog class="image-delete-dialog"' in damaged
     assert b'name="_method" value="DELETE"' in damaged
     network_page = request(network, **secure, headers=admin)[2]
-    assert b'name="dhcp_proxy_cidr"' in network_page
+    assert b'name="dhcp_proxy_cidr"' in network_page and b'name="custom_client_subnet"' in network_page
     assert b'name="role" value="console" checked' in network_page
     assert request(network, **secure, form=plan,
                    headers={**admin, 'Origin': 'https://outside.example'})[0] == 403
     assert request(network, **secure, form={**plan, 'dhcp_proxy_cidr': '10.77.1.0/24'}, headers=admin)[0] == 422
-    proxy = {**plan, 'dhcp_proxy_cidr': '10.77.0.0/25'}
+    proxy = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'custom_client_subnet': 'yes',
+             'pxe_subnet': '10.77.0.0/24', 'dhcp_proxy_cidr': '10.77.0.0/25'}
     assert request(network, **secure, form=proxy, headers=admin)[:2] == (303, network)
     with sqlite3.connect(database) as db:
         values = dict(db.execute('SELECT key,value FROM settings'))
@@ -1704,7 +1721,9 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     assert b'&lt;fixture-network-log&gt;' in journal and b'data-job-journal' in journal
     assert b'data-journal-step="-1"' in journal and b'data-journal-step="1"' in journal
     assert b'PXE avec proxy DHCP' in request('/overview', **secure, headers=admin)[2]
-    assert b'value="10.77.0.0/25"' in request(network, **secure, headers=admin)[2]
+    saved_settings = request(network, **secure, headers=admin)[2]
+    assert b'value="10.77.0.0/25"' in saved_settings and b'value="10.77.0.0/24"' in saved_settings
+    assert b'name="custom_client_subnet" value="yes" checked' in saved_settings
     assert request(network, **secure, form={'role': 'console'}, headers=admin)[:2] == (303, network)
     with sqlite3.connect(database) as db:
         values = dict(db.execute('SELECT key,value FROM settings'))
