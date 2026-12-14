@@ -882,7 +882,7 @@ fn image_catalog_link(system: &str) -> String {
         _ => "",
     };
     if tab.is_empty() {
-        "/settings/images#catalogue".into()
+        "/settings/images/add".into()
     } else {
         format!("/settings/images#catalog-panel-{tab}")
     }

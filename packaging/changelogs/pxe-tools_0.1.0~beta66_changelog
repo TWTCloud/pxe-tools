@@ -1,0 +1,6 @@
+pxe-tools (0.1.0~beta66) stable; urgency=medium
+
+  * Séparer les images d’installation du catalogue d’ajout.
+  * Suivre les téléchargements et leur fin dans la bibliothèque et le catalogue.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 14 Dec 2026 22:59:43 +0100

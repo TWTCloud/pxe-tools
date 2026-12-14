@@ -20,6 +20,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/settings/images";
+const CATALOG: &str = "/settings/images/add";
 const STORAGE: &str = "/settings/images/storage";
 pub(super) const MAX_CATALOG_FORM: usize = 16 * 1024;
 const PAGE_SIZE: u64 = 100;
@@ -71,7 +72,7 @@ impl Route {
             STORAGE => Self::Storage,
             "/settings/images/storage/browse" => Self::StorageBrowser,
             "/settings/images/storage/create" => Self::StorageCreate,
-            "/settings/images/add" => Self::Add,
+            CATALOG => Self::Add,
             "/settings/images/media" => Self::Media(
                 form_urlencoded::parse(query.as_bytes())
                     .find(|(key, _)| key == "kind")
@@ -150,13 +151,7 @@ pub(super) fn serve(
         (Route::RedHat, None) if can_edit => redhat_form(None),
         (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
         (Route::RedHat, _) => Ok(plain(StatusCode::FORBIDDEN, "Accès refusé\n")),
-        (Route::Add, None) => catalog(db, account).map(|html| {
-            page(
-                ConsoleSection::Images,
-                "Ajouter une image",
-                &format!(r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>{html}"#),
-            )
-        }),
+        (Route::Add, None) => catalog_page(db, account),
         (Route::Status, None) => managed_images(db, number, account)
             .map(|html| page(ConsoleSection::Images, "Images PXE", &html)),
         (Route::RefreshStatus, None) => {
@@ -545,8 +540,8 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8], account: &Acc
         }
     }
     tx.commit()?;
-    let destination = if matches!(route, Route::Refresh) {
-        "/settings/images#catalogue"
+    let destination = if matches!(route, Route::Refresh | Route::AutoRefresh) {
+        CATALOG
     } else {
         ROUTE
     };
@@ -649,7 +644,7 @@ fn image_blocked(reason: BlockReason, model_links: bool, plain_response: bool) -
             html.push_str("</ul>");
         }
     }
-    write!(html, r##"<a class="button button--quiet" href="{ROUTE}#catalogue">Revenir aux images PXE</a></div>"##)?;
+    write!(html, r#"<a class="button button--quiet" href="{ROUTE}">Revenir aux images PXE</a></div>"#)?;
     let mut reply = page(ConsoleSection::Images, "Action indisponible", &html);
     *reply.status_mut() = StatusCode::CONFLICT;
     Ok(reply)
@@ -703,8 +698,8 @@ fn selection_review(db: &Connection, images: &[i64], removals: &[i64], device_co
             write!(html, r#"<input type="hidden" name="{name}" value="{id}">"#)?;
         }
     }
-    write!(html, r##"<div class="form-actions"><a class="button button--quiet" href="{ROUTE}#catalogue">Annuler</a>
-<button class="button--danger" name="confirm_remove" value="yes">Confirmer la sélection</button></div></form></div>"##)?;
+    write!(html, r#"<div class="form-actions"><a class="button button--quiet" href="{CATALOG}">Annuler</a>
+<button class="button--danger" name="confirm_remove" value="yes">Confirmer la sélection</button></div></form></div>"#)?;
     Ok(page(ConsoleSection::Images, "Vérifier la sélection", &html))
 }
 
@@ -870,15 +865,31 @@ fn list(
     number: u32,
     account: &Account,
 ) -> Result<Reply, ErrorBox> {
-    let can_edit = account.allows(Permission::ImagesEdit);
-    let mut html = String::from(r#"<div class="panel-stack">"#);
+    let mut html = format!(
+        r#"<div class="panel-stack"><div class="image-heading-actions">
+<a class="button" href="{CATALOG}">Ajouter des images</a>"#
+    );
+    if account.admin {
+        write!(html, r#"<a class="button button--quiet" href="{STORAGE}">Stockage des ISO</a>"#)?;
+    }
+    html.push_str("</div>");
     html.push_str(&managed_images(db, number, account)?);
+    html.push_str("</div>");
+    Ok(page(ConsoleSection::Images, "Images PXE", &html))
+}
+
+fn catalog_page(db: &Connection, account: &Account) -> Result<Reply, ErrorBox> {
+    let mut html = format!(
+        r#"<div class="panel-stack"><nav class="page-links" aria-label="Retour">
+<a class="back-link" href="{ROUTE}">{}Retour à mes images</a></nav>"#,
+        icon(super::ui::ARROW_LEFT),
+    );
     html.push_str(&catalog(db, account)?);
-    if can_edit {
+    if account.allows(Permission::ImagesEdit) {
         html.push_str(&refresh_settings(db)?);
     }
     html.push_str("</div>");
-    Ok(page(ConsoleSection::Images, "Images PXE", &html))
+    Ok(page(ConsoleSection::Images, "Ajouter des images", &html))
 }
 
 fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result<Reply, ErrorBox> {
@@ -1161,17 +1172,16 @@ fn managed_images(
 ) -> Result<String, ErrorBox> {
     let can_edit = account.allows(Permission::ImagesEdit);
     let show_usages = can_read_usages(account);
-    let mut html = String::from(
-        r#"<section data-image-progress aria-labelledby="managed-images">
-<header class="section-heading images-section-heading"><h2 id="managed-images">Images sur ce serveur</h2>
-<div class="image-heading-actions"><a class="button" href="/settings/images#catalogue">Parcourir le catalogue</a>"#,
-    );
-    if account.admin {
-        write!(html, r#"<a class="button button--quiet" href="{STORAGE}">Stockage des ISO</a>"#)?;
-    }
-    html.push_str(r#"</div></header><div class="image-list">"#);
-    if setting(db, "pxe_enabled")? == "on" || crate::alpine::all_ready() {
-        service_image(&mut html, db, can_edit)?;
+    let mut downloads = String::new();
+    let mut library = String::new();
+    let mut service = String::new();
+    preparing_media(db, &mut downloads)?;
+    let service_ready = crate::alpine::all_ready();
+    if service_ready
+        || setting(db, "pxe_enabled")? == "on"
+        || !setting(db, super::onboarding::DEFERRED_NETWORK)?.is_empty()
+    {
+        service_image(&mut service, db, can_edit, service_ready)?;
     }
     let mut query = db.prepare(
         "SELECT distro, COALESCE(NULLIF(version_full,''),version), arch, status, progress_percent,
@@ -1179,13 +1189,13 @@ fn managed_images(
                 EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
                        AND status IN ('pending','running')), extract_method,
                 downloaded_at, size_bytes, updated_at
-         FROM os_images ORDER BY distro,major DESC,version_full DESC,arch,id LIMIT ? OFFSET ?",
+         FROM os_images
+         ORDER BY status IN ('pending','downloading','failed','error') DESC,
+                  distro,major DESC,version_full DESC,arch,id LIMIT ? OFFSET ?",
     )?;
     let mut rows = query.query([PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
-    let mut found = false;
     for _ in 0..PAGE_SIZE {
         let Some(row) = rows.next()? else { break };
-        found = true;
         let distro: String = row.get(0)?;
         let version: String = row.get(1)?;
         let arch: String = row.get(2)?;
@@ -1211,17 +1221,17 @@ fn managed_images(
             ("failed" | "error", _, _) => ("failed", "failed", "Échec du téléchargement"),
             _ => ("unavailable", "neutral", "Indisponible"),
         };
-        let title = match distro.as_str() {
-            "debian" => "Debian",
-            "ubuntu" => "Ubuntu Server",
-            _ => &distro,
+        let (group, html) = if status == "downloaded" && !assets_missing && !deleting {
+            ("library", &mut library)
+        } else {
+            ("downloads", &mut downloads)
         };
-        let title = format!("{title} {version}");
+        let title = format!("{} {version}", crate::deployment_model::label(&distro));
         write!(
             html,
-            r#"<article class="panel image-card" id="image-{id}" data-image-id="{id}" data-state="{state}">"#,
+            r#"<article class="image-card" id="image-{id}" data-image-id="{id}" data-state="{state}" data-image-group="{group}">"#,
         )?;
-        image_header(&mut html, &distro, &title, architecture(&arch), tone, status_label)?;
+        image_header(html, &distro, &title, architecture(&arch), tone, status_label)?;
         html.push_str(r#"<div data-image-details>"#);
         if state == "downloading" {
             let percent = row.get::<_, i64>(4)?.clamp(0, 100);
@@ -1233,7 +1243,7 @@ fn managed_images(
         if status == "downloaded" && !deleting {
             let date: Option<String> = row.get(10)?;
             let bytes: Option<i64> = row.get(11)?;
-            downloaded_image_metadata(&mut html, date.as_deref(), bytes)?;
+            downloaded_image_metadata(html, date.as_deref(), bytes)?;
             if matches!(distro.as_str(), "ubuntu" | "proxmox") {
                 let label = if crate::images::retained_iso_available(db, id).unwrap_or(false) {
                     "ISO d’installation conservée et disponible"
@@ -1246,7 +1256,7 @@ fn managed_images(
         if matches!(state, "pending" | "downloading") {
             if let Some(updated) = row.get::<_, Option<String>>(12)?.filter(|s| !s.trim().is_empty()) {
                 html.push_str(r#"<p class="record-meta">Dernière mise à jour enregistrée (UTC) · "#);
-                escape(&mut html, &updated);
+                escape(html, &updated);
                 html.push_str("</p>");
             }
         }
@@ -1256,25 +1266,27 @@ fn managed_images(
                 .filter(|text| !text.trim().is_empty())
             {
                 html.push_str(r#"<p class="image-error">"#);
-                escape(&mut html, &error);
+                escape(html, &error);
                 html.push_str("</p>");
             }
         }
         html.push_str("</div>");
-        if show_usages {
-            html.push_str(r#"<p class="record-meta">"#);
-            usage_link(&mut html, id)?;
-            html.push_str("</p>");
+        let busy = matches!(state, "pending" | "downloading" | "deleting");
+        html.push_str(r#"<div data-image-actions>"#);
+        if show_usages || (can_edit && !busy) {
+            html.push_str(r#"<details class="image-row-options"><summary>Actions</summary><div class="image-actions">"#);
         }
-        if can_edit {
+        if show_usages {
+            usage_link(html, id)?;
+        }
+        if can_edit && !busy {
             let model_required = !crate::images::model_references(db, id)?.is_empty();
             let (next, label) = if enabled {
                 (0, "Désactiver")
             } else {
                 (1, "Activer")
             };
-            let busy = matches!(state, "pending" | "downloading" | "deleting");
-            let disabled = if busy || rescue { " disabled" } else { "" };
+            let disabled = if rescue { " disabled" } else { "" };
             let download = if matches!(status.as_str(), "failed" | "error" | "downloaded") {
                 "Relancer le téléchargement"
             } else {
@@ -1282,7 +1294,7 @@ fn managed_images(
             };
             write!(
                 html,
-                r#"<div class="image-actions" data-image-actions><div class="form-actions">
+                r#"<div class="form-actions">
 <form method="post" action="{ROUTE}/{id}/toggle"><button class="button--quiet" name="enabled" value="{next}"{disabled}>{label}</button></form>
 <form method="post" action="{ROUTE}/{id}/download"><button class="button--quiet"{disabled}>{download}</button></form>
 </div>"#
@@ -1294,7 +1306,7 @@ fn managed_images(
                 )?;
             } else if model_required {
                 html.push_str(r#"<p class="record-meta image-protection">Suppression bloquée par un modèle d’installation.</p>"#);
-            } else if !busy {
+            } else {
                 write!(
                     html,
                     r##"<a class="button button--quiet image-delete-trigger" href="#delete-image-{id}" aria-haspopup="dialog" data-image-delete-open>Supprimer…</a>
@@ -1303,7 +1315,7 @@ fn managed_images(
 <div class="image-delete-content"><h2 id="delete-image-{id}-title">Supprimer l’image&nbsp;?</h2>
 <p id="delete-image-{id}-description"><strong>"##
                 )?;
-                escape(&mut html, &title);
+                escape(html, &title);
                 write!(
                     html,
                     r##"</strong> et ses fichiers locaux seront supprimés.</p></div>
@@ -1313,14 +1325,29 @@ fn managed_images(
 </footer></form></dialog>"##
                 )?;
             }
-            html.push_str("</div>");
         }
-        html.push_str("</article>");
+        if show_usages || (can_edit && !busy) {
+            html.push_str("</div></details>");
+        }
+        html.push_str("</div></article>");
     }
-    if !found {
-        html.push_str(r#"<div class="panel table-empty"><strong>Aucune image d’installation sur ce serveur</strong>Les versions disponibles se trouvent dans le catalogue.</div>"#);
+    let mut html = String::from(r#"<div class="panel-stack" data-image-progress>"#);
+    if !downloads.is_empty() {
+        write!(html, r#"<section class="image-collection" aria-labelledby="image-downloads">
+<h2 id="image-downloads">Téléchargements</h2><div class="image-list">{downloads}</div></section>"#)?;
     }
-    html.push_str("</div>");
+    html.push_str(r#"<section class="image-collection" aria-labelledby="managed-images"><h2 id="managed-images">Images d’installation</h2>"#);
+    if library.is_empty() {
+        html.push_str(r#"<div class="panel table-empty image-empty"><strong>Aucune image d’installation téléchargée</strong>
+<p>Choisissez une version dans le catalogue pour l’ajouter à ce serveur.</p></div>"#);
+    } else {
+        write!(html, r#"<div class="image-list">{library}</div>"#)?;
+    }
+    html.push_str("</section>");
+    if !service.is_empty() {
+        write!(html, r#"<section class="image-collection" aria-labelledby="service-image"><h2 id="service-image">Image de service</h2>
+<div class="image-list">{service}</div></section>"#)?;
+    }
     let has_next = rows.next()?.is_some() && number < u32::MAX;
     if number > 1 || has_next {
         html.push_str(r#"<nav class="form-actions pagination" aria-label="Pages des images">"#);
@@ -1340,8 +1367,34 @@ fn managed_images(
         }
         html.push_str("</nav>");
     }
-    html.push_str("</section>");
+    html.push_str("</div>");
     Ok(html)
+}
+
+fn preparing_media(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
+    let mut statement = db.prepare(
+        "SELECT id, job_type, status FROM init_jobs
+         WHERE job_type IN (?1,?2) AND status IN ('pending','running')
+         ORDER BY id DESC",
+    )?;
+    let mut rows = statement.query([media::JOB, media::REDHAT_JOB])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let (distribution, title) = if row.get::<_, String>(1)? == media::REDHAT_JOB {
+            ("rhel9", "Média Red Hat")
+        } else {
+            ("media", "Média d’installation")
+        };
+        let (state, tone, label) = if row.get::<_, String>(2)? == "running" {
+            ("preparing", "running", "Préparation en cours")
+        } else {
+            ("pending", "pending", "En attente")
+        };
+        write!(html, r#"<article class="image-card" data-image-id="media-{id}" data-state="{state}" data-image-group="downloads">"#)?;
+        image_header(html, distribution, title, "", tone, label)?;
+        write!(html, r#"<p class="record-meta"><a href="/jobs/{id}">Suivre la préparation</a></p></article>"#)?;
+    }
+    Ok(())
 }
 
 fn downloaded_image_metadata(
@@ -1382,7 +1435,7 @@ fn downloaded_image_metadata(
     Ok(())
 }
 
-fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(), ErrorBox> {
+fn service_image(html: &mut String, db: &Connection, can_edit: bool, ready: bool) -> Result<(), ErrorBox> {
     let job: Option<(i64, String)> = db
         .query_row(
             "SELECT id,status FROM init_jobs WHERE job_type=?1 ORDER BY id DESC LIMIT 1",
@@ -1390,22 +1443,22 @@ fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let ready = crate::alpine::all_ready();
-    let (tone, status) = match (ready, job.as_ref().map(|(_, state)| state.as_str())) {
-        (true, _) => ("success", "Prête"),
-        (_, Some("running")) => ("running", "Préparation en cours"),
-        (_, Some("failed")) => ("failed", "Préparation échouée"),
-        _ => ("pending", "En attente"),
+    let (state, tone, status) = match (ready, job.as_ref().map(|(_, state)| state.as_str())) {
+        (true, _) => ("downloaded", "success", "Prête"),
+        (_, Some("running")) => ("preparing", "running", "Préparation en cours"),
+        (_, Some("failed")) => ("failed", "failed", "Préparation échouée"),
+        _ => ("pending", "pending", "En attente"),
     };
-    html.push_str(r#"<article class="panel image-card image-card--service">"#);
+    write!(html, r#"<article class="image-card image-card--service" data-image-id="service" data-state="{state}" data-image-group="service">"#)?;
     image_header(
         html,
         "alpine",
-        &format!("Image de service · Alpine {}", crate::alpine::version()),
+        &format!("Alpine {}", crate::alpine::version()),
         "Découverte, secours et opérations disque · amd64 et ARM64",
         tone,
         status,
     )?;
+    html.push_str(r#"<div data-image-actions>"#);
     if let Some((id, state)) = job.filter(|_| !ready) {
         write!(
             html,
@@ -1419,7 +1472,7 @@ fn service_image(html: &mut String, db: &Connection, can_edit: bool) -> Result<(
         }
         html.push_str("</div></div>");
     }
-    html.push_str("</article>");
+    html.push_str("</div></article>");
     Ok(())
 }
 
@@ -1530,7 +1583,7 @@ fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
 <div><h2 id="catalog-title">Catalogue des systèmes</h2>"#,
     );
     if can_edit {
-        html.push_str(r#"<p class="record-meta">Sélectionnez les images à télécharger ou à supprimer.</p>"#);
+        html.push_str(r#"<p class="record-meta">Sélectionnez les versions et les architectures à ajouter à ce serveur.</p>"#);
     }
     html.push_str("</div>");
     if can_edit {
@@ -1787,35 +1840,33 @@ fn catalog_version(
             }
         }
         let name = format!("{title} {version} · {}", architecture(arch));
-        html.push_str("<td>");
+        let cell_state = match state.as_deref() {
+            Some("pending") => "pending",
+            Some("downloading") => "downloading",
+            Some("deleting") => "deleting",
+            Some("downloaded") => "downloaded",
+            Some("failed" | "error") => "failed",
+            _ => "available",
+        };
+        if let Some(id) = id {
+            write!(html, r#"<td data-catalog-entry="{id}" data-catalog-state="{cell_state}">"#)?;
+        } else {
+            html.push_str("<td>");
+        }
         match (id, managed, state.as_deref()) {
             (Some(id), _, None | Some("failed" | "error")) if can_edit => {
                 *available = true;
                 if managed.is_some() {
                     html.push_str(r#"<span class="catalog-cell-note record-meta">À retélécharger</span>"#);
                 }
-                catalog_choice(html, "image", id, &name, "")?;
+                catalog_choice(html, id, &name)?;
             }
-            (_, Some(image_id), Some("downloaded")) => {
+            (_, Some(_), Some("downloaded")) => {
                 status_badge(html, "downloaded", "Téléchargée");
-                if can_edit {
-                    let references = crate::images::model_references(db, image_id)?;
-                    if references.is_empty() {
-                        *available = true;
-                        catalog_choice(html, "remove", image_id, &format!("Supprimer {name}"), "Supprimer")?;
-                    } else {
-                        html.push_str(r#"<span class="catalog-cell-note">"#);
-                        html.push_str("Suppression bloquée");
-                        if can_read_usages(account) {
-                            html.push_str(" · ");
-                            usage_link(html, image_id)?;
-                        }
-                        html.push_str("</span>");
-                    }
-                }
             }
             (_, _, Some("deleting")) => status_badge(html, "running", "Suppression en cours"),
-            (_, _, Some("pending" | "downloading")) => status_badge(html, "running", "Téléchargement en cours"),
+            (_, _, Some("pending")) => status_badge(html, "pending", "En attente"),
+            (_, _, Some("downloading")) => status_badge(html, "running", "Téléchargement en cours"),
             (Some(_), _, _) => html.push_str("Disponible"),
             (None, _, _) => html.push_str(r#"<span class="record-meta">Non proposée</span>"#),
         }
@@ -1825,12 +1876,10 @@ fn catalog_version(
     Ok(())
 }
 
-fn catalog_choice(html: &mut String, action: &str, id: i64, label: &str, text: &str) -> std::fmt::Result {
-    write!(html, r#"<label class="catalog-choice"><input type="checkbox" form="catalog-selection" name="{action}" value="{id}" aria-label=""#)?;
+fn catalog_choice(html: &mut String, id: i64, label: &str) -> std::fmt::Result {
+    write!(html, r#"<label class="catalog-choice"><input type="checkbox" form="catalog-selection" name="image" value="{id}" aria-label=""#)?;
     escape(html, label);
-    html.push_str(r#"">"#);
-    html.push_str(text);
-    html.push_str("</label>");
+    html.push_str(r#""></label>"#);
     Ok(())
 }
 
