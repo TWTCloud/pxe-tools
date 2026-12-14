@@ -529,15 +529,8 @@ fn change(
             )))));
         }
         store(&tx, NETWORK_DRAFT, &serde_json::to_string(&plan)?)?;
-        if draft_options(&tx)?.is_none() {
-            store(
-                &tx,
-                OPTIONS_DRAFT,
-                &serde_json::to_string(&options::Options::current(&tx)?)?,
-            )?;
-        }
         tx.commit()?;
-        return Ok(redirect(StatusCode::SEE_OTHER, "/init/done"));
+        return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
     }
     let Some(plan) = draft(&tx)? else {
         return Ok(redirect(StatusCode::SEE_OTHER, "/init/network"));
@@ -551,11 +544,16 @@ fn change(
             tx.commit()?;
             return Ok(reply);
         }
-        let mut options = match options::Options::parse(fields) {
-            Ok(options) => options,
-            Err(message) => return options::page(&tx, None, Some((StatusCode::UNPROCESSABLE_ENTITY, message))),
+        let skipping = field(fields, "skip_options") == "yes";
+        let mut options = if skipping {
+            options::Options::current(&tx)?
+        } else {
+            match options::Options::parse(fields) {
+                Ok(options) => options,
+                Err(message) => return options::page(&tx, None, Some((StatusCode::UNPROCESSABLE_ENTITY, message))),
+            }
         };
-        if matches!(field(fields, "git_lookup"), "check" | "refresh") && options.git {
+        if !skipping && options.git && matches!(field(fields, "git_lookup"), "check" | "refresh") {
             if !options::repository_url(&options.repository) {
                 return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
                     git_probe::INVALID_REPOSITORY)));
@@ -574,7 +572,7 @@ fn change(
             tx.commit()?;
             return Ok(reply);
         }
-        if options.git && !git_probe::resolve(&tx, &mut options, field(fields, "git_probe"),
+        if !skipping && options.git && !git_probe::resolve(&tx, &mut options, field(fields, "git_probe"),
             field(fields, "git_profile_path"),
             field(fields, "git_whole_repository") == "on")? {
             return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
@@ -761,7 +759,7 @@ fn network_page(
     html.push_str(&render_network_form(
         plan,
         "/init/network",
-        "Vérifier la configuration",
+        "Continuer vers les options",
         feedback.map(|(fields, _)| fields),
         feedback.map(|(_, (field, _))| field),
     ));
@@ -976,7 +974,7 @@ fn render_network_form(
 
 fn done_page(plan: &Network, options: &options::Options) -> Result<Reply, ErrorBox> {
     let mut html = String::from(
-        r#"<div class="wizard-review"><section aria-labelledby="review-network"><div class="wizard-review-heading"><h2 id="review-network">Démarrage réseau</h2><a href="/init/network">Modifier le réseau</a></div><dl class="wizard-summary"><dt>Mode</dt><dd>"#,
+        r#"<div class="wizard-review"><section aria-labelledby="review-network"><h2 id="review-network">Démarrage réseau</h2><dl class="wizard-summary"><dt>Mode</dt><dd>"#,
     );
     if plan.role == Role::Console {
         html.push_str("Désactivé. Vous pourrez explorer la console et activer PXE plus tard.</dd>");
@@ -1016,7 +1014,7 @@ fn done_page(plan: &Network, options: &options::Options) -> Result<Reply, ErrorB
         html.push_str(if crate::alpine::all_ready() { "Prêt" } else { "Préparation en arrière-plan après validation" });
         html.push_str("</dd>");
     }
-    html.push_str(r#"</dl></section><section aria-labelledby="review-options"><div class="wizard-review-heading"><h2 id="review-options">Stockage et intégrations</h2><a href="/init/options">Modifier les options</a></div><dl class="wizard-summary"><dt>Dossier d’import des ISO</dt><dd>"#);
+    html.push_str(r#"</dl></section><section aria-labelledby="review-options"><h2 id="review-options">Stockage et intégrations</h2><dl class="wizard-summary"><dt>Dossier d’import des ISO</dt><dd>"#);
     escape(
         &mut html,
         &crate::iso_storage::inbox(&options.directory).to_string_lossy(),

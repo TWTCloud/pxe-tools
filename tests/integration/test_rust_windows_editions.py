@@ -1516,7 +1516,7 @@ def check_lan(binary, root, tls, env):
             else:
                 raise AssertionError('The console opened a non-private address')
             headers = {'Origin': origin, 'Content-Type': 'application/x-www-form-urlencoded'}
-            _, invalid_code = wizard_page('/init/admin', 'Compte d’administration', headers=headers,
+            _, invalid_code = wizard_page('/init/admin', 'Compte', headers=headers,
                                           form={'code':'b'*48}, expected=403)
             assert b'Code de configuration invalide' in invalid_code and b'b'*48 not in invalid_code
             assert request('/init/admin', **secure, form={'code':'a'*48},
@@ -1564,7 +1564,7 @@ def check_lan(binary, root, tls, env):
             assert request('/init/network', **secure, form={**plan, 'network_address_0': 'other|10.77.0.1'},
                            headers=admin)[0] == 422
             detected = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'pxe_ip': 'invalid'}
-            assert request('/init/network', **secure, form=detected, headers=admin)[:2] == (303,'/init/done')
+            assert request('/init/network', **secure, form=detected, headers=admin)[:2] == (303,'/init/options')
             with sqlite3.connect(runtime/'install.sqlite') as db:
                 values = dict(db.execute('SELECT key,value FROM settings'))
                 assert json.loads(values['rust_wizard_network']) == {
@@ -1573,16 +1573,16 @@ def check_lan(binary, root, tls, env):
                 assert values.get('pxe_enabled') != 'on' and values.get('dhcp_proxy_enabled') != 'on'
             _, resumed_network = wizard_page('/init/network', 'Réseau PXE', headers=admin)
             assert f'value="lo|{LAN}" checked>'.encode() in resumed_network
-            assert request('/init/network', **secure, form=plan, headers=admin)[:2] == (303,'/init/done')
+            assert request('/init/network', **secure, form=plan, headers=admin)[:2] == (303,'/init/options')
             _, manual_network = wizard_page('/init/network', 'Réseau PXE', headers=admin)
             assert f'value="lo|{LAN}" checked>'.encode() not in manual_network
             assert b'<details open><summary>Saisir les' in manual_network
-            _, options = wizard_page('/init/options', 'Vérification', headers=admin)
+            _, options = wizard_page('/init/options', 'Options', headers=admin)
             assert 'Stockage des ISO'.encode() in options
             assert b'name="git"' in options
             assert b'name="ansible"' not in options
             assert request('/init/images', **secure, headers=admin)[:2] == (302, '/init/options')
-            assert request('/init/done', **secure, headers=admin)[0] == 200
+            assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
             verify_git_options(root, secure, admin, runtime/'install.sqlite')
             assert request('/init/options', **secure, form={}, headers=admin)[0] == 303
             with sqlite3.connect(runtime/'install.sqlite') as db:

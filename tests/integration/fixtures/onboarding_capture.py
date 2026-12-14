@@ -130,6 +130,34 @@ for state, actions in {
     )
 
 
+step_check = """<script>
+window.addEventListener('load', () => {
+  const stages = [...document.querySelectorAll('.wizard-steps > li')];
+  const labels = stages.map(step => step.querySelector('span:nth-child(2)').textContent);
+  const progress = document.querySelector('.wizard-progress progress');
+  const selected = stages.indexOf(document.querySelector('.wizard-steps [aria-current="step"]')) + 1;
+  const root = document.documentElement;
+  if (labels.join('|') !== 'Code|Compte|Réseau PXE|Options|Vérification'
+      || selected !== EXPECTED_STEP || progress.value !== selected || progress.max !== 5
+      || root.scrollWidth > root.clientWidth + 1
+      || stages.some(item => item.clientWidth && item.scrollWidth > item.clientWidth + 1)) return;
+  if (selected === 5 && document.querySelector('.wizard-main a')) return;
+  root.dataset.wizardOrder = 'pass';
+});
+</script>"""
+
+for page, step in {
+    "code": 1, "account": 2, "network": 3, "network-server": 3, "network-console": 3,
+    "options": 4, "review": 5,
+}.items():
+    source = directory / f"{page}.html"
+    script = step_check.replace("EXPECTED_STEP", str(step))
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("</body>", script + "</body>"),
+        encoding="utf-8",
+    )
+
+
 class OnboardingCaptureHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/init/update-status":

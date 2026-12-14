@@ -380,9 +380,9 @@ pub(super) fn page(
     escape(&mut html, probe_id);
     html.push_str(r#"">
 </div></fieldset></div><p class="muted" data-wizard-next-hint hidden>Vérifiez le dépôt Git et choisissez le modèle à utiliser pour continuer.</p><div class="form-actions wizard-footer">
-<a class="button button--quiet" href="/init/done">Retour sans enregistrer</a>
+<button type="submit" class="button--quiet" name="skip_options" value="yes" formnovalidate>Passer les options</button>
 <button type="submit" class="button--quiet" name="continue_without_git" value="yes" data-wizard-skip-git>Continuer sans Git</button>
-<button type="submit" data-wizard-next>Enregistrer les options</button></div></form>"#);
+<button type="submit" data-wizard-next>Vérifier la configuration</button></div></form>"#);
     Ok(ui::wizard(
         Some(WizardStep::Options),
         "Options facultatives",

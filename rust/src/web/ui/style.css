@@ -2036,9 +2036,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-panel .field:has([aria-invalid="true"]) small { color: var(--danger); }
 .wizard-review { display: grid; gap: var(--space-4); margin-block-end: var(--space-5); }
 .wizard-review section + section { border-block-start: 1px solid var(--line); padding-block-start: var(--space-4); }
-.wizard-review-heading { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); flex-wrap: wrap; }
-.wizard-review-heading h2 { margin: 0; font-size: 1.15rem; }
-.wizard-review-heading a { display: inline-flex; align-items: center; min-height: var(--control-height); }
+.wizard-review h2 { margin: 0 0 var(--space-3); font-size: 1.15rem; }
 .wizard-account-fields { max-width: 32rem; }
 .wizard-options-fields { display: grid; gap: var(--space-5); }
 .wizard-options-fields > fieldset, .network-modes {
@@ -2175,7 +2173,7 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
 .update-versions dd { font-variant-numeric: tabular-nums; }
 @media (min-width: 48rem) {
   .wizard-main { gap: var(--space-5); }
-  .wizard-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+  .wizard-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-2); }
   .wizard-progress { display: none; }
   .wizard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); }
   .wizard-account-fields { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }

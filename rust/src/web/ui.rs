@@ -127,14 +127,20 @@ pub(super) enum WizardStep {
 }
 
 impl WizardStep {
-    const ALL: [Self; 4] = [Self::Code, Self::Account, Self::Network, Self::Confirmation];
+    const ALL: [Self; 5] = [
+        Self::Code,
+        Self::Account,
+        Self::Network,
+        Self::Options,
+        Self::Confirmation,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Self::Code => "Code",
-            Self::Account => "Compte d’administration",
+            Self::Account => "Compte",
             Self::Network => "Réseau PXE",
-            Self::Options => "Options facultatives",
+            Self::Options => "Options",
             Self::Confirmation => "Vérification",
         }
     }
@@ -142,7 +148,7 @@ impl WizardStep {
     fn revisit(self, current: Self) -> Option<&'static str> {
         match (self, current) {
             (Self::Code, Self::Account) => Some("/init/code"),
-            (Self::Network, Self::Options | Self::Confirmation) => Some("/init/network"),
+            (Self::Network, Self::Options) => Some("/init/network"),
             _ => None,
         }
     }
@@ -175,7 +181,7 @@ pub(super) fn wizard_welcome(update: &str) -> Reply {
         None,
         "Bienvenue dans PXE Tools",
         &format!(
-            r#"<p class="wizard-intro">L’assistant vous guide pour créer le compte d’administration, choisir comment vos appareils démarrent sur le réseau et définir où stocker vos images ISO.</p>{update}"#,
+            r#"<p class="wizard-intro">Après le code de configuration, créez votre compte, choisissez le mode de démarrage réseau et réglez les options de stockage et d’intégration. Vous vérifierez l’ensemble avant de l’appliquer.</p>{update}"#,
         ),
         StatusCode::OK,
         Some(&WELCOME_SCRIPT),
@@ -267,14 +273,9 @@ fn wizard_document(
         brand()
     );
     if let Some(step) = step {
-        let stage = if step == WizardStep::Options {
-            WizardStep::Confirmation
-        } else {
-            step
-        };
         let current = WizardStep::ALL
             .iter()
-            .position(|phase| *phase == stage)
+            .position(|phase| *phase == step)
             .expect("known wizard step");
         let number = current + 1;
         let total = WizardStep::ALL.len();

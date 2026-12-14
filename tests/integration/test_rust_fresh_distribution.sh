@@ -79,6 +79,11 @@ capture_onboarding() (
                     grep -Fq 'data-first-steps-spacing="pass"' "$temp/view.html"
                 fi
                 case "$page" in
+                    code|account|network|network-server|network-console|options|review)
+                        grep -Fq 'data-wizard-order="pass"' "$temp/view.html"
+                        ;;
+                esac
+                case "$page" in
                     welcome-*)
                         grep -Fq 'data-welcome-audit="pass"' "$temp/view.html"
                         ;;
@@ -307,6 +312,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
         exit 1
     fi
     test "$(grep -o "name=\"code\"" <<< "$page" | wc -l)" -eq 1
+    [[ "$page" == *"Étape 1 sur 5"* ]]
     [[ "$page" == *"id=\"setup-code\" name=\"code\" type=\"text\" inputmode=\"numeric\""* ]]
     [[ "$page" != *"name=\"username\""* && "$page" != *"$code"* ]]
     css=$(curl -kfsS --max-time 5 "$origin/console-assets/style.css")
@@ -340,6 +346,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     capture_page account "$account_page"
     [[ "$account_page" == *"name=\"username\""* && "$account_page" != *"name=\"code\""* ]]
     [[ "$account_page" == *"aria-current=\"step\""* && "$account_page" == *"class=\"form-stack wizard-account-fields\""* ]]
+    [[ "$account_page" == *"Étape 2 sur 5"* ]]
     wrong_confirmation=$(curl -ksS --max-time 5 -b "$setup_cookie" -H "Origin: $origin" \
       --data "username=setup-fixture&password=fixture-only-password&password_confirm=other" "$origin/init/admin")
     [[ "$wrong_confirmation" == *"aria-invalid=\"true\""* && "$wrong_confirmation" == *"value=\"setup-fixture\""* ]]
@@ -364,7 +371,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     grep -q "^#HttpOnly_.*__Host-pxe-session" "$browser_session"
     if grep -q "__Host-pxe-setup" "$browser_session"; then exit 1; fi
     after_create=$(curl -kfsS --max-time 5 -b "$browser_session" "$origin/init/network")
-    [[ "$after_create" == *"Configurer le démarrage réseau"* && "$after_create" == *"Étape 3 sur 4"* ]]
+    [[ "$after_create" == *"Configurer le démarrage réseau"* && "$after_create" == *"Étape 3 sur 5"* ]]
     capture_page network "$after_create"
     network_error=$(curl -ksS --max-time 5 -b "$browser_session" -H "Origin: $origin" \
       --data "role=external&pxe_interface=fixture0&pxe_ip=adresse-incomplète&pxe_subnet=192.0.2.0%2F24" "$origin/init/network")
@@ -387,10 +394,10 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     test "$("${dns_client[@]}" "${status[@]}" --cookie-jar "$fixture/session" -H "Origin: $dns_origin" \
         --data "username=setup-fixture&password=fixture-only-password" "$dns_origin/login")" = 303
     network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
-    [[ "$network" == *"Étape 3 sur 4"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
+    [[ "$network" == *"Étape 3 sur 5"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
     [[ "$network" == *"name=\"role\" value=\"proxy\" checked"*"name=\"role\" value=\"external\">"*"name=\"role\" value=\"server\">"*"name=\"role\" value=\"console\">"* ]]
     [[ "$network" == *"name=\"network_address_"* ]]
-    [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Vérifier la configuration"* ]]
+    [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Continuer vers les options"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     capture_page inventory "$console"
     [[ "$console" == *"name=\"color-scheme\" content=\"light dark\""* ]]
@@ -562,22 +569,29 @@ if [[ "$variant" == apt ]]; then
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
         ip addr add 203.0.113.1/24 dev eth0
         server_draft='role=server&network_address_0=eth0%7C203.0.113.1&dhcp_first=203.0.113.100&dhcp_last=203.0.113.120&dhcp_confirm=yes'
-        test "$("${client[@]}" "${post[@]}" -d "$server_draft" "$origin/init/network")" = "303 $origin/init/done"
+        test "$("${client[@]}" "${post[@]}" -d "$server_draft" "$origin/init/network")" = "303 $origin/init/options"
+        test "$("${client[@]}" "${post[@]}" "$origin/init/done")" = "302 $origin/init/options"
+        test -z "$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_options'")"
+        page=$("${client[@]}" -f "$origin/init/options")
+        [[ "$page" == *"Étape 4 sur 5"* && "$page" == *'name="skip_options" value="yes"'* ]]
+        test "$("${client[@]}" "${post[@]}" -d 'skip_options=yes&directory=%2Fetc&git=on' "$origin/init/options")" = "303 $origin/init/done"
+        test "$("${db[@]}" "SELECT json_extract(value,'$.directory'), json_extract(value,'$.git') FROM settings WHERE key='rust_wizard_options'")" = '|0'
         review=$("${client[@]}" -f "$origin/init/done")
-        [[ "$review" == *"203.0.113.100 à 203.0.113.120"* ]]
+        [[ "$review" == *"Étape 5 sur 5"* && "$review" == *"203.0.113.100 à 203.0.113.120"* ]]
         test "$("${db[@]}" "SELECT value FROM settings WHERE key='pxe_enabled'")" = off
         test -z "$(ss -Hlun '( sport = :67 )')"
         if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
             "${client[@]}" -f "$origin/init/network" > /var/tmp/pxe-onboarding-pages/network-server.html
         fi
         ip addr del 203.0.113.1/24 dev eth0
-        test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/done"
+        test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/options"
         saved_network=$("${client[@]}" -f "$origin/init/network")
         [[ "$saved_network" == *'name="role" value="console" checked'* ]]
+        test "$("${client[@]}" "${post[@]}" -d skip_options=yes "$origin/init/options")" = "303 $origin/init/done"
         test "$(curl -ksS --max-time 8 -o /dev/null -w "%{http_code} %{redirect_url}" -H "Origin: $origin" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/done"
         review=$("${client[@]}" -f "$origin/init/done")
-        [[ "$review" == *"Vérifier la configuration"* && "$review" == *"Modifier les options"* ]]
+        [[ "$review" == *"Vérifier la configuration"* && "$review" != *'href="/init/network"'* && "$review" != *'href="/init/options"'* ]]
         page=$("${client[@]}" -f "$origin/init/options")
         if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
             printf '%s\n' "$saved_network" > /var/tmp/pxe-onboarding-pages/network-console.html
