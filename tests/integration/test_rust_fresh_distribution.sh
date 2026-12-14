@@ -236,6 +236,7 @@ if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86
     capture_views=1
 fi
 docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
+    trap "printf \"Assistant fixture failed near line %s\\n\" \$LINENO >&2" ERR
     capture_page() {
         if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
             mkdir -p /var/tmp/pxe-onboarding-pages
@@ -348,7 +349,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
     [[ "$network" == *"Étape 3 sur 4"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
     [[ "$network" == *"name=\"role\" value=\"console\" checked"* && "$network" == *"name=\"network_address_"* ]]
-    [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Suivant"* ]]
+    [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Vérifier la configuration"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     capture_page inventory "$console"
     [[ "$console" == *"name=\"color-scheme\" content=\"light dark\""* ]]
@@ -519,6 +520,8 @@ if [[ "$variant" == apt ]]; then
         test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
         test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/done"
+        test "$(curl -ksS --max-time 8 -o /dev/null -w "%{http_code} %{redirect_url}" -H "Origin: $origin" \
+            -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/done"
         review=$("${client[@]}" -f "$origin/init/done")
         [[ "$review" == *"Vérifier la configuration"* && "$review" == *"Modifier les options"* ]]
         page=$("${client[@]}" -f "$origin/init/options")
