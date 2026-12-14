@@ -1991,6 +1991,8 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 }
 .wizard-steps li > :is(a, div) {
   display: flex;
+  min-width: 0;
+  height: 100%;
   align-items: center;
   gap: var(--space-3);
   min-height: var(--control-height);
@@ -2015,6 +2017,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-steps .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .wizard-panel { min-width: 0; padding: clamp(var(--space-4), 3vw, var(--space-6)); }
 .wizard-panel h1 { margin-bottom: var(--space-4); font-size: clamp(1.5rem, 3vw, 1.875rem); text-wrap: wrap; }
+.wizard-panel #setup-code { width: min(100%, 19rem); }
 .wizard-panel > [data-startup-update] { margin-block-start: var(--space-5); }
 [data-setup-password-toggle][hidden] { display: none; }
 .wizard-panel .field:has([aria-invalid="true"]) small { color: var(--danger); }

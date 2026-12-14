@@ -26,7 +26,7 @@ window.addEventListener('load', () => {
       const canvas = getComputedStyle(document.body).backgroundColor;
       if (before.content !== 'none' && parseFloat(before.height) >= edge
           && before.backgroundColor === canvas
-          && (before.bottom === '100%' || before.bottom === barStyle.height)) {
+          && (before.bottom === '100%' || Math.abs(parseFloat(before.bottom) - bar.clientHeight) < 1)) {
         document.documentElement.dataset.headerScroll = 'pass';
       }
     }
