@@ -133,16 +133,27 @@ for state, actions in {
 step_check = """<script>
 window.addEventListener('load', () => {
   const stages = [...document.querySelectorAll('.wizard-steps > li')];
-  const labels = stages.map(step => step.querySelector('span:nth-child(2)').textContent);
+  const labels = stages.map(step => step.querySelector('span:nth-child(2)'));
   const progress = document.querySelector('.wizard-progress progress');
   const selected = stages.indexOf(document.querySelector('.wizard-steps [aria-current="step"]')) + 1;
   const root = document.documentElement;
-  if (labels.join('|') !== 'Code|Compte|Réseau PXE|Options|Vérification'
+  if (labels.map(label => label.textContent).join('|') !== 'Code|Compte|Réseau PXE|Options|Vérification'
       || selected !== EXPECTED_STEP || progress.value !== selected || progress.max !== 5
       || root.scrollWidth > root.clientWidth + 1
       || stages.some(item => item.clientWidth && item.scrollWidth > item.clientWidth + 1)) return;
   if (selected === 5 && document.querySelector('.wizard-main a')) return;
   root.dataset.wizardOrder = 'pass';
+  if (matchMedia('(min-width: 48rem)').matches) {
+    const gaps = stages.slice(1).map((next, index) => {
+      const marker = next.querySelector('.wizard-step-marker').getBoundingClientRect();
+      return marker.left - labels[index].getBoundingClientRect().right;
+    });
+    const minGap = Math.min(...gaps);
+    if (minGap <= 0 || Math.max(...gaps) - minGap > 1) return;
+  } else if (stages[0].getClientRects().length || !progress.getClientRects().length) {
+    return;
+  }
+  root.dataset.wizardSpacing = 'pass';
 });
 </script>"""
 

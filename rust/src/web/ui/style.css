@@ -2173,7 +2173,7 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
 .update-versions dd { font-variant-numeric: tabular-nums; }
 @media (min-width: 48rem) {
   .wizard-main { gap: var(--space-5); }
-  .wizard-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-2); }
+  .wizard-steps { display: flex; justify-content: space-between; gap: var(--space-2); }
   .wizard-progress { display: none; }
   .wizard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); }
   .wizard-account-fields { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }

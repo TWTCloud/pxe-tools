@@ -81,6 +81,7 @@ capture_onboarding() (
                 case "$page" in
                     code|account|network|network-server|network-console|options|review)
                         grep -Fq 'data-wizard-order="pass"' "$temp/view.html"
+                        grep -Fq 'data-wizard-spacing="pass"' "$temp/view.html"
                         ;;
                 esac
                 case "$page" in
