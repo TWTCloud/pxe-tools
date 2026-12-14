@@ -319,7 +319,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
         plan = {'role':'proxy','pxe_interface':'br-setup-test','pxe_ip':'192.0.2.9','pxe_subnet':'192.0.2.0/24'}
         assert request('/init/network', form={**plan,'pxe_ip':'192.0.2.8'})[0] == 422
         assert request('/init/network', form=plan, origin='https://other.example')[0] == 403
-        assert request('/init/network', form=plan)[:2] == (303, '/init/options')
+        assert request('/init/network', form=plan)[:2] == (303, '/init/done')
         assert request('/init/images')[:2] == (302, '/init/options')
         assert request('/init/options', form={'directory':'/etc'})[0] == 422
         assert request('/init/options', form={'git':'on', 'repo_url':'https://user:pass@example.invalid/fixture.git'})[0] == 422
@@ -337,7 +337,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
             verify_activation(client, database, request, plan, *boot_fixture)
             return
 
-    assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/options')
+    assert request('/init/network', form={'role':'console'})[:2] == (303, '/init/done')
     if not packaged:
         assert request('/init/options', form={'ansible':'on'})[0] == 409
         with closing(sqlite3.connect(database)) as db, db:
@@ -349,7 +349,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/overview?setup=complete')
     overview = request('/overview?setup=complete')
     assert overview[0] == 200 and b'Premiers pas' in overview[2]
-    assert b'/settings/images/add' in overview[2] and b'/settings/network' in overview[2]
+    assert b'/settings/images/add' in overview[2] and 'Le démarrage par le réseau reste désactivé'.encode() in overview[2]
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[0] == 409
     with closing(sqlite3.connect(database)) as db, db:
         values = dict(db.execute('SELECT key,value FROM settings'))

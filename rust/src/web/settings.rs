@@ -212,7 +212,7 @@ impl Route {
                 }
                 let plan = match onboarding::Network::parse(&fields) {
                     Ok(plan) => plan,
-                    Err(message) => return rejected(message),
+                    Err((_, message)) => return rejected(message),
                 };
                 if tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",

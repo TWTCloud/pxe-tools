@@ -24,6 +24,7 @@ const WIZARD_GIT: &str = include_str!("ui/wizard-git.js");
 const TOKEN_EXPIRY_SCRIPT: &str = include_str!("ui/token-expiry.js");
 const NETWORK_FORM_SCRIPT: &str = include_str!("ui/network-form.js");
 const SETUP_COMMAND_SCRIPT: &str = include_str!("ui/setup-command.js");
+const SETUP_ACCOUNT_SCRIPT: &str = include_str!("ui/setup-account.js");
 const STARTUP_UPDATES_SCRIPT: &str = include_str!("ui/startup-updates.js");
 const RESET_PROGRESS_SCRIPT: &str = include_str!("ui/reset-progress.js");
 const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
@@ -52,6 +53,8 @@ static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
 static SETUP_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::new(Some(&format!("{SETUP_COMMAND_SCRIPT}\n{STARTUP_UPDATES_SCRIPT}")), true)
 });
+static ACCOUNT_SCRIPT: LazyLock<PageScript> =
+    LazyLock::new(|| PageScript::new(Some(SETUP_ACCOUNT_SCRIPT), false));
 static RESET_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(format!("{THEME_SCRIPT}\n{RESET_PROGRESS_SCRIPT}"), true)
 });
@@ -121,21 +124,15 @@ pub(super) enum WizardStep {
 }
 
 impl WizardStep {
-    const ALL: [Self; 5] = [
-        Self::Code,
-        Self::Account,
-        Self::Network,
-        Self::Options,
-        Self::Confirmation,
-    ];
+    const ALL: [Self; 4] = [Self::Code, Self::Account, Self::Network, Self::Confirmation];
 
     fn title(self) -> &'static str {
         match self {
-            Self::Code => "Code de configuration",
+            Self::Code => "Code",
             Self::Account => "Compte d’administration",
             Self::Network => "Réseau PXE",
-            Self::Options => "Stockage et intégrations",
-            Self::Confirmation => "Validation",
+            Self::Options => "Options facultatives",
+            Self::Confirmation => "Vérification",
         }
     }
 
@@ -143,7 +140,6 @@ impl WizardStep {
         match (self, current) {
             (Self::Code, Self::Account) => Some("/init/code"),
             (Self::Network, Self::Options | Self::Confirmation) => Some("/init/network"),
-            (Self::Options, Self::Confirmation) => Some("/init/options"),
             _ => None,
         }
     }
@@ -157,6 +153,7 @@ pub(super) fn wizard(
 ) -> Reply {
     let script = match step {
         Some(WizardStep::Network) => Some(&*NETWORK_SCRIPT),
+        Some(WizardStep::Account) => Some(&*ACCOUNT_SCRIPT),
         Some(WizardStep::Options) => Some(&*OPTIONS_SCRIPT),
         Some(WizardStep::Confirmation) => Some(&*CONFIRMATION_SCRIPT),
         _ => None,
@@ -183,12 +180,11 @@ pub(super) fn wizard_with_setup_code(
         ),
     };
     let content = format!(
-        r#"<p class="wizard-intro">Validez le code affiché à la fin de l’installation pour créer le compte d’administration.</p>
-{update_notice}
+        r#"<p class="wizard-intro">Saisissez le code à huit chiffres affiché dans le terminal à la fin de l’installation.</p>
 <form class="form-stack" method="post" action="/init/code">
 {fields}
-<aside class="setup-help" aria-labelledby="setup-help-title">
-<h2 id="setup-help-title">Où trouver le code ?</h2>
+<details class="setup-help"><summary>Retrouver mon code</summary>
+<div class="form-stack">
 <p id="setup-command-help">Exécutez cette commande dans un terminal {terminal}, puis saisissez le code affiché.</p>
 <div class="setup-command-row">
 <div class="setup-command-text">
@@ -200,29 +196,16 @@ pub(super) fn wizard_with_setup_code(
 </button>
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
-</aside>
-<div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/welcome">Retour</a><button type="submit">Valider le code</button></div></form>"#,
+</div></details>
+<div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>
+{update_notice}"#,
         update_notice = super::startup_updates::welcome_notice(),
     );
     wizard_document(
         Some(WizardStep::Code),
-        "Code de configuration",
+        "Configurer PXE Tools",
         &content,
         status,
-        Some(&SETUP_SCRIPT),
-    )
-}
-
-pub(super) fn wizard_welcome() -> Reply {
-    wizard_document(
-        None,
-        "Bienvenue dans PXE Tools",
-        &format!(
-            r#"<p class="wizard-intro">Préparez le code affiché à la fin de l’installation. Vous créerez votre compte, puis choisirez comment les appareils démarrent sur votre réseau et où stocker vos images ISO.</p>
-{}
-<div class="form-actions"><a class="button" id="setup-continue" href="/init/code">Commencer</a></div>"#,
-            super::startup_updates::welcome_notice()),
-        StatusCode::OK,
         Some(&SETUP_SCRIPT),
     )
 }
@@ -267,19 +250,23 @@ fn wizard_document(
     script: Option<&PageScript>,
 ) -> Reply {
     let mut layout = format!(
-        r#"<main class="wizard-main">
-<aside class="wizard-rail"><header class="wizard-header">{}</header>"#,
+        r#"<main class="wizard-main"><header class="wizard-header">{}"#,
         brand()
     );
     if let Some(step) = step {
+        let stage = if step == WizardStep::Options {
+            WizardStep::Confirmation
+        } else {
+            step
+        };
         let current = WizardStep::ALL
             .iter()
-            .position(|phase| *phase == step)
+            .position(|phase| *phase == stage)
             .expect("known wizard step");
         let number = current + 1;
         let total = WizardStep::ALL.len();
-        write!(layout, r#"<div class="wizard-progress"><p>Étape {number} sur {total} · {}</p>
-<progress value="{number}" max="{total}" aria-label="Progression de la configuration"></progress></div>"#, step.title())
+        write!(layout, r#"<div class="wizard-progress"><p>Étape {number} sur {total}</p>
+<progress value="{number}" max="{total}" aria-label="Progression de la configuration"></progress></div>"#)
             .expect("write to String");
         layout.push_str(r#"<ol class="wizard-steps" aria-label="Étapes de configuration">"#);
         for (index, phase) in WizardStep::ALL.into_iter().enumerate() {
@@ -312,7 +299,7 @@ fn wizard_document(
         }
         layout.push_str("</ol>");
     }
-    layout.push_str(r#"</aside><section class="panel wizard-panel" aria-labelledby="wizard-title"><h1 id="wizard-title">"#);
+    layout.push_str(r#"</header><section class="panel wizard-panel" aria-labelledby="wizard-title"><h1 id="wizard-title">"#);
     escape(&mut layout, title);
     layout.push_str("</h1>");
     layout.push_str(content);

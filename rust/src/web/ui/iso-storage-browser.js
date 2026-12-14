@@ -84,6 +84,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const messages = [];
       if (notice) messages.push(notice);
       if (contents.selection_reason) messages.push(contents.selection_reason);
+      if (current && !contents.can_create && !contents.selection_reason) {
+        messages.push('Vous pouvez choisir ce dossier. Pour créer un dossier, ouvrez un emplacement dédié au stockage.');
+      }
       if (!contents.directories.length) {
         messages.push(current ? 'Aucun sous-dossier à afficher.' : 'Aucun espace de stockage à afficher.');
       }
