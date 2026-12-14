@@ -120,6 +120,35 @@ pub(super) enum WizardStep {
     Confirmation,
 }
 
+impl WizardStep {
+    const ALL: [Self; 5] = [
+        Self::Code,
+        Self::Account,
+        Self::Network,
+        Self::Options,
+        Self::Confirmation,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Code => "Code de configuration",
+            Self::Account => "Compte d’administration",
+            Self::Network => "Réseau PXE",
+            Self::Options => "Stockage et intégrations",
+            Self::Confirmation => "Validation",
+        }
+    }
+
+    fn revisit(self, current: Self) -> Option<&'static str> {
+        match (self, current) {
+            (Self::Code, Self::Account) => Some("/init/code"),
+            (Self::Network, Self::Options | Self::Confirmation) => Some("/init/network"),
+            (Self::Options, Self::Confirmation) => Some("/init/options"),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn wizard(
     step: Option<WizardStep>,
     title: &str,
@@ -165,14 +194,14 @@ pub(super) fn wizard_with_setup_code(
 <div class="setup-command-text">
 <span class="setup-command-prompt" aria-hidden="true">$</span><code id="setup-command">{command}</code>
 </div>
-<button id="copy-setup-command" class="setup-copy" type="button" aria-label="Copier la commande" aria-describedby="setup-command-feedback" hidden>
+<button id="copy-setup-command" class="button--quiet setup-copy" type="button" aria-label="Copier la commande" aria-describedby="setup-command-feedback" hidden>
 <span class="setup-copy-label" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 5.5A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 5.5 15.5"/></svg>Copier</span>
 <span class="setup-copy-done" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7" pathLength="1"/></svg>Copié</span>
 </button>
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
 </aside>
-<div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>"#,
+<div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/welcome">Retour</a><button type="submit">Valider le code</button></div></form>"#,
         update_notice = super::startup_updates::welcome_notice(),
     );
     wizard_document(
@@ -188,7 +217,8 @@ pub(super) fn wizard_welcome() -> Reply {
     wizard_document(
         None,
         "Bienvenue dans PXE Tools",
-        &format!(r#"<p class="wizard-intro">Créez votre compte d’administration. Vous pourrez ensuite choisir le réseau, le stockage des ISO et les intégrations de votre serveur.</p>
+        &format!(
+            r#"<p class="wizard-intro">Préparez le code affiché à la fin de l’installation. Vous créerez votre compte, puis choisirez comment les appareils démarrent sur votre réseau et où stocker vos images ISO.</p>
 {}
 <div class="form-actions"><a class="button" id="setup-continue" href="/init/code">Commencer</a></div>"#,
             super::startup_updates::welcome_notice()),
@@ -236,34 +266,53 @@ fn wizard_document(
     status: StatusCode,
     script: Option<&PageScript>,
 ) -> Reply {
-    let size = match step {
-        Some(WizardStep::Network | WizardStep::Options) => r#" data-wizard-layout="wide""#,
-        Some(WizardStep::Account) => r#" data-wizard-layout="split""#,
-        _ => "",
-    };
     let mut layout = format!(
-        r#"<header class="wizard-header">{}</header><main class="wizard-main"{size}>"#,
+        r#"<main class="wizard-main">
+<aside class="wizard-rail"><header class="wizard-header">{}</header>"#,
         brand()
     );
     if let Some(step) = step {
+        let current = WizardStep::ALL
+            .iter()
+            .position(|phase| *phase == step)
+            .expect("known wizard step");
+        let number = current + 1;
+        let total = WizardStep::ALL.len();
+        write!(layout, r#"<div class="wizard-progress"><p>Étape {number} sur {total} · {}</p>
+<progress value="{number}" max="{total}" aria-label="Progression de la configuration"></progress></div>"#, step.title())
+            .expect("write to String");
         layout.push_str(r#"<ol class="wizard-steps" aria-label="Étapes de configuration">"#);
-        for (phase, label) in [
-            (WizardStep::Code, "Code"),
-            (WizardStep::Account, "Compte"),
-            (WizardStep::Network, "Réseau"),
-            (WizardStep::Options, "Options"),
-            (WizardStep::Confirmation, "Validation"),
-        ] {
-            let current = if step == phase {
+        for (index, phase) in WizardStep::ALL.into_iter().enumerate() {
+            let attributes = if index == current {
                 r#" aria-current="step""#
+            } else if index < current {
+                r#" data-step-complete"#
             } else {
                 ""
             };
-            write!(layout, "<li{current}>{label}</li>").expect("write to String");
+            let marker = if index < current {
+                icon("m5 12 4 4L19 6")
+            } else {
+                (index + 1).to_string()
+            };
+            let label = phase.title();
+            let content = format!(
+                r#"<span class="wizard-step-marker" aria-hidden="true">{marker}</span><span>{label}</span>"#
+            );
+            write!(layout, "<li{attributes}>").expect("write to String");
+            if let Some(path) = phase.revisit(step) {
+                write!(layout, r#"<a href="{path}">{content}</a>"#).expect("write to String");
+            } else {
+                write!(layout, "<div>{content}</div>").expect("write to String");
+            }
+            if index < current {
+                layout.push_str(r#"<span class="sr-only">Terminée</span>"#);
+            }
+            layout.push_str("</li>");
         }
         layout.push_str("</ol>");
     }
-    layout.push_str(r#"<section class="panel wizard-panel" aria-labelledby="wizard-title"><h1 id="wizard-title">"#);
+    layout.push_str(r#"</aside><section class="panel wizard-panel" aria-labelledby="wizard-title"><h1 id="wizard-title">"#);
     escape(&mut layout, title);
     layout.push_str("</h1>");
     layout.push_str(content);
@@ -277,14 +326,14 @@ pub(super) fn wizard_error(
     message: &str,
     back: &'static str,
 ) -> Reply {
-    let mut html = String::from(r#"<p class="wizard-error">"#);
+    let mut html = String::from(r#"<p class="wizard-error" role="alert">"#);
     escape(&mut html, message.trim());
     write!(
         html,
         r#"</p><div class="form-actions"><a class="button button--quiet" href="{back}">Revenir au formulaire</a></div>"#
     )
     .expect("write to String");
-    wizard(Some(step), "Vérifiez la configuration", &html, status)
+    wizard(Some(step), step.title(), &html, status)
 }
 
 pub(super) fn icon(path: &str) -> String {

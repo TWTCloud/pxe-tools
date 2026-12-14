@@ -349,6 +349,8 @@ impl Worker<'_> {
             return cleanup_per_mac(database, id, &self.tftp);
         } else if kind == factory_reset::JOB {
             return self.factory_reset(database, id);
+        } else if kind == crate::iso_storage::CREATE_JOB {
+            return crate::iso_storage::run_creation(database, id);
         } else if matches!(kind, crate::media::JOB | crate::media::REDHAT_JOB) {
             return crate::media::run(database, id, &self.scripts);
         } else if kind.starts_with("image:delete:") {

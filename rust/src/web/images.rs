@@ -57,6 +57,7 @@ pub(super) enum Route {
     Status,
     Storage,
     StorageBrowser,
+    StorageCreate,
     Toggle(i64),
     Download(i64),
     Delete(i64),
@@ -69,6 +70,7 @@ impl Route {
             ROUTE => Self::List,
             STORAGE => Self::Storage,
             "/settings/images/storage/browse" => Self::StorageBrowser,
+            "/settings/images/storage/create" => Self::StorageCreate,
             "/settings/images/add" => Self::Add,
             "/settings/images/media" => Self::Media(
                 form_urlencoded::parse(query.as_bytes())
@@ -140,6 +142,7 @@ pub(super) fn serve(
         (Route::List, None) => list(db, number, account),
         (Route::Storage, None) => storage_page(db, None),
         (Route::Storage, Some(form)) => save_storage(path, form),
+        (Route::StorageCreate, Some(form)) => create_storage(db, path, form),
         (Route::ImageUsage(id), None) => image_usage(db, id, account),
         (Route::Media(kind), None) => media_form(db, kind),
         (Route::Media(kind), Some(form)) => queue_media(path, kind, form),
@@ -925,6 +928,49 @@ pub(super) fn browse_storage(db: &Connection, query: &str) -> Result<Reply, Erro
     }
 }
 
+fn create_storage(db: &Connection, db_path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
+    let mut fields = form_urlencoded::parse(form);
+    let (Some((parent_key, parent)), Some((name_key, name)), None) =
+        (fields.next(), fields.next(), fields.next())
+    else {
+        return Ok(invalid());
+    };
+    if parent_key != "parent" || name_key != "name" {
+        return Ok(invalid());
+    }
+    let request = iso_storage::DirectoryRequest {
+        parent: parent.into_owned(),
+        name: name.into_owned(),
+    };
+    let Ok(destination) = request.destination() else {
+        return super::jobs::json_reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::json!({
+                "error": "Saisissez un nom de dossier valide, sans barre oblique."
+            }),
+        );
+    };
+    if !iso_storage::browse(&iso_storage::configured(db)?, &request.parent)
+        .is_ok_and(|listing| listing.can_create)
+    {
+        return super::jobs::json_reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::json!({
+                "error": "La création est indisponible ici. Choisissez un autre emplacement."
+            }),
+        );
+    }
+    let mut db = connect(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let id = iso_storage::queue_creation(&mut db, &request)?;
+    super::jobs::json_reply(
+        StatusCode::ACCEPTED,
+        serde_json::json!({"id": id, "path": destination}),
+    )
+}
+
 pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Result {
     html.push_str(r#"<div class="field"><label for="iso-storage-path">Répertoire des ISO</label>
 <div class="iso-storage-chooser" data-iso-storage-chooser><input id="iso-storage-path" name="directory" value=""#);
@@ -935,17 +981,19 @@ pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Re
 <button class="button--quiet" type="button" aria-haspopup="dialog" aria-controls="iso-storage-dialog" data-iso-storage-open hidden>{folder}Parcourir</button>
 <dialog id="iso-storage-dialog" class="iso-storage-dialog" aria-labelledby="iso-storage-title">
 <header class="iso-browser-header"><h2 id="iso-storage-title">Choisir un dossier</h2>
-<div class="iso-browser-location">
-<p data-iso-storage-location tabindex="-1">Espaces autorisés</p>
-<button type="button" class="button--quiet" data-iso-storage-roots hidden>Espaces autorisés</button>
-</div></header>
+<p class="iso-browser-location" data-iso-storage-location tabindex="-1">Emplacements de stockage</p></header>
 <div class="iso-browser-body">
-<p class="muted" data-iso-storage-scope>Cette vue liste uniquement les espaces de stockage autorisés par PXE Tools.</p>
+<p class="muted" data-iso-storage-scope>Ouvrez un emplacement pour choisir ou créer un dossier.</p>
 <ul aria-label="Dossiers" data-iso-storage-list></ul>
 <p class="muted iso-browser-status" role="status" data-iso-storage-status></p>
 <div class="iso-browser-refresh" data-iso-storage-refresh hidden>
-<button type="button" class="button--quiet" data-iso-storage-preparation>Préparer un dossier</button>
+<button type="button" class="button--quiet" data-iso-storage-new hidden>Nouveau dossier</button>
 <button type="button" class="button--quiet" data-iso-storage-reload>Actualiser</button>
+</div>
+<div class="iso-browser-new" data-iso-storage-name-box hidden>
+<div class="field"><label for="iso-storage-folder-name">Nom du dossier</label>
+<input id="iso-storage-folder-name" maxlength="128" autocomplete="off"></div>
+<button type="button" data-iso-storage-create>Créer le dossier</button>
 </div></div>
 <footer class="iso-browser-actions"><button class="button--quiet" type="button" data-iso-storage-cancel>Annuler</button>
 <button type="button" data-iso-storage-choose disabled>Choisir ce dossier</button></footer>
@@ -953,21 +1001,26 @@ pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Re
 <small id="iso-storage-help">Saisissez le chemin d’un dossier préparé ou laissez le champ vide pour utiliser les chemins par défaut.</small></div>"#,
         folder = icon("M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
     )?;
-    html.push_str(r#"<div class="iso-storage-defaults"><strong>Chemins par défaut</strong>
-<dl><dt>Fichiers à importer</dt><dd><code>"#);
+    html.push_str(
+        r#"<details class="iso-storage-defaults"><summary>Voir les chemins par défaut</summary>
+<dl><dt>Fichiers à importer</dt><dd><code>"#,
+    );
     escape(html, &iso_storage::inbox("").to_string_lossy());
     html.push_str("</code></dd><dt>Téléchargements temporaires des ISO</dt><dd><code>/var/tmp</code> (Debian et Ubuntu). Pour les autres médias, sous <code>");
     escape(html, &iso_storage::http_root().to_string_lossy());
     html.push_str("</code>.</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd>Sous <code>");
     escape(html, &iso_storage::http_root().join("netboot").to_string_lossy());
-    html.push_str("</code></dd></dl></div>");
-    html.push_str(r#"<details id="iso-storage-preparation"><summary>Utiliser un autre volume</summary>
-<p>Montez le volume en lecture-écriture sur le serveur. Créez un dossier dédié en tant que <code>root</code>.</p>"#);
+    html.push_str("</code></dd></dl></details>");
+    html.push_str(
+        r#"<details id="iso-storage-preparation"><summary>Utiliser un autre volume</summary>
+<p>Montez le volume en lecture-écriture sur le serveur, par exemple sous <code>/mnt</code>.</p>"#,
+    );
     if std::env::var("PXE_SERVICE_MANAGER").as_deref() == Ok("s6") {
         html.push_str("<p>Montez aussi ce dossier dans les conteneurs de la console et du worker, au même chemin. Choisissez le chemin visible dans les conteneurs.</p>");
     }
-    html.push_str(r#"<p>Dans le dossier, créez un fichier lisible <code>.pxe-iso-storage-v1</code> contenant <code>pxe-iso-storage-v1</code> sur une ligne terminée par un retour à la ligne. Le dossier, ses parents et le fichier doivent appartenir à <code>root</code>. Réservez l’écriture à <code>root</code>.</p>
-<p>Revenez dans <strong>Parcourir</strong>, actualisez la liste et choisissez le dossier. Déposez les fichiers à importer dans son sous-dossier <code>inbox</code>.</p><p>Gardez montés les volumes des images déjà préparées.</p>
+    html.push_str(r#"<p>Dans <strong>Parcourir</strong>, ouvrez le volume puis choisissez <strong>Nouveau dossier</strong>. PXE Tools prépare le dossier pour vous.</p>
+<details><summary>Préparer un dossier existant depuis le serveur</summary>
+<p>Le dossier et ses parents doivent appartenir à <code>root</code> et être protégés en écriture. Dans le dossier, créez un fichier <code>.pxe-iso-storage-v1</code> lisible par la console, modifiable uniquement par <code>root</code> et contenant <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne.</p></details>
 </details>"#);
     Ok(())
 }

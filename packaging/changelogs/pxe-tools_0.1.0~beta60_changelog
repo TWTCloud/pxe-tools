@@ -1,0 +1,7 @@
+pxe-tools (0.1.0~beta60) stable; urgency=medium
+
+  * Refaire le parcours et la navigation de la première configuration.
+  * Ouvrir la session à la création du compte et continuer vers Réseau.
+  * Revenir avec .. et créer un dossier ISO depuis le sélecteur.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 14 Dec 2026 03:50:38 +0100

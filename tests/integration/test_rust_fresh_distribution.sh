@@ -229,7 +229,7 @@ docker exec "$container" bash -ec '
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
     page=$(curl -kfsS --max-time 5 "$origin/init/code")
     [[ "$page" == *"/console-assets/style.css"* && "$page" == *"id=\"copy-setup-command\""* ]]
-    if [[ "$page" == *"data-wizard-layout=\"split\""* || "$page" != *"id=\"setup-code\""*"class=\"setup-help\""* ]]; then
+    if [[ "$page" != *"id=\"setup-code\""*"class=\"setup-help\""* ]]; then
         echo "The code step must show its help below the code field in one column." >&2
         exit 1
     fi
@@ -265,7 +265,11 @@ docker exec "$container" bash -ec '
     test ! -e /etc/pxe-tools/db.conf
     account_page=$(curl -kfsS --max-time 5 -b "$setup_cookie" "$origin/init/admin")
     [[ "$account_page" == *"name=\"username\""* && "$account_page" != *"name=\"code\""* ]]
-    [[ "$account_page" == *"data-wizard-layout=\"split\""* && "$account_page" == *"class=\"wizard-grid wizard-account-fields\""* ]]
+    [[ "$account_page" == *"aria-current=\"step\""* && "$account_page" == *"class=\"form-stack wizard-account-fields\""* ]]
+    wrong_confirmation=$(curl -ksS --max-time 5 -b "$setup_cookie" -H "Origin: $origin" \
+      --data "username=setup-fixture&password=fixture-only-password&password_confirm=other" "$origin/init/admin")
+    [[ "$wrong_confirmation" == *"aria-invalid=\"true\""* && "$wrong_confirmation" == *"value=\"setup-fixture\""* ]]
+    [[ "$wrong_confirmation" != *"fixture-only-password"* ]]
     for path in /init/code /init/db /init/admin /init/db /init/admin; do
         test "$("${request[@]}" "$origin$path" --data-urlencode "code=$wrong_code")" = "403 "
     done
@@ -277,9 +281,21 @@ docker exec "$container" bash -ec '
         test "$("${request[@]}" "$origin$path" "${account[@]}" --data-urlencode "code=$code")" = "429 "
     done
     test ! -e /etc/pxe-tools/db.conf
-    test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "303 $origin/login"
+    setup_headers=$(mktemp)
+    browser_session=$(mktemp)
+    test "$("${request[@]}" -D "$setup_headers" -b "$setup_cookie" -c "$browser_session" \
+      "$origin/init/admin" "${account[@]}")" = "303 $origin/init/network"
+    grep -qi "^set-cookie: __Host-pxe-setup=;.*Max-Age=0" "$setup_headers"
+    grep -qi "^set-cookie: __Host-pxe-session=[0-9a-f]\{32\}; Path=/; Secure; HttpOnly; SameSite=Strict" "$setup_headers"
+    grep -q "^#HttpOnly_.*__Host-pxe-session" "$browser_session"
+    if grep -q "__Host-pxe-setup" "$browser_session"; then exit 1; fi
+    after_create=$(curl -kfsS --max-time 5 -b "$browser_session" "$origin/init/network")
+    [[ "$after_create" == *"Réseau PXE"* && "$after_create" == *"Étape 3 sur 5"* ]]
+    network_error=$(curl -ksS --max-time 5 -b "$browser_session" -H "Origin: $origin" \
+      --data "role=proxy&pxe_interface=fixture0&pxe_ip=adresse-incomplète&pxe_subnet=192.0.2.0%2F24" "$origin/init/network")
+    [[ "$network_error" == *"id=\"wizard-network-problem\""* && "$network_error" == *"value=\"adresse-incomplète\""* ]]
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "403 "
-    rm "$setup_cookie"
+    rm "$setup_cookie" "$setup_headers" "$browser_session"
     curl -kfsS --max-time 5 --user setup-fixture:fixture-only-password "$origin/admin/inventaire" >/dev/null
 
     tls_cert=/run/pxe-tools-rust-guided/cert.pem
@@ -295,7 +311,7 @@ docker exec "$container" bash -ec '
     test "$("${dns_client[@]}" "${status[@]}" --cookie-jar "$fixture/session" -H "Origin: $dns_origin" \
         --data "username=setup-fixture&password=fixture-only-password" "$dns_origin/login")" = 303
     network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
-    [[ "$network" == *"data-wizard-layout=\"wide\""* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
+    [[ "$network" == *"Étape 3 sur 5"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
     [[ "$network" == *"name=\"role\" value=\"proxy\" checked"* && "$network" == *"name=\"network_address_"* ]]
     [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Suivant"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
@@ -322,6 +338,7 @@ docker exec "$container" bash -ec '
     iso_settings="$dns_origin/settings/images/storage"
     iso_volume=/srv/pxe-iso-fixture
     install -d -m 0755 "$iso_volume"
+    install -d -m 0755 /media
     iso_form=(-H "Origin: $dns_origin" --cookie "$fixture/session")
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume" "$iso_settings")" = 422
     printf "pxe-iso-storage-v1\n" > "$iso_volume/.pxe-iso-storage-v1"
@@ -337,9 +354,12 @@ docker exec "$container" bash -ec '
     fi
     ln -s /etc "$iso_volume/lien"
     iso_browser="$iso_settings/browse"
+    iso_create="$iso_settings/create"
     test "$("${dns_client[@]}" "${status[@]}" "$iso_browser")" = 401
     iso_roots=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_browser")
     [[ "$iso_roots" == *"\"path\":\"/srv\""* ]]
+    iso_media=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=/media" "$iso_browser")
+    [[ "$iso_media" == *"\"parent\":null"* && "$iso_media" == *"\"can_create\":true"* ]]
     iso_folders=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume" "$iso_browser")
     python3 -c "
 import json, sys
@@ -364,11 +384,49 @@ assert \"lien\" not in entries, entries
         read_only=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$iso_volume/lecture-seule" "$iso_browser")
         [[ "$read_only" == *"\"selectable\":false"* && "$read_only" == *"lecture seule"* ]]
         test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume/lecture-seule" "$iso_settings")" = 422
+        test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "parent=$iso_volume/lecture-seule" \
+            --data-urlencode "name=Interdit" "$iso_create")" = 422
         umount "$iso_volume/lecture-seule"
     fi
     for inaccessible in /etc "$iso_volume/lien" "$iso_volume/../../etc" "$iso_volume/prive" "$iso_volume/partage"; do
         test "$("${dns_client[@]}" "${status[@]}" --cookie "$fixture/session" --get --data-urlencode "path=$inaccessible" "$iso_browser")" = 404
+        test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "parent=$inaccessible" \
+            --data-urlencode "name=Interdit" "$iso_create")" = 422
     done
+    make_directory=(--data-urlencode "parent=$iso_volume" --data-urlencode "name=ISO du laboratoire")
+    test "$("${dns_client[@]}" "${status[@]}" --cookie "$fixture/session" -H "Origin: https://unrelated.example.test" \
+        "${make_directory[@]}" "$iso_create")" = 403
+    test "$("${dns_client[@]}" "${status[@]}" -H "Origin: $dns_origin" "${make_directory[@]}" "$iso_create")" = 401
+    test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "parent=$iso_volume" \
+        --data-urlencode "name=../interdit" "$iso_create")" = 422
+    queue_iso_creation() {
+        "${dns_client[@]}" -f "${iso_form[@]}" "${make_directory[@]}" "$iso_create" |
+            python3 -c "import json,sys; print(json.load(sys.stdin)[\"id\"])"
+    }
+    wait_iso_creation() {
+        local job="$1" expected="$2" result
+        for _ in {1..30}; do
+            result=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/jobs/$job/status")
+            case "$result" in
+                *"\"status\":\"$expected\""*) return ;;
+                *"\"status\":\"failed\""*|*"\"status\":\"success\""*) break ;;
+            esac
+            sleep 1
+        done
+        printf "Unexpected ISO directory job result: %s\n" "$result" >&2
+        return 1
+    }
+    iso_job=$(queue_iso_creation)
+    wait_iso_creation "$iso_job" success
+    created="$iso_volume/ISO du laboratoire"
+    test "$(stat -c "%u:%a" "$created")" = "0:755"
+    test "$(stat -c "%u:%a" "$created/.pxe-iso-storage-v1")" = "0:644"
+    test "$(cat "$created/.pxe-iso-storage-v1")" = "pxe-iso-storage-v1"
+    iso_child=$("${dns_client[@]}" -f --cookie "$fixture/session" --get --data-urlencode "path=$created" "$iso_browser")
+    [[ "$iso_child" == *"\"selectable\":true"* ]]
+    iso_duplicate=$(queue_iso_creation)
+    wait_iso_creation "$iso_duplicate" failed
+    test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$created" "$iso_settings")" = 303
     test "$("${dns_client[@]}" "${status[@]}" "${iso_form[@]}" --data-urlencode "directory=$iso_volume/Images PXE" "$iso_settings")" = 303
     iso_page=$("${dns_client[@]}" -f --cookie "$fixture/session" "$iso_settings")
     [[ "$iso_page" == *"<code>$iso_volume/Images PXE/inbox</code>"* ]]

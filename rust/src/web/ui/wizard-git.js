@@ -15,6 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const wholeField = form.querySelector('#wizard-git-whole');
   const advanced = form.querySelector('#wizard-git-advanced');
   const next = form.querySelector('[data-wizard-next]');
+  const nextHint = form.querySelector('[data-wizard-next-hint]');
   const branchPlaceholder = branch.firstElementChild.cloneNode(true);
   const profilePlaceholder = profile.firstElementChild.cloneNode(true);
   const initialMessage = 'Vérifiez le dépôt pour trouver ses profils PXE.';
@@ -36,6 +37,7 @@ document.addEventListener('DOMContentLoaded', () => {
     verify.disabled = !git.checked || !validRepository(repository.value.trim()) || Boolean(active);
     const profileChosen = probe.dataset.profileReady === 'yes' && (profile.disabled || profile.value);
     next.disabled = git.checked && (!probe.value || (!profileChosen && (whole.disabled || !whole.checked)));
+    if (nextHint) nextHint.hidden = !next.disabled;
   }
 
   function githubRepository(value) {

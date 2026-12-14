@@ -204,7 +204,7 @@ pub(super) fn page(
         escape(&mut html, message);
         html.push_str("</p>");
     }
-    html.push_str(r#"<div class="wizard-grid"><fieldset class="form-stack"><legend>Stockage des ISO</legend>
+    html.push_str(r#"<div class="wizard-options-fields"><fieldset class="form-stack"><legend>Stockage des ISO</legend>
 <p>Vous pourrez télécharger ou importer vos systèmes depuis Images PXE une fois la console ouverte.</p>"#);
     images::storage_field(&mut html, &options.directory)?;
     html.push_str(r#"</fieldset><fieldset class="form-stack"><legend>Ansible et Git</legend>"#);
@@ -223,8 +223,6 @@ pub(super) fn page(
         if !installed {
             html.push_str(r#"<p class="muted">Le module s’installe à la validation de l’assistant. Vous pourrez suivre sa progression dans Mises à jour.</p>"#);
         }
-    } else {
-        html.push_str("<p class=\"muted\">Préparez l’environnement Ansible de ce déploiement pour pouvoir activer le module.</p>");
     }
     write!(
         html,
@@ -380,7 +378,7 @@ pub(super) fn page(
     html.push_str(r#"" value=""#);
     escape(&mut html, probe_id);
     html.push_str(r#"">
-</div></fieldset></div><div class="form-actions wizard-footer">
+</div></fieldset></div><p class="muted" data-wizard-next-hint hidden>Vérifiez le dépôt Git et choisissez le modèle à utiliser pour continuer.</p><div class="form-actions wizard-footer">
 <a class="button button--quiet" href="/init/network">Retour</a><button type="submit" data-wizard-next>Suivant</button></div></form>"#);
     Ok(ui::wizard(
         Some(WizardStep::Options),

@@ -178,12 +178,17 @@ fn retry(db_path: &Path, id: i64) -> Result<Reply, ErrorBox> {
         "UPDATE init_jobs SET status='pending', started_at=NULL, ended_at=NULL,
            updated_at=NULL, progress_percent=0, message=NULL,
            log=CASE WHEN job_type LIKE 'image:delete:%' THEN log ELSE '' END
-         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3)
+         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4)
            AND NOT EXISTS (
              SELECT 1 FROM init_jobs AS active
              WHERE active.job_type=init_jobs.job_type AND active.status IN ('pending','running')
            )",
-        rusqlite::params![id, media::REDHAT_JOB, APPLY_NETWORK],
+        rusqlite::params![
+            id,
+            media::REDHAT_JOB,
+            APPLY_NETWORK,
+            crate::iso_storage::CREATE_JOB
+        ],
     )?;
     Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
 }
@@ -216,6 +221,7 @@ pub(super) fn title(kind: &str) -> &str {
         "system:factory_reset_wipe" => "Remise à zéro du serveur",
         "system:nginx_reload" => "Mise à jour de l’interface",
         media::JOB => "Préparation d’un média",
+        crate::iso_storage::CREATE_JOB => "Création d’un dossier ISO",
         media::REDHAT_JOB => "Téléchargement et préparation de RHEL",
         kind if kind.starts_with("image:delete:") => "Suppression d’une image",
         kind if kind.starts_with("preset:push_github:") => "Sauvegarde du modèle sur GitHub",
@@ -558,7 +564,12 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
             )?;
         }
     }
-    if job.status == "failed" && !redhat && !network && account.admin {
+    if job.status == "failed"
+        && !redhat
+        && !network
+        && job.job_type != crate::iso_storage::CREATE_JOB
+        && account.admin
+    {
         write!(
             html,
             r#"<form method="post" action="/api/init-retry-job/{id}"><button>Relancer la tâche</button></form>"#
