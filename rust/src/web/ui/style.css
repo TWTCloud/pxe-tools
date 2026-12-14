@@ -212,7 +212,7 @@ tbody tr:hover { background: var(--hover-surface); }
 .brand-link { color: inherit; text-decoration: none; }
 .skip-link { position: fixed; z-index: 10; top: .6rem; left: .6rem; transform: translateY(-180%); padding: .5rem .75rem; background: var(--surface); }
 .skip-link:focus { transform: none; }
-.console {
+:is(.console, .wizard) {
   --canvas: #edf0f4;
   --nav-surface: #f8f9fb;
   --console-frame: #fbfcfd;
@@ -223,7 +223,7 @@ tbody tr:hover { background: var(--hover-surface); }
   background: var(--canvas);
   color: var(--ink);
 }
-:root[data-theme="dark"] .console {
+:root[data-theme="dark"] :is(.console, .wizard) {
   --ink: #f0f2f5;
   --muted: #aeb7c5;
   --canvas: #101216;
@@ -2028,7 +2028,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-review-heading a { display: inline-flex; align-items: center; min-height: var(--control-height); }
 .wizard-account-fields { max-width: 32rem; }
 .wizard-options-fields { display: grid; gap: var(--space-5); }
-.wizard-options-fields > fieldset, .wizard .network-modes, .wizard .wizard-network {
+.wizard-options-fields > fieldset, .network-modes {
   min-inline-size: 0;
   padding: 0;
   border: 0;
@@ -2039,8 +2039,6 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .overview-next-step { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-5); }
 .overview-next-step h2 { margin: 0; font-size: 1.22rem; }
 .overview-next-step p { margin: var(--space-2) 0 0; }
-.wizard .network-modes > .check-label { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
-.wizard .network-modes > .check-label:has(:checked) { border-color: var(--focus); background: var(--blue-pale); }
 .wizard form:not(:has(#wizard-git:checked)) [data-wizard-skip-git] { display: none; }
 .wizard-intro { margin: 0 0 var(--space-5); color: var(--muted); }
 .wizard-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-5); }
@@ -2135,17 +2133,19 @@ fieldset:has(#wizard-git:not(:checked)) .wizard-git-fields { display: none; }
 }
 .setup-help .setup-command-feedback[data-error] { margin-block-start: var(--space-2); color: var(--danger); }
 .wizard-error { padding: var(--space-3); background: var(--danger-bg); color: var(--danger); border-radius: var(--radius); }
-.wizard-network, .network-modes { margin: 0; }
+.wizard-network-form { gap: var(--space-5); }
+.wizard-network, .network-modes { margin: 0; gap: var(--space-3); }
+.network-modes > legend, .wizard-network > h2 { margin: 0; padding: 0; font-size: 1.15rem; font-weight: 720; line-height: 1.3; }
+.network-modes > legend { margin-block-end: var(--space-2); }
+.network-modes > .check-label { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
+.network-modes > .check-label:has(:checked) { border-color: var(--focus); background: var(--blue-pale); }
 .network-modes small { display: block; margin-top: var(--space-1); color: var(--muted); }
 .network-details { margin-top: var(--space-3); }
 .network-address-list { display: grid; gap: var(--space-3); }
-.wizard :is(.network-modes, .wizard-network) { gap: var(--space-3); }
-.wizard .network-modes small { font-weight: 500; line-height: 1.45; }
-.wizard .network-addresses { margin: 0; padding: 0; border: 0; gap: var(--space-2); }
-.wizard .network-addresses legend { padding: 0; margin-block-end: var(--space-1); }
-.wizard .wizard-network details { margin: 0; }
-.wizard .wizard-network p { margin: 0; }
-.wizard .network-addresses small { display: block; font-weight: 500; color: var(--muted); }
+.network-modes small, .network-address-list small { font-weight: 500; line-height: 1.45; }
+.network-address-list small { display: block; color: var(--muted); }
+.wizard-network { border-block-start: 1px solid var(--line); padding-block-start: var(--space-4); }
+.wizard-network details, .wizard-network > p, .network-modes > p { margin: 0; }
 form:has(.network-modes input[value="console"]:checked) .wizard-network,
 form:not(:has(.network-modes input[value="proxy"]:checked)) .network-proxy-subnet,
 form:not(:has(.network-modes input[value="server"]:checked)) .network-dhcp-server,

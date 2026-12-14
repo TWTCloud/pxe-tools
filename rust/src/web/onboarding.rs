@@ -41,6 +41,17 @@ enum Role {
     Server,
 }
 
+impl Role {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Proxy => "Garder mon DHCP et ajouter le démarrage PXE",
+            Self::External => "Garder mon DHCP déjà configuré pour PXE",
+            Self::Server => "Confier le DHCP et le démarrage PXE à PXE Tools",
+            Self::Console => "Tester la console",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Network {
     role: Role,
@@ -756,7 +767,7 @@ fn network_page(
     ));
     ui::wizard(
         Some(WizardStep::Network),
-        "Choisir l’usage du réseau",
+        "Configurer le démarrage réseau",
         &html,
         if feedback.is_some() {
             StatusCode::UNPROCESSABLE_ENTITY
@@ -788,33 +799,30 @@ fn render_network_form(
     };
     let mut html = format!(
         r#"<form class="form-stack wizard-network-form" method="post" action="{action}" data-network-form{described_by}>
-<fieldset id="network-mode" class="form-stack network-modes" aria-describedby="network-dhcp-help"><legend>Mode de fonctionnement</legend>"#,
+<fieldset id="network-mode" class="form-stack network-modes" aria-describedby="network-dhcp-help"><legend>Rôle de PXE Tools</legend>
+<p id="network-dhcp-help" class="muted">Le DHCP attribue automatiquement des adresses IP aux appareils.</p>"#,
     );
     let current_role = plan.map_or(Role::Proxy, |saved| saved.role);
-    for (name, label, help, role) in [
+    for (name, role, help) in [
         (
             "proxy",
-            "Faire démarrer mes appareils sur le réseau",
-            "PXE Tools indique aux appareils comment démarrer, en complément de votre DHCP actuel.",
             Role::Proxy,
+            "Votre routeur ou serveur DHCP conserve ses réglages. PXE Tools indique aux appareils comment démarrer.",
         ),
         (
             "external",
-            "Utiliser un DHCP déjà configuré pour PXE",
-            "Votre DHCP indique déjà aux appareils comment démarrer. PXE Tools fournit les fichiers.",
             Role::External,
-        ),
-        (
-            "console",
-            "Tester la console",
-            "Explorez PXE Tools. Le démarrage par le réseau reste désactivé et vous pourrez l’activer plus tard.",
-            Role::Console,
+            "Votre DHCP doit annoncer l’adresse du serveur PXE et le fichier de démarrage. PXE Tools héberge les fichiers.",
         ),
         (
             "server",
-            "PXE Tools attribue les adresses IP",
-            "PXE Tools devient le serveur DHCP du réseau choisi et fournit le démarrage PXE.",
             Role::Server,
+            "Désactivez le DHCP actuel sur le réseau choisi avant d’activer ce mode.",
+        ),
+        (
+            "console",
+            Role::Console,
+            "Le démarrage réseau reste désactivé. Vous pourrez l’activer plus tard dans les paramètres.",
         ),
     ] {
         let checked = if attempted.map_or(current_role == role, |fields| field(fields, "role") == name) {
@@ -822,14 +830,15 @@ fn render_network_form(
         } else {
             ""
         };
+        let label = role.label();
         html.push_str(&format!(
             r#"<label class="check-label"><input type="radio" name="role" value="{name}"{checked}>
 <span>{label}<small>{help}</small></span></label>"#
         ));
     }
     html.push_str(
-        r#"<p id="network-dhcp-help" class="muted">Avec les deux premiers modes, votre routeur ou un serveur DHCP existant continue d’attribuer les adresses IP.</p>
-</fieldset><fieldset class="form-stack wizard-network"><legend>Paramètres PXE</legend>"#,
+        r#"</fieldset><section class="form-stack wizard-network" aria-labelledby="network-addresses">
+<h2 id="network-addresses" tabindex="-1">Interfaces de démarrage</h2>"#,
     );
     let choices = boot_networks::detected();
     let saved_network = plan.filter(|saved| !saved.address.is_unspecified());
@@ -847,9 +856,8 @@ fn render_network_form(
     if choices.is_empty() {
         html.push_str(r#"<p class="muted">Aucune adresse IPv4 active détectée. Vérifiez le raccordement puis actualisez la page, ou choisissez Tester la console.</p>"#);
     } else {
-        html.push_str(r#"<fieldset id="network-addresses" class="form-stack network-addresses"><legend>Réseaux desservis</legend>
-<p class="muted">Cochez une adresse par interface à desservir. Chaque réseau utilise l’IPv4 de son interface comme adresse du serveur PXE.</p>
-<div class="network-address-list">"#);
+        html.push_str(r#"<p class="muted">Sélectionnez les interfaces sur lesquelles PXE Tools doit répondre. Choisissez une seule adresse IPv4 par interface.</p>
+<div class="network-address-list" role="group" aria-labelledby="network-addresses">"#);
         for (index, link) in choices.iter().take(128).enumerate() {
             let Link {
                 interface,
@@ -877,7 +885,7 @@ fn render_network_form(
             escape(&mut html, &format!("{subnet} · Serveur PXE {ip}"));
             html.push_str("</small></span></label>");
         }
-        html.push_str("</div></fieldset>");
+        html.push_str("</div>");
         if saved_count > selected.len() {
             html.push_str(r#"<p class="muted">Certaines interfaces configurées sont indisponibles. Réactivez-les avant d’enregistrer pour les conserver.</p>"#);
         }
@@ -962,7 +970,7 @@ fn render_network_form(
     escape(&mut html, proxy_value);
     html.push_str(r#""><small id="dhcp-proxy-help">Facultatif. Si le champ est vide, PXE Tools répond sur le réseau de l’interface choisie. Pour limiter les réponses à une partie de ce réseau, indiquez une plage qui contient aussi l’adresse IPv4 du serveur.</small></div></details>"#);
     dhcp_form::render(&mut html, plan.and_then(|plan| plan.dhcp.as_ref()), attempted, invalid_field);
-    html.push_str(&format!(r#"</fieldset><div class="form-actions wizard-footer"><button type="submit">{submit}</button></div></form>"#));
+    html.push_str(&format!(r#"</section><div class="form-actions wizard-footer"><button type="submit">{submit}</button></div></form>"#));
     html
 }
 
@@ -973,11 +981,7 @@ fn done_page(plan: &Network, options: &options::Options) -> Result<Reply, ErrorB
     if plan.role == Role::Console {
         html.push_str("Désactivé. Vous pourrez explorer la console et activer PXE plus tard.</dd>");
     } else {
-        html.push_str(match plan.role {
-            Role::Server => "PXE Tools attribue les adresses IP",
-            Role::Proxy => "Ajouter PXE au DHCP existant (proxy DHCP)",
-            _ => "Utiliser un DHCP déjà configuré pour PXE",
-        });
+        html.push_str(plan.role.label());
         html.push_str("</dd><dt>Interface</dt><dd>");
         escape(&mut html, &plan.interface);
         html.push_str("</dd><dt>Adresse IPv4</dt><dd>");

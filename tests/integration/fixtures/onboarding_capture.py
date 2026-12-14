@@ -5,6 +5,7 @@
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import json
 import sys
 
 
@@ -51,6 +52,60 @@ overview.write_text(
     overview.read_text(encoding="utf-8").replace("</body>", overview_check + "</body>"),
     encoding="utf-8",
 )
+
+network_check = """<script>
+window.addEventListener('load', () => {
+  const form = document.querySelector('[data-network-form], form:has(#install-network)');
+  if (!form) return;
+  const expectedRole = EXPECTED_ROLE;
+  if (expectedRole !== null) {
+    const roles = Array.from(form.querySelectorAll('input[name="role"]'));
+    const expectedTitles = [
+      'Garder mon DHCP et ajouter le démarrage PXE',
+      'Garder mon DHCP déjà configuré pour PXE',
+      'Confier le DHCP et le démarrage PXE à PXE Tools',
+      'Tester la console',
+    ];
+    const titles = roles.map(control => control.closest('label').querySelector('span').firstChild.textContent);
+    if (roles.map(control => control.value).join(',') !== 'proxy,external,server,console'
+        || roles.find(control => control.checked)?.value !== expectedRole
+        || titles.some((title, index) => title !== expectedTitles[index])) return;
+
+    const interfaces = form.querySelector('#network-addresses');
+    const mode = form.querySelector('#network-mode');
+    const legend = mode.querySelector('legend').getBoundingClientRect();
+    const addressHeading = interfaces.getBoundingClientRect();
+    const server = form.querySelector('[data-dhcp-server]');
+    if (interfaces.textContent !== 'Interfaces de démarrage'
+        || Boolean(addressHeading.height) !== (expectedRole !== 'console')
+        || Boolean(server.getBoundingClientRect().height) !== (expectedRole === 'server')) return;
+    if (expectedRole !== 'console' && (Math.abs(addressHeading.left - legend.left) >= 1
+        || addressHeading.top < mode.getBoundingClientRect().bottom + 16)) return;
+  } else {
+    const network = form.querySelector('#install-network');
+    network.value = 'reservation';
+    network.dispatchEvent(new Event('change', { bubbles: true }));
+    if (network.value !== 'reservation' || !form.querySelector('#install-reserved-ip').offsetHeight) return;
+  }
+  const root = document.documentElement;
+  if (root.scrollWidth > root.clientWidth + 1 || form.scrollWidth > form.clientWidth + 1) return;
+  const bodyStyle = getComputedStyle(document.body);
+  const panelStyle = getComputedStyle(form.closest('.panel'));
+  root.dataset.networkPalette = [bodyStyle.backgroundColor, panelStyle.backgroundColor, panelStyle.color].join('/');
+  root.dataset.networkAudit = 'pass';
+});
+</script>"""
+
+for page, role in {
+    "network": "proxy", "network-server": "server", "network-console": "console",
+    "network-settings": "server", "assignment": None,
+}.items():
+    source = directory / f"{page}.html"
+    script = network_check.replace("EXPECTED_ROLE", json.dumps(role))
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("</body>", script + "</body>"),
+        encoding="utf-8",
+    )
 
 handler = partial(SimpleHTTPRequestHandler, directory=directory)
 with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:

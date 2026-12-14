@@ -24,7 +24,7 @@ cleanup() {
 trap cleanup EXIT
 
 capture_onboarding() (
-    local address="$1" browser capture temp port server viewport theme page stem
+    local address="$1" browser capture temp port server viewport theme page stem palette reference_palette
     local -a browser_args theme_args
     browser=$(command -v google-chrome || command -v chromium)
     capture="$(dirname -- "$PXE_GUIDED_DEB")/onboarding-screenshots"
@@ -53,6 +53,7 @@ capture_onboarding() (
         theme_args=()
         if [[ "$theme" == dark ]]; then theme_args+=(--force-dark-mode); fi
         for viewport in 1120,900 390,844; do
+            reference_palette=
             while IFS='|' read -r page title; do
                 stem="$capture/$page-$theme-${viewport/,/x}"
                 printf 'Render onboarding screen %s (%s, %s)\n' "$page" "$theme" "$viewport"
@@ -63,11 +64,27 @@ capture_onboarding() (
                 if [[ "$page" == overview ]]; then
                     grep -Fq 'data-first-steps-spacing="pass"' "$temp/view.html"
                 fi
+                case "$page" in
+                    network|network-server|network-console|network-settings|assignment)
+                        grep -Fq 'data-network-audit="pass"' "$temp/view.html"
+                        palette=$(sed -n 's/.*data-network-palette="\([^"]*\)".*/\1/p' "$temp/view.html")
+                        test -n "$palette"
+                        if [[ "$page" == network ]]; then
+                            reference_palette="$palette"
+                        else
+                            test "$palette" = "$reference_palette"
+                        fi
+                        ;;
+                esac
                 test -s "$stem.png"
             done <<'SCREENS'
 code|id="wizard-title">Configurer PXE Tools</h1>
 account|id="wizard-title">Créer le compte d’administration</h1>
-network|id="wizard-title">Choisir l’usage du réseau</h1>
+network|id="wizard-title">Configurer le démarrage réseau</h1>
+network-server|id="wizard-title">Configurer le démarrage réseau</h1>
+network-console|id="wizard-title">Configurer le démarrage réseau</h1>
+network-settings|<h1>Réseau PXE</h1>
+assignment|<h1>Installation Debian guidée</h1>
 options|id="wizard-title">Options facultatives</h1>
 review|id="wizard-title">Vérifier la configuration</h1>
 overview|id="overview-first-steps">Premiers pas</h2>
@@ -330,7 +347,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     grep -q "^#HttpOnly_.*__Host-pxe-session" "$browser_session"
     if grep -q "__Host-pxe-setup" "$browser_session"; then exit 1; fi
     after_create=$(curl -kfsS --max-time 5 -b "$browser_session" "$origin/init/network")
-    [[ "$after_create" == *"Choisir l’usage du réseau"* && "$after_create" == *"Étape 3 sur 4"* ]]
+    [[ "$after_create" == *"Configurer le démarrage réseau"* && "$after_create" == *"Étape 3 sur 4"* ]]
     capture_page network "$after_create"
     network_error=$(curl -ksS --max-time 5 -b "$browser_session" -H "Origin: $origin" \
       --data "role=external&pxe_interface=fixture0&pxe_ip=adresse-incomplète&pxe_subnet=192.0.2.0%2F24" "$origin/init/network")
@@ -354,8 +371,8 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
         --data "username=setup-fixture&password=fixture-only-password" "$dns_origin/login")" = 303
     network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
     [[ "$network" == *"Étape 3 sur 4"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
-    [[ "$network" == *"name=\"role\" value=\"proxy\" checked"*"name=\"role\" value=\"external\">"*"name=\"role\" value=\"console\">"* ]]
-    [[ "$network" == *"name=\"role\" value=\"server\">"* && "$network" == *"name=\"network_address_"* ]]
+    [[ "$network" == *"name=\"role\" value=\"proxy\" checked"*"name=\"role\" value=\"external\">"*"name=\"role\" value=\"server\">"*"name=\"role\" value=\"console\">"* ]]
+    [[ "$network" == *"name=\"network_address_"* ]]
     [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Vérifier la configuration"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     capture_page inventory "$console"
@@ -533,6 +550,9 @@ if [[ "$variant" == apt ]]; then
         [[ "$review" == *"203.0.113.100 à 203.0.113.120"* ]]
         test "$("${db[@]}" "SELECT value FROM settings WHERE key='pxe_enabled'")" = off
         test -z "$(ss -Hlun '( sport = :67 )')"
+        if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+            "${client[@]}" -f "$origin/init/network" > /var/tmp/pxe-onboarding-pages/network-server.html
+        fi
         ip addr del 203.0.113.1/24 dev eth0
         test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/done"
         saved_network=$("${client[@]}" -f "$origin/init/network")
@@ -543,6 +563,7 @@ if [[ "$variant" == apt ]]; then
         [[ "$review" == *"Vérifier la configuration"* && "$review" == *"Modifier les options"* ]]
         page=$("${client[@]}" -f "$origin/init/options")
         if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+            printf '%s\n' "$saved_network" > /var/tmp/pxe-onboarding-pages/network-console.html
             printf '%s\n' "$review" > /var/tmp/pxe-onboarding-pages/review.html
             printf '%s\n' "$page" > /var/tmp/pxe-onboarding-pages/options.html
         fi
@@ -602,9 +623,6 @@ if [[ "$variant" == apt ]]; then
         # Reset the queue for the independent package installation test below.
         "${db[@]}" "DELETE FROM settings WHERE key='apt_console_update'"
 ANSIBLE_ONBOARDING
-    if [[ "$capture_views" == 1 ]]; then
-        capture_onboarding "$address"
-    fi
     # Exercise the web updater with a signed package that pulls a new Debian dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg
@@ -619,7 +637,11 @@ ANSIBLE_ONBOARDING
         [[ "$page" == *"data-update-system-packages"* && "$page" == *"data-update-system-name"* ]]
     '
     docker cp tests/integration/fixtures/dhcp_client.py "$container:/var/tmp/pxe-dhcp-client.py"
-    docker exec -i "$container" bash -s -- /var/tmp/pxe-dhcp-client.py < tests/integration/test_native_dhcp_server.sh
+    docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" \
+        bash -s -- /var/tmp/pxe-dhcp-client.py < tests/integration/test_native_dhcp_server.sh
+    if [[ "$capture_views" == 1 ]]; then
+        capture_onboarding "$address"
+    fi
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
         set -euo pipefail
         systemctl stop pxe-tools-worker.service
