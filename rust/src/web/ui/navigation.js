@@ -952,7 +952,7 @@ if (location.hash === '#suppression-modele') {
 
 (() => {
   let section = document.querySelector('[data-image-progress]');
-  const active = '[data-state="pending"], [data-state="downloading"], [data-state="deleting"]';
+  const active = '[data-state="pending"], [data-state="preparing"], [data-state="downloading"], [data-state="deleting"]';
   if (!section?.querySelector(active)) return;
 
   const url = new URL('/api/images-status', location.origin);
@@ -968,7 +968,8 @@ if (location.hash === '#suppression-modele') {
         if (!next) return;
         const rows = [...next.querySelectorAll('[data-image-id]')];
         const existing = [...section.querySelectorAll('[data-image-id]')];
-        if (rows.map(row => row.dataset.imageId).join() !== existing.map(row => row.dataset.imageId).join()) {
+        const layout = rows => rows.map(row => `${row.dataset.imageGroup}:${row.dataset.imageId}`).join();
+        if (layout(rows) !== layout(existing)) {
           if (section.contains(document.activeElement)) {
             setTimeout(poll, 2500);
             return;
@@ -998,6 +999,46 @@ if (location.hash === '#suppression-modele') {
       }
     } catch {
       // Keep the last known progress visible during a temporary outage.
+    }
+    setTimeout(poll, 2500);
+  }
+
+  setTimeout(poll, 1000);
+})();
+
+(() => {
+  const catalog = document.getElementById('catalogue');
+  const active = '[data-catalog-state="pending"], [data-catalog-state="downloading"], [data-catalog-state="deleting"]';
+  if (!catalog?.querySelector(active)) return;
+
+  async function poll() {
+    try {
+      const response = await consoleFetch('/settings/images/add', {
+        cache: 'no-store', signal: AbortSignal.timeout(8000),
+      });
+      if (response.redirected || [401, 403, 404].includes(response.status)) return;
+      if (response.ok) {
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        if (!page.querySelector('#catalogue')) return;
+        const updates = new Map([...page.querySelectorAll('[data-catalog-entry]')]
+          .map(cell => [cell.dataset.catalogEntry, cell]));
+        let changed = false;
+        for (const cell of catalog.querySelectorAll(active)) {
+          const next = updates.get(cell.dataset.catalogEntry);
+          if (!next) {
+            cell.dataset.catalogState = 'unavailable';
+            cell.textContent = 'Non proposée';
+            changed = true;
+          } else if (next.dataset.catalogState !== cell.dataset.catalogState) {
+            cell.replaceWith(next);
+            changed = true;
+          }
+        }
+        if (changed) catalog.dispatchEvent(new Event('change'));
+        if (!catalog.querySelector(active)) return;
+      }
+    } catch {
+      // The visible status remains available while the request is retried.
     }
     setTimeout(poll, 2500);
   }
@@ -1119,12 +1160,10 @@ if (location.hash === '#suppression-modele') {
   if (!form) return;
   const submit = form.querySelector('button[type="submit"]');
   function update() {
-    const selection = [...form.elements].filter(input => ['image', 'remove'].includes(input.name) && input.checked);
+    const selection = [...form.elements].filter(input => input.name === 'image' && input.checked);
     const count = selection.length;
     submit.disabled = count === 0;
-    submit.textContent = selection.some(input => input.name === 'remove')
-      ? `Vérifier la sélection (${count})`
-      : count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
+    submit.textContent = count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
   }
   form.closest('#catalogue').addEventListener('change', update);
   window.addEventListener('pageshow', update);
@@ -1163,7 +1202,7 @@ if (location.hash === '#suppression-modele') {
     const response = await consoleFetch('/settings/images/add', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!response.ok || response.redirected) return false;
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const image = ':is(input[name="image"], input[name="remove"])';
+    const image = 'input[name="image"]';
     const selection = new Set([...catalog.querySelectorAll(`${image}:checked`)]
       .map(input => input.getAttribute('aria-label')));
     const focused = catalog.contains(document.activeElement) && document.activeElement.matches(image)
@@ -1480,6 +1519,7 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   const choice = notice.querySelector('[data-deploy-replace]');
   const replace = choice.querySelector('input');
   const catalog = recovery.getAttribute('href');
+  const catalogPage = catalog.split('#')[0];
   const images = [...imageSelect.options].filter(option => option.value);
   const update = () => {
     const model = preset.selectedOptions[0];
@@ -1501,7 +1541,7 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
         : 'Aucune image n’est prête pour cette cible.';
       const system = hasModel && model.dataset.system;
       recovery.href = system
-        ? '/settings/images#catalog-panel-' + (system === 'rhel' ? 'rhel9' : system)
+        ? `${catalogPage}#catalog-panel-${system === 'rhel' ? 'rhel9' : system}`
         : catalog;
     }
     for (const image of images) {

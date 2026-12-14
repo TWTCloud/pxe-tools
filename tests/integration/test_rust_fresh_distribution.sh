@@ -847,6 +847,7 @@ docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-gpgv' < tests/integr
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-proxmox-release.gpg' < docker/pxe-tools/keyrings/pxe-proxmox-release.gpg
 docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     set -euo pipefail
+    trap 'printf "Images PXE fixture failed near line %s\n" "$LINENO" >&2' ERR
     if [[ "$1" == apt ]]; then
         systemctl stop pxe-tools-worker.service
         http=/var/lib/pxe-tools-http
@@ -913,6 +914,12 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     queued=$(sqlite3 "$database" "SELECT extract_method||'|'||iso_url||'|'||status
       FROM os_images WHERE distro='debian' AND version_full='13.7.0' AND arch='amd64'")
     test "$queued" = "iso_extract|$archive|pending"
+    queued_id=$(sqlite3 "$database" "SELECT id FROM os_images
+      WHERE distro='debian' AND version_full='13.7.0' AND arch='amd64'")
+    image_page=$("${client[@]}" "$route")
+    [[ "$image_page" == *'href="/settings/images/add"'* && "$image_page" != *'<table class="catalog-versions"'* ]]
+    [[ "$image_page" == *"data-image-id=\"$queued_id\" data-state=\"pending\" data-image-group=\"downloads\""* ]]
+    [[ "$("${client[@]}" "$route/add")" == *"data-catalog-entry=\"$entry\" data-catalog-state=\"pending\""* ]]
     test "$("${client[@]}" "${post[@]}" --data '' "$route/refresh")" = 303
     pending=$("${client[@]}" "$route/refresh-button")
     [[ "$pending" == *'data-catalog-refresh="pending"'* ]]
@@ -935,8 +942,19 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     done
     rescue=$(sqlite3 "$database" "INSERT INTO os_images
       (distro,version,version_full,codename,major,arch,extract_method,enabled,status)
-      VALUES ('debian','13.8.0','13.8.0','trixie',13,'amd64','direct',1,'downloaded') RETURNING id")
+      VALUES ('debian','13.8.0','13.8.0','trixie',13,'amd64','direct',1,'downloading') RETURNING id")
+    in_progress=$("${client[@]}" "$origin/api/images-status")
+    [[ "$in_progress" == *"data-image-id=\"$rescue\" data-state=\"downloading\" data-image-group=\"downloads\""* ]]
+    catalogue_in_progress=$("${client[@]}" "$route/add")
+    [[ "$catalogue_in_progress" == *'data-catalog-state="downloading"><span class="status-badge status-badge--active">Téléchargement en cours'* ]]
+    sqlite3 "$database" "UPDATE os_images SET status='downloaded',progress_percent=100 WHERE id=$rescue"
+    completed=$("${client[@]}" "$origin/api/images-status")
+    [[ "$completed" == *"data-image-id=\"$rescue\" data-state=\"downloaded\" data-image-group=\"library\""* ]]
     protected=$("${client[@]}" "$route")
+    [[ "$protected" == *"data-image-id=\"$rescue\" data-state=\"downloaded\" data-image-group=\"library\""* ]]
+    ready=$("${client[@]}" "$route/add")
+    [[ "$ready" == *'data-catalog-state="downloaded"><span class="status-badge status-badge--success">Téléchargée'* ]]
+    [[ "$ready" != *'name="remove"'* ]]
     [[ "$protected" == *'Dernière image de découverte et de secours pour cette architecture'* ]]
     [[ "$protected" != *"action=\"/settings/images/$rescue\""* ]]
     reply=$("${client[@]}" --no-fail -w '\n%{http_code}' -H "Origin: $origin" \

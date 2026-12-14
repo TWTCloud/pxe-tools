@@ -231,7 +231,7 @@ def check_catalog_selection(database, tls, auth, form_headers):
     for version, count in (('13.99', 2), ('45', 1)):
         row = re.search(rb'<tr><th scope="row" class="catalog-version">'
                         + re.escape(version.encode()) + rb'(?: |<).*?</tr>', page, re.S)
-        assert row and row[0].count('Téléchargement en cours'.encode()) == count
+        assert row and row[0].count('En attente'.encode()) == count
     for identifier in ids:
         assert f'type="checkbox" form="catalog-selection" name="image" value="{identifier}"'.encode() not in page
 
