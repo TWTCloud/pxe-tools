@@ -223,7 +223,7 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         acme_challenge,
     });
     site.console_port.start(&site, addresses)?;
-    startup_updates::start(config);
+    startup_updates::check_installed_docker(config);
     #[cfg(target_os = "linux")]
     if let Some(events) = address_events {
         task::spawn(events.watch(site.clone()));
@@ -738,12 +738,24 @@ async fn dispatch(
     }
     if matches!(
         path,
-        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS | startup_updates::STATUS
+        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS | startup_updates::STATUS | startup_updates::RETRY
     ) {
         // The old listener can still be active while the reset worker stops PXE.
         let reset_view = readable && matches!(path, "/init" | setup::RESET_STATUS);
         if !secure || !setup_network || (pxe_active && !reset_view) {
             return setup::not_found();
+        }
+        if path == startup_updates::RETRY {
+            if !setup_on_console || !setup::before_account(&site.database).await {
+                return setup::not_found();
+            }
+            if parts.method != Method::POST {
+                return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            }
+            if !admin_origin(&parts.headers, peer, site) {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+            return startup_updates::retry();
         }
         if readable {
             if path == startup_updates::STATUS {

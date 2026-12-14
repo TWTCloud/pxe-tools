@@ -2018,7 +2018,20 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-panel { min-width: 0; padding: clamp(var(--space-4), 3vw, var(--space-6)); }
 .wizard-panel h1 { margin-bottom: var(--space-4); font-size: clamp(1.5rem, 3vw, 1.875rem); text-wrap: wrap; }
 .wizard-panel #setup-code { width: min(100%, 19rem); }
-.wizard-panel > [data-startup-update] { margin-block-start: var(--space-5); }
+.welcome-update { border-block-start: 1px solid var(--line); padding-block-start: var(--space-4); }
+.welcome-update h2 { margin: 0 0 var(--space-2); font-size: 1.15rem; }
+.welcome-update p { margin: 0; }
+.welcome-update p + p { margin-block-start: var(--space-3); }
+.welcome-update-current { color: var(--success-ink); font-weight: 650; }
+.wizard .welcome-update .wizard-footer { border: 0; padding-block-start: 0; }
+.welcome-update-instructions { min-width: 0; margin: 0; padding: 0; border: 0; }
+.welcome-update-instructions[open] { flex-basis: 100%; }
+.wizard .welcome-update-instructions > summary.button { width: fit-content; margin-inline-start: auto; align-items: center; }
+.welcome-update-instructions > summary + p { margin-block-start: var(--space-4); }
+.welcome-update-instructions pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 47.99rem) {
+  .welcome-update-instructions, .wizard .welcome-update-instructions > summary.button { width: 100%; }
+}
 [data-setup-password-toggle][hidden] { display: none; }
 .wizard-panel .field:has([aria-invalid="true"]) small { color: var(--danger); }
 .wizard-review { display: grid; gap: var(--space-4); margin-block-end: var(--space-5); }

@@ -65,6 +65,9 @@ capture_onboarding() (
                     grep -Fq 'data-first-steps-spacing="pass"' "$temp/view.html"
                 fi
                 case "$page" in
+                    welcome-*)
+                        grep -Fq 'data-welcome-audit="pass"' "$temp/view.html"
+                        ;;
                     network|network-server|network-console|network-settings|assignment)
                         grep -Fq 'data-network-audit="pass"' "$temp/view.html"
                         palette=$(sed -n 's/.*data-network-palette="\([^"]*\)".*/\1/p' "$temp/view.html")
@@ -78,7 +81,11 @@ capture_onboarding() (
                 esac
                 test -s "$stem.png"
             done <<'SCREENS'
-code|id="wizard-title">Configurer PXE Tools</h1>
+welcome-checking|id="wizard-title">Bienvenue dans PXE Tools</h1>
+welcome-current|id="wizard-title">Bienvenue dans PXE Tools</h1>
+welcome-unavailable|id="wizard-title">Bienvenue dans PXE Tools</h1>
+welcome-available|id="wizard-title">Bienvenue dans PXE Tools</h1>
+code|id="wizard-title">Code de configuration</h1>
 account|id="wizard-title">Créer le compte d’administration</h1>
 network|id="wizard-title">Configurer le démarrage réseau</h1>
 network-server|id="wizard-title">Configurer le démarrage réseau</h1>
@@ -257,6 +264,10 @@ capture_views=0
 if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 ]]; then
     capture_views=1
 fi
+if [[ "$variant" == apt ]]; then
+    docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" \
+        bash -s < tests/integration/test_startup_welcome.sh
+fi
 docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     trap "printf \"Assistant fixture failed near line %s\\n\" \$LINENO >&2" ERR
     capture_page() {
@@ -280,10 +291,10 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     code=$(</run/pxe-tools-rust-guided/setup-code)
     [[ "$code" =~ ^[0-9]{4}-[0-9]{4}$ ]]
     welcome=$(curl -kfsS --max-time 5 "$origin/init/welcome")
-    [[ "$welcome" == *"Configurer PXE Tools"* && "$welcome" == *"action=\"/init/code\""* ]]
-    capture_page code "$welcome"
+    [[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" != *"name=\"code\""* ]]
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
     page=$(curl -kfsS --max-time 5 "$origin/init/code")
+    capture_page code "$page"
     [[ "$page" == *"/console-assets/style.css"* && "$page" == *"id=\"copy-setup-command\""* ]]
     if [[ "$page" != *"id=\"setup-code\""*"class=\"setup-help\""* ]]; then
         echo "The code step must show its help below the code field in one column." >&2

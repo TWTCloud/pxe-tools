@@ -9,6 +9,12 @@
       if (input) {
         input.value = code;
         document.getElementById('setup-code-prefilled').hidden = false;
+      } else {
+        // Keep the terminal link usable across the welcome check and retries.
+        document.addEventListener('click', event => {
+          const next = event.target.closest('a[data-setup-next]');
+          if (next) next.hash = `code=${encodeURIComponent(code)}`;
+        });
       }
     }
   }

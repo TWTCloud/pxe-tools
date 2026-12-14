@@ -113,8 +113,7 @@ impl Wizard {
     ) -> Option<Reply> {
         let next = match read_stage(config).await? {
             Stage::Database | Stage::Admin if self.authorized(headers) => "/init/admin",
-            Stage::Database => "/init/welcome",
-            Stage::Admin => "/init/code",
+            Stage::Database | Stage::Admin => "/init/welcome",
             Stage::Resetting | Stage::ResetFailed => "/init",
             Stage::Closed => return None,
         };
@@ -133,11 +132,11 @@ impl Wizard {
             (Some(Stage::ResetFailed), "/init") => ui::wizard_reset_failed(!pxe_active),
             (Some(Stage::Admin), "/init") if pxe_active => ui::wizard_reset_waiting(),
             _ if pxe_active => not_found(),
-            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/welcome") => {
-                self.code_page(StatusCode::OK)
+            (Some(Stage::Database | Stage::Admin), "/init/welcome") | (Some(Stage::Database), "/init") => {
+                ui::wizard_welcome()
             }
-            (Some(Stage::Database), "/init") => self.code_page(StatusCode::OK),
             (Some(Stage::Admin), "/init") => redirect(StatusCode::FOUND, "/init/welcome"),
+            (Some(Stage::ResetFailed), "/init/welcome") => self.code_page(StatusCode::OK),
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
                 self.code_page(StatusCode::OK)
             }

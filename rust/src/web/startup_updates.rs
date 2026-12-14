@@ -8,11 +8,14 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 pub(super) const STATUS: &str = "/init/update-status";
+pub(super) const RETRY: &str = "/init/update-retry";
 const DOCKER_IMAGE: &str = "ghcr.io/twtcloud/pxe-tools";
 const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases/tag/";
+const RESULT_LIFETIME: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Channel {
@@ -34,7 +37,15 @@ enum Check {
     Unavailable,
 }
 
-static CHECK: Mutex<Check> = Mutex::new(Check::Idle);
+struct CheckState {
+    result: Check,
+    finished_at: Option<Instant>,
+}
+
+static CHECK: Mutex<CheckState> = Mutex::new(CheckState {
+    result: Check::Idle,
+    finished_at: None,
+});
 
 fn channel() -> Option<Channel> {
     if crate::apt_updates::enabled() {
@@ -50,28 +61,39 @@ pub(super) fn docker_enabled() -> bool {
     env::var("PXE_SETUP_IN_CONTAINER").as_deref() == Ok("1")
 }
 
-pub(super) fn start(config: &Path) {
-    let Some(channel) = channel() else {
-        return;
-    };
-    if let Ok(mut state) = CHECK.lock() {
-        *state = Check::Checking;
+pub(super) fn check_installed_docker(config: &Path) {
+    if channel() == Some(Channel::Docker) {
+        let config = config.to_owned();
+        tokio::spawn(async move {
+            if !super::setup::before_account(&config).await {
+                start(Channel::Docker, false);
+            }
+        });
     }
-    let config = config.to_owned();
+}
+
+fn start(channel: Channel, retry: bool) -> Check {
+    let Ok(mut state) = CHECK.lock() else {
+        return Check::Unavailable;
+    };
+    if matches!(state.result, Check::Checking)
+        || (!retry && state.finished_at.is_some_and(|time| time.elapsed() < RESULT_LIFETIME))
+    {
+        return state.result.clone();
+    }
+    state.result = Check::Checking;
     tokio::spawn(async move {
-        let found = if channel == Channel::Apt && !super::setup::before_account(&config).await {
-            Check::Idle
-        } else {
-            tokio::task::spawn_blocking(move || probe(channel))
-                .await
-                .ok()
-                .flatten()
-                .map_or(Check::Unavailable, Check::Finished)
-        };
+        let found = tokio::task::spawn_blocking(move || probe(channel))
+            .await
+            .ok()
+            .flatten()
+            .map_or(Check::Unavailable, Check::Finished);
         if let Ok(mut state) = CHECK.lock() {
-            *state = found;
+            state.result = found;
+            state.finished_at = Some(Instant::now());
         }
     });
+    Check::Checking
 }
 
 fn probe(channel: Channel) -> Option<Versions> {
@@ -122,7 +144,7 @@ fn version(value: &str) -> bool {
 fn checked() -> Check {
     CHECK
         .lock()
-        .map_or(Check::Unavailable, |check| check.clone())
+        .map_or(Check::Unavailable, |state| state.result.clone())
 }
 
 pub(super) fn docker_candidate() -> Option<String> {
@@ -132,18 +154,22 @@ pub(super) fn docker_candidate() -> Option<String> {
     }
 }
 
-fn proposal(channel: Channel, candidate: &str, installed: &str) -> String {
+fn versions(versions: &Versions, candidate: &str) -> String {
+    let mut html = String::from("<p>Version disponible <strong>");
+    escape(&mut html, candidate);
+    html.push_str("</strong><br>Version installée ");
+    escape(&mut html, &versions.installed);
+    html.push_str("</p>");
+    html
+}
+
+fn instructions(channel: Channel, candidate: &str) -> String {
     let mut html = String::new();
     let tag = if channel == Channel::Apt {
         format!("v{}", candidate.replace('~', "-"))
     } else {
         candidate.to_owned()
     };
-    html.push_str("<p>Version disponible <strong>");
-    escape(&mut html, candidate);
-    html.push_str("</strong><br>Version installée ");
-    escape(&mut html, installed);
-    html.push_str("</p>");
     match channel {
         Channel::Apt => html.push_str(r#"<p>Dans un terminal sur le serveur PXE Tools, vérifiez la version proposée par APT puis confirmez l’installation.</p>
 <pre><code>sudo apt update
@@ -161,22 +187,51 @@ sudo apt install --only-upgrade pxe-tools</code></pre>
     html
 }
 
-fn welcome(channel: Channel, check: &Check) -> String {
+const CONTINUE: &str = r#"<div class="form-actions wizard-footer"><a class="button" href="/init/code" data-setup-next>Commencer</a></div>"#;
+const PENDING: &str = r#"<p class="wizard-catalog-loading" data-startup-pending><span aria-hidden="true"></span>Recherche d’une mise à jour…</p>
+<noscript><p><a href="/init/welcome">Actualiser le résultat</a></p></noscript>"#;
+const UNAVAILABLE: &str = r#"<h2>Vérification indisponible</h2>
+<p>PXE Tools n’a pas pu vérifier les mises à jour. Vérifiez la connexion Internet du serveur ou passez à la configuration.</p>
+<form class="form-actions wizard-footer" method="post" action="/init/update-retry" data-startup-retry>
+<a class="button button--quiet" href="/init/code" data-setup-next>Passer</a><button type="submit">Réessayer</button></form>"#;
+
+fn welcome_result(channel: Channel, check: &Check) -> String {
     match check {
-        Check::Checking => String::from(r#"<div data-startup-update="pending"><p class="record-meta" role="status">Recherche d’une mise à jour de PXE Tools…</p>
-<noscript><p><a href="/init/welcome">Actualiser le résultat</a></p></noscript></div>"#),
-        Check::Unavailable => String::from(r#"<div data-startup-update><p class="record-meta" role="status">La vérification des mises à jour est indisponible. Vous pouvez commencer la configuration.</p></div>"#),
-        Check::Finished(versions) => versions.candidate.as_deref().map_or_else(String::new, |candidate| {
-            format!(r#"<aside class="setup-help" data-startup-update><h2>Une mise à jour de PXE Tools est disponible</h2>
-<details><summary>Mettre à jour avant de commencer</summary>{}</details></aside>"#,
-                proposal(channel, candidate, &versions.installed))
-        }),
-        Check::Idle => String::new(),
+        Check::Checking => PENDING.to_owned(),
+        Check::Unavailable => UNAVAILABLE.to_owned(),
+        Check::Finished(release) => match release.candidate.as_deref() {
+            Some(candidate) => format!(
+                r#"<h2>Mise à jour disponible</h2>{}
+<div class="form-actions wizard-footer welcome-update-actions">
+<a class="button button--quiet" href="/init/code" data-setup-next>Passer</a>
+<details class="welcome-update-instructions"><summary class="button">Mettre à jour</summary>{}</details>
+</div>"#,
+                versions(release, candidate),
+                instructions(channel, candidate)
+            ),
+            None => format!(r#"<p class="welcome-update-current">PXE Tools est à jour.</p>{CONTINUE}"#),
+        },
+        Check::Idle => CONTINUE.to_owned(),
     }
 }
 
 pub(super) fn welcome_notice() -> String {
-    channel().map_or_else(String::new, |channel| welcome(channel, &checked()))
+    let Some(channel) = channel() else {
+        return CONTINUE.to_owned();
+    };
+    format!(
+        r#"<div class="welcome-update" data-startup-update aria-live="polite">{}</div>
+<template id="startup-pending">{PENDING}</template><template id="startup-unavailable">{UNAVAILABLE}</template>"#,
+        welcome_result(channel, &start(channel, false))
+    )
+}
+
+pub(super) fn retry() -> Reply {
+    let Some(channel) = channel() else {
+        return super::setup::not_found();
+    };
+    start(channel, true);
+    super::setup::redirect(StatusCode::SEE_OTHER, "/init/welcome")
 }
 
 pub(super) fn status() -> Reply {
@@ -198,15 +253,15 @@ pub(super) fn status() -> Reply {
         hyper::header::CACHE_CONTROL,
         hyper::header::HeaderValue::from_static("no-store"),
     );
-    *reply.body_mut() = super::bytes(welcome(channel, &check));
+    *reply.body_mut() = super::bytes(welcome_result(channel, &check));
     reply
 }
 
 pub(super) fn docker_page() -> Reply {
     let html = match checked() {
-        Check::Finished(versions) => versions.candidate.as_deref().map_or_else(
-            || format!("<p>Vous utilisez la dernière image proposée pour ce canal.</p><p>Version installée {}</p>", versions.installed),
-            |candidate| proposal(Channel::Docker, candidate, &versions.installed),
+        Check::Finished(release) => release.candidate.as_deref().map_or_else(
+            || format!("<p>Vous utilisez la dernière image proposée pour ce canal.</p><p>Version installée {}</p>", release.installed),
+            |candidate| versions(&release, candidate) + &instructions(Channel::Docker, candidate),
         ),
         Check::Checking => String::from("<p>Recherche d’une nouvelle image Docker…</p>"),
         _ => String::from("<p>La vérification de l’image Docker est indisponible.</p>"),

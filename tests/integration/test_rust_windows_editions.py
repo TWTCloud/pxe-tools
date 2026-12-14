@@ -1400,6 +1400,14 @@ def check_startup_update(binary, root, tls, env):
         try:
             for _ in range(60):
                 try:
+                    assert 'Bienvenue dans PXE Tools'.encode() in request('/init/welcome', **secure)[2]
+                    break
+                except OSError:
+                    time.sleep(.2)
+            else:
+                raise AssertionError('The Docker welcome page did not start')
+            for _ in range(60):
+                try:
                     status, _, page = request(endpoint, **secure)
                     if status == 200 and b'ghcr.io/twtcloud/pxe-tools:v0.1.0-beta57' in page:
                         break
@@ -1408,10 +1416,12 @@ def check_startup_update(binary, root, tls, env):
                 time.sleep(.2)
             else:
                 raise AssertionError('The Docker startup update notice did not appear')
-            for path in ('/init/welcome', '/init/code'):
-                status, _, page = request(path, **secure)
-                assert status == 200 and b'v0.1.0-beta57' in page
-                assert b'docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools' in page
+            status, _, page = request('/init/welcome', **secure)
+            assert status == 200 and b'v0.1.0-beta57' in page
+            assert b'docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools' in page
+            assert b'Passer' in page and b'name="code"' not in page
+            status, _, page = request('/init/code', **secure)
+            assert status == 200 and b'name="code"' in page and b'v0.1.0-beta57' not in page
             assert request(endpoint, host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
             assert request(endpoint, host=LAN, source=LAN_CLIENT)[0] == 404
             assert request(endpoint, **secure, form={'action': 'install'})[0] == 405
@@ -1484,8 +1494,9 @@ def check_lan(binary, root, tls, env):
                 digest = base64.b64encode(sha256(script).digest()).decode()
                 assert f"script-src 'sha256-{digest}'" in policy.split('; ')
 
-            css_path, welcome = wizard_page('/init/welcome', 'Code')
-            assert b'id="setup-command"' in welcome and b'action="/init/code"' in welcome
+            css_path, welcome = wizard_page('/init/welcome', None)
+            assert 'Bienvenue dans PXE Tools'.encode() in welcome
+            assert b'href="/init/code" data-setup-next' in welcome and b'name="code"' not in welcome
             assert request('/init/db', **secure)[:2] == (302, '/init/admin')
             assert request('/init/admin', **secure)[:2] == (302, '/init/code')
             check_setup_command('/init/code', 'Code')

@@ -51,6 +51,9 @@ static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     ), true)
 });
 static SETUP_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
+    PageScript::new(Some(SETUP_COMMAND_SCRIPT), false)
+});
+static WELCOME_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::new(Some(&format!("{SETUP_COMMAND_SCRIPT}\n{STARTUP_UPDATES_SCRIPT}")), true)
 });
 static ACCOUNT_SCRIPT: LazyLock<PageScript> =
@@ -167,6 +170,19 @@ pub(super) enum SetupCodeHelp {
     Container,
 }
 
+pub(super) fn wizard_welcome() -> Reply {
+    let update = super::startup_updates::welcome_notice();
+    wizard_document(
+        None,
+        "Bienvenue dans PXE Tools",
+        &format!(
+            r#"<p class="wizard-intro">L’assistant vous guide pour créer le compte d’administration, choisir comment vos appareils démarrent sur le réseau et définir où stocker vos images ISO.</p>{update}"#,
+        ),
+        StatusCode::OK,
+        Some(&WELCOME_SCRIPT),
+    )
+}
+
 pub(super) fn wizard_with_setup_code(
     help: SetupCodeHelp,
     fields: &str,
@@ -197,13 +213,11 @@ pub(super) fn wizard_with_setup_code(
 </div>
 <p id="setup-command-feedback" class="setup-command-feedback" role="status"></p>
 </div></details>
-<div class="form-actions wizard-footer"><button type="submit">Valider le code</button></div></form>
-{update_notice}"#,
-        update_notice = super::startup_updates::welcome_notice(),
+<div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/welcome">Retour à l’accueil</a><button type="submit">Valider le code</button></div></form>"#,
     );
     wizard_document(
         Some(WizardStep::Code),
-        "Configurer PXE Tools",
+        "Code de configuration",
         &content,
         status,
         Some(&SETUP_SCRIPT),

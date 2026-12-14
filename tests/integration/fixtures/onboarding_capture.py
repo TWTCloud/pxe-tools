@@ -107,7 +107,40 @@ for page, role in {
         encoding="utf-8",
     )
 
-handler = partial(SimpleHTTPRequestHandler, directory=directory)
+welcome_check = """<script>
+window.addEventListener('load', () => {
+  const notice = document.querySelector('[data-startup-update]');
+  const actions = [...notice.querySelectorAll('a[data-setup-next], button, summary')];
+  if (actions.map(action => action.textContent.trim()).join('|') !== EXPECTED_ACTIONS) return;
+  if (document.querySelector('[name="code"]')) return;
+  const root = document.documentElement;
+  if (root.scrollWidth <= root.clientWidth + 1) root.dataset.welcomeAudit = 'pass';
+});
+</script>"""
+
+for state, actions in {
+    "checking": "", "current": "Commencer",
+    "unavailable": "Passer|Réessayer", "available": "Passer|Mettre à jour",
+}.items():
+    source = directory / f"welcome-{state}.html"
+    script = welcome_check.replace("EXPECTED_ACTIONS", json.dumps(actions))
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("</body>", script + "</body>"),
+        encoding="utf-8",
+    )
+
+
+class OnboardingCaptureHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/init/update-status":
+            # Keep the real pending markup visible while the browser captures it.
+            self.send_response(202)
+            self.end_headers()
+            return
+        super().do_GET()
+
+
+handler = partial(OnboardingCaptureHandler, directory=directory)
 with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
     print(server.server_port, flush=True)
     server.serve_forever()
