@@ -578,6 +578,19 @@ fn change(
                 Err(message) => return options::page(&tx, None, Some((StatusCode::UNPROCESSABLE_ENTITY, message))),
             }
         };
+        if !skipping && field(fields, "ansible_action") == "activate" {
+            if !crate::apt_updates::enabled() && !ansible_settings::module_available(&tx)? {
+                return options::page(&tx, Some(&options), Some((StatusCode::CONFLICT,
+                    "Préparez l’environnement Ansible avant d’activer le module.")));
+            }
+            if matches!(ansible_settings::configure_activation(&tx, true)?, Activation::Busy) {
+                return options::page(&tx, Some(&options), Some((StatusCode::CONFLICT, ansible_settings::APT_BUSY)));
+            }
+            let reply = options::page(&tx, Some(&options), None)?;
+            tx.commit()?;
+            return Ok(reply);
+        }
+        options.ansible |= options::ansible_configured(&tx)?;
         if !skipping && options.git && matches!(field(fields, "git_lookup"), "check" | "refresh") {
             if !options::repository_url(&options.repository) {
                 return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,

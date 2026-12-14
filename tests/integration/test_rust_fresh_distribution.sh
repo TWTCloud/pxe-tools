@@ -604,10 +604,9 @@ if [[ "$variant" == apt ]]; then
             printf '%s\n' "$review" > /var/tmp/pxe-onboarding-pages/review.html
             printf '%s\n' "$page" > /var/tmp/pxe-onboarding-pages/options.html
         fi
-        [[ "$page" == *'s’installe à la validation de l’assistant'* ]]
-        [[ "$page" == *'<code>/var/lib/pxe-tools-http/media/inbox</code>'* ]]
-        [[ "$page" == *'<code>/var/tmp</code>'* && "$page" == *'<code>/var/lib/pxe-tools-http/netboot</code>'* ]]
-        [[ "$page" == *'Utiliser un autre volume'* && "$page" != *'dans les conteneurs'* ]]
+        [[ "$page" == *'name="ansible_action" value="activate"'* && "$page" != *'name="ansible"'* ]]
+        [[ "$page" == *'placeholder="/var/lib/pxe-tools-http/media/inbox"'* ]]
+        [[ "$page" != *'Voir les chemins par défaut'* && "$page" != *'Utiliser un autre volume'* ]]
         openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
             -addext 'subjectAltName=IP:127.0.0.1' -keyout "$git_fixture/key.pem" \
             -out "$git_fixture/cert.pem" 2>/dev/null
@@ -644,8 +643,15 @@ if [[ "$variant" == apt ]]; then
         [[ "$draft" == '["stable",".pxe-tools/repository.json"]' ]]
         printf '%s\n' 'Packaged systemd worker verified automatic branch and PXE profile selection over HTTPS.'
         systemctl stop pxe-tools-worker.service
-        test "$("${client[@]}" "${post[@]}" -d ansible=on "$origin/init/options")" = "303 $origin/init/done"
         test -z "$("${db[@]}" "SELECT value FROM settings WHERE key='apt_console_update'")"
+        requested=$("${client[@]}" -f -H "Origin: $origin" -d ansible_action=activate "$origin/init/options")
+        [[ "$requested" == *'Installation demandée'* && "$requested" == *'Options facultatives'* ]]
+        queue=$("${db[@]}" "SELECT value FROM settings WHERE key='apt_console_update'")
+        test "$("${db[@]}" "SELECT json_extract(value,'$.phase','$.install_module','$.activate_module') FROM settings WHERE key='apt_console_update'")" = '["install_queued",true,true]'
+        test "$("${db[@]}" "SELECT value FROM settings WHERE key='wizard_completed'")" != 1
+        "${client[@]}" -f -H "Origin: $origin" -d ansible_action=activate "$origin/init/options" >/dev/null
+        test "$("${db[@]}" "SELECT value FROM settings WHERE key='apt_console_update'")" = "$queue"
+        test "$("${client[@]}" "${post[@]}" -d '' "$origin/init/options")" = "303 $origin/init/done"
         plan=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_network'")
         options=$("${db[@]}" "SELECT value FROM settings WHERE key='rust_wizard_options'")
         test "$("${client[@]}" "${post[@]}" --data-urlencode "plan=$plan" --data-urlencode "options=$options" \
@@ -748,8 +754,8 @@ docker exec -i "$container" bash -es -- "$variant" <<'CONSOLE_GUEST'
 
     if [[ "$variant" == docker ]]; then
         storage_page=$("${client[@]}" -f "$origin/settings/images/storage")
-        [[ "$storage_page" == *'<code>/srv/http/media/inbox</code>'* ]]
-        [[ "$storage_page" == *'dans les conteneurs de la console et du worker'* ]]
+        [[ "$storage_page" == *'placeholder="/srv/http/media/inbox"'* ]]
+        [[ "$storage_page" != *'Utiliser un autre volume'* ]]
     fi
     test "$(curl -ksS --max-time 5 "${status[@]}" "$origin$route")" = 401
     test "$(post "$origin" "$origin" port=80)" = 422

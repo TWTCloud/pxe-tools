@@ -421,24 +421,27 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         html.push_str(r#"<p class="wizard-error" role="alert">Vérifiez les champs signalés, puis ressaisissez le mot de passe.</p>"#);
     }
     html.push_str(r#"<form class="form-stack" method="post" action="/init/admin"><div class="form-stack wizard-account-fields">"#);
-    for (index, (id, name, label, attrs)) in [
+    for (index, (id, name, label, attrs, password_label)) in [
         (
             "setup-user",
             "username",
             "Identifiant",
             r#"autocomplete="username" maxlength="256""#,
+            None,
         ),
         (
             "setup-password",
             "password",
             "Mot de passe",
             r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+            Some("le mot de passe"),
         ),
         (
             "setup-confirm",
             "password_confirm",
             "Confirmer le mot de passe",
             r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+            Some("la confirmation du mot de passe"),
         ),
     ]
     .into_iter()
@@ -449,13 +452,25 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         } else {
             ""
         };
-        html.push_str(&format!(r#"<div class="field"><label for="{id}">{label}</label><input id="{id}" name="{name}" {attrs}{invalid} aria-describedby="{id}-help" required"#));
+        html.push_str(&format!(r#"<div class="field"><label for="{id}">{label}</label>"#));
+        if password_label.is_some() {
+            html.push_str(r#"<div class="setup-password-field">"#);
+        }
+        html.push_str(&format!(r#"<input id="{id}" name="{name}" {attrs}{invalid} aria-describedby="{id}-help" required"#));
         if index == 0 {
             html.push_str(r#" value=""#);
             super::admin::escape(&mut html, username);
             html.push('"');
         }
-        html.push_str(&format!(r#"><small id="{id}-help">"#));
+        html.push('>');
+        if let Some(password_label) = password_label {
+            html.push_str(&format!(
+                r#"<button class="button--quiet setup-password-toggle" type="button" data-setup-password-toggle aria-controls="{id}" aria-label="Afficher {password_label}" data-show="Afficher {password_label}" data-hide="Masquer {password_label}" hidden><span data-password-show>{eye}</span><span data-password-hide hidden>{eye_off}</span></button></div>"#,
+                eye = ui::icon("M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"),
+                eye_off = ui::icon("m3 3 18 18 M10 10a3 3 0 0 0 4 4 M7.2 7.3C3.9 9.1 2 12 2 12s3.6 6 10 6c1.4 0 2.7-.3 3.8-.8 M10.8 6.1 12 6c6.4 0 10 6 10 6s-.8 1.4-2.5 2.9"),
+            ));
+        }
+        html.push_str(&format!(r#"<small id="{id}-help">"#));
         super::admin::escape(
             &mut html,
             errors[index].unwrap_or(if index == 1 {
@@ -466,8 +481,7 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         );
         html.push_str("</small></div>");
     }
-    html.push_str(r#"<div><button class="button--quiet" type="button" data-setup-password-toggle aria-controls="setup-password setup-confirm" hidden>Afficher le mot de passe</button></div>
-</div><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code">Retour au code</a><button type="submit">Créer le compte</button></div></form>"#);
+    html.push_str(r#"</div><div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code">Retour au code</a><button type="submit">Créer le compte</button></div></form>"#);
     ui::wizard(
         Some(WizardStep::Account),
         "Créer le compte d’administration",

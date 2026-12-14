@@ -972,62 +972,43 @@ fn create_storage(db: &Connection, db_path: &Path, form: &[u8]) -> Result<Reply,
 }
 
 pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Result {
-    html.push_str(r#"<div class="field"><label for="iso-storage-path">Dossier personnalisé pour les ISO</label>
+    html.push_str(r#"<div class="field"><label for="iso-storage-path">Dossier d’import des ISO</label>
 <div class="iso-storage-chooser" data-iso-storage-chooser><input id="iso-storage-path" name="directory" value=""#);
     escape(html, configured);
     write!(
         html,
-        r#"" maxlength="1024" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help">
+        r#"" placeholder="{default_inbox}" maxlength="1024" spellcheck="false" autocomplete="off" aria-describedby="iso-storage-help">
 <button class="button--quiet" type="button" aria-haspopup="dialog" aria-controls="iso-storage-dialog" data-iso-storage-open hidden>{folder}Parcourir</button>
 <dialog id="iso-storage-dialog" class="iso-storage-dialog" aria-labelledby="iso-storage-title">
-<header class="iso-browser-header"><h2 id="iso-storage-title">Choisir un dossier</h2>
+<template data-iso-storage-folder-icon>{folder}</template><template data-iso-storage-parent-icon>{up}</template>
+<header class="iso-browser-header"><div class="iso-browser-toolbar"><h2 id="iso-storage-title">Choisir un dossier</h2>
+<div class="iso-browser-refresh" data-iso-storage-refresh hidden>
+<button type="button" class="button--quiet" data-iso-storage-new hidden>{plus}Nouveau dossier</button>
+<button type="button" class="button--quiet iso-browser-icon-button" data-iso-storage-reload aria-label="Actualiser les dossiers" title="Actualiser les dossiers">{refresh}</button>
+</div></div>
 <p class="iso-browser-location" data-iso-storage-location tabindex="-1">Emplacements de stockage</p></header>
 <div class="iso-browser-body">
-<p class="muted" data-iso-storage-scope>Ouvrez un emplacement pour choisir ou créer un dossier.</p>
-<ul aria-label="Dossiers" data-iso-storage-list></ul>
-<p class="muted iso-browser-status" role="status" data-iso-storage-status></p>
-<div class="iso-browser-refresh" data-iso-storage-refresh hidden>
-<button type="button" class="button--quiet" data-iso-storage-new hidden>Nouveau dossier</button>
-<button type="button" class="button--quiet" data-iso-storage-reload>Actualiser</button>
-</div>
 <div class="iso-browser-new" data-iso-storage-name-box hidden>
 <div class="field"><label for="iso-storage-folder-name">Nom du dossier</label>
 <input id="iso-storage-folder-name" maxlength="128" autocomplete="off"></div>
-<button type="button" data-iso-storage-create>Créer le dossier</button>
-</div></div>
+<button type="button" data-iso-storage-create>Créer le dossier</button></div>
+<ul aria-label="Dossiers" data-iso-storage-list></ul>
+<p class="muted iso-browser-status" role="status" data-iso-storage-status></p>
+</div>
 <footer class="iso-browser-actions"><button class="button--quiet" type="button" data-iso-storage-cancel>Annuler</button>
 <button type="button" data-iso-storage-choose disabled>Choisir ce dossier</button></footer>
 </dialog></div>
-<small id="iso-storage-help">Laissez le champ vide pour utiliser le dossier d’import par défaut <code>{default_inbox}</code>.</small></div>"#,
+<small id="iso-storage-help" class="iso-storage-default-help">Dossier par défaut {default_inbox}.</small></div>"#,
         folder = icon("M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
+        up = icon("m12 6-5 5m5-5 5 5m-5-5v12"),
+        plus = icon("M12 5v14M5 12h14"),
+        refresh = icon("M20 7v5h-5 M4 17v-5h5 M6 8a7 7 0 0 1 12-1l2 5 M4 12l2 5a7 7 0 0 0 12-1"),
         default_inbox = {
             let mut path = String::new();
             escape(&mut path, &iso_storage::inbox("").to_string_lossy());
             path
         },
-    )?;
-    html.push_str(
-        r#"<details class="iso-storage-defaults"><summary>Voir les chemins par défaut</summary>
-<dl><dt>Fichiers à importer</dt><dd><code>"#,
-    );
-    escape(html, &iso_storage::inbox("").to_string_lossy());
-    html.push_str("</code></dd><dt>Téléchargements temporaires des ISO</dt><dd><code>/var/tmp</code> (Debian et Ubuntu). Pour les autres médias, sous <code>");
-    escape(html, &iso_storage::http_root().to_string_lossy());
-    html.push_str("</code>.</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd>Sous <code>");
-    escape(html, &iso_storage::http_root().join("netboot").to_string_lossy());
-    html.push_str("</code></dd></dl></details>");
-    html.push_str(
-        r#"<details id="iso-storage-preparation"><summary>Utiliser un autre volume</summary>
-<p>Montez le volume en lecture-écriture sur le serveur, par exemple sous <code>/mnt</code>.</p>"#,
-    );
-    if std::env::var("PXE_SERVICE_MANAGER").as_deref() == Ok("s6") {
-        html.push_str("<p>Montez aussi ce dossier dans les conteneurs de la console et du worker, au même chemin. Choisissez le chemin visible dans les conteneurs.</p>");
-    }
-    html.push_str(r#"<p>Dans <strong>Parcourir</strong>, ouvrez le volume puis choisissez <strong>Nouveau dossier</strong>. PXE Tools prépare le dossier pour vous.</p>
-<details><summary>Préparer un dossier existant depuis le serveur</summary>
-<p>Le dossier et ses parents doivent appartenir à <code>root</code> et être protégés en écriture. Dans le dossier, créez un fichier <code>.pxe-iso-storage-v1</code> lisible par la console, modifiable uniquement par <code>root</code> et contenant <code>pxe-iso-storage-v1</code> suivi d’un retour à la ligne.</p></details>
-</details>"#);
-    Ok(())
+    )
 }
 
 fn save_storage(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {

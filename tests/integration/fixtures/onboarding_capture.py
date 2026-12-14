@@ -144,6 +144,26 @@ window.addEventListener('load', () => {
       || root.scrollWidth > root.clientWidth + 1
       || stages.some(item => item.clientWidth && item.scrollWidth > item.clientWidth + 1)) return;
   if (selected === 5 && document.querySelector('.wizard-main a')) return;
+  if (selected === 2) {
+    const show = list.querySelector('a');
+    const password = document.querySelector('#setup-password');
+    const confirmation = document.querySelector('#setup-confirm');
+    const toggle = document.querySelector('[aria-controls="setup-password"]');
+    const confirmToggle = document.querySelector('[aria-controls="setup-confirm"]');
+    if (getComputedStyle(show).textDecorationLine !== 'none' || toggle.hidden || confirmToggle.hidden) return;
+    toggle.click();
+    const independentlyVisible = password.type === 'text' && confirmation.type === 'password';
+    toggle.click();
+    confirmToggle.click();
+    const independentlyMasked = password.type === 'password' && confirmation.type === 'text';
+    confirmToggle.click();
+    if (!independentlyVisible || !independentlyMasked || confirmation.type !== 'password') return;
+  }
+  if (selected === 4) {
+    const git = document.querySelector('#wizard-git');
+    const gitFields = document.querySelector('.wizard-git-fields');
+    if (!git.checked && gitFields.getClientRects().length) return;
+  }
   root.dataset.wizardOrder = 'pass';
   const rects = stages.map(step => step.getBoundingClientRect());
   const widths = rects.map(rect => rect.width);

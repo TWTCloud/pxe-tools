@@ -56,6 +56,7 @@ impl Options {
                 key.as_str(),
                 "directory"
                     | "ansible"
+                    | "ansible_action"
                     | "git"
                     | "repo_url"
                     | "repo_branch"
@@ -67,6 +68,7 @@ impl Options {
                     | "continue_without_git"
             )
         }) || !matches!(field(fields, "ansible"), "" | "on")
+            || !matches!(field(fields, "ansible_action"), "" | "activate")
             || !matches!(field(fields, "git"), "" | "on")
         {
             return Err("Vérifiez les options de configuration.");
@@ -130,6 +132,17 @@ impl Options {
         }
         Ok(None)
     }
+}
+
+pub(super) fn ansible_configured(db: &Connection) -> Result<bool, ErrorBox> {
+    if setting(db, "ansible_enabled")? == "on" {
+        return Ok(true);
+    }
+    if crate::apt_updates::enabled() {
+        let state = crate::apt_updates::State::read(db)?;
+        return Ok(state.installing_module() && state.activate_module);
+    }
+    Ok(false)
 }
 
 pub(super) fn normalized_repository(value: &str) -> String {
@@ -205,29 +218,35 @@ pub(super) fn page(
         escape(&mut html, message);
         html.push_str("</p>");
     }
-    html.push_str(r#"<div class="wizard-options-fields"><fieldset class="form-stack"><legend>Stockage des ISO</legend>
+    html.push_str(r#"<div class="wizard-options-fields"><section class="form-stack" aria-labelledby="wizard-iso"><h2 id="wizard-iso">Stockage des ISO</h2>
 <p>Vous pourrez télécharger ou importer vos systèmes depuis Images PXE une fois la console ouverte.</p>"#);
     images::storage_field(&mut html, &options.directory)?;
-    html.push_str(r#"</fieldset><fieldset class="form-stack"><legend>Ansible et Git</legend>"#);
+    html.push_str("</section>");
     let installed = ansible_settings::module_available(db)?;
-    if installed || crate::apt_updates::enabled() {
-        let action = if installed {
-            "Activer le module Ansible"
+    let apt = crate::apt_updates::enabled();
+    if installed || apt {
+        html.push_str(r#"<section class="form-stack" aria-labelledby="wizard-ansible"><h2 id="wizard-ansible">Ansible</h2>"#);
+        let active = installed && setting(db, "ansible_enabled")? == "on";
+        let installing = apt && crate::apt_updates::State::read(db)?.installing_module();
+        if active {
+            ui::status_badge(&mut html, "success", "Module actif");
+        } else if installing {
+            ui::status_badge(&mut html, "running", "Installation demandée");
+            html.push_str(r#"<p class="muted">Vous pouvez poursuivre la configuration pendant l’installation.</p>"#);
         } else {
-            "Installer et activer le module Ansible"
-        };
-        write!(
-            html,
-            r#"<label class="check-label"><input type="checkbox" name="ansible" value="on"{}> {action}</label>"#,
-            if options.ansible { " checked" } else { "" }
-        )?;
-        if !installed {
-            html.push_str(r#"<p class="muted">Le module s’installe à la validation de l’assistant. Vous pourrez suivre sa progression dans Mises à jour.</p>"#);
+            let action = if installed {
+                "Activer le module Ansible"
+            } else {
+                "Installer et activer le module Ansible"
+            };
+            write!(html, r#"<div><button type="submit" class="button--quiet" name="ansible_action" value="activate" formnovalidate>{action}</button></div>"#)?;
         }
+        html.push_str("</section>");
     }
     write!(
         html,
-        r#"<label class="check-label"><input type="checkbox" name="git" value="on" id="wizard-git"{}> Synchroniser les modèles avec Git</label>
+        r#"<section class="form-stack" aria-labelledby="wizard-git-heading"><h2 id="wizard-git-heading">Git</h2>
+<label class="check-label"><input type="checkbox" name="git" value="on" id="wizard-git"{}> Synchroniser les modèles avec Git</label>
 <div class="form-stack wizard-git-fields">"#,
         if options.git { " checked" } else { "" }
     )?;
@@ -379,7 +398,7 @@ pub(super) fn page(
     html.push_str(r#"" value=""#);
     escape(&mut html, probe_id);
     html.push_str(r#"">
-</div></fieldset></div><p class="muted" data-wizard-next-hint hidden>Vérifiez le dépôt Git et choisissez le modèle à utiliser pour continuer.</p><div class="form-actions wizard-footer">
+</div></section></div><p class="muted" data-wizard-next-hint hidden>Vérifiez le dépôt Git et choisissez le modèle à utiliser pour continuer.</p><div class="form-actions wizard-footer">
 <button type="submit" class="button--quiet" name="skip_options" value="yes" formnovalidate>Passer les options</button>
 <button type="submit" class="button--quiet" name="continue_without_git" value="yes" data-wizard-skip-git>Continuer sans Git</button>
 <button type="submit" data-wizard-next>Vérifier la configuration</button></div></form>"#);
