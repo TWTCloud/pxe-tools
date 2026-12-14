@@ -170,8 +170,7 @@ pub(super) enum SetupCodeHelp {
     Container,
 }
 
-pub(super) fn wizard_welcome() -> Reply {
-    let update = super::startup_updates::welcome_notice();
+pub(super) fn wizard_welcome(update: &str) -> Reply {
     wizard_document(
         None,
         "Bienvenue dans PXE Tools",

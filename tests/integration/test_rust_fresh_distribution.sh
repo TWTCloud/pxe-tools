@@ -23,6 +23,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
+start_apt_container() {
+    local name="$1"
+    docker run -d --name "$name" --privileged --cgroupns private \
+        --hostname "$server_name" --dns-search "$search_domain" \
+        --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
+        --mount "type=bind,src=${PXE_GUIDED_DEB:?},dst=/var/tmp/pxe-tools.deb,readonly" \
+        "${PXE_FRESH_APT_IMAGE:?}" /lib/systemd/systemd --unit=basic.target >/dev/null
+    for _ in {1..45}; do
+        if docker exec "$name" systemctl list-units --no-legend >/dev/null 2>&1; then return; fi
+        sleep 1
+    done
+    return 1
+}
+
 capture_onboarding() (
     local address="$1" browser capture temp port server viewport theme page stem palette reference_palette
     local -a browser_args theme_args
@@ -108,15 +122,7 @@ SCREENS
 
 case "$variant" in
     apt)
-        docker run -d --name "$container" --privileged --cgroupns private \
-            --hostname "$server_name" --dns-search "$search_domain" \
-            --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
-            --mount "type=bind,src=${PXE_GUIDED_DEB:?},dst=/var/tmp/pxe-tools.deb,readonly" \
-            "${PXE_FRESH_APT_IMAGE:?}" /lib/systemd/systemd --unit=basic.target >/dev/null
-        for _ in {1..45}; do
-            if docker exec "$container" systemctl list-units --no-legend >/dev/null 2>&1; then break; fi
-            sleep 1
-        done
+        start_apt_container "$container"
         docker exec -i -e DEBIAN_FRONTEND=noninteractive "$container" bash -es -- "${PXE_TEST_APT_VERSION:-0.1.0~guided1}" <<'APT_GUEST'
             apt-get update -qq
             apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb
@@ -1011,4 +1017,14 @@ if [[ "$variant" == apt ]]; then
         test "$(readlink "$offline/pxe-tools-admin.target")" = /etc/systemd/system/custom-admin.target
         printf 'Direct APT purge removed the PXE activation links and preserved instance data.\n'
 DIRECT_APT_PURGE
+    docker rm -fv "$container" >/dev/null
+    start_apt_container "$container"
+    docker exec -i -e DEBIAN_FRONTEND=noninteractive "$container" bash -es <<'WELCOME_APT'
+        apt-get update -qq
+        apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb apt-utils gnupg
+        systemctl is-active --quiet pxe-tools-pxe-http.service
+WELCOME_APT
+    docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"
+    docker exec "$container" python3 -B /var/tmp/test_apt_console_update.py \
+        "${PXE_TEST_APT_VERSION:-0.1.0~guided1}" --welcome
 fi

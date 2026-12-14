@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{admin::escape, plain, ui, Reply};
+use super::{admin::escape, plain, ui, ErrorBox, Reply};
+use crate::{apt_updates::{self, Phase, State, Step}, configured_database, connect};
 use hyper::StatusCode;
+use rusqlite::{OpenFlags, TransactionBehavior};
 use serde::Deserialize;
 use std::{
     env,
@@ -13,6 +15,7 @@ use std::{
 
 pub(super) const STATUS: &str = "/init/update-status";
 pub(super) const RETRY: &str = "/init/update-retry";
+pub(super) const INSTALL: &str = "/init/update-install";
 const DOCKER_IMAGE: &str = "ghcr.io/twtcloud/pxe-tools";
 const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases/tag/";
 const RESULT_LIFETIME: Duration = Duration::from_secs(60);
@@ -154,6 +157,50 @@ pub(super) fn docker_candidate() -> Option<String> {
     }
 }
 
+pub(super) fn approved_apt_offer(candidate: &str) -> Option<String> {
+    if channel() != Some(Channel::Apt) {
+        return None;
+    }
+    match checked() {
+        Check::Finished(release) if release.candidate.as_deref() == Some(candidate) => {
+            Some(release.installed)
+        }
+        _ => None,
+    }
+}
+
+fn initial_update(config: &Path, retry: bool) -> Result<Option<State>, ErrorBox> {
+    let Some(path) = configured_database(config) else {
+        return Ok(None);
+    };
+    let mode = if retry {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let mut db = connect(&path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    if !retry {
+        let state = State::read(&db)?;
+        return Ok(state.initial_setup.then_some(state));
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut state = State::read(&tx)?;
+    if state.initial_setup && matches!(state.phase, Phase::Failed | Phase::Unavailable | Phase::Changed | Phase::Busy | Phase::UpToDate) {
+        state.initial_setup = false;
+        super::onboarding::store(&tx, apt_updates::KEY, &serde_json::to_string(&state)?)?;
+    }
+    tx.commit()?;
+    Ok(state.initial_setup.then_some(state))
+}
+
+async fn apt_initial_update(channel: Channel, config: &Path, retry: bool) -> Result<Option<State>, ErrorBox> {
+    if channel != Channel::Apt {
+        return Ok(None);
+    }
+    let config = config.to_owned();
+    tokio::task::spawn_blocking(move || initial_update(&config, retry)).await?
+}
+
 fn versions(versions: &Versions, candidate: &str) -> String {
     let mut html = String::from("<p>Version disponible <strong>");
     escape(&mut html, candidate);
@@ -163,26 +210,12 @@ fn versions(versions: &Versions, candidate: &str) -> String {
     html
 }
 
-fn instructions(channel: Channel, candidate: &str) -> String {
-    let mut html = String::new();
-    let tag = if channel == Channel::Apt {
-        format!("v{}", candidate.replace('~', "-"))
-    } else {
-        candidate.to_owned()
-    };
-    match channel {
-        Channel::Apt => html.push_str(r#"<p>Dans un terminal sur le serveur PXE Tools, vérifiez la version proposée par APT puis confirmez l’installation.</p>
-<pre><code>sudo apt update
-sudo apt install --only-upgrade pxe-tools</code></pre>
-<p>Ensuite, relancez <code>sudo pxe-tools setup</code> pour reprendre la configuration.</p>"#),
-        Channel::Docker => {
-            html.push_str(r#"<p>Sur l’hôte Docker, mettez à jour l’image PXE Tools dans la configuration du projet Compose. Avec le fichier Compose fourni, renseignez <code>PXE_TOOLS_IMAGE</code> avec cette valeur.</p><pre><code>"#);
-            escape(&mut html, &format!("{DOCKER_IMAGE}:{candidate}"));
-            html.push_str(r#"</code></pre><p>Dans le dossier du projet, relancez le service en conservant ses volumes.</p><pre><code>docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools</code></pre>"#);
-        }
-    }
+fn docker_instructions(candidate: &str) -> String {
+    let mut html = String::from(r#"<p>Sur l’hôte Docker, mettez à jour l’image PXE Tools dans la configuration du projet Compose. Avec le fichier Compose fourni, renseignez <code>PXE_TOOLS_IMAGE</code> avec cette valeur.</p><pre><code>"#);
+    escape(&mut html, &format!("{DOCKER_IMAGE}:{candidate}"));
+    html.push_str(r#"</code></pre><p>Dans le dossier du projet, relancez le service en conservant ses volumes.</p><pre><code>docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools</code></pre>"#);
     html.push_str(r#"<p><a href=""#);
-    escape(&mut html, &format!("{RELEASES}{tag}"));
+    escape(&mut html, &format!("{RELEASES}{candidate}"));
     html.push_str(r#"">Notes de version</a></p>"#);
     html
 }
@@ -194,52 +227,140 @@ const UNAVAILABLE: &str = r#"<h2>Vérification indisponible</h2>
 <p>PXE Tools n’a pas pu vérifier les mises à jour. Vérifiez la connexion Internet du serveur ou passez à la configuration.</p>
 <form class="form-actions wizard-footer" method="post" action="/init/update-retry" data-startup-retry>
 <a class="button button--quiet" href="/init/code" data-setup-next>Passer</a><button type="submit">Réessayer</button></form>"#;
+const INSTALL_PENDING: &str = r#"<h2>Préparation de la mise à jour</h2><p>PXE Tools vérifie le paquet signé avant son installation.</p>"#;
+const RECONNECTING: &str = r#"<h2>Reconnexion à PXE Tools</h2><p class="wizard-catalog-loading"><span aria-hidden="true"></span>La console peut être brièvement indisponible pendant la mise à jour.</p>"#;
+const AUTHORIZE: &str = r#"<h2>Autoriser la mise à jour</h2>
+<p>Sur le serveur, exécutez <code>sudo pxe-tools setup</code> et ouvrez le lien affiché pour lancer la mise à jour.</p>
+<div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code" data-setup-next>Passer</a></div>"#;
+const RETRY_INSTALL: &str = r#"<form class="form-actions wizard-footer" method="post" action="/init/update-retry" data-startup-retry>
+<a class="button button--quiet" href="/init/code" data-setup-next>Passer</a><button type="submit">Vérifier à nouveau</button></form>"#;
+const INSTALL_ERROR: &str = r#"<h2>La mise à jour n’a pas abouti</h2>
+<p>Vérifiez à nouveau la version disponible ou poursuivez la configuration.</p>"#;
+const INSTALL_TIMEOUT: &str = r#"<h2>État de la mise à jour indisponible</h2>
+<p>Rechargez l’accueil pour vérifier si la console est de nouveau accessible.</p>
+<div class="form-actions wizard-footer"><a class="button" href="/init/welcome">Actualiser l’état</a></div>"#;
+
+fn install_action(channel: Channel, candidate: &str) -> String {
+    if channel == Channel::Docker {
+        return format!(
+            r#"<div class="form-actions wizard-footer">
+<a class="button button--quiet" href="/init/code" data-setup-next>Passer</a>
+<details class="welcome-update-instructions"><summary class="button">Voir les instructions Docker</summary>{}</details>
+</div>"#,
+            docker_instructions(candidate)
+        );
+    }
+    let mut value = String::new();
+    escape(&mut value, candidate);
+    format!(
+        r#"<form class="form-actions wizard-footer" method="post" action="{INSTALL}" data-startup-install>
+<input type="hidden" name="version" value="{value}">
+<a class="button button--quiet" href="/init/code" data-setup-next>Passer</a><button type="submit">Mettre à jour</button></form>"#
+    )
+}
 
 fn welcome_result(channel: Channel, check: &Check) -> String {
     match check {
         Check::Checking => PENDING.to_owned(),
         Check::Unavailable => UNAVAILABLE.to_owned(),
         Check::Finished(release) => match release.candidate.as_deref() {
-            Some(candidate) => format!(
-                r#"<h2>Mise à jour disponible</h2>{}
-<div class="form-actions wizard-footer welcome-update-actions">
-<a class="button button--quiet" href="/init/code" data-setup-next>Passer</a>
-<details class="welcome-update-instructions"><summary class="button">Mettre à jour</summary>{}</details>
-</div>"#,
-                versions(release, candidate),
-                instructions(channel, candidate)
-            ),
+            Some(candidate) => format!("<h2>Mise à jour disponible</h2>{}{}",
+                versions(release, candidate), install_action(channel, candidate)),
             None => format!(r#"<p class="welcome-update-current">PXE Tools est à jour.</p>{CONTINUE}"#),
         },
         Check::Idle => CONTINUE.to_owned(),
     }
 }
 
-pub(super) fn welcome_notice() -> String {
+fn install_result(state: &State, running_version: Option<&str>) -> (bool, String) {
+    if state.phase == Phase::Installed && state.installed.get(apt_updates::CORE).map(String::as_str) == running_version
+        && running_version.is_some()
+    {
+        let mut installed = String::new();
+        escape(&mut installed, running_version.unwrap_or_default());
+        return (false, format!(r#"<div data-startup-installed><h2>Mise à jour terminée</h2>
+<p>PXE Tools {installed} est prêt. Récupérez le code actuel dans le terminal du serveur.</p>{CONTINUE}</div>"#));
+    }
+    if state.phase == Phase::Installed {
+        return (true, format!(r#"<div data-startup-installing>{RECONNECTING}</div>"#));
+    }
+    if matches!(state.phase, Phase::InstallQueued | Phase::Installing) {
+        let (heading, message) = match state.step {
+            Some(Step::Download) => ("Téléchargement de la mise à jour", "Le paquet provient du dépôt APT signé de PXE Tools."),
+            Some(Step::Prepare) => ("Préparation de l’installation", "APT vérifie les dépendances."),
+            Some(Step::Apply) => ("Installation de la mise à jour", "La console peut être brièvement indisponible."),
+            _ => ("Préparation de la mise à jour", "PXE Tools vérifie le paquet signé avant son installation."),
+        };
+        let value = state.progress.map_or_else(String::new, |percent| format!(r#" value="{percent}""#));
+        let percent = state.progress.map_or_else(String::new, |percent| format!("{percent} %"));
+        return (true, format!(r#"<div data-startup-installing><h2>{heading}</h2><p>{message}</p>
+<div class="update-progress"><div class="update-progress-row"><progress max="100"{value} aria-label="{heading}"></progress><span aria-hidden="true">{percent}</span></div></div>
+<noscript><p><a href="/init/welcome">Actualiser le résultat</a></p></noscript></div>"#));
+    }
+    let explanation = match state.phase {
+        Phase::Busy => "<h2>Le serveur est occupé</h2><p>Attendez la fin des opérations en cours, puis vérifiez à nouveau.</p>",
+        Phase::Changed | Phase::UpToDate => "<h2>L’offre de mise à jour a changé</h2><p>Vérifiez à nouveau la version disponible avant d’installer.</p>",
+        _ => INSTALL_ERROR,
+    };
+    (false, format!("{explanation}{RETRY_INSTALL}"))
+}
+
+async fn render_initial_update(channel: Channel, config: &Path) -> Option<(bool, String)> {
+    match apt_initial_update(channel, config, false).await {
+        Ok(Some(update)) => Some(install_result(&update, env::var("PXE_APT_PACKAGE_VERSION").ok().as_deref())),
+        Ok(None) => None,
+        Err(error) => {
+            eprintln!("Initial APT update status: {error}");
+            Some((false, format!("{INSTALL_ERROR}{RETRY_INSTALL}")))
+        }
+    }
+}
+
+pub(super) async fn welcome_notice(config: &Path) -> String {
     let Some(channel) = channel() else {
         return CONTINUE.to_owned();
     };
+    let html = if let Some((_, html)) = render_initial_update(channel, config).await {
+        html
+    } else {
+        welcome_result(channel, &start(channel, false))
+    };
     format!(
         r#"<div class="welcome-update" data-startup-update aria-live="polite">{}</div>
-<template id="startup-pending">{PENDING}</template><template id="startup-unavailable">{UNAVAILABLE}</template>"#,
-        welcome_result(channel, &start(channel, false))
+<template id="startup-pending">{PENDING}</template><template id="startup-unavailable">{UNAVAILABLE}</template>
+<template id="startup-installing">{INSTALL_PENDING}</template><template id="startup-reconnecting">{RECONNECTING}</template>
+<template id="startup-authorize">{AUTHORIZE}</template><template id="startup-install-error">{INSTALL_ERROR}{RETRY_INSTALL}</template>
+<template id="startup-install-timeout">{INSTALL_TIMEOUT}</template>"#,
+        html
     )
 }
 
-pub(super) fn retry() -> Reply {
+pub(super) async fn retry(config: &Path) -> Reply {
     let Some(channel) = channel() else {
         return super::setup::not_found();
     };
-    start(channel, true);
+    match apt_initial_update(channel, config, true).await {
+        Ok(None) => { start(channel, true); }
+        Ok(Some(_)) => {}
+        Err(error) => {
+            eprintln!("Initial APT update retry: {error}");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Vérification indisponible\n");
+        }
+    }
     super::setup::redirect(StatusCode::SEE_OTHER, "/init/welcome")
 }
 
-pub(super) fn status() -> Reply {
+pub(super) async fn status(config: &Path) -> Reply {
     let Some(channel) = channel() else {
         return super::setup::not_found();
     };
-    let check = checked();
-    let status = if matches!(check, Check::Checking) {
+    let (pending, html) = if let Some(rendered) = render_initial_update(channel, config).await {
+        rendered
+    } else {
+        let check = checked();
+        (matches!(check, Check::Checking), welcome_result(channel, &check))
+    };
+    let status = if pending {
         StatusCode::ACCEPTED
     } else {
         StatusCode::OK
@@ -253,7 +374,7 @@ pub(super) fn status() -> Reply {
         hyper::header::CACHE_CONTROL,
         hyper::header::HeaderValue::from_static("no-store"),
     );
-    *reply.body_mut() = super::bytes(welcome_result(channel, &check));
+    *reply.body_mut() = super::bytes(html);
     reply
 }
 
@@ -261,7 +382,7 @@ pub(super) fn docker_page() -> Reply {
     let html = match checked() {
         Check::Finished(release) => release.candidate.as_deref().map_or_else(
             || format!("<p>Vous utilisez la dernière image proposée pour ce canal.</p><p>Version installée {}</p>", release.installed),
-            |candidate| versions(&release, candidate) + &instructions(Channel::Docker, candidate),
+        |candidate| versions(&release, candidate) + &docker_instructions(candidate),
         ),
         Check::Checking => String::from("<p>Recherche d’une nouvelle image Docker…</p>"),
         _ => String::from("<p>La vérification de l’image Docker est indisponible.</p>"),

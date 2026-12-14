@@ -1420,6 +1420,7 @@ def check_startup_update(binary, root, tls, env):
             assert status == 200 and b'v0.1.0-beta57' in page
             assert b'docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools' in page
             assert b'Passer' in page and b'name="code"' not in page
+            assert b'/init/update-install' not in page
             status, _, page = request('/init/code', **secure)
             assert status == 200 and b'name="code"' in page and b'v0.1.0-beta57' not in page
             assert request(endpoint, host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404

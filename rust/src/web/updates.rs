@@ -92,6 +92,7 @@ pub(super) fn serve(
                 ));
             }
             state.phase = Phase::InstallQueued;
+            state.initial_setup = false;
             state.step = None;
             state.progress = None;
             state.blockers.clear();
@@ -176,6 +177,7 @@ fn check_due(state: &State, interval: i64) -> bool {
 fn queue_check(db: &Connection, state: &mut State) -> Result<(), ErrorBox> {
     if !state.phase.pending() {
         state.phase = Phase::Queued;
+        state.initial_setup = false;
         state.install_module = false;
         state.activate_module = false;
         state.step = None;

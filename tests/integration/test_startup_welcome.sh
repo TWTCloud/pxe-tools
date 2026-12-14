@@ -85,7 +85,7 @@ test "$("${client[@]}" -o /dev/null -w '%{http_code} %{redirect_url}' \
 wait_for_result 'Mise à jour disponible'
 result=$("${client[@]}" "$status_endpoint")
 [[ "$result" == *'Mettre à jour'* && "$result" == *'Passer'* && "$result" == *'0.1.0~beta66'* ]]
-[[ "$result" == *'sudo apt install --only-upgrade pxe-tools'* && "$result" != *'Commencer'* ]]
+[[ "$result" == *'action="/init/update-install"'* && "$result" != *'Commencer'* ]]
 capture available "$("${client[@]}" "$origin/init/welcome")"
 
 set_state current
@@ -98,4 +98,4 @@ capture current "$("${client[@]}" "$origin/init/welcome")"
 code_page=$("${client[@]}" "$origin/init/code")
 [[ "$code_page" == *'name="code"'* && "$code_page" != *'data-startup-update'* ]]
 test ! -e /etc/pxe-tools/db.conf
-printf '%s\n' 'Verified packaged welcome, version check, offline retry, upgrade guidance and separate setup code.'
+printf '%s\n' 'Verified packaged welcome, version check, offline retry, update action and separate setup code.'
