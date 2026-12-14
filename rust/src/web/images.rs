@@ -1136,7 +1136,7 @@ fn catalog_refresh_status(db: &Connection) -> Result<String, ErrorBox> {
 
 fn distro_icon(code: &str) -> String {
     match code {
-        "almalinux" | "centos" | "debian" | "fedora" | "proxmox" | "rocky" | "ubuntu" => format!(
+        "almalinux" | "alpine" | "centos" | "debian" | "fedora" | "proxmox" | "rocky" | "ubuntu" => format!(
             r#"<img class="distro-icon" src="/console-assets/{code}.svg" width="28" height="28" alt="">"#
         ),
         "rhel9" => r#"<img class="distro-icon red-hat-mark" src="/console-assets/red-hat.svg" width="24" height="18" alt="">"#.into(),

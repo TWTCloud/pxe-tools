@@ -920,6 +920,7 @@ pub(super) fn asset(path: &str, head: bool) -> Option<Reply> {
             "image/svg+xml",
             include_bytes!("../../../app/public/img/distros/almalinux.svg"),
         ),
+        "/console-assets/alpine.svg" => ("image/svg+xml", include_bytes!("ui/alpine-brandmark.svg")),
         "/console-assets/centos.svg" => (
             "image/svg+xml",
             include_bytes!("../../../app/public/img/distros/centos.svg"),

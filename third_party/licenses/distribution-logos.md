@@ -49,3 +49,8 @@ Solutions GmbH as a link to the vendor's site.
 
 - **Proxmox brandmark:** https://www.proxmox.com/favicon.svg
   https://proxmox.com/en/about/company-details/media-kit
+
+- **Alpine Linux brandmark:** https://www.alpinelinux.org/favicon.svg
+  The Alpine Linux website credits the SVG to SuperTinyIcons. The artwork is
+  distributed under the MIT license in `supertinyicons-MIT.txt`. The mark
+  identifies the Alpine Linux service image in the console.
