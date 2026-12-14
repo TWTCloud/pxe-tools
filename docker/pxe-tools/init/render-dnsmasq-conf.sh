@@ -88,6 +88,27 @@ prepare_log() {
     fi
 }
 
+dhcp_server=$(get_setting 'pxe_dhcp_server') || read_error
+if [ -n "$dhcp_server" ]; then
+    if [ "${PXE_RUST_DIRECT_HTTP:-}" != 1 ] || [ ! -e /etc/pxe-tools/db.conf ]; then
+        fail_config "serveur DHCP disponible uniquement avec la console PXE Tools actuelle"
+    fi
+    config=$(/usr/lib/pxe-tools/pxe-tools-rust --dhcp-server-config /etc/pxe-tools/db.conf) ||
+        fail_config "plage, interface ou IPv4 fixe du serveur DHCP invalide"
+    : "${TFTP_ROOT:=/srv/tftp}"
+    : "${PXE_DNSMASQ_LOG:=/var/log/dnsmasq/dnsmasq.log}"
+    prepare_log
+    if ! printf '%s\n' "$config" | python3 /opt/pxe-tools/scripts/boot-network-files.py \
+        dhcp-server "$TFTP_ROOT" "$PXE_DNSMASQ_LOG" > "$CONFIG_TMP"; then
+        fail_config "impossible de préparer le serveur DHCP"
+    fi
+    if ! dnsmasq --test -C "$CONFIG_TMP" >/dev/null 2>&1; then
+        fail_config "configuration dnsmasq générée invalide"
+    fi
+    publish_config
+    exit 0
+fi
+
 # Multi-interface mode uses the same ready addresses as the Rust listener.
 if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ] && [ -e /etc/pxe-tools/db.conf ]; then
     networks=$(/usr/lib/pxe-tools/pxe-tools-rust --active-pxe-networks /etc/pxe-tools/db.conf) ||

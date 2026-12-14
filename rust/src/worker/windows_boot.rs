@@ -64,21 +64,26 @@ fn selection(config: &Path, database: &Path, loader: &Path) -> Result<Selection,
     let mut profiles = Vec::new();
     let mut mac = None;
     let mut fetch = false;
+    let mut reservations = None;
     if configured_database(config).as_deref() == Some(database) {
         let db = connect(
             database,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        let dhcp = crate::dhcp_server::configured(&db)?;
+        if let Some((link, config)) = dhcp.as_ref() {
+            reservations = Some(crate::dhcp_server::reservations(&db, link, config)?);
+        }
         if setting(&db, "pxe_enabled")? == "on"
             && env::var("UEFI_ENABLED").as_deref() != Ok("false")
         {
             let target = windows_boot_target(&db)?;
-            let proxy = setting(&db, "dhcp_proxy_enabled")? == "on";
+            let manages_boot = dhcp.is_some() || setting(&db, "dhcp_proxy_enabled")? == "on";
             if let Some(networks) = boot_networks::active(config, true)? {
                 for network in networks {
                     if let Some((client, address)) = &target {
                         if network.contains(IpAddr::V4(*client)) {
-                            mac = proxy.then(|| address.clone());
+                            mac = manages_boot.then(|| address.clone());
                             fetch = true;
                         }
                     }
@@ -89,7 +94,7 @@ fn selection(config: &Path, database: &Path, loader: &Path) -> Result<Selection,
                 if let Some((_, hardware)) =
                     target.filter(|(client, _)| crate::pxe::client_in_subnet(*client, &subnet))
                 {
-                    mac = proxy.then_some(hardware);
+                    mac = manages_boot.then_some(hardware);
                     fetch = true;
                 }
                 profiles.push(json!({"address": address, "multi": false}));
@@ -97,7 +102,7 @@ fn selection(config: &Path, database: &Path, loader: &Path) -> Result<Selection,
         }
     }
     Ok(Selection {
-        request: json!({"profiles": profiles, "mac": mac.unwrap_or_default(), "fetch": fetch}),
+        request: json!({"profiles": profiles, "mac": mac.unwrap_or_default(), "fetch": fetch, "reservations": reservations}),
         assets: BINARIES.map(|name| {
             let metadata = fs::symlink_metadata(loader.join(name)).ok()?;
             metadata

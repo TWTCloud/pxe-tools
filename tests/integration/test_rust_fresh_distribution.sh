@@ -355,7 +355,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
     [[ "$network" == *"Étape 3 sur 4"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
     [[ "$network" == *"name=\"role\" value=\"proxy\" checked"*"name=\"role\" value=\"external\">"*"name=\"role\" value=\"console\">"* ]]
-    [[ "$network" == *"un serveur DHCP distinct de PXE Tools."* && "$network" == *"name=\"network_address_"* ]]
+    [[ "$network" == *"name=\"role\" value=\"server\">"* && "$network" == *"name=\"network_address_"* ]]
     [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Vérifier la configuration"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     capture_page inventory "$console"
@@ -610,6 +610,8 @@ ANSIBLE_ONBOARDING
         [[ "$page" == *"Système du serveur"* && "$page" == *"Debian "* ]]
         [[ "$page" == *"data-update-system-packages"* && "$page" == *"data-update-system-name"* ]]
     '
+    docker cp tests/integration/fixtures/dhcp_client.py "$container:/var/tmp/pxe-dhcp-client.py"
+    docker exec -i "$container" bash -s -- /var/tmp/pxe-dhcp-client.py < tests/integration/test_native_dhcp_server.sh
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
         set -euo pipefail
         systemctl stop pxe-tools-worker.service

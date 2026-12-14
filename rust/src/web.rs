@@ -319,6 +319,17 @@ pub(crate) fn active_pxe_address(config: &Path) -> Result<Option<Ipv4Addr>, Erro
         eprintln!("PXE démarrage suspendu : les fichiers de démarrage doivent être régénérés.");
         return Ok(None);
     }
+    if !setting(&db, crate::dhcp_server::KEY)?.is_empty() {
+        return match crate::dhcp_server::configured(&db) {
+            Ok(Some((link, _))) if crate::boot_networks::detected_static().contains(&link) => {
+                Ok(Some(link.address))
+            }
+            _ => {
+                eprintln!("PXE démarrage suspendu : configuration ou IPv4 fixe du serveur DHCP indisponible.");
+                Ok(None)
+            }
+        };
+    }
     let Ok(ip) = address.parse::<Ipv4Addr>() else {
         eprintln!("PXE démarrage suspendu : adresse invalide.");
         return Ok(None);

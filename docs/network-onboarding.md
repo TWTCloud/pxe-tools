@@ -22,13 +22,25 @@ Le serveur détecte les adresses IPv4 de ses interfaces et présente une proposi
 
 Une seule connexion utilisable peut être proposée directement. Plusieurs connexions ou adresses, une interface virtuelle ou un réseau inaccessible nécessitent un choix explicite. Un bridge peut être légitime ; il ne faut pas l'écarter systématiquement. Les réglages avancés restent disponibles pour les réseaux distants et les configurations particulières.
 
-L’assistant propose trois modes.
+L’assistant propose quatre modes.
 
 - **Faire démarrer mes appareils sur le réseau** est présélectionné pour une nouvelle installation. Votre DHCP continue d’attribuer les adresses IP et PXE Tools fournit les indications de démarrage sur le réseau choisi via le proxy DHCP. L’activation dépend de la validation de la configuration.
 - **Utiliser un DHCP déjà configuré pour PXE** s’applique si votre DHCP fournit déjà les indications de démarrage. PXE Tools sert les fichiers.
 - **Tester la console** permet de configurer et consulter PXE Tools avec le démarrage réseau désactivé.
+- **PXE Tools attribue les adresses IP** permet de servir à la fois le DHCP IPv4 et le démarrage PXE sur une interface choisie.
 
-L’attribution des adresses IP relève d’un routeur ou d’un serveur DHCP distinct de PXE Tools.
+### Serveur DHCP de PXE Tools
+
+Configurez une IPv4 fixe dans Debian sur l’interface qui desservira les clients. Dans l’assistant ou dans **Paramètres → Réseau PXE**, choisissez cette interface et indiquez la première et la dernière adresse libres à distribuer. Réservez hors de la plage dynamique les adresses fixes du réseau. Les baux ont une durée de 12 heures.
+
+Pour donner accès aux autres réseaux, renseignez l’adresse IPv4 du routeur comme passerelle. Indiquez les adresses des DNS que recevront les clients. Pour un réseau isolé, la passerelle et les DNS peuvent rester vides.
+
+Désactivez le DHCP du routeur ou de l’ancien serveur sur ce réseau avant d’appliquer la configuration. PXE Tools s’occupe alors des baux IPv4. Le routeur peut continuer d’assurer la fonction de passerelle et, le cas échéant, de DNS.
+
+Depuis la fiche d’un appareil découvert, programmez une installation Debian guidée et ouvrez **Réseau de l’appareil**.
+
+- **Réservation DHCP par PXE Tools** associe à la MAC de démarrage une adresse libre du sous-réseau, en dehors de la plage dynamique. En laissant le champ vide, vous reprenez l’IPv4 indiquée dans le modèle Debian. Au démarrage, le client doit obtenir cette adresse par DHCP avant que PXE Tools lui serve le preseed. Debian utilise ensuite DHCP pour conserver la réservation. Vous pouvez retirer la réservation depuis la fiche de l’appareil.
+- **IPv4 fixe dans Debian** configure l’adresse dans le preseed. Le client peut utiliser DHCP au tout premier démarrage PXE pour atteindre l’installateur. Celui-ci configure ensuite l’IPv4 fixe demandée.
 
 Les deux réglages avancés de réseau ont des usages distincts : `pxe_subnet` délimite les clients autorisés à certains endpoints PXE ; `dhcp_proxy_network` et `dhcp_proxy_netmask` définissent la portée du proxy dnsmasq. Le cas courant utilise le même réseau détecté, mais une configuration existante peut avoir des valeurs différentes.
 

@@ -25,7 +25,7 @@ use super::{
     ui::{page, ConsoleSection},
     ErrorBox, Reply,
 };
-use crate::{connect, disk_identity, preseed, pxe, setting};
+use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
 use hyper::StatusCode;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -94,6 +94,7 @@ enum Section {
     Live,
     DeployChoice,
     Install,
+    RemoveReservation,
     Status,
     HardwareContext,
     Command(Operation),
@@ -112,6 +113,7 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
         "suivi" => Section::Live,
         "deploy" => Section::DeployChoice,
         "install" => Section::Install,
+        "dhcp-reservation/remove" => Section::RemoveReservation,
         "install/advanced" => Section::Advanced(advanced::Route::Form),
         "install-preview" => Section::Advanced(advanced::Route::Review),
         "disktest" => Section::Diagnostics(diagnostics::Route::Start),
@@ -150,7 +152,7 @@ impl DeviceRoute {
             Section::Detail | Section::Live | Section::Status | Section::HardwareContext => {
                 DevicesRead
             }
-            Section::DeployChoice | Section::Install | Section::Advanced(_) => Deploy,
+            Section::DeployChoice | Section::Install | Section::RemoveReservation | Section::Advanced(_) => Deploy,
             Section::Command(Operation::Rescue | Operation::ExitRescue) => Admin,
             Section::Command(_) => Power,
             Section::Ansible(_) => Ansible,
@@ -176,6 +178,7 @@ impl DeviceRoute {
                 | Section::Command(_)
                 | Section::Ansible(_)
                 | Section::Diagnostics(_)
+                | Section::RemoveReservation
                 | Section::Wipe,
                 &hyper::Method::POST,
             ) => Some(2048),
@@ -201,6 +204,8 @@ impl DeviceRoute {
                     removal::remove(path, self.id, method, form)
                 }
                 Section::Install => schedule(path, self.id, form, username, can_ansible),
+                Section::RemoveReservation if form.is_empty() => remove_reservation(path, self.id),
+                Section::RemoveReservation => Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Demande invalide\n")),
                 Section::Wipe => wipe::submit(path, self.id, form, username),
                 Section::Diagnostics(route) => {
                     diagnostics::submit(route, path, self.id, form, username)
@@ -260,6 +265,7 @@ impl DeviceRoute {
             }
             Section::Status => super::device_settings::badge(db, self.id, &device.status),
             Section::HardwareContext
+            | Section::RemoveReservation
             | Section::Command(_)
             | Section::Ansible(_)
             | Section::Diagnostics(_)
@@ -353,6 +359,13 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     let (summary, history) = inventory::live(db, id, device, account)?;
     output.push_str(&summary);
     inventory::render(&mut output, device, account.admin)?;
+    if let Some(address) = dhcp_server::reserved_address(db, id)? {
+        write!(output, r#"<section class="panel"><h2>Réservation DHCP</h2><p>{address} · adresse réservée à cette interface réseau</p>"#)?;
+        if account.allows(Permission::Deploy) {
+            write!(output, r#"<form method="post" action="/admin/inventaire/{id}/dhcp-reservation/remove"><button class="button--quiet">Retirer la réservation</button></form>"#)?;
+        }
+        output.push_str("</section>");
+    }
     disk_history::render(db, &mut output, device, account.allows(Permission::Logs))?;
     output.push_str(r#"<section class="panel" id="operations"><h2>Opérations PXE</h2><div class="form-actions">"#);
     write!(
@@ -430,7 +443,20 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
     debian_model_options(db, &mut output, GUIDED)?;
     output.push_str(r#"</select><small><a href="/presets">Gérer les modèles</a></small></div>"#);
     image_recovery(&mut output, "debian")?;
-    output.push_str(r#"<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"><option value="">Utiliser le modèle</option><option value="dhcp">DHCP</option><option value="static">IPv4 statique</option></select></div>
+    output.push_str(r#"<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"><option value="">Utiliser le modèle</option><option value="dhcp">DHCP automatique</option><option value="static">IPv4 fixe dans Debian</option>"#);
+    let reservations = dhcp_server::configured(db)?.is_some();
+    if reservations {
+        output.push_str(r#"<option value="reservation">Réservation DHCP par PXE Tools</option>"#);
+    }
+    output.push_str("</select></div>");
+    if reservations {
+        output.push_str(r#"<div class="field install-dhcp-reservation"><label for="install-reserved-ip">Adresse IPv4 à réserver</label><input id="install-reserved-ip" name="reserved_ip" maxlength="15" autocomplete="off" spellcheck="false" aria-describedby="install-reservation-help" value=""#);
+        if let Some(address) = dhcp_server::reserved_address(db, id)? {
+            write!(output, "{address}")?;
+        }
+        output.push_str(r#""><small id="install-reservation-help">Choisissez une adresse libre du réseau, hors de la plage dynamique. Champ vide, PXE Tools reprend l’adresse IPv4 du modèle. Debian utilise DHCP sur la MAC de cet appareil.</small></div>"#);
+    }
+    output.push_str(r#"
 <details><summary>Paramètres IPv4 statiques</summary>
 <p><label>Adresse IPv4 <input name="static_ip"></label></p>
 <p><label>Préfixe réseau <input name="static_cidr" type="number" min="1" max="32" value="24"></label></p>
@@ -471,6 +497,8 @@ struct Selection {
     #[serde(default)]
     network_mode: String,
     #[serde(default)]
+    reserved_ip: String,
+    #[serde(default)]
     static_ip: String,
     #[serde(default)]
     static_cidr: String,
@@ -484,7 +512,7 @@ struct Selection {
 
 impl Selection {
     fn network(&self, db: &Connection) -> rusqlite::Result<Option<Value>> {
-        if matches!(self.network_mode.as_str(), "" | "dhcp") {
+        if matches!(self.network_mode.as_str(), "" | "dhcp" | "reservation") {
             return Ok(Some(json!({"network_mode":"dhcp"})));
         }
         if self.network_mode != "static" {
@@ -560,7 +588,7 @@ fn selection(form: &[u8]) -> Option<Selection> {
     for (key, value) in form_urlencoded::parse(form) {
         let value = match key.as_ref() {
             "image" | "preset" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
-            "hostname" | "disk" | "confirm" | "replace_image" | "after_diagnostic" | "network_mode" | "static_ip"
+            "hostname" | "disk" | "confirm" | "replace_image" | "after_diagnostic" | "network_mode" | "static_ip" | "reserved_ip"
             | "static_cidr" | "static_dns" | "static_gateway" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
@@ -649,6 +677,27 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
             "Adresse, préfixe ou DNS IPv4 invalides pour le réseau PXE\n",
         ));
     };
+    let reservation = if selection.network_mode == "reservation" {
+        let Some((link, dhcp)) = dhcp_server::configured(&tx)? else {
+            return Ok(plain(StatusCode::CONFLICT, "Activez le serveur DHCP de PXE Tools avant de créer une réservation.\n"));
+        };
+        let raw = match selection.reserved_ip.trim() {
+            "" => snapshot["static_ip"].as_str().unwrap_or_default(),
+            entered => entered,
+        };
+        let Ok(ip) = raw.parse::<Ipv4Addr>() else {
+            return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Indiquez l’adresse IPv4 à réserver.\n"));
+        };
+        if !dhcp.reservable(ip, &link) {
+            return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Choisissez une adresse libre du sous-réseau DHCP, hors de la plage dynamique, de la passerelle, des DNS et de l’adresse du serveur.\n"));
+        }
+        if dhcp_server::used_by_other(&tx, id, &link, ip)? {
+            return Ok(plain(StatusCode::CONFLICT, "Cette adresse est déjà réservée à un autre appareil.\n"));
+        }
+        Some((link, ip))
+    } else {
+        None
+    };
     let advanced: Option<String> = tx.query_row(
         "SELECT advanced_config_json FROM presets WHERE id=?1", [selection.preset], |row| row.get(0),
     )?;
@@ -670,6 +719,15 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
     } else if snapshot["network_mode"] == "static" && !advanced::bind_network(&tx, &device, &mut snapshot["network"])? {
         return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Le plan réseau du modèle ne correspond pas à l’inventaire.\n"));
     }
+    if let Some((_, ip)) = &reservation {
+        for field in ["static_ip", "static_cidr", "static_gateway", "static_dns", "static_netmask"] {
+            snapshot[field] = Value::Null;
+        }
+        snapshot["dhcp_reserved_ip"] = json!(ip);
+        snapshot["network"] = json!({"interfaces": [{
+            "match_by":"mac", "match":{"mac": device.mac}, "mode":"dhcp"
+        }], "primary":0});
+    }
     if let Err(reason) = selection.ansible.apply(&tx, &mut snapshot, can_ansible) {
         return Ok(advanced::rejected(StatusCode::UNPROCESSABLE_ENTITY, &reason.to_string()));
     }
@@ -677,6 +735,15 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
         crate::install::machine(&tx, &device.mac, false)?.ok_or("Missing device for plan")?;
     if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
         return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, reason));
+    }
+    if let Some((link, ip)) = &reservation {
+        tx.execute(
+            "INSERT INTO dhcp_reservations(machine_id,interface,subnet,address) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(machine_id) DO UPDATE SET interface=excluded.interface,subnet=excluded.subnet,address=excluded.address",
+            params![id, link.interface, link.subnet, ip.to_string()],
+        )?;
+    } else if selection.network_mode == "dhcp" || snapshot["network_mode"] == "static" {
+        tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
     }
     let action = record_plan(
         &tx,
@@ -688,6 +755,17 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
     )?;
     tx.commit()?;
     Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
+}
+
+fn remove_reservation(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if device_operations::busy(&tx, id, false)? {
+        return Ok(plain(StatusCode::CONFLICT, "Attendez la fin de l’opération en cours sur cet appareil.\n"));
+    }
+    tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
+    tx.commit()?;
+    Ok(redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}")))
 }
 
 pub(super) fn valid_hostname(name: &str) -> bool {

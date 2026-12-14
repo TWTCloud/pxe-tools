@@ -12,7 +12,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde_json::Value;
 use sha_crypt::{PasswordHasher, ShaCrypt};
 use std::collections::{HashMap, HashSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 const BASE: &str = include_str!("../../docker/worker/templates/preseed-base.cfg.j2");
 const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
@@ -86,6 +86,15 @@ pub fn serve(
         || install::installation_closed(&tx, machine.id, action_id)?
     {
         return Ok(reply(404, ""));
+    }
+    if let Some(reserved) = config.get("dhcp_reserved_ip") {
+        let expected = reserved.as_str().and_then(|value| value.parse::<Ipv4Addr>().ok());
+        if expected.is_none()
+            || source != expected
+            || crate::dhcp_server::reserved_address(&tx, machine.id)? != expected
+        {
+            return Ok(reply(409, "# ERREUR : l’appareil doit recevoir son adresse IPv4 réservée par DHCP avant l’installation.\n"));
+        }
     }
 
     let pxe_server = link.map_or_else(
@@ -196,6 +205,25 @@ impl Profile {
         }
         let net = network::Network::new(config)
             .ok_or_else(|| invalid("plan réseau non pris en charge par le preseed Rust."))?;
+        if let Some((link, dhcp)) = crate::dhcp_server::configured(db)? {
+            let interfaces = &config["network"]["interfaces"];
+            let addresses: Vec<_> = if array_values(interfaces).next().is_some() {
+                array_values(interfaces).filter(|nic| nic["mode"] == "static")
+                    .filter_map(|nic| nic["static"]["ip"].as_str()).collect()
+            } else if config["network_mode"] == "static" {
+                config["static_ip"].as_str().into_iter().collect()
+            } else {
+                Vec::new()
+            };
+            for address in addresses.into_iter().filter_map(|address| address.parse::<Ipv4Addr>().ok()) {
+                if link.contains(IpAddr::V4(address))
+                    && (!dhcp.reservable(address, &link)
+                        || crate::dhcp_server::used_by_other(db, machine.id, &link, address)?)
+                {
+                    return Err(invalid("choisissez une IPv4 fixe hors de la plage DHCP et des réservations des autres appareils."));
+                }
+            }
+        }
         let partitions = partition::Layout::new(config).map_err(invalid)?;
         let advanced = if is_php_array(&config["advanced"]) {
             config["advanced"].clone()

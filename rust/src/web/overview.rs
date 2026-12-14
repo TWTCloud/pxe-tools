@@ -26,6 +26,7 @@ pub(super) fn show(
     let subnet = setting(db, "pxe_subnet")?;
     let enabled = setting(db, "pxe_enabled")?;
     let proxy = setting(db, "dhcp_proxy_enabled")?;
+    let own_dhcp = !setting(db, crate::dhcp_server::KEY)?.is_empty();
     let active = enabled == "on" || (enabled.is_empty() && !address.is_empty());
     let networks = boot_networks::configured(db)?;
     let links: Vec<_> = networks
@@ -75,6 +76,10 @@ pub(super) fn show(
     };
     let (role, role_details) = match (active, proxy.as_str()) {
         (false, _) => ("Console seule", "Démarrage par le réseau désactivé."),
+        (true, _) if own_dhcp => (
+            "PXE avec serveur DHCP",
+            "PXE Tools attribue les adresses sur l’interface configurée.",
+        ),
         (true, "on") => (
             "PXE avec proxy DHCP",
             "Le DHCP existant attribue les adresses.",

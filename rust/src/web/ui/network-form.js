@@ -5,6 +5,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const scope = form.querySelector('[data-proxy-scope]');
     const subnet = scope.querySelector('input');
     const notice = form.querySelector('[data-proxy-multiple]');
+    const server = form.querySelector('[data-dhcp-server]');
 
     function updateProxyScope() {
       const proxy = form.querySelector('input[name="role"][value="proxy"]').checked;
@@ -13,6 +14,11 @@ document.addEventListener('DOMContentLoaded', () => {
       scope.hidden = !available;
       subnet.disabled = !available;
       notice.hidden = !proxy || !multiple;
+      const servesAddresses = form.querySelector('input[name="role"][value="server"]').checked;
+      server.disabled = !servesAddresses;
+      for (const input of server.querySelectorAll('[data-dhcp-required]')) {
+        input.required = servesAddresses;
+      }
     }
 
     form.addEventListener('change', updateProxyScope);

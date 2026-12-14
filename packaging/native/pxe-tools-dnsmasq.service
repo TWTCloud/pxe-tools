@@ -1,5 +1,5 @@
 [Unit]
-Description=PXE Tools dedicated DHCP proxy and TFTP
+Description=PXE Tools DHCP and TFTP
 Requires=pxe-tools-init.service
 BindsTo=pxe-tools-pxe-http.service
 After=pxe-tools-init.service pxe-tools-pxe-http.service

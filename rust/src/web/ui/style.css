@@ -2147,8 +2147,10 @@ fieldset:has(#wizard-git:not(:checked)) .wizard-git-fields { display: none; }
 .wizard .wizard-network p { margin: 0; }
 .wizard .network-addresses small { display: block; font-weight: 500; color: var(--muted); }
 form:has(.network-modes input[value="console"]:checked) .wizard-network,
-form:has(.network-modes input[value="external"]:checked) .network-proxy-subnet,
+form:not(:has(.network-modes input[value="proxy"]:checked)) .network-proxy-subnet,
+form:not(:has(.network-modes input[value="server"]:checked)) .network-dhcp-server,
 .network-proxy-subnet[hidden] { display: none; }
+form:not(:has(#install-network option[value="reservation"]:checked)) .install-dhcp-reservation { display: none; }
 .wizard-summary {
   display: grid;
   grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);

@@ -196,6 +196,7 @@ impl Route {
                             | "pxe_subnet"
                             | "dhcp_proxy_cidr"
                     ) && !onboarding::network_address_field(&key)
+                        && !onboarding::dhcp_server_field(&key)
                     {
                         return rejected(
                             "Le formulaire réseau a changé. Rechargez la page puis réessayez.",
@@ -214,6 +215,9 @@ impl Route {
                     Ok(plan) => plan,
                     Err((_, message)) => return rejected(message),
                 };
+                if !plan.reservations_fit(&tx)? {
+                    return rejected("La plage, la passerelle ou le DNS empiète sur une réservation existante. Choisissez des adresses libres.");
+                }
                 if tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
                     [bootstrap::APPLY_NETWORK], |row| row.get::<_, bool>(0),
