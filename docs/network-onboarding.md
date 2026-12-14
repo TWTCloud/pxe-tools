@@ -22,11 +22,13 @@ Le serveur détecte les adresses IPv4 de ses interfaces et présente une proposi
 
 Une seule connexion utilisable peut être proposée directement. Plusieurs connexions ou adresses, une interface virtuelle ou un réseau inaccessible nécessitent un choix explicite. Un bridge peut être légitime ; il ne faut pas l'écarter systématiquement. Les réglages avancés restent disponibles pour les réseaux distants et les configurations particulières.
 
-Le mode de démarrage distingue :
+L’assistant propose trois modes.
 
-- **Console seule** : configurer et consulter PXE Tools sans servir le démarrage réseau.
-- **Démarrage avec proxy DHCP** : le DHCP existant continue d'attribuer les adresses IP ; PXE Tools fournit les indications de démarrage aux clients du réseau choisi. Ce mode demande une activation explicite.
-- **Démarrage avec un DHCP déjà configuré pour PXE** : le DHCP externe fournit les indications de démarrage et PXE Tools sert les fichiers. Il faut configurer ce DHCP séparément.
+- **Faire démarrer mes appareils sur le réseau** est présélectionné pour une nouvelle installation. Votre DHCP continue d’attribuer les adresses IP et PXE Tools fournit les indications de démarrage sur le réseau choisi via le proxy DHCP. L’activation dépend de la validation de la configuration.
+- **Utiliser un DHCP déjà configuré pour PXE** s’applique si votre DHCP fournit déjà les indications de démarrage. PXE Tools sert les fichiers.
+- **Tester la console** permet de configurer et consulter PXE Tools avec le démarrage réseau désactivé.
+
+L’attribution des adresses IP relève d’un routeur ou d’un serveur DHCP distinct de PXE Tools.
 
 Les deux réglages avancés de réseau ont des usages distincts : `pxe_subnet` délimite les clients autorisés à certains endpoints PXE ; `dhcp_proxy_network` et `dhcp_proxy_netmask` définissent la portée du proxy dnsmasq. Le cas courant utilise le même réseau détecté, mais une configuration existante peut avoir des valeurs différentes.
 

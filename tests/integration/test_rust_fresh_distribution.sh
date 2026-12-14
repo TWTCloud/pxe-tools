@@ -333,8 +333,9 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     [[ "$after_create" == *"Choisir l’usage du réseau"* && "$after_create" == *"Étape 3 sur 4"* ]]
     capture_page network "$after_create"
     network_error=$(curl -ksS --max-time 5 -b "$browser_session" -H "Origin: $origin" \
-      --data "role=proxy&pxe_interface=fixture0&pxe_ip=adresse-incomplète&pxe_subnet=192.0.2.0%2F24" "$origin/init/network")
+      --data "role=external&pxe_interface=fixture0&pxe_ip=adresse-incomplète&pxe_subnet=192.0.2.0%2F24" "$origin/init/network")
     [[ "$network_error" == *"id=\"wizard-network-problem\""* && "$network_error" == *"value=\"adresse-incomplète\""* ]]
+    [[ "$network_error" == *"name=\"role\" value=\"external\" checked"* ]]
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "403 "
     rm "$setup_cookie" "$setup_headers" "$browser_session"
     curl -kfsS --max-time 5 --user setup-fixture:fixture-only-password "$origin/admin/inventaire" >/dev/null
@@ -353,7 +354,8 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
         --data "username=setup-fixture&password=fixture-only-password" "$dns_origin/login")" = 303
     network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
     [[ "$network" == *"Étape 3 sur 4"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
-    [[ "$network" == *"name=\"role\" value=\"console\" checked"* && "$network" == *"name=\"network_address_"* ]]
+    [[ "$network" == *"name=\"role\" value=\"proxy\" checked"*"name=\"role\" value=\"external\">"*"name=\"role\" value=\"console\">"* ]]
+    [[ "$network" == *"un serveur DHCP distinct de PXE Tools."* && "$network" == *"name=\"network_address_"* ]]
     [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Vérifier la configuration"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     capture_page inventory "$console"
@@ -525,6 +527,8 @@ if [[ "$variant" == apt ]]; then
         test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
         test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/done"
+        saved_network=$("${client[@]}" -f "$origin/init/network")
+        [[ "$saved_network" == *'name="role" value="console" checked'* ]]
         test "$(curl -ksS --max-time 8 -o /dev/null -w "%{http_code} %{redirect_url}" -H "Origin: $origin" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/done"
         review=$("${client[@]}" -f "$origin/init/done")

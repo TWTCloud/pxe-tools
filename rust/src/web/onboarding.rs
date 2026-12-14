@@ -729,30 +729,27 @@ fn render_network_form(
     };
     let mut html = format!(
         r#"<form class="form-stack wizard-network-form" method="post" action="{action}" data-network-form{described_by}>
-<fieldset id="network-mode" class="form-stack network-modes"><legend>Mode de fonctionnement</legend>"#,
+<fieldset id="network-mode" class="form-stack network-modes" aria-describedby="network-dhcp-help"><legend>Mode de fonctionnement</legend>"#,
     );
-    let setup = action == "/init/network";
-    let current_role = plan.map_or(if setup { Role::Console } else { Role::Proxy }, |saved| {
-        saved.role
-    });
+    let current_role = plan.map_or(Role::Proxy, |saved| saved.role);
     for (name, label, help, role) in [
-        (
-            "console",
-            "Tester la console",
-            "Explorez PXE Tools. Le démarrage par le réseau reste désactivé et vous pourrez l’activer plus tard.",
-            Role::Console,
-        ),
         (
             "proxy",
             "Faire démarrer mes appareils sur le réseau",
-            "Votre routeur ou serveur DHCP continue d’attribuer les adresses IP. PXE Tools indique aux appareils comment démarrer.",
+            "PXE Tools indique aux appareils comment démarrer, en complément de votre DHCP actuel.",
             Role::Proxy,
         ),
         (
             "external",
             "Utiliser un DHCP déjà configuré pour PXE",
-            "Votre DHCP attribue les adresses et indique aux appareils comment démarrer. PXE Tools fournit les fichiers.",
+            "Votre DHCP indique déjà aux appareils comment démarrer. PXE Tools fournit les fichiers.",
             Role::External,
+        ),
+        (
+            "console",
+            "Tester la console",
+            "Explorez PXE Tools. Le démarrage par le réseau reste désactivé et vous pourrez l’activer plus tard.",
+            Role::Console,
         ),
     ] {
         let checked = if attempted.map_or(current_role == role, |fields| field(fields, "role") == name) {
@@ -766,7 +763,8 @@ fn render_network_form(
         ));
     }
     html.push_str(
-        r#"</fieldset><fieldset class="form-stack wizard-network"><legend>Paramètres PXE</legend>"#,
+        r#"<p id="network-dhcp-help" class="muted">L’attribution des adresses IP reste assurée par votre routeur ou un serveur DHCP distinct de PXE Tools.</p>
+</fieldset><fieldset class="form-stack wizard-network"><legend>Paramètres PXE</legend>"#,
     );
     let choices = boot_networks::detected();
     let saved_network = plan.filter(|saved| !saved.address.is_unspecified());
