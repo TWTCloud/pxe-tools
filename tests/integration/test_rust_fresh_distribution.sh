@@ -373,12 +373,12 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     if grep -q "__Host-pxe-setup" "$browser_session"; then exit 1; fi
     after_create=$(curl -kfsS --max-time 5 -b "$browser_session" "$origin/init/network")
     [[ "$after_create" == *"Configurer le démarrage réseau"* && "$after_create" == *"Étape 3 sur 5"* ]]
-    [[ "$after_create" == *"Réseau des appareils à démarrer"* && "$after_create" != *'name="pxe_subnet"'* ]]
-    [[ "$after_create" != *'name="pxe_ip"'* && "$after_create" != *'name="dhcp_proxy_cidr"'* ]]
+    [[ "$after_create" == *"Réseau des appareils à démarrer"* && "$after_create" != *"name=\"pxe_subnet\""* ]]
+    [[ "$after_create" != *"name=\"pxe_ip\""* && "$after_create" != *"name=\"dhcp_proxy_cidr\""* ]]
     capture_page network "$after_create"
     network_error=$(curl -ksS --max-time 5 -b "$browser_session" -H "Origin: $origin" \
       --data "role=external" "$origin/init/network")
-    [[ "$network_error" == *"id=\"wizard-network-problem\""* && "$network_error" == *'href="#network-addresses"'* ]]
+    [[ "$network_error" == *"id=\"wizard-network-problem\""* && "$network_error" == *"href=\"#network-addresses\""* ]]
     [[ "$network_error" == *"name=\"role\" value=\"external\" checked"* ]]
     test "$("${request[@]}" -b "$setup_cookie" "$origin/init/admin" "${account[@]}")" = "403 "
     rm "$setup_cookie" "$setup_headers" "$browser_session"
