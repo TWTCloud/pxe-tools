@@ -24,10 +24,10 @@ Une seule connexion utilisable peut être proposée directement. Plusieurs conne
 
 L’assistant propose quatre modes.
 
-- **Faire démarrer mes appareils sur le réseau** est présélectionné pour une nouvelle installation. Votre DHCP continue d’attribuer les adresses IP et PXE Tools fournit les indications de démarrage sur le réseau choisi via le proxy DHCP. L’activation dépend de la validation de la configuration.
-- **Utiliser un DHCP déjà configuré pour PXE** s’applique si votre DHCP fournit déjà les indications de démarrage. PXE Tools sert les fichiers.
+- **Garder mon DHCP et ajouter le démarrage PXE** est présélectionné pour une nouvelle installation. Votre DHCP continue d’attribuer les adresses IP et PXE Tools fournit les indications de démarrage sur le réseau choisi via le proxy DHCP. L’activation dépend de la validation de la configuration.
+- **Garder mon DHCP déjà configuré pour PXE** s’applique si votre DHCP fournit déjà les indications de démarrage. PXE Tools sert les fichiers.
+- **Confier le DHCP et le démarrage PXE à PXE Tools** permet de servir à la fois le DHCP IPv4 et le démarrage PXE sur une interface choisie.
 - **Tester la console** permet de configurer et consulter PXE Tools avec le démarrage réseau désactivé.
-- **PXE Tools attribue les adresses IP** permet de servir à la fois le DHCP IPv4 et le démarrage PXE sur une interface choisie.
 
 ### Serveur DHCP de PXE Tools
 

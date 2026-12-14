@@ -62,6 +62,9 @@ systemctl is-active --quiet pxe-tools-dnsmasq.service
 grep -Fxq 'dhcp-range=192.0.2.100,192.0.2.120,255.255.255.0,12h' /var/lib/pxe-tools-native/rendered/dnsmasq.conf
 page=$("${admin[@]}" -f "$route")
 [[ "$page" == *'name="role" value="server" checked'* && "$page" == *'value="192.0.2.100"'* ]]
+if [[ "${PXE_CAPTURE_ONBOARDING:-0}" == 1 ]]; then
+    printf '%s\n' "$page" > /var/tmp/pxe-onboarding-pages/network-settings.html
+fi
 
 probe=(ip netns exec "$client_namespace" python3 "$client_probe" pxe-dhcp-peer)
 printf '%s\n' 'DHCP lease for an ordinary client on the selected interface'
@@ -102,6 +105,9 @@ read -r image preset dhcp_device fixed_device < "$fixture/records"
 fields="disk=%2Fdev%2Fvda%3AFIXTURE-DHCP&image=$image&preset=$preset&confirm=yes"
 dhcp_target="https://127.0.0.1/admin/inventaire/$dhcp_device/install"
 fixed_target="https://127.0.0.1/admin/inventaire/$fixed_device/install"
+if [[ "${PXE_CAPTURE_ONBOARDING:-0}" == 1 ]]; then
+    "${admin[@]}" -f "$dhcp_target" > /var/tmp/pxe-onboarding-pages/assignment.html
+fi
 test "$("${admin[@]}" "${post[@]}" -d "$fields&hostname=fixture-pool&network_mode=reservation&reserved_ip=192.0.2.101" "$dhcp_target")" = 422
 test "$("${admin[@]}" "${post[@]}" -d "$fields&hostname=fixture-reserved&network_mode=reservation" "$dhcp_target")" = 303
 test "$("${admin[@]}" "${post[@]}" -d "$fields&hostname=fixture-conflict&network_mode=reservation&reserved_ip=192.0.2.40" "$fixed_target")" = 409
