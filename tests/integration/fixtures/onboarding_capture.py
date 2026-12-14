@@ -133,9 +133,14 @@ for state, actions in {
 class OnboardingCaptureHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/init/update-status":
-            # Keep the real pending markup visible while the browser captures it.
-            self.send_response(202)
+            # Keep the packaged loading state visible without keeping the browser
+            # capture open for the duration of the polling loop.
+            content = (directory / "welcome-pending-fragment.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(content)))
             self.end_headers()
+            self.wfile.write(content)
             return
         super().do_GET()
 

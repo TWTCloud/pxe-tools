@@ -66,6 +66,9 @@ welcome=$("${client[@]}" "$origin/init/welcome")
 test "$("${client[@]}" -o /dev/null -w '%{http_code}' "$status_endpoint")" = 202
 [[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" != *'name="code"'* ]]
 capture checking "$welcome"
+if [[ "${PXE_CAPTURE_ONBOARDING:-0}" == 1 ]]; then
+    "${client[@]}" "$status_endpoint" > "$pages/welcome-pending-fragment.html"
+fi
 
 set_state offline
 wait_for_result 'Vérification indisponible'

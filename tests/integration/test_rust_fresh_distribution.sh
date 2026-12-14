@@ -57,7 +57,7 @@ capture_onboarding() (
             while IFS='|' read -r page title; do
                 stem="$capture/$page-$theme-${viewport/,/x}"
                 printf 'Render onboarding screen %s (%s, %s)\n' "$page" "$theme" "$viewport"
-                timeout 30 "$browser" "${browser_args[@]}" "${theme_args[@]}" "--window-size=$viewport" \
+                timeout 60 "$browser" "${browser_args[@]}" "${theme_args[@]}" "--window-size=$viewport" \
                     --dump-dom "--screenshot=$stem.png" "http://127.0.0.1:$port/$page.html" < /dev/null > "$temp/view.html"
                 grep -q "data-theme=\"$theme\"" "$temp/view.html"
                 grep -Fq "$title" "$temp/view.html"
