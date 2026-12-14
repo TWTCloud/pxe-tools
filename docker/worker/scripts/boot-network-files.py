@@ -27,6 +27,7 @@ BINARY = '/usr/lib/pxe-tools/pxe-tools-rust'
 CONFIG = '/etc/pxe-tools/db.conf'
 SCRIPTS = Path(__file__).resolve().parent
 DIRECTORY = '.pxe-networks'
+DHCP_HOSTS = Path('/run/pxe-tools-dhcp-hosts')
 ARCHES = (
     ('bios', 'x86PC', 'BIOS_BOOTLOADER', 'lpxelinux.0'),
     ('bios64', None, 'BIOS_BOOTLOADER', 'lpxelinux.0'),
@@ -90,7 +91,7 @@ def prepare(networks, mode):
         os.close(lock)
 
 
-def windows_proxy(address, legacy, interface=None):
+def windows_proxy(address, legacy, interface=None, pxe_service=True):
     tags = f'tag:{interface},' if interface is not None else ''
     windows_file = f'{windows.IPXE_DIRECTORY}/ipxe-shim.efi'
     lines = []
@@ -98,17 +99,20 @@ def windows_proxy(address, legacy, interface=None):
         lines.extend((
             f'dhcp-boot={tags}tag:{arch},tag:!pxe-windows,{legacy},,{address}',
             f'dhcp-boot={tags}tag:{arch},tag:pxe-windows,{windows_file},,{address}',
-            f'pxe-service={tags}tag:!pxe-windows,{service},"Demarrage reseau",{legacy},{address}',
-            f'pxe-service={tags}tag:pxe-windows,{service},"Windows PXE",{windows_file},{address}',
         ))
+        if pxe_service:
+            lines.extend((
+                f'pxe-service={tags}tag:!pxe-windows,{service},"Demarrage reseau",{legacy},{address}',
+                f'pxe-service={tags}tag:pxe-windows,{service},"Windows PXE",{windows_file},{address}',
+            ))
     return lines
 
 
-def windows_refresh(profiles, mac, fetch=False):
+def windows_refresh(profiles, mac, fetch=False, reservations=None):
     if mac and not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', mac):
         raise ValueError('Adresse MAC Windows invalide')
     if not profiles:
-        set_windows_hosts(b'')
+        set_windows_hosts(b'', reservations)
         return []
     source = Path(os.environ.get('HTTP_ROOT', '/srv/http')) / 'media/windows-loader'
     def fingerprint(path):
@@ -120,7 +124,7 @@ def windows_refresh(profiles, mac, fetch=False):
     except FileNotFoundError:
         ready = False
     if fetch and not ready:
-        set_windows_hosts(b'')
+        set_windows_hosts(b'', reservations)
         trusted_path(source, create=True)
         media = importlib.import_module('prepare-pxe-media')
         with tempfile.TemporaryDirectory(prefix='.windows-loader-', dir=source.parent) as stage:
@@ -144,27 +148,56 @@ def windows_refresh(profiles, mac, fetch=False):
             publish(directory / 'autoexec.ipxe', script.encode('ascii'), mode=0o644)
             addresses.append(str(address))
     desired = f'{mac},set:pxe-windows\n'.encode('ascii') if addresses and mac else b''
-    set_windows_hosts(desired)
+    set_windows_hosts(desired, reservations)
     return addresses
 
 
-def set_windows_hosts(desired):
+def read_hosts(path):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
-        with os.fdopen(os.open(windows.WINDOWS_HOSTS, flags), 'rb') as hosts:
+        with os.fdopen(os.open(path, flags), 'rb') as hosts:
             info = os.fstat(hosts.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
                 raise ValueError('Sélection DHCP Windows non fiable')
-            previous = hosts.read(128)
+            return hosts.read()
     except FileNotFoundError:
-        previous = None
-    if desired != previous:
-        publish(windows.WINDOWS_HOSTS, desired, mode=0o644)
-        try:
+        return None
+
+
+def reservation_hosts(reservations, windows_target):
+    desired = {}
+    if windows_target:
+        line = re.fullmatch(rb'((?:[0-9a-f]{2}:){5}[0-9a-f]{2}),set:pxe-windows\n', windows_target)
+        if line is None:
+            raise ValueError('Sélection DHCP Windows invalide')
+        desired[line.group(1).decode('ascii')] = ['set:pxe-windows']
+    for reservation in reservations:
+        mac = reservation['mac']
+        if not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', mac):
+            raise ValueError('Adresse MAC de réservation invalide')
+        # Match the MAC even when firmware, installer and installed OS use
+        # different DHCP client identifiers.
+        desired.setdefault(mac, []).extend(('id:*', str(ipaddress.IPv4Address(reservation['address']))))
+    return ''.join(','.join((mac, *flags)) + '\n' for mac, flags in sorted(desired.items())).encode('ascii')
+
+
+def set_windows_hosts(desired, reservations=None):
+    targets = {windows.WINDOWS_HOSTS: desired}
+    if reservations is not None:
+        targets[DHCP_HOSTS] = reservation_hosts(reservations, desired)
+    changed = {}
+    try:
+        for path, data in targets.items():
+            previous = read_hosts(path)
+            if previous != data:
+                publish(path, data, mode=0o644)
+                changed[path] = previous
+        if changed:
             reload_windows_hosts()
-        except (OSError, subprocess.SubprocessError):
-            publish(windows.WINDOWS_HOSTS, previous or b'', mode=0o644)
-            raise
+    except (OSError, subprocess.SubprocessError):
+        for path, previous in changed.items():
+            publish(path, previous or b'', mode=0o644)
+        raise
 
 
 def reload_windows_hosts():
@@ -182,8 +215,6 @@ def reload_windows_hosts():
 def dnsmasq(networks, proxy, tftp, log):
     if not networks or proxy not in ('on', 'off'):
         raise ValueError('Aucune interface PXE active ou mode DHCP invalide')
-    if any(not path.startswith('/') or any(char in path for char in '\r\n,') for path in (tftp, log)):
-        raise ValueError('Chemin de service PXE invalide')
     extra = ["except-interface=lo"]
     if proxy == 'on':
         extra.append(f'dhcp-hostsfile={windows.WINDOWS_HOSTS}')
@@ -210,20 +241,72 @@ def dnsmasq(networks, proxy, tftp, log):
             extra.append(f'dhcp-boot=tag:{interface},tag:{tag},{file},,{address}')
             if service is not None:
                 extra.append(f'pxe-service=tag:{interface},{service},"Demarrage reseau",{file},{address}')
+    render_dnsmasq(networks, tftp, log, 'proxy' if proxy == 'on' else 'tftp_only', extra)
+
+
+def render_dnsmasq(networks, tftp, log, mode, extra):
+    if any(not path.startswith('/') or any(char in path for char in '\r\n,') for path in (tftp, log)):
+        raise ValueError('Chemin de service PXE invalide')
     template = Path('/opt/pxe-tools/dnsmasq/pxe.conf.tmpl').read_text()
+    if mode == 'server':
+        # A regular LAN lease is not a PXE discovery. Clients enter the
+        # inventory when they really boot the discovery path.
+        template = re.sub(r'^dhcp-script=[^\n]*\n', '', template, flags=re.MULTILINE)
     print(Template(template).substitute(
         PXE_INTERFACE='\ninterface='.join(network['interface'] for network in networks),
         TFTP_ROOT=tftp,
-        DHCP_MODE='proxy' if proxy == 'on' else 'tftp_only',
+        DHCP_MODE=mode,
         PXE_DNSMASQ_LOG=log,
         PROXY_DHCP_BLOCK='\n'.join(extra),
     ), end='')
+
+
+def dhcp_server(request, tftp, log):
+    network, pool = request['network'], request['config']
+    if not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,64}', network['interface']):
+        raise ValueError('Interface DHCP invalide')
+    subnet = ipaddress.IPv4Network(network['subnet'])
+    address = ipaddress.IPv4Address(network['address'])
+    first = ipaddress.IPv4Address(pool['first'])
+    last = ipaddress.IPv4Address(pool['last'])
+    gateway = ipaddress.IPv4Address(pool['gateway']) if pool['gateway'] else None
+    nameservers = [ipaddress.IPv4Address(ip) for ip in pool['dns']]
+    leases = ('/var/lib/pxe-tools-native/rendered/dhcp.leases'
+              if os.environ.get('PXE_SERVICE_MANAGER') == 'systemd' else '/var/lib/misc/pxe-tools.leases')
+    extra = [
+        'except-interface=lo',
+        'dhcp-authoritative',
+        f'dhcp-leasefile={leases}',
+        f'dhcp-range={first},{last},{subnet.netmask},12h',
+        f'dhcp-hostsfile={DHCP_HOSTS}',
+        'dhcp-option=option:router' + (f',{gateway}' if gateway else ''),
+        'dhcp-option=option:dns-server' + ''.join(f',{ip}' for ip in nameservers),
+        'dhcp-vendorclass=set:pxe-client,PXEClient',
+    ]
+    for tag, number in (('bios', 0), ('bios64', 5), ('efi-x86', 7), ('efi-x86-ebc', 9), ('efi-arm64', 11)):
+        extra.append(f'dhcp-match=set:{tag},option:client-arch,{number}')
+    for tag, _, variable, default in ARCHES:
+        if tag.startswith('efi-') and os.environ.get('UEFI_ENABLED', 'true') != 'true':
+            continue
+        loader = os.environ.get(variable, default)
+        if not loader or any(char in loader for char in ',\r\n'):
+            raise ValueError('Nom de chargeur PXE invalide')
+        if tag == 'efi-x86':
+            extra.extend(windows_proxy(address, loader, 'pxe-client', pxe_service=False))
+        elif tag != 'efi-x86-ebc':
+            extra.append(f'dhcp-boot=tag:pxe-client,tag:{tag},{loader},,{address}')
+    hosts = reservation_hosts(request['reservations'], read_hosts(windows.WINDOWS_HOSTS))
+    if read_hosts(DHCP_HOSTS) != hosts:
+        publish(DHCP_HOSTS, hosts, mode=0o644)
+    render_dnsmasq([network], tftp, log, 'server', extra)
 
 
 def main():
     mode = sys.argv[1]
     if mode == 'dnsmasq':
         dnsmasq(json.load(sys.stdin), *sys.argv[2:])
+    elif mode == 'dhcp-server':
+        dhcp_server(json.load(sys.stdin), *sys.argv[2:])
     elif mode == 'windows-proxy':
         address, loader = sys.argv[2:]
         address = ipaddress.IPv4Address(address)
@@ -233,7 +316,8 @@ def main():
         print('\n'.join(windows_proxy(address, loader)))
     elif mode == 'windows-refresh':
         request = json.load(sys.stdin)
-        print(json.dumps(windows_refresh(request['profiles'], request['mac'], request['fetch'])))
+        print(json.dumps(windows_refresh(request['profiles'], request['mac'], request['fetch'],
+                                         request.get('reservations'))))
     elif mode in ('grub', 'menus', 'startup'):
         networks = json.loads(subprocess.check_output([BINARY, '--pxe-networks', CONFIG]))
         if networks is None:

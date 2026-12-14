@@ -355,7 +355,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     network=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/init/network")
     [[ "$network" == *"Étape 3 sur 4"* && "$network" == *"class=\"form-stack wizard-network-form\""* ]]
     [[ "$network" == *"name=\"role\" value=\"proxy\" checked"*"name=\"role\" value=\"external\">"*"name=\"role\" value=\"console\">"* ]]
-    [[ "$network" == *"un serveur DHCP distinct de PXE Tools."* && "$network" == *"name=\"network_address_"* ]]
+    [[ "$network" == *"name=\"role\" value=\"server\">"* && "$network" == *"name=\"network_address_"* ]]
     [[ "$network" == *"class=\"form-actions wizard-footer\"><button type=\"submit\">Vérifier la configuration"* ]]
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     capture_page inventory "$console"
@@ -526,6 +526,14 @@ if [[ "$variant" == apt ]]; then
         trap 'printf "APT onboarding failed at line %s\n" "$LINENO" >&2' ERR
         test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
+        ip addr add 203.0.113.1/24 dev eth0
+        server_draft='role=server&network_address_0=eth0%7C203.0.113.1&dhcp_first=203.0.113.100&dhcp_last=203.0.113.120&dhcp_confirm=yes'
+        test "$("${client[@]}" "${post[@]}" -d "$server_draft" "$origin/init/network")" = "303 $origin/init/done"
+        review=$("${client[@]}" -f "$origin/init/done")
+        [[ "$review" == *"203.0.113.100 à 203.0.113.120"* ]]
+        test "$("${db[@]}" "SELECT value FROM settings WHERE key='pxe_enabled'")" = off
+        test -z "$(ss -Hlun '( sport = :67 )')"
+        ip addr del 203.0.113.1/24 dev eth0
         test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/done"
         saved_network=$("${client[@]}" -f "$origin/init/network")
         [[ "$saved_network" == *'name="role" value="console" checked'* ]]
@@ -610,6 +618,8 @@ ANSIBLE_ONBOARDING
         [[ "$page" == *"Système du serveur"* && "$page" == *"Debian "* ]]
         [[ "$page" == *"data-update-system-packages"* && "$page" == *"data-update-system-name"* ]]
     '
+    docker cp tests/integration/fixtures/dhcp_client.py "$container:/var/tmp/pxe-dhcp-client.py"
+    docker exec -i "$container" bash -s -- /var/tmp/pxe-dhcp-client.py < tests/integration/test_native_dhcp_server.sh
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
         set -euo pipefail
         systemctl stop pxe-tools-worker.service

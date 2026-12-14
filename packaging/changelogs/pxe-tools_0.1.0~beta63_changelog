@@ -1,0 +1,6 @@
+pxe-tools (0.1.0~beta63) stable; urgency=medium
+
+  * Ajouter le serveur DHCP IPv4 et PXE sur une interface choisie.
+  * Proposer une réservation DHCP ou une IPv4 préseed lors de l’affectation Debian.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 14 Dec 2026 14:21:14 +0100
