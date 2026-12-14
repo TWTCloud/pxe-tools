@@ -6,6 +6,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{error::Error, net::Ipv4Addr, path::Path};
 
 pub(crate) const KEY: &str = "pxe_dhcp_server";
@@ -178,4 +179,44 @@ pub(crate) fn used_by_other(
         ],
         |row| row.get(0),
     )
+}
+
+pub(crate) fn static_addresses(plan: &Value) -> Vec<Ipv4Addr> {
+    let interfaces = &plan["network"]["interfaces"];
+    if pxe::array_values(interfaces).next().is_some() {
+        return pxe::array_values(interfaces)
+            .filter(|nic| nic["mode"] == "static")
+            .filter_map(|nic| nic["static"]["ip"].as_str()?.parse().ok())
+            .collect();
+    }
+    if plan["network_mode"] == "static" {
+        plan["static_ip"]
+            .as_str()
+            .and_then(|ip| ip.parse().ok())
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+pub(crate) fn static_in_use(
+    db: &Connection,
+    except: Option<i64>,
+    matches: impl Fn(Ipv4Addr) -> bool,
+) -> rusqlite::Result<bool> {
+    let mut statement = db.prepare(
+        "SELECT install_config_json FROM machines WHERE id IS NOT ?1
+           AND install_config_json IS NOT NULL AND install_config_json <> ''",
+    )?;
+    let mut rows = statement.query([except])?;
+    while let Some(row) = rows.next()? {
+        let raw: String = row.get(0)?;
+        if let Ok(plan) = serde_json::from_str(&raw) {
+            if static_addresses(&plan).into_iter().any(&matches) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

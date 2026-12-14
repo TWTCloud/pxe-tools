@@ -681,18 +681,29 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
         let Some((link, dhcp)) = dhcp_server::configured(&tx)? else {
             return Ok(plain(StatusCode::CONFLICT, "Activez le serveur DHCP de PXE Tools avant de créer une réservation.\n"));
         };
-        let raw = match selection.reserved_ip.trim() {
-            "" => snapshot["static_ip"].as_str().unwrap_or_default(),
-            entered => entered,
+        let ip = match selection.reserved_ip.trim() {
+            "" => {
+                let network = &snapshot["network"];
+                let primary = crate::migrations::integer(&network["primary"])
+                    .and_then(|index| usize::try_from(index).ok()).unwrap_or_default();
+                pxe::array_values(&network["interfaces"]).nth(primary)
+                    .filter(|interface| interface["mode"] == "static")
+                    .and_then(|interface| interface["static"]["ip"].as_str())
+                    .or_else(|| snapshot["static_ip"].as_str())
+                    .and_then(|address| address.parse().ok())
+            }
+            entered => entered.parse().ok(),
         };
-        let Ok(ip) = raw.parse::<Ipv4Addr>() else {
+        let Some(ip) = ip else {
             return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Indiquez l’adresse IPv4 à réserver.\n"));
         };
         if !dhcp.reservable(ip, &link) {
             return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Choisissez une adresse libre du sous-réseau DHCP, hors de la plage dynamique, de la passerelle, des DNS et de l’adresse du serveur.\n"));
         }
-        if dhcp_server::used_by_other(&tx, id, &link, ip)? {
-            return Ok(plain(StatusCode::CONFLICT, "Cette adresse est déjà réservée à un autre appareil.\n"));
+        if dhcp_server::used_by_other(&tx, id, &link, ip)?
+            || dhcp_server::static_in_use(&tx, Some(id), |address| address == ip)?
+        {
+            return Ok(plain(StatusCode::CONFLICT, "Cette adresse est déjà réservée ou configurée en IPv4 fixe pour un autre appareil.\n"));
         }
         Some((link, ip))
     } else {

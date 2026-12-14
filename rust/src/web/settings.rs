@@ -216,7 +216,7 @@ impl Route {
                     Err((_, message)) => return rejected(message),
                 };
                 if !plan.reservations_fit(&tx)? {
-                    return rejected("La plage, la passerelle ou le DNS empiète sur une réservation existante. Choisissez des adresses libres.");
+                    return rejected("La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres.");
                 }
                 if tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",

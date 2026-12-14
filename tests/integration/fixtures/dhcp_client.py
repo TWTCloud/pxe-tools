@@ -3,8 +3,8 @@
 """DHCPv4 client used only on an isolated veth in the packaged-service test."""
 
 import argparse
+import fcntl
 import ipaddress
-from pathlib import Path
 import secrets
 import socket
 import struct
@@ -40,12 +40,16 @@ def reply_options(data):
 
 
 def negotiate(args):
-    mac = bytes.fromhex(Path(f'/sys/class/net/{args.interface}/address').read_text().strip().replace(':', ''))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+        interface = struct.pack('16s24x', args.interface.encode())
+        # SIOCGIFHWADDR uses the current network namespace.
+        mac = fcntl.ioctl(control.fileno(), 0x8927, interface)[18:24]
     xid = secrets.randbits(32)
     header = BOOTP.pack(1, 1, len(mac), 0, xid, 0, 0x8000, ZERO, ZERO, ZERO, ZERO, mac, b'', b'')
     common = option(61, bytes((args.client_id,)) + mac) + option(55, bytes((1, 3, 6, 66, 67)))
     if args.arch is not None:
-        common += option(60, b'PXEClient:Arch:00007') + option(93, struct.pack('!H', args.arch))
+        common += option(60, f'PXEClient:Arch:{args.arch:05d}:UNDI:003016'.encode('ascii'))
+        common += option(93, struct.pack('!H', args.arch))
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
         client.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, args.interface.encode() + b'\x00')
         client.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)

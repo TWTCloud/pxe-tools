@@ -295,7 +295,7 @@ impl Network {
         let link = Link::new(self.interface.clone(), self.address, &self.subnet)
             .ok_or("Interface DHCP invalide")?;
         match dhcp_server::reservations(db, &link, config) {
-            Ok(_) => Ok(true),
+            Ok(_) => Ok(!dhcp_server::static_in_use(db, None, |address| config.in_pool(address))?),
             Err(rusqlite::Error::InvalidQuery) => Ok(false),
             Err(error) => Err(error.into()),
         }
@@ -514,7 +514,7 @@ fn change(
         };
         if !plan.reservations_fit(&tx)? {
             return Ok(network_page(Some(&plan), Some((fields, ("dhcp_first",
-                "La plage, la passerelle ou le DNS empiète sur une réservation existante. Choisissez des adresses libres."
+                "La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres."
             )))));
         }
         store(&tx, NETWORK_DRAFT, &serde_json::to_string(&plan)?)?;

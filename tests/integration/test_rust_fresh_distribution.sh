@@ -526,6 +526,14 @@ if [[ "$variant" == apt ]]; then
         trap 'printf "APT onboarding failed at line %s\n" "$LINENO" >&2' ERR
         test "$("${client[@]}" "${post[@]}" --cookie-jar "$session" \
             -d 'username=setup-fixture&password=fixture-only-password' "$origin/login")" = "303 $origin/init/network"
+        ip addr add 203.0.113.1/24 dev eth0
+        server_draft='role=server&network_address_0=eth0%7C203.0.113.1&dhcp_first=203.0.113.100&dhcp_last=203.0.113.120&dhcp_confirm=yes'
+        test "$("${client[@]}" "${post[@]}" -d "$server_draft" "$origin/init/network")" = "303 $origin/init/done"
+        review=$("${client[@]}" -f "$origin/init/done")
+        [[ "$review" == *"203.0.113.100 à 203.0.113.120"* ]]
+        test "$("${db[@]}" "SELECT value FROM settings WHERE key='pxe_enabled'")" = off
+        test -z "$(ss -Hlun '( sport = :67 )')"
+        ip addr del 203.0.113.1/24 dev eth0
         test "$("${client[@]}" "${post[@]}" -d role=console "$origin/init/network")" = "303 $origin/init/done"
         saved_network=$("${client[@]}" -f "$origin/init/network")
         [[ "$saved_network" == *'name="role" value="console" checked'* ]]

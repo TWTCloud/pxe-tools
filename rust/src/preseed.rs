@@ -206,19 +206,11 @@ impl Profile {
         let net = network::Network::new(config)
             .ok_or_else(|| invalid("plan réseau non pris en charge par le preseed Rust."))?;
         if let Some((link, dhcp)) = crate::dhcp_server::configured(db)? {
-            let interfaces = &config["network"]["interfaces"];
-            let addresses: Vec<_> = if array_values(interfaces).next().is_some() {
-                array_values(interfaces).filter(|nic| nic["mode"] == "static")
-                    .filter_map(|nic| nic["static"]["ip"].as_str()).collect()
-            } else if config["network_mode"] == "static" {
-                config["static_ip"].as_str().into_iter().collect()
-            } else {
-                Vec::new()
-            };
-            for address in addresses.into_iter().filter_map(|address| address.parse::<Ipv4Addr>().ok()) {
+            for address in crate::dhcp_server::static_addresses(config) {
                 if link.contains(IpAddr::V4(address))
                     && (!dhcp.reservable(address, &link)
-                        || crate::dhcp_server::used_by_other(db, machine.id, &link, address)?)
+                        || crate::dhcp_server::used_by_other(db, machine.id, &link, address)?
+                        || crate::dhcp_server::static_in_use(db, Some(machine.id), |ip| ip == address)?)
                 {
                     return Err(invalid("choisissez une IPv4 fixe hors de la plage DHCP et des réservations des autres appareils."));
                 }
