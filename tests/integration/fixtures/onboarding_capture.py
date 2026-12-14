@@ -3,7 +3,7 @@
 """Serve page bodies obtained through the packaged console's real setup session."""
 
 from functools import partial
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
 
@@ -18,19 +18,17 @@ window.addEventListener('load', () => {
   const gap = parseFloat(barStyle.top);
   const before = getComputedStyle(bar, '::before');
   document.querySelector('main').style.minHeight = '150vh';
-  window.scrollTo(0, title.getBoundingClientRect().bottom - gap - 5);
-  requestAnimationFrame(() => {
-    const edge = bar.getBoundingClientRect().top;
-    const rect = title.getBoundingClientRect();
-    if (gap > 0 && Math.abs(gap - edge) < 1 && rect.top < 0 && rect.bottom > edge) {
-      const canvas = getComputedStyle(document.body).backgroundColor;
-      if (before.content !== 'none' && parseFloat(before.height) >= edge
-          && before.backgroundColor === canvas
-          && (before.bottom === '100%' || Math.abs(parseFloat(before.bottom) - bar.clientHeight) < 1)) {
-        document.documentElement.dataset.headerScroll = 'pass';
-      }
+  window.scrollTo(0, title.getBoundingClientRect().bottom + scrollY - gap - 5);
+  const edge = bar.getBoundingClientRect().top;
+  const rect = title.getBoundingClientRect();
+  if (gap > 0 && Math.abs(gap - edge) < 1 && rect.top < 0 && rect.bottom > edge) {
+    const canvas = getComputedStyle(document.body).backgroundColor;
+    if (before.content !== 'none' && parseFloat(before.height) >= edge
+        && before.backgroundColor === canvas
+        && (before.bottom === '100%' || Math.abs(parseFloat(before.bottom) - bar.clientHeight) < 1)) {
+      document.documentElement.dataset.headerScroll = 'pass';
     }
-  });
+  }
 });
 </script>"""
 (directory / "inventory-scroll.html").write_text(
@@ -38,6 +36,6 @@ window.addEventListener('load', () => {
 )
 
 handler = partial(SimpleHTTPRequestHandler, directory=directory)
-with HTTPServer(("127.0.0.1", 0), handler) as server:
+with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
     print(server.server_port, flush=True)
     server.serve_forever()

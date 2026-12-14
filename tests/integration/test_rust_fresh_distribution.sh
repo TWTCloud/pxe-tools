@@ -23,13 +23,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-capture_onboarding() {
+capture_onboarding() (
     local address="$1" browser capture temp port server viewport theme page stem
     local -a browser_args theme_args
     browser=$(command -v google-chrome || command -v chromium)
     capture="$(dirname -- "$PXE_GUIDED_DEB")/onboarding-screenshots"
     mkdir -p "$capture"
     temp=$(mktemp -d)
+    server=
+    trap 'if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; fi; rm -rf -- "$temp"' EXIT
     docker cp "$container:/var/tmp/pxe-onboarding-pages/." "$temp/"
     mkdir "$temp/console-assets"
     docker exec "$container" cat /run/pxe-tools-rust-guided/cert.pem > "$temp/ca.pem"
@@ -39,27 +41,27 @@ capture_onboarding() {
     done
     python3 -B tests/integration/fixtures/onboarding_capture.py "$temp" > "$temp/port" &
     server=$!
-    (
-        trap 'kill "$server" 2>/dev/null || true' EXIT
-        for _ in {1..50}; do
-            [[ ! -s "$temp/port" ]] || break
-            sleep .1
-        done
-        read -r port < "$temp/port"
-        browser_args=(--headless --no-sandbox --disable-dev-shm-usage --disable-background-networking
-            --no-proxy-server --incognito --virtual-time-budget=1200)
-        for theme in light dark; do
-            theme_args=()
-            if [[ "$theme" == dark ]]; then theme_args+=(--force-dark-mode); fi
-            for viewport in 1120,900 390,844; do
-                while IFS='|' read -r page title; do
-                    stem="$capture/$page-$theme-${viewport/,/x}"
-                    timeout 20 "$browser" "${browser_args[@]}" "${theme_args[@]}" "--window-size=$viewport" \
-                        --dump-dom "--screenshot=$stem.png" "http://127.0.0.1:$port/$page.html" > "$temp/view.html"
-                    grep -q "data-theme=\"$theme\"" "$temp/view.html"
-                    grep -Fq "$title" "$temp/view.html"
-                    test -s "$stem.png"
-                done <<'SCREENS'
+    for _ in {1..50}; do
+        [[ ! -s "$temp/port" ]] || break
+        sleep .1
+    done
+    read -r port < "$temp/port"
+    browser_args=(--headless --no-sandbox --disable-dev-shm-usage --disable-background-networking
+        --no-proxy-server --no-first-run --disable-extensions --disable-gpu "--user-data-dir=$temp/profile"
+        --timeout=10000)
+    for theme in light dark; do
+        theme_args=()
+        if [[ "$theme" == dark ]]; then theme_args+=(--force-dark-mode); fi
+        for viewport in 1120,900 390,844; do
+            while IFS='|' read -r page title; do
+                stem="$capture/$page-$theme-${viewport/,/x}"
+                printf 'Render onboarding screen %s (%s, %s)\n' "$page" "$theme" "$viewport"
+                timeout 30 "$browser" "${browser_args[@]}" "${theme_args[@]}" "--window-size=$viewport" \
+                    --dump-dom "--screenshot=$stem.png" "http://127.0.0.1:$port/$page.html" < /dev/null > "$temp/view.html"
+                grep -q "data-theme=\"$theme\"" "$temp/view.html"
+                grep -Fq "$title" "$temp/view.html"
+                test -s "$stem.png"
+            done <<'SCREENS'
 code|id="wizard-title">Configurer PXE Tools</h1>
 account|id="wizard-title">Créer le compte d’administration</h1>
 network|id="wizard-title">Choisir l’usage du réseau</h1>
@@ -67,15 +69,15 @@ options|id="wizard-title">Options facultatives</h1>
 review|id="wizard-title">Vérifier la configuration</h1>
 overview|id="overview-first-steps">Premiers pas</h2>
 SCREENS
-            done
         done
-        timeout 20 "$browser" "${browser_args[@]}" --force-dark-mode --window-size=1120,900 \
-            --dump-dom "--screenshot=$capture/inventory-scroll-dark-1120x900.png" \
-            "http://127.0.0.1:$port/inventory-scroll.html" > "$temp/view.html"
-        grep -Fq 'data-header-scroll="pass"' "$temp/view.html"
-    )
-    rm -rf -- "$temp"
-}
+    done
+    printf '%s\n' 'Render scrolled inventory header (dark, 1120,900)'
+    timeout 30 "$browser" "${browser_args[@]}" --force-dark-mode --window-size=1120,900 \
+        --dump-dom "--screenshot=$capture/inventory-scroll-dark-1120x900.png" \
+        "http://127.0.0.1:$port/inventory-scroll.html" < /dev/null > "$temp/view.html"
+    grep -Fq 'data-header-scroll="pass"' "$temp/view.html"
+    test -s "$capture/inventory-scroll-dark-1120x900.png"
+)
 
 case "$variant" in
     apt)
