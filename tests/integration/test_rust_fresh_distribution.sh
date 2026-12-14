@@ -847,6 +847,7 @@ docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-gpgv' < tests/integr
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-proxmox-release.gpg' < docker/pxe-tools/keyrings/pxe-proxmox-release.gpg
 docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     set -euo pipefail
+    trap 'printf "Images PXE fixture failed near line %s\n" "$LINENO" >&2' ERR
     if [[ "$1" == apt ]]; then
         systemctl stop pxe-tools-worker.service
         http=/var/lib/pxe-tools-http
@@ -916,7 +917,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     queued_id=$(sqlite3 "$database" "SELECT id FROM os_images
       WHERE distro='debian' AND version_full='13.7.0' AND arch='amd64'")
     image_page=$("${client[@]}" "$route")
-    [[ "$image_page" == *'href="/settings/images/add"'* && "$image_page" != *'data-catalog-versions'* ]]
+    [[ "$image_page" == *'href="/settings/images/add"'* && "$image_page" != *'<table class="catalog-versions"'* ]]
     [[ "$image_page" == *"data-image-id=\"$queued_id\" data-state=\"pending\" data-image-group=\"downloads\""* ]]
     [[ "$("${client[@]}" "$route/add")" == *"data-catalog-entry=\"$entry\" data-catalog-state=\"pending\""* ]]
     test "$("${client[@]}" "${post[@]}" --data '' "$route/refresh")" = 303

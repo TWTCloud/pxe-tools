@@ -821,7 +821,7 @@ def verify_image_console(client, database, authorization, http_root):
     assert b'&lt;trixie&gt;' in page and b'1.0-console' not in page
     assert f'data-image-id="{image}" data-state="downloading"'.encode() in page
     assert b'<progress value="61" max="100"' in page
-    assert b'data-catalog-versions' not in page
+    assert b'<table class="catalog-versions"' not in page
     catalogue = action('/add')[2]
     assert b'data-catalog-refresh="pending"' in catalogue and 'Dans la file des tâches'.encode() in catalogue
     assert b'13.7.0 <small>Archive</small>' in catalogue and b'13.6.0' not in catalogue
