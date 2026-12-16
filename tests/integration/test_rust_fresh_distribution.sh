@@ -49,7 +49,7 @@ capture_onboarding() (
     docker cp "$container:/var/tmp/pxe-onboarding-pages/." "$temp/"
     mkdir "$temp/console-assets"
     docker exec "$container" cat /run/pxe-tools-rust-guided/cert.pem > "$temp/ca.pem"
-    for asset in style.css mona.woff2 mark.svg chevron.svg; do
+    for asset in style.css mona.woff2 mark.svg chevron.svg alpine.svg windows-11.png; do
         curl --noproxy '*' --cacert "$temp/ca.pem" -fsS --max-time 10 \
             "https://$address/console-assets/$asset" -o "$temp/console-assets/$asset"
     done
@@ -87,6 +87,9 @@ capture_onboarding() (
                 case "$page" in
                     welcome-*)
                         grep -Fq 'data-welcome-audit="pass"' "$temp/view.html"
+                        ;;
+                    images-library|windows-progress|windows-failure)
+                        grep -Fq 'data-images-audit="pass"' "$temp/view.html"
                         ;;
                     network|network-server|network-console|network-settings|assignment)
                         grep -Fq 'data-network-audit="pass"' "$temp/view.html"
@@ -949,8 +952,9 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     rm -- "$broken_iso"
 
     # Transfer telemetry is optional for historical tasks and a total can be absent.
-    transfer_job=$(sqlite3 "$database" "INSERT INTO init_jobs(job_type,status,progress_percent,message)
-        VALUES('media:prepare','running',40,'Téléchargement de l’ISO Windows') RETURNING id")
+    transfer_job=$(sqlite3 "$database" "INSERT INTO init_jobs(job_type,status,progress_percent,message,log)
+        VALUES('media:prepare','running',40,'Téléchargement de l’ISO Windows',
+            '14:05:01 UTC · Tâche ajoutée à la file' || char(10) || '14:05:02 UTC · Téléchargement de l’ISO Windows') RETURNING id")
     sqlite3 "$database" "INSERT INTO settings(key,value) VALUES ('windows_media_job_$transfer_job',
         '{\"kind\":\"windows-iso\",\"source\":\"Microsoft\",\"transfer\":{\"received\":1073741824,\"total\":4294967296}}')"
     transfer_page=$("${client[@]}" "$origin/jobs/$transfer_job?from=images")
@@ -964,7 +968,8 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     unknown_transfer=$("${client[@]}" "$origin/jobs/$transfer_job/poll")
     [[ "$unknown_transfer" == *'1,00 Gio reçus · total inconnu'*'aria-label="Téléchargement de l’ISO" max="100"></progress>'* ]]
     sqlite3 "$database" "UPDATE init_jobs SET status='failed',progress_percent=90,
-        message='Espace insuffisant pour extraire l’image Windows.' WHERE id=$transfer_job"
+        message='Espace insuffisant pour extraire l’image Windows.',
+        log=log || char(10) || '14:05:04 UTC · Échec · Espace insuffisant pour extraire l’image Windows.' WHERE id=$transfer_job"
     storage_failure=$("${client[@]}" "$origin/jobs/$transfer_job/poll")
     [[ "$storage_failure" == *'Voir le stockage PXE'* && "$storage_failure" != *'Vérifier ou remplacer le lien'* ]]
     if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then

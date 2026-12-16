@@ -1063,7 +1063,7 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 .media-transfer > div { color: var(--info-ink); flex-wrap: wrap; }
 .media-transfer progress:not([value]) { border: 1px dashed var(--control-border); background: transparent; }
 .media-transfer progress:not([value])::-webkit-progress-bar { background: transparent; }
-@container (max-width: 46rem) {
+@container (max-width: 41rem) {
   .windows-task-panel { grid-template-columns: minmax(0, 1fr); }
   .windows-task > .windows-journal-link { display: inline-flex; justify-self: start; }
 }
@@ -1712,6 +1712,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .image-card [data-image-details] > p { margin: var(--space-2) 0 0; }
 .image-card > [data-image-actions] { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
 .image-card > [data-image-actions]:empty { display: none; }
+.image-card[data-image-group="downloads"] > [data-image-actions] { margin-block-start: var(--space-3); }
 .image-row-options { position: relative; padding: 0; margin: 0; border: 0; }
 .image-row-options > summary { display: inline-flex; width: var(--control-height); padding: 0; justify-content: center; list-style: none; }
 .image-row-options > summary::before, .image-row-options > summary::-webkit-details-marker { display: none; }
@@ -1742,7 +1743,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .image-list--library [data-image-details] { grid-column: 1 / -1; padding-inline-start: calc(1.75rem + var(--space-2)); }
 .image-list--library [data-image-details]:empty { display: none; }
 .image-card[id] { scroll-margin-block-start: calc(var(--header-height) + var(--space-5)); }
-@container (max-width: 47rem) {
+@container (max-width: 43rem) {
   .image-list--library .image-column-head, .image-list--library :is(.image-arch, .image-size) { display: none; }
   .image-list--library .image-card { grid-template-columns: minmax(0, 1fr) auto; }
   .image-list--library .image-identity .record-meta { display: inline; }
