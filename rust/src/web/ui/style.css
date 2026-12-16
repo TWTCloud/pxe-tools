@@ -1057,7 +1057,7 @@ a.job-item[aria-current] { background: var(--blue-pale); }
   margin: 0;
 }
 .windows-task-panel .job-journal pre { min-block-size: 10rem; }
-.windows-journal-link { display: none; }
+.windows-task > .windows-journal-link { display: none; }
 #job-journal { min-width: 0; scroll-margin-block-start: calc(var(--header-height) + var(--space-5)); }
 .media-transfer { padding: var(--space-3); border-radius: var(--radius); background: var(--blue-pale); }
 .media-transfer > div { color: var(--info-ink); flex-wrap: wrap; }
@@ -1065,7 +1065,7 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 .media-transfer progress:not([value])::-webkit-progress-bar { background: transparent; }
 @container (max-width: 46rem) {
   .windows-task-panel { grid-template-columns: minmax(0, 1fr); }
-  .windows-journal-link { display: inline-flex; justify-self: start; }
+  .windows-task > .windows-journal-link { display: inline-flex; justify-self: start; }
 }
 .job-message { margin-block: var(--space-4); }
 .job-summary > .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -1224,6 +1224,7 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 .form-stack > :where(p, details, label) { margin: 0; }
 .field > :is(input, select, textarea) { width: 100%; min-width: 0; }
 .console-main > .page-links { align-items: center; gap: var(--space-2) var(--space-4); margin: 0 0 var(--space-5); }
+.console-main > .page-links:has(+ h1) { margin-block-end: var(--space-2); }
 .page-links a { display: inline-flex; align-items: center; min-height: 2rem; font-size: .9375rem; font-weight: 600; }
 .back-link {
   display: inline-flex;

@@ -686,7 +686,11 @@ pub(super) fn page_with_action(
     content: &str,
     action: Option<(&str, &str)>,
 ) -> Reply {
-    console(section, title, content, &CONSOLE_SCRIPT, action)
+    console(section, title, content, &CONSOLE_SCRIPT, action, None)
+}
+
+pub(super) fn page_with_back(section: ConsoleSection, title: &str, content: &str, back: (&str, &str)) -> Reply {
+    console(section, title, content, &CONSOLE_SCRIPT, None, Some(back))
 }
 
 pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
@@ -695,6 +699,7 @@ pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
         title,
         content,
         &DEBIAN_SCRIPT,
+        None,
         None,
     )
 }
@@ -735,6 +740,7 @@ fn console(
     content: &str,
     script: &PageScript,
     action: Option<(&str, &str)>,
+    back: Option<(&str, &str)>,
 ) -> Reply {
     let brand = brand();
     let (mask, notices, profile, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
@@ -830,6 +836,14 @@ fn console(
         icon(MENU),
         icon(CLOSE),
     );
+    if let Some((path, label)) = back {
+        layout.push_str(r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href=""#);
+        escape(&mut layout, path);
+        layout.push_str(r#"">"#);
+        layout.push_str(&icon(ARROW_LEFT));
+        escape(&mut layout, label);
+        layout.push_str("</a></nav>");
+    }
     if action.is_some() {
         layout.push_str(r#"<header class="console-page-heading">"#);
     }

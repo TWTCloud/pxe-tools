@@ -928,7 +928,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
       "$route/media?kind=windows-iso&source=server")" = 303
     windows_job=$(sqlite3 "$database" "SELECT MAX(id) FROM init_jobs WHERE job_type='media:prepare'")
     queued_windows=$("${client[@]}" "$origin/jobs/$windows_job")
-    [[ "$queued_windows" == *'Préparation de Windows'*'Toutes les tâches'*'ISO Windows'*'Tâche ajoutée à la file'* &&
+    [[ "$queued_windows" == *'Toutes les tâches'*'<h1>Préparation de Windows</h1>'*'ISO Windows'*'Tâche ajoutée à la file'* &&
        "$queued_windows" != *'<section class="job-list"'* ]]
     [[ "$queued_windows" == *'href="#job-journal"'*'class="windows-task-panel"'*'data-live-part="journal"'* ]]
     HTTP_ROOT="$http" /usr/lib/pxe-tools/pxe-tools-rust \

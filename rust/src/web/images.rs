@@ -621,10 +621,10 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8], account: &Acc
         }
     }
     tx.commit()?;
-    let destination = if matches!(route, Route::Refresh | Route::AutoRefresh) {
-        CATALOG
-    } else {
-        ROUTE
+    let destination = match route {
+        Route::Refresh | Route::AutoRefresh => CATALOG,
+        Route::List(_) | Route::Add | Route::Download(_) => TRANSFERS,
+        _ => ROUTE,
     };
     Ok(redirect(StatusCode::SEE_OTHER, destination))
 }
@@ -653,8 +653,7 @@ fn image_usage(db: &Connection, id: i64, account: &Account) -> Result<Reply, Err
     let Some((distro, version, arch)) = image else {
         return Ok(plain(StatusCode::NOT_FOUND, "Image introuvable\n"));
     };
-    let mut html = format!(r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="{ROUTE}#image-{id}">{}Images PXE</a></nav><div class="panel panel--form">"#,
-        icon(super::ui::ARROW_LEFT));
+    let mut html = String::from(r#"<div class="panel panel--form">"#);
     html.push_str("<p>");
     escape(
         &mut html,
@@ -696,7 +695,8 @@ fn image_usage(db: &Connection, id: i64, account: &Account) -> Result<Reply, Err
         }
     }
     html.push_str("</div>");
-    Ok(page(ConsoleSection::Images, "Utilisation de l’image", &html))
+    let back = format!("{ROUTE}#image-{id}");
+    Ok(super::ui::page_with_back(ConsoleSection::Images, "Utilisation de l’image", &html, (&back, "Images PXE")))
 }
 
 fn usage_link(html: &mut String, id: i64) -> std::fmt::Result {
@@ -958,17 +958,13 @@ fn list(
 }
 
 fn catalog_page(db: &Connection, account: &Account) -> Result<Reply, ErrorBox> {
-    let mut html = format!(
-        r#"<div class="panel-stack"><nav class="page-links" aria-label="Retour">
-<a class="back-link" href="{ROUTE}">{}Retour à mes images</a></nav>"#,
-        icon(super::ui::ARROW_LEFT),
-    );
+    let mut html = String::from(r#"<div class="panel-stack">"#);
     html.push_str(&catalog(db, account)?);
     if account.allows(Permission::ImagesEdit) {
         html.push_str(&refresh_settings(db)?);
     }
     html.push_str("</div>");
-    Ok(page(ConsoleSection::Images, "Ajouter des images", &html))
+    Ok(super::ui::page_with_back(ConsoleSection::Images, "Ajouter des images", &html, (ROUTE, "Mes images")))
 }
 
 fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result<Reply, ErrorBox> {

@@ -771,21 +771,23 @@ fn windows_task_page(
     job: &Job, log: &str, account: &Account, number: u32, filter: &str, from_images: bool,
 ) -> Result<Reply, ErrorBox> {
     let mut html = String::from(r#"<div class="panel-stack windows-task">"#);
-    if from_images && account.allows(Permission::ImagesRead) {
-        write!(html, r#"<nav class="page-links" aria-label="Retour">
-<a class="back-link" href="/settings/images?view=transfers">{}Transferts et préparation</a></nav>"#,
-            super::ui::icon(super::ui::ARROW_LEFT))?;
-    } else if account.allows(Permission::JobsRead) {
-        write!(html, r#"<nav class="page-links" aria-label="Retour">
-<a class="back-link" href="/jobs{}">{}Toutes les tâches</a></nav>"#,
-            list_query(number, filter), super::ui::icon(super::ui::ARROW_LEFT))?;
-    }
     html.push_str(r##"<a class="back-link windows-journal-link" href="#job-journal">Aller au journal</a><div class="windows-task-panel">"##);
     task_detail(&mut html, job, log, account)?;
     html.push_str("</div>");
     detail_links(&mut html, job, &list_query(number, filter), account)?;
     html.push_str("</div>");
-    Ok(page(ConsoleSection::Jobs, "Préparation de Windows", &html))
+    let back = if from_images && account.allows(Permission::ImagesRead) {
+        Some(("/settings/images?view=transfers".to_owned(), "Transferts et préparation"))
+    } else if account.allows(Permission::JobsRead) {
+        Some((format!("/jobs{}", list_query(number, filter).replace("&amp;", "&")), "Toutes les tâches"))
+    } else {
+        None
+    };
+    Ok(if let Some((path, label)) = back {
+        super::ui::page_with_back(ConsoleSection::Jobs, "Préparation de Windows", &html, (&path, label))
+    } else {
+        page(ConsoleSection::Jobs, "Préparation de Windows", &html)
+    })
 }
 
 fn detail_links(html: &mut String, job: &Job, query: &str, account: &Account) -> std::fmt::Result {
