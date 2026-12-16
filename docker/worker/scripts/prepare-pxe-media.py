@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from urllib.parse import urlencode, urljoin, urlsplit
 from zipfile import BadZipFile, ZipFile
 
@@ -112,7 +113,7 @@ def copy_bounded(source, destination, limit, report=None):
     return written
 
 
-def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_path=None):
+def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_path=None, transfer=None):
     for _ in range(6):
         parsed = urlsplit(url)
         if (len(url) > 4096 or parsed.scheme != "https" or not parsed.hostname
@@ -149,10 +150,26 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_pat
                         last = percent
                         progress(percent)
 
+            if transfer is not None:
+                report_phase = report
+                last_transfer = monotonic()
+                transfer(0, length)
+
+                def report(written):
+                    nonlocal last_transfer
+                    if report_phase is not None:
+                        report_phase(written)
+                    now = monotonic()
+                    if now - last_transfer >= 1:
+                        last_transfer = now
+                        transfer(written, length)
+
             with target.open("xb") as destination:
                 size = copy_bounded(response, destination, limit, report)
             if not size or length is not None and size != length:
                 raise MediaError("Le téléchargement du média est incomplet.")
+            if transfer is not None:
+                transfer(size, length)
             return target
     raise MediaError("La source HTTPS a fourni trop de redirections.")
 
@@ -390,7 +407,7 @@ def publish_winpe(archive, stage, cache, destination, bundle_sha):
     return f"Édition Windows {destination.name} prête dans la console."
 
 
-def prepare(request, root, progress, iso_storage=None, uploads=None):
+def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=None):
     kind, sha, profile = request["kind"], request["sha256"], request["profile"]
     if kind == "proxmox":
         media = directory(root, "media")
@@ -473,6 +490,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
                     source = download(
                         url, download_stage / "download", windows_netboot.MICROSOFT_ISO_HOSTS if official else hosts,
                         progress, validate_path=windows_netboot.microsoft_iso_path if official else None,
+                        transfer=transfer,
                     )
             else:
                 source = download(url, download_stage / "download", hosts)
@@ -531,6 +549,7 @@ if __name__ == "__main__":
             lambda percent: print(f"progress:{percent}", flush=True),
             Path(iso_storage) if iso_storage else None,
             Path(uploads) if uploads else None,
+            lambda received, total: print(f"transfer:{received}:{total or ''}", flush=True),
         ))
     except MediaError as error:
         print(error)

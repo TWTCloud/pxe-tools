@@ -21,6 +21,7 @@ use std::{fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/settings/images";
 pub(super) const CATALOG: &str = "/settings/images/add";
+const TRANSFERS: &str = "/settings/images?view=transfers";
 const STORAGE: &str = "/settings/images/storage";
 pub(super) const MAX_CATALOG_FORM: usize = 16 * 1024;
 const PAGE_SIZE: u64 = 100;
@@ -46,7 +47,7 @@ const INSTALLATION_MEDIA: [(&str, &str); 3] = [
 
 #[derive(Clone, Copy)]
 pub(super) enum Route {
-    List,
+    List(bool),
     Add,
     Media(Option<&'static str>, Option<WindowsSource>),
     RedHat,
@@ -55,7 +56,7 @@ pub(super) enum Route {
     RefreshStatus,
     AutoRefresh,
     PrepareService,
-    Status,
+    Status(bool),
     Storage,
     StorageBrowser,
     StorageCreate,
@@ -67,8 +68,10 @@ pub(super) enum Route {
 
 impl Route {
     pub(super) fn for_path(path: &str, query: &str) -> Option<Self> {
+        let transfers = || form_urlencoded::parse(query.as_bytes())
+            .any(|(name, value)| name == "view" && value == "transfers");
         Some(match path {
-            ROUTE => Self::List,
+            ROUTE => Self::List(transfers()),
             STORAGE => Self::Storage,
             "/settings/images/storage/browse" => Self::StorageBrowser,
             "/settings/images/storage/create" => Self::StorageCreate,
@@ -103,7 +106,7 @@ impl Route {
             "/settings/images/refresh-button" => Self::RefreshStatus,
             "/settings/images/auto-refresh" => Self::AutoRefresh,
             "/settings/images/prepare-service" => Self::PrepareService,
-            "/api/images-status" => Self::Status,
+            "/api/images-status" => Self::Status(transfers()),
             _ => {
                 let route = path.strip_prefix("/settings/images/")?;
                 let (id, operation) = route.split_once('/').unwrap_or((route, ""));
@@ -123,17 +126,17 @@ impl Route {
         match *method {
             Method::GET | Method::HEAD => matches!(
                 self,
-                Self::List
+                Self::List(_)
                     | Self::Add
                     | Self::Media(..)
                     | Self::RedHat
                     | Self::RefreshStatus
-                    | Self::Status
+                    | Self::Status(_)
                     | Self::Storage
                     | Self::StorageBrowser
                     | Self::ImageUsage(_)
             ),
-            Method::POST => !matches!(self, Self::RefreshStatus | Self::Status | Self::StorageBrowser | Self::ImageUsage(_)),
+            Method::POST => !matches!(self, Self::RefreshStatus | Self::Status(_) | Self::StorageBrowser | Self::ImageUsage(_)),
             Method::DELETE => matches!(self, Self::Delete(_)),
             _ => false,
         }
@@ -152,7 +155,7 @@ pub(super) fn serve(
 ) -> Reply {
     let can_edit = account.allows(Permission::ImagesEdit);
     let result = match (route, form) {
-        (Route::List, None) => list(db, number, account),
+        (Route::List(transfers), None) => list(db, number, account, transfers),
         (Route::Storage, None) => storage_page(db, None),
         (Route::Storage, Some(form)) => save_storage(path, form),
         (Route::StorageCreate, Some(form)) => create_storage(db, path, form),
@@ -164,7 +167,7 @@ pub(super) fn serve(
         (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
         (Route::RedHat, _) => Ok(plain(StatusCode::FORBIDDEN, "Accès refusé\n")),
         (Route::Add, None) => catalog_page(db, account),
-        (Route::Status, None) => managed_images(db, number, account)
+        (Route::Status(transfers), None) => managed_images(db, number, account, transfers)
             .map(|html| page(ConsoleSection::Images, "Images PXE", &html)),
         (Route::RefreshStatus, None) => {
             catalog_refresh_status(db).map(|html| page(ConsoleSection::Images, "Catalogue PXE", &html))
@@ -306,6 +309,7 @@ fn windows_media_form(
 <div class="field"><label for="upload-sha256">Empreinte officielle (facultative)</label>
 <input id="upload-sha256" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false"></div></details>
 <progress class="media-upload-progress" max="100" value="0" aria-label="Envoi du fichier" hidden></progress>
+<p data-media-upload-transfer class="record-meta" hidden></p>
 <p data-media-upload-status role="status" class="muted"></p>
 <div class="form-actions"><button type="submit" disabled>Envoyer et préparer</button></div>
 <noscript><p>L’envoi depuis cet ordinateur nécessite JavaScript.</p></noscript>
@@ -554,8 +558,9 @@ fn enqueue_media(path: &Path, request: media::Import) -> Result<Reply, ErrorBox>
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    let origin = if media::windows_kind(&request.kind) { "?from=images" } else { "" };
     let id = media::enqueue(&mut db, request)?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
+    Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}{origin}")))
 }
 
 fn update(route: Route, method: &Method, path: &Path, form: &[u8], account: &Account) -> Result<Reply, ErrorBox> {
@@ -596,7 +601,7 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8], account: &Acc
             }
             None
         }
-        Route::List | Route::Add => {
+        Route::List(_) | Route::Add => {
             if let Some(reply) = queue_form(&tx, input, account)? {
                 return Ok(reply);
             }
@@ -616,10 +621,10 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8], account: &Acc
         }
     }
     tx.commit()?;
-    let destination = if matches!(route, Route::Refresh | Route::AutoRefresh) {
-        CATALOG
-    } else {
-        ROUTE
+    let destination = match route {
+        Route::Refresh | Route::AutoRefresh => CATALOG,
+        Route::List(_) | Route::Add | Route::Download(_) => TRANSFERS,
+        _ => ROUTE,
     };
     Ok(redirect(StatusCode::SEE_OTHER, destination))
 }
@@ -648,7 +653,7 @@ fn image_usage(db: &Connection, id: i64, account: &Account) -> Result<Reply, Err
     let Some((distro, version, arch)) = image else {
         return Ok(plain(StatusCode::NOT_FOUND, "Image introuvable\n"));
     };
-    let mut html = String::from(r##"<div class="panel panel--form"><nav class="page-links"><a href="/settings/images#managed-images">Revenir aux images PXE</a></nav>"##);
+    let mut html = String::from(r#"<div class="panel panel--form">"#);
     html.push_str("<p>");
     escape(
         &mut html,
@@ -690,11 +695,12 @@ fn image_usage(db: &Connection, id: i64, account: &Account) -> Result<Reply, Err
         }
     }
     html.push_str("</div>");
-    Ok(page(ConsoleSection::Images, "Utilisation de l’image", &html))
+    let back = format!("{ROUTE}#image-{id}");
+    Ok(super::ui::page_with_back(ConsoleSection::Images, "Utilisation de l’image", &html, (&back, "Images PXE")))
 }
 
 fn usage_link(html: &mut String, id: i64) -> std::fmt::Result {
-    write!(html, r#"<a href="{ROUTE}/{id}/usage">Voir les usages</a>"#)
+    write!(html, r#"<a class="button button--quiet" href="{ROUTE}/{id}/usage">Voir les usages</a>"#)
 }
 
 fn image_blocked(reason: BlockReason, model_links: bool, plain_response: bool) -> Result<Reply, ErrorBox> {
@@ -940,40 +946,34 @@ fn list(
     db: &Connection,
     number: u32,
     account: &Account,
+    transfers: bool,
 ) -> Result<Reply, ErrorBox> {
-    let mut html = format!(
-        r#"<div class="panel-stack"><div class="image-heading-actions">
-<a class="button" href="{CATALOG}">Ajouter des images</a>"#
-    );
+    let mut html = String::from(r#"<div class="image-heading-actions">"#);
     if account.admin {
         write!(html, r#"<a class="button button--quiet" href="{STORAGE}">Stockage des ISO</a>"#)?;
     }
-    html.push_str("</div>");
-    html.push_str(&managed_images(db, number, account)?);
-    html.push_str("</div>");
+    write!(html, r#"<a class="button" href="{CATALOG}">Ajouter une image</a></div>"#)?;
+    html.push_str(&managed_images(db, number, account, transfers)?);
     Ok(page(ConsoleSection::Images, "Images PXE", &html))
 }
 
 fn catalog_page(db: &Connection, account: &Account) -> Result<Reply, ErrorBox> {
-    let mut html = format!(
-        r#"<div class="panel-stack"><nav class="page-links" aria-label="Retour">
-<a class="back-link" href="{ROUTE}">{}Retour à mes images</a></nav>"#,
-        icon(super::ui::ARROW_LEFT),
-    );
+    let mut html = String::from(r#"<div class="panel-stack">"#);
     html.push_str(&catalog(db, account)?);
     if account.allows(Permission::ImagesEdit) {
         html.push_str(&refresh_settings(db)?);
     }
     html.push_str("</div>");
-    Ok(page(ConsoleSection::Images, "Ajouter des images", &html))
+    Ok(super::ui::page_with_back(ConsoleSection::Images, "Ajouter des images", &html, (ROUTE, "Mes images")))
 }
 
 fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result<Reply, ErrorBox> {
     let configured = iso_storage::configured(db)?;
     let mut html = format!(
-        r#"<nav class="page-links"><a href="{ROUTE}">Images PXE</a></nav>
+        r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href="{ROUTE}">{}Images PXE</a></nav>
 <section class="panel panel--form"><dl class="wizard-summary">
 <dt>Fichiers de démarrage PXE</dt><dd><code>"#,
+        icon(super::ui::ARROW_LEFT),
     );
     escape(&mut html, &iso_storage::http_root().to_string_lossy());
     html.push_str("</code></dd>");
@@ -1245,22 +1245,34 @@ fn managed_images(
     db: &Connection,
     number: u32,
     account: &Account,
+    transfers: bool,
 ) -> Result<String, ErrorBox> {
     let can_edit = account.allows(Permission::ImagesEdit);
     let show_usages = can_read_usages(account);
     let mut downloads = String::new();
     let mut library = String::new();
     let mut service = String::new();
-    preparing_media(db, &mut downloads, account)?;
-    if number == 1 {
+    let active_transfers: i64 = db.query_row(
+        "SELECT (SELECT COUNT(*) FROM os_images WHERE status='downloading' OR (status='pending' AND enabled=1))
+              + (SELECT COUNT(*) FROM init_jobs WHERE status IN ('pending','running')
+                  AND (job_type IN (?1,?2) OR job_type LIKE 'image:delete:%'))",
+        [media::JOB, media::REDHAT_JOB],
+        |row| row.get(0),
+    )?;
+    if transfers && number == 1 {
+        preparing_media(db, &mut downloads, account)?;
+    }
+    if !transfers && number == 1 {
         windows_library(&mut library, account)?;
     }
-    let service_ready = crate::alpine::all_ready();
-    if service_ready
-        || setting(db, "pxe_enabled")? == "on"
-        || !setting(db, super::onboarding::DEFERRED_NETWORK)?.is_empty()
-    {
-        service_image(&mut service, db, can_edit, service_ready)?;
+    if !transfers {
+        let service_ready = crate::alpine::all_ready();
+        if service_ready
+            || setting(db, "pxe_enabled")? == "on"
+            || !setting(db, super::onboarding::DEFERRED_NETWORK)?.is_empty()
+        {
+            service_image(&mut service, db, can_edit, service_ready)?;
+        }
     }
     let mut query = db.prepare(
         "SELECT distro, COALESCE(NULLIF(version_full,''),version), arch, status, progress_percent,
@@ -1269,10 +1281,14 @@ fn managed_images(
                        AND status IN ('pending','running')), extract_method,
                 downloaded_at, size_bytes, updated_at
          FROM os_images
+         WHERE (status='downloaded' AND NOT EXISTS(
+             SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
+                 AND status IN ('pending','running')
+         ))=?1
          ORDER BY status IN ('pending','downloading','failed','error') DESC,
-                  distro,major DESC,version_full DESC,arch,id LIMIT ? OFFSET ?",
+                  distro,major DESC,version_full DESC,arch,id LIMIT ?2 OFFSET ?3",
     )?;
-    let mut rows = query.query([PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
+    let mut rows = query.query(rusqlite::params![!transfers, PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
     for _ in 0..PAGE_SIZE {
         let Some(row) = rows.next()? else { break };
         let distro: String = row.get(0)?;
@@ -1294,16 +1310,16 @@ fn managed_images(
             ("pending", true, _) => ("pending", "pending", "Téléchargement en attente"),
             ("downloading", _, _) => ("downloading", "downloading", "Téléchargement en cours"),
             ("downloaded", _, _) if assets_missing => ("failed", "failed", "Fichiers manquants"),
-            ("downloaded", true, _) => ("downloaded", "downloaded", "Téléchargée"),
-            ("downloaded", false, _) => ("disabled", "neutral", "Téléchargée · désactivée"),
+            ("downloaded", true, _) => ("downloaded", "downloaded", "Prête"),
+            ("downloaded", false, _) => ("disabled", "neutral", "Désactivée"),
             ("pending", false, _) => ("disabled", "neutral", "Téléchargement désactivé"),
             ("failed" | "error", _, _) => ("failed", "failed", "Échec du téléchargement"),
             _ => ("unavailable", "neutral", "Indisponible"),
         };
-        let (group, html) = if status == "downloaded" && !assets_missing && !deleting {
-            ("library", &mut library)
-        } else {
+        let (group, html) = if transfers {
             ("downloads", &mut downloads)
+        } else {
+            ("library", &mut library)
         };
         let title = format!("{} {version}", crate::deployment_model::label(&distro));
         write!(
@@ -1311,6 +1327,9 @@ fn managed_images(
             r#"<article class="image-card" id="image-{id}" data-image-id="{id}" data-state="{state}" data-image-group="{group}">"#,
         )?;
         image_header(html, &distro, &title, architecture(&arch), tone, status_label)?;
+        if !transfers {
+            library_columns(html, architecture(&arch), row.get(11)?);
+        }
         html.push_str(r#"<div data-image-details>"#);
         if state == "downloading" {
             let percent = row.get::<_, i64>(4)?.clamp(0, 100);
@@ -1321,8 +1340,7 @@ fn managed_images(
         }
         if status == "downloaded" && !deleting {
             let date: Option<String> = row.get(10)?;
-            let bytes: Option<i64> = row.get(11)?;
-            downloaded_image_metadata(html, date.as_deref(), bytes)?;
+            downloaded_image_date(html, date.as_deref());
             if matches!(distro.as_str(), "ubuntu" | "proxmox") {
                 let label = if crate::images::retained_iso_available(db, id).unwrap_or(false) {
                     "ISO d’installation conservée et disponible"
@@ -1352,13 +1370,14 @@ fn managed_images(
         html.push_str("</div>");
         let busy = matches!(state, "pending" | "downloading" | "deleting");
         html.push_str(r#"<div data-image-actions>"#);
-        if show_usages || (can_edit && !busy) {
-            html.push_str(r#"<details class="image-row-options"><summary>Actions</summary><div class="image-actions">"#);
-        }
         if show_usages {
             usage_link(html, id)?;
         }
         if can_edit && !busy {
+            let options = icon("M5 12h.01M12 12h.01M19 12h.01");
+            html.push_str(r#"<details class="image-row-options"><summary class="button button--quiet" aria-label="Plus d’actions pour "#);
+            escape(html, &title);
+            write!(html, r#"">{options}</summary><div class="image-actions">"#)?;
             let model_required = !crate::images::model_references(db, id)?.is_empty();
             let (next, label) = if enabled {
                 (0, "Désactiver")
@@ -1404,43 +1423,56 @@ fn managed_images(
 </footer></form></dialog>"##
                 )?;
             }
-        }
-        if show_usages || (can_edit && !busy) {
             html.push_str("</div></details>");
         }
         html.push_str("</div></article>");
     }
-    let mut html = String::from(r#"<div class="panel-stack" data-image-progress>"#);
-    if !downloads.is_empty() {
-        write!(html, r#"<section class="image-collection" aria-labelledby="image-downloads">
-<h2 id="image-downloads">Téléchargements</h2><div class="image-list">{downloads}</div></section>"#)?;
-    }
-    html.push_str(r#"<section class="image-collection" aria-labelledby="managed-images"><h2 id="managed-images">Images d’installation</h2>"#);
-    if library.is_empty() {
-        html.push_str(r#"<div class="panel table-empty image-empty"><strong>Aucune image d’installation téléchargée</strong>
-<p>Choisissez une version dans le catalogue pour l’ajouter à ce serveur.</p></div>"#);
+    let current = r#" aria-current="page""#;
+    let active = if active_transfers > 0 { " data-active-transfers" } else { "" };
+    let mut html = format!(r#"<div class="panel-stack" data-image-progress{active}>
+<nav class="image-tabs" aria-label="Vues des images">
+<a href="{ROUTE}"{}>Mes images</a><a href="{TRANSFERS}"{}>Transferts et préparation<span data-image-transfer-count{}>{active_transfers}</span></a></nav>"#,
+        if transfers { "" } else { current },
+        if transfers { current } else { "" },
+        if active_transfers > 0 { "" } else { " hidden" });
+    if transfers {
+        html.push_str(r#"<section class="image-collection" aria-labelledby="image-downloads"><h2 id="image-downloads">Transferts et préparations</h2>"#);
+        if downloads.is_empty() {
+            write!(html, r#"<div class="panel table-empty image-empty"><p>Aucun transfert ou média à préparer.</p><a href="{ROUTE}">Voir mes images</a></div>"#)?;
+        } else {
+            write!(html, r#"<div class="image-list">{downloads}</div>"#)?;
+        }
+        html.push_str("</section>");
     } else {
-        write!(html, r#"<div class="image-list">{library}</div>"#)?;
-    }
-    html.push_str("</section>");
-    if !service.is_empty() {
-        write!(html, r#"<section class="image-collection" aria-labelledby="service-image"><h2 id="service-image">Image de service</h2>
+        html.push_str(r#"<section class="image-collection" aria-labelledby="managed-images"><h2 id="managed-images">Images d’installation</h2>"#);
+        if library.is_empty() {
+            html.push_str(r#"<div class="panel table-empty image-empty"><strong>Aucune image d’installation téléchargée</strong>
+<p>Choisissez une version dans le catalogue pour l’ajouter à ce serveur.</p></div>"#);
+        } else {
+            write!(html, r#"<div class="image-list image-list--library"><div class="image-column-head" aria-hidden="true">
+<span>Média</span><span>Architecture</span><span>Taille</span><span>État</span><span>Actions</span></div>{library}</div>"#)?;
+        }
+        html.push_str("</section>");
+        if !service.is_empty() {
+            write!(html, r#"<section class="image-collection" aria-labelledby="service-image"><h2 id="service-image">Image de service</h2>
 <div class="image-list">{service}</div></section>"#)?;
+        }
     }
     let has_next = rows.next()?.is_some() && number < u32::MAX;
     if number > 1 || has_next {
+        let query = if transfers { "view=transfers&amp;" } else { "" };
         html.push_str(r#"<nav class="form-actions pagination" aria-label="Pages des images">"#);
         if number > 1 {
             write!(
                 html,
-                r#"<a class="button button--quiet" rel="prev" href="{ROUTE}?page={}">Précédente</a>"#,
+                r#"<a class="button button--quiet" rel="prev" href="{ROUTE}?{query}page={}">Précédente</a>"#,
                 number - 1
             )?;
         }
         if has_next {
             write!(
                 html,
-                r#"<a class="button button--quiet" rel="next" href="{ROUTE}?page={}">Suivante</a>"#,
+                r#"<a class="button button--quiet" rel="next" href="{ROUTE}?{query}page={}">Suivante</a>"#,
                 number + 1
             )?;
         }
@@ -1450,10 +1482,23 @@ fn managed_images(
     Ok(html)
 }
 
+fn library_columns(html: &mut String, arch: &str, bytes: Option<i64>) {
+    html.push_str(r#"<div class="image-arch">"#);
+    escape(html, arch);
+    html.push_str(r#"</div><div class="image-size">"#);
+    if let Some(size) = bytes.filter(|&size| size > 0) {
+        html.push_str(&format_bytes(size as u64, 1));
+    } else {
+        html.push_str("—");
+    }
+    html.push_str("</div>");
+}
+
 fn windows_library(html: &mut String, account: &Account) -> std::fmt::Result {
     for (index, (title, editions)) in super::winpe::image_library(&iso_storage::http_root()).into_iter().enumerate() {
         write!(html, r#"<article class="image-card" data-image-id="windows-{index}" data-state="downloaded" data-image-group="library">"#)?;
         image_header(html, "windows", title, "Intel / AMD 64 bits", "success", "Prête pour PXE")?;
+        library_columns(html, "Intel / AMD 64 bits", None);
         html.push_str(r#"<div data-image-details><p class="record-meta">"#);
         escape(html, &editions.join(" · "));
         html.push_str("</p></div><div data-image-actions>");
@@ -1467,7 +1512,7 @@ fn windows_library(html: &mut String, account: &Account) -> std::fmt::Result {
 
 fn preparing_media(db: &Connection, html: &mut String, account: &Account) -> Result<(), ErrorBox> {
     let mut statement = db.prepare(
-        "SELECT id, job_type, status, message FROM init_jobs
+        "SELECT id, job_type, status, message, progress_percent FROM init_jobs
          WHERE job_type IN (?1,?2) AND (status IN ('pending','running')
             OR (status='failed' AND id=(SELECT MAX(id) FROM init_jobs WHERE job_type=?1)))
          ORDER BY id DESC",
@@ -1500,51 +1545,41 @@ fn preparing_media(db: &Connection, html: &mut String, account: &Account) -> Res
             escape(html, &message);
             html.push_str("</p>");
         }
+        if let Some(windows) = &windows {
+            let phase: i64 = row.get(4)?;
+            if status == "running" && windows.source == WindowsSource::Microsoft && (15..=80).contains(&phase) {
+                super::jobs::transfer_progress(html, windows.transfer)?;
+            }
+        }
+        html.push_str(r#"</div><div data-image-actions>"#);
         if account.allows(Permission::Logs)
             || (account.allows(Permission::ImagesEdit) && (windows.is_some() || distribution == "rhel9")) {
-            write!(html, r#"<a href="/jobs/{id}">Suivre la préparation</a>"#)?;
+            let label = if status == "failed" { "Consulter l’échec" } else { "Voir la tâche" };
+            write!(html, r#"<a class="button button--quiet" href="/jobs/{id}?from=images">{label}</a>"#)?;
         }
         html.push_str("</div></article>");
     }
     Ok(())
 }
 
-fn downloaded_image_metadata(
-    html: &mut String,
-    date: Option<&str>,
-    bytes: Option<i64>,
-) -> std::fmt::Result {
-    let date = date.filter(|value| !value.trim().is_empty());
-    let bytes = bytes.filter(|value| *value > 0);
-    if date.is_none() && bytes.is_none() {
-        return Ok(());
-    }
-
-    html.push_str(r#"<p class="record-meta">"#);
-    if let Some(date) = date {
-        html.push_str("Téléchargée le ");
+fn downloaded_image_date(html: &mut String, date: Option<&str>) {
+    if let Some(date) = date.filter(|value| !value.trim().is_empty()) {
+        html.push_str(r#"<p class="record-meta">Téléchargée le "#);
         escape(html, date);
-        html.push_str(" UTC");
+        html.push_str(" UTC</p>");
     }
-    if let Some(bytes) = bytes {
-        if date.is_some() {
-            html.push_str(" · ");
-        }
-        let (divisor, unit) = match bytes {
-            n if n >= 1 << 30 => (1 << 30, "Gio"),
-            n if n >= 1 << 20 => (1 << 20, "Mio"),
-            n if n >= 1 << 10 => (1 << 10, "Kio"),
-            _ => (1, "octets"),
-        };
-        if divisor == 1 {
-            write!(html, "{bytes} {unit}")?;
-        } else {
-            let size = format!("{:.1}", bytes as f64 / divisor as f64).replace('.', ",");
-            write!(html, "{size} {unit}")?;
-        }
-    }
-    html.push_str("</p>");
-    Ok(())
+}
+
+pub(super) fn format_bytes(bytes: u64, decimals: usize) -> String {
+    let (divisor, unit) = match bytes {
+        n if n >= 1 << 30 => (1 << 30, "Gio"),
+        n if n >= 1 << 20 => (1 << 20, "Mio"),
+        n if n >= 1 << 10 => (1 << 10, "Kio"),
+        _ => return format!("{bytes} octets"),
+    };
+    let size = bytes as f64 / divisor as f64;
+    let size = format!("{size:.decimals$}").replace('.', ",");
+    format!("{size} {unit}")
 }
 
 fn service_image(html: &mut String, db: &Connection, can_edit: bool, ready: bool) -> Result<(), ErrorBox> {
@@ -2039,7 +2074,7 @@ mod tests {
             ).unwrap();
             let account = super::super::access::account(&db, name, false).unwrap().unwrap();
             let allowed = model_names || device_details;
-            let cards = managed_images(&db, 1, &account).unwrap();
+            let cards = managed_images(&db, 1, &account, true).unwrap();
             assert_eq!(cards.contains("/settings/images/1/usage"), allowed, "{name}");
             let reply = image_usage(&db, 1, &account).unwrap();
             let status = if allowed { StatusCode::OK } else { StatusCode::FORBIDDEN };
@@ -2063,19 +2098,20 @@ mod tests {
     #[test]
     fn downloaded_details_escape_values_and_use_binary_units() {
         let mut html = String::new();
-        downloaded_image_metadata(&mut html, Some("2026-12-03 <UTC>"), Some(1 << 30))
-            .unwrap();
-        assert!(html.contains("2026-12-03 &lt;UTC&gt; UTC · 1,0 Gio"));
+        downloaded_image_date(&mut html, Some("2026-12-03 <UTC>"));
+        library_columns(&mut html, "amd64", Some(1 << 30));
+        assert!(html.contains("2026-12-03 &lt;UTC&gt; UTC"));
+        assert!(html.contains(">1,0 Gio</div>"));
         assert!(!html.contains("<UTC>"));
     }
 
     #[test]
     fn downloaded_details_do_not_invent_unavailable_measurements() {
         let mut html = String::new();
-        downloaded_image_metadata(&mut html, Some(" "), Some(-1)).unwrap();
+        downloaded_image_date(&mut html, Some(" "));
         assert!(html.is_empty());
-        downloaded_image_metadata(&mut html, None, Some(512)).unwrap();
-        assert!(html.contains("512 octets"));
-        assert!(!html.contains("UTC"));
+        library_columns(&mut html, "amd64", Some(-1));
+        assert!(html.contains(r#"<div class="image-size">—</div>"#));
+        assert_eq!(format_bytes(512, 1), "512 octets");
     }
 }

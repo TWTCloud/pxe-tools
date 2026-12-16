@@ -110,7 +110,9 @@ impl View {
                     return fragment(&job, &log, account);
                 }
                 if job.windows.is_some() {
-                    return windows_task_page(&job, &log, account, number, filter(query));
+                    let from_images = form_urlencoded::parse(query.as_bytes())
+                        .any(|(key, value)| key == "from" && value == "images");
+                    return windows_task_page(&job, &log, account, number, filter(query), from_images);
                 }
                 if account.allows(Permission::JobsRead) {
                     return list(db, number, filter(query), account, ListContent::Page(Some((job, log))));
@@ -642,8 +644,8 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
             r#"<form method="post" action="/api/init-retry-job/{id}"><button>Relancer la tâche</button></form>"#
         )?;
     }
-    write!(html, r#"</section><div data-live-fragment="/jobs/{id}/poll" data-live-part="journal"{terminal}>"#)?;
-    journal(html, log, job.status == "failed", job.windows.is_some());
+    write!(html, r#"</section><div id="job-journal" tabindex="-1" data-live-fragment="/jobs/{id}/poll" data-live-part="journal"{terminal}>"#)?;
+    journal(html, log, job.status == "failed" || job.windows.is_some(), job.windows.is_some());
     html.push_str("</div>");
     Ok(())
 }
@@ -653,14 +655,8 @@ fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, a
     let progress = job.progress_percent;
     let ready = windows.kind == "winpe" || (windows.kind == "windows-iso"
         && job.message.as_deref().is_some_and(|text| text.starts_with("Média Windows x64")));
-    if job.status == "running" {
-        if remote && (16..=80).contains(&progress) {
-            let transfer = (progress - 15) * 100 / 65;
-            write!(html, r#"<div class="job-progress"><div><span>Transfert de l’ISO</span><strong>{transfer} %</strong></div>
-<progress aria-label="Téléchargement de l’ISO" max="100" value="{transfer}"></progress></div>"#)?;
-        } else if remote && progress == 15 {
-            html.push_str(r#"<div class="job-progress"><progress aria-label="Téléchargement de l’ISO"></progress></div>"#);
-        }
+    if job.status == "running" && remote && (15..=80).contains(&progress) {
+        transfer_progress(html, windows.transfer)?;
     }
     let transfer = match windows.source {
         media::WindowsSource::Computer => "Envoi du fichier",
@@ -699,14 +695,46 @@ fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, a
 <div class="form-actions"><a class="button" href="/settings/images/media?kind=winpe">Importer une archive WinPE</a></div>"#);
         }
     } else if job.status == "failed" && account.allows(Permission::ImagesEdit) {
-        let action = match windows.source {
-            media::WindowsSource::Computer => "Choisir de nouveau le fichier",
-            media::WindowsSource::Microsoft => "Vérifier ou remplacer le lien",
-            media::WindowsSource::Server => "Vérifier le fichier sur le serveur",
-        };
-        write!(html, r#"<div class="form-actions"><a class="button" href="/settings/images/media?kind={}&amp;source={}">{action}</a></div>"#,
-            windows.kind, windows.source.code())?;
+        if job.message.as_deref().is_some_and(|message| {
+            message.contains("espace insuffisant") || message.contains("Espace insuffisant")
+        }) {
+            if account.admin {
+                html.push_str(r#"<div class="form-actions"><a class="button button--quiet" href="/settings/images/storage">Voir le stockage PXE</a></div>"#);
+            }
+        } else {
+            let action = match windows.source {
+                media::WindowsSource::Computer => "Choisir de nouveau le fichier",
+                media::WindowsSource::Microsoft => "Vérifier ou remplacer le lien",
+                media::WindowsSource::Server => "Vérifier le fichier sur le serveur",
+            };
+            write!(html, r#"<div class="form-actions"><a class="button" href="/settings/images/media?kind={}&amp;source={}">{action}</a></div>"#,
+                windows.kind, windows.source.code())?;
+        }
     }
+    Ok(())
+}
+
+pub(super) fn transfer_progress(html: &mut String, transfer: Option<media::TransferProgress>) -> std::fmt::Result {
+    let percent = transfer.and_then(media::TransferProgress::percent);
+    html.push_str(r#"<div class="job-progress media-transfer"><div><span>"#);
+    match transfer {
+        Some(transfer) => {
+            write!(html, "{} reçus", super::images::format_bytes(transfer.received, 2))?;
+            if let Some(total) = transfer.total {
+                write!(html, " sur {}", super::images::format_bytes(total, 2))?;
+            } else {
+                html.push_str(" · total inconnu");
+            }
+        }
+        None => html.push_str("Téléchargement de l’ISO"),
+    }
+    html.push_str("</span>");
+    if let Some(percent) = percent {
+        write!(html, r#"<strong>{percent} %</strong></div><progress aria-label="Téléchargement de l’ISO" max="100" value="{percent}"></progress>"#)?;
+    } else {
+        html.push_str(r#"</div><progress aria-label="Téléchargement de l’ISO" max="100"></progress>"#);
+    }
+    html.push_str("</div>");
     Ok(())
 }
 
@@ -739,18 +767,27 @@ fn standalone(job: &Job, log: &str, account: &Account) -> Result<Reply, ErrorBox
     ))
 }
 
-fn windows_task_page(job: &Job, log: &str, account: &Account, number: u32, filter: &str) -> Result<Reply, ErrorBox> {
+fn windows_task_page(
+    job: &Job, log: &str, account: &Account, number: u32, filter: &str, from_images: bool,
+) -> Result<Reply, ErrorBox> {
     let mut html = String::from(r#"<div class="panel-stack windows-task">"#);
-    if account.allows(Permission::JobsRead) {
-        write!(html, r#"<nav class="page-links" aria-label="Retour">
-<a class="back-link" href="/jobs{}">{}Toutes les tâches</a></nav>"#,
-            list_query(number, filter), super::ui::icon(super::ui::ARROW_LEFT))?;
-    }
-    html.push_str(r#"<div class="panel windows-task-panel">"#);
+    html.push_str(r##"<a class="back-link windows-journal-link" href="#job-journal">Aller au journal</a><div class="windows-task-panel">"##);
     task_detail(&mut html, job, log, account)?;
+    html.push_str("</div>");
     detail_links(&mut html, job, &list_query(number, filter), account)?;
-    html.push_str("</div></div>");
-    Ok(page(ConsoleSection::Jobs, "Préparation de Windows", &html))
+    html.push_str("</div>");
+    let back = if from_images && account.allows(Permission::ImagesRead) {
+        Some(("/settings/images?view=transfers".to_owned(), "Transferts et préparation"))
+    } else if account.allows(Permission::JobsRead) {
+        Some((format!("/jobs{}", list_query(number, filter).replace("&amp;", "&")), "Toutes les tâches"))
+    } else {
+        None
+    };
+    Ok(if let Some((path, label)) = back {
+        super::ui::page_with_back(ConsoleSection::Jobs, "Préparation de Windows", &html, (&path, label))
+    } else {
+        page(ConsoleSection::Jobs, "Préparation de Windows", &html)
+    })
 }
 
 fn detail_links(html: &mut String, job: &Job, query: &str, account: &Account) -> std::fmt::Result {

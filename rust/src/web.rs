@@ -1213,7 +1213,7 @@ async fn dispatch(
                 Some(Bytes::new())
             } else {
                 let limit = match route {
-                    images::Route::List | images::Route::Add => images::MAX_CATALOG_FORM,
+                    images::Route::List(_) | images::Route::Add => images::MAX_CATALOG_FORM,
                     _ => 8192,
                 };
                 match read_form(&parts.headers, body, limit).await {

@@ -74,8 +74,15 @@ def extract(iso, expected, cache, *, listing=None):
     raw_size = matches[0].get('Size', '')
     if not raw_size.isascii() or not raw_size.isdecimal() or int(raw_size) <= 0:
         raise ImageFormatError("La taille de l’image d’installation contenue dans l’ISO est invalide.")
-    if int(raw_size) > shutil.disk_usage(cache).free:
-        raise ImageFormatError("Espace insuffisant pour extraire l’image Windows. Libérez de l’espace dans le stockage PXE.")
+    install_size = int(raw_size)
+    available = shutil.disk_usage(cache).free
+    if install_size > available:
+        required_gib = f"{install_size / 1024**3:.2f}".replace(".", ",")
+        available_gib = f"{available / 1024**3:.2f}".replace(".", ",")
+        raise ImageFormatError(
+            f"Espace insuffisant pour extraire l’image Windows. "
+            f"{required_gib} Gio nécessaires, {available_gib} Gio disponibles dans le stockage PXE."
+        )
     name = Path(entry).name.lower()
     with tempfile.TemporaryDirectory(prefix='.import-', dir=cache) as staging:
         staged = Path(staging)/name
@@ -85,7 +92,7 @@ def extract(iso, expected, cache, *, listing=None):
             )
         size = staged.stat().st_size
         with staged.open('rb') as stream:
-            if size != int(raw_size) or stream.read(8) != b'MSWIM\0\0\0':
+            if size != install_size or stream.read(8) != b'MSWIM\0\0\0':
                 raise ImageFormatError("Le fichier extrait de l’ISO n’est pas une image WIM ou ESD valide.")
         digest = fingerprint(staged)
         final = cache/digest/name

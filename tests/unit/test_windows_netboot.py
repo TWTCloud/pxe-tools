@@ -22,6 +22,11 @@ CACHE_SPEC = importlib.util.spec_from_file_location(
 )
 CACHE = importlib.util.module_from_spec(CACHE_SPEC)
 CACHE_SPEC.loader.exec_module(CACHE)
+MEDIA_SPEC = importlib.util.spec_from_file_location(
+    "prepare_pxe_media", ROOT / "docker/worker/scripts/prepare-pxe-media.py",
+)
+MEDIA = importlib.util.module_from_spec(MEDIA_SPEC)
+MEDIA_SPEC.loader.exec_module(MEDIA)
 
 WIM_XML = b"""<WIM>
 <IMAGE INDEX="1"><NAME>Windows 11 Famille</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Core</EDITIONID></WINDOWS></IMAGE>
@@ -174,6 +179,46 @@ class WindowsNetbootTest(unittest.TestCase):
         self.assertEqual(list_call.call_count, 2)
         self.assertIn('-tIso', extract_call.call_args.args[0])
         self.assertEqual(result['install_image'], 'install.esd')
+
+    def test_windows_download_reports_bytes_with_or_without_a_total(self):
+        class Response(BytesIO):
+            status = 200
+
+            def __init__(self, total):
+                super().__init__(b"fake ISO")
+                self.total = total
+
+            def getheader(self, name):
+                return self.total if name == "Content-Length" else None
+
+        class Connection:
+            def __init__(self, response):
+                self.response = response
+
+            def request(self, method, path):
+                self.request_line = (method, path)
+
+            def getresponse(self):
+                return self.response
+
+            def close(self):
+                self.response.close()
+
+        for announced in (None, "8"):
+            with self.subTest(announced=announced):
+                samples = []
+                source = self.stage / f"download-{announced}"
+                with (patch.object(MEDIA, "PublicHttpsConnection", return_value=Connection(Response(announced))),
+                      patch.object(MEDIA, "CHUNK", 4),
+                      patch.object(MEDIA, "monotonic", side_effect=[0, 1.2, 1.3])):
+                    MEDIA.download(
+                        "https://software.download.prss.microsoft.com/dbazure/fake.iso", source,
+                        {"software.download.prss.microsoft.com"},
+                        transfer=lambda count, total: samples.append((count, total)),
+                    )
+                total = int(announced) if announced else None
+                self.assertEqual(samples, [(0, total), (4, total), (8, total)])
+                self.assertEqual(source.read_bytes(), b"fake ISO")
 
 
 if __name__ == '__main__':

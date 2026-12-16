@@ -190,6 +190,37 @@ for page, step in {
     )
 
 
+images_check = """<script>
+window.addEventListener('load', () => {
+  const root = document.documentElement;
+  const desktop = matchMedia('(min-width: 1000px)').matches;
+  const library = document.querySelector('.image-list--library');
+  if (root.scrollWidth > root.clientWidth + 1) return;
+  if (library) {
+    const headings = library.querySelector('.image-column-head');
+    if (Boolean(headings.getClientRects().length) !== desktop
+        || [...document.querySelectorAll('.image-card img')].some(image => !image.naturalWidth)) return;
+  } else {
+    const summary = document.querySelector('.windows-task-panel .job-summary').getBoundingClientRect();
+    const journal = document.querySelector('#job-journal').getBoundingClientRect();
+    const shortcut = document.querySelector('.windows-journal-link');
+    if (desktop ? journal.left <= summary.right || Math.abs(journal.top - summary.top) > 1
+                : journal.top <= summary.bottom) return;
+    if (Boolean(shortcut.getClientRects().length) === desktop
+        || !document.querySelector('#job-journal pre').textContent.includes('UTC')) return;
+  }
+  root.dataset.imagesAudit = 'pass';
+});
+</script>"""
+
+for page in ("images-library", "windows-progress", "windows-failure"):
+    source = directory / f"{page}.html"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("</body>", images_check + "</body>"),
+        encoding="utf-8",
+    )
+
+
 class OnboardingCaptureHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/init/update-status":

@@ -49,7 +49,7 @@ capture_onboarding() (
     docker cp "$container:/var/tmp/pxe-onboarding-pages/." "$temp/"
     mkdir "$temp/console-assets"
     docker exec "$container" cat /run/pxe-tools-rust-guided/cert.pem > "$temp/ca.pem"
-    for asset in style.css mona.woff2 mark.svg chevron.svg; do
+    for asset in style.css mona.woff2 mark.svg chevron.svg alpine.svg windows-11.png; do
         curl --noproxy '*' --cacert "$temp/ca.pem" -fsS --max-time 10 \
             "https://$address/console-assets/$asset" -o "$temp/console-assets/$asset"
     done
@@ -88,6 +88,9 @@ capture_onboarding() (
                     welcome-*)
                         grep -Fq 'data-welcome-audit="pass"' "$temp/view.html"
                         ;;
+                    images-library|windows-progress|windows-failure)
+                        grep -Fq 'data-images-audit="pass"' "$temp/view.html"
+                        ;;
                     network|network-server|network-console|network-settings|assignment)
                         grep -Fq 'data-network-audit="pass"' "$temp/view.html"
                         palette=$(sed -n 's/.*data-network-palette="\([^"]*\)".*/\1/p' "$temp/view.html")
@@ -115,6 +118,11 @@ assignment|<h1>Installation Debian guidée</h1>
 options|id="wizard-title">Options facultatives</h1>
 review|id="wizard-title">Vérifier la configuration</h1>
 overview|id="overview-first-steps">Premiers pas</h2>
+images-library|<h1>Images PXE</h1>
+images-transfers|Transferts et préparations</h2>
+windows-source|class="panel panel--form windows-source-panel"
+windows-progress|<strong>25 %</strong>
+windows-failure|Espace insuffisant pour extraire l’image Windows.
 SCREENS
         done
     done
@@ -404,7 +412,8 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     capture_page inventory "$console"
     [[ "$console" == *"name=\"color-scheme\" content=\"light dark\""* ]]
-    [[ "$console" == *"data-sidebar-toggle"* && "$console" == *"aria-controls=\"desktop-navigation\""* ]]
+    [[ "$console" == *"<footer class=\"sidebar-footer\">"*"data-sidebar-toggle"*"</footer>"* ]]
+    [[ "$console" == *"<header class=\"masthead\">"*"mobile-toggle"*"<span class=\"masthead-label\">"* ]]
     [[ "$console" == *"class=\"profile-avatar\""* && "$console" == *"class=\"profile-appearance\""* ]]
     [[ "$console" == *"<dialog class=\"notification-panel\" id=\"notification-panel\""* ]]
     for theme in auto light dark; do
@@ -682,9 +691,6 @@ ANSIBLE_ONBOARDING
     docker cp tests/integration/fixtures/dhcp_client.py "$container:/var/tmp/pxe-dhcp-client.py"
     docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" \
         bash -s -- /var/tmp/pxe-dhcp-client.py < tests/integration/test_native_dhcp_server.sh
-    if [[ "$capture_views" == 1 ]]; then
-        capture_onboarding "$address"
-    fi
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
         set -euo pipefail
         systemctl stop pxe-tools-worker.service
@@ -845,9 +851,14 @@ printf 'HTTPS port trial, confirmation and restart passed (%s)\n' "$variant"
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-curl' < tests/integration/fixtures/catalog_curl.py
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-gpgv' < tests/integration/fixtures/proxmox_catalog_tool.py
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-proxmox-release.gpg' < docker/pxe-tools/keyrings/pxe-proxmox-release.gpg
-docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
+docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     set -euo pipefail
     trap 'printf "Images PXE fixture failed near line %s\n" "$LINENO" >&2' ERR
+    capture_page() {
+        if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+            printf '%s\n' "$2" > "/var/tmp/pxe-onboarding-pages/$1.html"
+        fi
+    }
     if [[ "$1" == apt ]]; then
         systemctl stop pxe-tools-worker.service
         http=/var/lib/pxe-tools-http
@@ -903,8 +914,9 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
     [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=computer"'*'source=server"'* &&
        "$windows_sources" != *'<input id="upload-file"'* ]]
+    capture_page windows-source "$windows_sources"
     windows_form=$("${client[@]}" "$route/media?kind=windows-iso&source=computer")
-    [[ "$windows_form" == *'type="file" accept=".iso"'* && "$windows_form" != *'DVD Red Hat'* ]]
+    [[ "$windows_form" == *'type="file" accept=".iso"'*'data-media-upload-transfer'* && "$windows_form" != *'DVD Red Hat'* ]]
     microsoft_form=$("${client[@]}" "$route/media?kind=windows-iso&source=microsoft")
     [[ "$microsoft_form" == *'Lien direct de l’ISO Windows x64'*'type="url"'* &&
        "$microsoft_form" != *'<input id="upload-file"'* ]]
@@ -927,8 +939,9 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
       "$route/media?kind=windows-iso&source=server")" = 303
     windows_job=$(sqlite3 "$database" "SELECT MAX(id) FROM init_jobs WHERE job_type='media:prepare'")
     queued_windows=$("${client[@]}" "$origin/jobs/$windows_job")
-    [[ "$queued_windows" == *'Préparation de Windows'*'Toutes les tâches'*'ISO Windows'*'Tâche ajoutée à la file'* &&
+    [[ "$queued_windows" == *'Toutes les tâches'*'<h1>Préparation de Windows</h1>'*'ISO Windows'*'Tâche ajoutée à la file'* &&
        "$queued_windows" != *'<section class="job-list"'* ]]
+    [[ "$queued_windows" == *'href="#job-journal"'*'class="windows-task-panel"'*'data-live-part="journal"'* ]]
     HTTP_ROOT="$http" /usr/lib/pxe-tools/pxe-tools-rust \
       --run-media-import "$database" "$windows_job" /opt/pxe-tools/scripts
     test "$(sqlite3 "$database" "SELECT status||':'||progress_percent FROM init_jobs WHERE id=$windows_job")" = failed:90
@@ -938,6 +951,33 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
         DELETE FROM settings WHERE key IN ('windows_media_job_$windows_job','media_import_request_$windows_job')"
     rm -- "$broken_iso"
 
+    # Transfer telemetry is optional for historical tasks and a total can be absent.
+    transfer_job=$(sqlite3 "$database" "INSERT INTO init_jobs(job_type,status,progress_percent,message,log)
+        VALUES('media:prepare','running',40,'Téléchargement de l’ISO Windows',
+            '14:05:01 UTC · Tâche ajoutée à la file' || char(10) || '14:05:02 UTC · Téléchargement de l’ISO Windows') RETURNING id")
+    sqlite3 "$database" "INSERT INTO settings(key,value) VALUES ('windows_media_job_$transfer_job',
+        '{\"kind\":\"windows-iso\",\"source\":\"Microsoft\",\"transfer\":{\"received\":1073741824,\"total\":4294967296}}')"
+    transfer_page=$("${client[@]}" "$origin/jobs/$transfer_job?from=images")
+    [[ "$transfer_page" == *'href="/settings/images?view=transfers"'*'1,00 Gio reçus sur 4,00 Gio'*'<strong>25 %</strong>'*'value="25"'* ]]
+    capture_page windows-progress "$transfer_page"
+    media_transfers=$("${client[@]}" "$route?view=transfers")
+    [[ "$media_transfers" == *'1,00 Gio reçus sur 4,00 Gio'*'href="/jobs/'"$transfer_job"'?from=images"'* && "$media_transfers" != *'id="managed-images"'* ]]
+    capture_page images-transfers "$media_transfers"
+    sqlite3 "$database" "UPDATE settings SET value=json_set(value,'$.transfer.total',NULL)
+        WHERE key='windows_media_job_$transfer_job'"
+    unknown_transfer=$("${client[@]}" "$origin/jobs/$transfer_job/poll")
+    [[ "$unknown_transfer" == *'1,00 Gio reçus · total inconnu'*'aria-label="Téléchargement de l’ISO" max="100"></progress>'* ]]
+    sqlite3 "$database" "UPDATE init_jobs SET status='failed',progress_percent=90,
+        message='Espace insuffisant pour extraire l’image Windows.',
+        log=log || char(10) || '14:05:04 UTC · Échec · Espace insuffisant pour extraire l’image Windows.' WHERE id=$transfer_job"
+    storage_failure=$("${client[@]}" "$origin/jobs/$transfer_job/poll")
+    [[ "$storage_failure" == *'Voir le stockage PXE'* && "$storage_failure" != *'Vérifier ou remplacer le lien'* ]]
+    if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+        capture_page windows-failure "$("${client[@]}" "$origin/jobs/$transfer_job?from=images")"
+    fi
+    sqlite3 "$database" "DELETE FROM init_jobs WHERE id=$transfer_job;
+        DELETE FROM settings WHERE key='windows_media_job_$transfer_job'"
+
     ready_windows="$http/media/windows/$windows_sha"
     install -d -m 0755 "$ready_windows"
     for file in install.wim boot.wim wimboot; do printf 'win' > "$ready_windows/$file"; done
@@ -946,7 +986,9 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
 "install_image":"install.wim","install_sha256":"$windows_sha","install_size":3,
 "boot_sha256":"$windows_sha","boot_size":3,"wimboot_size":3}
 WINDOWS_MEDIA
-    [[ "$("${client[@]}" "$route")" == *'ISO Windows x64'*'Prête pour PXE'*'Windows 11 Pro de recette'*'href="/presets/new/windows"'* ]]
+    library=$("${client[@]}" "$route")
+    [[ "$library" == *'ISO Windows x64'*'Prête pour PXE'*'Windows 11 Pro de recette'*'href="/presets/new/windows"'* ]]
+    capture_page images-library "$library"
     [[ "$("${client[@]}" "$origin/presets/new/windows")" == *'Windows 11 Pro de recette'* ]]
     rm -- "$ready_windows/"{media.json,install.wim,boot.wim,wimboot}
     rmdir -- "$ready_windows"
@@ -959,7 +1001,9 @@ WINDOWS_MEDIA
       WHERE distro='debian' AND version_full='13.7.0' AND arch='amd64'")
     image_page=$("${client[@]}" "$route")
     [[ "$image_page" == *'href="/settings/images/add"'* && "$image_page" != *'<table class="catalog-versions"'* ]]
-    [[ "$image_page" == *"data-image-id=\"$queued_id\" data-state=\"pending\" data-image-group=\"downloads\""* ]]
+    [[ "$image_page" == *'aria-current="page">Mes images'* && "$image_page" != *"data-image-id=\"$queued_id\""* ]]
+    transfers_page=$("${client[@]}" "$route?view=transfers")
+    [[ "$transfers_page" == *"data-image-id=\"$queued_id\" data-state=\"pending\" data-image-group=\"downloads\""* ]]
     [[ "$("${client[@]}" "$route/add")" == *"data-catalog-entry=\"$entry\" data-catalog-state=\"pending\""* ]]
     test "$("${client[@]}" "${post[@]}" --data '' "$route/refresh")" = 303
     pending=$("${client[@]}" "$route/refresh-button")
@@ -984,7 +1028,7 @@ WINDOWS_MEDIA
     rescue=$(sqlite3 "$database" "INSERT INTO os_images
       (distro,version,version_full,codename,major,arch,extract_method,enabled,status)
       VALUES ('debian','13.8.0','13.8.0','trixie',13,'amd64','direct',1,'downloading') RETURNING id")
-    in_progress=$("${client[@]}" "$origin/api/images-status")
+    in_progress=$("${client[@]}" "$origin/api/images-status?view=transfers")
     [[ "$in_progress" == *"data-image-id=\"$rescue\" data-state=\"downloading\" data-image-group=\"downloads\""* ]]
     catalogue_in_progress=$("${client[@]}" "$route/add")
     [[ "$catalogue_in_progress" == *'data-catalog-state="downloading"><span class="status-badge status-badge--active">Téléchargement en cours'* ]]
@@ -1052,6 +1096,9 @@ WINDOWS_MEDIA
     done
     printf 'Catalog tabs, refresh states and rescue protection passed (%s)\n' "$1"
 CATALOG_GUEST
+if [[ "$capture_views" == 1 ]]; then
+    capture_onboarding "$address:8444"
+fi
 bash tests/integration/test_rust_multinetwork.sh "$container" "$variant"
 printf 'Fresh Rust distribution ready for setup over HTTPS (%s)\n' "$variant"
 # Package qualification runs natively even on a runner which exposes KVM.
