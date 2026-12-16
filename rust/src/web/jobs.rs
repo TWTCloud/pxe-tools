@@ -415,7 +415,11 @@ fn list(
             list.push_str(r#"<div class="job-item">"#);
         }
         list.push_str(r#"<span class="job-item-title"><strong>"#);
-        escape(&mut list, windows.as_ref().map_or_else(|| title(&kind), media::WindowsJob::title));
+        let label = match &windows {
+            Some(windows) => windows.title(),
+            None => title(&kind),
+        };
+        escape(&mut list, label);
         write!(list, r#"</strong> <span class="operation-id">#{id}</span>"#)?;
         if let Some(message) = message.filter(|text| !text.trim().is_empty()) {
             list.push_str(r#"<span class="record-meta">"#);
@@ -639,6 +643,8 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
 fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, account: &Account) -> std::fmt::Result {
     let remote = windows.source == media::WindowsSource::Microsoft;
     let progress = job.progress_percent;
+    let ready = windows.kind == "winpe" || (windows.kind == "windows-iso"
+        && job.message.as_deref().is_some_and(|text| text.starts_with("Média Windows x64")));
     if job.status == "running" {
         if remote && (16..=80).contains(&progress) {
             let transfer = (progress - 15) * 100 / 65;
@@ -647,9 +653,36 @@ fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, a
         } else if remote && progress == 15 {
             html.push_str(r#"<div class="job-progress"><progress aria-label="Téléchargement de l’ISO"></progress></div>"#);
         }
-    } else if job.status == "success" {
-        let ready = windows.kind == "winpe" || (windows.kind == "windows-iso"
-            && job.message.as_deref().is_some_and(|text| text.starts_with("Média Windows x64")));
+    }
+    let transfer = match windows.source {
+        media::WindowsSource::Computer => "Envoi du fichier",
+        media::WindowsSource::Microsoft => "Téléchargement de l’ISO",
+        media::WindowsSource::Server => "Lecture du fichier sur le serveur",
+    };
+    let iso = windows.kind == "windows-iso";
+    let phases = [
+        (15, transfer),
+        (85, "Vérification de l’empreinte SHA-256"),
+        (90, if iso { "Extraction de l’image d’installation" } else { "Préparation du média Windows" }),
+        (95, "Préparation de WinPE et lecture des éditions"),
+        (98, "Vérification des fichiers de démarrage réseau"),
+        (100, if job.status == "success" && !ready { "Média enregistré" } else { "Image prête pour PXE" }),
+    ];
+    let visible = |stage| iso || !matches!(stage, 95 | 98);
+    let current = phases.iter().rfind(|(stage, _)| visible(*stage) && *stage <= progress);
+    html.push_str(r#"<ol class="job-preparation-stages" aria-label="Étapes de la préparation">"#);
+    for (stage, label) in phases.into_iter().filter(|(stage, _)| visible(*stage)) {
+        let state = match job.status.as_str() {
+            "success" => r#" data-stage="done""#,
+            "failed" if current.is_some_and(|(active, _)| *active == stage) => r#" data-stage="failed" aria-current="step""#,
+            _ if current.is_some_and(|(active, _)| *active == stage) => r#" data-stage="current" aria-current="step""#,
+            _ if stage < progress => r#" data-stage="done""#,
+            _ => "",
+        };
+        write!(html, "<li{state}>{label}</li>")?;
+    }
+    html.push_str("</ol>");
+    if job.status == "success" {
         if ready && account.allows(Permission::PresetsEdit) {
             html.push_str(r#"<div class="form-actions"><a class="button" href="/presets/new/windows">Créer un modèle Windows</a>
 <a href="/settings/images">Voir les images PXE</a></div>"#);

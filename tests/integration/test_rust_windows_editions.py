@@ -985,6 +985,8 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
             thread.join()
     iso = create_iso(inbox/'windows.iso', root/'windows-tree', {'sources/install.wim': image})
     assert 'SHA-256' in submit('windows-iso', 'windows.iso', 'a'*64, expected='failed', expected_progress=85)
+    malformed = create_iso(inbox/'windows-no-install.iso', root/'windows-no-install-tree', {'sources/boot.wim': image})
+    assert 'sources/install.wim' in submit('windows-iso', 'windows-no-install.iso', malformed, expected='failed', expected_progress=90)
     assert digest in submit('windows-iso', 'windows.iso', iso)
     assert digest in submit('windows-iso', 'missing.iso', iso)
     binaries = {name: name.encode() for name in ('wimboot','BCD','boot.sdi','boot.wim')}

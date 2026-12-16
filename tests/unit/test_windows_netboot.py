@@ -59,8 +59,14 @@ class WindowsNetbootTest(unittest.TestCase):
         path.write_bytes(LOADER)
         return path
 
-    def prepare(self):
-        return NETBOOT.prepare(self.iso, self.install, self.stage, self.location, self.download, sha, ValueError)
+    def prepare(self, loader=None):
+        def verify_before_publication():
+            self.assertFalse(self.location.exists())
+
+        return NETBOOT.prepare(
+            self.iso, self.install, self.stage, self.location, self.download, sha, ValueError,
+            loader or verify_before_publication,
+        )
 
     def test_multiple_editions_share_one_image(self):
         listing = f'Path = sources/boot.wim\nSize = {len(WIM)}\n\n'
@@ -82,6 +88,19 @@ class WindowsNetbootTest(unittest.TestCase):
               patch.object(NETBOOT.subprocess, 'run', side_effect=self.tool)):
             with self.assertRaisesRegex(ValueError, 'chargeur iPXE'):
                 self.prepare()
+        self.assertFalse(self.location.exists())
+
+    def test_loader_failure_keeps_the_iso_out_of_the_library(self):
+        listing = f'Path = sources/boot.wim\nSize = {len(WIM)}\n\n'
+
+        def unavailable_loader():
+            raise ValueError('Chargeur réseau indisponible')
+
+        with (patch.object(NETBOOT.subprocess, 'check_output', return_value=listing),
+              patch.object(NETBOOT.subprocess, 'run', side_effect=self.tool),
+              patch.object(NETBOOT, 'WIMBOOT_SHA256', hashlib.sha256(LOADER).hexdigest())):
+            with self.assertRaisesRegex(ValueError, 'Chargeur réseau indisponible'):
+                self.prepare(unavailable_loader)
         self.assertFalse(self.location.exists())
 
     def test_official_microsoft_paths_reject_non_iso_resources(self):

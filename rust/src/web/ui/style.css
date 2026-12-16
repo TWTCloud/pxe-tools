@@ -1025,6 +1025,11 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 .job-progress progress::-webkit-progress-bar { background: var(--progress-track); }
 .job-progress progress::-webkit-progress-value { background: var(--blue); }
 .job-progress progress::-moz-progress-bar { background: var(--blue); }
+.job-preparation-stages { display: grid; gap: .3rem; padding: 0; margin: var(--space-4) 0; list-style: none; }
+.job-preparation-stages li { padding: .42rem 0 .42rem .65rem; border-inline-start: 2px solid var(--line); color: var(--muted); }
+.job-preparation-stages li:is([data-stage="current"], [data-stage="done"]) { border-color: var(--link); color: var(--ink); }
+.job-preparation-stages li[aria-current] { font-weight: 700; }
+.job-preparation-stages li[data-stage="failed"] { border-color: var(--danger); color: var(--danger); }
 .job-message { margin-block: var(--space-4); }
 .job-network-result { margin-block-start: var(--space-4); }
 .job-network-result p { margin: 0 0 var(--space-2); }
