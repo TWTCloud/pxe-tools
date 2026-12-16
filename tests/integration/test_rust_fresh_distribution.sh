@@ -897,11 +897,17 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     for tab in windows proxmox rhel9; do
         [[ "$catalog" == *"role=\"tab\" id=\"catalog-tab-$tab\" aria-controls=\"catalog-panel-$tab\""* ]]
     done
-    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'href="/presets/new/windows"'*'id="catalog-panel-proxmox"'* ]]
+    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'id="catalog-panel-proxmox"'* ]]
     [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'value="9.3-1/amd64"'*'value="9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
     [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
-    windows_form=$("${client[@]}" "$route/media?kind=windows-iso")
+    windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
+    [[ "$windows_sources" == *'source=microsoft"'*'source=computer"'*'source=server"'* &&
+       "$windows_sources" != *'<input id="upload-file"'* ]]
+    windows_form=$("${client[@]}" "$route/media?kind=windows-iso&source=computer")
     [[ "$windows_form" == *'type="file" accept=".iso"'* && "$windows_form" != *'DVD Red Hat'* ]]
+    microsoft_form=$("${client[@]}" "$route/media?kind=windows-iso&source=microsoft")
+    [[ "$microsoft_form" == *'Lien direct de l’ISO Windows x64'*'type="url"'* &&
+       "$microsoft_form" != *'<input id="upload-file"'* ]]
     winpe_form=$("${client[@]}" "$route/media?kind=winpe")
     [[ "$winpe_form" == *'type="file" accept=".zip"'* && "$winpe_form" != *'name="source"'* ]]
     post=(-o /dev/null -w '%{http_code}' -H "Origin: $origin")

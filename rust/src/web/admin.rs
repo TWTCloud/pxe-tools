@@ -126,7 +126,7 @@ impl Action {
             | Self::PullPresets => PresetsEdit,
             Self::Jobs(Job::Retry(_)) => Admin,
             Self::Jobs(Job::Detail(_) | Job::Poll(_)) => Logs,
-            Self::Jobs(Job::List | Job::Status(_) | Job::Latest(_)) => JobsRead,
+            Self::Jobs(Job::List | Job::ListPoll | Job::Status(_) | Job::Latest(_)) => JobsRead,
             Self::Activity(Activity::ForceComplete(_) | Activity::CancelInstallation(_), _) => {
                 ActivityClose
             }
@@ -458,7 +458,7 @@ impl Console {
                     .permission(&method)
                     .is_some_and(|permission| !account.allows(permission))
                     && !(account.allows(Permission::ImagesEdit)
-                        && matches!(&action, Action::Jobs(view) if view.is_redhat_media(&db).unwrap_or(false)))
+                        && matches!(&action, Action::Jobs(view) if view.is_media_import(&db).unwrap_or(false)))
                 {
                     return Some(if path.starts_with("/api/") {
                         access::denied()
