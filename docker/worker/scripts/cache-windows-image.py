@@ -27,7 +27,21 @@ def fingerprint(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def extract(iso, expected, cache):
+def iso_listing(iso):
+    # Microsoft media can expose only a README in ISO 9660. The worker's
+    # temporary filenames have no extension, so 7-Zip needs the type explicitly.
+    command = ['7z', 'l', '-slt', '-ba', '-sccUTF-8']
+    try:
+        return '-tUdf', subprocess.check_output(
+            [*command, '-tUdf', iso], encoding='utf-8', stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        return '-tIso', subprocess.check_output(
+            [*command, '-tIso', iso], encoding='utf-8', stderr=subprocess.DEVNULL,
+        )
+
+
+def extract(iso, expected, cache, *, listing=None):
     if not SHA256.fullmatch(expected):
         raise ValueError('Invalid approved ISO digest')
     record = cache/f'iso-{expected}.json'
@@ -48,9 +62,9 @@ def extract(iso, expected, cache):
     if fingerprint(iso) != expected:
         raise ValueError('ISO differs from the approved digest')
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    listing = subprocess.check_output(['7z', 'l', '-slt', iso], text=True)
+    archive_type, paths = iso_listing(iso) if listing is None else listing
     matches = []
-    for block in listing.split('\n\n'):
+    for block in paths.split('\n\n'):
         fields = dict(line.split(' = ', 1) for line in block.splitlines() if ' = ' in line)
         if fields.get('Path', '').lower() in IMAGE_PATHS:
             matches.append(fields)
@@ -66,10 +80,12 @@ def extract(iso, expected, cache):
     with tempfile.TemporaryDirectory(prefix='.import-', dir=cache) as staging:
         staged = Path(staging)/name
         with staged.open('xb') as destination:
-            subprocess.run(['7z', 'x', '-so', iso, entry], stdout=destination, check=True)
+            subprocess.run(
+                ['7z', 'x', '-so', '-spd', archive_type, iso, entry], stdout=destination, check=True,
+            )
         size = staged.stat().st_size
         with staged.open('rb') as stream:
-            if stream.read(8) != b'MSWIM\0\0\0':
+            if size != int(raw_size) or stream.read(8) != b'MSWIM\0\0\0':
                 raise ImageFormatError("Le fichier extrait de l’ISO n’est pas une image WIM ou ESD valide.")
         digest = fingerprint(staged)
         final = cache/digest/name
