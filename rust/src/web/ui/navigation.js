@@ -99,7 +99,11 @@ if (location.hash === '#suppression-modele') {
   if (!form) return;
   const button = form.querySelector('button[type="submit"]');
   const status = form.querySelector('[data-media-upload-status]');
+  const transfer = form.querySelector('[data-media-upload-transfer]');
   const progress = form.querySelector('progress');
+  const formatter = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
+  const bytes = size => size >= 1024 ** 3 ? `${formatter.format(size / 1024 ** 3)} Gio`
+    : size >= 1024 ** 2 ? `${formatter.format(size / 1024 ** 2)} Mio` : `${formatter.format(size)} octets`;
   button.disabled = false;
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -114,11 +118,14 @@ if (location.hash === '#suppression-modele') {
     const finish = message => {
       status.textContent = message;
       progress.hidden = true;
+      transfer.hidden = true;
       button.disabled = false;
     };
     button.disabled = true;
     progress.value = 0;
     progress.hidden = false;
+    transfer.textContent = `0 octet sur ${bytes(file.size)} · 0 %`;
+    transfer.hidden = false;
     status.textContent = 'Envoi du fichier…';
     const upload = new XMLHttpRequest();
     upload.open('POST', url);
@@ -127,7 +134,12 @@ if (location.hash === '#suppression-modele') {
     upload.setRequestHeader(consoleRequestHeader, '1');
     upload.upload.addEventListener('progress', ({lengthComputable, loaded, total}) => {
       if (lengthComputable) {
-        progress.value = Math.floor(100 * loaded / total);
+        const percent = total ? Math.floor(100 * loaded / total) : 0;
+        progress.value = percent;
+        transfer.textContent = `${bytes(loaded)} sur ${bytes(total)} · ${percent} %`;
+      } else {
+        progress.removeAttribute('value');
+        transfer.textContent = `${bytes(loaded)} envoyés · total inconnu`;
       }
     });
     upload.upload.addEventListener('load', () => {
@@ -141,11 +153,12 @@ if (location.hash === '#suppression-modele') {
           const {job} = JSON.parse(upload.responseText);
           if (/^\/jobs\/[1-9][0-9]*$/.test(job)) {
             const link = document.createElement('a');
-            link.href = job;
+            link.href = `${job}?from=images`;
             link.textContent = 'Suivre la préparation';
             finish('Fichier envoyé. La préparation est en file d’attente.');
             status.append(' ', link);
             form.reset();
+            if (data.get('kind') === 'windows-iso') location.assign(link.href);
             return;
           }
         } catch { /* Report the unexpected response below. */ }
@@ -226,6 +239,7 @@ if (location.hash === '#suppression-modele') {
     toggle.title = text;
     toggle.setAttribute('aria-label', text);
     toggle.setAttribute('aria-expanded', String(!compact || peek));
+    toggle.querySelector('span').textContent = text;
   }
 
   apply();
@@ -983,7 +997,8 @@ if (location.hash === '#suppression-modele') {
 (() => {
   let section = document.querySelector('[data-image-progress]');
   const active = '[data-state="pending"], [data-state="preparing"], [data-state="downloading"], [data-state="deleting"]';
-  if (!section?.querySelector(active)) return;
+  const needsRefresh = () => section?.hasAttribute('data-active-transfers') || section?.querySelector(active);
+  if (!needsRefresh()) return;
 
   const url = new URL('/api/images-status', location.origin);
   url.search = location.search;
@@ -1000,13 +1015,18 @@ if (location.hash === '#suppression-modele') {
         const existing = [...section.querySelectorAll('[data-image-id]')];
         const layout = rows => rows.map(row => `${row.dataset.imageGroup}:${row.dataset.imageId}`).join();
         if (layout(rows) !== layout(existing)) {
-          if (section.contains(document.activeElement)) {
+          if (section.contains(document.activeElement) || section.querySelector('dialog[open],.image-row-options[open]')) {
             setTimeout(poll, 2500);
             return;
           }
           section.replaceWith(next);
           section = next;
         } else {
+          section.toggleAttribute('data-active-transfers', next.hasAttribute('data-active-transfers'));
+          const count = section.querySelector('[data-image-transfer-count]');
+          const nextCount = next.querySelector('[data-image-transfer-count]');
+          count.textContent = nextCount.textContent;
+          count.hidden = nextCount.hidden;
           for (const [index, row] of rows.entries()) {
             const current = existing[index];
             const stateChanged = current.dataset.state !== row.dataset.state;
@@ -1025,7 +1045,7 @@ if (location.hash === '#suppression-modele') {
             }
           }
         }
-        if (!section.querySelector(active)) return;
+        if (!needsRefresh()) return;
       }
     } catch {
       // Keep the last known progress visible during a temporary outage.
@@ -1035,6 +1055,20 @@ if (location.hash === '#suppression-modele') {
 
   setTimeout(poll, 1000);
 })();
+
+document.addEventListener('keydown', event => {
+  const menu = event.target.closest('.image-row-options[open]');
+  if (event.key === 'Escape' && menu && !document.querySelector('dialog[open]')) {
+    menu.open = false;
+    menu.querySelector('summary').focus();
+  }
+});
+
+document.addEventListener('click', event => {
+  for (const menu of document.querySelectorAll('.image-row-options[open]')) {
+    if (!menu.contains(event.target) && !document.querySelector('dialog[open]')) menu.open = false;
+  }
+});
 
 (() => {
   const catalog = document.getElementById('catalogue');

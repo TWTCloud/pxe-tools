@@ -76,6 +76,35 @@ pub fn windows_kind(value: &str) -> bool {
 pub(crate) struct WindowsJob {
     pub(crate) kind: String,
     pub(crate) source: WindowsSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) transfer: Option<TransferProgress>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub(crate) struct TransferProgress {
+    pub(crate) received: u64,
+    pub(crate) total: Option<u64>,
+}
+
+impl TransferProgress {
+    fn parse(value: &str) -> Option<Self> {
+        let (received, total) = value.split_once(':')?;
+        let received = received.parse::<u64>().ok()?;
+        let total = if total.is_empty() { None } else { Some(total.parse::<u64>().ok()?) };
+        (received <= 64 * 1024_u64.pow(3) && total.is_none_or(|size| {
+            size > 0 && received <= size && size <= 64 * 1024_u64.pow(3)
+        })).then_some(Self { received, total })
+    }
+
+    pub(crate) fn percent(self) -> Option<u64> {
+        self.total.filter(|&total| total > 0 && self.received <= total)
+            .map(|total| ((u128::from(self.received) * 100) / u128::from(total)) as u64)
+    }
+}
+
+enum PreparationUpdate<'a> {
+    Phase(u8, &'a str),
+    Transfer(TransferProgress),
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,6 +143,7 @@ impl WindowsJob {
             } else {
                 WindowsSource::Server
             },
+            transfer: None,
         })
     }
 
@@ -124,6 +154,15 @@ impl WindowsJob {
         }
         let old_request = setting(db, &request_key(id))?;
         Ok(serde_json::from_str::<Import>(&old_request).ok().as_ref().and_then(Self::from_request))
+    }
+
+    fn store(&self, db: &Connection, id: i64) -> Result<(), ErrorBox> {
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![format!("windows_media_job_{id}"), serde_json::to_string(self)?],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn title(&self) -> &'static str {
@@ -286,10 +325,7 @@ pub fn enqueue(db: &mut Connection, mut request: Import) -> Result<i64, ErrorBox
         params![request_key(id), serde_json::to_string(&request)?],
     )?;
     if let Some(display) = display {
-        tx.execute(
-            "INSERT INTO settings(key,value) VALUES(?1,?2)",
-            params![format!("windows_media_job_{id}"), serde_json::to_string(&display)?],
-        )?;
+        display.store(&tx, id)?;
     }
     tx.commit()?;
     Ok(id)
@@ -321,6 +357,11 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     let redhat = job == REDHAT_JOB;
     let request = setting(&tx, &key)?;
     let configured = crate::iso_storage::configured(&tx)?;
+    let mut display = if redhat { None } else { WindowsJob::load(&tx, id)? };
+    if let Some(display) = display.as_mut().filter(|display| display.transfer.is_some()) {
+        display.transfer = None;
+        display.store(&tx, id)?;
+    }
     if redhat {
         // A new request is required if the job fails or the worker is interrupted.
         tx.execute("DELETE FROM settings WHERE key=?1", [&key])?;
@@ -333,14 +374,26 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
             redhat,
             storage,
             &upload_dir(database),
-            |percent, message| {
-                let _ = db.execute(
-                "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP,
-                 log=COALESCE(log,'') || CASE WHEN message IS NOT ?3 THEN
-                     strftime('%H:%M:%S','now') || ' UTC · ' || ?3 || char(10) ELSE '' END
-                 WHERE id=?1 AND status='running' AND progress_percent<?2",
-                params![id, percent, message],
-            );
+            |update| match update {
+                PreparationUpdate::Phase(percent, message) => {
+                    let _ = db.execute(
+                        "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP,
+                         log=COALESCE(log,'') || CASE WHEN message IS NOT ?3 THEN
+                             strftime('%H:%M:%S','now') || ' UTC · ' || ?3 || char(10) ELSE '' END
+                         WHERE id=?1 AND status='running' AND progress_percent<?2",
+                        params![id, percent, message],
+                    );
+                }
+                PreparationUpdate::Transfer(transfer) => {
+                    if let Some(display) = display.as_mut() {
+                        display.transfer = Some(transfer);
+                        let _ = display.store(&db, id);
+                        let _ = db.execute(
+                            "UPDATE init_jobs SET updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
+                            [id],
+                        );
+                    }
+                }
             },
         ),
         Err(_) => Err("Le répertoire de stockage des ISO est indisponible.".to_owned()),
@@ -372,7 +425,7 @@ fn prepare(
     redhat: bool,
     storage: Option<&Path>,
     uploads: &Path,
-    mut progress: impl FnMut(u8, &str),
+    mut progress: impl FnMut(PreparationUpdate<'_>),
 ) -> Result<String, String> {
     let invalid = || "Source média indisponible ou non autorisée.".to_owned();
     let mut request: Import = serde_json::from_str(raw).map_err(|_| invalid())?;
@@ -422,6 +475,14 @@ fn prepare(
     let mut summary = None;
     for line in reader.lines() {
         let Ok(line) = line else { break };
+        if let Some(transfer) = line.strip_prefix("transfer:") {
+            if request.kind == "windows-iso" && request.remote {
+                if let Some(transfer) = TransferProgress::parse(transfer) {
+                    progress(PreparationUpdate::Transfer(transfer));
+                }
+            }
+            continue;
+        }
         if let Some(pct) = line.strip_prefix("progress:").and_then(|value| value.parse().ok()) {
             let message = match request.kind.as_str() {
                 "proxmox" => proxmox_progress(pct),
@@ -430,7 +491,7 @@ fn prepare(
                 _ => None,
             };
             if let Some(message) = message {
-                progress(pct, message);
+                progress(PreparationUpdate::Phase(pct, message));
                 continue;
             }
         }

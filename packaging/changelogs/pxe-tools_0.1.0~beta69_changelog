@@ -1,0 +1,10 @@
+pxe-tools (0.1.0~beta69) stable; urgency=medium
+
+  * Placer le repli du menu dans le panneau latéral et afficher la rubrique
+    courante dans l’en-tête.
+  * Séparer les images d’installation des transferts et aligner les actions
+    de la bibliothèque.
+  * Afficher la progression des imports Windows en octets, avec le journal
+    à droite sur ordinateur et un accès direct sur mobile.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 16 Dec 2026 20:21:01 +0100

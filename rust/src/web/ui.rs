@@ -427,12 +427,20 @@ const NAVIGATION: [(&str, &[NavLink]); 2] = [
     ),
     (
         "Configuration",
-        &[(
-            "/presets",
-            "Modèles d’installation",
-            ConsoleSection::Presets,
-            "M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8",
-        )],
+        &[
+            (
+                super::images::ROUTE,
+                "Images PXE",
+                ConsoleSection::Images,
+                "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
+            ),
+            (
+                "/presets",
+                "Modèles d’installation",
+                ConsoleSection::Presets,
+                "M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8",
+            ),
+        ],
     ),
 ];
 
@@ -448,7 +456,6 @@ const SETTINGS_LINKS: &[(&str, &str, ConsoleSection)] = &[
         "Démarrage iPXE",
         ConsoleSection::Ipxe,
     ),
-    (super::images::ROUTE, "Images PXE", ConsoleSection::Images),
     (
         super::ansible_settings::ROUTE,
         "Module Ansible",
@@ -799,21 +806,22 @@ fn console(
         }
         navigation.push_str("</div></details>");
     }
-    let footer = if profile.is_empty() {
-        String::new()
-    } else {
-        format!(r#"<footer class="sidebar-footer">{profile}</footer>"#)
-    };
+    let section_title = NAVIGATION
+        .iter()
+        .flat_map(|(_, links)| links.iter())
+        .map(|&(_, name, item, _)| (name, item))
+        .chain(SETTINGS_LINKS.iter().map(|&(_, name, item)| (name, item)))
+        .find_map(|(name, item)| (item == section).then_some(name))
+        .unwrap_or("PXE Tools");
     let mut layout = format!(
         r##"<a class="skip-link" href="#main">Aller au contenu</a>
 <div class="workspace"><aside class="sidebar" data-sidebar>
 <a class="brand-link" href="{home}" aria-label="PXE Tools">{brand}</a>
 <nav class="rail" id="desktop-navigation" aria-label="Navigation principale">{navigation}</nav>
-{footer}
+<footer class="sidebar-footer">{profile}<button type="button" class="button button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}<span>Replier le panneau</span></button></footer>
 </aside><div class="console-body">
-<header class="masthead"><a class="brand-link" href="{home}">{brand}</a>
-<span class="masthead-label">Console d’administration</span>
-<div class="masthead-actions"><button type="button" class="button button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}</button>{notices}<button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button></div></header>
+<header class="masthead"><button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button>
+<span class="masthead-label">{section_title}</span><div class="masthead-actions">{notices}</div></header>
 <dialog id="mobile-navigation" class="mobile-drawer" aria-label="Navigation PXE Tools">
 <div class="drawer-body"><div class="drawer-header"><a class="brand-link" href="{home}">{brand}</a><form method="dialog"><button type="submit" class="button button--quiet drawer-close" aria-label="Fermer le menu" autofocus>{}</button></form></div>
 <nav class="rail" aria-label="Navigation principale">{navigation}</nav>{drawer_profile}</div></dialog>
