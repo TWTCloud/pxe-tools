@@ -404,8 +404,8 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     console=$("${dns_client[@]}" -f --cookie "$fixture/session" "$dns_origin/admin/inventaire")
     capture_page inventory "$console"
     [[ "$console" == *"name=\"color-scheme\" content=\"light dark\""* ]]
-    [[ "$console" == *'<footer class="sidebar-footer">'*'data-sidebar-toggle'*'</footer>'* ]]
-    [[ "$console" == *'<header class="masthead">'*'mobile-toggle'*'<span class="masthead-label">'* ]]
+    [[ "$console" == *"<footer class=\"sidebar-footer\">"*"data-sidebar-toggle"*"</footer>"* ]]
+    [[ "$console" == *"<header class=\"masthead\">"*"mobile-toggle"*"<span class=\"masthead-label\">"* ]]
     [[ "$console" == *"class=\"profile-avatar\""* && "$console" == *"class=\"profile-appearance\""* ]]
     [[ "$console" == *"<dialog class=\"notification-panel\" id=\"notification-panel\""* ]]
     for theme in auto light dark; do
