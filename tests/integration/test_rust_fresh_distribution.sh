@@ -897,11 +897,17 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     for tab in windows proxmox rhel9; do
         [[ "$catalog" == *"role=\"tab\" id=\"catalog-tab-$tab\" aria-controls=\"catalog-panel-$tab\""* ]]
     done
-    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'href="/presets/new/windows"'*'id="catalog-panel-proxmox"'* ]]
+    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'id="catalog-panel-proxmox"'* ]]
     [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'value="9.3-1/amd64"'*'value="9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
     [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
-    windows_form=$("${client[@]}" "$route/media?kind=windows-iso")
+    windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
+    [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=computer"'*'source=server"'* &&
+       "$windows_sources" != *'<input id="upload-file"'* ]]
+    windows_form=$("${client[@]}" "$route/media?kind=windows-iso&source=computer")
     [[ "$windows_form" == *'type="file" accept=".iso"'* && "$windows_form" != *'DVD Red Hat'* ]]
+    microsoft_form=$("${client[@]}" "$route/media?kind=windows-iso&source=microsoft")
+    [[ "$microsoft_form" == *'Lien direct de l’ISO Windows x64'*'type="url"'* &&
+       "$microsoft_form" != *'<input id="upload-file"'* ]]
     winpe_form=$("${client[@]}" "$route/media?kind=winpe")
     [[ "$winpe_form" == *'type="file" accept=".zip"'* && "$winpe_form" != *'name="source"'* ]]
     post=(-o /dev/null -w '%{http_code}' -H "Origin: $origin")
@@ -910,6 +916,41 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
         -H 'Content-Type: application/octet-stream' --data-binary 'wrong checksum' "$upload")
     test "$status" = 422
     test -z "$(find "$(dirname "$database")/media-uploads" -type f -print -quit)"
+
+    # This file has a verified digest, but its format is intentionally invalid.
+    # The worker must identify the failed stage and retain a safe diagnostic.
+    install -d -m 0700 "$http/media/inbox"
+    broken_iso="$http/media/inbox/windows-fixture.iso"
+    printf 'synthetic data, no ISO filesystem\n' > "$broken_iso"
+    windows_sha=$(sha256sum "$broken_iso" | cut -d ' ' -f 1)
+    test "$("${client[@]}" "${post[@]}" --data "kind=windows-iso&source=windows-fixture.iso&sha256=$windows_sha" \
+      "$route/media?kind=windows-iso&source=server")" = 303
+    windows_job=$(sqlite3 "$database" "SELECT MAX(id) FROM init_jobs WHERE job_type='media:prepare'")
+    queued_windows=$("${client[@]}" "$origin/jobs/$windows_job")
+    [[ "$queued_windows" == *'Préparation de Windows'*'Toutes les tâches'*'ISO Windows'*'Tâche ajoutée à la file'* &&
+       "$queued_windows" != *'<section class="job-list"'* ]]
+    HTTP_ROOT="$http" /usr/lib/pxe-tools/pxe-tools-rust \
+      --run-media-import "$database" "$windows_job" /opt/pxe-tools/scripts
+    test "$(sqlite3 "$database" "SELECT status||':'||progress_percent FROM init_jobs WHERE id=$windows_job")" = failed:90
+    failed_windows=$("${client[@]}" "$origin/jobs/$windows_job/poll")
+    [[ "$failed_windows" == *'Extraction de l’ISO Windows'*'data-stage="failed"'*'Journal de la préparation'*'Échec · Extraction de l’ISO Windows'* ]]
+    sqlite3 "$database" "DELETE FROM init_jobs WHERE id=$windows_job;
+        DELETE FROM settings WHERE key IN ('windows_media_job_$windows_job','media_import_request_$windows_job')"
+    rm -- "$broken_iso"
+
+    ready_windows="$http/media/windows/$windows_sha"
+    install -d -m 0755 "$ready_windows"
+    for file in install.wim boot.wim wimboot; do printf 'win' > "$ready_windows/$file"; done
+    cat > "$ready_windows/media.json" <<WINDOWS_MEDIA
+{"iso_sha256":"$windows_sha","arch":"amd64","editions":[{"index":1,"id":"Professional","label":"Windows 11 Pro de recette"}],
+"install_image":"install.wim","install_sha256":"$windows_sha","install_size":3,
+"boot_sha256":"$windows_sha","boot_size":3,"wimboot_size":3}
+WINDOWS_MEDIA
+    [[ "$("${client[@]}" "$route")" == *'ISO Windows x64'*'Prête pour PXE'*'Windows 11 Pro de recette'*'href="/presets/new/windows"'* ]]
+    [[ "$("${client[@]}" "$origin/presets/new/windows")" == *'Windows 11 Pro de recette'* ]]
+    rm -- "$ready_windows/"{media.json,install.wim,boot.wim,wimboot}
+    rmdir -- "$ready_windows"
+
     test "$("${client[@]}" "${post[@]}" --data "image=$entry" "$route/add")" = 303
     queued=$(sqlite3 "$database" "SELECT extract_method||'|'||iso_url||'|'||status
       FROM os_images WHERE distro='debian' AND version_full='13.7.0' AND arch='amd64'")

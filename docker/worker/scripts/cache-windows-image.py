@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -14,6 +15,9 @@ import tempfile
 
 IMAGE_PATHS = {'sources/install.wim', 'sources/install.esd'}
 SHA256 = re.compile(r'[0-9a-f]{64}')
+
+class ImageFormatError(ValueError):
+    """A fixed diagnostic safe for the console."""
 
 
 def fingerprint(path):
@@ -45,13 +49,19 @@ def extract(iso, expected, cache):
         raise ValueError('ISO differs from the approved digest')
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     listing = subprocess.check_output(['7z', 'l', '-slt', iso], text=True)
-    matches = [
-        line.removeprefix('Path = ') for line in listing.splitlines()
-        if line.startswith('Path = ') and line.removeprefix('Path = ').lower() in IMAGE_PATHS
-    ]
+    matches = []
+    for block in listing.split('\n\n'):
+        fields = dict(line.split(' = ', 1) for line in block.splitlines() if ' = ' in line)
+        if fields.get('Path', '').lower() in IMAGE_PATHS:
+            matches.append(fields)
     if len(matches) != 1:
-        raise ValueError('Expected exactly one install.wim or install.esd in the ISO')
-    entry = matches[0]
+        raise ImageFormatError("L’ISO doit contenir un seul fichier sources/install.wim ou sources/install.esd.")
+    entry = matches[0]['Path']
+    raw_size = matches[0].get('Size', '')
+    if not raw_size.isascii() or not raw_size.isdecimal() or int(raw_size) <= 0:
+        raise ImageFormatError("La taille de l’image d’installation contenue dans l’ISO est invalide.")
+    if int(raw_size) > shutil.disk_usage(cache).free:
+        raise ImageFormatError("Espace insuffisant pour extraire l’image Windows. Libérez de l’espace dans le stockage PXE.")
     name = Path(entry).name.lower()
     with tempfile.TemporaryDirectory(prefix='.import-', dir=cache) as staging:
         staged = Path(staging)/name
@@ -60,7 +70,7 @@ def extract(iso, expected, cache):
         size = staged.stat().st_size
         with staged.open('rb') as stream:
             if stream.read(8) != b'MSWIM\0\0\0':
-                raise ValueError('The extracted installation image is not a WIM or ESD file')
+                raise ImageFormatError("Le fichier extrait de l’ISO n’est pas une image WIM ou ESD valide.")
         digest = fingerprint(staged)
         final = cache/digest/name
         final.parent.mkdir(mode=0o700, exist_ok=True)

@@ -197,7 +197,7 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
-        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets/new/windows"'),
+        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/settings/images"'),
         'proxmox': (b'<form method="post" action="/settings/images/proxmox"',
                     b'href="https://download.proxmox.com/iso/"'),
         'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
@@ -907,7 +907,7 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
         job = location.rsplit('/', 1)[1]
         if kind == 'windows-iso':
             page = request(location, tls=tls, headers=auth)[2]
-            assert b'<progress' in page
+            assert b'Journal de la pr' in page and 'Tâche ajoutée à la file'.encode() in page
             assert request(location+'/status', tls=tls, headers=auth)[0] == 200
         if source.startswith('https://'):
             with sqlite3.connect(database) as db:
@@ -916,12 +916,13 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
         subprocess.run([binary, '--run-media-import', database, job, ROOT/'docker/worker/scripts'],
                        check=True, env=env)
         with sqlite3.connect(database) as db:
-            state, message, progress = db.execute(
-                'SELECT status,message,progress_percent FROM init_jobs WHERE id=?', (job,)).fetchone()
+            state, message, progress, log = db.execute(
+                'SELECT status,message,progress_percent,log FROM init_jobs WHERE id=?', (job,)).fetchone()
             assert state == expected, (state, message)
             if expected_progress is not None:
                 assert progress == expected_progress
-            assert 'opaque-proof' not in message
+            assert 'opaque-proof' not in message and 'opaque-proof' not in log
+            assert ('Terminé' if state == 'success' else 'Échec') in log and message in log
         return message
 
     assert request(MEDIA, tls=tls)[0] == 401
@@ -984,6 +985,8 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
             thread.join()
     iso = create_iso(inbox/'windows.iso', root/'windows-tree', {'sources/install.wim': image})
     assert 'SHA-256' in submit('windows-iso', 'windows.iso', 'a'*64, expected='failed', expected_progress=85)
+    malformed = create_iso(inbox/'windows-no-install.iso', root/'windows-no-install-tree', {'sources/boot.wim': image})
+    assert 'sources/install.wim' in submit('windows-iso', 'windows-no-install.iso', malformed, expected='failed', expected_progress=90)
     assert digest in submit('windows-iso', 'windows.iso', iso)
     assert digest in submit('windows-iso', 'missing.iso', iso)
     binaries = {name: name.encode() for name in ('wimboot','BCD','boot.sdi','boot.wim')}
@@ -1657,7 +1660,7 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     assert b'/console-assets/debian.svg' in images and b'/console-assets/ubuntu.svg' in images
     assert b'/settings/images/media?kind=windows-iso' in images
     assert 'Dernière image de découverte et de secours'.encode() in images
-    windows_media = request('/settings/images/media?kind=windows-iso', **secure, headers=admin)[2]
+    windows_media = request('/settings/images/media?kind=windows-iso&source=computer', **secure, headers=admin)[2]
     assert b'<input name="kind" type="hidden" value="windows-iso">' in windows_media
     assert b'type="file" accept=".iso"' in windows_media and b'DVD RHEL' not in windows_media
     assert request(network, **private)[0] == 404

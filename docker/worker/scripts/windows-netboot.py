@@ -124,7 +124,7 @@ def ready(location, digest):
         return False
 
 
-def prepare(iso, install, stage, destination, download, fingerprint, error):
+def prepare(iso, install, stage, destination, download, fingerprint, error, prepare_loader):
     if destination.exists() or destination.is_symlink():
         if ready(destination, install["iso_sha256"]):
             return "Média Windows x64 déjà prêt · WinPE partagé et éditions détectées."
@@ -179,5 +179,6 @@ def prepare(iso, install, stage, destination, download, fingerprint, error):
     manifest.write_text(json.dumps(record) + "\n", encoding="utf-8")
     manifest.chmod(0o444)
     prepared.chmod(0o755)
+    prepare_loader()
     prepared.rename(destination)
     return "Média Windows x64 prêt · WinPE partagé et éditions détectées."

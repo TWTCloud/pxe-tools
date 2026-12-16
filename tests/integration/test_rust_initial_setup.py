@@ -920,6 +920,10 @@ def verify_job_console(client, database, authorization):
     assert b'jobs-board--split' in page[2] and b'Activation du r' in page[2] and b'Application r' in page[2]
     assert b'status-badge--active' in page[2] and b'&lt;fixture-log&gt;' in page[2]
     assert f'href="{endpoint}" aria-current="true"'.encode() in page[2]
+    board = client.request(f'/jobs/list-poll?selected={job}', authorization=authorization)
+    assert board[0] == 200 and b'En cours et en attente' in board[2]
+    assert f'href="{endpoint}" aria-current="true"'.encode() in board[2]
+    assert b'<main' not in board[2]
     running = client.request('/jobs?status=running', authorization=authorization)[2]
     assert f'href="{endpoint}?status=running" aria-current="true"'.encode() in running
     page = client.request(endpoint+'?status=running', authorization=authorization)

@@ -12,7 +12,7 @@ use crate::{
     connect,
     images::{BlockReason, Change, Changed},
     iso_storage,
-    media::{self, REDHAT_ROUTE},
+    media::{self, WindowsSource, REDHAT_ROUTE},
     setting,
 };
 use hyper::{Method, StatusCode};
@@ -48,7 +48,7 @@ const INSTALLATION_MEDIA: [(&str, &str); 3] = [
 pub(super) enum Route {
     List,
     Add,
-    Media(Option<&'static str>),
+    Media(Option<&'static str>, Option<WindowsSource>),
     RedHat,
     Proxmox,
     Refresh,
@@ -73,18 +73,30 @@ impl Route {
             "/settings/images/storage/browse" => Self::StorageBrowser,
             "/settings/images/storage/create" => Self::StorageCreate,
             CATALOG => Self::Add,
-            "/settings/images/media" => Self::Media(
-                form_urlencoded::parse(query.as_bytes())
-                    .find(|(key, _)| key == "kind")
-                    .and_then(|(_, value)| match value.as_ref() {
-                        "rhel9" => Some("rhel9"),
-                        "windows-iso" => Some("windows-iso"),
-                        "windows-wim" => Some("windows-wim"),
-                        "windows-esd" => Some("windows-esd"),
-                        "winpe" => Some("winpe"),
-                        _ => None,
-                    }),
-            ),
+            "/settings/images/media" => {
+                let mut kind = None;
+                let mut source = None;
+                for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+                    match name.as_ref() {
+                        "kind" => kind = match value.as_ref() {
+                            "rhel9" => Some("rhel9"),
+                            "windows-iso" => Some("windows-iso"),
+                            "windows-wim" => Some("windows-wim"),
+                            "windows-esd" => Some("windows-esd"),
+                            "winpe" => Some("winpe"),
+                            _ => None,
+                        },
+                        "source" => source = match value.as_ref() {
+                            "computer" => Some(WindowsSource::Computer),
+                            "microsoft" => Some(WindowsSource::Microsoft),
+                            "server" => Some(WindowsSource::Server),
+                            _ => None,
+                        },
+                        _ => (),
+                    }
+                }
+                Self::Media(kind, source)
+            }
             REDHAT_ROUTE => Self::RedHat,
             "/settings/images/proxmox" => Self::Proxmox,
             "/settings/images/refresh" => Self::Refresh,
@@ -113,7 +125,7 @@ impl Route {
                 self,
                 Self::List
                     | Self::Add
-                    | Self::Media(_)
+                    | Self::Media(..)
                     | Self::RedHat
                     | Self::RefreshStatus
                     | Self::Status
@@ -145,8 +157,8 @@ pub(super) fn serve(
         (Route::Storage, Some(form)) => save_storage(path, form),
         (Route::StorageCreate, Some(form)) => create_storage(db, path, form),
         (Route::ImageUsage(id), None) => image_usage(db, id, account),
-        (Route::Media(kind), None) => media_form(db, kind),
-        (Route::Media(kind), Some(form)) => queue_media(path, kind, form),
+        (Route::Media(kind, source), None) => media_form(db, kind, source),
+        (Route::Media(kind, source), Some(form)) => queue_media(db, path, kind, source, form),
         (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(db, path, form, proxmox),
         (Route::RedHat, None) if can_edit => redhat_form(None),
         (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
@@ -169,9 +181,9 @@ pub(super) fn serve(
     })
 }
 
-fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, ErrorBox> {
+fn media_form(db: &Connection, selected_kind: Option<&str>, source: Option<WindowsSource>) -> Result<Reply, ErrorBox> {
     if let Some(kind) = selected_kind.filter(|kind| media::windows_kind(kind)) {
-        return windows_media_form(db, kind);
+        return windows_media_form(db, kind, source, None);
     }
     let mut html = String::from(
         r#"<nav class="page-links" aria-label="Images PXE"><a href="/settings/images">Images PXE</a></nav>
@@ -246,23 +258,46 @@ fn media_form(db: &Connection, selected_kind: Option<&str>) -> Result<Reply, Err
     Ok(page(ConsoleSection::Images, "Préparer un média PXE", &html))
 }
 
-fn windows_media_form(db: &Connection, kind: &str) -> Result<Reply, ErrorBox> {
+fn windows_media_form(
+    db: &Connection, kind: &str, source: Option<WindowsSource>, error: Option<&str>,
+) -> Result<Reply, ErrorBox> {
     let (title, accept) = match kind {
-        "windows-iso" => ("Importer une ISO Windows", ".iso"),
+        "windows-iso" => ("Ajouter une ISO Windows", ".iso"),
         "windows-wim" => ("Importer un fichier install.wim", ".wim"),
         "windows-esd" => ("Importer un fichier install.esd", ".esd"),
         _ => ("Importer une archive WinPE", ".zip"),
     };
-    let profile = if kind == "winpe" {
-        r#"<div class="field"><label for="upload-profile">Identifiant de l’édition</label>
-<input id="upload-profile" name="profile" pattern="[a-z0-9-]{1,40}" maxlength="40" required>
-<small>Utilisez l’identifiant prévu par l’archive. Importez d’abord l’ISO ou le fichier install.wim ou install.esd associé.</small></div>"#
-    } else {
-        ""
-    };
     let mut html = format!(
-        r#"<nav class="page-links"><a href="{ROUTE}/add">Catalogue des images</a> · <a href="/presets">Modèles d’installation</a></nav>
-<section class="panel panel--form"><form class="form-stack" data-media-upload method="post" action="{}">
+        r##"<div class="panel-stack windows-import"><nav class="page-links" aria-label="Retour">
+<a class="back-link" href="{CATALOG}#catalog-panel-windows">{}Catalogue Windows</a></nav>"##,
+        icon(super::ui::ARROW_LEFT),
+    );
+    let iso = kind == "windows-iso";
+    if iso {
+        html.push_str(r#"<section class="panel panel--form windows-source-panel" aria-labelledby="windows-source-title">
+<h2 id="windows-source-title">Source de l’ISO</h2>
+<nav class="windows-source-options" aria-label="Source de l’ISO">"#);
+        for (choice, label, detail) in [
+            (WindowsSource::Microsoft, "Télécharger depuis Microsoft", "Le serveur PXE télécharge l’ISO."),
+            (WindowsSource::Computer, "Importer depuis cet ordinateur", "Envoyez une ISO que vous avez déjà téléchargée."),
+            (WindowsSource::Server, "Utiliser un fichier sur le serveur", "L’ISO est déjà dans le dossier d’import."),
+        ] {
+            let code = choice.code();
+            let current = if source == Some(choice) { r#" aria-current="true""# } else { "" };
+            write!(html, r#"<a href="{ROUTE}/media?kind=windows-iso&amp;source={code}"{current}><strong>{label}</strong><span>{detail}</span></a>"#)?;
+        }
+        html.push_str("</nav>");
+    }
+    if !iso || source == Some(WindowsSource::Computer) {
+        let form_class = if iso { "windows-source-form" } else { "panel panel--form" };
+        let profile = if kind == "winpe" {
+            r#"<div class="field"><label for="upload-profile">Identifiant de l’édition</label>
+<input id="upload-profile" name="profile" pattern="[a-z0-9-]{1,40}" maxlength="40" required aria-describedby="upload-profile-help">
+<small id="upload-profile-help">Utilisez l’identifiant prévu par l’archive. Importez d’abord l’ISO ou le fichier install.wim ou install.esd associé.</small></div>"#
+        } else { "" };
+        write!(html, r#"<section class="{form_class}" aria-labelledby="windows-upload-title">
+<h2 id="windows-upload-title">Envoyer un fichier</h2>
+<form class="form-stack" data-media-upload method="post" action="{}">
 <input name="kind" type="hidden" value="{kind}">
 <div class="field"><label for="upload-file">Fichier depuis cet ordinateur</label>
 <input id="upload-file" name="file" type="file" accept="{accept}" required></div>
@@ -272,38 +307,60 @@ fn windows_media_form(db: &Connection, kind: &str) -> Result<Reply, ErrorBox> {
 <input id="upload-sha256" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false"></div></details>
 <progress class="media-upload-progress" max="100" value="0" aria-label="Envoi du fichier" hidden></progress>
 <p data-media-upload-status role="status" class="muted"></p>
-<div class="form-actions"><button type="submit" disabled>Importer le fichier</button></div>
+<div class="form-actions"><button type="submit" disabled>Envoyer et préparer</button></div>
 <noscript><p>L’envoi depuis cet ordinateur nécessite JavaScript.</p></noscript>
-</form></section>"#,
-        super::media_upload::ROUTE
-    );
-    if kind == "windows-iso" {
-        write!(
-            html,
-            r#"<section class="panel panel--form"><details><summary>Importer un fichier déjà sur le serveur ou un lien Microsoft</summary>
-<form class="form-stack" method="post" action="{ROUTE}/media?kind={kind}">
-<input type="hidden" name="kind" value="{kind}">
-<div class="field"><label for="windows-source">Nom du fichier sur le serveur ou lien HTTPS Microsoft</label>
-<input id="windows-source" name="source" maxlength="4096" required>
-<small>Sur Microsoft, choisissez la langue, puis copiez l’adresse du bouton de téléchargement. Collez l’adresse complète du fichier ISO dans ce champ.</small></div>
-<div class="field"><label for="windows-sha">Empreinte SHA-256</label>
-<input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" required></div>
-<div class="form-actions"><button>Préparer le média</button></div></form>
-<p>Dossier d’import sur le serveur <code>"#,
-        )?;
-        escape(
-            &mut html,
-            &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy(),
-        );
-        html.push_str("</code></p></details></section>");
+</form></section>"#, super::media_upload::ROUTE)?;
+    } else if let Some(mode) = source {
+        let server_file = mode == WindowsSource::Server;
+        let (heading, label, placeholder, action, field_type) = if server_file {
+            ("Fichier sur le serveur PXE", "Nom du fichier ISO", "Windows11_x64.iso", "Préparer le fichier", "text")
+        } else {
+            ("Lien de téléchargement", "Lien direct de l’ISO Windows x64", "https://…/Windows11_x64.iso", "Télécharger et préparer", "url")
+        };
+        write!(html, r#"<section class="windows-source-form" aria-labelledby="windows-form-title">
+<h2 id="windows-form-title">{heading}</h2><form class="form-stack" method="post" action="{ROUTE}/media?kind={kind}&amp;source={}">
+<input type="hidden" name="kind" value="{kind}">"#, mode.code())?;
+        if let Some(error) = error {
+            html.push_str(r#"<p class="wizard-error" role="alert">"#);
+            escape(&mut html, error);
+            html.push_str("</p>");
+        }
+        write!(html, r#"<div class="field"><label for="windows-source">{label}</label>
+<input id="windows-source" name="source" type="{field_type}" maxlength="4096" placeholder="{placeholder}"
+aria-describedby="windows-source-help" autocomplete="off" spellcheck="false" required>"#)?;
+        if server_file {
+            html.push_str(r#"<small id="windows-source-help">Saisissez le nom exact du fichier placé dans <code>"#);
+            escape(&mut html, &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy());
+            html.push_str("</code>.</small>");
+        } else {
+            html.push_str(r#"<small id="windows-source-help">Sur le site Microsoft, choisissez la langue puis copiez le lien du bouton x64.</small>
+<a href="https://www.microsoft.com/fr-fr/software-download/windows11" target="_blank" rel="noopener noreferrer" aria-label="Téléchargements Microsoft (nouvel onglet)">Téléchargements Microsoft</a>"#);
+        }
+        let hint = if server_file { "Saisissez l’empreinte SHA-256 du fichier placé sur le serveur." } else {
+            "Copiez l’empreinte publiée par Microsoft pour la langue et la version de votre ISO."
+        };
+        write!(html, r#"</div><div class="field"><label for="windows-sha">Empreinte SHA-256</label>
+<input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false"
+aria-describedby="windows-sha-help" required><small id="windows-sha-help">{hint}</small></div>
+<div class="form-actions"><button>{action}</button></div></form></section>"#)?;
     }
-    html.push_str(r#"<p class="form-actions"><a href="/settings/images/media?kind=windows-wim">Fichier install.wim</a>
-<a href="/settings/images/media?kind=windows-esd">Fichier install.esd</a>
-<a href="/settings/images/media?kind=winpe">Archive WinPE</a></p>"#);
-    Ok(page(ConsoleSection::Images, title, &html))
+    if iso {
+        html.push_str("</section>");
+    }
+    html.push_str(r#"<details class="windows-advanced"><summary>Importer un média avancé</summary>
+<ul><li><a href="/settings/images/media?kind=windows-wim">Importer un fichier install.wim</a></li>
+<li><a href="/settings/images/media?kind=windows-esd">Importer un fichier install.esd</a></li>
+<li><a href="/settings/images/media?kind=winpe">Importer une archive WinPE</a></li></ul></details></div>"#);
+    let mut reply = page(ConsoleSection::Images, title, &html);
+    if error.is_some() {
+        *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    }
+    Ok(reply)
 }
 
-fn queue_media(path: &Path, expected_kind: Option<&str>, form: &[u8]) -> Result<Reply, ErrorBox> {
+fn queue_media(
+    db: &Connection, path: &Path, expected_kind: Option<&str>, selected: Option<WindowsSource>, form: &[u8],
+) -> Result<Reply, ErrorBox> {
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
         if !matches!(name.as_ref(), "kind" | "source" | "sha256" | "profile")
@@ -329,6 +386,25 @@ fn queue_media(path: &Path, expected_kind: Option<&str>, form: &[u8]) -> Result<
         uploaded: false,
         proxmox_version: None,
     };
+    if expected_kind == Some("windows-iso") && request.kind == "windows-iso" {
+        let source_mode = if request.remote { WindowsSource::Microsoft } else { WindowsSource::Server };
+        let mode = selected.unwrap_or(source_mode);
+        if mode == WindowsSource::Computer {
+            return Ok(invalid());
+        }
+        let error = if !media::digest(&request.sha256) {
+            Some("L’empreinte SHA-256 doit comporter 64 caractères hexadécimaux.")
+        } else if mode == WindowsSource::Microsoft && (!request.remote || !request.valid()) {
+            Some("Le lien est invalide. Copiez le lien direct d’une ISO Windows x64 depuis Microsoft.")
+        } else if mode == WindowsSource::Server && (request.remote || !request.valid()) {
+            Some("Saisissez le nom exact du fichier situé dans le dossier d’import du serveur.")
+        } else {
+            None
+        };
+        if error.is_some() {
+            return windows_media_form(db, "windows-iso", Some(mode), error);
+        }
+    }
     if request.kind == "proxmox"
         || expected_kind.is_some_and(|kind| kind != request.kind)
         || !request.valid()
@@ -1175,7 +1251,10 @@ fn managed_images(
     let mut downloads = String::new();
     let mut library = String::new();
     let mut service = String::new();
-    preparing_media(db, &mut downloads)?;
+    preparing_media(db, &mut downloads, account)?;
+    if number == 1 {
+        windows_library(&mut library, account)?;
+    }
     let service_ready = crate::alpine::all_ready();
     if service_ready
         || setting(db, "pxe_enabled")? == "on"
@@ -1371,28 +1450,61 @@ fn managed_images(
     Ok(html)
 }
 
-fn preparing_media(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
+fn windows_library(html: &mut String, account: &Account) -> std::fmt::Result {
+    for (index, (title, editions)) in super::winpe::image_library(&iso_storage::http_root()).into_iter().enumerate() {
+        write!(html, r#"<article class="image-card" data-image-id="windows-{index}" data-state="downloaded" data-image-group="library">"#)?;
+        image_header(html, "windows", title, "Intel / AMD 64 bits", "success", "Prête pour PXE")?;
+        html.push_str(r#"<div data-image-details><p class="record-meta">"#);
+        escape(html, &editions.join(" · "));
+        html.push_str("</p></div><div data-image-actions>");
+        if account.allows(Permission::PresetsEdit) {
+            html.push_str(r#"<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a>"#);
+        }
+        html.push_str("</div></article>");
+    }
+    Ok(())
+}
+
+fn preparing_media(db: &Connection, html: &mut String, account: &Account) -> Result<(), ErrorBox> {
     let mut statement = db.prepare(
-        "SELECT id, job_type, status FROM init_jobs
-         WHERE job_type IN (?1,?2) AND status IN ('pending','running')
+        "SELECT id, job_type, status, message FROM init_jobs
+         WHERE job_type IN (?1,?2) AND (status IN ('pending','running')
+            OR (status='failed' AND id=(SELECT MAX(id) FROM init_jobs WHERE job_type=?1)))
          ORDER BY id DESC",
     )?;
     let mut rows = statement.query([media::JOB, media::REDHAT_JOB])?;
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
-        let (distribution, title) = if row.get::<_, String>(1)? == media::REDHAT_JOB {
+        let windows = media::WindowsJob::load(db, id)?;
+        let status: String = row.get(2)?;
+        if status == "failed" && windows.is_none() {
+            continue;
+        }
+        let (distribution, title) = if let Some(windows) = &windows {
+            ("windows", windows.title())
+        } else if row.get::<_, String>(1)? == media::REDHAT_JOB {
             ("rhel9", "Média Red Hat")
         } else {
             ("media", "Média d’installation")
         };
-        let (state, tone, label) = if row.get::<_, String>(2)? == "running" {
-            ("preparing", "running", "Préparation en cours")
-        } else {
-            ("pending", "pending", "En attente")
+        let (state, tone, label) = match status.as_str() {
+            "running" => ("preparing", "running", "Préparation en cours"),
+            "failed" => ("failed", "failed", "Échec"),
+            _ => ("pending", "pending", "En attente"),
         };
         write!(html, r#"<article class="image-card" data-image-id="media-{id}" data-state="{state}" data-image-group="downloads">"#)?;
-        image_header(html, distribution, title, "", tone, label)?;
-        write!(html, r#"<p class="record-meta"><a href="/jobs/{id}">Suivre la préparation</a></p></article>"#)?;
+        image_header(html, distribution, title, windows.as_ref().map_or("", |job| job.source.label()), tone, label)?;
+        html.push_str(r#"<div data-image-details>"#);
+        if let Some(message) = row.get::<_, Option<String>>(3)? {
+            html.push_str(r#"<p class="record-meta">"#);
+            escape(html, &message);
+            html.push_str("</p>");
+        }
+        if account.allows(Permission::Logs)
+            || (account.allows(Permission::ImagesEdit) && (windows.is_some() || distribution == "rhel9")) {
+            write!(html, r#"<a href="/jobs/{id}">Suivre la préparation</a>"#)?;
+        }
+        html.push_str("</div></article>");
     }
     Ok(())
 }
@@ -1652,7 +1764,7 @@ fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
     let mut available = false;
     for (code, title) in tabs {
         if matches!(code, "windows" | "proxmox" | "rhel9") {
-            catalog_media(&mut html, code, can_edit, db)?;
+            catalog_media(&mut html, code, account, db)?;
             continue;
         }
         let mut rows = query.query(rusqlite::params![code, CATALOG_PER_DISTRIBUTION as i64])?;
@@ -1714,7 +1826,7 @@ fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
     Ok(html)
 }
 
-fn catalog_media(html: &mut String, code: &str, can_edit: bool, db: &Connection) -> Result<(), ErrorBox> {
+fn catalog_media(html: &mut String, code: &str, account: &Account, db: &Connection) -> Result<(), ErrorBox> {
     let (name, description) = match code {
         "windows" => ("Windows", "Importez une ISO de Windows 10 ou 11 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média."),
         "proxmox" => ("Proxmox VE", "Téléchargez et préparez l’ISO officielle pour une installation automatisée par le réseau."),
@@ -1727,12 +1839,17 @@ fn catalog_media(html: &mut String, code: &str, can_edit: bool, db: &Connection)
 <div class="panel catalog-media-body"><h3 id="catalog-heading-{code}">{name}</h3>
 <p class="record-meta">{description}</p>"#,
     )?;
-    if can_edit {
+    if account.allows(Permission::ImagesEdit) {
         match code {
             "windows" => write!(
                 html,
-                r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Importer une ISO Windows</a>
-<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a></div>"#,
+                r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Ajouter une ISO Windows</a>
+<a class="button button--quiet" href="{ROUTE}">Voir les images sur le serveur</a>{}</div>"#,
+                if account.allows(Permission::PresetsEdit) && !super::winpe::image_library(&iso_storage::http_root()).is_empty() {
+                    r#"<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a>"#
+                } else {
+                    ""
+                },
             )?,
             "proxmox" => {
                 let catalogue = crate::catalog::proxmox::snapshot(db)?;

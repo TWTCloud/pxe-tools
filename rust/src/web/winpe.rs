@@ -62,6 +62,20 @@ pub(super) enum Editions {
     Invalid,
 }
 
+pub(super) fn image_library(root: &Path) -> Vec<(&'static str, Vec<String>)> {
+    let Ok(Editions::Imported(editions)) = Editions::load(root) else { return Vec::new() };
+    let mut groups = std::collections::BTreeMap::new();
+    for edition in editions {
+        let (key, title) = if let Some((iso, _)) = crate::deployment_model::windows_iso_edition(&edition.id) {
+            (iso.to_owned(), "ISO Windows x64")
+        } else {
+            (edition.id, "Archive WinPE")
+        };
+        groups.entry(key).or_insert_with(|| (title, Vec::new())).1.push(edition.label);
+    }
+    groups.into_values().collect()
+}
+
 impl Editions {
     pub(super) fn load(root: &Path) -> Result<Self, ErrorBox> {
         let legacy = root.join("winpe/amd64");

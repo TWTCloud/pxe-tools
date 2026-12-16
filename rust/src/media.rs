@@ -72,6 +72,70 @@ pub fn windows_kind(value: &str) -> bool {
     )
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct WindowsJob {
+    pub(crate) kind: String,
+    pub(crate) source: WindowsSource,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) enum WindowsSource {
+    Computer,
+    Microsoft,
+    Server,
+}
+
+impl WindowsSource {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Computer => "computer",
+            Self::Microsoft => "microsoft",
+            Self::Server => "server",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Computer => "Depuis cet ordinateur",
+            Self::Microsoft => "Depuis un lien HTTPS",
+            Self::Server => "Fichier sur le serveur PXE",
+        }
+    }
+}
+
+impl WindowsJob {
+    fn from_request(request: &Import) -> Option<Self> {
+        windows_kind(&request.kind).then(|| Self {
+            kind: request.kind.clone(),
+            source: if request.uploaded {
+                WindowsSource::Computer
+            } else if request.remote {
+                WindowsSource::Microsoft
+            } else {
+                WindowsSource::Server
+            },
+        })
+    }
+
+    pub(crate) fn load(db: &Connection, id: i64) -> rusqlite::Result<Option<Self>> {
+        let display = setting(db, &format!("windows_media_job_{id}"))?;
+        if let Ok(job) = serde_json::from_str::<Self>(&display) {
+            return Ok(windows_kind(&job.kind).then_some(job));
+        }
+        let old_request = setting(db, &request_key(id))?;
+        Ok(serde_json::from_str::<Import>(&old_request).ok().as_ref().and_then(Self::from_request))
+    }
+
+    pub(crate) fn title(&self) -> &'static str {
+        match self.kind.as_str() {
+            "winpe" => "Archive WinPE",
+            "windows-wim" => "Image Windows install.wim",
+            "windows-esd" => "Image Windows install.esd",
+            _ => "ISO Windows",
+        }
+    }
+}
+
 pub fn upload_dir(database: &Path) -> PathBuf {
     database.with_file_name("media-uploads")
 }
@@ -199,6 +263,7 @@ fn request_key(id: i64) -> String {
 }
 
 pub fn enqueue(db: &mut Connection, mut request: Import) -> Result<i64, ErrorBox> {
+    let display = WindowsJob::from_request(&request);
     let job = if let Some(token) = &mut request.redhat_token {
         *token = instance_secrets::seal(token.as_bytes())?;
         REDHAT_JOB
@@ -210,8 +275,9 @@ pub fn enqueue(db: &mut Connection, mut request: Import) -> Result<i64, ErrorBox
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
-        "INSERT INTO init_jobs(job_type,status,message)
-         VALUES(?1,'pending','Préparation du média PXE demandée')",
+        "INSERT INTO init_jobs(job_type,status,message,log)
+         VALUES(?1,'pending','Préparation du média PXE demandée',
+                strftime('%H:%M:%S','now') || ' UTC · Tâche ajoutée à la file' || char(10))",
         [job],
     )?;
     let id = tx.last_insert_rowid();
@@ -219,6 +285,12 @@ pub fn enqueue(db: &mut Connection, mut request: Import) -> Result<i64, ErrorBox
         "INSERT INTO settings(key,value) VALUES(?1,?2)",
         params![request_key(id), serde_json::to_string(&request)?],
     )?;
+    if let Some(display) = display {
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2)",
+            params![format!("windows_media_job_{id}"), serde_json::to_string(&display)?],
+        )?;
+    }
     tx.commit()?;
     Ok(id)
 }
@@ -236,7 +308,8 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     let job = tx
         .query_row(
             "UPDATE init_jobs SET status='running',progress_percent=5,started_at=CURRENT_TIMESTAMP,
-         updated_at=CURRENT_TIMESTAMP,message='Vérification de la source du média'
+         updated_at=CURRENT_TIMESTAMP,message='Vérification de la source du média',
+         log=COALESCE(log,'') || strftime('%H:%M:%S','now') || ' UTC · Vérification de la source du média' || char(10)
          WHERE id=?1 AND job_type IN (?2,?3) AND status='pending' RETURNING job_type",
             params![id, JOB, REDHAT_JOB],
             |row| row.get::<_, String>(0),
@@ -262,7 +335,9 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
             &upload_dir(database),
             |percent, message| {
                 let _ = db.execute(
-                "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP
+                "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP,
+                 log=COALESCE(log,'') || CASE WHEN message IS NOT ?3 THEN
+                     strftime('%H:%M:%S','now') || ' UTC · ' || ?3 || char(10) ELSE '' END
                  WHERE id=?1 AND status='running' AND progress_percent<?2",
                 params![id, percent, message],
             );
@@ -278,7 +353,10 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     tx.execute(
         "UPDATE init_jobs SET status=?2,message=?3,
          progress_percent=CASE WHEN ?2='failed' THEN progress_percent ELSE 100 END,
-         ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
+         ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,
+         log=COALESCE(log,'') || strftime('%H:%M:%S','now') || ' UTC · ' ||
+             CASE WHEN ?2='failed' THEN 'Échec · ' ELSE 'Terminé · ' END || ?3 || char(10)
+         WHERE id=?1 AND status='running'",
         params![id, state, message],
     )?;
     if state == "success" && !redhat {
@@ -347,7 +425,7 @@ fn prepare(
         if let Some(pct) = line.strip_prefix("progress:").and_then(|value| value.parse().ok()) {
             let message = match request.kind.as_str() {
                 "proxmox" => proxmox_progress(pct),
-                "windows-iso" => windows_progress(pct),
+                kind if windows_kind(kind) => windows_progress(kind, pct),
                 "rhel9" if redhat => redhat_progress(pct),
                 _ => None,
             };
@@ -395,11 +473,14 @@ fn proxmox_progress(percent: u8) -> Option<&'static str> {
     })
 }
 
-fn windows_progress(percent: u8) -> Option<&'static str> {
+fn windows_progress(kind: &str, percent: u8) -> Option<&'static str> {
     Some(match percent {
         15..=80 => "Téléchargement de l’ISO Windows",
-        85 => "Vérification de l’empreinte SHA-256 de l’ISO",
+        85 => "Vérification de l’empreinte SHA-256",
+        90 if kind == "windows-iso" => "Extraction de l’image d’installation",
+        90 => "Préparation du média Windows",
         95 => "Préparation de WinPE et lecture des éditions Windows",
+        98 => "Vérification des fichiers de démarrage réseau",
         _ => return None,
     })
 }

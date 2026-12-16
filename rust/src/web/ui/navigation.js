@@ -143,7 +143,7 @@ if (location.hash === '#suppression-modele') {
             const link = document.createElement('a');
             link.href = job;
             link.textContent = 'Suivre la préparation';
-            finish('Import envoyé au worker.');
+            finish('Fichier envoyé. La préparation est en file d’attente.');
             status.append(' ', link);
             form.reset();
             return;
@@ -157,6 +157,36 @@ if (location.hash === '#suppression-modele') {
     upload.addEventListener('error', () => finish('Connexion interrompue. Réessayez l’envoi du fichier.'));
     upload.send(file);
   });
+})();
+
+(() => {
+  let list = document.querySelector('[data-job-list]');
+  if (!list) return;
+  const url = list.dataset.jobList;
+
+  async function refreshList() {
+    try {
+      if (!document.hidden && list.getClientRects().length) {
+        const response = await consoleFetch(url, {cache: 'no-store', signal: AbortSignal.timeout(8000)});
+        if (response.redirected || [401, 403, 404].includes(response.status)) return;
+        if (response.ok) {
+          const next = new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('[data-job-list]');
+          if (next && next.innerHTML !== list.innerHTML) {
+            const focus = list.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+            const replacement = focus && [...next.querySelectorAll('a')].find(link => link.getAttribute('href') === focus);
+            if (!focus || replacement) {
+              list.replaceWith(next);
+              list = next;
+              replacement?.focus({preventScroll: true});
+            }
+          }
+        }
+      }
+    } catch { /* Keep the last available list visible during a disconnect. */ }
+    setTimeout(refreshList, 5000);
+  }
+
+  setTimeout(refreshList, 3000);
 })();
 
 (() => {
@@ -1405,6 +1435,7 @@ if (location.hash === '#suppression-modele') {
   if (!panels.length) return;
   const url = panels[0].dataset.liveFragment;
   panels = panels.filter(panel => panel.dataset.liveFragment === url);
+  const task = /^\/jobs\/[1-9][0-9]*\/poll$/.test(url);
   let lastResponse = '';
   let countdown;
 
@@ -1415,10 +1446,26 @@ if (location.hash === '#suppression-modele') {
     clock.textContent = `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')} s`;
   }
 
-  function reading() {
+  function reading(panel, ignoreSummary = false) {
     const selection = document.getSelection();
-    return panels.some(panel => panel.contains(document.activeElement)
-      || (selection && !selection.isCollapsed && panel.contains(selection.anchorNode)));
+    const focused = document.activeElement;
+    return (panel.contains(focused) && !(ignoreSummary && focused.matches('summary')))
+      || (selection && !selection.isCollapsed && panel.contains(selection.anchorNode));
+  }
+
+  function updateJournal(panel, next) {
+    const currentDetails = panel.querySelector('[data-job-journal]');
+    const nextDetails = next.querySelector('[data-job-journal]');
+    const oldLog = currentDetails.querySelector('[data-live-log]');
+    const position = oldLog?.scrollTop;
+    const tail = oldLog && oldLog.scrollHeight - oldLog.clientHeight - position < 12;
+    const children = [...nextDetails.children].slice(1);
+    for (const part of [...currentDetails.children].slice(1)) part.remove();
+    currentDetails.append(...children);
+    currentDetails.removeAttribute('data-journal-ready');
+    const log = currentDetails.querySelector('[data-live-log]');
+    if (log && oldLog) log.scrollTop = tail ? log.scrollHeight : position;
+    panel.toggleAttribute('data-live-terminal', next.hasAttribute('data-live-terminal'));
   }
 
   function updateSelection(form) {
@@ -1445,7 +1492,7 @@ if (location.hash === '#suppression-modele') {
 
   async function refresh() {
     try {
-      if (!document.hidden && !reading()) {
+      if (!document.hidden && (task || !panels.some(panel => reading(panel)))) {
         const response = await consoleFetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
         if (response.redirected || [401, 403, 404].includes(response.status)) {
           clearInterval(countdown);
@@ -1453,12 +1500,24 @@ if (location.hash === '#suppression-modele') {
         }
         if (response.ok) {
           const html = await response.text();
-          if (html !== lastResponse && !reading()) {
+          if (html !== lastResponse && (task || !panels.some(panel => reading(panel)))) {
             const nextPanels = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[data-live-fragment]')];
+            let deferred = false;
             panels = panels.map(panel => {
               const next = nextPanels.find(candidate => candidate.dataset.liveFragment === url
                 && candidate.dataset.livePart === panel.dataset.livePart);
               if (!next) return panel;
+              if (task) {
+                const journal = panel.dataset.livePart === 'journal';
+                if (reading(panel, journal)) {
+                  deferred = true;
+                  return panel;
+                }
+                if (journal) {
+                  updateJournal(panel, next);
+                  return panel;
+                }
+              }
               const expanded = Array.from(panel.querySelectorAll('details'), item => item.open);
               next.querySelectorAll('details').forEach((item, index) => { item.open = !!expanded[index]; });
               const selected = new Set([...panel.querySelectorAll('input[name="machine_ids[]"]:checked')].map(input => input.value));
@@ -1475,7 +1534,7 @@ if (location.hash === '#suppression-modele') {
               if (previousLog && nextLog) nextLog.scrollTop = tail ? nextLog.scrollHeight : previousTop;
               return next;
             });
-            lastResponse = html;
+            if (!deferred) lastResponse = html;
             document.dispatchEvent(new Event('pxe:live-fragments'));
             tick();
             if (panels.every(panel => panel.hasAttribute('data-live-terminal'))) return;
