@@ -269,10 +269,13 @@ fn windows_media_form(
     };
     let mut html = format!(
         r##"<div class="panel-stack windows-import"><nav class="page-links" aria-label="Retour">
-<a href="{CATALOG}#catalog-panel-windows">Retour au catalogue Windows</a></nav>"##
+<a class="back-link" href="{CATALOG}#catalog-panel-windows">{}Catalogue Windows</a></nav>"##,
+        icon(super::ui::ARROW_LEFT),
     );
-    if kind == "windows-iso" {
-        html.push_str(r#"<section aria-labelledby="windows-source-title"><h2 id="windows-source-title">Choisir la source</h2>
+    let iso = kind == "windows-iso";
+    if iso {
+        html.push_str(r#"<section class="panel panel--form windows-source-panel" aria-labelledby="windows-source-title">
+<h2 id="windows-source-title">Source de l’ISO</h2>
 <nav class="windows-source-options" aria-label="Source de l’ISO">"#);
         for (choice, label, detail) in [
             (WindowsSource::Microsoft, "Télécharger depuis Microsoft", "Le serveur PXE télécharge l’ISO."),
@@ -283,15 +286,16 @@ fn windows_media_form(
             let current = if source == Some(choice) { r#" aria-current="true""# } else { "" };
             write!(html, r#"<a href="{ROUTE}/media?kind=windows-iso&amp;source={code}"{current}><strong>{label}</strong><span>{detail}</span></a>"#)?;
         }
-        html.push_str("</nav></section>");
+        html.push_str("</nav>");
     }
-    if kind != "windows-iso" || source == Some(WindowsSource::Computer) {
+    if !iso || source == Some(WindowsSource::Computer) {
+        let form_class = if iso { "windows-source-form" } else { "panel panel--form" };
         let profile = if kind == "winpe" {
             r#"<div class="field"><label for="upload-profile">Identifiant de l’édition</label>
 <input id="upload-profile" name="profile" pattern="[a-z0-9-]{1,40}" maxlength="40" required aria-describedby="upload-profile-help">
 <small id="upload-profile-help">Utilisez l’identifiant prévu par l’archive. Importez d’abord l’ISO ou le fichier install.wim ou install.esd associé.</small></div>"#
         } else { "" };
-        write!(html, r#"<section class="panel panel--form" aria-labelledby="windows-upload-title">
+        write!(html, r#"<section class="{form_class}" aria-labelledby="windows-upload-title">
 <h2 id="windows-upload-title">Envoyer un fichier</h2>
 <form class="form-stack" data-media-upload method="post" action="{}">
 <input name="kind" type="hidden" value="{kind}">
@@ -311,9 +315,9 @@ fn windows_media_form(
         let (heading, label, placeholder, action, field_type) = if server_file {
             ("Fichier sur le serveur PXE", "Nom du fichier ISO", "Windows11_x64.iso", "Préparer le fichier", "text")
         } else {
-            ("Télécharger depuis Microsoft", "Lien direct de l’ISO Windows x64", "https://…/Windows11_x64.iso", "Télécharger et préparer", "url")
+            ("Lien de téléchargement", "Lien direct de l’ISO Windows x64", "https://…/Windows11_x64.iso", "Télécharger et préparer", "url")
         };
-        write!(html, r#"<section class="panel panel--form" aria-labelledby="windows-form-title">
+        write!(html, r#"<section class="windows-source-form" aria-labelledby="windows-form-title">
 <h2 id="windows-form-title">{heading}</h2><form class="form-stack" method="post" action="{ROUTE}/media?kind={kind}&amp;source={}">
 <input type="hidden" name="kind" value="{kind}">"#, mode.code())?;
         if let Some(error) = error {
@@ -329,8 +333,8 @@ aria-describedby="windows-source-help" autocomplete="off" spellcheck="false" req
             escape(&mut html, &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy());
             html.push_str("</code>.</small>");
         } else {
-            html.push_str(r#"<small id="windows-source-help">Choisissez la langue sur le site Microsoft, puis copiez le lien du bouton de téléchargement x64.</small>
-<a href="https://www.microsoft.com/fr-fr/software-download/windows11" target="_blank" rel="noopener noreferrer">Ouvrir la page de téléchargement Microsoft (nouvel onglet)</a>"#);
+            html.push_str(r#"<small id="windows-source-help">Sur le site Microsoft, choisissez la langue puis copiez le lien du bouton x64.</small>
+<a href="https://www.microsoft.com/fr-fr/software-download/windows11" target="_blank" rel="noopener noreferrer" aria-label="Téléchargements Microsoft (nouvel onglet)">Téléchargements Microsoft</a>"#);
         }
         let hint = if server_file { "Saisissez l’empreinte SHA-256 du fichier placé sur le serveur." } else {
             "Copiez l’empreinte publiée par Microsoft pour la langue et la version de votre ISO."
@@ -339,6 +343,9 @@ aria-describedby="windows-source-help" autocomplete="off" spellcheck="false" req
 <input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false"
 aria-describedby="windows-sha-help" required><small id="windows-sha-help">{hint}</small></div>
 <div class="form-actions"><button>{action}</button></div></form></section>"#)?;
+    }
+    if iso {
+        html.push_str("</section>");
     }
     html.push_str(r#"<details class="windows-advanced"><summary>Importer un média avancé</summary>
 <ul><li><a href="/settings/images/media?kind=windows-wim">Importer un fichier install.wim</a></li>

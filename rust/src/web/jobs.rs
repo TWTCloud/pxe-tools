@@ -109,6 +109,9 @@ impl View {
                 if matches!(self, Self::Poll(_)) {
                     return fragment(&job, &log, account);
                 }
+                if job.windows.is_some() {
+                    return windows_task_page(&job, &log, account, number, filter(query));
+                }
                 if account.allows(Permission::JobsRead) {
                     return list(db, number, filter(query), account, ListContent::Page(Some((job, log))));
                 }
@@ -601,7 +604,12 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
             .as_deref()
             .filter(|message| !message.trim().is_empty())
         {
-            html.push_str(r#"<p class="job-message" role="status">"#);
+            let class = if job.windows.is_some() && job.status == "running" {
+                "sr-only"
+            } else {
+                "job-message"
+            };
+            write!(html, r#"<p class="{class}" role="status">"#)?;
             escape(html, message);
             html.push_str("</p>");
         }
@@ -648,7 +656,7 @@ fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, a
     if job.status == "running" {
         if remote && (16..=80).contains(&progress) {
             let transfer = (progress - 15) * 100 / 65;
-            write!(html, r#"<div class="job-progress"><div><span>Téléchargement de l’ISO</span><strong>{transfer} %</strong></div>
+            write!(html, r#"<div class="job-progress"><div><span>Transfert de l’ISO</span><strong>{transfer} %</strong></div>
 <progress aria-label="Téléchargement de l’ISO" max="100" value="{transfer}"></progress></div>"#)?;
         } else if remote && progress == 15 {
             html.push_str(r#"<div class="job-progress"><progress aria-label="Téléchargement de l’ISO"></progress></div>"#);
@@ -729,6 +737,20 @@ fn standalone(job: &Job, log: &str, account: &Account) -> Result<Reply, ErrorBox
         &format!("Tâche #{}", job.id),
         &html,
     ))
+}
+
+fn windows_task_page(job: &Job, log: &str, account: &Account, number: u32, filter: &str) -> Result<Reply, ErrorBox> {
+    let mut html = String::from(r#"<div class="panel-stack windows-task">"#);
+    if account.allows(Permission::JobsRead) {
+        write!(html, r#"<nav class="page-links" aria-label="Retour">
+<a class="back-link" href="/jobs{}">{}Toutes les tâches</a></nav>"#,
+            list_query(number, filter), super::ui::icon(super::ui::ARROW_LEFT))?;
+    }
+    html.push_str(r#"<div class="panel windows-task-panel">"#);
+    task_detail(&mut html, job, log, account)?;
+    detail_links(&mut html, job, &list_query(number, filter), account)?;
+    html.push_str("</div></div>");
+    Ok(page(ConsoleSection::Jobs, "Préparation de Windows", &html))
 }
 
 fn detail_links(html: &mut String, job: &Job, query: &str, account: &Account) -> std::fmt::Result {

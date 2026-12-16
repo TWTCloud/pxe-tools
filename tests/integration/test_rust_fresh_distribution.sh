@@ -901,7 +901,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'value="9.3-1/amd64"'*'value="9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
     [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
     windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
-    [[ "$windows_sources" == *'source=microsoft"'*'source=computer"'*'source=server"'* &&
+    [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=computer"'*'source=server"'* &&
        "$windows_sources" != *'<input id="upload-file"'* ]]
     windows_form=$("${client[@]}" "$route/media?kind=windows-iso&source=computer")
     [[ "$windows_form" == *'type="file" accept=".iso"'* && "$windows_form" != *'DVD Red Hat'* ]]
@@ -927,7 +927,8 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
       "$route/media?kind=windows-iso&source=server")" = 303
     windows_job=$(sqlite3 "$database" "SELECT MAX(id) FROM init_jobs WHERE job_type='media:prepare'")
     queued_windows=$("${client[@]}" "$origin/jobs/$windows_job")
-    [[ "$queued_windows" == *'ISO Windows'*'Tâche ajoutée à la file'* ]]
+    [[ "$queued_windows" == *'Préparation de Windows'*'Toutes les tâches'*'ISO Windows'*'Tâche ajoutée à la file'* &&
+       "$queued_windows" != *'<section class="job-list"'* ]]
     HTTP_ROOT="$http" /usr/lib/pxe-tools/pxe-tools-rust \
       --run-media-import "$database" "$windows_job" /opt/pxe-tools/scripts
     test "$(sqlite3 "$database" "SELECT status||':'||progress_percent FROM init_jobs WHERE id=$windows_job")" = failed:90
