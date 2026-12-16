@@ -115,6 +115,11 @@ assignment|<h1>Installation Debian guidée</h1>
 options|id="wizard-title">Options facultatives</h1>
 review|id="wizard-title">Vérifier la configuration</h1>
 overview|id="overview-first-steps">Premiers pas</h2>
+images-library|<h1>Images PXE</h1>
+images-transfers|Transferts et préparations</h2>
+windows-source|class="panel panel--form windows-source-panel"
+windows-progress|<strong>25 %</strong>
+windows-failure|Espace insuffisant pour extraire l’image Windows.
 SCREENS
         done
     done
@@ -683,9 +688,6 @@ ANSIBLE_ONBOARDING
     docker cp tests/integration/fixtures/dhcp_client.py "$container:/var/tmp/pxe-dhcp-client.py"
     docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" \
         bash -s -- /var/tmp/pxe-dhcp-client.py < tests/integration/test_native_dhcp_server.sh
-    if [[ "$capture_views" == 1 ]]; then
-        capture_onboarding "$address"
-    fi
     docker exec -i "$container" bash -es <<'NETWORK_GUEST'
         set -euo pipefail
         systemctl stop pxe-tools-worker.service
@@ -846,9 +848,14 @@ printf 'HTTPS port trial, confirmation and restart passed (%s)\n' "$variant"
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-curl' < tests/integration/fixtures/catalog_curl.py
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-gpgv' < tests/integration/fixtures/proxmox_catalog_tool.py
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-proxmox-release.gpg' < docker/pxe-tools/keyrings/pxe-proxmox-release.gpg
-docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
+docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     set -euo pipefail
     trap 'printf "Images PXE fixture failed near line %s\n" "$LINENO" >&2' ERR
+    capture_page() {
+        if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+            printf '%s\n' "$2" > "/var/tmp/pxe-onboarding-pages/$1.html"
+        fi
+    }
     if [[ "$1" == apt ]]; then
         systemctl stop pxe-tools-worker.service
         http=/var/lib/pxe-tools-http
@@ -904,6 +911,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
     [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=computer"'*'source=server"'* &&
        "$windows_sources" != *'<input id="upload-file"'* ]]
+    capture_page windows-source "$windows_sources"
     windows_form=$("${client[@]}" "$route/media?kind=windows-iso&source=computer")
     [[ "$windows_form" == *'type="file" accept=".iso"'*'data-media-upload-transfer'* && "$windows_form" != *'DVD Red Hat'* ]]
     microsoft_form=$("${client[@]}" "$route/media?kind=windows-iso&source=microsoft")
@@ -947,8 +955,10 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
         '{\"kind\":\"windows-iso\",\"source\":\"Microsoft\",\"transfer\":{\"received\":1073741824,\"total\":4294967296}}')"
     transfer_page=$("${client[@]}" "$origin/jobs/$transfer_job?from=images")
     [[ "$transfer_page" == *'href="/settings/images?view=transfers"'*'1,00 Gio reçus sur 4,00 Gio'*'<strong>25 %</strong>'*'value="25"'* ]]
+    capture_page windows-progress "$transfer_page"
     media_transfers=$("${client[@]}" "$route?view=transfers")
     [[ "$media_transfers" == *'1,00 Gio reçus sur 4,00 Gio'*'href="/jobs/'"$transfer_job"'?from=images"'* && "$media_transfers" != *'id="managed-images"'* ]]
+    capture_page images-transfers "$media_transfers"
     sqlite3 "$database" "UPDATE settings SET value=json_set(value,'$.transfer.total',NULL)
         WHERE key='windows_media_job_$transfer_job'"
     unknown_transfer=$("${client[@]}" "$origin/jobs/$transfer_job/poll")
@@ -957,6 +967,9 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
         message='Espace insuffisant pour extraire l’image Windows.' WHERE id=$transfer_job"
     storage_failure=$("${client[@]}" "$origin/jobs/$transfer_job/poll")
     [[ "$storage_failure" == *'Voir le stockage PXE'* && "$storage_failure" != *'Vérifier ou remplacer le lien'* ]]
+    if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
+        capture_page windows-failure "$("${client[@]}" "$origin/jobs/$transfer_job?from=images")"
+    fi
     sqlite3 "$database" "DELETE FROM init_jobs WHERE id=$transfer_job;
         DELETE FROM settings WHERE key='windows_media_job_$transfer_job'"
 
@@ -968,7 +981,9 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
 "install_image":"install.wim","install_sha256":"$windows_sha","install_size":3,
 "boot_sha256":"$windows_sha","boot_size":3,"wimboot_size":3}
 WINDOWS_MEDIA
-    [[ "$("${client[@]}" "$route")" == *'ISO Windows x64'*'Prête pour PXE'*'Windows 11 Pro de recette'*'href="/presets/new/windows"'* ]]
+    library=$("${client[@]}" "$route")
+    [[ "$library" == *'ISO Windows x64'*'Prête pour PXE'*'Windows 11 Pro de recette'*'href="/presets/new/windows"'* ]]
+    capture_page images-library "$library"
     [[ "$("${client[@]}" "$origin/presets/new/windows")" == *'Windows 11 Pro de recette'* ]]
     rm -- "$ready_windows/"{media.json,install.wim,boot.wim,wimboot}
     rmdir -- "$ready_windows"
@@ -1076,6 +1091,9 @@ WINDOWS_MEDIA
     done
     printf 'Catalog tabs, refresh states and rescue protection passed (%s)\n' "$1"
 CATALOG_GUEST
+if [[ "$capture_views" == 1 ]]; then
+    capture_onboarding "$address:8444"
+fi
 bash tests/integration/test_rust_multinetwork.sh "$container" "$variant"
 printf 'Fresh Rust distribution ready for setup over HTTPS (%s)\n' "$variant"
 # Package qualification runs natively even on a runner which exposes KVM.
