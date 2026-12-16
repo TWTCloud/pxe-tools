@@ -493,7 +493,8 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
         if windows_stock is not None:
             progress(90)
             with windows_step("Extraction de l’ISO Windows", "impossible de lire ou d’extraire install.wim ou install.esd."):
-                data = windows.extract(source, sha, cache)
+                listing = windows.iso_listing(source)
+                data = windows.extract(source, sha, cache, listing=listing)
 
             def prepare_loader():
                 progress(98)
@@ -505,7 +506,8 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
             progress(95)
             with windows_step("Préparation de WinPE", "impossible d’extraire WinPE ou de lire les éditions Windows x64."):
                 result = windows_netboot.prepare(
-                    source, data, stage, windows_stock, download, windows.fingerprint, MediaError, prepare_loader,
+                    source, listing, data, stage, windows_stock, download, windows.fingerprint, MediaError,
+                    prepare_loader,
                 )
             if result is not None:
                 return result

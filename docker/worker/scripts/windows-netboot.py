@@ -124,15 +124,15 @@ def ready(location, digest):
         return False
 
 
-def prepare(iso, install, stage, destination, download, fingerprint, error, prepare_loader):
+def prepare(iso, listing, install, stage, destination, download, fingerprint, error, prepare_loader):
     if destination.exists() or destination.is_symlink():
         if ready(destination, install["iso_sha256"]):
             return "Média Windows x64 déjà prêt · WinPE partagé et éditions détectées."
         raise error("Le média Windows partagé en cache est incomplet.")
 
-    listing = subprocess.check_output(["7z", "l", "-slt", iso], text=True)
+    archive_type, paths = listing
     entries = [
-        block.splitlines() for block in listing.split("\n\n")
+        block.splitlines() for block in paths.split("\n\n")
         if any(line.lower() == "path = sources/boot.wim" for line in block.splitlines())
     ]
     if not entries:
@@ -153,7 +153,7 @@ def prepare(iso, install, stage, destination, download, fingerprint, error, prep
     prepared.mkdir()
     boot = prepared / "boot.wim"
     with boot.open("xb") as output:
-        subprocess.run(["7z", "x", "-so", "-spd", iso, entry], stdout=output, check=True)
+        subprocess.run(["7z", "x", "-so", "-spd", archive_type, iso, entry], stdout=output, check=True)
     with boot.open("rb") as stream:
         if boot.stat().st_size != boot_size or stream.read(8) != b"MSWIM\0\0\0":
             raise error("Le fichier WinPE extrait est invalide.")

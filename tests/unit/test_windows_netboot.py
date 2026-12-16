@@ -6,6 +6,7 @@ import importlib.util
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -16,6 +17,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("windows_netboot", ROOT / "docker/worker/scripts/windows-netboot.py")
 NETBOOT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(NETBOOT)
+CACHE_SPEC = importlib.util.spec_from_file_location(
+    "windows_media", ROOT / "docker/worker/scripts/cache-windows-image.py",
+)
+CACHE = importlib.util.module_from_spec(CACHE_SPEC)
+CACHE_SPEC.loader.exec_module(CACHE)
 
 WIM_XML = b"""<WIM>
 <IMAGE INDEX="1"><NAME>Windows 11 Famille</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Core</EDITIONID></WINDOWS></IMAGE>
@@ -24,6 +30,10 @@ WIM_XML = b"""<WIM>
 </WIM>"""
 WIM = b'MSWIM\0\0\0fixture'
 LOADER = b'Pinned wimboot fixture'
+UDF_LISTING = (
+    'Path = sources/install.wim\nFolder = -\n'
+    f'Size = {len(WIM)}\n\nPath = sources/boot.wim\nFolder = -\nSize = {len(WIM)}\n\n'
+)
 
 
 def sha(path):
@@ -39,7 +49,7 @@ class WindowsNetbootTest(unittest.TestCase):
         self.stage.mkdir()
         self.location = root / 'library' / ('1' * 64)
         self.location.parent.mkdir()
-        self.iso = root / 'windows.iso'
+        self.iso = root / 'download'
         self.iso.write_bytes(b'fixture')
         image = root / 'install.wim'
         image.write_bytes(WIM)
@@ -59,19 +69,17 @@ class WindowsNetbootTest(unittest.TestCase):
         path.write_bytes(LOADER)
         return path
 
-    def prepare(self, loader=None):
+    def prepare(self, loader=None, listing=('-tUdf', UDF_LISTING)):
         def verify_before_publication():
             self.assertFalse(self.location.exists())
 
         return NETBOOT.prepare(
-            self.iso, self.install, self.stage, self.location, self.download, sha, ValueError,
+            self.iso, listing, self.install, self.stage, self.location, self.download, sha, ValueError,
             loader or verify_before_publication,
         )
 
     def test_multiple_editions_share_one_image(self):
-        listing = f'Path = sources/boot.wim\nSize = {len(WIM)}\n\n'
-        with (patch.object(NETBOOT.subprocess, 'check_output', return_value=listing),
-              patch.object(NETBOOT.subprocess, 'run', side_effect=self.tool),
+        with (patch.object(NETBOOT.subprocess, 'run', side_effect=self.tool),
               patch.object(NETBOOT, 'WIMBOOT_SHA256', hashlib.sha256(LOADER).hexdigest())):
             self.assertIn('WinPE partagé', self.prepare())
             self.assertIn('déjà prêt', self.prepare())
@@ -83,21 +91,16 @@ class WindowsNetbootTest(unittest.TestCase):
         self.assertEqual(sha(self.location / 'boot.wim'), manifest['boot_sha256'])
 
     def test_incomplete_and_unverified_media_are_not_published(self):
-        listing = f'Path = sources/boot.wim\nSize = {len(WIM)}\n\n'
-        with (patch.object(NETBOOT.subprocess, 'check_output', return_value=listing),
-              patch.object(NETBOOT.subprocess, 'run', side_effect=self.tool)):
+        with patch.object(NETBOOT.subprocess, 'run', side_effect=self.tool):
             with self.assertRaisesRegex(ValueError, 'chargeur iPXE'):
                 self.prepare()
         self.assertFalse(self.location.exists())
 
     def test_loader_failure_keeps_the_iso_out_of_the_library(self):
-        listing = f'Path = sources/boot.wim\nSize = {len(WIM)}\n\n'
-
         def unavailable_loader():
             raise ValueError('Chargeur réseau indisponible')
 
-        with (patch.object(NETBOOT.subprocess, 'check_output', return_value=listing),
-              patch.object(NETBOOT.subprocess, 'run', side_effect=self.tool),
+        with (patch.object(NETBOOT.subprocess, 'run', side_effect=self.tool),
               patch.object(NETBOOT, 'WIMBOOT_SHA256', hashlib.sha256(LOADER).hexdigest())):
             with self.assertRaisesRegex(ValueError, 'Chargeur réseau indisponible'):
                 self.prepare(unavailable_loader)
@@ -138,9 +141,39 @@ class WindowsNetbootTest(unittest.TestCase):
         self.assertEqual((target / 'ipxe.efi').read_bytes(), firmware['ipxe.efi'])
 
     def test_iso_without_winpe_is_left_to_the_legacy_image_import(self):
-        with patch.object(NETBOOT.subprocess, 'check_output', return_value='Path = sources/install.wim\n'):
-            self.assertIsNone(self.prepare())
+        self.assertIsNone(self.prepare(listing=('-tIso', 'Path = sources/install.wim\n')))
         self.assertFalse(self.location.exists())
+
+    def test_extensionless_microsoft_iso_uses_udf_for_installation_and_winpe(self):
+        def list_archive(command, **_):
+            return UDF_LISTING if '-tUdf' in command else 'Path = README.TXT\n'
+
+        with (patch.object(CACHE.subprocess, 'check_output', side_effect=list_archive) as list_call,
+              patch.object(CACHE.subprocess, 'run', side_effect=self.tool) as extract_call,
+              patch.object(NETBOOT, 'WIMBOOT_SHA256', hashlib.sha256(LOADER).hexdigest())):
+            listing = CACHE.iso_listing(self.iso)
+            self.install = CACHE.extract(self.iso, sha(self.iso), self.stage / 'cache', listing=listing)
+            self.location = self.location.with_name(self.install['iso_sha256'])
+            self.assertIn('WinPE partagé', self.prepare(listing=listing))
+        list_call.assert_called_once()
+        extracted = [call.args[0] for call in extract_call.call_args_list if call.args[0][0] == '7z']
+        self.assertEqual([command[-1] for command in extracted], ['sources/install.wim', 'sources/boot.wim'])
+        self.assertTrue(all('-tUdf' in command for command in extracted))
+        self.assertTrue(NETBOOT.ready(self.location, self.location.name))
+
+    def test_legacy_iso9660_is_used_when_no_udf_view_can_be_opened(self):
+        def list_archive(command, **_):
+            if '-tUdf' in command:
+                raise subprocess.CalledProcessError(2, command)
+            self.assertIn('-tIso', command)
+            return UDF_LISTING.replace('install.wim', 'install.esd')
+
+        with (patch.object(CACHE.subprocess, 'check_output', side_effect=list_archive) as list_call,
+              patch.object(CACHE.subprocess, 'run', side_effect=self.tool) as extract_call):
+            result = CACHE.extract(self.iso, sha(self.iso), self.stage / 'cache')
+        self.assertEqual(list_call.call_count, 2)
+        self.assertIn('-tIso', extract_call.call_args.args[0])
+        self.assertEqual(result['install_image'], 'install.esd')
 
 
 if __name__ == '__main__':
