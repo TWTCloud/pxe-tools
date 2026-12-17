@@ -8,8 +8,11 @@ mod cancel_tests;
 mod diagnostics;
 mod disk_history;
 mod inventory;
+mod readiness;
 #[cfg(test)]
 mod install_tests;
+#[cfg(test)]
+mod readiness_tests;
 pub(super) mod linux;
 pub(super) mod windows;
 mod removal;
@@ -438,13 +441,37 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
 
 fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) -> Result<Reply, ErrorBox> {
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(plain(StatusCode::CONFLICT, "Inventaire PXE requis\n"));
+        return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
+    let diagnostic = if device.status == "testing" {
+        active_diagnostic(db, id)?.map(|(test, action, _)| (test, action))
+    } else {
+        None
+    };
+    let mut blockers = readiness::device(db, id, device, diagnostic)?;
+    if device.disks().next().is_none() {
+        blockers.push(readiness::disk(id));
+    }
+    let mut images = String::new();
+    image_options(db, &mut images, arch)?;
+    if images.is_empty() {
+        blockers.push(readiness::debian_image(arch));
+    }
+    let mut models = String::new();
+    debian_model_options(db, &mut models, GUIDED)?;
+    if models.is_empty() {
+        blockers.push(readiness::debian_model(true));
+    }
     let mut output = format!(
-        r#"<nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a></nav>
+        r#"<nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a></nav>"#
+    );
+    readiness::notice(&mut output, &blockers)?;
+    write!(
+        output,
+        r#"
 <form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install">
 <div class="field"><label for="install-hostname">Nom d’hôte</label><input id="install-hostname" name="hostname" maxlength="63" required value=""#
-    );
+    )?;
     escape(&mut output, &device.hostname);
     output.push_str(r#""></div><div class="field"><label for="install-disk">Disque cible</label><select id="install-disk" name="disk" aria-describedby="install-disk-help" required><option value="">Sélectionner</option>"#);
     for (path, serial, _) in device.disks() {
@@ -457,9 +484,9 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
         output.push_str("</option>");
     }
     output.push_str(r#"</select><small id="install-disk-help">Le disque est reconnu par son numéro de série ou son identifiant matériel, relevé pendant l’inventaire.</small></div><div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#);
-    image_options(db, &mut output, arch)?;
+    output.push_str(&images);
     output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle Debian</label><select id="install-preset" name="preset" data-deploy-preset required><option value="">Sélectionner</option>"#);
-    debian_model_options(db, &mut output, GUIDED)?;
+    output.push_str(&models);
     output.push_str(r#"</select><small><a href="/presets">Gérer les modèles</a></small></div>"#);
     image_recovery(&mut output, "debian")?;
     output.push_str(r#"<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"><option value="">Utiliser le modèle</option><option value="dhcp">DHCP automatique</option><option value="static">IPv4 fixe dans Debian</option>"#);
@@ -493,8 +520,9 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
     erasure_consent(&mut output, device, "du disque cible");
     write!(
         output,
-        r#"<div class="form-actions"><button class="button--danger">Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>
-<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#
+        r#"<div class="form-actions"><button class="button--danger"{}>Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>
+<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#,
+        readiness::disabled(&blockers)
     )?;
     Ok(page(
         ConsoleSection::Devices,
@@ -653,7 +681,7 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
         return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
     };
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(plain(StatusCode::CONFLICT, "Inventaire PXE requis\n"));
+        return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
     let Some((disk, serial, proof)) = device
         .disks()
@@ -669,13 +697,15 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
     } else {
         None
     };
-    if (selection.after_diagnostic == "yes" && diagnostic.is_none())
-        || !schedule_allowed(&tx, id, &device, diagnostic)?
-    {
+    if selection.after_diagnostic == "yes" && device.status == "testing" && diagnostic.is_none() {
         return Ok(plain(
             StatusCode::CONFLICT,
-            "Appareil ou PXE indisponible, ou le disque sélectionné n’est pas couvert par le diagnostic actif\n",
+            "Le diagnostic en cours ne couvre pas le disque sélectionné. Choisissez un disque testé ou attendez la fin du diagnostic.\n",
         ));
+    }
+    let blockers = readiness::device(&tx, id, &device, diagnostic)?;
+    if !blockers.is_empty() {
+        return Ok(readiness::refused(id, &blockers)?);
     }
     let Some((series, version)) = image_version(&tx, selection.image, arch)? else {
         return missing_image("debian", "L’image sélectionnée n’est plus disponible pour cet appareil.");
@@ -953,6 +983,22 @@ fn valid_install_account(config: &Value) -> bool {
         }
 }
 
+fn active_diagnostic(
+    db: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<(i64, i64, String)>> {
+    db.query_row(
+        "SELECT t.id,a.id,t.jobs_json FROM disk_tests t
+         JOIN actions a ON a.id=t.action_id AND a.machine_id=t.machine_id
+         WHERE t.machine_id=?1 AND t.job_status IN ('pending','running')
+         AND a.type='disktest' AND a.status IN ('pending','running')
+         ORDER BY t.id DESC LIMIT 1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+}
+
 fn active_disk_diagnostic(
     db: &Connection,
     id: i64,
@@ -963,18 +1009,7 @@ fn active_disk_diagnostic(
     if proof["kind"] != "serial" {
         return Ok(None);
     }
-    let active: Option<(i64, i64, String)> = db
-        .query_row(
-            "SELECT t.id,a.id,t.jobs_json FROM disk_tests t
-             JOIN actions a ON a.id=t.action_id AND a.machine_id=t.machine_id
-             WHERE t.machine_id=?1 AND t.job_status IN ('pending','running')
-             AND a.type='disktest' AND a.status IN ('pending','running')
-             ORDER BY t.id DESC LIMIT 1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((test, action, raw)) = active else {
+    let Some((test, action, raw)) = active_diagnostic(db, id)? else {
         return Ok(None);
     };
     let jobs: Value = serde_json::from_str(&raw).unwrap_or_default();
@@ -993,19 +1028,7 @@ fn schedule_allowed(
     device: &Device,
     diagnostic: Option<(i64, i64)>,
 ) -> rusqlite::Result<bool> {
-    let refreshing: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type='bootstrap:auto_refresh_catalog_v2' AND status='running')",
-        [], |row| row.get(0),
-    )?;
-    Ok(setting(db, "pxe_enabled")? == "on"
-        && !refreshing
-        && !device.rescue
-        && !device_operations::busy_except_diagnostic(db, id, false, diagnostic)?
-        && (diagnostic.is_some()
-            || matches!(
-                device.status.as_str(),
-                "discovered" | "tested" | "wiped" | "installed" | "provisioned"
-            )))
+    Ok(readiness::device(db, id, device, diagnostic)?.is_empty())
 }
 
 fn record_plan(

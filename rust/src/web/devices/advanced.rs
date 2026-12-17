@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{escape, page, record_plan, redirect, Device, ErrorBox, Reply};
+use super::{escape, page, readiness, record_plan, redirect, Device, ErrorBox, Reply};
 use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
 use hyper::StatusCode;
@@ -48,20 +48,34 @@ pub(super) fn form(
     can_ansible: bool,
 ) -> Result<Reply, ErrorBox> {
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(rejected(StatusCode::CONFLICT, "Inventaire PXE requis"));
+        return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
-    let mut html = format!(
+    let mut blockers = readiness::device(db, id, device, None)?;
+    let mut images = String::new();
+    super::image_options(db, &mut images, arch)?;
+    if images.is_empty() {
+        blockers.push(readiness::debian_image(arch));
+    }
+    let mut models = String::new();
+    super::debian_model_options(db, &mut models, MODELS)?;
+    if models.is_empty() {
+        blockers.push(readiness::debian_model(false));
+    }
+    let mut html = String::new();
+    readiness::notice(&mut html, &blockers)?;
+    write!(
+        html,
         r#"<form class="panel form-stack panel--form" method="post" action="/admin/inventaire/{id}/install-preview">
 <div class="field"><label for="review-hostname">Nom d’hôte</label><input id="review-hostname" name="hostname" required maxlength="63" value=""#
-    );
+    )?;
     escape(&mut html, &device.hostname);
     html.push_str(
         r#""></div>
 <div class="field"><label for="review-image">Image Debian</label><select id="review-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#,
     );
-    super::image_options(db, &mut html, arch)?;
+    html.push_str(&images);
     html.push_str(r#"</select></div><div class="field"><label for="review-preset">Modèle Debian</label><select id="review-preset" name="preset" data-deploy-preset required><option value="">Sélectionner</option>"#);
-    super::debian_model_options(db, &mut html, MODELS)?;
+    html.push_str(&models);
     html.push_str("</select></div>");
     super::image_recovery(&mut html, "debian")?;
     html.push_str(r#"<div class="field"><label for="review-disk">Disque pour le LVM guidé</label>
@@ -77,7 +91,11 @@ pub(super) fn form(
     if can_ansible {
         preset_ansible::deployment(db, &mut html)?;
     }
-    html.push_str("<button>Vérifier l’installation</button></form>");
+    write!(
+        html,
+        "<button{}>Vérifier l’installation</button></form>",
+        readiness::disabled(&blockers)
+    )?;
     Ok(page(
         ConsoleSection::Devices,
         "Installation Debian avancée",
@@ -119,14 +137,12 @@ pub(super) fn submit(
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(rejected(StatusCode::NOT_FOUND, "Appareil introuvable"));
     };
-    if !super::schedule_allowed(&tx, id, &device, None)? {
-        return Ok(rejected(
-            StatusCode::CONFLICT,
-            "L’appareil ou le serveur PXE est occupé ou indisponible",
-        ));
+    let blockers = readiness::device(&tx, id, &device, None)?;
+    if !blockers.is_empty() {
+        return Ok(readiness::refused(id, &blockers)?);
     }
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(rejected(StatusCode::CONFLICT, "Inventaire PXE requis"));
+        return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
     let Some((series, version)) = super::image_version(&tx, selection.image, arch)? else {
         return super::missing_image("debian", "L’image sélectionnée n’est plus disponible pour cet appareil.");

@@ -38,7 +38,7 @@ fn install_consent_falls_back_to_the_mac_address() {
 fn install_form_flags_the_danger_and_offers_a_way_out() {
     let page = install_page("srv-demo");
 
-    assert!(page.contains(r#"<button class="button--danger">Programmer l’installation</button>"#));
+    assert!(page.contains(r#"<button class="button--danger""#));
     assert!(page.contains(r#"<a class="button button--quiet" href="/admin/inventaire/7">Annuler</a>"#));
     assert!(page.contains(r#"<label for="install-disk">Disque cible</label>"#));
 }
