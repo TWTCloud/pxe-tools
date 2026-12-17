@@ -35,6 +35,8 @@ mod sessions;
 mod settings;
 mod setup;
 mod startup_updates;
+#[cfg(test)]
+mod testing;
 mod ui;
 mod updates;
 mod winpe;

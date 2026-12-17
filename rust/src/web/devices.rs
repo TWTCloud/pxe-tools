@@ -6,6 +6,8 @@ pub(super) mod bulk;
 mod diagnostics;
 mod disk_history;
 mod inventory;
+#[cfg(test)]
+mod install_tests;
 pub(super) mod linux;
 pub(super) mod windows;
 mod removal;
@@ -302,6 +304,14 @@ impl Device {
         ).optional()
     }
 
+    fn name(&self) -> &str {
+        if self.hostname.is_empty() {
+            &self.mac
+        } else {
+            &self.hostname
+        }
+    }
+
     fn disks(&self) -> impl Iterator<Item = (String, String, Value)> {
         // Normalize identities again when reading older saved inventories.
         disk_identity::normalize_inventory(&self.inventory["disks"])
@@ -429,11 +439,12 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
         return Ok(plain(StatusCode::CONFLICT, "Inventaire PXE requis\n"));
     };
     let mut output = format!(
-        r#"<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install">
+        r#"<nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a></nav>
+<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install">
 <div class="field"><label for="install-hostname">Nom d’hôte</label><input id="install-hostname" name="hostname" maxlength="63" required value=""#
     );
     escape(&mut output, &device.hostname);
-    output.push_str(r#""></div><div class="field"><label for="install-disk">Disque vérifié</label><select id="install-disk" name="disk" required><option value="">Sélectionner</option>"#);
+    output.push_str(r#""></div><div class="field"><label for="install-disk">Disque cible</label><select id="install-disk" name="disk" aria-describedby="install-disk-help" required><option value="">Sélectionner</option>"#);
     for (path, serial, _) in device.disks() {
         output.push_str("<option value=\"");
         escape(&mut output, &format!("{path}:{serial}"));
@@ -443,7 +454,7 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
         escape(&mut output, &serial);
         output.push_str("</option>");
     }
-    output.push_str(r#"</select></div><div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#);
+    output.push_str(r#"</select><small id="install-disk-help">Le disque est reconnu par son numéro de série ou son identifiant matériel, relevé pendant l’inventaire.</small></div><div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#);
     image_options(db, &mut output, arch)?;
     output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle Debian</label><select id="install-preset" name="preset" data-deploy-preset required><option value="">Sélectionner</option>"#);
     debian_model_options(db, &mut output, GUIDED)?;
@@ -477,16 +488,26 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
     if device.status == "testing" {
         output.push_str(r#"<label class="check-label"><input type="checkbox" name="after_diagnostic" value="yes" required> Attendre la qualification du disque avant d’autoriser le prochain démarrage PXE</label>"#);
     }
-    output.push_str(r#"<label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE</label><div class="form-actions"><button>Programmer l’installation</button></div></form>"#);
+    erasure_consent(&mut output, device, "du disque cible");
     write!(
         output,
-        r#"<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#
+        r#"<div class="form-actions"><button class="button--danger">Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>
+<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#
     )?;
     Ok(page(
         ConsoleSection::Devices,
         "Installation Debian guidée",
         &output,
     ))
+}
+
+// Installing always replaces the partition table, so the consent states the loss, not the method.
+fn erasure_consent(html: &mut String, device: &Device, target: &str) {
+    html.push_str(r#"<label class="check-label"><input type="checkbox" name="confirm" value="yes" required><span>Toutes les données "#);
+    html.push_str(target);
+    html.push_str(" sur <strong>");
+    escape(html, device.name());
+    html.push_str("</strong> seront effacées au prochain démarrage PXE</span></label>");
 }
 
 #[derive(serde::Deserialize)]

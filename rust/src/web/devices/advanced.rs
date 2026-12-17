@@ -235,7 +235,7 @@ pub(super) fn submit(
                 &mut html,
                 snapshot["admin_user_login"].as_str().unwrap_or_default(),
             );
-            html.push_str("</dd></dl></section><h2>Disques à partitionner</h2><p>Le prochain démarrage PXE repartitionnera les disques vérifiés.</p><ul>");
+            html.push_str("</dd></dl></section><h2>Disques cibles</h2><p>Toutes les données de ces disques seront effacées au prochain démarrage PXE.</p><ul>");
             for (disk, serial, capacity) in review {
                 html.push_str("<li>");
                 escape(&mut html, &disk);
@@ -280,11 +280,11 @@ pub(super) fn submit(
             let image = selection.image;
             write!(
                 html,
-                r#"<form method="post" action="/admin/inventaire/{id}/install/advanced">
+                r#"<form class="form-stack" method="post" action="/admin/inventaire/{id}/install/advanced">
 <input type="hidden" name="preset" value="{preset}"><input type="hidden" name="image" value="{image}">
-<input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">
-<p><label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement des disques indiqués</label></p>"#
+<input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">"#
             )?;
+            super::erasure_consent(&mut html, &device, "des disques indiqués");
             if selection.replace_image == "yes" {
                 html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);
             }
@@ -297,7 +297,10 @@ pub(super) fn submit(
             if !wipe.is_empty() {
                 html.push_str(r#"<p><label>Saisissez EFFACER pour confirmer le pré-effacement <input name="erase" autocomplete="off" required></label></p>"#);
             }
-            html.push_str("<button>Programmer l’installation</button></form>");
+            write!(
+                html,
+                r#"<div class="form-actions"><button class="button--danger">Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#
+            )?;
             Ok(page(
                 ConsoleSection::Devices,
                 "Vérifier la partition Debian",

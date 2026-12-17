@@ -151,7 +151,7 @@ fn form(
     }
     html.push_str("</select></label>");
     super::image_recovery(&mut html, system)?;
-    html.push_str(r#"<label>Disque à partitionner <select name="disk" required><option value="" selected disabled>Choisir</option>"#);
+    html.push_str(r#"<label>Disque cible <select name="disk" required><option value="" selected disabled>Choisir</option>"#);
     for (path, serial) in disks {
         html.push_str("<option value=\"");
         escape(&mut html, &format!("{path}:{serial}"));
@@ -174,9 +174,12 @@ fn form(
 <label>Adresse e-mail Proxmox VE <input name="proxmox_email" type="email" maxlength="254"></label>"#);
     }
     html.push_str(r#"<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128"></label>
-<label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"></label></fieldset>
-<p><label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE UEFI</label></p>
-<button>Programmer l’installation</button></form>"#);
+<label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"></label></fieldset>"#);
+    super::erasure_consent(&mut html, device, "du disque cible");
+    write!(
+        html,
+        r#"<div class="form-actions"><button class="button--danger">Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#
+    )?;
     Ok(page(ConsoleSection::Devices, &title, &html))
 }
 

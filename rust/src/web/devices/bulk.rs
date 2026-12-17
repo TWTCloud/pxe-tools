@@ -481,7 +481,7 @@ fn preview_page(selection: &Selection, targets: &[Value], ready: usize) -> Resul
         html.push_str(r#"<p><label>Saisissez EFFACER pour confirmer le pré-effacement des disques indiqués <input name="erase" required autocomplete="off"></label></p>"#);
     }
     if ready > 0 {
-        write!(html, "<button>Programmer le repartitionnement et l’installation sur {ready} appareil(s)</button>")?;
+        write!(html, "<p>Toutes les données des disques indiqués seront effacées au prochain démarrage PXE.</p><button class=\"button--danger\">Effacer les disques et installer {ready} appareil(s)</button>")?;
     }
     html.push_str("</form><a href=\"/admin/inventaire/bulk\">Modifier la sélection</a>");
     Ok(page(
