@@ -127,6 +127,7 @@ impl Action {
             Self::Jobs(Job::Retry(_)) => Admin,
             Self::Jobs(Job::Detail(_) | Job::Poll(_)) => Logs,
             Self::Jobs(Job::List | Job::ListPoll | Job::Status(_) | Job::Latest(_)) => JobsRead,
+            Self::Activity(Activity::CancelScheduled(_), _) => Deploy,
             Self::Activity(Activity::ForceComplete(_) | Activity::CancelInstallation(_), _) => {
                 ActivityClose
             }

@@ -3,6 +3,8 @@
 mod advanced;
 pub(super) mod approved_sources;
 pub(super) mod bulk;
+#[cfg(test)]
+mod cancel_tests;
 mod diagnostics;
 mod disk_history;
 mod inventory;
@@ -1021,6 +1023,7 @@ fn record_plan(
     let action = tx.last_insert_rowid();
     approved_sources::bind(tx, action, id, &mut snapshot)?;
     snapshot["_pending_action_id"] = json!(action);
+    crate::install::remember_previous(tx, id, &mut snapshot)?;
     if let Some((test, _)) = diagnostic {
         snapshot["wake_now"] = json!(true);
         tx.execute(
@@ -1082,6 +1085,7 @@ fn record_reinstall(
     let action = tx.last_insert_rowid();
     approved_sources::bind(tx, action, id, &mut snapshot)?;
     snapshot["_pending_action_id"] = json!(action);
+    crate::install::remember_previous(tx, id, &mut snapshot)?;
     let chain = json!({"hostname":snapshot["hostname"],"domain":snapshot["domain"],"install_config":snapshot});
     wipe::track(tx, id, action, wipe, "reboot", Some(&chain))?;
     pxe::set_machine_status(tx, id, current_status, "wiping")?;

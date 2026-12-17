@@ -359,6 +359,117 @@ pub(crate) fn cancel_pending(db: &Connection, id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+// The machine's state before a plan, kept inside the plan so that cancelling can restore it.
+pub(crate) const PREVIOUS: &str = "_previous";
+
+pub(crate) fn remember_previous(
+    db: &Connection,
+    machine: i64,
+    plan: &mut Value,
+) -> rusqlite::Result<()> {
+    plan[PREVIOUS] = db.query_row(
+        "SELECT status,hostname,preset_id,local_boot_source,
+                CASE WHEN json_valid(install_config_json)
+                     THEN json_remove(install_config_json,'$.'||?2) ELSE install_config_json END
+         FROM machines WHERE id=?1",
+        params![machine, PREVIOUS],
+        |row| {
+            Ok(json!({
+                "status": row.get::<_, String>(0)?,
+                "hostname": row.get::<_, Option<String>>(1)?,
+                "preset_id": row.get::<_, Option<i64>>(2)?,
+                "local_boot_source": row.get::<_, String>(3)?,
+                "config": row.get::<_, Option<String>>(4)?,
+            }))
+        },
+    )?;
+    Ok(())
+}
+
+// The installation still waiting for its PXE boot: neither the installer nor a disk wipe is running.
+pub(crate) fn scheduled(db: &Connection, machine: i64) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT a.id FROM actions a JOIN machines m ON m.id=a.machine_id
+         WHERE m.id=?1 AND m.status IN ('configured','testing','wiping')
+         AND (a.type IN ('install_only','reinstall') AND a.status='pending'
+              OR a.type='reinstall' AND a.status='running')
+         AND NOT EXISTS(SELECT 1 FROM installations WHERE action_id=a.id)
+         AND NOT EXISTS(SELECT 1 FROM wipes WHERE action_id=a.id AND wipe_status='running')
+         ORDER BY a.id DESC LIMIT 1",
+        [machine],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub(crate) fn cancel_scheduled(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    let Some((machine, status, wiped, plan)) = db
+        .query_row(
+            "SELECT m.id,m.status,
+                    EXISTS(SELECT 1 FROM wipes WHERE action_id=a.id AND wipe_status='success'),
+                    COALESCE((SELECT json_extract(chain_install_config_json,'$.install_config')
+                              FROM wipes WHERE action_id=a.id ORDER BY id DESC LIMIT 1),
+                             m.install_config_json)
+             FROM actions a JOIN machines m ON m.id=a.machine_id WHERE a.id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if scheduled(db, machine)? != Some(id) {
+        return Ok(false);
+    }
+    close_action(db, id, false)?;
+    let plan: Value = plan
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let previous = &plan[PREVIOUS];
+    if previous.is_object() {
+        db.execute(
+            "UPDATE machines SET hostname=?2,preset_id=(SELECT id FROM presets WHERE id=?3),
+                    install_config_json=?4 WHERE id=?1",
+            params![
+                machine,
+                previous["hostname"].as_str(),
+                previous["preset_id"].as_i64(),
+                previous["config"].as_str()
+            ],
+        )?;
+    }
+    let restored = match previous["status"].as_str() {
+        _ if wiped => "wiped",
+        Some("testing") if status != "testing" => "tested",
+        Some(previous) => previous,
+        None => "discovered",
+    };
+    set_machine_status(db, machine, &status, restored)?;
+    db.execute(
+        "UPDATE machines SET next_action=NULL,
+                local_boot_source=CASE WHEN ?2 THEN local_boot_source
+                                       ELSE COALESCE(?3,local_boot_source) END WHERE id=?1",
+        params![machine, wiped, previous["local_boot_source"].as_str()],
+    )?;
+    log_event(
+        db,
+        machine,
+        "action",
+        "Installation programmée annulée. L’appareil ne sera pas réinstallé au prochain démarrage PXE.",
+        None,
+        Some(id),
+    )
+    .map(|()| true)
+}
+
 pub(crate) fn force_complete(db: &Connection, id: i64) -> rusqlite::Result<bool> {
     close_action(db, id, false)
 }

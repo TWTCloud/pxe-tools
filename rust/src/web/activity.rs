@@ -81,6 +81,7 @@ pub(super) enum View {
     Wipe(i64),
     DiskTest(i64),
     ForceComplete(i64),
+    CancelScheduled(i64),
     CancelInstallation(i64),
     Download(i64, Journal),
 }
@@ -171,6 +172,7 @@ impl View {
             ("wipes", "" | "log") => Some(Self::Wipe(id)),
             ("disktests", "" | "log" | "progress") => Some(Self::DiskTest(id)),
             ("actions", "force-complete") => Some(Self::ForceComplete(id)),
+            ("actions", "cancel") => Some(Self::CancelScheduled(id)),
             ("installations", "cancel") => Some(Self::CancelInstallation(id)),
             ("actions", "log/install") => Some(Self::Download(id, Journal::Install)),
             ("actions", "log/ansible") => Some(Self::Download(id, Journal::Ansible)),
@@ -180,7 +182,9 @@ impl View {
 
     pub(super) fn allows(&self, method: &Method) -> bool {
         match self {
-            Self::ForceComplete(_) | Self::CancelInstallation(_) => *method == Method::POST,
+            Self::ForceComplete(_) | Self::CancelScheduled(_) | Self::CancelInstallation(_) => {
+                *method == Method::POST
+            }
             _ => matches!(*method, Method::GET | Method::HEAD),
         }
     }
@@ -222,6 +226,7 @@ impl View {
             Self::Wipe(id) => operation(db, *id, &Operation::Wipe, path.ends_with("/log")),
             Self::DiskTest(id) => operation(db, *id, &Operation::DiskTest, path.ends_with("/log") || path.ends_with("/progress")),
             Self::ForceComplete(id) => close(db_path, *id, false),
+            Self::CancelScheduled(id) => cancel(db_path, *id),
             Self::CancelInstallation(id) => close(db_path, *id, true),
             Self::Download(id, journal) => download(db, *id, journal),
         }
@@ -289,7 +294,7 @@ fn close(path: &Path, id: i64, installation: bool) -> Result<Reply, ErrorBox> {
         else {
             return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
         };
-        if crate::install::force_complete(&tx, id)? {
+        if !crate::install::cancel_scheduled(&tx, id)? && crate::install::force_complete(&tx, id)? {
             crate::pxe::log_event(
                 &tx,
                 machine,
@@ -305,6 +310,38 @@ fn close(path: &Path, id: i64, installation: bool) -> Result<Reply, ErrorBox> {
     };
     tx.commit()?;
     Ok(redirect(StatusCode::SEE_OTHER, target))
+}
+
+fn cancel(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(machine) = tx
+        .query_row("SELECT machine_id FROM actions WHERE id=?", [id], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?
+    else {
+        return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
+    };
+    if !crate::install::cancel_scheduled(&tx, id)? {
+        let mut reply = page(
+            ConsoleSection::Activity,
+            "Annulation impossible",
+            &format!(
+                r#"<section class="panel"><p class="profile-feedback profile-feedback--error" role="alert">Cette installation a déjà commencé ou n’est plus en attente. Rien n’a été annulé.</p><p><a href="/tasks/{id}">Voir le suivi</a></p></section>"#
+            ),
+        );
+        *reply.status_mut() = StatusCode::CONFLICT;
+        return Ok(reply);
+    }
+    tx.commit()?;
+    Ok(redirect(
+        StatusCode::SEE_OTHER,
+        format!("/admin/inventaire/{machine}#suivi"),
+    ))
 }
 
 fn download(db: &Connection, id: i64, journal: &Journal) -> Result<Reply, ErrorBox> {
@@ -637,9 +674,9 @@ fn list(db: &Connection, filter: &Filter, number: u32, fragment: bool) -> Result
 }
 
 fn task(db: &Connection, id: i64, catalog: &Catalog, fragment: bool) -> Result<Reply, ErrorBox> {
-    let Some((target, kind, state)) = db.query_row(
-        "SELECT COALESCE(m.hostname,m.mac),a.type,a.status FROM actions a JOIN machines m ON m.id=a.machine_id WHERE a.id=?",
-        [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+    let Some((machine, target, kind, state)) = db.query_row(
+        "SELECT m.id,COALESCE(m.hostname,m.mac),a.type,a.status FROM actions a JOIN machines m ON m.id=a.machine_id WHERE a.id=?",
+        [id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
     ).optional()? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
     };
@@ -687,7 +724,9 @@ fn task(db: &Connection, id: i64, catalog: &Catalog, fragment: bool) -> Result<R
             )?;
         }
     }
-    if !terminal {
+    if crate::install::scheduled(db, machine)? == Some(id) {
+        write!(output, r#"<form method="post" action="/actions/{id}/cancel"><p>L’installation n’a pas commencé. Si vous l’annulez, l’appareil ne sera pas réinstallé au prochain démarrage PXE.</p><p><button class="button--quiet">Annuler l’installation programmée</button></p></form>"#)?;
+    } else if !terminal {
         write!(output, "<details><summary>Clôturer le suivi</summary><form method=\"post\" action=\"/actions/{id}/force-complete\"><p>Vérifiez que l’opération est terminée sur l’appareil avant de clôturer son suivi.</p><button>Confirmer la clôture</button></form></details>")?;
     }
     output.push_str("<h2>Événements</h2><ul>");
@@ -804,4 +843,38 @@ fn disk_progress(db: &Connection, id: i64, html: &mut String) -> Result<(), Erro
     }
     html.push_str("</ul>");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{database, html};
+
+    fn task_page(kind: &str, status: &str) -> String {
+        let db = database();
+        db.execute_batch(&format!(
+            "INSERT INTO machines(id,mac,hostname,status) VALUES(7,'02:00:00:00:00:07','srv-demo','configured');
+             INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'{kind}','{status}','jeton');"
+        ))
+        .unwrap();
+        html(task(&db, 3, &Catalog::default(), false).unwrap())
+    }
+
+    #[test]
+    fn a_waiting_installation_is_cancelled_and_a_running_one_is_closed() {
+        let waiting = task_page("install_only", "pending");
+        assert!(waiting.contains(r#"action="/actions/3/cancel""#));
+        assert!(!waiting.contains("Clôturer le suivi"));
+
+        let running = task_page("install_only", "running");
+        assert!(!running.contains(r#"action="/actions/3/cancel""#));
+        assert!(running.contains("Clôturer le suivi"));
+    }
+
+    #[test]
+    fn other_waiting_operations_keep_the_closing_form() {
+        let page = task_page("wipe_only", "pending");
+        assert!(page.contains("Clôturer le suivi"));
+        assert!(!page.contains("/cancel"));
+    }
 }
