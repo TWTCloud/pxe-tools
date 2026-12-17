@@ -1215,6 +1215,17 @@ small.field-error { color: var(--danger); font-size: .875rem; font-weight: 600; 
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
 }
+.form-stack > .option-submit {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  margin-block-start: 0;
+  padding-block: var(--space-3) max(var(--space-3), env(safe-area-inset-bottom));
+  background: var(--console-frame);
+}
+html:has(.option-submit) { scroll-padding-block-end: 6rem; }
+.option-section > summary { font-size: 1.05rem; }
+.option-section[open] > summary { margin-block-end: var(--space-4); }
 .form-stack > .form-actions.ansible-save { margin: 0; padding: 0; border: 0; }
 .ansible-workdir, .ansible-workdir dd { margin: 0; }
 .ansible-workdir small { display: block; margin-block-start: var(--space-1); }
