@@ -497,7 +497,7 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .profile-feedback { margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--success-bg); color: var(--success-ink); }
 .profile-feedback--error { background: var(--danger-bg); color: var(--danger); }
 .form-refusal { margin-block-end: var(--space-5); }
-.console-main :is(input, select, textarea)[aria-invalid="true"] { border-color: var(--danger); }
+.console-main :is(input, select, textarea)[aria-invalid="true"] { border-color: var(--danger); scroll-margin-block: 8rem; }
 .wipe-feedback { scroll-margin-block-start: calc(var(--header-height) + env(safe-area-inset-top) + var(--space-3)); }
 .wipe-feedback:focus-visible { outline-color: var(--danger); }
 .mobile-toggle, .mobile-drawer:not([open]) { display: none; }

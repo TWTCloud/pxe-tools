@@ -87,23 +87,20 @@ impl Draft {
         }
     }
 
-    // The message at the top of the form.
+    // The message at the top of the form. The field to correct carries its own explanation.
     pub(super) fn notice(&self, html: &mut String) {
-        let Some(refusal) = self
-            .refusal
-            .as_ref()
-            .filter(|item| !item.message.is_empty())
-        else {
+        let Some(refusal) = self.refusal.as_ref().filter(|item| !item.message.is_empty()) else {
             return;
         };
         html.push_str(
             r#"<p class="profile-feedback profile-feedback--error form-refusal" role="alert""#,
         );
         if refusal.field.is_empty() {
-            html.push_str(r#" tabindex="-1" autofocus"#);
+            html.push_str(r#" tabindex="-1" autofocus>"#);
+            escape(html, &refusal.message);
+        } else {
+            html.push_str(">Rien n’a été programmé. Corrigez le champ signalé ci-dessous.");
         }
-        html.push('>');
-        escape(html, &refusal.message);
         html.push_str("</p>");
     }
 
