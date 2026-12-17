@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 pub(super) mod progress;
+mod steps;
 
 use super::{
+    access::{Account, Permission},
     admin::escape,
     bytes, plain,
     setup::redirect,
@@ -193,11 +195,12 @@ impl View {
         &self,
         db: &Connection,
         db_path: &Path,
-        path: &str,
-        query: &str,
+        (path, query): (&str, &str),
         number: u32,
         catalog: &Catalog,
+        account: &Account,
     ) -> Result<Reply, ErrorBox> {
+        let allows = |permission| account.allows(permission);
         match self {
             Self::List | Self::Fragment => {
                 let mut filter = Filter::parse(query);
@@ -218,9 +221,9 @@ impl View {
                 filter.machine = *id;
                 list(db, &filter, number, true)
             }
-            Self::Task(id) => task(db, *id, catalog, false),
+            Self::Task(id) => task(db, *id, catalog, false, &allows),
             Self::DeviceProgress(id) => progress::fragment(db, *id),
-            Self::Checklist(id) => task(db, *id, catalog, true),
+            Self::Checklist(id) => task(db, *id, catalog, true, &allows),
             Self::Legacy(id, kind, bound) => legacy_task(db, *id, kind, *bound),
             Self::Installation(id) => operation(db, *id, &Operation::Install, path.ends_with("/log")),
             Self::Wipe(id) => operation(db, *id, &Operation::Wipe, path.ends_with("/log")),
@@ -673,40 +676,41 @@ fn list(db: &Connection, filter: &Filter, number: u32, fragment: bool) -> Result
     Ok(page(ConsoleSection::Activity, "Activité", &form))
 }
 
-fn task(db: &Connection, id: i64, catalog: &Catalog, fragment: bool) -> Result<Reply, ErrorBox> {
-    let Some((machine, target, kind, state)) = db.query_row(
-        "SELECT m.id,COALESCE(m.hostname,m.mac),a.type,a.status FROM actions a JOIN machines m ON m.id=a.machine_id WHERE a.id=?",
-        [id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
+fn task(
+    db: &Connection,
+    id: i64,
+    catalog: &Catalog,
+    fragment: bool,
+    allows: &dyn Fn(Permission) -> bool,
+) -> Result<Reply, ErrorBox> {
+    let Some((machine, target, kind, state, ended)) = db.query_row(
+        "SELECT m.id,COALESCE(NULLIF(m.hostname,''),m.mac),a.type,a.status,a.ended_at FROM actions a JOIN machines m ON m.id=a.machine_id WHERE a.id=?",
+        [id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?)),
     ).optional()? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
     };
     let terminal = matches!(state.as_str(), "success" | "failed" | "cancelled");
     let terminal_attribute = if terminal { " data-live-terminal" } else { "" };
-    let mut output = format!(r#"<section id="checklist" class="panel" data-live-fragment="/tasks/{id}/checklist"{terminal_attribute}><p>"#);
+    let mut output = format!(r#"<section id="checklist" class="panel" data-live-fragment="/tasks/{id}/checklist"{terminal_attribute}><p><strong>"#);
+    escape(&mut output, entry_title("action", &kind));
+    write!(output, r#"</strong> · <a href="/admin/inventaire/{machine}">"#)?;
     escape(&mut output, &target);
-    output.push_str(" · ");
-    escape(&mut output, &kind);
-    output.push_str(" · ");
-    escape(&mut output, label(STATUSES, &state));
+    output.push_str("</a> ");
+    status_badge(&mut output, &state, status_label(&state));
     output.push_str("</p>");
-    if let Some(steps) = catalog.get(&kind) {
-        let mut checkpoints = db.prepare(
-            "SELECT DISTINCT checkpoint FROM machine_events WHERE action_id=?1 AND checkpoint IS NOT NULL",
+    let steps = catalog.get(&kind).map_or(&[][..], Vec::as_slice);
+    let progress = steps::Progress::read(db, id, steps, &state)?;
+    let ansible_failed = state == "failed"
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND install_status='success' AND ansible_status='failed')",
+            [id],
+            |row| row.get(0),
         )?;
-        let seen = checkpoints
-            .query_map([id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        output.push_str("<h2>Étapes</h2><ol>");
-        for step in steps {
-            output.push_str("<li>");
-            escape(&mut output, step.label());
-            if seen.iter().any(|code| step.has_code(code)) {
-                output.push_str(" · Reçue");
-            }
-            output.push_str("</li>");
-        }
-        output.push_str("</ol>");
+    progress.summary(&mut output, &kind, ended.as_deref(), ansible_failed);
+    if state == "failed" {
+        steps::retry(&mut output, machine, &kind, ansible_failed, allows)?;
     }
+    progress.render(&mut output)?;
     let (install, ansible): (bool, bool) = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND install_log NOT IN ('','0')),
                 EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND ansible_log NOT IN ('','0'))",
@@ -857,7 +861,7 @@ mod tests {
              INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'{kind}','{status}','jeton');"
         ))
         .unwrap();
-        html(task(&db, 3, &Catalog::default(), false).unwrap())
+        html(task(&db, 3, &Catalog::default(), false, &|_| true).unwrap())
     }
 
     #[test]

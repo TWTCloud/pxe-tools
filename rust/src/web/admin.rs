@@ -528,7 +528,7 @@ impl Console {
                         .ok();
                 }
                 if let Action::Activity(view, catalog) = &action {
-                    return view.serve(&db, &db_path, &path, &query, page, catalog).ok();
+                    return view.serve(&db, &db_path, (&path, &query), page, catalog, &account).ok();
                 }
                 if let Action::Jobs(view) = &action {
                     return view.serve(&db, &db_path, page, &query, &account).ok();

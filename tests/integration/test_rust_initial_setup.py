@@ -1139,7 +1139,7 @@ def verify_activity(client, database, authorization):
     assert checklist.startswith(b'<section id="checklist" ')
     assert f'data-live-fragment="/tasks/{action}/checklist"'.encode() in checklist
     assert b'data-live-terminal' not in checklist and checklist in detail
-    assert ' · Reçue</li>'.encode() in checklist and action_token.encode() not in checklist
+    assert b'<li data-stage="done"><span>' in checklist and action_token.encode() not in checklist
     assert request(f'/tasks/install-{finished}')[:2] == (301, f'/tasks/{action}')
     assert request(f'/tasks/install-{legacy}')[0] == 404
     assert request(f'/admin/inventaire/{device}/tasks/install-{finished}')[0] == 200
