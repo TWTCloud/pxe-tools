@@ -80,7 +80,7 @@ fn the_form_explains_what_is_missing_and_cannot_be_sent() {
     let db = device_with("UPDATE settings SET value='off' WHERE key='pxe_enabled'");
     let device = Device::get(&db, 7).unwrap().unwrap();
 
-    let page = html(install_form(&db, 7, &device, false, &Draft::default()).unwrap());
+    let page = html(install_form(&db, 7, &device, false).unwrap());
 
     assert!(page.contains("Le démarrage réseau est désactivé"));
     assert!(page.contains(r#"href="/settings/network">Activer le réseau PXE</a>"#));
@@ -94,7 +94,7 @@ fn a_device_without_architecture_gets_a_page_of_the_console() {
     let db = device_with("UPDATE machines SET boot_arch=NULL");
     let device = Device::get(&db, 7).unwrap().unwrap();
     for reply in [
-        install_form(&db, 7, &device, false, &Draft::default()).unwrap(),
+        install_form(&db, 7, &device, false).unwrap(),
         advanced::form(&db, 7, &device, false).unwrap(),
     ] {
         let page = html(reply);
@@ -112,7 +112,7 @@ fn a_diagnostic_in_progress_still_allows_a_deferred_installation() {
          INSERT INTO disk_tests(id,machine_id,action_id,job_status,jobs_json) VALUES(5,7,4,'running','[]');",
     );
     let device = Device::get(&db, 7).unwrap().unwrap();
-    let page = html(install_form(&db, 7, &device, false, &Draft::default()).unwrap());
+    let page = html(install_form(&db, 7, &device, false).unwrap());
     assert!(page.contains("after_diagnostic"));
     assert!(!page.contains("Une opération est déjà programmée"));
 }

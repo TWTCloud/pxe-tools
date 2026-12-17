@@ -263,7 +263,7 @@ impl DeviceRoute {
                 html.push_str(&super::presets::system_choices(&base, uefi, uefi && device.arch.as_deref() == Some("amd64"))?);
                 Ok(page(ConsoleSection::Devices, "Programmer une installation", &html))
             }
-            Section::Install => install_form(db, self.id, &device, can_ansible, &Draft::default()),
+            Section::Install => install_form(db, self.id, &device, can_ansible),
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
             Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible),
@@ -444,7 +444,11 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     Ok(page(ConsoleSection::Devices, title, &output))
 }
 
-fn install_form(
+fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) -> Result<Reply, ErrorBox> {
+    install_form_with(db, id, device, can_ansible, &Draft::default())
+}
+
+fn install_form_with(
     db: &Connection,
     id: i64,
     device: &Device,
@@ -496,18 +500,16 @@ fn install_form(
 <div class="field"><label for="install-disk">Disque cible</label><select id="install-disk" name="disk"{} required><option value="">Sélectionner</option>"#,
         draft.attributes("disk", "install-disk-help")
     )?;
-    let mut disks = String::new();
     for (path, serial, _) in device.disks() {
-        disks.push_str("<option value=\"");
-        escape(&mut disks, &format!("{path}:{serial}"));
-        disks.push_str("\">");
-        escape(&mut disks, &path);
-        disks.push_str(" · ");
-        escape(&mut disks, &serial);
-        disks.push_str("</option>");
+        output.push_str("<option value=\"");
+        escape(&mut output, &format!("{path}:{serial}"));
+        output.push_str("\">");
+        escape(&mut output, &path);
+        output.push_str(" · ");
+        escape(&mut output, &serial);
+        output.push_str("</option>");
     }
-    draft.select(&mut disks, "disk");
-    output.push_str(&disks);
+    draft.select(&mut output, "disk");
     output.push_str("</select>");
     draft.problem(&mut output, "disk");
     write!(
@@ -737,7 +739,7 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
         }
         Err(refusal) => {
             drop(tx);
-            install_form(&db, id, &device, can_ansible, &Draft::new(form, refusal))
+            install_form_with(&db, id, &device, can_ansible, &Draft::new(form, refusal))
         }
     }
 }
