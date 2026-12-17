@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    connect, device_operations, escape, page, plain, redirect, setting, Device, ErrorBox, Reply,
+    connect, device_operations, escape, page, plain, redirect, setting, Device, Draft, ErrorBox,
+    Refusal, Reply,
 };
 use crate::pxe::{log_event, set_machine_status};
 use crate::web::ui::ConsoleSection;
@@ -37,7 +38,12 @@ pub(in crate::web) fn mode_label(mode: &str) -> &str {
         .map_or(mode, |(_, label)| *label)
 }
 
-pub(super) fn form(device: &Device, id: i64, destructive: bool) -> Result<Reply, ErrorBox> {
+pub(super) fn form(
+    device: &Device,
+    id: i64,
+    destructive: bool,
+    draft: &Draft,
+) -> Result<Reply, ErrorBox> {
     let mut disks = device
         .disks()
         .filter(|(_, _, proof)| proof["kind"] == "serial")
@@ -50,33 +56,62 @@ pub(super) fn form(device: &Device, id: i64, destructive: bool) -> Result<Reply,
             "<p>Aucun disque avec un numéro de série unique. Relancez l’inventaire.</p>",
         ));
     }
-    let mut html = format!(
+    let mut html = String::new();
+    draft.notice(&mut html);
+    write!(
+        html,
         r#"<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/disktest"><fieldset class="form-stack"><legend>Disques vérifiés</legend><p>Choisissez le test à exécuter sur chaque disque.</p>"#
-    );
+    )?;
     for (path, serial, _) in disks {
         html.push_str("<label>");
         escape(&mut html, &format!("{path} · {serial}"));
         html.push_str(r#" <select name="mode:"#);
-        escape(&mut html, &format!("{path}:{serial}"));
+        let target = format!("{path}:{serial}");
+        escape(&mut html, &target);
         html.push_str(r#""><option value="">Aucun test</option>"#);
+        let mut modes = String::new();
         for (value, label) in TEST_MODES
             .iter()
             .filter(|(mode, _)| destructive || !mode.ends_with("_rw"))
         {
-            write!(html, r#"<option value="{value}">{label}</option>"#)?;
+            write!(modes, r#"<option value="{value}">{label}</option>"#)?;
         }
+        draft.select(&mut modes, &format!("mode:{target}"));
+        html.push_str(&modes);
         html.push_str("</select></label>");
     }
-    html.push_str(r#"</fieldset><label>Exécution <select name="parallel"><option value="">Séquentielle</option><option value="1">En parallèle</option></select></label>
-<label>Action après le test <select name="post_action"><option value="">Automatique</option><option value="reboot">Redémarrer</option>
-<option value="poweroff">Arrêter</option><option value="wait">Attendre</option></select></label>"#);
+    let mut parallel = String::from(
+        r#"<option value="">Séquentielle</option><option value="1">En parallèle</option>"#,
+    );
+    draft.select(&mut parallel, "parallel");
+    let mut after = String::from(
+        r#"<option value="">Automatique</option><option value="reboot">Redémarrer</option>
+<option value="poweroff">Arrêter</option><option value="wait">Attendre</option>"#,
+    );
+    draft.select(&mut after, "post_action");
+    write!(
+        html,
+        r#"</fieldset><label>Exécution <select name="parallel">{parallel}</select></label>
+<div class="field"><label for="disktest-after">Action après le test</label><select id="disktest-after" name="post_action"{}>{after}</select>"#,
+        draft.attributes("post_action", "")
+    )?;
+    draft.problem(&mut html, "post_action");
+    html.push_str("</div>");
     if destructive {
-        html.push_str(r#"<label>Les tests en écriture effacent les disques choisis. Saisissez DETRUIRE pour les confirmer. <input name="confirm" autocomplete="off"></label>"#);
+        write!(
+            html,
+            r#"<div class="field"><label for="disktest-confirm">Les tests en écriture effacent les disques choisis. Saisissez DETRUIRE pour les confirmer.</label><input id="disktest-confirm" name="confirm" autocomplete="off" spellcheck="false"{}>"#,
+            draft.attributes("confirm", "")
+        )?;
+        draft.problem(&mut html, "confirm");
+        html.push_str("</div>");
     }
     html.push_str(
         r#"<div class="form-actions"><button>Programmer les tests</button></div></form>"#,
     );
-    Ok(page(ConsoleSection::Devices, title, &html))
+    let mut reply = page(ConsoleSection::Devices, title, &html);
+    *reply.status_mut() = draft.status();
+    Ok(reply)
 }
 
 pub(super) fn writes(data: &[u8]) -> bool {
@@ -90,6 +125,7 @@ pub(super) fn submit(
     id: i64,
     form: &[u8],
     username: &str,
+    destructive: bool,
 ) -> Result<Reply, ErrorBox> {
     let mut fields = BTreeMap::new();
     let mut selections = BTreeMap::new();
@@ -123,6 +159,7 @@ pub(super) fn submit(
         ));
     };
     let after = field("post_action");
+    let refuse = |refusal| self::form(&device, id, destructive, &Draft::new(form, refusal));
     let task = match route {
         Route::Start => {
             let selected: Vec<_> = if selections.is_empty() {
@@ -140,32 +177,59 @@ pub(super) fn submit(
                     .collect()
             };
             let writing = selected.iter().any(|(_, mode)| mode.ends_with("_rw"));
-            if selected.is_empty()
-                || selected
-                    .iter()
-                    .any(|(_, mode)| !TEST_MODES.iter().any(|(option, _)| option == mode))
-                || !matches!(after, "" | "wait" | "reboot" | "poweroff")
-                || !matches!(field("parallel"), "" | "1")
-                || writing && field("confirm") != "DETRUIRE"
-            {
-                return Ok(bad("Vérifiez le mode et la confirmation du test
-"));
+            if selected.is_empty() || selected == [("", "")] {
+                return refuse(Refusal::invalid(
+                    "",
+                    "Choisissez un test pour au moins un disque.",
+                ));
             }
-            if setting(&tx, "pxe_enabled")? != "on"
-                || device.rescue
-                || device_operations::running(&device.status)
+            if selected
+                .iter()
+                .any(|(_, mode)| !TEST_MODES.iter().any(|(option, _)| option == mode))
+                || !matches!(field("parallel"), "" | "1")
+            {
+                return refuse(Refusal::invalid("", "Choisissez un test de la liste."));
+            }
+            if !matches!(after, "" | "wait" | "reboot" | "poweroff") {
+                return refuse(Refusal::invalid(
+                    "post_action",
+                    "Choisissez une action de la liste.",
+                ));
+            }
+            if writing && field("confirm") != "DETRUIRE" {
+                return refuse(Refusal::invalid(
+                    "confirm",
+                    "Saisissez DETRUIRE en majuscules pour confirmer l’effacement des disques choisis.",
+                ));
+            }
+            let conflict = if setting(&tx, "pxe_enabled")? != "on" {
+                Some("Le serveur PXE est désactivé. Activez-le avant de programmer un diagnostic.")
+            } else if device.rescue {
+                Some("L’appareil est en mode récupération. Quittez ce mode avant de programmer un diagnostic.")
+            } else if device_operations::running(&device.status)
                 || device_operations::busy(&tx, id, false)?
             {
-                return Ok(busy());
+                Some("Une opération est déjà programmée ou en cours sur cet appareil. Attendez qu’elle se termine.")
+            } else {
+                None
+            };
+            if let Some(conflict) = conflict {
+                return refuse(Refusal::conflict("", conflict));
             }
             let mut specs = Vec::new();
             let mut paths = HashSet::new();
             for (disk, mode) in selected {
                 let Some((report, proof)) = device.serial_target(disk) else {
-                    return Ok(busy());
+                    return refuse(Refusal::conflict(
+                        "",
+                        "Un disque sélectionné a changé. Vérifiez les numéros de série et choisissez à nouveau les tests.",
+                    ));
                 };
                 if !paths.insert(report) {
-                    return Ok(bad("Un disque ne peut être sélectionné qu’une fois\n"));
+                    return refuse(Refusal::invalid(
+                        "",
+                        "Un disque ne peut être sélectionné qu’une fois.",
+                    ));
                 }
                 specs.push(json!({"disk":report,"mode":mode,"identity":proof}));
             }
@@ -182,9 +246,9 @@ pub(super) fn submit(
                 }
                 "" => "poweroff",
                 "wait" if !in_session => {
-                    return Ok(bad(
-                        "L’appareil doit être en attente pour reprendre la session
-",
+                    return refuse(Refusal::invalid(
+                        "post_action",
+                        "« Attendre » n’est possible que si l’appareil attend déjà une instruction. Choisissez une autre action.",
                     ))
                 }
                 value => value,
@@ -292,10 +356,4 @@ fn cancel(
 
 fn bad(message: &'static str) -> Reply {
     plain(StatusCode::UNPROCESSABLE_ENTITY, message)
-}
-fn busy() -> Reply {
-    plain(
-        StatusCode::CONFLICT,
-        "Appareil occupé ou disque indisponible. Vérifiez l’inventaire.\n",
-    )
 }

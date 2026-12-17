@@ -178,7 +178,7 @@ fn form(
     }
     html.push_str(r#"<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128"></label>
 <label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"></label></fieldset>"#);
-    super::erasure_consent(&mut html, device, "du disque cible");
+    super::erasure_consent(&mut html, device, "du disque cible", &super::Draft::default());
     write!(
         html,
         r#"<div class="form-actions"><button class="button--danger"{}>Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#,

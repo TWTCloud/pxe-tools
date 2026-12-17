@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+
+use super::escape;
+use hyper::StatusCode;
+use std::{borrow::Cow, collections::HashMap};
+
+// Why a form was refused, and the field to correct when there is a single one.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    pub(super) status: StatusCode,
+    pub(super) field: &'static str,
+    pub(super) message: Cow<'static, str>,
+}
+
+impl Refusal {
+    pub(super) fn invalid(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            field,
+            message: message.into(),
+        }
+    }
+
+    pub(super) fn conflict(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            ..Self::invalid(field, message)
+        }
+    }
+}
+
+// The submitted values of a refused form, empty when the form is opened for the first time.
+#[derive(Default)]
+pub(super) struct Draft {
+    values: HashMap<String, String>,
+    refusal: Option<Refusal>,
+}
+
+impl Draft {
+    pub(super) fn new(form: &[u8], refusal: Refusal) -> Self {
+        Self {
+            values: form_urlencoded::parse(form).into_owned().collect(),
+            refusal: Some(refusal),
+        }
+    }
+
+    pub(super) fn value<'a>(&'a self, field: &str, default: &'a str) -> &'a str {
+        self.values.get(field).map_or(default, String::as_str)
+    }
+
+    // Selects the submitted choice again in options that are already rendered.
+    pub(super) fn select(&self, options: &mut String, field: &str) {
+        let Some(value) = self.values.get(field) else {
+            return;
+        };
+        let mut option = String::from("<option value=\"");
+        escape(&mut option, value);
+        option.push('"');
+        if let Some(position) = options.find(&option) {
+            options.insert_str(position + option.len(), " selected");
+        }
+    }
+
+    pub(super) fn attributes(&self, field: &str, help: &str) -> String {
+        let refused = self
+            .refusal
+            .as_ref()
+            .is_some_and(|refusal| refusal.field == field);
+        match (refused, help) {
+            (true, "") => {
+                r#" aria-invalid="true" aria-describedby="form-problem" autofocus"#.into()
+            }
+            (true, help) => {
+                format!(r#" aria-invalid="true" aria-describedby="form-problem {help}" autofocus"#)
+            }
+            (false, "") => String::new(),
+            (false, help) => format!(r#" aria-describedby="{help}""#),
+        }
+    }
+
+    // The message next to the field to correct.
+    pub(super) fn problem(&self, html: &mut String, field: &str) {
+        if let Some(refusal) = self.refusal.as_ref().filter(|item| item.field == field) {
+            html.push_str(r#"<small class="field-error" id="form-problem">"#);
+            escape(html, &refusal.message);
+            html.push_str("</small>");
+        }
+    }
+
+    // The message at the top of the form.
+    pub(super) fn notice(&self, html: &mut String) {
+        let Some(refusal) = self
+            .refusal
+            .as_ref()
+            .filter(|item| !item.message.is_empty())
+        else {
+            return;
+        };
+        html.push_str(
+            r#"<p class="profile-feedback profile-feedback--error form-refusal" role="alert""#,
+        );
+        if refusal.field.is_empty() {
+            html.push_str(r#" tabindex="-1" autofocus"#);
+        }
+        html.push('>');
+        escape(html, &refusal.message);
+        html.push_str("</p>");
+    }
+
+    pub(super) fn status(&self) -> StatusCode {
+        self.refusal
+            .as_ref()
+            .map_or(StatusCode::OK, |refusal| refusal.status)
+    }
+}

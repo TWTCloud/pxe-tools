@@ -89,7 +89,7 @@ pub(super) fn form(
     }
     html.push_str("</select><small>Sélectionnez un disque pour un modèle en LVM guidé. Une recette personnalisée fixe ses propres disques.</small></div>");
     if can_ansible {
-        preset_ansible::deployment(db, &mut html)?;
+        preset_ansible::deployment(db, &mut html, |_| "")?;
     }
     write!(
         html,
@@ -300,7 +300,7 @@ pub(super) fn submit(
 <input type="hidden" name="preset" value="{preset}"><input type="hidden" name="image" value="{image}">
 <input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">"#
             )?;
-            super::erasure_consent(&mut html, &device, "des disques indiqués");
+            super::erasure_consent(&mut html, &device, "des disques indiqués", &super::Draft::default());
             if selection.replace_image == "yes" {
                 html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);
             }

@@ -16,7 +16,7 @@ fn device(hostname: &str) -> Device {
 }
 
 fn install_page(hostname: &str) -> String {
-    html(install_form(&database(), 7, &device(hostname), false).unwrap())
+    html(install_form(&database(), 7, &device(hostname), false, &Draft::default()).unwrap())
 }
 
 #[test]
