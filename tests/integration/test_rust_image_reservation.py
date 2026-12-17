@@ -77,7 +77,7 @@ def run(command, root, database, case, php):
 def main():
     if os.geteuid() == 0:
         raise SystemExit('The reservation must be exercised as an unprivileged account')
-    binary = ROOT/'rust/target/release/pxe-tools-rust'
+    binary = ROOT/'rust/target/release/pxe-tools-server'
     commands = (['php',str(ROOT/'app/cli/delete-image.php')], [str(binary),'--reserve-image-deletion'])
     for case in ('last-image','stale','active','wipe','abort','commit'):
         with tempfile.TemporaryDirectory(prefix='pxe-image-reservation-') as tmp:

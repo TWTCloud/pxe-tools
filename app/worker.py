@@ -352,7 +352,7 @@ def run_image_delete(job: dict) -> None:
             if account.pw_uid == 0 or account.pw_gid == 0:
                 raise ValueError('invalid web account')
             if os.environ.get('PXE_RUST_GUIDED') == '1':
-                command = ['/usr/lib/pxe-tools/pxe-tools-rust', '--reserve-image-deletion']
+                command = ['/usr/lib/pxe-tools/pxe-tools-server', '--reserve-image-deletion']
             else:
                 from worker_legacy import image_deletion_command
 
@@ -451,7 +451,7 @@ def run_bootstrap_job(job: dict) -> None:
     if (job_type.startswith(("action:reboot:", "machine:reboot:", "machine:shutdown:"))
             and os.environ.get("PXE_RUST_GUIDED") == "1"):
         subprocess.run(
-            ["/usr/lib/pxe-tools/pxe-tools-rust", "--run-power-job", DB_PATH, str(job_id)],
+            ["/usr/lib/pxe-tools/pxe-tools-server", "--run-power-job", DB_PATH, str(job_id)],
             check=True, timeout=20,
         )
         return
@@ -461,7 +461,7 @@ def run_bootstrap_job(job: dict) -> None:
     if job_type.startswith("action:ansible_retry:"):
         if os.environ.get("PXE_RUST_GUIDED") == "1":
             subprocess.run(
-                ["/usr/lib/pxe-tools/pxe-tools-rust", "--run-ansible-retry", DB_PATH, str(job_id)],
+                ["/usr/lib/pxe-tools/pxe-tools-server", "--run-ansible-retry", DB_PATH, str(job_id)],
                 check=True, timeout=15,
             )
             return
@@ -492,7 +492,7 @@ def run_bootstrap_job(job: dict) -> None:
     script_name, env_override = entry
     if os.environ.get("PXE_RUST_GUIDED") == "1" and job_type.startswith("bootstrap:"):
         subprocess.run([
-            "/usr/lib/pxe-tools/pxe-tools-rust", "--run-bootstrap-job",
+            "/usr/lib/pxe-tools/pxe-tools-server", "--run-bootstrap-job",
             DB_PATH, str(job_id), SCRIPTS_DIR,
         ], check=True)
         return
@@ -1081,7 +1081,7 @@ def run_preset_pull_github(job: dict) -> None:
             except (OSError, ValueError, AttributeError):
                 pass  # Le CLI d'import remontera l'erreur du fichier invalide.
             if rust_guided:
-                command = ["/usr/lib/pxe-tools/pxe-tools-rust", "--import-preset", "/etc/pxe-tools/db.conf"]
+                command = ["/usr/lib/pxe-tools/pxe-tools-server", "--import-preset", "/etc/pxe-tools/db.conf"]
                 if isinstance(payload, dict):
                     request = {
                         "preset": payload,
@@ -1381,7 +1381,7 @@ def run_image_download(image: dict) -> None:
     image_id = image["id"]
     if os.environ.get("PXE_RUST_GUIDED") == "1":
         subprocess.run([
-            "/usr/lib/pxe-tools/pxe-tools-rust", "--run-image-download",
+            "/usr/lib/pxe-tools/pxe-tools-server", "--run-image-download",
             DB_PATH, str(image_id), SCRIPTS_DIR,
         ], check=True)
         return
@@ -2371,7 +2371,7 @@ def run_render_postboot_job(job: dict) -> None:
     job_type = job["job_type"]
     if os.environ.get("PXE_RUST_GUIDED") == "1":
         subprocess.run(
-            ["/usr/lib/pxe-tools/pxe-tools-rust", "--run-postboot-job", DB_PATH, str(job_id),
+            ["/usr/lib/pxe-tools/pxe-tools-server", "--run-postboot-job", DB_PATH, str(job_id),
              os.path.abspath(POSTBOOT_TEMPLATES_DIR), os.path.abspath(POSTBOOT_OUTPUT_DIR)],
             check=True, timeout=15,
         )
@@ -2817,7 +2817,7 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
         ctx = {"pxe_ip": pxe_ip, "token": token, "mac": mac}
         if os.environ.get("PXE_RUST_GUIDED") == "1":
             result = subprocess.run(
-                ["/usr/lib/pxe-tools/pxe-tools-rust", "--render-postboot", POSTBOOT_TEMPLATES_DIR],
+                ["/usr/lib/pxe-tools/pxe-tools-server", "--render-postboot", POSTBOOT_TEMPLATES_DIR],
                 input=json.dumps(ctx), text=True, capture_output=True, timeout=15,
             )
             if result.returncode:
@@ -3212,7 +3212,7 @@ def enqueue_auto_catalog_refresh() -> None:
 def schedule_rust_worker_jobs(family: str) -> None:
     try:
         subprocess.run(
-            ["/usr/lib/pxe-tools/pxe-tools-rust", "--schedule-worker-jobs",
+            ["/usr/lib/pxe-tools/pxe-tools-server", "--schedule-worker-jobs",
              DB_PATH, family, os.path.abspath(WORKDIR)],
             check=True, timeout=15,
         )
@@ -3383,7 +3383,7 @@ def main() -> None:
     if os.environ.get("PXE_RUST_GUIDED") == "1":
         try:
             recovered = subprocess.run(
-                ["/usr/lib/pxe-tools/pxe-tools-rust", "--recover-interrupted-jobs", DB_PATH],
+                ["/usr/lib/pxe-tools/pxe-tools-server", "--recover-interrupted-jobs", DB_PATH],
                 text=True, capture_output=True, check=True, timeout=15,
             )
             counts = json.loads(recovered.stdout)

@@ -78,7 +78,7 @@ ip netns exec pxe-lease dnsmasq -k --interface=veth-lease --bind-interfaces --dh
 lease_pid=$!
 trap 'kill "$lease_pid" 2>/dev/null || true' EXIT
 
-install -D -m 0755 "$seed/pxe-tools-rust" /usr/local/libexec/pxe-tools-rust-lab
+install -D -m 0755 "$seed/pxe-tools-server" /usr/local/libexec/pxe-tools-rust-lab
 sha256sum /usr/local/libexec/pxe-tools-rust-lab | awk '{print "PXE_NATIVE_BINARY "$1}'
 install -m 0644 "$seed/pxe-rust.conf" /usr/lib/pxe-tools/native/pxe.conf
 python3 /usr/lib/pxe-tools/native/configure-secure-tftp.py

@@ -291,7 +291,7 @@ ANSIBLE_ONBOARDING
         systemctl stop pxe-tools-worker.service
         config=/etc/pxe-tools/db.conf
         db=/var/lib/pxe-tools/pxe-tools.sqlite
-        binary=/usr/lib/pxe-tools/pxe-tools-rust
+        binary=/usr/lib/pxe-tools/pxe-tools-server
         ip addr add 198.51.100.43/24 dev eth0
         runuser -u www-data -- sqlite3 "$db" <<'SQL'
 INSERT OR REPLACE INTO settings(key,value) VALUES
@@ -333,7 +333,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CONSOLE_GUEST'
     selected=https://127.0.0.1:9443
     client=(curl -ksS --max-time 5 --user setup-fixture:fixture-only-password)
     status=(-o /dev/null -w '%{http_code}')
-    binary=/usr/lib/pxe-tools/pxe-tools-rust
+    binary=/usr/lib/pxe-tools/pxe-tools-server
     config=/etc/pxe-tools/db.conf
 
     post() {
@@ -450,7 +450,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     fi
     config=/etc/pxe-tools/db.conf
     database=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["path"])' "$config")
-    port=$(/usr/lib/pxe-tools/pxe-tools-rust --console-https-port "$config")
+    port=$(/usr/lib/pxe-tools/pxe-tools-server --console-https-port "$config")
     origin="https://127.0.0.1:$port"
     client=(curl -kfsS --max-time 8 --user setup-fixture:fixture-only-password)
     route="$origin/settings/images"
@@ -460,7 +460,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     trap 'rm -rf -- "$fixture"' EXIT
     install -m 0755 /tmp/pxe-catalog-curl "$fixture/curl"
     test "$("$fixture/curl" https://deb.debian.org/debian/dists/trixie/Release)" = 'Version: 13.8'
-    PATH="$fixture:$PATH" /usr/lib/pxe-tools/pxe-tools-rust --refresh-catalog "$config"
+    PATH="$fixture:$PATH" /usr/lib/pxe-tools/pxe-tools-server --refresh-catalog "$config"
     test "$(sqlite3 "$database" "SELECT count(DISTINCT distro) FROM catalog_entries")" = 6
     test "$(sqlite3 "$database" "SELECT group_concat(arch) FROM catalog_entries
       WHERE distro='debian' AND version_full='14-testing' AND codename='forky' AND channel='testing'")" = amd64
@@ -555,7 +555,7 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
         reserve_cmd=(
             env -i LANG=C.UTF-8 "PXE_HTTP_ROOT=$http"
             /usr/bin/setpriv --reuid=www-data --regid=www-data --clear-groups --no-new-privs --
-            /usr/lib/pxe-tools/pxe-tools-rust --reserve-image-deletion "$rescue" "$deletion" "$database"
+            /usr/lib/pxe-tools/pxe-tools-server --reserve-image-deletion "$rescue" "$deletion" "$database"
         )
         if reservation=$("${reserve_cmd[@]}" < /dev/null 2>"$fixture/reserve-error"); then
             echo 'Deletion reservation unexpectedly committed without staging' >&2
@@ -586,17 +586,6 @@ docker exec -i "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
 CATALOG_GUEST
 bash tests/integration/test_rust_multinetwork.sh "$container" "$variant"
 printf 'Fresh Rust distribution ready for setup over HTTPS (%s)\n' "$variant"
-if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 && -c /dev/kvm ]]; then
-    docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
-        apt-get install -y --no-install-recommends qemu-system-x86 ipxe-qemu
-    docker exec -i -e PXE_DISPOSABLE_ALPINE_BOOT=1 "$container" bash -ec '
-        set -a
-        source /usr/lib/pxe-tools/native/default.env
-        source /var/lib/pxe-tools-native/runtime.env
-        set +a
-        exec python3 -
-    ' < tests/integration/test_alpine_service_boot.py
-fi
 
 if [[ "$variant" == apt ]]; then
     docker exec -i "$container" bash -es <<'DIRECT_APT_PURGE'

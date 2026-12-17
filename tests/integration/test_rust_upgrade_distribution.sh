@@ -174,10 +174,20 @@ if [ "$variant" = apt ]; then
             test "$(dpkg-query -W -f='${Version}' "$package")" = "$1"
         done
         candidate_sha=$(dpkg-deb --fsys-tarfile /mnt/pxe-fixture/rust.deb \
-            | tar -xOf - ./usr/lib/pxe-tools/pxe-tools-rust | sha256sum)
-        installed_sha=$(sha256sum /usr/lib/pxe-tools/pxe-tools-rust)
+            | tar -xOf - ./usr/lib/pxe-tools/pxe-tools-server | sha256sum)
+        installed_sha=$(sha256sum /usr/lib/pxe-tools/pxe-tools-server)
         test "${candidate_sha%% *}" = "${installed_sha%% *}"
+        test "$(command -v pxe-tools)" = /usr/bin/pxe-tools
         systemctl start pxe-tools-admin.target
+        for service in pxe-tools-pxe-http.service pxe-tools-worker.service; do
+            for _ in {1..15}; do
+                pid=$(systemctl show --property=MainPID --value "$service")
+                executable=$(readlink "/proc/$pid/exe" || true)
+                [[ "$executable" == /usr/lib/pxe-tools/pxe-tools-server ]] && break
+                sleep 1
+            done
+            test "$executable" = /usr/lib/pxe-tools/pxe-tools-server
+        done
         systemctl is-active --quiet pxe-tools-worker.service
         for unit in pxe-tools-php.service pxe-tools-nginx.service pxe-tools-dnsmasq.service; do
             if systemctl is-active --quiet "$unit" || systemctl is-failed --quiet "$unit"; then exit 1; fi
@@ -196,6 +206,8 @@ else
 fi
 
 wait_https 443
+docker exec "$name" test -x /usr/lib/pxe-tools/pxe-tools-server
+docker exec "$name" test ! -e /usr/lib/pxe-tools/pxe-tools-rust
 address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
 test -n "$address"
 docker exec "$name" curl -kfsS -u fixture-admin:fixture-login-password "https://$address/admin/inventaire" > "$work/admin.html"

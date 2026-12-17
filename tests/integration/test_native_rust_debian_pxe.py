@@ -66,7 +66,7 @@ def cloud_seed(root, args):
     seed.mkdir()
     for source, target in [
         (SUPPORT / "server.sh", "user-data"), (SUPPORT / "server.py", "server.py"),
-        (args.package, "pxe-tools-local.deb"), (args.rust, "pxe-tools-rust"),
+        (args.package, "pxe-tools-local.deb"), (args.rust, "pxe-tools-server"),
         (ROOT / "app/db/schema.sqlite.sql", "schema.sqlite.sql"),
         (args.inputs / "linux", "linux"), (args.inputs / "initrd.gz", "initrd.gz"),
     ]:

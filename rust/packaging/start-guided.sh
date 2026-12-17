@@ -17,4 +17,4 @@ trap - EXIT
 exec /usr/bin/setpriv --reuid=www-data --regid=www-data --init-groups \
     --inh-caps=-all,+net_bind_service --ambient-caps=-all,+net_bind_service \
     --bounding-set=-all,+net_bind_service --no-new-privs \
-    /usr/lib/pxe-tools/pxe-tools-rust --serve-guided /etc/pxe-tools/db.conf
+    /usr/lib/pxe-tools/pxe-tools-server --serve-guided /etc/pxe-tools/db.conf

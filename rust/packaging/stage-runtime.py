@@ -54,7 +54,7 @@ def stage_s6(source, target):
     shutil.copyfile(source / 'rust/packaging/s6-guided-run', target / 'rust-guided/run')
     (target / 'worker/run').write_text(
         '#!/command/with-contenv sh\n'
-        'exec /usr/lib/pxe-tools/pxe-tools-rust --work-guided /etc/pxe-tools/db.conf /app/worker.py\n'
+        'exec /usr/lib/pxe-tools/pxe-tools-server --work-guided /etc/pxe-tools/db.conf /app/worker.py\n'
     )
     for service, dependencies in (
         ('bootstrap-render-templates', ('sqlite-init',)),

@@ -814,7 +814,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nginx", default=shutil.which("nginx") or "/usr/sbin/nginx")
     parser.add_argument("--fpm", default=shutil.which("php-fpm") or "/usr/sbin/php-fpm8.4")
-    parser.add_argument("--rust", default=str(SOURCE / "rust/target/release/pxe-tools-rust"))
+    parser.add_argument("--rust", default=str(SOURCE / "rust/target/release/pxe-tools-server"))
     args = parser.parse_args()
     if os.geteuid() == 0 or os.path.lexists("/etc/pxe-tools/db.conf"):
         parser.error("Run as an unprivileged user on a test host without appliance configuration.")

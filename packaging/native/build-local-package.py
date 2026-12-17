@@ -359,7 +359,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             shutil.copy2(checked(unit), units/unit.name)
         rust_assets = ROOT/'rust/packaging'
         if rust_binary is not None:
-            binary = root/'usr/lib/pxe-tools/pxe-tools-rust'
+            binary = root/'usr/lib/pxe-tools/pxe-tools-server'
             shutil.copyfile(rust_binary, binary)
             binary.chmod(0o755)
         if rust_guided:

@@ -167,7 +167,7 @@ def check(binary, pebble, resolver):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     root = Path(__file__).resolve().parents[2]
-    parser.add_argument('--binary', type=Path, default=root/'rust/target/release/pxe-tools-rust')
+    parser.add_argument('--binary', type=Path, default=root/'rust/target/release/pxe-tools-server')
     parser.add_argument('--pebble', default='pebble')
     parser.add_argument('--resolver', default='pebble-challtestsrv')
     args=parser.parse_args()

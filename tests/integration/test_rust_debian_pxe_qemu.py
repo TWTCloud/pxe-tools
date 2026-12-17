@@ -262,7 +262,7 @@ def main():
     inputs_group = parser.add_mutually_exclusive_group(required=True)
     inputs_group.add_argument("--inputs", type=Path, help="directory of downloaded Debian inputs")
     inputs_group.add_argument("--fetch-inputs", action="store_true", help="download and verify Debian inputs in the fixture")
-    parser.add_argument("--rust", type=Path, default=ROOT / "rust/target/release/pxe-tools-rust")
+    parser.add_argument("--rust", type=Path, default=ROOT / "rust/target/release/pxe-tools-server")
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--keep-fixture", action="store_true")
     parser.add_argument("--mirror-cache", type=Path, help="copy a mirror cache from a previous fixture")

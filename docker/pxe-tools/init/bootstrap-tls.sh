@@ -51,7 +51,7 @@ from pathlib import Path
 from database_selection import select_database
 
 names = []
-binary = Path('/usr/lib/pxe-tools/pxe-tools-rust')
+binary = Path('/usr/lib/pxe-tools/pxe-tools-server')
 if binary.is_file():
     addresses = subprocess.check_output([binary, '--admin-listen-addresses'], text=True)
     names.extend('IP:' + line for line in addresses.splitlines() if line != '127.0.0.1')

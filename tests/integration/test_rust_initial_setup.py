@@ -3347,7 +3347,7 @@ def main():
                 verify_factory_reset(updated, database, authorization, credentials,
                                      args.http_root, args.tftp_root, args.mok_root)
     else:
-        binary = args.binary or Path(__file__).resolve().parents[2]/'rust/target/release/pxe-tools-rust'
+        binary = args.binary or Path(__file__).resolve().parents[2]/'rust/target/release/pxe-tools-server'
         local(binary.resolve())
 
 

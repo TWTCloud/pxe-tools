@@ -221,7 +221,7 @@ COPY packaging/ci/collect-rust-notices.py /source/collect-rust-notices.py
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rust-docs
 RUN cargo build --locked --release --manifest-path rust/Cargo.toml \
-    && strip rust/target/release/pxe-tools-rust \
+    && strip rust/target/release/pxe-tools-server \
     && python3 /source/collect-rust-notices.py /source/rust-notices
 
 # Only the assembled runtime is copied into the distributable image. The
@@ -249,7 +249,7 @@ FROM appliance AS rust-guided
 ENV PXE_RUST_GUIDED=1 PXE_RUST_DIRECT_HTTP=1 TLS_DIR=/var/lib/pxe-tools-tls
 RUN install -d -o root -g root -m 0700 /var/lib/pxe-tools-tls
 VOLUME ["/var/lib/pxe-tools-tls"]
-COPY --from=rust-build /source/rust/target/release/pxe-tools-rust /usr/lib/pxe-tools/pxe-tools-rust
+COPY --from=rust-build /source/rust/target/release/pxe-tools-server /usr/lib/pxe-tools/pxe-tools-server
 COPY --from=windows-pxe-build --chmod=0644 /pxe-winpe.exe /srv/http/static-bin/pxe-winpe.exe
 COPY --from=rust-build /source/rust-notices/ /usr/share/doc/pxe-tools/rust/
 COPY --chmod=0755 rust/packaging/start-guided.sh /usr/lib/pxe-tools/start-rust-guided.sh

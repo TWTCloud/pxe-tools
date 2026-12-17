@@ -264,7 +264,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             (Routes::Guided(Path::new(config)), socket)
         }
         _ => return Err(
-            "Usage: pxe-tools-rust [--monitor-only|--guided] /absolute/path/to/database-or-config /private/dir/http.sock".into(),
+            "Usage: pxe-tools-server [--monitor-only|--guided] /absolute/path/to/database-or-config /private/dir/http.sock".into(),
         ),
     };
     let socket = Path::new(socket);

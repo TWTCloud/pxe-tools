@@ -23,7 +23,7 @@ from atomic_publish import publish
 
 windows = importlib.import_module('windows-netboot')
 
-BINARY = '/usr/lib/pxe-tools/pxe-tools-rust'
+BINARY = '/usr/lib/pxe-tools/pxe-tools-server'
 CONFIG = '/etc/pxe-tools/db.conf'
 SCRIPTS = Path(__file__).resolve().parent
 DIRECTORY = '.pxe-networks'

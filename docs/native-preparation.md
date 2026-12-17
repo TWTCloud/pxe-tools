@@ -15,7 +15,7 @@ le paquet expérimental.
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml
 python3 packaging/native/build-local-package.py "$PWD/pxe-tools-arm64.deb" \
-  --architecture arm64 --rust-guided --rust-binary rust/target/release/pxe-tools-rust
+  --architecture arm64 --rust-guided --rust-binary rust/target/release/pxe-tools-server
 ```
 
 Le script `packaging/native/build-local-apt-repository.py` peut indexer ce

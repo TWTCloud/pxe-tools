@@ -739,7 +739,7 @@ for proc in Path('/proc').glob('[0-9]*/cmdline'):
         command = proc.read_bytes().split(b'\\0')
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         continue
-    if command[:2] == [b'/usr/lib/pxe-tools/pxe-tools-rust', b'--work-guided']:
+    if command[:2] == [b'/usr/lib/pxe-tools/pxe-tools-server', b'--work-guided']:
         break
 else:
     raise SystemExit('The appliance worker is not running in Rust.')

@@ -8,7 +8,7 @@ import sys
 
 FALLBACK = '/usr/lib/pxe-tools/native/keyrings/debian-archive-2025.1.gpg'
 WORKER = '/usr/lib/pxe-tools/app/worker.py'
-RUST_WORKER = '/usr/lib/pxe-tools/pxe-tools-rust'
+RUST_WORKER = '/usr/lib/pxe-tools/pxe-tools-server'
 BASE_HELPER = Path('/opt/pxe-tools/scripts/host-base.sh')
 if not BASE_HELPER.exists():
     BASE_HELPER = Path(__file__).resolve().parents[2] / 'docker/worker/scripts/host-base.sh'

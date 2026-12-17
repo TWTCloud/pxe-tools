@@ -55,10 +55,10 @@ Depuis Debian 13, construire le paquet de test ou l'image expérimentale.
 
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml
-strip rust/target/release/pxe-tools-rust
+strip rust/target/release/pxe-tools-server
 python3 packaging/native/build-local-package.py /tmp/pxe-tools-rust-test.deb \
   --architecture "$(dpkg --print-architecture)" \
-  --rust-binary rust/target/release/pxe-tools-rust
+  --rust-binary rust/target/release/pxe-tools-server
 docker build --target rust-experimental -f docker/pxe-tools/Dockerfile -t pxe-tools:rust-lab .
 ```
 
@@ -85,10 +85,10 @@ paquet local de test et la cible Docker dédiée.
 
 ```sh
 cargo build --locked --release --manifest-path rust/Cargo.toml
-strip rust/target/release/pxe-tools-rust
+strip rust/target/release/pxe-tools-server
 python3 packaging/native/build-local-package.py /tmp/pxe-tools-guided.deb \
   --architecture "$(dpkg --print-architecture)" --rust-guided \
-  --rust-binary rust/target/release/pxe-tools-rust
+  --rust-binary rust/target/release/pxe-tools-server
 docker build --target rust-guided -f docker/pxe-tools/Dockerfile -t pxe-tools:rust-guided .
 ```
 
@@ -100,7 +100,7 @@ construire le candidat APT avec la commande suivante.
 python3 packaging/native/build-apt-package-candidate.py /tmp/pxe-tools-candidat.deb \
   --architecture "$(dpkg --print-architecture)" --version '0.1.0~guided1' \
   --maintainer 'PXE Tools <security@pxetools.com>' \
-  --rust-binary rust/target/release/pxe-tools-rust
+  --rust-binary rust/target/release/pxe-tools-server
 ```
 
 Ces variantes réutilisent le `db.conf`, la clé maître et les données

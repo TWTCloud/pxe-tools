@@ -330,7 +330,7 @@ def main():
     parser.add_argument("source", type=Path, nargs="?", default=SOURCE, help="checkout de PXE Tools")
     parser.add_argument("--nginx", default=shutil.which("nginx") or "/opt/homebrew/opt/nginx/bin/nginx")
     parser.add_argument("--fpm", default=shutil.which("php-fpm") or "/usr/sbin/php-fpm8.4")
-    parser.add_argument("--rust", default=str(SOURCE / "rust/target/release/pxe-tools-rust"))
+    parser.add_argument("--rust", default=str(SOURCE / "rust/target/release/pxe-tools-server"))
     parser.add_argument("--seconds", type=float, default=4)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--rounds", type=int, default=3)

@@ -947,7 +947,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pxe-tools-rust"
+name = "pxe-tools-server"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",

@@ -60,7 +60,7 @@ b=$(interface 198.19.77.2)
 test -n "$a"
 test -n "$b"
 test "$a" != "$b"
-port=$(/usr/lib/pxe-tools/pxe-tools-rust --console-https-port /etc/pxe-tools/db.conf)
+port=$(/usr/lib/pxe-tools/pxe-tools-server --console-https-port /etc/pxe-tools/db.conf)
 origin="https://127.0.0.1:$port"
 auth=(curl -ksS --max-time 8 --user setup-fixture:fixture-only-password)
 page=$("${auth[@]}" -f "$origin/settings/network")
