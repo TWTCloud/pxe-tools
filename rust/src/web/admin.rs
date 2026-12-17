@@ -55,7 +55,11 @@ pub(super) enum Action {
         Option<Vec<crate::boot_networks::Network>>,
         PathBuf,
     ),
-    Device(super::devices::DeviceRoute, Option<Bytes>),
+    Device(
+        super::devices::DeviceRoute,
+        Option<Bytes>,
+        Option<super::devices::systems::Library>,
+    ),
     Linux(
         i64,
         std::path::PathBuf,
@@ -97,7 +101,7 @@ impl Action {
         Some(match self {
             Self::Devices => DevicesRead,
             Self::Overview(..) => SettingsRead,
-            Self::Device(route, form) => route.permission(method, form.as_deref()),
+            Self::Device(route, form, _) => route.permission(method, form.as_deref()),
             Self::Linux(..) | Self::WindowsTarget(..) => Deploy,
             Self::Register(..) => DevicesEdit,
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
@@ -501,9 +505,9 @@ impl Console {
                         None => Some(super::profile::page(&account, query == "password=updated")),
                     };
                 }
-                if let Action::Device(route, form) = &action {
+                if let Action::Device(route, form, library) = &action {
                     return route
-                        .serve(&db, &db_path, &method, form.as_deref(), &account)
+                        .serve(&db, &db_path, &method, form.as_deref(), &account, library.as_ref())
                         .ok();
                 }
                 if let Action::Linux(id, root, repositories, form) = &action {
