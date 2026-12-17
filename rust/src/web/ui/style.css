@@ -1664,6 +1664,17 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
   background: var(--nav-surface);
 }
 .deploy-media-notice p { margin: 0; }
+.install-blockers {
+  margin-block-end: var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--warning-bg);
+  color: var(--warning-ink);
+}
+.install-blockers p { margin: 0; }
+.install-blockers ul { margin: var(--space-2) 0 0; padding-inline-start: var(--space-5); }
+.install-blockers li + li { margin-block-start: var(--space-2); }
+.install-blockers a { color: inherit; font-weight: 600; }
 .catalog-submit {
   position: sticky;
   z-index: 1;

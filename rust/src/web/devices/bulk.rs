@@ -269,10 +269,8 @@ fn make_plan(
     device: &Device,
     mut snapshot: Value,
 ) -> Result<Result<Plan, Rejection>, ErrorBox> {
-    if !super::schedule_allowed(db, id, device, None)? {
-        return Ok(Err(Rejection::block(
-            "L’appareil ou le serveur PXE est occupé ou indisponible.",
-        )));
+    if let Some(blocker) = super::readiness::device(db, id, device, None)?.first() {
+        return Ok(Err(Rejection::block(blocker.reason)));
     }
     let hostname = device.hostname.trim().to_ascii_lowercase();
     if !super::valid_hostname(&hostname) {
