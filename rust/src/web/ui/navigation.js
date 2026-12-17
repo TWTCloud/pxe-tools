@@ -1651,6 +1651,20 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   update();
 }
 
+for (const disk of document.querySelectorAll('[data-erase-disk]')) {
+  const target = disk.form.querySelector('[data-erase-target]');
+  const consent = disk.form.querySelector('[name="confirm"]');
+  const unnamed = target.textContent;
+  const update = () => {
+    target.textContent = disk.value ? `de ${disk.selectedOptions[0].textContent}` : unnamed;
+  };
+  disk.addEventListener('change', () => {
+    consent.checked = false;
+    update();
+  });
+  update();
+}
+
 }, { once: true });
 })();
 

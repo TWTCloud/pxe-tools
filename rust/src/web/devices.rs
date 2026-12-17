@@ -497,7 +497,7 @@ fn install_form_with(
     write!(
         output,
         r#"<small id="install-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small></div>
-<div class="field"><label for="install-disk">Disque cible</label><select id="install-disk" name="disk"{} required><option value="">Sélectionner</option>"#,
+<div class="field"><label for="install-disk">Disque cible</label><select id="install-disk" name="disk" data-erase-disk{} required><option value="">Sélectionner</option>"#,
         draft.attributes("disk", "install-disk-help")
     )?;
     for (path, serial, _) in device.disks() {
@@ -600,9 +600,9 @@ fn install_form_with(
 fn erasure_consent(html: &mut String, device: &Device, target: &str, draft: &Draft) {
     html.push_str(r#"<div class="field"><label class="check-label"><input type="checkbox" name="confirm" value="yes""#);
     html.push_str(&draft.attributes("confirm", ""));
-    html.push_str(r#" required><span>Toutes les données "#);
+    html.push_str(r#" required><span>Toutes les données <span data-erase-target>"#);
     html.push_str(target);
-    html.push_str(" sur <strong>");
+    html.push_str("</span> sur <strong>");
     escape(html, device.name());
     html.push_str("</strong> seront effacées au prochain démarrage PXE</span></label>");
     draft.problem(html, "confirm");

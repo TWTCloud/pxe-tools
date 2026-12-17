@@ -154,7 +154,7 @@ fn form(
     }
     html.push_str("</select></label>");
     super::image_recovery(&mut html, system)?;
-    html.push_str(r#"<label>Disque cible <select name="disk" required><option value="" selected disabled>Choisir</option>"#);
+    html.push_str(r#"<label>Disque cible <select name="disk" data-erase-disk required><option value="" selected disabled>Choisir</option>"#);
     for (path, serial) in disks {
         html.push_str("<option value=\"");
         escape(&mut html, &format!("{path}:{serial}"));
