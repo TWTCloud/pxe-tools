@@ -1210,7 +1210,7 @@ fn catalog_refresh_status(db: &Connection) -> Result<String, ErrorBox> {
     Ok(html)
 }
 
-fn distro_icon(code: &str) -> String {
+pub(super) fn distro_icon(code: &str) -> String {
     match code {
         "almalinux" | "alpine" | "centos" | "debian" | "fedora" | "proxmox" | "rocky" | "ubuntu" => format!(
             r#"<img class="distro-icon" src="/console-assets/{code}.svg" width="28" height="28" alt="">"#

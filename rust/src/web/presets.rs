@@ -133,7 +133,7 @@ pub(super) fn item(
     let manage_ansible = account.allows(Permission::Ansible);
     let id = match route {
         Route::New => {
-            let content = system_choices("/presets/new", true, true)?;
+            let content = system_choices()?;
             return Ok(page(ConsoleSection::Presets, "Nouveau modèle", &content));
         }
         Route::NewFor(system) => {
@@ -299,17 +299,10 @@ pub(super) fn serve(
     ))
 }
 
-pub(super) fn system_choices(base: &str, linux: bool, windows: bool) -> Result<String, ErrorBox> {
+fn system_choices() -> Result<String, ErrorBox> {
     let mut html = String::from(r#"<section class="panel panel--form"><h2>Système d’exploitation</h2><ul class="system-choices">"#);
     for &(system, label) in deployment_model::SYSTEMS {
-        let href = match system {
-            "debian" if base.starts_with("/admin/") => format!("{base}/install"),
-            "windows" if windows && base.starts_with("/admin/") => format!("{base}/install/windows"),
-            _ if base.starts_with("/admin/") && linux && system != "windows" => format!("{base}/install/linux?system={system}"),
-            _ if base == "/presets/new" => format!("{base}/{system}"),
-            _ => continue,
-        };
-        write!(html, r#"<li><a href="{href}">{label}</a></li>"#)?;
+        write!(html, r#"<li><a href="/presets/new/{system}">{label}</a></li>"#)?;
     }
     html.push_str("</ul></section>");
     Ok(html)
