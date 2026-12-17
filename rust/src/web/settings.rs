@@ -379,7 +379,9 @@ impl Route {
 <div class="form-actions"><button>Enregistrer le protocole</button></div></form>"#,
         );
         if account.admin {
-            html.push_str(r#"<form method="post" action="/settings"><label for="discovery-wait">Attente avant arrêt automatique après découverte</label><select id="discovery-wait" name="discovery_wait_minutes">"#);
+            html.push_str(r#"<form class="form-stack" method="post" action="/settings">
+<div class="field"><label for="discovery-wait">Attente avant arrêt automatique après découverte</label>
+<select id="discovery-wait" name="discovery_wait_minutes" aria-describedby="discovery-wait-help">"#);
             let minutes = crate::discovery::wait_minutes(db)?;
             for (value, label) in [(60, "60 minutes"), (720, "12 heures"), (1440, "24 heures")] {
                 let selected = if minutes == value { " selected" } else { "" };
@@ -387,7 +389,8 @@ impl Route {
                     r#"<option value="{value}"{selected}>{label}</option>"#
                 ));
             }
-            html.push_str("</select><small>Le délai s’applique aux nouvelles périodes d’attente.</small><button>Enregistrer le délai</button></form>");
+            html.push_str(r#"</select><small id="discovery-wait-help">Le délai s’applique aux nouvelles périodes d’attente.</small></div>
+<div class="form-actions"><button>Enregistrer le délai</button></div></form>"#);
         }
         html.push_str(r#"</section>
 <section class="panel"><h2>DNS par défaut</h2><form class="form-stack" method="post" action="/settings/default-dns">"#,
