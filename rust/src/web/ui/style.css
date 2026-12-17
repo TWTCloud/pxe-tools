@@ -1677,6 +1677,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .worker-alert { margin-block-end: var(--space-5); padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--warning-bg); color: var(--warning-ink); }
 .worker-alert p { margin: 0; }
 .worker-alert p + p { margin-block-start: var(--space-1); }
+.overview > .worker-alert { margin: 0; }
 .jobs-board .worker-alert { margin: var(--space-3) var(--space-4); }
 .install-blockers {
   margin-block-end: var(--space-5);
