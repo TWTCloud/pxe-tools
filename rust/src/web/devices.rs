@@ -399,6 +399,11 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
         output.push_str("</section>");
     }
     disk_history::render(db, &mut output, device, account.allows(Permission::Logs))?;
+    let title = if device.hostname.is_empty() {
+        &device.mac
+    } else {
+        &device.hostname
+    };
     output.push_str(r#"<section class="panel" id="operations"><h2>Opérations PXE</h2><div class="form-actions">"#);
     write!(
         output,
@@ -415,24 +420,46 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
             r#"<a class="button button--quiet" href="/admin/inventaire/{id}/disktest">Programmer un diagnostic de disque</a>"#
         )?;
     }
-    write!(
-        output,
-        r#"<form method="post" action="/admin/inventaire/{id}/reboot"><button class="button--quiet">Redémarrer</button></form>
-<form method="post" action="/admin/inventaire/{id}/shutdown"><button class="button--quiet">Arrêter</button></form>"#
-    )?;
+    let mut dialogs = String::new();
+    let mut confirm = |route, label, effect, submit| {
+        let (trigger, dialog) = confirmation(id, title, route, label, effect, submit);
+        output.push_str(&trigger);
+        dialogs.push_str(&dialog);
+    };
+    confirm(
+        "reboot",
+        "Redémarrer",
+        "sera redémarré dès que la commande aura été traitée. Les services qui s’y exécutent et les sessions ouvertes seront interrompus.",
+        "Redémarrer l’appareil",
+    );
+    confirm(
+        "shutdown",
+        "Arrêter",
+        "sera éteint dès que la commande aura été traitée. Les services qui s’y exécutent seront interrompus et l’appareil restera éteint tant que vous ne l’aurez pas rallumé.",
+        "Arrêter l’appareil",
+    );
     if device.rescue {
         write!(
             output,
             r#"<form method="post" action="/admin/inventaire/{id}/rescue/exit"><button class="button--quiet">Quitter le mode récupération</button></form>"#
         )?;
     } else {
-        write!(
-            output,
-            r#"<form method="post" action="/admin/inventaire/{id}/rediscover"><button class="button--quiet">Redémarrer pour refaire l’inventaire</button></form>
-<form method="post" action="/admin/inventaire/{id}/rescue"><button class="button--quiet">Redémarrer en mode récupération</button></form>"#
-        )?;
+        confirm(
+            "rediscover",
+            "Redémarrer pour refaire l’inventaire",
+            "redémarrera sur l’environnement PXE pour relever de nouveau son matériel. Les services qui s’y exécutent seront interrompus.",
+            "Redémarrer l’appareil",
+        );
+        confirm(
+            "rescue",
+            "Redémarrer en mode récupération",
+            "redémarrera sur l’environnement de récupération PXE. Il y reviendra à chaque démarrage tant que vous n’aurez pas quitté ce mode. Les services qui s’y exécutent seront interrompus.",
+            "Redémarrer en mode récupération",
+        );
     }
-    output.push_str("</div></section>");
+    output.push_str("</div>");
+    output.push_str(&dialogs);
+    output.push_str("</section>");
     super::device_settings::form(db, id, &mut output)?;
     write!(
         output,
@@ -446,8 +473,37 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     device_ansible::form(db, id, &mut output)?;
     output.push_str(&history);
     output.push_str("</div>");
-    let title = if device.hostname.is_empty() { &device.mac } else { &device.hostname };
     Ok(page(ConsoleSection::Devices, title, &output))
+}
+
+// Power commands queue straight away, so each one opens a dialog that names the device and what
+// will happen to it. The `#confirm-…` link falls back to the static `:target` dialog without JavaScript.
+fn confirmation(
+    id: i64,
+    name: &str,
+    route: &str,
+    label: &str,
+    effect: &str,
+    submit: &str,
+) -> (String, String) {
+    let trigger = format!(
+        r##"<a class="button button--quiet" href="#confirm-{route}" aria-haspopup="dialog" data-form-open>{label}</a>"##
+    );
+    let mut dialog = format!(
+        r##"<dialog class="account-dialog" id="confirm-{route}" aria-labelledby="confirm-{route}-title">
+<form method="post" action="/admin/inventaire/{id}/{route}">
+<header class="account-dialog-header"><h2 id="confirm-{route}-title" tabindex="-1" autofocus>{label}&nbsp;?</h2></header>
+<div class="account-dialog-body form-stack"><p><strong>"##
+    );
+    escape(&mut dialog, name);
+    write!(
+        dialog,
+        r##"</strong> {effect}</p></div>
+<footer class="account-dialog-actions"><a class="button button--quiet" href="#operations" data-form-close>Annuler</a>
+<button type="submit">{submit}</button></footer></form></dialog>"##
+    )
+    .expect("write to String");
+    (trigger, dialog)
 }
 
 fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) -> Result<Reply, ErrorBox> {
@@ -1175,5 +1231,27 @@ mod tests {
         assert!(html.contains(
             r#"<option value="/dev/sda:S1">/dev/sda · 931,5 Gio · &lt;b&gt;X&lt;/b&gt; &amp; &quot;Q&quot; · S1</option>"#
         ));
+    }
+
+    #[test]
+    fn confirmation_names_the_device_and_posts_to_the_confirmed_route() {
+        let (trigger, dialog) = confirmation(
+            7,
+            "<srv>&",
+            "reboot",
+            "Redémarrer",
+            "sera redémarré.",
+            "Redémarrer l’appareil",
+        );
+        assert!(
+            trigger.contains(r##"href="#confirm-reboot""##) && trigger.contains("data-form-open")
+        );
+        assert!(dialog.contains(r#"id="confirm-reboot""#));
+        assert!(dialog.contains(r#"<form method="post" action="/admin/inventaire/7/reboot">"#));
+        assert!(dialog.contains("<strong>&lt;srv&gt;&amp;</strong> sera redémarré."));
+        assert!(dialog.contains(
+            r##"<a class="button button--quiet" href="#operations" data-form-close>Annuler</a>"##
+        ));
+        assert!(dialog.contains(r#"<button type="submit">Redémarrer l’appareil</button>"#));
     }
 }
