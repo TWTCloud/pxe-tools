@@ -17,6 +17,7 @@ mod install_tests;
 #[cfg(test)]
 mod readiness_tests;
 pub(super) mod linux;
+pub(super) mod systems;
 pub(super) mod windows;
 mod removal;
 mod wipe;
@@ -177,6 +178,10 @@ impl DeviceRoute {
         }
     }
 
+    pub(super) fn lists_systems(&self) -> bool {
+        matches!(self.section, Section::DeployChoice)
+    }
+
     pub(super) fn form_limit(&self, method: &hyper::Method) -> Option<usize> {
         match (&self.section, method) {
             (Section::Diagnostics(diagnostics::Route::Start), &hyper::Method::POST) => Some(24 * 1024),
@@ -206,6 +211,7 @@ impl DeviceRoute {
         method: &hyper::Method,
         form: Option<&[u8]>,
         account: &Account,
+        library: Option<&systems::Library>,
     ) -> Result<Reply, ErrorBox> {
         let can_ansible = account.allows(Permission::Ansible);
         if let Some(form) = form {
@@ -254,15 +260,10 @@ impl DeviceRoute {
             });
         };
         match self.section {
-            Section::DeployChoice => {
-                let base = format!("/admin/inventaire/{}", self.id);
-                let uefi = linux::supports(&device);
-                let mut html = format!(r#"<nav class="page-links"><a href="{base}">Retour à la fiche</a></nav><p>Cible · "#);
-                escape(&mut html, if device.hostname.is_empty() { &device.mac } else { &device.hostname });
-                html.push_str("</p>");
-                html.push_str(&super::presets::system_choices(&base, uefi, uefi && device.arch.as_deref() == Some("amd64"))?);
-                Ok(page(ConsoleSection::Devices, "Programmer une installation", &html))
-            }
+            Section::DeployChoice => match library {
+                Some(library) => systems::choose(db, self.id, &device, library),
+                None => Err("The image folders are required to list the systems".into()),
+            },
             Section::Install => install_form(db, self.id, &device, can_ansible),
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
