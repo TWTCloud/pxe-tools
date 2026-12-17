@@ -681,6 +681,10 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .system-choices li + li { border-top: 1px solid var(--line); }
 .system-choices a { display: block; padding: var(--space-3) var(--space-2); }
 .system-choices a:hover { background: var(--hover-surface); }
+.system-choices--images li { display: flex; align-items: center; gap: 0 var(--space-3); }
+.system-choices--images a { padding-inline: 0; }
+.system-choices--images li > a:first-of-type { flex: 1; min-width: 0; }
+.system-choices--images .status-badge { flex: none; }
 .table-region > table { min-width: 28rem; }
 .console-main > nav { display: flex; flex-wrap: wrap; gap: .72rem; margin: .75rem 0; }
 .console-main > form:not([class]) > button { margin: var(--space-2) var(--space-2) var(--space-2) 0; }
@@ -1227,6 +1231,17 @@ small.field-error { color: var(--danger); font-size: .875rem; font-weight: 600; 
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
 }
+.form-stack > .option-submit {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  margin-block-start: 0;
+  padding-block: var(--space-3) max(var(--space-3), env(safe-area-inset-bottom));
+  background: var(--console-frame);
+}
+html:has(.option-submit) { scroll-padding-block-end: 6rem; }
+.option-section > summary { font-size: 1.05rem; }
+.option-section[open] > summary { margin-block-end: var(--space-4); }
 .form-stack > .form-actions.ansible-save { margin: 0; padding: 0; border: 0; }
 .ansible-workdir, .ansible-workdir dd { margin: 0; }
 .ansible-workdir small { display: block; margin-block-start: var(--space-1); }
