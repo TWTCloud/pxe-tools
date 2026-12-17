@@ -21,7 +21,11 @@ fn installed_device() -> Connection {
 }
 
 fn plan() -> Value {
-    json!({"hostname": "srv-futur", "distro": "debian", "codename": "trixie", "version_full": "13.2.0"})
+    json!({
+        "hostname": "srv-futur", "distro": "debian", "codename": "trixie", "version_full": "13.2.0",
+        "system_disk_path": "/dev/sda",
+        "system_disk_identity": {"kind": "serial", "value": "DEMO-01"}
+    })
 }
 
 fn schedule_install(db: &mut Connection) -> i64 {
