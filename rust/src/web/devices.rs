@@ -4,6 +4,7 @@ mod advanced;
 pub(super) mod approved_sources;
 pub(super) mod bulk;
 mod diagnostics;
+mod command_status;
 mod disk_history;
 mod inventory;
 pub(super) mod linux;
