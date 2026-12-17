@@ -319,6 +319,32 @@ impl Device {
             })
     }
 
+    // Display label only: the option value stays `path:serial`, which the POST handler matches.
+    // The report is skipped when two inventory entries claim the same name.
+    fn disk_label(&self, path: &str, serial: &str) -> String {
+        let mut reports = pxe::array_values(&self.inventory["disks"]).filter(|disk| {
+            disk["name"]
+                .as_str()
+                .is_some_and(|name| name == path || path.strip_prefix("/dev/") == Some(name))
+        });
+        let report = reports.next().filter(|_| reports.next().is_none());
+        let mut parts = vec![path.to_owned()];
+        if let Some(report) = report {
+            if let Some(size) = report["size_bytes"].as_u64().filter(|size| *size > 0) {
+                parts.push(inventory::capacity(Some(size)));
+            }
+            if let Some(model) = report["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+            {
+                parts.push(model.to_owned());
+            }
+        }
+        parts.push(serial.to_owned());
+        parts.join(" · ")
+    }
+
     fn serial_target(&self, selected: &str) -> Option<(&str, Value)> {
         let mut candidates = self.disks().filter(|(path, value, proof)| {
             selected == format!("{path}:{value}") && proof["kind"] == "serial"
@@ -438,9 +464,7 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
         output.push_str("<option value=\"");
         escape(&mut output, &format!("{path}:{serial}"));
         output.push_str("\">");
-        escape(&mut output, &path);
-        output.push_str(" · ");
-        escape(&mut output, &serial);
+        escape(&mut output, &device.disk_label(&path, &serial));
         output.push_str("</option>");
     }
     output.push_str(r#"</select></div><div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#);
@@ -1081,4 +1105,75 @@ fn record_reinstall(
         Some(action),
     )?;
     Ok(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(inventory: Value) -> Device {
+        Device {
+            mac: "02:00:00:00:00:01".into(),
+            hostname: "srv-demo.invalid".into(),
+            domain: None,
+            status: "discovered".into(),
+            arch: Some("amd64".into()),
+            rescue: false,
+            inventory,
+        }
+    }
+
+    #[test]
+    fn disk_label_adds_capacity_and_model_when_the_inventory_knows_them() {
+        let device = device(json!({"disks": [
+            {"name": "/dev/nvme0n1", "size_bytes": 512110190592_u64, "model": " DEMO NVMe ", "serial": "S1"},
+            {"name": "sda", "size_bytes": 256060514304_u64, "model": "  ", "serial": "S2"},
+            {"name": "/dev/sdb", "model": "Sans taille", "serial": "S3"},
+            {"name": "/dev/sdc", "serial": "S4"},
+        ]}));
+        assert_eq!(
+            device.disk_label("/dev/nvme0n1", "S1"),
+            "/dev/nvme0n1 · 476,9 Gio · DEMO NVMe · S1"
+        );
+        assert_eq!(
+            device.disk_label("/dev/sda", "S2"),
+            "/dev/sda · 238,5 Gio · S2"
+        );
+        assert_eq!(
+            device.disk_label("/dev/sdb", "S3"),
+            "/dev/sdb · Sans taille · S3"
+        );
+        assert_eq!(device.disk_label("/dev/sdc", "S4"), "/dev/sdc · S4");
+        assert_eq!(device.disk_label("/dev/sdz", "S5"), "/dev/sdz · S5");
+    }
+
+    #[test]
+    fn disk_label_skips_details_when_two_entries_share_a_name() {
+        let device = device(json!({"disks": [
+            {"name": "/dev/sda", "size_bytes": 1_000_000_000_u64, "model": "A", "serial": "S1"},
+            {"name": "sda", "size_bytes": 2_000_000_000_u64, "model": "B", "serial": "S2"},
+        ]}));
+        assert_eq!(device.disk_label("/dev/sda", "S1"), "/dev/sda · S1");
+    }
+
+    #[test]
+    fn install_form_keeps_the_posted_disk_value_and_escapes_the_label() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let device = device(json!({"disks": [
+            {"name": "/dev/sda", "size_bytes": 1000204886016_u64, "model": "<b>X</b> & \"Q\"", "serial": "S1"},
+        ]}));
+        let reply = install_form(&db, 7, &device, false).unwrap();
+        let body = futures_util::FutureExt::now_or_never(http_body_util::BodyExt::collect(
+            reply.into_body(),
+        ))
+        .expect("complete body")
+        .unwrap()
+        .to_bytes();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains(
+            r#"<option value="/dev/sda:S1">/dev/sda · 931,5 Gio · &lt;b&gt;X&lt;/b&gt; &amp; &quot;Q&quot; · S1</option>"#
+        ));
+    }
 }

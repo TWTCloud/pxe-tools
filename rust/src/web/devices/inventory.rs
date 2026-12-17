@@ -538,7 +538,7 @@ fn count(data: &Value) -> String {
     }
 }
 
-fn capacity(size: Option<u64>) -> String {
+pub(super) fn capacity(size: Option<u64>) -> String {
     let Some(size) = size else {
         return "—".into();
     };
