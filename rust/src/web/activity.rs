@@ -848,7 +848,7 @@ fn disk_progress(db: &Connection, id: i64, html: &mut String) -> Result<(), Erro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::testing::{database, html};
+    use crate::web::testing::{database, html, DatabaseFile};
 
     fn task_page(kind: &str, status: &str) -> String {
         let db = database();
@@ -876,5 +876,48 @@ mod tests {
         let page = task_page("wipe_only", "pending");
         assert!(page.contains("Clôturer le suivi"));
         assert!(!page.contains("/cancel"));
+    }
+
+    const SCHEDULED: &str = "INSERT INTO machines(id,mac,hostname,status) VALUES(7,'02:00:00:00:00:07','srv-demo','configured');
+         INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'install_only','pending','jeton');";
+
+    fn states(file: &DatabaseFile) -> (String, String) {
+        file.open()
+            .query_row(
+                "SELECT m.status,a.status FROM machines m JOIN actions a ON a.machine_id=m.id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn the_cancel_route_accepts_only_posts() {
+        let route = View::for_route("/actions/3/cancel").unwrap();
+        assert!(matches!(route, View::CancelScheduled(3)));
+        assert!(route.allows(&Method::POST));
+        assert!(!route.allows(&Method::GET));
+    }
+
+    #[test]
+    fn cancelling_returns_to_the_device_then_explains_a_repeated_request() {
+        let file = DatabaseFile::new(SCHEDULED);
+
+        let reply = cancel(&file.0, 3).unwrap();
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+        assert_eq!(reply.headers()["location"], "/admin/inventaire/7#suivi");
+        assert_eq!(states(&file), ("discovered".into(), "cancelled".into()));
+
+        let reply = cancel(&file.0, 3).unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        assert!(html(reply).contains("Rien n’a été annulé"));
+        assert_eq!(cancel(&file.0, 99).unwrap().status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn closing_a_waiting_installation_also_releases_the_device() {
+        let file = DatabaseFile::new(SCHEDULED);
+        close(&file.0, 3, false).unwrap();
+        assert_eq!(states(&file), ("discovered".into(), "cancelled".into()));
     }
 }
