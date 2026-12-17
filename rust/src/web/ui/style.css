@@ -669,6 +669,8 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .system-choices li + li { border-top: 1px solid var(--line); }
 .system-choices a { display: block; padding: var(--space-3) var(--space-2); }
 .system-choices a:hover { background: var(--hover-surface); }
+.system-choices--images li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); }
+.system-choices--images li > a:first-of-type { flex: 1 1 11rem; }
 .table-region > table { min-width: 28rem; }
 .console-main > nav { display: flex; flex-wrap: wrap; gap: .72rem; margin: .75rem 0; }
 .console-main > form:not([class]) > button { margin: var(--space-2) var(--space-2) var(--space-2) 0; }
