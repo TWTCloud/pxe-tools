@@ -700,10 +700,9 @@ fn change(
                 params![id, name],
                 |row| row.get::<_, bool>(0),
             )? {
-                return Ok(plain(
-                    StatusCode::CONFLICT,
-                    "Ce nom de modèle est déjà utilisé\n",
-                ));
+                let mut reply = reject("Ce nom de modèle est déjà utilisé. Choisissez un autre nom.")?;
+                *reply.status_mut() = StatusCode::CONFLICT;
+                return Ok(reply);
             }
             let generated = if password.is_empty() {
                 None
@@ -861,23 +860,33 @@ pub(super) fn pull(path: &Path) -> Result<Reply, ErrorBox> {
 
 fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     let Some(fields) = fields(form) else {
-        return rejected_create("", "", "trixie");
+        return rejected_create("", "", "trixie", "Le formulaire n’a pas pu être lu. Reprenez votre saisie.");
     };
     let get = |key| fields.get(key).map(|value| value.as_ref()).unwrap_or_default();
     let name = get("name").trim();
     let login = get("login").trim();
     let password = get("password");
     let codename = fields.get("codename").map_or("trixie", |value| value.as_ref());
-    if fields.keys().any(|key| !matches!(
+    let problem = if fields.keys().any(|key| !matches!(
         key.as_ref(), "system" | "codename" | "name" | "login" | "password" | "confirm"
     )) || (fields.contains_key("system") && get("system") != "debian")
-        || !valid_profile_name(name)
-        || !debian_fields::SERIES.iter().any(|(series, _)| *series == codename)
-        || !preseed::technical_account(login)
-        || !valid_password(password)
-        || password != get("confirm")
     {
-        return rejected_create(name, login, codename);
+        Some("Le formulaire n’a pas pu être lu. Reprenez votre saisie.")
+    } else if !valid_profile_name(name) {
+        Some("Indiquez un nom de modèle de 100 caractères au plus.")
+    } else if !debian_fields::SERIES.iter().any(|(series, _)| *series == codename) {
+        Some("Choisissez une série Debian de la liste.")
+    } else if !preseed::technical_account(login) {
+        Some("Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.")
+    } else if !valid_password(password) {
+        Some("Le mot de passe doit compter entre 12 et 128 caractères.")
+    } else if password != get("confirm") {
+        Some("Les deux mots de passe sont différents.")
+    } else {
+        None
+    };
+    if let Some(problem) = problem {
+        return rejected_create(name, login, codename, problem);
     }
 
     let hash = preseed::hash_installation_password(password)?;
@@ -893,10 +902,9 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         params![name, codename, login, hash.as_str()],
     )?;
     if created == 0 {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Ce nom de modèle est déjà utilisé\n",
-        ));
+        let mut reply = rejected_create(name, login, codename, "Ce nom de modèle est déjà utilisé. Choisissez un autre nom.")?;
+        *reply.status_mut() = StatusCode::CONFLICT;
+        return Ok(reply);
     }
     if repository_configured(&tx)? {
         let id = tx.last_insert_rowid();
@@ -910,10 +918,8 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
 }
 
-fn rejected_create(name: &str, login: &str, codename: &str) -> Result<Reply, ErrorBox> {
-    let mut html = correction_notice(
-        "Vérifiez le nom du modèle, la série et le compte. Ressaisissez le mot de passe et sa confirmation.",
-    );
+fn rejected_create(name: &str, login: &str, codename: &str, problem: &str) -> Result<Reply, ErrorBox> {
+    let mut html = correction_notice(&format!("{problem} Ressaisissez aussi le mot de passe et sa confirmation."));
     let selected = if debian_fields::SERIES.iter().any(|(series, _)| *series == codename) {
         codename
     } else {
@@ -936,9 +942,11 @@ fn bounded_draft(value: &str, limit: usize) -> String {
 }
 
 fn correction_notice(message: &str) -> String {
-    let mut html = String::from(r#"<div class="panel" role="alert"><p>"#);
+    let mut html = String::from(
+        r#"<p class="profile-feedback profile-feedback--error form-refusal" role="alert" tabindex="-1" autofocus>"#,
+    );
     escape(&mut html, message);
-    html.push_str("</p></div>");
+    html.push_str("</p>");
     html
 }
 
@@ -953,4 +961,44 @@ fn invalid() -> Reply {
         StatusCode::UNPROCESSABLE_ENTITY,
         "Vérifiez le compte, le nom du modèle et la confirmation du mot de passe\n",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{html, DatabaseFile};
+
+    const EXISTING: &str = "INSERT INTO presets(id,name,distro,codename,admin_user_login) VALUES(1,'Debian 13','debian','trixie','technique'),(2,'Autre','debian','trixie','technique');";
+
+    fn form(fields: &[(&str, &str)]) -> String {
+        form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish()
+    }
+
+    #[test]
+    fn a_name_already_used_comes_back_in_the_creation_form() {
+        let file = DatabaseFile::new(EXISTING);
+        let mut fields = vec![
+            ("system", "debian"),
+            ("codename", "bookworm"),
+            ("name", "Debian 13"),
+            ("login", "exploitant"),
+            ("password", "phrase-de-demo"),
+            ("confirm", "phrase-de-demo"),
+        ];
+
+        let reply = create(&file.0, form(&fields).as_bytes()).unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        let page = html(reply);
+        assert!(page.contains("Ce nom de modèle est déjà utilisé"));
+        assert!(page.contains(r#"value="Debian 13""#) && page.contains(r#"value="exploitant""#));
+        assert!(page.contains(r#"<option value="bookworm" selected>"#));
+        assert!(!page.contains("phrase-de-demo"));
+
+        fields[5].1 = "autre-phrase-de-demo";
+        let reply = create(&file.0, form(&fields).as_bytes()).unwrap();
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html(reply).contains("Les deux mots de passe sont différents"));
+    }
 }
