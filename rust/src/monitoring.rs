@@ -21,9 +21,16 @@ const LATEST: &str = "SELECT a.id, a.machine_id, a.type, a.status,
 pub struct Checkpoint {
     code: String,
     label: String,
+    #[serde(default)]
+    kind: String,
 }
 
 impl Checkpoint {
+    // The signal opens a long step instead of closing a short one.
+    pub fn starts_work(&self) -> bool {
+        self.kind == "start"
+    }
+
     pub fn has_code(&self, code: &str) -> bool {
         self.code == code
     }
