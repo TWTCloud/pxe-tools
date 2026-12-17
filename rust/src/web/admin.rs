@@ -127,6 +127,7 @@ impl Action {
             Self::Jobs(Job::Retry(_)) => Admin,
             Self::Jobs(Job::Detail(_) | Job::Poll(_)) => Logs,
             Self::Jobs(Job::List | Job::ListPoll | Job::Status(_) | Job::Latest(_)) => JobsRead,
+            Self::Activity(Activity::CancelScheduled(_), _) => Deploy,
             Self::Activity(Activity::ForceComplete(_) | Activity::CancelInstallation(_), _) => {
                 ActivityClose
             }
@@ -703,5 +704,17 @@ pub(super) fn escape(output: &mut String, value: &str) {
             '\'' => output.push_str("&#39;"),
             _ => output.push(char),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_an_installation_needs_the_right_to_schedule_one() {
+        let view = super::super::activity::View::for_route("/actions/3/cancel").unwrap();
+        let permission = Action::Activity(view, Default::default()).permission(&hyper::Method::POST);
+        assert!(matches!(permission, Some(Permission::Deploy)));
     }
 }
