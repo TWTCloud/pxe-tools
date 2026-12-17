@@ -786,8 +786,51 @@ def _safe_preset_target(relative: str, env: dict, *, writing: bool = False) -> s
     return target
 
 
+def _preset_file_name(contents: bytes) -> str | None:
+    try:
+        payload = json.loads(contents)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(payload, dict) and isinstance(payload.get("name"), str):
+        return payload["name"]
+    return None
+
+
+def _check_preset_file_name(relative: str, actual: str | None, expected: str | None) -> None:
+    if actual is None or actual != expected:
+        raise ValueError(
+            f"Collision de nom : {relative} appartient à un autre modèle "
+            "ou son nom est illisible. Fichier conservé."
+        )
+
+
+def _check_preset_git_names(directory: str, relative: str, name: str, env: dict) -> None:
+    """Protect the fetched tree even if a failed publication left HEAD ahead."""
+    def git(*args: str) -> bytes:
+        return subprocess.run(
+            ["git", "-c", "safe.directory=*", "--literal-pathspecs", *args],
+            cwd=WORKDIR, env=env, capture_output=True, check=True,
+        ).stdout
+
+    def read_name(revision: str, path: str) -> str | None:
+        return _preset_file_name(git("cat-file", "blob", f"{revision}:{path}"))
+
+    fetched = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+    if git("ls-tree", "-z", fetched, "--", relative):
+        _check_preset_file_name(relative, read_name(fetched, relative), name)
+
+    # A retry publishes the whole local HEAD, including earlier commits.
+    modified = git("diff", "--name-only", "--no-renames", "--diff-filter=MT", "-z",
+                   fetched, "HEAD", "--", directory)
+    for path in os.fsdecode(modified).split("\0"):
+        if path != relative and path.endswith(".json") and os.path.dirname(path) == directory:
+            _check_preset_file_name(path, read_name(fetched, path), read_name("HEAD", path))
+
+
 @contextmanager
-def _preset_file_change(relative: str, env: dict, log_lines: list[str]):
+def _preset_file_change(
+    relative: str, env: dict, log_lines: list[str], *, expected_name: str | None = None
+):
     target = _safe_preset_target(relative, env, writing=True)
     original = None
     original_mode = None
@@ -795,6 +838,8 @@ def _preset_file_change(relative: str, env: dict, log_lines: list[str]):
         with open(target, 'rb') as source:
             original = source.read()
         original_mode = os.stat(target).st_mode & 0o777
+        if expected_name is not None:
+            _check_preset_file_name(relative, _preset_file_name(original), expected_name)
     try:
         yield target
     except BaseException:
@@ -965,7 +1010,8 @@ def run_preset_push_github(job: dict) -> None:
 
         preset_directory = _preset_relative_directory()
         rel_path = f"{preset_directory}/{slug}.json"
-        with _preset_file_change(rel_path, env, log_lines) as target:
+        _check_preset_git_names(preset_directory, rel_path, name, env)
+        with _preset_file_change(rel_path, env, log_lines, expected_name=name) as target:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "w") as f:
                 json.dump(preset, f, indent=2, sort_keys=True, default=str)
