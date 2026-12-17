@@ -942,9 +942,11 @@ fn bounded_draft(value: &str, limit: usize) -> String {
 }
 
 fn correction_notice(message: &str) -> String {
-    let mut html = String::from(r#"<div class="panel" role="alert"><p>"#);
+    let mut html = String::from(
+        r#"<p class="profile-feedback profile-feedback--error form-refusal" role="alert" tabindex="-1" autofocus>"#,
+    );
     escape(&mut html, message);
-    html.push_str("</p></div>");
+    html.push_str("</p>");
     html
 }
 
