@@ -21,6 +21,8 @@ import worker
 
 FIRST = 'Recette Debian 13'
 SECOND = 'Recette-Debian-13'
+RENAMED = 'recette debian 13'
+RENAMED_AGAIN = 'RECETTE debian 13'
 RELATIVE = 'presets/recette-debian-13.json'
 
 
@@ -79,6 +81,12 @@ class Instance:
     def edit(self, preset_id, description):
         with self.connect() as db, db:
             db.execute('UPDATE presets SET description=? WHERE id=?', (description, preset_id))
+
+    def rename(self, old, new):
+        with self.connect() as db, db:
+            preset_id = db.execute('SELECT id FROM presets WHERE name=?', (old,)).fetchone()[0]
+            db.execute('UPDATE presets SET name=? WHERE id=?', (new, preset_id))
+        return preset_id
 
     def run(self, handler, kind):
         with self.connect() as db, db:
@@ -182,6 +190,35 @@ def scenario(root, baseline, rust_binary):
     print('Guard: an unpublished legacy collision is preserved locally and never sent to the origin.')
 
 
+def rename_scenario(root, rust_binary):
+    """Renaming one model onto the same file name is not a collision."""
+    root.mkdir()
+    origin = make_origin(root)
+    a = Instance(root, origin, 'a', rust_binary)
+    b = Instance(root, origin, 'b', rust_binary)
+    first_id = a.insert(FIRST, 'original')
+    foreign_id = b.insert(SECOND, 'colliding')
+    assert a.backup(first_id)[0] == 'success'
+
+    a.rename(FIRST, RENAMED)
+    assert a.backup(first_id)[0] == 'success'
+    renamed = git(origin, 'show', 'HEAD:' + RELATIVE)
+    assert json.loads(renamed)['name'] == RENAMED
+    assert a.rows() == {RENAMED: 'original'}
+    renamed_head = git(origin, 'rev-parse', 'HEAD')
+
+    result = b.backup(foreign_id)
+    assert result[0] == 'failed' and 'Collision' in result[1], result
+    assert git(origin, 'rev-parse', 'HEAD') == renamed_head
+
+    assert b.restore()[0] == 'success'
+    imported_id = b.rename(RENAMED, RENAMED_AGAIN)
+    assert b.backup(imported_id)[0] == 'success'
+    assert json.loads(git(origin, 'show', 'HEAD:' + RELATIVE))['name'] == RENAMED_AGAIN
+    assert b.rows() == {RENAMED_AGAIN: 'original', SECOND: 'colliding'}
+    print('Guard: renaming one model onto its own file name is accepted; a foreign model is still refused.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', action='store_true', help='expect the original overwrite')
@@ -193,7 +230,10 @@ def main():
         'GIT_ALLOW_PROTOCOL': 'file', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
         'PXE_DB_DRIVER': 'sqlite', 'PXE_RUST_GUIDED': '1' if args.rust_binary else '0',
     }):
-        scenario(Path(name).resolve(), args.baseline, args.rust_binary)
+        root = Path(name).resolve()
+        scenario(root, args.baseline, args.rust_binary)
+        if not args.baseline:
+            rename_scenario(root / 'rename', args.rust_binary)
 
 
 if __name__ == '__main__':
