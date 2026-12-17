@@ -1052,8 +1052,11 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 .job-preparation-stages li[data-stage="current"] { color: var(--info-ink); background: var(--blue-pale); font-weight: 700; }
 .job-preparation-stages li[data-stage="current"]::before { background: currentColor; }
 .job-preparation-stages li[data-stage="failed"] { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); font-weight: 700; }
-.task-steps li { grid-template-columns: .55rem minmax(0, 1fr) auto; }
-.task-steps small { font-size: .875rem; font-weight: 400; font-variant-numeric: tabular-nums; }
+.task-steps small { grid-column: 2; font-size: .875rem; font-weight: 400; font-variant-numeric: tabular-nums; }
+@media (min-width: 48rem) {
+  .task-steps li { grid-template-columns: .55rem minmax(0, 1fr) auto; }
+  .task-steps small { grid-column: 3; }
+}
 .windows-task { container-type: inline-size; gap: var(--space-3); }
 .windows-task-panel { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr); align-items: start; gap: var(--space-4); }
 .windows-task-panel :is(.job-summary, .job-journal) {
