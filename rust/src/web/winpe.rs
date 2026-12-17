@@ -189,6 +189,13 @@ impl Editions {
         }))
     }
 
+    // A WinPE archive needs the client on the PXE network; an ISO carries its own.
+    pub(super) fn installable(&self, client: bool) -> bool {
+        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| {
+            client || crate::deployment_model::windows_iso_edition(&edition.id).is_some()
+        }))
+    }
+
     pub(super) fn is_imported(&self) -> bool {
         matches!(self, Self::Imported(_))
     }

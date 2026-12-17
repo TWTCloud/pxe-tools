@@ -1110,13 +1110,23 @@ async fn dispatch(
         } else {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
         };
+        let library = if route.lists_systems() {
+            Some(devices::systems::Library {
+                root: site.assets.http_root().to_owned(),
+                repositories: site.rhel_repositories.clone(),
+                editions: windows_editions(site).await,
+                windows_client: site.winpe_client.is_some(),
+            })
+        } else {
+            None
+        };
         return site
             .admin
             .serve(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Device(route, form),
+                admin::Action::Device(route, form, library),
             )
             .await;
     }
