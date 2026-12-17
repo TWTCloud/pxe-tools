@@ -1087,11 +1087,13 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 @container (max-width: 54rem) {
   .overview-summary:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.job-detail-pane .worker-alert { display: none; }
 @container (max-width: 46rem) {
   .overview-columns:has(> :nth-child(2)), .jobs-board--split { grid-template-columns: minmax(0, 1fr); }
   .jobs-workspace[data-job-open] .job-list,
   .jobs-workspace:not([data-job-open]) .job-detail-pane { display: none; }
   .job-detail-pane { border: 0; }
+  .job-detail-pane .worker-alert { display: block; }
   .job-list-back {
     display: flex;
     align-items: center;
@@ -1672,6 +1674,10 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
   background: var(--nav-surface);
 }
 .deploy-media-notice p { margin: 0; }
+.worker-alert { margin-block-end: var(--space-5); padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--warning-bg); color: var(--warning-ink); }
+.worker-alert p { margin: 0; }
+.worker-alert p + p { margin-block-start: var(--space-1); }
+.jobs-board .worker-alert { margin: var(--space-3) var(--space-4); }
 .install-blockers {
   margin-block-end: var(--space-5);
   padding: var(--space-3) var(--space-4);
