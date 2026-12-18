@@ -1649,6 +1649,21 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   replace.addEventListener('change', update);
   update();
 }
+
+for (const disk of document.querySelectorAll('[data-erase-disk]')) {
+  const target = disk.form.querySelector('[data-erase-target]');
+  const consent = disk.form.querySelector('[name="confirm"]');
+  const unnamed = target.textContent;
+  const update = () => {
+    target.textContent = disk.value ? `de ${disk.selectedOptions[0].textContent}` : unnamed;
+  };
+  disk.addEventListener('change', () => {
+    consent.checked = false;
+    update();
+  });
+  update();
+}
+
 for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
   const disk = preset.form.querySelector('[data-winpe-disk]');
   const setup = preset.form.querySelector('[data-winpe-setup]');

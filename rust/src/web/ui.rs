@@ -787,14 +787,16 @@ fn console(
         }
         navigation.push_str("</div>");
     }
+    // The account menu already links to the personal page.
+    let listed = |item: ConsoleSection| item != ConsoleSection::Profile && show(item);
     let mut settings = SETTINGS_LINKS
         .iter()
-        .filter(|(_, _, item)| show(*item))
+        .filter(|(_, _, item)| listed(*item))
         .peekable();
     if settings.peek().is_some() {
         let current = SETTINGS_LINKS
             .iter()
-            .any(|(_, _, item)| *item == section && show(*item));
+            .any(|(_, _, item)| *item == section && listed(*item));
         let active = if current { " open data-active" } else { "" };
         write!(
             navigation,
@@ -1035,6 +1037,26 @@ mod tests {
             assert!(menu.contains(
                 r#"<span class="profile-name" title="Équipe &quot;PXE&quot; &amp; &lt;ops&gt;">Équipe &quot;PXE&quot; &amp; &lt;ops&gt;</span>"#,
             ));
+        }
+    }
+
+    #[test]
+    fn the_personal_page_is_listed_in_the_account_menu_not_in_the_settings() {
+        let db = crate::web::testing::database();
+        let account = super::super::access::account(&db, "demo", true).unwrap().unwrap();
+        let _navigation = navigation_for(&account, None);
+        for section in [ConsoleSection::Settings, ConsoleSection::Profile] {
+            let html = crate::web::testing::html(page(section, "Essai", ""));
+            for settings in html.split(r#"<div class="rail-submenu">"#).skip(1) {
+                let settings = settings.split("</details>").next().unwrap();
+                assert!(settings.contains(">Comptes et droits</a>"));
+                assert!(!settings.contains(super::super::profile::ROUTE));
+            }
+            assert!(html.contains(r#"class="rail-submenu""#) && html.contains("<span>Mon profil</span>"));
+            assert_eq!(
+                html.contains(r#"<details class="rail-settings" open data-active>"#),
+                section == ConsoleSection::Settings
+            );
         }
     }
 }
