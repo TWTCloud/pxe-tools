@@ -151,7 +151,34 @@ impl SignIn {
                     }),
                 groups: provider.groups_claim.is_some(),
             })
+            .collect::<Vec<_>>();
+        // Identities and group mappings belong to an issuer: two providers of one issuer must
+        // read groups alike, or a sign-in through the other would leave stale rights in place.
+        let readers: Vec<_> = providers
+            .iter()
+            .zip(&settings.oidc.providers)
+            .map(|(provider, setting)| {
+                (
+                    provider.issuer.trim_end_matches('/'),
+                    &setting.groups_claim,
+                    &provider.name,
+                )
+            })
             .collect();
+        for (index, (issuer, claim, name)) in readers.iter().enumerate() {
+            if let Some((_, _, other)) =
+                readers[index + 1..]
+                    .iter()
+                    .find(|(other_issuer, other_claim, _)| {
+                        other_issuer == issuer && other_claim != claim
+                    })
+            {
+                return Err(format!(
+                    "providers {name} and {other} share an issuer but not their GROUPS_CLAIM setting"
+                )
+                .into());
+            }
+        }
         Ok(Self {
             oidc: enabled.then_some(oidc),
             client,

@@ -563,6 +563,9 @@ pub(super) fn users(
                 }
             }
             "group-create" | "group-update" => {
+                if actor.external {
+                    return Ok(denied());
+                }
                 if let Some(refusal) = save_group(&tx, &current, &form, sign_in)? {
                     return Ok(refusal);
                 }

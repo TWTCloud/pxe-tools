@@ -2,12 +2,15 @@
 
 use super::super::{
     access,
-    admin::Console,
+    admin::{Action, Console},
     sessions::{SessionAccess, Sessions},
     testing::{html, DatabaseFile},
 };
 use super::*;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use hyper::{
     body::Incoming, header::LOCATION, http::request::Parts, server::conn::http1,
     service::service_fn, Method, Request, Response,
@@ -332,6 +335,20 @@ impl Bench {
                 &self.config,
                 Some(Bytes::from(form)),
             )
+            .await
+    }
+
+    /// A request to the console with HTTP Basic credentials: 403 once they are accepted, since
+    /// this route wants a browser session, 401 when they are refused.
+    async fn basic(&self, username: &str) -> Reply {
+        let credentials = STANDARD.encode(format!("{username}:{PASSWORD}"));
+        let request = Request::get("/admin/session")
+            .header("host", "console.test")
+            .header("authorization", format!("Basic {credentials}"))
+            .body(())
+            .unwrap();
+        self.console
+            .serve(&request.into_parts().0, PEER, &self.config, Action::Session)
             .await
     }
 
@@ -785,6 +802,35 @@ fn invalid_settings_close_provider_sign_in_and_keep_break_glass_passwords() {
 }
 
 #[test]
+fn providers_of_one_issuer_must_read_groups_alike() {
+    let variables = HashMap::from([
+        ("AUTH_OIDC_PROVIDERS", "one,two"),
+        (
+            "AUTH_OIDC_ONE_ISSUER",
+            "https://sso.example.test/realms/main",
+        ),
+        ("AUTH_OIDC_ONE_CLIENT_ID", "pxe-one"),
+        ("AUTH_OIDC_ONE_CLIENT_SECRET", "a-test-secret-one"),
+        ("AUTH_OIDC_ONE_GROUPS_CLAIM", "groups"),
+        (
+            "AUTH_OIDC_TWO_ISSUER",
+            "https://sso.example.test/realms/main/",
+        ),
+        ("AUTH_OIDC_TWO_CLIENT_ID", "pxe-two"),
+        ("AUTH_OIDC_TWO_CLIENT_SECRET", "a-test-secret-two"),
+    ]);
+    let read = |variables: &HashMap<&str, &str>| {
+        SignIn::new(AuthSettings::from_vars(|name| {
+            variables.get(name).map(|value| (*value).to_owned())
+        }))
+    };
+    assert!(!read(&variables).enabled());
+    let mut alike = variables.clone();
+    alike.insert("AUTH_OIDC_TWO_GROUPS_CLAIM", "groups");
+    assert!(read(&alike).enabled());
+}
+
+#[test]
 fn routes_accept_provider_names_only() {
     assert!(matches!(
         route("/login/oidc/keycloak"),
@@ -843,10 +889,14 @@ async fn group_rights_follow_the_groups_of_each_sign_in() {
     assert_eq!(bench.rights("alice"), (false, DEVICES_READ));
 
     // Groups compare as exact strings.
-    bench.sign_in_with_groups("alice-sub", json!(["/PXE/operateurs"])).await;
+    bench
+        .sign_in_with_groups("alice-sub", json!(["/PXE/operateurs"]))
+        .await;
     assert_eq!(bench.rights("alice"), (false, 0));
 
-    bench.sign_in_with_groups("alice-sub", json!(["/pxe/admins"])).await;
+    bench
+        .sign_in_with_groups("alice-sub", json!(["/pxe/admins"]))
+        .await;
     assert_eq!(bench.rights("alice"), (true, 0));
 
     // A provider that stops sending the claim takes every right that came from groups away.
@@ -859,8 +909,12 @@ async fn group_rights_follow_the_groups_of_each_sign_in() {
 #[tokio::test]
 async fn changing_the_rights_of_a_group_applies_at_once() {
     let bench = Bench::with_groups().await;
-    bench.manage_accounts("action=group-create&provider=test&group=%2Fpxe%2Foperateurs&scope=devices.read");
-    bench.sign_in_with_groups("alice-sub", json!(["/pxe/operateurs"])).await;
+    bench.manage_accounts(
+        "action=group-create&provider=test&group=%2Fpxe%2Foperateurs&scope=devices.read",
+    );
+    bench
+        .sign_in_with_groups("alice-sub", json!(["/pxe/operateurs"]))
+        .await;
     assert_eq!(bench.rights("alice"), (false, DEVICES_READ));
     let page = bench.accounts_page();
     assert!(page.contains("droits par groupes"));
@@ -887,7 +941,9 @@ async fn changing_the_rights_of_a_group_applies_at_once() {
 async fn linking_from_the_profile_hands_the_rights_to_the_groups() {
     let bench = Bench::with_groups().await;
     bench.manage_accounts("action=update&id=3&enabled=1&scope=presets.read");
-    bench.manage_accounts("action=group-create&provider=test&group=%2Fpxe%2Foperateurs&scope=devices.read");
+    bench.manage_accounts(
+        "action=group-create&provider=test&group=%2Fpxe%2Foperateurs&scope=devices.read",
+    );
     let token = cookie(&bench.password("dave").await, SESSION_COOKIE).unwrap();
     let started = bench.started(bench.link(&token, PASSWORD).await);
     let mut claims = bench.provider().claims("dave-sub", &started.nonce);
@@ -896,12 +952,90 @@ async fn linking_from_the_profile_hands_the_rights_to_the_groups() {
     let linked = bench.callback(Some(&started.cookie), &started.state).await;
     assert!(html(linked).contains("identity=linked"));
     assert_eq!(bench.rights("dave"), (false, DEVICES_READ));
+
+    // From now on only a sign-in through the provider, which reads the groups again, lets dave
+    // in: a password or Basic credentials would keep rights the groups may have taken away.
+    let refused = bench.password("dave").await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(cookie(&refused, SESSION_COOKIE), None);
+    assert_eq!(bench.basic("dave").await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(bench.basic("root").await.status(), StatusCode::FORBIDDEN);
+    assert!(bench.session_user(&bench.password("root").await).is_some());
+}
+
+#[tokio::test]
+async fn groups_kept_while_the_setting_was_off_never_come_back() {
+    let mut bench = Bench::with_groups().await;
+    bench.manage_accounts("action=group-create&provider=test&group=%2Fpxe%2Fadmins&admin=1");
+    bench
+        .sign_in_with_groups("alice-sub", json!(["/pxe/admins"]))
+        .await;
+    assert_eq!(bench.rights("alice"), (true, 0));
+
+    // The setting is taken off: alice is back in the account form, and loses her role there.
+    bench.groups = false;
+    bench.manage_accounts("action=update&id=2&enabled=1");
+    assert_eq!(bench.rights("alice"), (false, 0));
+
+    // The setting returns: the groups of her old sign-in no longer count.
+    bench.groups = true;
+    bench.manage_accounts("action=group-update&id=1&admin=1");
+    assert_eq!(bench.rights("alice"), (false, 0));
+    bench
+        .sign_in_with_groups("alice-sub", json!(["/pxe/admins"]))
+        .await;
+    assert_eq!(bench.rights("alice"), (true, 0));
+
+    // Unlinked, the account is back in the account form, with no right left from its groups.
+    let identity: i64 = bench
+        .database
+        .open()
+        .query_row(
+            "SELECT id FROM user_identities WHERE user_id=2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    bench.manage_accounts(&format!("action=update&id=2&enabled=1&unlink={identity}"));
+    assert_eq!(bench.rights("alice"), (false, 0));
+}
+
+#[tokio::test]
+async fn proxy_administrators_cannot_change_group_rights() {
+    let bench = Bench::with_groups().await;
+    bench.manage_accounts(
+        "action=group-create&provider=test&group=%2Fpxe%2Foperateurs&scope=devices.read",
+    );
+    let db = bench.database.open();
+    db.execute(
+        "INSERT INTO users(username,password_hash,is_admin,external) VALUES('sso:boss','!',1,1)",
+        [],
+    )
+    .unwrap();
+    let boss = access::account(&db, "boss", true).unwrap().unwrap();
+    let refused = access::users(
+        &db,
+        &bench.database.0,
+        &boss,
+        Some(b"action=group-update&id=1&admin=1"),
+        &sign_in(&bench.issuer, true, true),
+    )
+    .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let admin: bool = db
+        .query_row("SELECT is_admin FROM group_rights WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(!admin);
 }
 
 #[tokio::test]
 async fn unreadable_groups_refuse_the_sign_in() {
     let bench = Bench::with_groups().await;
-    let refused = bench.sign_in_with_groups("alice-sub", json!("/pxe/admins")).await;
+    let refused = bench
+        .sign_in_with_groups("alice-sub", json!("/pxe/admins"))
+        .await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(cookie(&refused, SESSION_COOKIE), None);
 }
@@ -910,7 +1044,9 @@ async fn unreadable_groups_refuse_the_sign_in() {
 async fn without_the_groups_setting_rights_stay_in_the_account_form() {
     let bench = Bench::new().await;
     bench.manage_accounts("action=update&id=2&enabled=1&scope=devices.read");
-    bench.sign_in_with_groups("alice-sub", json!(["/pxe/admins"])).await;
+    bench
+        .sign_in_with_groups("alice-sub", json!(["/pxe/admins"]))
+        .await;
     assert_eq!(bench.rights("alice"), (false, DEVICES_READ));
     let refused =
         bench.manage_accounts("action=group-create&provider=test&group=%2Fpxe%2Fadmins&admin=1");

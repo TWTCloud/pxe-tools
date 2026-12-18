@@ -5,8 +5,9 @@
 //! An account is managed by groups while one of its identities comes from a provider whose
 //! `AUTH_OIDC_<NOM>_GROUPS_CLAIM` is set. Its rights are then the union of the `group_rights`
 //! that match the groups received at its last sign-in, compared as exact strings. They are
-//! recalculated at each sign-in through that provider and whenever a mapping changes. A
-//! break-glass account has no identity, so groups never touch it.
+//! recalculated at each sign-in through that provider and whenever a mapping changes, so such
+//! an account signs in only through its provider, never with a password. A break-glass account
+//! has no identity, so groups never touch it.
 
 use super::{access, oidc::SignIn};
 use one_auth::Identity;
@@ -87,6 +88,17 @@ pub(super) fn sync(
     tx.commit()
 }
 
+/// Whether the account `username` takes its rights from its groups.
+pub(super) fn manages(db: &Connection, username: &str, sign_in: &SignIn) -> rusqlite::Result<bool> {
+    let mut statement = db.prepare(
+        "SELECT i.issuer FROM user_identities i JOIN users u ON u.id=i.user_id WHERE u.username=?1",
+    )?;
+    let issuers = statement
+        .query_map([username], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(issuers.iter().any(|issuer| sign_in.reads_groups(issuer)))
+}
+
 /// Sets the rights of `user_id` from its groups if the account is managed by groups. Returns
 /// `None` when it is not, otherwise whether its rights changed.
 pub(super) fn apply(
@@ -95,16 +107,21 @@ pub(super) fn apply(
     sign_in: &SignIn,
 ) -> rusqlite::Result<Option<bool>> {
     let mut statement = db.prepare("SELECT id,issuer FROM user_identities WHERE user_id=?1")?;
-    let managed = statement
+    let (managed, unmanaged): (Vec<_>, Vec<_>) = statement
         .query_map([user_id], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?
-        .filter(|identity| {
-            identity
-                .as_ref()
-                .map_or(true, |(_, issuer)| sign_in.reads_groups(issuer))
-        })
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .partition(|(_, issuer)| sign_in.reads_groups(issuer));
+    // Groups kept from a provider that no longer passes them on would come back, stale, if the
+    // setting returned: rights set by hand in the meantime would be overridden by them.
+    for (identity_id, _) in &unmanaged {
+        db.execute(
+            "DELETE FROM identity_groups WHERE identity_id=?1",
+            [identity_id],
+        )?;
+    }
     if managed.is_empty() {
         return Ok(None);
     }

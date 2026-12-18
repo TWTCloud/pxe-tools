@@ -156,10 +156,28 @@ droits. Un compte reçoit la réunion des droits de ses groupes.
 - **Changer ou retirer les droits d’un groupe** recalcule tout de suite les
   comptes concernés, d’après les groupes de leur dernière connexion. Les
   jetons d’API d’un compte perdent les droits qu’il perd, définitivement.
+- **Connexion** : un compte géré par groupes ne se connecte que par son
+  fournisseur. Le mot de passe et l’authentification HTTP Basic lui sont
+  refusés, puisqu’ils ne relisent pas ses groupes.
+- **Départ d’une personne** : PXE Tools n’apprend ses groupes qu’à la
+  connexion. Ses sessions ouvertes et ses jetons d’API gardent les droits de
+  sa dernière connexion. Pour couper l’accès tout de suite, désactivez son
+  compte dans **Comptes et droits** : ses sessions sont fermées et ses jetons
+  révoqués.
 - Les droits d’un compte géré par groupes ne se modifient pas dans sa fiche.
-  Une connexion par mot de passe garde les droits de la dernière connexion par
-  le fournisseur. Délier l’identité rend la main à **Comptes et droits**, avec
-  les derniers droits calculés.
+  Délier l’identité rend la main à **Comptes et droits** et retire ses
+  droits : redonnez-les dans sa fiche.
+- **Poser le réglage sur un fournisseur déjà utilisé** : les comptes liés
+  n’ont encore reçu aucun groupe. La première correspondance enregistrée leur
+  retire leurs droits jusqu’à leur prochaine connexion. Enregistrez les
+  correspondances depuis le compte de secours, puis faites reconnecter les
+  personnes.
+- **Retirer le réglage** rend la main à **Comptes et droits**, avec les
+  derniers droits calculés. Si vous le remettez, un compte modifié entre-temps
+  a perdu ses anciens groupes : il reçoit ceux de sa prochaine connexion.
+- Deux fournisseurs du même émetteur, par exemple deux clients d’un même
+  realm, doivent avoir le même `GROUPS_CLAIM` : sinon les réglages sont
+  refusés.
 - Un compte de secours n’a aucune identité liée : les groupes ne le touchent
   jamais.
 - Des groupes illisibles (un claim qui n’est pas une liste de noms, ou Entra

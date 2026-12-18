@@ -181,7 +181,7 @@ fn render(
                 if !with_groups.is_empty() {
                     html.push_str("<p>");
                     escape(&mut html, &with_groups.join(", "));
-                    html.push_str(" transmet vos groupes : une fois votre compte lié, vos droits seront ceux de vos groupes, recalculés à chaque connexion, et remplaceront vos droits actuels.</p>");
+                    html.push_str(" transmet vos groupes : une fois votre compte lié, vos droits seront ceux de vos groupes, recalculés à chaque connexion, et remplaceront vos droits actuels. Vous vous connecterez alors par ce fournisseur, plus par mot de passe.</p>");
                 }
             } else if !unlinked.is_empty() {
                 html.push_str("<p>Pour ajouter un fournisseur, connectez-vous avec lui depuis la page de connexion : PXE Tools vous donnera un code à transmettre à un administrateur, qui le liera à votre compte.</p>");
