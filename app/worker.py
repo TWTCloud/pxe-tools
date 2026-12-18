@@ -3170,6 +3170,46 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
         return None
 
 
+_WINDOWS_HOST_KEY = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
+
+
+def windows_host_key(action_id: int) -> tuple[str, str] | None:
+    """Host key and address Windows reported over pinned HTTPS once SSH was open."""
+    with db_connect() as db:
+        row = db.execute(
+            "SELECT message FROM machine_events WHERE action_id = ? AND checkpoint = ? ORDER BY id LIMIT 1",
+            (action_id, _OS_FIRST_BOOT_CP),
+        ).fetchone()
+    prefix = f"checkpoint:{_OS_FIRST_BOOT_CP} "
+    if not row or not str(row[0]).startswith(prefix):
+        return None
+    try:
+        payload = json.loads(str(row[0])[len(prefix):])
+        key, address = payload["ssh_host_key"], payload["_observed_remote_ip"]
+        address = str(ipaddress.ip_address(address)) if isinstance(address, str) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not (address and isinstance(key, str) and _WINDOWS_HOST_KEY.fullmatch(key)):
+        return None
+    return key, address
+
+
+def trust_windows_host_key(hostname: str, address: str, host_key: str, options: dict) -> None:
+    """Replace what the Ansible account knew of this machine with the key Windows reported."""
+    known_hosts = os.path.join(ansible_home(), ".ssh", "known_hosts")
+    # As the Ansible account: root must not write through paths that account controls.
+    subprocess.run(
+        ["/bin/sh", "-euc",
+         'umask 077; mkdir -p "${1%/*}"; touch "$1"; '
+         'for name in "$2" "$3"; do ssh-keygen -q -R "$name" -f "$1" >/dev/null 2>&1; done; '
+         'rm -f "$1.old"; printf "%s,%s %s\\n" "$2" "$3" "$4" >> "$1"',
+         "known-hosts", known_hosts, hostname.lower(), address, host_key],
+        cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": ansible_home()},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        check=True, timeout=15, **options,
+    )
+
+
 def run_playbook(job: dict) -> None:
     install_id = job["install_id"]
     role = (job.get("ansible_role") or "").strip()
@@ -3179,6 +3219,7 @@ def run_playbook(job: dict) -> None:
     mac = job.get("mac")
 
     config = _json_dict(job.get("install_config_json"))
+    windows = config.get("target_os") == "windows"
     if role == "proxmox_ve" or config.get("variant") == "proxmox-ve":
         append_install_log(install_id, "[worker] Cette configuration n'est pas disponible dans cette édition.\n")
         update_install(install_id, ansible_status="failed")
@@ -3256,7 +3297,27 @@ def run_playbook(job: dict) -> None:
     else:
         playbook = approved[0]
 
-    if action_id and action_token and mac:
+    if windows:
+        # The console dispatches this job only once Windows has reported SSH open.
+        reported = windows_host_key(int(action_id)) if action_id else None
+        if reported is None:
+            append_install_log(install_id, "[worker] Clé d’hôte SSH de Windows absente : playbook non lancé.\n")
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
+        host_key, address = reported
+        try:
+            trust_windows_host_key(hostname, address, host_key, ansible_options)
+        except (OSError, subprocess.SubprocessError):
+            append_install_log(install_id, "[worker] Clé d’hôte SSH de Windows non enregistrée pour le compte Ansible.\n")
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
+        append_install_log(install_id, f"[worker] Clé d’hôte SSH reçue de Windows enregistrée pour {hostname} ({address}).\n")
+        # An extra var would also reach localhost tasks; only the inventory scopes it to this host.
+        append_install_log(install_id, "[worker] PowerShell est le shell SSH de Windows : l’inventaire doit déclarer "
+                                       f"ansible_shell_type: powershell pour {hostname}.\n")
+    elif action_id and action_token and mac:
         append_install_log(
             install_id,
             f"[worker] Attente signal os_first_boot (postboot.sh) — timeout {_OS_FIRST_BOOT_TIMEOUT_S}s...\n",
@@ -3326,7 +3387,7 @@ def run_playbook(job: dict) -> None:
     # création de l'action (preseed/late_command wget /postboot/{action_id}/).
     # On re-render en best-effort pour couvrir le cas où l'install a été créée
     # avant le déploiement de Worker_CTRL ou si le rendu initial a échoué.
-    if action_id and action_token and mac:
+    if action_id and action_token and mac and not windows:
         pxe_ip_setting = db_setting("pxe_ip", "")
         if pxe_ip_setting:
             render_postboot_for_action(int(action_id), str(action_token), str(mac), pxe_ip_setting)

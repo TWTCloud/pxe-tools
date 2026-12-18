@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{schedule_allowed, Device};
+use super::{approved_sources, schedule_allowed, Device};
 use crate::{
-    connect, deployment_model, pxe, setting,
+    connect, deployment_model, preseed, pxe, setting,
     web::{
         admin::escape,
+        preset_ansible::{self, Override},
         setup::redirect,
         ui::{page, ConsoleSection},
         winpe::{BootEdition, Editions, Unattended, LOCALES},
@@ -12,8 +13,9 @@ use crate::{
     },
 };
 use hyper::StatusCode;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{
     fmt::Write,
     net::{IpAddr, Ipv4Addr},
@@ -47,6 +49,78 @@ struct StockPlan {
     first_boot: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unattended: Option<Unattended>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provisioning: Option<Provisioning>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Provisioning {
+    role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extra_vars: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action: Option<i64>,
+    /// Approved sources receipt, checked while the operator scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
+}
+
+/// The account and public key a Windows Server opens to Ansible over SSH.
+/// Windows limits local account names to 20 characters; the key comment is dropped.
+pub(in crate::web) fn ansible_access(db: &Connection) -> rusqlite::Result<Option<(String, String)>> {
+    let key = setting(db, "ansible_ssh_pubkey")?;
+    let user = setting(db, "ansible_target_user")?;
+    let user = match user.trim() {
+        "" => "ansible",
+        user => user,
+    };
+    let key = key.trim();
+    Ok((preseed::public_key(key) && preseed::technical_account(user) && user.len() <= 20)
+        .then(|| (user.to_owned(), key.split_ascii_whitespace().take(2).collect::<Vec<_>>().join(" "))))
+}
+
+// The image is on disk: the installation exists from now on, and the
+// playbook waits for Windows to confirm that SSH is open.
+fn open_installation(
+    tx: &Transaction<'_>,
+    machine: i64,
+    hostname: &str,
+    provisioning: &Provisioning,
+) -> Result<i64, ErrorBox> {
+    tx.execute(
+        "INSERT INTO actions(machine_id,type,status,token) VALUES(?1,'install_only','pending',?2)",
+        params![machine, crate::random_hex::<32>()?],
+    )?;
+    let action = tx.last_insert_rowid();
+    let mut config = json!({
+        "hostname": hostname, "target_os": "windows",
+        "ansible_role": provisioning.role, "ansible_extra_vars": provisioning.extra_vars,
+    });
+    if let Some(receipt) = &provisioning.receipt {
+        approved_sources::attach(tx, action, machine, receipt, &mut config)?;
+    }
+    config["_pending_action_id"] = json!(action);
+    tx.execute(
+        "INSERT INTO installations(machine_id,action_id,started_at,ended_at,install_status,ansible_status)
+         VALUES(?1,?2,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'success','pending')",
+        params![machine, action],
+    )?;
+    let status: String = tx.query_row("SELECT status FROM machines WHERE id=?1", [machine], |row| row.get(0))?;
+    tx.execute(
+        "UPDATE machines SET hostname=?2,install_config_json=?3 WHERE id=?1",
+        params![machine, hostname, config.to_string()],
+    )?;
+    pxe::set_machine_status(tx, machine, &status, "installed")?;
+    pxe::log_event(
+        tx,
+        machine,
+        "info",
+        "Ouverture de SSH par Windows attendue avant le playbook Ansible",
+        Some("os_first_boot_expected"),
+        Some(action),
+    )?;
+    crate::install::recompute(tx, action)?;
+    Ok(action)
 }
 
 pub(in crate::web) struct LaunchPlan {
@@ -54,6 +128,7 @@ pub(in crate::web) struct LaunchPlan {
     pub serial: String,
     pub first_boot_key: Option<String>,
     pub unattended: Option<Unattended>,
+    pub provisioning: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +146,20 @@ fn disks(device: &Device) -> impl Iterator<Item = (String, String)> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)))
         .then_some((path, serial))
     })
+}
+
+// Once the image is applied, the installation's own action keeps the target
+// busy: that action, not a free schedule, keeps the binding alive.
+fn still_scheduled(db: &Connection, binding: &Binding, device: &Device) -> rusqlite::Result<bool> {
+    let action = binding.plan.as_ref().and_then(|plan| plan.provisioning.as_ref()?.action);
+    match action {
+        Some(action) => db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM actions WHERE id=?1 AND machine_id=?2 AND status IN ('pending','running'))",
+            params![action, binding.device],
+            |row| row.get(0),
+        ),
+        None => schedule_allowed(db, binding.device, device, None),
+    }
 }
 
 fn active_binding(
@@ -100,7 +189,7 @@ fn active_binding(
     };
     Ok((target(&device, Some(binding.client))
         .is_some_and(|(_, current)| current == binding.boot_mac)
-        && schedule_allowed(db, binding.device, &device, None)?
+        && still_scheduled(db, &binding, &device)?
         && crate::boot_networks::contains_client(db, binding.client)?
         && disks(&device).any(|(_, serial)| serial == plan.serial))
     .then_some(binding))
@@ -118,6 +207,7 @@ pub(in crate::web) fn launcher(
             serial: plan.serial,
             first_boot_key: plan.first_boot_key,
             unattended: plan.unattended,
+            provisioning: plan.provisioning.is_some(),
         })
     }))
 }
@@ -135,6 +225,9 @@ pub(in crate::web) fn report(
     let Some(plan) = binding.plan.as_mut() else {
         return Ok(false);
     };
+    if matches!(report, Report::FirstBoot) && plan.provisioning.is_some() {
+        return Ok(false);
+    }
     let (recorded, message) = match report {
         Report::Applied => (&mut plan.applied, "Image Windows appliquée. Redémarrage sur disque demandé."),
         Report::FirstBoot => (&mut plan.first_boot, "Premier démarrage de Windows sur disque confirmé."),
@@ -142,6 +235,10 @@ pub(in crate::web) fn report(
     if !*recorded {
         *recorded = true;
         if matches!(report, Report::Applied) {
+            if let Some(provisioning) = plan.provisioning.as_mut().filter(|provisioning| provisioning.action.is_none()) {
+                let hostname = plan.unattended.as_ref().map(Unattended::computer_name).unwrap_or_default();
+                provisioning.action = Some(open_installation(&tx, binding.device, hostname, provisioning)?);
+            }
             if let Some(settings) = plan.unattended.as_mut() {
                 settings.forget_secrets();
             }
@@ -149,6 +246,97 @@ pub(in crate::web) fn report(
         crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
         pxe::log_event(&tx, binding.device, "info", message, None, None)?;
     }
+    tx.commit()?;
+    Ok(true)
+}
+
+const SSH_STEPS: [(&str, &str); 6] = [
+    ("account", "création du compte Ansible"),
+    ("key", "dépôt de la clé publique Ansible"),
+    ("sshd", "installation ou démarrage du service OpenSSH"),
+    ("shell", "choix de PowerShell comme shell SSH"),
+    ("firewall", "limitation du port 22 au serveur PXE Tools"),
+    ("hostkey", "lecture de la clé d’hôte SSH"),
+];
+
+enum SshReport {
+    Ready(String),
+    Failed(&'static str),
+}
+
+// One status line, then the Ed25519 host key or the failed step.
+fn ssh_report(body: &[u8]) -> Option<SshReport> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (status, value) = std::str::from_utf8(body).ok()?.strip_suffix('\n')?.split_once('\n')?;
+    if value.contains(['\r', '\n']) {
+        return None;
+    }
+    match status {
+        "ready" => value
+            .strip_prefix("ssh-ed25519 ")
+            .and_then(|encoded| STANDARD.decode(encoded).ok())
+            .filter(|blob| blob.len() == 51 && blob.starts_with(b"\0\0\0\x0bssh-ed25519\0\0\0\x20"))
+            .map(|_| SshReport::Ready(value.to_owned())),
+        "failed" => SSH_STEPS
+            .iter()
+            .find(|(code, _)| *code == value)
+            .map(|(_, step)| SshReport::Failed(step)),
+        _ => None,
+    }
+}
+
+/// Windows confirms over pinned HTTPS that SSH is open, with its host key,
+/// or reports the step that failed.
+pub(in crate::web) fn ready(
+    db: &mut Connection,
+    key: &str,
+    peer: IpAddr,
+    body: &[u8],
+) -> Result<bool, ErrorBox> {
+    let Some(report) = ssh_report(body) else {
+        return Ok(false);
+    };
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut binding) = active_binding(&tx, key, peer, Report::FirstBoot)? else {
+        return Ok(false);
+    };
+    let device = binding.device;
+    let Some(plan) = binding.plan.as_mut() else {
+        return Ok(false);
+    };
+    let Some(action) = plan.provisioning.as_ref().and_then(|provisioning| provisioning.action) else {
+        return Ok(false);
+    };
+    if plan.first_boot {
+        return Ok(true);
+    }
+    plan.first_boot = true;
+    match report {
+        SshReport::Ready(host_key) => {
+            let payload = json!({"ssh_host_key": host_key, "_observed_remote_ip": peer.to_string()});
+            pxe::log_event(
+                &tx,
+                device,
+                "info",
+                &format!("checkpoint:os_first_boot {payload}"),
+                Some("os_first_boot"),
+                Some(action),
+            )?;
+        }
+        SshReport::Failed(step) => {
+            let message = format!("Windows n’a pas ouvert SSH à PXE Tools : échec à l’étape « {step} ».");
+            tx.execute(
+                "UPDATE installations SET ansible_status='failed',ansible_log=COALESCE(ansible_log,'')||?2
+                 WHERE action_id=?1 AND ansible_status='pending'",
+                params![action, format!("[PXE Tools] {message}\n")],
+            )?;
+            let status: String = tx.query_row("SELECT status FROM machines WHERE id=?1", [device], |row| row.get(0))?;
+            pxe::set_machine_status(&tx, device, &status, "failed")?;
+            pxe::log_event(&tx, device, "error", &message, None, Some(action))?;
+            crate::install::recompute(&tx, action)?;
+        }
+    }
+    crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
     tx.commit()?;
     Ok(true)
 }
@@ -180,8 +368,10 @@ pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<(Ipv4Addr, S
     let Some(plan) = binding.plan.as_ref() else {
         return Ok(None);
     };
+    // A playbook may restart Windows: still_scheduled ends the provisioning case.
+    let provisioning = plan.provisioning.as_ref().is_some_and(|provisioning| provisioning.action.is_some());
     let active = if plan.applied {
-        !plan.first_boot && plan.expires.saturating_add(5 * 3600) >= crate::now()
+        provisioning || (!plan.first_boot && plan.expires.saturating_add(5 * 3600) >= crate::now())
     } else {
         plan.expires >= crate::now()
     };
@@ -195,7 +385,7 @@ pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<(Ipv4Addr, S
         return Ok(None);
     };
     Ok((mac == binding.boot_mac
-        && schedule_allowed(db, binding.device, &device, None)?
+        && still_scheduled(db, &binding, &device)?
         && disks(&device).any(|(_, serial)| serial == plan.serial))
     .then_some((client, mac)))
 }
@@ -257,7 +447,7 @@ pub(in crate::web) fn selected(
     };
     if target(&device, Some(binding.client)).as_ref()
         != Some(&(binding.client, binding.boot_mac.clone()))
-        || !schedule_allowed(db, binding.device, &device, None)?
+        || !still_scheduled(db, &binding, &device)?
         || !crate::boot_networks::contains_client(db, binding.client)?
     {
         return Ok(None);
@@ -314,6 +504,7 @@ pub(in crate::web) fn serve(
     id: i64,
     editions: &Editions,
     client: Option<Ipv4Addr>,
+    can_ansible: bool,
     input: Option<&[u8]>,
 ) -> Result<Reply, ErrorBox> {
     let unavailable = || {
@@ -333,6 +524,7 @@ pub(in crate::web) fn serve(
         let (mut preset, mut disk, mut confirm) = (None, None, None);
         let (mut mode, mut username, mut computer, mut locale, mut password, mut product_key) =
             (None, None, None, None, None, None);
+        let (mut ansible_mode, mut ansible_role, mut ansible_vars) = (None, None, None);
         for (key, value) in form_urlencoded::parse(form) {
             let slot = match key.as_ref() {
                 "preset" => &mut preset,
@@ -344,6 +536,9 @@ pub(in crate::web) fn serve(
                 "locale" => &mut locale,
                 "password" => &mut password,
                 "product_key" => &mut product_key,
+                "ansible_mode" => &mut ansible_mode,
+                "ansible_role" => &mut ansible_role,
+                "ansible_extra_vars" => &mut ansible_vars,
                 _ => return Ok(invalid()),
             };
             if slot.replace(value).is_some() {
@@ -353,9 +548,18 @@ pub(in crate::web) fn serve(
         let has_account_fields = [&username, &computer, &locale, &password, &product_key]
             .iter()
             .any(|field| field.is_some());
+        let choice = Override {
+            ansible_mode: ansible_mode.map(String::from).unwrap_or_default(),
+            ansible_role: ansible_role.map(|role| role.trim().to_owned()).unwrap_or_default(),
+            ansible_extra_vars: ansible_vars.map(String::from).unwrap_or_default(),
+        };
+        let has_ansible_fields = !(choice.ansible_mode.is_empty()
+            && choice.ansible_role.is_empty()
+            && choice.ansible_extra_vars.is_empty());
         let selection = match preset.as_deref() {
             Some("clear")
-                if disk.is_none() && confirm.is_none() && mode.is_none() && !has_account_fields =>
+                if disk.is_none() && confirm.is_none() && mode.is_none() && !has_account_fields
+                    && !has_ansible_fields =>
             {
                 None
             }
@@ -368,6 +572,13 @@ pub(in crate::web) fn serve(
         let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = serde_json::from_str::<Binding>(&setting(&tx, BINDING)?).ok();
+        if let Some(device) = provisioning_active(&tx)? {
+            return Ok(render(
+                id,
+                &format!("<p>L’installation Windows Server de la cible #{device} attend encore son provisionnement Ansible : attendez sa fin ou annulez son action avant de modifier l’affectation Windows.</p>"),
+                StatusCode::CONFLICT,
+            ));
+        }
         if let Some(preset) = selection {
             let Some(device) = Device::get(&tx, id)? else {
                 return Ok(missing());
@@ -384,11 +595,19 @@ pub(in crate::web) fn serve(
                     StatusCode::CONFLICT,
                 ));
             }
-            let edition: Option<String> = tx.query_row(
-                "SELECT COALESCE(version_full,'') FROM presets WHERE id=?1 AND distro='windows' AND variant=?2",
-                params![preset, deployment_model::VARIANT], |row| row.get(0),
+            let model: Option<(String, String, String)> = tx.query_row(
+                "SELECT COALESCE(version_full,''),COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,'')
+                 FROM presets WHERE id=?1 AND distro='windows' AND variant=?2",
+                params![preset, deployment_model::VARIANT], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             ).optional()?;
-            let Some(edition) = edition.filter(|edition| {
+            let Some((edition, model_role, model_vars)) = model else {
+                return Ok(render(
+                    id,
+                    "<p>Le média WinPE de ce modèle est indisponible.</p>",
+                    StatusCode::CONFLICT,
+                ));
+            };
+            let Some(edition) = Some(edition).filter(|edition| {
                 editions.contains(edition)
                     && (client.is_some() || deployment_model::windows_iso_edition(edition).is_some())
             }) else {
@@ -398,7 +617,7 @@ pub(in crate::web) fn serve(
                     StatusCode::CONFLICT,
                 ));
             };
-            let plan = if deployment_model::windows_iso_edition(&edition).is_some() {
+            let mut plan = if deployment_model::windows_iso_edition(&edition).is_some() {
                 let Some((_, serial)) = disks(&device).find(|(path, serial)| {
                     disk.as_deref() == Some(format!("{path}:{serial}").as_str())
                 }) else {
@@ -454,6 +673,7 @@ pub(in crate::web) fn serve(
                     first_boot_key: Some(crate::random_token()?),
                     first_boot: false,
                     unattended,
+                    provisioning: None,
                 })
             } else {
                 if mode.is_some() || has_account_fields {
@@ -461,6 +681,45 @@ pub(in crate::web) fn serve(
                 }
                 None
             };
+            let mut ansible = json!({"ansible_role": model_role, "ansible_extra_vars": model_vars});
+            if let Err(error) = choice.apply(&tx, &mut ansible, can_ansible) {
+                let mut message = String::from("<p>");
+                escape(&mut message, &error.to_string());
+                message.push_str("</p>");
+                return Ok(render(id, &message, StatusCode::UNPROCESSABLE_ENTITY));
+            }
+            let role = ansible["ansible_role"].as_str().map(str::trim).filter(|role| !role.is_empty());
+            if let Some(role) = role.filter(|_| setting(&tx, "ansible_enabled").is_ok_and(|enabled| enabled == "on")) {
+                let Some(plan) = plan.as_mut().filter(|plan| plan.unattended.is_some() && editions.server(&edition)) else {
+                    return Ok(render(
+                        id,
+                        "<p>Le playbook Ansible exige la configuration automatique de Windows Server : choisissez ce mode ou « Installer sans Ansible ».</p>",
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                    ));
+                };
+                if ansible_access(&tx)?.is_none() {
+                    return Ok(render(
+                        id,
+                        "<p>Configurez la clé publique et le compte technique du module Ansible (20 caractères au plus pour Windows), ou choisissez « Installer sans Ansible ».</p>",
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                    ));
+                }
+                let receipt = match approved_sources::selected(&tx, &ansible) {
+                    Ok(receipt) => receipt,
+                    Err(error) => {
+                        let mut message = String::from("<p>");
+                        escape(&mut message, &error.to_string());
+                        message.push_str("</p>");
+                        return Ok(render(id, &message, StatusCode::UNPROCESSABLE_ENTITY));
+                    }
+                };
+                plan.provisioning = Some(Provisioning {
+                    role: role.to_owned(),
+                    extra_vars: ansible["ansible_extra_vars"].as_str().filter(|vars| !vars.is_empty()).map(str::to_owned),
+                    action: None,
+                    receipt,
+                });
+            }
             let binding = Binding {
                 device: id,
                 boot_mac,
@@ -504,6 +763,11 @@ pub(in crate::web) fn serve(
                 } else {
                     "<p>Mode · Assistant Windows interactif</p>"
                 });
+                if let Some(provisioning) = &plan.provisioning {
+                    html.push_str("<p>Playbook Ansible · <strong>");
+                    escape(&mut html, &provisioning.role);
+                    html.push_str("</strong> après l’ouverture de SSH au serveur PXE Tools</p>");
+                }
             }
             if !binding.served {
                 write!(
@@ -589,8 +853,11 @@ pub(in crate::web) fn serve(
         html.push_str(r#"</select></label>
 <label>Clé de produit <input name="product_key" type="text" autocomplete="off" spellcheck="false" maxlength="40" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"></label>
 <p>Facultative : laissez vide pour une ISO en licence en volume. Une ISO d’évaluation n’en accepte pas.</p>
-</fieldset></fieldset>
-<p>Le média sera proposé au prochain démarrage iPXE compatible.</p>
+</fieldset></fieldset>"#);
+        if can_ansible {
+            preset_ansible::deployment(db, &mut html, |_| "")?;
+        }
+        html.push_str(r#"<p>Le média sera proposé au prochain démarrage iPXE compatible.</p>
 <button>Affecter le modèle à cette cible</button></form>"#);
     }
     Ok(render(id, &html, StatusCode::OK))
@@ -598,6 +865,23 @@ pub(in crate::web) fn serve(
 
 pub(in crate::web) fn binding(db: &Connection) -> rusqlite::Result<String> {
     setting(db, BINDING)
+}
+
+/// The target whose provisioning action still needs this assignment: its
+/// first-boot key and its disk boot steering live only here.
+pub(in crate::web) fn provisioning_active(db: &Connection) -> rusqlite::Result<Option<i64>> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(None);
+    };
+    let Some(action) = binding.plan.and_then(|plan| plan.provisioning).and_then(|provisioning| provisioning.action) else {
+        return Ok(None);
+    };
+    let active: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM actions WHERE id=?1 AND status IN ('pending','running'))",
+        [action],
+        |row| row.get(0),
+    )?;
+    Ok(active.then_some(binding.device))
 }
 
 pub(in crate::web) fn clear(db: &Connection) -> rusqlite::Result<()> {

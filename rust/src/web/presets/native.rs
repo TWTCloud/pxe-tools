@@ -8,6 +8,7 @@ use crate::{
     web::{
         admin::escape,
         devices::{Draft, Refusal},
+        preset_ansible::{self, Choices},
         setup::redirect,
         ui::{page, ConsoleSection},
         winpe::Editions,
@@ -26,6 +27,8 @@ struct Model {
     login: String,
     hash: String,
     email: String,
+    role: String,
+    vars: String,
 }
 
 impl Model {
@@ -33,7 +36,8 @@ impl Model {
         Ok(db
             .query_row(
                 "SELECT name,distro,COALESCE(version_full,''),admin_user_login,
-                    COALESCE(admin_user_pwhash,''),advanced_config_json
+                    COALESCE(admin_user_pwhash,''),advanced_config_json,
+                    COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,'')
              FROM presets WHERE id=?1 AND variant=?2",
                 params![id, deployment_model::VARIANT],
                 |row| {
@@ -51,6 +55,8 @@ impl Model {
                             .as_str()
                             .unwrap_or_default()
                             .to_owned(),
+                        role: row.get(6)?,
+                        vars: row.get(7)?,
                     })
                 },
             )
@@ -68,6 +74,7 @@ pub(super) fn form(
     system: &str,
     root: &Path,
     draft: &Draft,
+    ansible: bool,
 ) -> Result<String, ErrorBox> {
     let system = deployment_model::system(system).ok_or("Système de déploiement invalide")?;
     let model = id.map(|id| Model::find(db, id)).transpose()?.flatten();
@@ -99,6 +106,21 @@ pub(super) fn form(
         html.push_str("</select>");
         draft.problem(&mut html, "version");
         html.push_str(r#"<small>Le modèle fixe l’édition. Avec une édition importée d’une ISO, le disque et le mode interactif ou automatique se choisissent sur la fiche de la machine, ainsi que le compte local en mode automatique. Avec une archive WinPE, le média préparé définit l’installation.</small></div>"#);
+        let role = saved(|model| &model.role);
+        if ansible {
+            preset_ansible::model(
+                db,
+                &mut html,
+                draft.value("ansible_role", role),
+                draft.value("ansible_extra_vars", saved(|model| &model.vars)),
+            )?;
+            draft.problem(&mut html, "ansible_role");
+            html.push_str(r#"<p>Un playbook s’applique à une édition Windows Server en configuration automatique : au premier démarrage, Windows ouvre SSH au seul serveur PXE Tools.</p>"#);
+        } else if !role.is_empty() {
+            html.push_str("<p>Playbook Ansible associé <strong>");
+            escape(&mut html, role);
+            html.push_str("</strong></p>");
+        }
     } else {
         write!(
             html,
@@ -160,13 +182,14 @@ fn refused(
     system: &str,
     root: &Path,
     draft: &Draft,
+    ansible: bool,
 ) -> Result<Reply, ErrorBox> {
     let mut html = match id {
         Some(id) => format!(r#"<nav class="page-links"><a href="{ROUTE}/{id}">Retour au modèle</a></nav>"#),
         None => r#"<nav class="page-links"><a href="/presets/new">Choisir un autre système</a></nav>"#.into(),
     };
     draft.unsaved_notice(&mut html);
-    html.push_str(&form(db, id, system, root, draft)?);
+    html.push_str(&form(db, id, system, root, draft, ansible)?);
     let title = match id {
         Some(_) => "Modèle d’installation".to_owned(),
         None => format!("Nouveau modèle · {}", deployment_model::label(system)),
@@ -184,6 +207,7 @@ pub(super) fn save(
     id: Option<i64>,
     form: &[u8],
     root: &Path,
+    ansible: bool,
 ) -> Result<Reply, ErrorBox> {
     let Some(fields) = super::fields(form) else {
         return Ok(invalid());
@@ -194,7 +218,7 @@ pub(super) fn save(
         !matches!(
             key.as_ref(),
             "system" | "name" | "version" | "login" | "password" | "confirm" | "email"
-        )
+        ) && !(system == "windows" && matches!(key.as_ref(), "ansible_role" | "ansible_extra_vars"))
     }) || deployment_model::system(system).is_none()
         || system == "debian"
         || (system == "windows"
@@ -202,7 +226,15 @@ pub(super) fn save(
     {
         return Ok(invalid());
     }
-    let refuse = |refusal| refused(db, id, system, root, &Draft::new(form, refusal));
+    let role = fields.get("ansible_role").map(|value| value.trim());
+    let extra = fields.get("ansible_extra_vars").map(|value| value.trim());
+    if (role.is_some() || extra.is_some()) && !ansible {
+        return Ok(super::plain(
+            StatusCode::FORBIDDEN,
+            "La configuration Ansible requiert le droit d’exécuter Ansible\n",
+        ));
+    }
+    let refuse = |refusal| refused(db, id, system, root, &Draft::new(form, refusal), ansible);
     let name = field("name").trim();
     let version = field("version").trim();
     let password = field("password");
@@ -251,6 +283,18 @@ pub(super) fn save(
         {
             return refuse(Refusal::invalid("version", "Choisissez une édition Windows de la liste."));
         }
+        if role.is_some_and(|role| !role.is_empty()) && !editions(root).server(version) {
+            return refuse(Refusal::invalid("ansible_role", "Un playbook Ansible ne s’applique qu’à une édition Windows Server."));
+        }
+        let previous = |field: fn(&Model) -> &str| current.as_ref().map(field).unwrap_or_default().trim().to_owned();
+        if let Some(role) = role.filter(|role| *role != previous(|model| &model.role)) {
+            if !Choices::read(&tx)?.allows(role) {
+                return refuse(Refusal::invalid("ansible_role", "Ce playbook ne figure pas dans le profil validé."));
+            }
+        }
+        if extra.is_some_and(|extra| extra != previous(|model| &model.vars) && preset_ansible::extra_json(extra).is_none()) {
+            return refuse(Refusal::invalid("ansible_role", "Les variables Ansible doivent former un objet JSON."));
+        }
     } else if !deployment_model::valid(system, login, &hash, version, &advanced) {
         let refusal = if !deployment_model::valid(system, login, &hash, "", &advanced) {
             if system == "proxmox" && !valid_email(email) {
@@ -274,11 +318,15 @@ pub(super) fn save(
         return refuse(Refusal::conflict("name", "Ce nom de modèle est déjà utilisé. Choisissez un autre nom."));
     }
     let advanced = (!advanced.is_null()).then(|| advanced.to_string());
+    let extra_vars = extra.and_then(preset_ansible::extra_json).map(Option::unwrap_or_default);
     let id = if let Some(id) = id {
         tx.execute(
             "UPDATE presets SET name=?2,version_full=NULLIF(?3,''),admin_user_login=?4,
-                    admin_user_pwhash=NULLIF(?5,''),advanced_config_json=?6,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-            params![id, name, version, login, hash, advanced],
+                    admin_user_pwhash=NULLIF(?5,''),advanced_config_json=?6,
+                    ansible_role=CASE WHEN ?7 IS NULL THEN ansible_role ELSE NULLIF(?7,'') END,
+                    ansible_extra_vars=CASE WHEN ?8 IS NULL THEN ansible_extra_vars ELSE NULLIF(?8,'') END,
+                    updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+            params![id, name, version, login, hash, advanced, role, extra_vars],
         )?;
         if let Some(old) = current.filter(|old| old.name != name) {
             if repository_configured(&tx)? {
@@ -288,9 +336,10 @@ pub(super) fn save(
         id
     } else {
         tx.execute(
-            "INSERT INTO presets(name,distro,variant,version_full,admin_user_login,admin_user_pwhash,advanced_config_json)
-             VALUES(?1,?2,?3,NULLIF(?4,''),?5,NULLIF(?6,''),?7)",
-            params![name, system, deployment_model::VARIANT, version, login, hash, advanced],
+            "INSERT INTO presets(name,distro,variant,version_full,admin_user_login,admin_user_pwhash,advanced_config_json,
+                                 ansible_role,ansible_extra_vars)
+             VALUES(?1,?2,?3,NULLIF(?4,''),?5,NULLIF(?6,''),?7,NULLIF(?8,''),NULLIF(?9,''))",
+            params![name, system, deployment_model::VARIANT, version, login, hash, advanced, role, extra_vars],
         )?;
         tx.last_insert_rowid()
     };

@@ -14,6 +14,10 @@ if not "@ANSWER_URL@"=="" (
   "%helper%" answer "@ANSWER_URL@" "@TLS_PIN@" "%TEMP%\pxe-unattend.xml" || goto :failed
   set "answer=%TEMP%\pxe-unattend.xml"
 )
+if not "@SETUP_URL@"=="" (
+  set "step=reception securisee du script SSH"
+  "%helper%" answer "@SETUP_URL@" "@TLS_PIN@" "%TEMP%\pxe-tools-ssh.ps1" || goto :failed
+)
 if "@EXPECT_ANSWER@"=="yes" if not exist "%answer%" goto :failed
 "%helper%" probe "@MEDIA_URL@" @MEDIA_SIZE@ || goto :failed
 
@@ -67,6 +71,21 @@ if "@EXPECT_ANSWER@"=="yes" (
     del /q "%answer%" || goto :failed
   )
   copy /y "%helper%" W:\Windows\System32\pxe-winpe.exe >nul || goto :failed
+)
+if not "@SETUP_URL@"=="" (
+  set "step=preparation de l'ouverture SSH"
+  if exist W:\Windows\Setup\Scripts\SetupComplete.cmd goto :failed
+  if not exist W:\Windows\Setup\Scripts (
+    md W:\Windows\Setup\Scripts || goto :failed
+  )
+  copy /y "%TEMP%\pxe-tools-ssh.ps1" W:\Windows\Setup\Scripts\pxe-tools-ssh.ps1 >nul || goto :failed
+  "%helper%" protect-answer W:\Windows\Setup\Scripts\pxe-tools-ssh.ps1 || goto :failed
+  del /q "%TEMP%\pxe-tools-ssh.ps1" || goto :failed
+  > W:\Windows\Setup\Scripts\SetupComplete.cmd (
+    echo @echo off
+    echo "%%SystemRoot%%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%%SystemRoot%%\Setup\Scripts\pxe-tools-ssh.ps1"
+    echo del /q "%%~f0"
+  ) || goto :failed
 )
 
 set "step=demarrage UEFI"

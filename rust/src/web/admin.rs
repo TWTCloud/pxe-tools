@@ -766,7 +766,7 @@ impl Console {
                     return view.serve(&db, &db_path, page, &query, &account).ok();
                 }
                 if let Action::WindowsTarget(id, editions, client, form) = &action {
-                    return super::devices::windows::serve(&db, &db_path, *id, editions, *client, form.as_deref()).ok();
+                    return super::devices::windows::serve(&db, &db_path, *id, editions, *client, account.allows(Permission::Ansible), form.as_deref()).ok();
                 }
                 if let Action::Windows(editions, form) = &action {
                     return editions.settings(&db, &db_path, form.as_deref()).ok();
