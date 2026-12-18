@@ -457,7 +457,6 @@ if (location.hash === '#suppression-modele') {
   const markIcons = menu.querySelector('[data-notification-mark-icons]').content;
   const announcement = document.querySelector('[data-notification-announcement]');
   const key = 'pxe-notifications:' + menu.dataset.account;
-  const date = new Intl.DateTimeFormat('fr', { dateStyle: 'short', timeStyle: 'short' });
   let entries = [];
   let snapshot = '';
   let loading = false;
@@ -540,10 +539,10 @@ if (location.hash === '#suppression-modele') {
       link.textContent = entry.title;
       heading.append(link);
       if (entry.at !== null) {
-        const timestamp = new Date(entry.at * 1000);
+        const timestamp = new Date(entry.at * 1000).toISOString();
         const time = document.createElement('time');
-        time.dateTime = timestamp.toISOString();
-        time.textContent = date.format(timestamp);
+        time.dateTime = timestamp;
+        time.textContent = timestamp.slice(0, 19).replace('T', ' ') + ' UTC';
         heading.append(time);
       }
       const detail = document.createElement('p');
