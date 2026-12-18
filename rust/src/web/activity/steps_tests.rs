@@ -135,6 +135,23 @@ fn a_finished_installation_lists_only_the_steps_it_went_through() {
 }
 
 #[test]
+fn a_first_boot_the_server_assumed_is_not_shown_as_observed() {
+    let mut signals = PARTITIONING.to_vec();
+    signals.push(("install_reboot_done", "info", "14:20:00"));
+    signals.push(("os_first_boot_assumed", "info", "14:30:00"));
+    let page = page("install_only", "running", &signals, "");
+    let boot = step(&page, "Démarrage du syst");
+    assert!(boot.contains(r#"data-stage="done""#));
+    assert!(boot.contains("Non confirmée, supposée à") && boot.contains("14:30 UTC"));
+    assert!(step(&page, "Configuration de la machine").contains(r#"aria-current="step""#));
+
+    signals.push(("os_first_boot", "info", "14:35:00"));
+    let page = self::page("install_only", "running", &signals, "");
+    let boot = step(&page, "Démarrage du syst");
+    assert!(boot.contains("Terminée à") && boot.contains("14:35 UTC"));
+}
+
+#[test]
 fn a_cancelled_operation_has_no_current_step() {
     let page = page("install_only", "cancelled", &PARTITIONING[..1], "");
     assert!(page.contains("Suivi clôturé") && !page.contains("aria-current"));

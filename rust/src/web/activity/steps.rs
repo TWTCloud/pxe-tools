@@ -63,10 +63,12 @@ impl<'a> Progress<'a> {
         Ok(progress)
     }
 
+    // The device's own signal outranks the one the server assumed.
     fn signal(&self, step: &Checkpoint) -> Option<&Signal> {
         self.signals
             .iter()
-            .find(|signal| step.has_code(&signal.code))
+            .filter(|signal| step.has_code(&signal.code))
+            .min_by_key(|signal| step.assumed_by(&signal.code))
     }
 
     fn last(&self) -> Option<usize> {
@@ -113,7 +115,9 @@ impl<'a> Progress<'a> {
                 }
                 (true, _, None) => html.push_str("En attente"),
                 (false, _, Some(signal)) => {
-                    html.push_str(if step.starts_work() {
+                    html.push_str(if step.assumed_by(&signal.code) {
+                        "Non confirmée, supposée à "
+                    } else if step.starts_work() {
                         "Commencée à "
                     } else {
                         "Terminée à "
