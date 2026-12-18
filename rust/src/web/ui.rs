@@ -876,10 +876,9 @@ pub(super) fn guest(title: &str, content: &str, status: StatusCode) -> Reply {
     document("guest", title, &guest_layout(title, content), status, None, "")
 }
 
-/// A guest page that moves on to the local path `target` by itself. A redirection would not do
-/// after a provider's callback: the browser would treat the redirected request as cross-site and
-/// withhold the `SameSite=Strict` session cookie, while a navigation started by this page is
-/// same-site.
+/// A guest page that moves on to `target` by itself. A redirection would not do after a
+/// provider's callback: the browser would treat the redirected request as cross-site and withhold
+/// the `SameSite=Strict` session cookie, while a navigation started by this page is same-site.
 pub(super) fn guest_continue(title: &str, content: &str, target: &str) -> Reply {
     let mut link = String::new();
     escape(&mut link, target);

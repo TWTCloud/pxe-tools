@@ -122,10 +122,15 @@ lus.
   affiche un code de liaison, valable 24 heures. Elle le transmet à un
   administrateur, qui le saisit dans **Comptes et droits**, à la création du
   compte (le mot de passe devient alors facultatif) ou en modifiant un compte
-  existant. La personne se reconnecte ensuite.
-- **Lier son propre compte** : après une connexion par mot de passe, **Mon
-  profil → Lier mon compte …**. Aucune liaison n’est faite d’après l’adresse
-  e-mail.
+  existant. La personne se reconnecte ensuite. Le code ne dit pas qui l’a
+  obtenu : recevez-le par un canal où vous savez qui vous écrit, surtout avec un
+  fournisseur ouvert à tous (GitHub, Google).
+- **Lier son propre compte** : dans **Mon profil**, saisissez votre mot de passe
+  puis **Lier mon compte …**. La liaison est abandonnée si vous vous
+  déconnectez avant le retour du fournisseur. Aucune liaison n’est faite
+  d’après l’adresse e-mail. Quand `AUTH_LOCAL_ENABLED=false`, seuls les comptes
+  de secours peuvent encore se servir de leur mot de passe : les autres
+  passent par le code de liaison.
 - **Délier** : dans **Comptes et droits**, modifiez le compte et cochez
   l’identité à délier. Les sessions du compte sont fermées.
 - Un compte sans mot de passe PXE Tools n’a pas de changement de mot de passe

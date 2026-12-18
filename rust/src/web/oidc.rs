@@ -34,7 +34,7 @@ pub(super) const LINK_PREFIX: &str = "/admin/profile/oidc/";
 const PENDING_COOKIE: &str = "__Host-pxe-oidc";
 // one-auth refuses a pending login after 10 minutes: the cookie and the entry live as long.
 const PENDING_LIFETIME: Duration = Duration::from_secs(600);
-const MAX_PENDING: usize = 256;
+const MAX_PENDING: usize = 1024;
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PROVIDER_RESPONSE: usize = 1 << 20;
 const REQUEST_LIFETIME: i64 = 24 * 60 * 60;
@@ -46,8 +46,16 @@ const UNREACHABLE: &str = "Le fournisseur d’identité ne répond pas. Réessay
 
 /// What a sign-in round trip is for.
 pub(super) enum Purpose {
-    SignIn { next: String },
-    Link { user_id: i64, epoch: i64 },
+    SignIn {
+        next: String,
+    },
+    /// `session` is the console session that asked for the link: it must still be open when the
+    /// provider answers, so that signing out abandons the link.
+    Link {
+        user_id: i64,
+        epoch: i64,
+        session: String,
+    },
 }
 
 struct Pending {
@@ -206,19 +214,59 @@ impl SignIn {
         html
     }
 
-    /// Starts a round trip to `provider`, whose callback is on `origin`.
+    /// Starts a round trip to `provider`, whose callback is on `origin`, from a link: a
+    /// redirection to the provider.
     pub(super) async fn start(&self, provider: &str, origin: &str, purpose: Purpose) -> Reply {
+        match self.begin(provider, origin, purpose).await {
+            Ok((url, key)) => {
+                let mut reply = redirect(StatusCode::SEE_OTHER, url);
+                pending_cookie(&mut reply, &key);
+                reply
+            }
+            Err(reply) => reply,
+        }
+    }
+
+    /// Starts a round trip from a form. The console's `form-action 'self'` forbids redirecting a
+    /// form submission to the provider, so a page moves on to it.
+    pub(super) async fn start_from_form(
+        &self,
+        provider: &str,
+        origin: &str,
+        purpose: Purpose,
+    ) -> Reply {
+        match self.begin(provider, origin, purpose).await {
+            Ok((url, key)) => {
+                let mut reply = ui::guest_continue(
+                    "Fournisseur d’identité",
+                    "<p>Redirection vers le fournisseur d’identité.</p>",
+                    &url,
+                );
+                pending_cookie(&mut reply, &key);
+                reply
+            }
+            Err(reply) => reply,
+        }
+    }
+
+    /// The authorization URL and the key of the browser's pending sign-in cookie.
+    async fn begin(
+        &self,
+        provider: &str,
+        origin: &str,
+        purpose: Purpose,
+    ) -> Result<(String, String), Reply> {
         let (Some(oidc), Some(client)) = (&self.oidc, &self.client) else {
-            return failure(
+            return Err(failure(
                 StatusCode::NOT_FOUND,
                 "Aucun fournisseur d’identité n’est configuré.",
-            );
+            ));
         };
         if !self.knows(provider) {
-            return failure(
+            return Err(failure(
                 StatusCode::NOT_FOUND,
                 "Ce fournisseur d’identité n’est pas configuré.",
-            );
+            ));
         }
         let callback = format!("{origin}{LOGIN_PREFIX}{provider}/callback");
         let begin = match oidc
@@ -228,14 +276,17 @@ impl SignIn {
             Ok(begin) => begin,
             Err(error) => {
                 eprintln!("OIDC sign-in with {provider} could not start: {error}");
-                return failure(StatusCode::BAD_GATEWAY, UNREACHABLE);
+                return Err(failure(StatusCode::BAD_GATEWAY, UNREACHABLE));
             }
         };
-        let Ok(key) = crate::random_token() else {
-            return failure(
+        let unavailable = || {
+            failure(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "La connexion est momentanément indisponible.",
-            );
+            )
+        };
+        let Ok(key) = crate::random_token() else {
+            return Err(unavailable());
         };
         if !self.keep(
             key.clone(),
@@ -245,14 +296,9 @@ impl SignIn {
                 created: Instant::now(),
             },
         ) {
-            return failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Trop de connexions sont en cours. Réessayez dans quelques minutes.",
-            );
+            return Err(unavailable());
         }
-        let mut reply = redirect(StatusCode::SEE_OTHER, begin.authorization_url);
-        pending_cookie(&mut reply, &key);
-        reply
+        Ok((begin.authorization_url, key))
     }
 
     /// Checks the callback of the round trip that this browser started. The pending login is
@@ -303,7 +349,14 @@ impl SignIn {
         };
         entries.retain(|_, entry| entry.created.elapsed() < PENDING_LIFETIME);
         if entries.len() >= MAX_PENDING {
-            return false;
+            // Under a flood of starts, the oldest round trip gives way rather than every new one.
+            let oldest = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.created)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                entries.remove(&oldest);
+            }
         }
         entries.insert(key, pending);
         true

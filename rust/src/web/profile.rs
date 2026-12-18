@@ -69,6 +69,9 @@ pub(super) fn page(
                 "Cette identité est déjà liée à un autre compte PXE Tools.",
             )),
             ("identity", "last-break-glass") => Some(Notice::Error(LAST_BREAK_GLASS)),
+            ("identity", "wrong-password") => Some(Notice::Error(
+                "Mot de passe incorrect : aucune identité n’a été liée.",
+            )),
             _ => None,
         }
     });
@@ -155,14 +158,23 @@ fn render(
                 .iter()
                 .filter(|provider| !methods.issuers.iter().any(|issuer| provider.issued(issuer)))
                 .collect();
-            if !unlinked.is_empty() {
-                html.push_str(r#"<p>La liaison vous renvoie vers le fournisseur, puis ici.</p><div class="form-actions">"#);
-                for provider in unlinked {
-                    write!(html, r#"<a class="button button--quiet" href="{}{}">Lier mon compte "#, oidc::LINK_PREFIX, provider.name)?;
+            let password_usable = methods.password && (sign_in.local_enabled() || methods.break_glass);
+            if let Some(first) = unlinked.first().filter(|_| password_usable) {
+                write!(
+                    html,
+                    r#"<form class="form-stack" method="post" action="{}{}"><p>Confirmez votre mot de passe : la liaison vous renvoie vers le fournisseur, puis ici.</p>
+<div class="field"><label for="link-password">Mot de passe actuel</label><input id="link-password" name="current" type="password" autocomplete="current-password" required></div><div class="form-actions">"#,
+                    oidc::LINK_PREFIX,
+                    first.name
+                )?;
+                for provider in &unlinked {
+                    write!(html, r#"<button class="button--quiet" formaction="{}{}">Lier mon compte "#, oidc::LINK_PREFIX, provider.name)?;
                     escape(&mut html, &provider.label);
-                    html.push_str("</a>");
+                    html.push_str("</button>");
                 }
-                html.push_str("</div>");
+                html.push_str("</div></form>");
+            } else if !unlinked.is_empty() {
+                html.push_str("<p>Pour ajouter un fournisseur, connectez-vous avec lui depuis la page de connexion : PXE Tools vous donnera un code à transmettre à un administrateur, qui le liera à votre compte.</p>");
             }
         }
         html.push_str("</section>");

@@ -70,7 +70,7 @@ class Browser:
     def cookie(self, url, name):
         return self.jars.get(urlsplit(url).netloc, {}).get(name)
 
-    def request(self, url, form=None, cookies=None):
+    def request(self, url, form=None, cookies=None, origin=None):
         parts = urlsplit(url)
         jar = self.jars.setdefault(parts.netloc, {})
         headers = {'Accept': 'text/html'}
@@ -81,7 +81,7 @@ class Browser:
         if form is not None:
             body = urlencode(form)
             headers['Content-Type'] = 'application/x-www-form-urlencoded'
-            headers['Origin'] = f'{parts.scheme}://{parts.netloc}'
+            headers['Origin'] = origin or f'{parts.scheme}://{parts.netloc}'
         if parts.scheme == 'https':
             conn = HTTPSConnection(parts.hostname, parts.port, timeout=20, context=self.context)
         else:
@@ -258,13 +258,26 @@ def exercise(console, keycloak, context, passwords, database, stop_keycloak):
     # there, not at the console.
     status, location, page, _ = browser().request(f'{console}/login/oidc/keycloak')
     assert status == 303 and location.startswith(keycloak), (status, location, page[:400])
-    status, location, page, headers = browser().request(
+    administrator = browser()
+    status, location, page, headers = administrator.request(
         f'{console}/login', form={'username': root[0], 'password': root[1], 'next': '/admin/'})
     assert status == 303 and set_cookies(headers, SESSION), (status, page[:400])
+    print('The break-glass administrator signed in while Keycloak was down', flush=True)
+
+    # Linking from Mon profil is a form of the console that asks for the password again.
+    link = f'{console}/admin/profile/oidc/keycloak'
+    status, *_ = administrator.request(link)
+    assert status == 405, status
+    status, *_ = administrator.request(link, form={'current': root[1]}, origin='https://attacker.test')
+    assert status == 403, status
+    for password, notice in (('not-the-password', 'wrong-password'), (root[1], 'last-break-glass')):
+        status, location, page, headers = administrator.request(link, form={'current': password})
+        assert status == 303 and location.endswith(f'/admin/profile?identity={notice}'), (status, location)
+        assert not set_cookies(headers, PENDING), headers
     with closing(sqlite3.connect(database)) as db:
         linked = db.execute('SELECT u.username FROM user_identities i JOIN users u ON u.id=i.user_id').fetchall()
     assert linked == [('alice',)], linked
-    print('The break-glass administrator signed in while Keycloak was down', flush=True)
+    print('Linking needs the console, the password and another break-glass account', flush=True)
 
 
 def run(binary):

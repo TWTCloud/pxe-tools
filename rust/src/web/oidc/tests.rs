@@ -253,10 +253,16 @@ impl Bench {
         self.started(reply)
     }
 
+    /// The round trip that `reply` starts, by a redirection or, after a form, by a page that
+    /// moves on to the provider.
     fn started(&self, reply: Reply) -> Started {
-        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
         let key = cookie(&reply, PENDING_COOKIE).expect("a pending sign-in cookie");
-        let location = reply.headers()[LOCATION].to_str().unwrap();
+        let location = if reply.status() == StatusCode::OK {
+            continue_target(&html(reply))
+        } else {
+            assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+            reply.headers()[LOCATION].to_str().unwrap().to_owned()
+        };
         let (endpoint, query) = location.split_once('?').unwrap();
         assert_eq!(endpoint, format!("{}/authorize", self.issuer));
         let query: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
@@ -304,6 +310,28 @@ impl Bench {
                 PEER,
                 &self.config,
                 Some(Bytes::from(form)),
+            )
+            .await
+    }
+
+    /// Submits the link form of Mon profil for `provider`, from the session `token`.
+    async fn link(&self, token: &str, password: &str) -> Reply {
+        let request = Request::post("/admin/profile/oidc/test")
+            .header("host", "console.test")
+            .header("cookie", format!("{SESSION_COOKIE}={token}"))
+            .body(())
+            .unwrap();
+        let form = form_urlencoded::Serializer::new(String::new())
+            .append_pair("current", password)
+            .finish();
+        self.console
+            .oidc_link(
+                &request.into_parts().0,
+                PEER,
+                &self.config,
+                "test",
+                ORIGIN,
+                Bytes::from(form),
             )
             .await
     }
@@ -358,6 +386,13 @@ fn cookie(reply: &Reply, name: &str) -> Option<String> {
         .filter_map(|value| value.to_str().ok()?.split(';').next()?.split_once('='))
         .find(|(key, _)| *key == name)
         .map(|(_, value)| value.to_owned())
+}
+
+/// Where a continuation page moves on to.
+fn continue_target(page: &str) -> String {
+    let start =
+        page.find("content=\"0;url=").expect("a continuation page") + "content=\"0;url=".len();
+    page[start..start + page[start..].find('"').unwrap()].replace("&amp;", "&")
 }
 
 fn link_code(page: &str) -> String {
@@ -538,20 +573,15 @@ async fn unlinking_an_identity_ends_its_sessions() {
 async fn a_signed_in_account_links_its_identity_from_its_profile() {
     let bench = Bench::new().await;
     let token = cookie(&bench.password("dave").await, SESSION_COOKIE).unwrap();
-    let reply = bench
-        .console
-        .oidc_link(
-            &get(
-                "/admin/profile/oidc/test",
-                Some(&format!("{SESSION_COOKIE}={token}")),
-            ),
-            PEER,
-            &bench.config,
-            "test",
-            ORIGIN,
-        )
-        .await;
-    let started = bench.started(reply);
+    let refused = bench.link(&token, "pas le bon mot de passe").await;
+    assert_eq!(refused.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        refused.headers()[LOCATION],
+        "/admin/profile?identity=wrong-password"
+    );
+    assert_eq!(cookie(&refused, PENDING_COOKIE), None);
+
+    let started = bench.started(bench.link(&token, PASSWORD).await);
     bench
         .provider()
         .issue(&bench.provider().claims("dave-sub", &started.nonce));
@@ -563,22 +593,75 @@ async fn a_signed_in_account_links_its_identity_from_its_profile() {
 }
 
 #[tokio::test]
+async fn signing_out_abandons_a_link_in_progress() {
+    let bench = Bench::new().await;
+    let token = cookie(&bench.password("dave").await, SESSION_COOKIE).unwrap();
+    let started = bench.started(bench.link(&token, PASSWORD).await);
+    let signed_out = Request::get("/logout")
+        .header("cookie", format!("{SESSION_COOKIE}={token}"))
+        .body(())
+        .unwrap();
+    bench
+        .console
+        .logout(&signed_out.into_parts().0.headers)
+        .await;
+    bench
+        .provider()
+        .issue(&bench.provider().claims("intruder-sub", &started.nonce));
+    let reply = bench.callback(Some(&started.cookie), &started.state).await;
+    assert_eq!(reply.status(), StatusCode::CONFLICT);
+    let linked: i64 = bench
+        .database
+        .open()
+        .query_row(
+            "SELECT count(*) FROM user_identities WHERE subject='intruder-sub'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked, 0);
+}
+
+#[tokio::test]
+async fn the_page_after_a_sign_in_never_starts_another_round_trip() {
+    let bench = Bench::new().await;
+    for next in [
+        "/admin/profile/oidc/test",
+        "/login/oidc/test",
+        "/admin/jobs",
+    ] {
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("next", next)
+            .finish();
+        let started = bench.started(
+            bench
+                .console
+                .oidc_start(
+                    &get(&format!("/login/oidc/test?{query}"), None),
+                    PEER,
+                    "test",
+                    ORIGIN,
+                )
+                .await,
+        );
+        bench
+            .provider()
+            .issue(&bench.provider().claims("alice-sub", &started.nonce));
+        let page = html(bench.callback(Some(&started.cookie), &started.state).await);
+        let expected = if next == "/admin/jobs" {
+            next
+        } else {
+            "/admin/"
+        };
+        assert_eq!(continue_target(&page), expected, "next={next}");
+    }
+}
+
+#[tokio::test]
 async fn the_console_keeps_a_break_glass_account() {
     let bench = Bench::new().await;
     let token = cookie(&bench.password("root").await, SESSION_COOKIE).unwrap();
-    let reply = bench
-        .console
-        .oidc_link(
-            &get(
-                "/admin/profile/oidc/test",
-                Some(&format!("{SESSION_COOKIE}={token}")),
-            ),
-            PEER,
-            &bench.config,
-            "test",
-            ORIGIN,
-        )
-        .await;
+    let reply = bench.link(&token, PASSWORD).await;
     assert_eq!(reply.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         reply.headers()[LOCATION],

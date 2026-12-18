@@ -852,7 +852,13 @@ async fn dispatch(
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
-        if parts.method != Method::GET {
+        // Linking changes the account, so it is a form; sign-in and its callback are links.
+        let method = if matches!(route, oidc::Route::Link(_)) {
+            Method::POST
+        } else {
+            Method::GET
+        };
+        if parts.method != method {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
         }
         let Some(origin) = public_origin(&parts.headers, peer, site) else {
@@ -866,8 +872,15 @@ async fn dispatch(
                 site.admin.oidc_callback(&parts, &site.database, provider).await
             }
             oidc::Route::Link(provider) => {
+                if !admin_origin(&parts.headers, peer, site) {
+                    return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+                }
+                let form = match read_form(&parts.headers, body, 8192).await {
+                    Ok(form) => form,
+                    Err(reply) => return reply,
+                };
                 site.admin
-                    .oidc_link(&parts, peer, &site.database, provider, &origin)
+                    .oidc_link(&parts, peer, &site.database, provider, &origin, form)
                     .await
             }
         };

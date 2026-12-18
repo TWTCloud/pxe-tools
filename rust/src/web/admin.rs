@@ -179,8 +179,11 @@ enum Identity {
     Forwarded(String),
 }
 
+type Attempts = Mutex<HashMap<IpAddr, (Instant, u8)>>;
+
 pub(super) struct Console {
-    attempts: Mutex<HashMap<IpAddr, (Instant, u8)>>,
+    attempts: Attempts,
+    starts: Attempts,
     jobs: Semaphore,
     proxies: TrustedProxies,
     pub(super) sessions: Sessions,
@@ -191,6 +194,7 @@ impl Console {
     pub(super) fn new() -> Self {
         Self {
             attempts: Mutex::new(HashMap::new()),
+            starts: Mutex::new(HashMap::new()),
             jobs: Semaphore::new(2),
             proxies: TrustedProxies::from_environment(),
             sessions: Sessions::from_environment(),
@@ -202,6 +206,7 @@ impl Console {
     pub(super) fn for_tests(sessions: Sessions, sign_in: SignIn) -> Self {
         Self {
             attempts: Mutex::new(HashMap::new()),
+            starts: Mutex::new(HashMap::new()),
             jobs: Semaphore::new(2),
             proxies: TrustedProxies::from_environment(),
             sessions,
@@ -338,19 +343,23 @@ impl Console {
         if !self.sign_in.knows(provider) {
             return oidc::failure(StatusCode::NOT_FOUND, "Ce fournisseur d’identité n’est pas configuré.");
         }
-        if self.reserve_attempt(peer).is_none() {
+        if self.reserve_start(peer).is_none() {
             return rate_limited();
         }
         let query = request.uri.query().unwrap_or_default();
+        // The page after the callback must not start another round trip by itself.
         let next = form_urlencoded::parse(query.as_bytes())
             .find(|(key, _)| key == "next")
             .map(|(_, value)| sessions::local_next(&value).to_owned())
+            .filter(|next| !next.starts_with(oidc::LOGIN_PREFIX) && !next.starts_with(oidc::LINK_PREFIX))
             .unwrap_or_else(|| "/admin/".into());
         self.sign_in.start(provider, origin, Purpose::SignIn { next }).await
     }
 
-    /// `GET /admin/profile/oidc/{provider}`: links the provider's identity to the signed-in
-    /// account, from Mon profil.
+    /// `POST /admin/profile/oidc/{provider}`, from Mon profil: links the provider's identity to the
+    /// signed-in account once its password is given again, so that neither another site nor a
+    /// session left open can link an identity.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn oidc_link(
         &self,
         request: &Parts,
@@ -358,6 +367,7 @@ impl Console {
         config: &Path,
         provider: &str,
         origin: &str,
+        form: Bytes,
     ) -> Reply {
         if let Some(reply) = outside_local_mode() {
             return reply;
@@ -368,17 +378,26 @@ impl Console {
         if !self.sign_in.knows(provider) {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
-        if self.reserve_attempt(peer).is_none() {
-            return rate_limited();
+        let mut password = None;
+        for (key, value) in form_urlencoded::parse(&form) {
+            if key != "current" || password.replace(value.into_owned()).is_some() {
+                return plain(StatusCode::BAD_REQUEST, "Invalid form\n");
+            }
         }
+        let password = password.unwrap_or_default();
+        let Some(window) = self.reserve_attempt(peer) else {
+            return rate_limited();
+        };
         let Ok(permit) = self.jobs.try_acquire() else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
+        let session = token.clone();
+        let local_enabled = self.sign_in.local_enabled();
         let checked = task::spawn_blocking(move || {
             let db = connect(&configured_database(&config)?, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-            let user = match sessions.check(&db, &token, true).ok()? {
+            let user = match sessions.check(&db, &session, true).ok()? {
                 sessions::SessionAccess::Active { user, .. } => user,
                 sessions::SessionAccess::Ended(expiry) => return Some(Err(Some(expiry))),
                 sessions::SessionAccess::Invalid => return Some(Err(None)),
@@ -386,25 +405,43 @@ impl Console {
             let (id, epoch): (i64, i64) = db
                 .query_row(
                     "SELECT id,session_epoch FROM users WHERE username=?1 AND external=0 AND enabled=1",
-                    [user],
+                    [&user],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .ok()?;
-            Some(Ok((id, epoch, access::last_break_glass(&db, id).ok()?)))
+            let credential = sessions::password_credential(&db, &user, local_enabled).ok()?;
+            let verified = credential.is_some_and(|(hash, current_epoch)| {
+                current_epoch == epoch && bcrypt::verify(&password, &hash).unwrap_or(false)
+            });
+            Some(Ok(if !verified {
+                LinkCheck::WrongPassword
+            } else if access::last_break_glass(&db, id).ok()? {
+                LinkCheck::LastBreakGlass
+            } else {
+                LinkCheck::Verified { id, epoch }
+            }))
         })
         .await;
         drop(permit);
+        let notice = |notice: &str| {
+            super::setup::redirect(
+                StatusCode::SEE_OTHER,
+                format!("{}?identity={notice}", super::profile::ROUTE),
+            )
+        };
         match checked.ok().flatten() {
             None => auth_unavailable(),
             Some(Err(expiry)) => sessions::login_required(request, expiry),
-            Some(Ok((.., true))) => super::setup::redirect(
-                StatusCode::SEE_OTHER,
-                format!("{}?identity=last-break-glass", super::profile::ROUTE),
-            ),
-            Some(Ok((user_id, epoch, false))) => {
-                self.sign_in
-                    .start(provider, origin, Purpose::Link { user_id, epoch })
-                    .await
+            Some(Ok(LinkCheck::LastBreakGlass)) => notice("last-break-glass"),
+            Some(Ok(LinkCheck::WrongPassword)) => notice("wrong-password"),
+            Some(Ok(LinkCheck::Verified { id, epoch })) => {
+                self.refund_attempt(peer, window);
+                let purpose = Purpose::Link {
+                    user_id: id,
+                    epoch,
+                    session: token,
+                };
+                self.sign_in.start_from_form(provider, origin, purpose).await
             }
         }
     }
@@ -453,7 +490,20 @@ impl Console {
                     ),
                     oidc::Linked::Unknown { code } => oidc::unknown(&code),
                 }),
-                Purpose::Link { user_id, epoch } => {
+                Purpose::Link {
+                    user_id,
+                    epoch,
+                    session,
+                } => {
+                    if !matches!(
+                        sessions.check(&db, &session, false).ok()?,
+                        sessions::SessionAccess::Active { .. }
+                    ) {
+                        return Some(oidc::failure(
+                            StatusCode::CONFLICT,
+                            "Votre session PXE Tools a pris fin pendant la liaison. Reconnectez-vous puis recommencez.",
+                        ));
+                    }
                     let notice = match oidc::link_signed_in(&mut db, &identity, user_id, epoch).ok()? {
                         oidc::ProfileLink::AccountChanged => {
                             return Some(oidc::failure(
@@ -772,18 +822,13 @@ impl Console {
     }
 
     fn reserve_attempt(&self, ip: IpAddr) -> Option<Instant> {
-        let mut attempts = self.attempts.lock().ok()?;
-        let now = Instant::now();
-        attempts.retain(|_, (started, _)| now.duration_since(*started) < Duration::from_secs(60));
-        if attempts.len() >= 512 && !attempts.contains_key(&ip) {
-            return None;
-        }
-        let (started, count) = attempts.entry(ip).or_insert((now, 0));
-        if *count >= 20 {
-            return None;
-        }
-        *count += 1;
-        Some(*started)
+        reserve(&self.attempts, ip)
+    }
+
+    /// Provider sign-ins are counted apart, so that they never use up the password attempts a
+    /// break-glass account needs.
+    fn reserve_start(&self, ip: IpAddr) -> Option<Instant> {
+        reserve(&self.starts, ip)
     }
 
     fn refund_attempt(&self, ip: IpAddr, window: Instant) {
@@ -799,6 +844,28 @@ impl Console {
             }
         }
     }
+}
+
+fn reserve(attempts: &Attempts, ip: IpAddr) -> Option<Instant> {
+    let mut attempts = attempts.lock().ok()?;
+    let now = Instant::now();
+    attempts.retain(|_, (started, _)| now.duration_since(*started) < Duration::from_secs(60));
+    if attempts.len() >= 512 && !attempts.contains_key(&ip) {
+        return None;
+    }
+    let (started, count) = attempts.entry(ip).or_insert((now, 0));
+    if *count >= 20 {
+        return None;
+    }
+    *count += 1;
+    Some(*started)
+}
+
+/// Whether the account asking to link an identity proved it again.
+enum LinkCheck {
+    Verified { id: i64, epoch: i64 },
+    WrongPassword,
+    LastBreakGlass,
 }
 
 /// OIDC works with local sessions: the Authentik proxy mode keeps its own sign-in.
