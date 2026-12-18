@@ -131,6 +131,7 @@ python3 tests/unit/test_ansible_runtime_observation.py
 python3 tests/integration/test_ansible_runtime.py
 python3 tests/integration/test_ansible_module_candidate.py
 python3 tests/unit/test_checkpoint_resend.py
+python3 tests/unit/test_checkpoint_catalog.py
 python3 tests/integration/test_ansible_target_receipt.py
 python3 tests/integration/test_windows_ansible_provision.py
 echo '::endgroup::'

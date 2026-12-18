@@ -104,3 +104,23 @@ jobs:
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml
+
+  oidc-keycloak:
+    name: OIDC sign-in with Keycloak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.source || github.sha }}
+          persist-credentials: false
+      - name: Build the console
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml
+      # Keycloak listens on 127.0.0.1 only; the test generates every secret for the run.
+      - name: Sign in through a disposable Keycloak
+        run: python3 tests/integration/test_oidc_keycloak.py --binary rust/target/debug/pxe-tools-rust
