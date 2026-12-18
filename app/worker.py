@@ -3314,6 +3314,9 @@ def run_playbook(job: dict) -> None:
             update_machine_status(job["machine_id"], "failed")
             return
         append_install_log(install_id, f"[worker] Clé d’hôte SSH reçue de Windows enregistrée pour {hostname} ({address}).\n")
+        # An extra var would also reach localhost tasks; only the inventory scopes it to this host.
+        append_install_log(install_id, "[worker] PowerShell est le shell SSH de Windows : l’inventaire doit déclarer "
+                                       f"ansible_shell_type: powershell pour {hostname}.\n")
     elif action_id and action_token and mac:
         append_install_log(
             install_id,
@@ -3362,9 +3365,6 @@ def run_playbook(job: dict) -> None:
     ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
     if os.path.exists(ansible_key):
         cmd += ["--private-key", ansible_key]
-    if windows:
-        # pxe-tools-ssh.ps1 makes PowerShell the shell of Windows' OpenSSH server.
-        cmd += ["-e", "ansible_shell_type=powershell"]
 
     extra = (job.get("ansible_extra_vars") or "").strip()
     display_cmd = list(cmd)

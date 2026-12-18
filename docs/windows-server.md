@@ -59,10 +59,14 @@ de connexion. Le script :
    épinglé.
 
 Le worker enregistre cette clé dans le `known_hosts` du compte Ansible, pour le
-nom du serveur et son adresse, puis lance le playbook avec
-`-e ansible_shell_type=powershell`. La vérification stricte des clés d'hôte
-reste active. Si une étape échoue, l'installation passe en échec avec cette
-étape dans son journal, et le playbook n'est pas lancé.
+nom du serveur et son adresse, puis lance le playbook. La vérification stricte
+des clés d'hôte reste active. Si une étape échoue, l'installation passe en
+échec avec cette étape dans son journal, et le playbook n'est pas lancé. Un
+réessai Ansible est alors refusé : réinstallez la machine.
+
+Tant que le provisionnement est en cours, l'affectation Windows ne peut pas
+être remplacée, et une cible qui démarre d'abord sur le réseau est renvoyée
+vers son disque : un playbook peut redémarrer Windows.
 
 Sans playbook sur le modèle, ou avec **Installer sans Ansible**, aucun compte
 n'est créé et SSH reste fermé.
@@ -77,6 +81,9 @@ n'est créé et SSH reste fermé.
   console (le worker lance `--limit <nom>`, sensible à la casse).
   `ansible_host` doit être l'adresse IP du serveur ou son nom court :
   `known_hosts` ne connaît pas un nom de domaine complet.
+- `ansible_shell_type: powershell` pour cet hôte (variable d'hôte ou de groupe).
+  PXE Tools ne la passe pas en `-e` : elle s'appliquerait aussi aux tâches
+  exécutées sur `localhost`.
 - Pour Windows Server 2022, un accès à Windows Update (ou à un WSUS qui sert les
   fonctionnalités à la demande) : OpenSSH Server n'y est pas installé
   d'origine. Sans cet accès, l'installation échoue à l'étape « installation ou
@@ -87,6 +94,9 @@ n'est créé et SSH reste fermé.
 ```ini
 [windows]
 PXE-SRV-01 ansible_host=192.0.2.50
+
+[windows:vars]
+ansible_shell_type=powershell
 ```
 
 ```yaml

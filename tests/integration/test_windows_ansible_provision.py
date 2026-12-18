@@ -126,7 +126,8 @@ class WindowsProvision(unittest.TestCase):
             worker.run_playbook(job)
         self.seen['log'] = ''.join(self.seen['log'])
 
-    def test_the_playbook_runs_over_powershell_with_the_reported_key(self):
+    # An extra var would also apply to localhost tasks: the inventory names the shell of this host.
+    def test_the_playbook_runs_with_the_reported_key(self):
         payload = {'ssh_host_key': REPORTED, '_observed_remote_ip': ADDRESS}
         self.provision('checkpoint:os_first_boot ' + json.dumps(payload))
 
@@ -134,10 +135,11 @@ class WindowsProvision(unittest.TestCase):
         self.assertEqual(self.seen['machine'], ['provisioned'])
         argv = json.loads((self.home / 'argv.json').read_text())
         self.assertEqual(argv[argv.index('-u') + 1], 'ansible')
-        self.assertEqual(argv[-4:], ['-e', 'ansible_shell_type=powershell', '-e', '{"site": "demo"}'])
+        self.assertEqual(argv[-2:], ['-e', '{"site": "demo"}'])
+        self.assertNotIn('ansible_shell_type=powershell', argv)
         self.assertEqual(self.seen['postboot'], [], 'postboot.sh is the Linux first-boot service')
         self.assertEqual(lookup(self.known_hosts, ADDRESS), [REPORTED])
-        self.assertIn('ansible_shell_type=powershell -e [valeurs masquées]', self.seen['log'])
+        self.assertIn('ansible_shell_type: powershell', self.seen['log'])
 
     def test_without_a_valid_reported_key_the_playbook_does_not_run(self):
         for payload in (None, {'ssh_host_key': REPORTED + ' extra', '_observed_remote_ip': ADDRESS},
