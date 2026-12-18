@@ -331,8 +331,8 @@ pub(in crate::web) fn serve(
             )
         };
         let (mut preset, mut disk, mut confirm) = (None, None, None);
-        let (mut mode, mut username, mut computer, mut locale, mut password) =
-            (None, None, None, None, None);
+        let (mut mode, mut username, mut computer, mut locale, mut password, mut product_key) =
+            (None, None, None, None, None, None);
         for (key, value) in form_urlencoded::parse(form) {
             let slot = match key.as_ref() {
                 "preset" => &mut preset,
@@ -343,13 +343,14 @@ pub(in crate::web) fn serve(
                 "computer_name" => &mut computer,
                 "locale" => &mut locale,
                 "password" => &mut password,
+                "product_key" => &mut product_key,
                 _ => return Ok(invalid()),
             };
             if slot.replace(value).is_some() {
                 return Ok(invalid());
             }
         }
-        let has_account_fields = [&username, &computer, &locale, &password]
+        let has_account_fields = [&username, &computer, &locale, &password, &product_key]
             .iter()
             .any(|field| field.is_some());
         let selection = match preset.as_deref() {
@@ -409,17 +410,28 @@ pub(in crate::web) fn serve(
                 let unattended = match mode.as_deref() {
                     None | Some("interactive") if !has_account_fields => None,
                     Some("unattended") => {
-                        let Some(settings) = Unattended::new(
-                            username.as_deref().unwrap_or_default(),
-                            computer.as_deref().unwrap_or_default(),
-                            locale.as_deref().unwrap_or_default(),
-                            password.as_deref().unwrap_or_default(),
-                        )? else {
-                            return Ok(render(
-                                id,
+                        let computer = computer.as_deref().unwrap_or_default();
+                        let locale = locale.as_deref().unwrap_or_default();
+                        let password = password.as_deref().unwrap_or_default();
+                        let (settings, message) = if editions.server(&edition) {
+                            if username.is_some() {
+                                return Ok(invalid());
+                            }
+                            (
+                                Unattended::server(computer, locale, password, product_key.as_deref().unwrap_or_default())?,
+                                "<p>Vérifiez le nom du serveur, la langue, la clé de produit et le mot de passe du compte Administrator : au moins huit caractères, dont trois types parmi majuscules, minuscules, chiffres et symboles.</p>",
+                            )
+                        } else {
+                            if product_key.is_some() {
+                                return Ok(invalid());
+                            }
+                            (
+                                Unattended::new(username.as_deref().unwrap_or_default(), computer, locale, password)?,
                                 "<p>Vérifiez le nom du compte, le nom du poste, la langue et le mot de passe de la configuration automatique.</p>",
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                            ));
+                            )
+                        };
+                        let Some(settings) = settings else {
+                            return Ok(render(id, message, StatusCode::UNPROCESSABLE_ENTITY));
                         };
                         Some(settings)
                     }
@@ -509,10 +521,10 @@ pub(in crate::web) fn serve(
         let edition: String = row.get(2)?;
         let from_iso = deployment_model::windows_iso_edition(&edition).is_some();
         if editions.contains(&edition) && (from_iso || client.is_some()) {
-            let stock = if from_iso {
-                " data-winpe-stock"
-            } else {
-                ""
+            let stock = match (from_iso, editions.server(&edition)) {
+                (true, true) => " data-winpe-stock data-winpe-server",
+                (true, false) => " data-winpe-stock",
+                (false, _) => "",
             };
             write!(
                 options,
@@ -546,7 +558,7 @@ pub(in crate::web) fn serve(
 <label class="check-label"><input type="radio" name="setup_mode" value="interactive" checked> Laisser l’assistant Windows configurer le poste</label>
 <p>L’utilisateur choisira ses réglages et son compte sur le poste au premier démarrage.</p>
 <label class="check-label"><input type="radio" name="setup_mode" value="unattended"> Configurer Windows automatiquement</label>
-<p>Windows créera le compte administrateur local et présentera l’écran de connexion.</p>
+<p>Windows s’installera sans écran de configuration et présentera l’écran de connexion.</p>
 <fieldset hidden disabled data-winpe-account><legend>Compte local et poste</legend>
 <label>Identifiant <input name="username" type="text" autocomplete="off" maxlength="20" pattern="[A-Za-z0-9._\-]{1,20}"></label>
 <label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
@@ -556,6 +568,18 @@ pub(in crate::web) fn serve(
             write!(html, r#"<option value="{code}">{label}</option>"#)?;
         }
         html.push_str(r#"</select></label>
+</fieldset>
+<fieldset hidden disabled data-winpe-server-account><legend>Serveur et compte Administrator</legend>
+<label>Nom du serveur <input name="computer_name" type="text" maxlength="15" pattern="[A-Za-z0-9\-]{1,15}"></label>
+<label>Mot de passe du compte Administrator <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
+<p>Au moins huit caractères, dont trois types parmi majuscules, minuscules, chiffres et symboles.</p>
+<label>Langue du média Windows <select name="locale"><option value="">Choisir la langue de l’ISO</option>"#);
+        for (code, label) in LOCALES {
+            write!(html, r#"<option value="{code}">{label}</option>"#)?;
+        }
+        html.push_str(r#"</select></label>
+<label>Clé de produit <input name="product_key" type="text" autocomplete="off" spellcheck="false" maxlength="40" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"></label>
+<p>Facultative : laissez vide pour une ISO d’évaluation ou une ISO en licence en volume.</p>
 </fieldset></fieldset>
 <p>Le média sera proposé au prochain démarrage iPXE compatible.</p>
 <button>Affecter le modèle à cette cible</button></form>"#);
@@ -580,3 +604,7 @@ pub(super) fn revoke(db: &Connection, id: i64) -> rusqlite::Result<()> {
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod tests;
