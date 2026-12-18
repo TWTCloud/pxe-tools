@@ -236,13 +236,19 @@ impl DeviceRoute {
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Method not allowed\n",
                 )),
-                Section::Detail | Section::Status => super::device_settings::update(
+                Section::Detail | Section::Status => match super::device_settings::update(
                     path,
                     self.id,
                     method,
                     form,
                     matches!(self.section, Section::Status),
-                ),
+                )? {
+                    Ok(reply) => Ok(reply),
+                    Err(refusal) => match Device::get(db, self.id)? {
+                        Some(device) => detail(db, self.id, &device, account, &Draft::new(form, refusal)),
+                        None => Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n")),
+                    },
+                },
             };
         }
         let device = Device::get(db, self.id)?;
@@ -269,7 +275,7 @@ impl DeviceRoute {
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
             Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible, &Draft::default()),
-            Section::Detail => detail(db, self.id, &device, account),
+            Section::Detail => detail(db, self.id, &device, account, &Draft::default()),
             Section::Live => {
                 let (summary, history) = inventory::live(db, self.id, &device, account)?;
                 Ok(hyper::Response::builder()
@@ -385,8 +391,10 @@ impl Device {
     }
 }
 
-fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Result<Reply, ErrorBox> {
-    let mut output = String::from(r#"<p class="record-meta"><code>"#);
+fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &Draft) -> Result<Reply, ErrorBox> {
+    let mut output = String::new();
+    draft.unsaved_notice(&mut output);
+    output.push_str(r#"<p class="record-meta"><code>"#);
     escape(&mut output, &device.mac);
     output.push_str(r#"</code></p><nav class="device-actions" aria-label="Actions de l’inventaire">"#);
     if account.allows(Permission::Deploy) {
@@ -482,7 +490,7 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     output.push_str("</div>");
     output.push_str(&dialogs);
     output.push_str("</section>");
-    super::device_settings::form(db, id, &mut output)?;
+    super::device_settings::form(db, id, &mut output, draft)?;
     write!(
         output,
         r#"<details><summary>Supprimer cet appareil</summary>
@@ -495,7 +503,9 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     device_ansible::form(db, id, &mut output)?;
     output.push_str(&history);
     output.push_str("</div>");
-    Ok(page(ConsoleSection::Devices, title, &output))
+    let mut reply = page(ConsoleSection::Devices, title, &output);
+    *reply.status_mut() = draft.status();
+    Ok(reply)
 }
 
 // Power commands queue straight away, so each one opens a dialog that names the device and what
