@@ -864,7 +864,7 @@ async fn changing_the_rights_of_a_group_applies_at_once() {
     assert_eq!(bench.rights("alice"), (false, DEVICES_READ));
     let page = bench.accounts_page();
     assert!(page.contains("droits par groupes"));
-    assert!(page.contains("Groupes reçus de Fournisseur de test : <code>/pxe/operateurs</code>"));
+    assert!(page.contains("Groupes reçus de Fournisseur de test : <code>/pxe/operateurs</code>"));
 
     let updated =
         bench.manage_accounts("action=group-update&id=1&scope=devices.read&scope=devices.power");

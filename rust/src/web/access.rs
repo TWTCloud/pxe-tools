@@ -954,14 +954,14 @@ fn group_rights_notice(
     permissions: i64,
     sign_in: &SignIn,
 ) -> Result<(), ErrorBox> {
-    fields.push_str(r#"<fieldset class="permission-fields"><legend>Droits</legend><p>Les droits de ce compte viennent de ses groupes, recalculés à chaque connexion par le fournisseur : modifiez-les dans « Groupes des fournisseurs ».</p><p><strong>"#);
+    fields.push_str(r#"<fieldset class="group-rights-notice"><legend>Droits</legend><p>Les droits de ce compte viennent de ses groupes, recalculés à chaque connexion par le fournisseur : modifiez-les dans « Groupes des fournisseurs ».</p><p><strong>"#);
     escape(fields, &rights_summary(admin, permissions));
     fields.push_str("</strong></p>");
     for (identity, issuer) in linked.iter().filter(|(_, issuer)| sign_in.reads_groups(issuer)) {
         let received = groups::received(db, *identity)?;
         fields.push_str(r#"<p class="muted">Groupes reçus de "#);
         escape(fields, sign_in.label_for(issuer));
-        fields.push_str(" : ");
+        fields.push_str(" : ");
         if received.is_empty() {
             fields.push_str("aucun");
         } else {
@@ -992,7 +992,7 @@ fn group_section(
         return Ok(());
     }
     html.push_str(r##"<h2 id="group-rights">Groupes des fournisseurs</h2>
-<p>Les membres d’un groupe reçoivent ses droits à leur connexion par le fournisseur. Le nom se compare à l’identique, casse comprise : copiez-le depuis « Groupes reçus » d’un compte. Les comptes de secours ne sont jamais concernés.</p>
+<p>Les membres d’un groupe reçoivent ses droits à leur connexion par le fournisseur. Le nom se compare à l’identique, casse comprise : copiez-le depuis « Groupes reçus » dans la fiche d’un compte. Les comptes de secours ne sont jamais concernés.</p>
 <div class="accounts-toolbar"><a class="button" href="#add-group" aria-haspopup="dialog" data-account-open>Donner des droits à un groupe</a></div>"##);
     let mut fields = String::new();
     if let [(provider, _)] = providers.as_slice() {
@@ -1021,12 +1021,12 @@ fn group_section(
     html.push_str(r#"<ul class="accounts-list" aria-label="Groupes des fournisseurs">"#);
     let mappings = groups::mappings(db)?;
     if mappings.is_empty() {
-        html.push_str(r#"<li class="account-row"><span class="muted">Aucun groupe n’a de droits : les comptes gérés par groupes n’en ont aucun.</span></li>"#);
+        html.push_str(r#"<li class="account-row account-row--group"><span class="muted">Aucun groupe n’a de droits : les comptes gérés par groupes n’en ont aucun.</span></li>"#);
     }
     for mapping in mappings {
         let id = mapping.id;
         let label = sign_in.label_for(&mapping.issuer);
-        write!(html, r#"<li class="account-row"><div class="account-identity"><strong id="group-name-{id}"><code>"#)?;
+        write!(html, r#"<li class="account-row account-row--group"><div class="account-identity"><strong id="group-name-{id}"><code>"#)?;
         escape(html, &mapping.name);
         html.push_str(r#"</code></strong><span class="muted">"#);
         escape(html, label);
