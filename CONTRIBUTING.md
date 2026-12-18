@@ -10,7 +10,9 @@ For application changes, the [Debian 13 CI workflow](.github/workflows/applicati
 defines the test environment and commands. Build it with
 `docker build --tag pxe-tools-application-test:local tests/ci` from the
 repository root. The same workflow runs the Rust unit tests on every pull
-request; run them locally with `cargo test --locked` in `rust/`. Use a
+request; run them locally with `cargo test --locked` in `rust/`. It also signs
+in through a disposable Keycloak: after `cargo build --locked` in `rust/`, run
+`python3 tests/integration/test_oidc_keycloak.py` (Docker required). Use a
 dedicated host or isolated network for tests that exercise DHCP, PXE boot,
 disk operations, or Ansible. See the
 [architecture and packaging guide](docs/native-preparation.md).
@@ -32,7 +34,9 @@ Pour les changements applicatifs, le [workflow CI Debian 13](.github/workflows/a
 définit l’environnement et les commandes de test. Depuis la racine du dépôt,
 construisez-le avec `docker build --tag pxe-tools-application-test:local tests/ci`.
 Ce workflow exécute aussi les tests unitaires Rust sur chaque pull request ;
-lancez-les en local avec `cargo test --locked` dans `rust/`. Utilisez un hôte
+lancez-les en local avec `cargo test --locked` dans `rust/`. Il essaie aussi la
+connexion par un Keycloak jetable : après `cargo build --locked` dans `rust/`,
+lancez `python3 tests/integration/test_oidc_keycloak.py` (Docker requis). Utilisez un hôte
 dédié ou un réseau isolé pour les essais DHCP, de démarrage PXE, d’opérations
 disque ou d’Ansible. Consultez le
 [guide de préparation et de distribution](docs/native-preparation.md).
