@@ -17,7 +17,7 @@
 - Cargo : `CARGO_BUILD_BUILD_DIR="$PWD/target/build-isole" cargo test --locked` dans `rust/`.
 - Une PR par étape, en français : Problème / Correction / Vérifications / Non vérifié, essai réel décrit.
 - Ne pas fusionner soi-même ; jamais de push forcé ; fusion de `main` (pas de rebase) quand une PR voisine est fusionnée.
-- Ordre imposé par les PR ouvertes : A d'abord (aucun fichier partagé) ; B après #337 (`images.rs`) ; C après #336 et #338 (`presets/native.rs`).
+- Ordre : A (#342, fusionnée le 18/12) ; B (#343) partie de `main` ; C après #342, #336 et #338 (toutes fusionnées).
 
 ## Review Focus
 
@@ -86,11 +86,17 @@ Branche : `feat/windows-server-installation`.
 - [ ] Essai local de la console (banc fictif des notes partagées, Playwright) : bascule des deux jeux de champs, envoi d'une affectation Server.
 - [ ] PR « Installer Windows Server sans écran » avec l'essai réel : ISO d'évaluation 2025 importée par fichier, Datacenter Core et Standard Desktop, aucun écran, Administrator utilisable ; clé produit avec une ISO en volume si disponible.
 
-## PR B — Import Evaluation Center (après #337)
+## PR B — Import et catalogue Evaluation Center (#343)
 
-À détailler au démarrage, sur `main` à jour. Contenu figé par la spec, section 1 :
-`media.rs::allowed_url` et `windows-netboot.py::microsoft_iso_path` validés par couple hôte et chemin à chaque saut (`go.microsoft.com/fwlink[/p]/?linkid=<chiffres>`, `aka.ms`, `software-static…/dbazure/<id>/<fichier>.iso`, `…/sg/download/<id>/<fichier>.iso`) ; SHA-256 facultative pour ces seuls liens, empreinte calculée affichée ; suffixe « · Server Core » depuis `INSTALLATIONTYPE` ; aide avec les pages Evaluation Center et les limites de l'évaluation. Tests : Rust (liens acceptés et refusés), `tests/unit/test_windows_netboot.py` (XML Server), test du worker (redirection hors liste refusée).
+Branche : `feat/windows-server-evaluation-import`. Le catalogue a été ajouté le 18/12 à la demande de William : les liens d'évaluation sont publics, la console les propose sans lien à copier.
 
-## PR C — Provisionnement Ansible par SSH (après #336 et #338)
+- [x] Liens Evaluation Center validés par couple hôte et chemin à chaque saut, côté Rust (`media.rs` : `evaluation_center`, `fwlink_query`, `evaluation_link`) et worker (`windows-netboot.py` : `microsoft_iso_url`, `evaluation_center_link`) ; `download()` prend `validate_url=` et `final_hosts=` (le corps final vient d'un hôte de fichiers Microsoft).
+- [x] Empreinte facultative pour ces seuls liens : `Import::valid()` et `prepare()` (mode `computed`) ; le média est rangé sous l'empreinte calculée, affichée en fin de tâche.
+- [x] Suffixe « · Server Core » depuis `INSTALLATIONTYPE`.
+- [x] Catalogue `SERVER_EVALUATIONS` (2025 et 2022 × 8 langues, vérifié le 18/12/2026 par requêtes `HEAD`) et source `WindowsSource::Evaluation` : listes version et langue, mention de licence, tâche affichée « Windows Server (évaluation) ».
+- [x] Tests : Rust (catalogue, formulaire, correspondance formulaire → lien, liens refusés, source de la tâche), `tests/unit/test_windows_netboot.py` (validation par saut, hôte étranger, corps servi par un redirecteur, empreinte calculée, ISO déjà prête, XML Server), `test_rust_fresh_distribution.sh` (nouvelle source).
+- [x] Revue indépendante : libellé « Lien direct » rétabli, hôte de fichiers exigé pour le corps final. Mineurs reportés : étape « Vérification de l'empreinte » affichée pendant le calcul ; `aka.ms` dans `PXE_MEDIA_DOWNLOAD_HOSTS` refusé tard ; image Core sans nom.
 
-À détailler au démarrage. Contenu figé par la spec, section 3 : rôle Ansible sur un modèle Windows Server ; script `SetupComplete` servi par le canal HTTPS épinglé ; `installed` crée l'installation et le nom d'hôte ; `first-boot` porte la clé d'hôte SSH, pose `os_first_boot` et alimente `known_hosts` ; attente Windows allongée ; `-e ansible_shell_type=powershell` ; `docs/windows-server.md`.
+## PR C — Provisionnement Ansible par SSH
+
+À détailler au démarrage, sur `main` à jour après #342. Contenu figé par la spec, section 3 : rôle Ansible sur un modèle Windows Server ; script `SetupComplete` servi par le canal HTTPS épinglé ; `installed` crée l'installation et le nom d'hôte ; `first-boot` porte la clé d'hôte SSH, pose `os_first_boot` et alimente `known_hosts` ; attente Windows allongée ; `-e ansible_shell_type=powershell` ; `docs/windows-server.md`.

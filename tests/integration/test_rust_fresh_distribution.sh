@@ -912,7 +912,7 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'value="9.3-1/amd64"'*'value="9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
     [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
     windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
-    [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=computer"'*'source=server"'* &&
+    [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=evaluation"'*'source=computer"'*'source=server"'* &&
        "$windows_sources" != *'<input id="upload-file"'* ]]
     capture_page windows-source "$windows_sources"
     windows_form=$("${client[@]}" "$route/media?kind=windows-iso&source=computer")
@@ -920,6 +920,9 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     microsoft_form=$("${client[@]}" "$route/media?kind=windows-iso&source=microsoft")
     [[ "$microsoft_form" == *'Lien direct de l’ISO Windows x64'*'type="url"'* &&
        "$microsoft_form" != *'<input id="upload-file"'* ]]
+    evaluation_form=$("${client[@]}" "$route/media?kind=windows-iso&source=evaluation")
+    [[ "$evaluation_form" == *'name="version"'*'name="language"'*'180&nbsp;jours'* &&
+       "$evaluation_form" != *'name="source"'* && "$evaluation_form" != *'name="sha256"'* ]]
     winpe_form=$("${client[@]}" "$route/media?kind=winpe")
     [[ "$winpe_form" == *'type="file" accept=".zip"'* && "$winpe_form" != *'name="source"'* ]]
     post=(-o /dev/null -w '%{http_code}' -H "Origin: $origin")

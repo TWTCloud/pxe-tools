@@ -111,6 +111,7 @@ enum PreparationUpdate<'a> {
 pub(crate) enum WindowsSource {
     Computer,
     Microsoft,
+    Evaluation,
     Server,
 }
 
@@ -119,6 +120,7 @@ impl WindowsSource {
         match self {
             Self::Computer => "computer",
             Self::Microsoft => "microsoft",
+            Self::Evaluation => "evaluation",
             Self::Server => "server",
         }
     }
@@ -127,9 +129,54 @@ impl WindowsSource {
         match self {
             Self::Computer => "Depuis cet ordinateur",
             Self::Microsoft => "Depuis un lien HTTPS",
+            Self::Evaluation => "Windows Server (évaluation)",
             Self::Server => "Fichier sur le serveur PXE",
         }
     }
+
+    pub(crate) fn remote(self) -> bool {
+        matches!(self, Self::Microsoft | Self::Evaluation)
+    }
+}
+
+pub(crate) const SERVER_EVALUATION_LANGUAGES: [(&str, &str); 8] = [
+    ("fr-fr", "Français"),
+    ("en-us", "Anglais (États-Unis)"),
+    ("de-de", "Allemand"),
+    ("es-es", "Espagnol"),
+    ("it-it", "Italien"),
+    ("ja-jp", "Japonais"),
+    ("ru-ru", "Russe"),
+    ("zh-cn", "Chinois (simplifié)"),
+];
+
+// ISO links of the Microsoft Evaluation Center pages, checked on 2026-12-18:
+// each one redirects to …SERVER_EVAL_x64FRE_<language>.iso. 2025 has one link
+// per language; 2022 one link whose query names the language.
+pub(crate) const SERVER_EVALUATIONS: [(&str, &str, &str); 16] = [
+    ("2025", "fr-fr", "https://go.microsoft.com/fwlink/?linkid=2345733&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "en-us", "https://go.microsoft.com/fwlink/?linkid=2345730&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "de-de", "https://go.microsoft.com/fwlink/?linkid=2345827&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "es-es", "https://go.microsoft.com/fwlink/?linkid=2345734&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "it-it", "https://go.microsoft.com/fwlink/?linkid=2345927&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "ja-jp", "https://go.microsoft.com/fwlink/?linkid=2345828&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "ru-ru", "https://go.microsoft.com/fwlink/?linkid=2345829&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "zh-cn", "https://go.microsoft.com/fwlink/?linkid=2345732&clcid=0x409&culture=en-us&country=us"),
+    ("2022", "fr-fr", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x40c&culture=fr-fr&country=FR"),
+    ("2022", "en-us", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US"),
+    ("2022", "de-de", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x407&culture=de-de&country=DE"),
+    ("2022", "es-es", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x40a&culture=es-es&country=ES"),
+    ("2022", "it-it", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x410&culture=it-it&country=IT"),
+    ("2022", "ja-jp", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x411&culture=ja-jp&country=JP"),
+    ("2022", "ru-ru", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x419&culture=ru-ru&country=RU"),
+    ("2022", "zh-cn", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x804&culture=zh-cn&country=CN"),
+];
+
+pub(crate) fn server_evaluation(version: &str, language: &str) -> Option<&'static str> {
+    SERVER_EVALUATIONS
+        .iter()
+        .find(|(entry_version, entry_language, _)| *entry_version == version && *entry_language == language)
+        .map(|(_, _, link)| *link)
 }
 
 impl WindowsJob {
@@ -138,6 +185,8 @@ impl WindowsJob {
             kind: request.kind.clone(),
             source: if request.uploaded {
                 WindowsSource::Computer
+            } else if request.remote && request.sha256.is_empty() {
+                WindowsSource::Evaluation
             } else if request.remote {
                 WindowsSource::Microsoft
             } else {
@@ -214,15 +263,76 @@ fn allowed_url(kind: &str, value: &str) -> bool {
         return false;
     };
     let hostname = authority.host().to_ascii_lowercase();
-    let official_windows = kind == "windows-iso" && WINDOWS_ISO_HOSTS.contains(&hostname.as_str())
-        && uri.path().strip_prefix("/dbazure/").is_some_and(|filename| {
-            filename.to_ascii_lowercase().ends_with(".iso")
-                && filename.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        });
+    let official_windows = kind == "windows-iso"
+        && (WINDOWS_ISO_HOSTS.contains(&hostname.as_str())
+            && uri.path().strip_prefix("/dbazure/").is_some_and(iso_file_name)
+            || evaluation_center(&hostname, &uri));
     uri.scheme_str() == Some("https")
         && !authority.as_str().contains('@')
         && authority.port_u16().is_none_or(|port| port == 443)
         && (official_windows || download_hosts().contains(&hostname))
+}
+
+fn iso_file_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".iso")
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+// Evaluation Center links: the go.microsoft.com redirect copied from the page, or
+// the file it leads to. The worker checks each redirect again.
+fn evaluation_center(hostname: &str, uri: &Uri) -> bool {
+    if hostname == "go.microsoft.com" {
+        return matches!(uri.path(), "/fwlink" | "/fwlink/" | "/fwlink/p" | "/fwlink/p/")
+            && fwlink_query(uri.query().unwrap_or_default());
+    }
+    WINDOWS_ISO_HOSTS.contains(&hostname)
+        && ["/dbazure/", "/sg/download/"].iter().any(|prefix| {
+            uri.path()
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(id, name)| {
+                    (1..=64).contains(&id.len())
+                        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                        && iso_file_name(name)
+                })
+        })
+}
+
+fn fwlink_query(query: &str) -> bool {
+    let mut seen = Vec::new();
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        let key = key.to_ascii_lowercase();
+        let letters = |length: usize, value: &str| value.len() == length && value.bytes().all(|byte| byte.is_ascii_alphabetic());
+        let valid = match key.as_str() {
+            "linkid" => (1..=10).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit()),
+            "clcid" => value.get(..2).is_some_and(|prefix| prefix.eq_ignore_ascii_case("0x"))
+                && (3..=6).contains(&value.len())
+                && value.bytes().skip(2).all(|byte| byte.is_ascii_hexdigit()),
+            "culture" => value.split_once('-').is_some_and(|(language, region)| letters(2, language) && letters(2, region)),
+            "country" => letters(2, value),
+            _ => false,
+        };
+        if !valid || seen.contains(&key) {
+            return false;
+        }
+        seen.push(key);
+    }
+    seen.iter().any(|key| key == "linkid")
+}
+
+pub(crate) fn windows_link(value: &str) -> bool {
+    allowed_url("windows-iso", value)
+}
+
+pub(crate) fn evaluation_link(value: &str) -> bool {
+    windows_link(value)
+        && value.parse::<Uri>().is_ok_and(|uri| {
+            uri.authority()
+                .is_some_and(|authority| evaluation_center(&authority.host().to_ascii_lowercase(), &uri))
+        })
 }
 
 impl Import {
@@ -271,10 +381,15 @@ impl Import {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b));
         }
+        // Microsoft publishes no digest for Evaluation Center ISOs; the worker computes it.
+        let computed_digest = self.sha256.is_empty()
+            && self.kind == "windows-iso"
+            && self.remote
+            && evaluation_link(&self.source);
         matches!(
             self.kind.as_str(),
             "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe"
-        ) && digest(&self.sha256)
+        ) && (digest(&self.sha256) || computed_digest)
             && (if self.kind == "winpe" {
                 profile_id(&self.profile)
             } else {
@@ -544,4 +659,88 @@ fn windows_progress(kind: &str, percent: u8) -> Option<&'static str> {
         98 => "Vérification des fichiers de démarrage réseau",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EVALUATION_LINKS: [&str; 4] = [
+        "https://go.microsoft.com/fwlink/?linkid=2345733&clcid=0x40c&culture=fr-fr&country=fr",
+        "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US",
+        "https://software-static.download.prss.microsoft.com/dbazure/998969d5-f34g-4e03-ac9d-1f9786c66749/26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_fr-fr.iso",
+        "https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso",
+    ];
+    const WINDOWS11_LINK: &str = "https://software.download.prss.microsoft.com/dbazure/Win11_25H2_French_x64.iso?t=fixture";
+
+    fn import(kind: &str, source: &str, sha256: &str) -> Import {
+        Import {
+            kind: kind.into(),
+            source: source.into(),
+            sha256: sha256.into(),
+            profile: String::new(),
+            remote: true,
+            uploaded: false,
+            redhat_token: None,
+            proxmox_version: None,
+        }
+    }
+
+    #[test]
+    fn evaluation_center_links_need_no_published_digest() {
+        for link in EVALUATION_LINKS {
+            assert!(evaluation_link(link), "{link}");
+            assert!(import("windows-iso", link, "").valid(), "{link}");
+            assert!(import("windows-iso", link, &"a".repeat(64)).valid(), "{link}");
+            assert!(!import("windows-wim", link, "").valid(), "{link}");
+        }
+        assert!(!evaluation_link(WINDOWS11_LINK));
+        assert!(!import("windows-iso", WINDOWS11_LINK, "").valid());
+        assert!(import("windows-iso", WINDOWS11_LINK, &"a".repeat(64)).valid());
+    }
+
+    #[test]
+    fn server_evaluation_catalogue_offers_each_version_in_each_language() {
+        let mut links = std::collections::HashSet::new();
+        for version in ["2025", "2022"] {
+            for (language, _) in SERVER_EVALUATION_LANGUAGES {
+                let link = server_evaluation(version, language).unwrap_or_else(|| panic!("{version} {language}"));
+                assert!(link.starts_with("https://go.microsoft.com/fwlink/") && evaluation_link(link), "{link}");
+                assert!(import("windows-iso", link, "").valid(), "{link}");
+                if version == "2022" {
+                    assert!(link.contains(&format!("culture={language}&")), "{link}");
+                }
+                assert!(links.insert(link), "{link}");
+            }
+        }
+        assert_eq!(SERVER_EVALUATIONS.len(), links.len());
+        assert_eq!(server_evaluation("2019", "fr-fr"), None);
+        assert_eq!(server_evaluation("2025", "pt-br"), None);
+    }
+
+    #[test]
+    fn evaluation_downloads_are_shown_as_such_in_the_job() {
+        let job = |sha256: &str| WindowsJob::from_request(&import("windows-iso", EVALUATION_LINKS[0], sha256)).unwrap();
+        assert!(job("").source == WindowsSource::Evaluation && job("").source.remote());
+        assert!(job(&"a".repeat(64)).source == WindowsSource::Microsoft);
+    }
+
+    #[test]
+    fn unknown_evaluation_center_shapes_are_refused() {
+        for link in [
+            "https://go.microsoft.com/fwlink/?linkid=2345733&next=https://example.invalid/",
+            "https://go.microsoft.com/fwlink/?linkid=2345733&linkid=1",
+            "https://go.microsoft.com/fwlink/?clcid=0x40c",
+            "https://go.microsoft.com/fwlink/?linkid=abc",
+            "https://go.microsoft.com/other/?linkid=2345733",
+            "https://aka.ms/WinServ2025iso-frfr",
+            "https://software-static.download.prss.microsoft.com/sg/download/id/sub/Windows.iso",
+            "https://software-static.download.prss.microsoft.com/dbazure/id/Windows.iso.exe",
+            "https://example.invalid/fwlink/?linkid=2345733",
+            "http://go.microsoft.com/fwlink/?linkid=2345733",
+        ] {
+            assert!(!evaluation_link(link), "{link}");
+            assert!(!import("windows-iso", link, &"a".repeat(64)).valid(), "{link}");
+        }
+    }
 }

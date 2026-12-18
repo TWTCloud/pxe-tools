@@ -654,7 +654,7 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
 }
 
 fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, account: &Account) -> std::fmt::Result {
-    let remote = windows.source == media::WindowsSource::Microsoft;
+    let remote = windows.source.remote();
     let progress = job.progress_percent;
     let ready = windows.kind == "winpe" || (windows.kind == "windows-iso"
         && job.message.as_deref().is_some_and(|text| text.starts_with("Média Windows x64")));
@@ -663,7 +663,7 @@ fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, a
     }
     let transfer = match windows.source {
         media::WindowsSource::Computer => "Envoi du fichier",
-        media::WindowsSource::Microsoft => "Téléchargement de l’ISO",
+        media::WindowsSource::Microsoft | media::WindowsSource::Evaluation => "Téléchargement de l’ISO",
         media::WindowsSource::Server => "Lecture du fichier sur le serveur",
     };
     let iso = windows.kind == "windows-iso";
@@ -708,6 +708,7 @@ fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, a
             let action = match windows.source {
                 media::WindowsSource::Computer => "Choisir de nouveau le fichier",
                 media::WindowsSource::Microsoft => "Vérifier ou remplacer le lien",
+                media::WindowsSource::Evaluation => "Relancer le téléchargement",
                 media::WindowsSource::Server => "Vérifier le fichier sur le serveur",
             };
             write!(html, r#"<div class="form-actions"><a class="button" href="/settings/images/media?kind={}&amp;source={}">{action}</a></div>"#,
