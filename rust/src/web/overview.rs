@@ -5,7 +5,7 @@ use super::{
     activity,
     admin::escape,
     ui::{page_with_action, status_badge, ConsoleSection},
-    ErrorBox, Reply,
+    worker_status, ErrorBox, Reply,
 };
 use crate::{alpine, boot_networks, images, setting};
 use rusqlite::{Connection, OptionalExtension};
@@ -174,6 +174,9 @@ pub(super) fn show(
             )?;
         }
     }
+    if account.allows(Permission::JobsRead) {
+        worker_status::alert(db, crate::now(), &mut html)?;
+    }
     html.push_str(r#"<dl class="panel overview-summary" aria-label="État du parc">"#);
     let network_summary = if active && networks.is_some() {
         format!("{listening} sur {} en écoute", links.len())
@@ -298,13 +301,8 @@ pub(super) fn show(
         role,
     );
     if account.allows(Permission::JobsRead) {
-        row(
-            &mut html,
-            "Service de traitement",
-            "Tâches et téléchargements",
-            "neutral",
-            "État non confirmé",
-        );
+        let (tone, label, details) = worker_status::badge(db, crate::now())?;
+        row(&mut html, "Service de traitement", &details, tone, label);
     }
     html.push_str("</ul></section></div>");
     if let Some((_, boot_images)) = boot_images {

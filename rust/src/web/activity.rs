@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 pub(super) mod progress;
+mod steps;
 
 use super::{
+    access::{Account, Permission},
     admin::escape,
     bytes, plain,
     setup::redirect,
@@ -81,6 +83,7 @@ pub(super) enum View {
     Wipe(i64),
     DiskTest(i64),
     ForceComplete(i64),
+    CancelScheduled(i64),
     CancelInstallation(i64),
     Download(i64, Journal),
 }
@@ -171,6 +174,7 @@ impl View {
             ("wipes", "" | "log") => Some(Self::Wipe(id)),
             ("disktests", "" | "log" | "progress") => Some(Self::DiskTest(id)),
             ("actions", "force-complete") => Some(Self::ForceComplete(id)),
+            ("actions", "cancel") => Some(Self::CancelScheduled(id)),
             ("installations", "cancel") => Some(Self::CancelInstallation(id)),
             ("actions", "log/install") => Some(Self::Download(id, Journal::Install)),
             ("actions", "log/ansible") => Some(Self::Download(id, Journal::Ansible)),
@@ -180,7 +184,9 @@ impl View {
 
     pub(super) fn allows(&self, method: &Method) -> bool {
         match self {
-            Self::ForceComplete(_) | Self::CancelInstallation(_) => *method == Method::POST,
+            Self::ForceComplete(_) | Self::CancelScheduled(_) | Self::CancelInstallation(_) => {
+                *method == Method::POST
+            }
             _ => matches!(*method, Method::GET | Method::HEAD),
         }
     }
@@ -189,11 +195,12 @@ impl View {
         &self,
         db: &Connection,
         db_path: &Path,
-        path: &str,
-        query: &str,
+        (path, query): (&str, &str),
         number: u32,
         catalog: &Catalog,
+        account: &Account,
     ) -> Result<Reply, ErrorBox> {
+        let allows = |permission| account.allows(permission);
         match self {
             Self::List | Self::Fragment => {
                 let mut filter = Filter::parse(query);
@@ -214,14 +221,15 @@ impl View {
                 filter.machine = *id;
                 list(db, &filter, number, true)
             }
-            Self::Task(id) => task(db, *id, catalog, false),
+            Self::Task(id) => task(db, *id, catalog, false, &allows),
             Self::DeviceProgress(id) => progress::fragment(db, *id),
-            Self::Checklist(id) => task(db, *id, catalog, true),
+            Self::Checklist(id) => task(db, *id, catalog, true, &allows),
             Self::Legacy(id, kind, bound) => legacy_task(db, *id, kind, *bound),
             Self::Installation(id) => operation(db, *id, &Operation::Install, path.ends_with("/log")),
             Self::Wipe(id) => operation(db, *id, &Operation::Wipe, path.ends_with("/log")),
             Self::DiskTest(id) => operation(db, *id, &Operation::DiskTest, path.ends_with("/log") || path.ends_with("/progress")),
             Self::ForceComplete(id) => close(db_path, *id, false),
+            Self::CancelScheduled(id) => cancel(db_path, *id),
             Self::CancelInstallation(id) => close(db_path, *id, true),
             Self::Download(id, journal) => download(db, *id, journal),
         }
@@ -289,7 +297,7 @@ fn close(path: &Path, id: i64, installation: bool) -> Result<Reply, ErrorBox> {
         else {
             return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
         };
-        if crate::install::force_complete(&tx, id)? {
+        if !crate::install::cancel_scheduled(&tx, id)? && crate::install::force_complete(&tx, id)? {
             crate::pxe::log_event(
                 &tx,
                 machine,
@@ -305,6 +313,38 @@ fn close(path: &Path, id: i64, installation: bool) -> Result<Reply, ErrorBox> {
     };
     tx.commit()?;
     Ok(redirect(StatusCode::SEE_OTHER, target))
+}
+
+fn cancel(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(machine) = tx
+        .query_row("SELECT machine_id FROM actions WHERE id=?", [id], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?
+    else {
+        return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
+    };
+    if !crate::install::cancel_scheduled(&tx, id)? {
+        let mut reply = page(
+            ConsoleSection::Activity,
+            "Annulation impossible",
+            &format!(
+                r#"<section class="panel"><p class="profile-feedback profile-feedback--error" role="alert">Cette installation a déjà commencé ou n’est plus en attente. Rien n’a été annulé.</p><p><a href="/tasks/{id}">Voir le suivi</a></p></section>"#
+            ),
+        );
+        *reply.status_mut() = StatusCode::CONFLICT;
+        return Ok(reply);
+    }
+    tx.commit()?;
+    Ok(redirect(
+        StatusCode::SEE_OTHER,
+        format!("/admin/inventaire/{machine}#suivi"),
+    ))
 }
 
 fn download(db: &Connection, id: i64, journal: &Journal) -> Result<Reply, ErrorBox> {
@@ -636,40 +676,41 @@ fn list(db: &Connection, filter: &Filter, number: u32, fragment: bool) -> Result
     Ok(page(ConsoleSection::Activity, "Activité", &form))
 }
 
-fn task(db: &Connection, id: i64, catalog: &Catalog, fragment: bool) -> Result<Reply, ErrorBox> {
-    let Some((target, kind, state)) = db.query_row(
-        "SELECT COALESCE(m.hostname,m.mac),a.type,a.status FROM actions a JOIN machines m ON m.id=a.machine_id WHERE a.id=?",
-        [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+fn task(
+    db: &Connection,
+    id: i64,
+    catalog: &Catalog,
+    fragment: bool,
+    allows: &dyn Fn(Permission) -> bool,
+) -> Result<Reply, ErrorBox> {
+    let Some((machine, target, kind, state, ended)) = db.query_row(
+        "SELECT m.id,COALESCE(NULLIF(m.hostname,''),m.mac),a.type,a.status,a.ended_at FROM actions a JOIN machines m ON m.id=a.machine_id WHERE a.id=?",
+        [id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?)),
     ).optional()? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
     };
     let terminal = matches!(state.as_str(), "success" | "failed" | "cancelled");
     let terminal_attribute = if terminal { " data-live-terminal" } else { "" };
-    let mut output = format!(r#"<section id="checklist" class="panel" data-live-fragment="/tasks/{id}/checklist"{terminal_attribute}><p>"#);
+    let mut output = format!(r#"<section id="checklist" class="panel" data-live-fragment="/tasks/{id}/checklist"{terminal_attribute}><p><strong>"#);
+    escape(&mut output, entry_title("action", &kind));
+    write!(output, r#"</strong> · <a href="/admin/inventaire/{machine}">"#)?;
     escape(&mut output, &target);
-    output.push_str(" · ");
-    escape(&mut output, &kind);
-    output.push_str(" · ");
-    escape(&mut output, label(STATUSES, &state));
+    output.push_str("</a> ");
+    status_badge(&mut output, &state, status_label(&state));
     output.push_str("</p>");
-    if let Some(steps) = catalog.get(&kind) {
-        let mut checkpoints = db.prepare(
-            "SELECT DISTINCT checkpoint FROM machine_events WHERE action_id=?1 AND checkpoint IS NOT NULL",
+    let steps = catalog.get(&kind).map_or(&[][..], Vec::as_slice);
+    let progress = steps::Progress::read(db, id, steps, &state)?;
+    let ansible_failed = state == "failed"
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND install_status='success' AND ansible_status='failed')",
+            [id],
+            |row| row.get(0),
         )?;
-        let seen = checkpoints
-            .query_map([id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        output.push_str("<h2>Étapes</h2><ol>");
-        for step in steps {
-            output.push_str("<li>");
-            escape(&mut output, step.label());
-            if seen.iter().any(|code| step.has_code(code)) {
-                output.push_str(" · Reçue");
-            }
-            output.push_str("</li>");
-        }
-        output.push_str("</ol>");
+    progress.summary(&mut output, &kind, ended.as_deref(), ansible_failed);
+    if state == "failed" {
+        steps::retry(&mut output, machine, &kind, ansible_failed, allows)?;
     }
+    progress.render(&mut output)?;
     let (install, ansible): (bool, bool) = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND install_log NOT IN ('','0')),
                 EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND ansible_log NOT IN ('','0'))",
@@ -687,7 +728,9 @@ fn task(db: &Connection, id: i64, catalog: &Catalog, fragment: bool) -> Result<R
             )?;
         }
     }
-    if !terminal {
+    if crate::install::scheduled(db, machine)? == Some(id) {
+        write!(output, r#"<form method="post" action="/actions/{id}/cancel"><p>L’installation n’a pas commencé. Si vous l’annulez, l’appareil ne sera pas réinstallé au prochain démarrage PXE.</p><p><button class="button--quiet">Annuler l’installation programmée</button></p></form>"#)?;
+    } else if !terminal {
         write!(output, "<details><summary>Clôturer le suivi</summary><form method=\"post\" action=\"/actions/{id}/force-complete\"><p>Vérifiez que l’opération est terminée sur l’appareil avant de clôturer son suivi.</p><button>Confirmer la clôture</button></form></details>")?;
     }
     output.push_str("<h2>Événements</h2><ul>");
@@ -804,4 +847,81 @@ fn disk_progress(db: &Connection, id: i64, html: &mut String) -> Result<(), Erro
     }
     html.push_str("</ul>");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{database, html, DatabaseFile};
+
+    fn task_page(kind: &str, status: &str) -> String {
+        let db = database();
+        db.execute_batch(&format!(
+            "INSERT INTO machines(id,mac,hostname,status) VALUES(7,'02:00:00:00:00:07','srv-demo','configured');
+             INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'{kind}','{status}','jeton');"
+        ))
+        .unwrap();
+        html(task(&db, 3, &Catalog::default(), false, &|_| true).unwrap())
+    }
+
+    #[test]
+    fn a_waiting_installation_is_cancelled_and_a_running_one_is_closed() {
+        let waiting = task_page("install_only", "pending");
+        assert!(waiting.contains(r#"action="/actions/3/cancel""#));
+        assert!(!waiting.contains("Clôturer le suivi"));
+
+        let running = task_page("install_only", "running");
+        assert!(!running.contains(r#"action="/actions/3/cancel""#));
+        assert!(running.contains("Clôturer le suivi"));
+    }
+
+    #[test]
+    fn other_waiting_operations_keep_the_closing_form() {
+        let page = task_page("wipe_only", "pending");
+        assert!(page.contains("Clôturer le suivi"));
+        assert!(!page.contains("/cancel"));
+    }
+
+    const SCHEDULED: &str = "INSERT INTO machines(id,mac,hostname,status) VALUES(7,'02:00:00:00:00:07','srv-demo','configured');
+         INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'install_only','pending','jeton');";
+
+    fn states(file: &DatabaseFile) -> (String, String) {
+        file.open()
+            .query_row(
+                "SELECT m.status,a.status FROM machines m JOIN actions a ON a.machine_id=m.id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn the_cancel_route_accepts_only_posts() {
+        let route = View::for_route("/actions/3/cancel").unwrap();
+        assert!(matches!(route, View::CancelScheduled(3)));
+        assert!(route.allows(&Method::POST));
+        assert!(!route.allows(&Method::GET));
+    }
+
+    #[test]
+    fn cancelling_returns_to_the_device_then_explains_a_repeated_request() {
+        let file = DatabaseFile::new(SCHEDULED);
+
+        let reply = cancel(&file.0, 3).unwrap();
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+        assert_eq!(reply.headers()["location"], "/admin/inventaire/7#suivi");
+        assert_eq!(states(&file), ("discovered".into(), "cancelled".into()));
+
+        let reply = cancel(&file.0, 3).unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        assert!(html(reply).contains("Rien n’a été annulé"));
+        assert_eq!(cancel(&file.0, 99).unwrap().status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn closing_a_waiting_installation_also_releases_the_device() {
+        let file = DatabaseFile::new(SCHEDULED);
+        close(&file.0, 3, false).unwrap();
+        assert_eq!(states(&file), ("discovered".into(), "cancelled".into()));
+    }
 }

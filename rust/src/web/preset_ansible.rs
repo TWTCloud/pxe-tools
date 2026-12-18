@@ -152,18 +152,38 @@ pub(super) fn model(
     Ok(())
 }
 
-pub(super) fn deployment(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
+pub(super) fn deployment<'a>(
+    db: &Connection,
+    html: &mut String,
+    submitted: impl Fn(&str) -> &'a str,
+) -> Result<(), ErrorBox> {
     if setting(db, "ansible_enabled")? != "on" {
         return Ok(());
     }
-    html.push_str(r#"<details class="form-stack"><summary>Provisionnement Ansible de cette installation</summary>
+    let mode = submitted("ansible_mode");
+    let open = if mode.is_empty() { "" } else { " open" };
+    html.push_str(&format!(
+        r#"<details class="form-stack"{open}><summary>Provisionnement Ansible de cette installation</summary>
 <div class="field"><label for="debian-ansible-mode">Configuration</label>
-<select id="debian-ansible-mode" name="ansible_mode">
-<option value="">Utiliser le modèle</option>
-<option value="off">Installer sans Ansible</option>
-<option value="override">Choisir le playbook et les variables ci-dessous</option>
-</select></div>"#);
-    render_fields(html, &Choices::read(db)?, "", "")?;
+<select id="debian-ansible-mode" name="ansible_mode">"#
+    ));
+    for (value, label) in [
+        ("", "Utiliser le modèle"),
+        ("off", "Installer sans Ansible"),
+        ("override", "Choisir le playbook et les variables ci-dessous"),
+    ] {
+        let selected = if value == mode && !mode.is_empty() { " selected" } else { "" };
+        html.push_str(&format!(
+            "\n<option value=\"{value}\"{selected}>{label}</option>"
+        ));
+    }
+    html.push_str("\n</select></div>");
+    render_fields(
+        html,
+        &Choices::read(db)?,
+        submitted("ansible_role"),
+        submitted("ansible_extra_vars"),
+    )?;
     html.push_str("</details>");
     Ok(())
 }
