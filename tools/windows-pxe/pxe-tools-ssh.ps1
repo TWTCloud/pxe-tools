@@ -55,7 +55,9 @@ try {
     }
 
     $step = 'shell'
-    New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force | Out-Null
+    if (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\OpenSSH')) {
+        New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' | Out-Null
+    }
     New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -PropertyType String -Force `
         -Value (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') | Out-Null
 

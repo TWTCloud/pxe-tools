@@ -172,6 +172,8 @@ mod tests {
         assert!(script.contains("New-LocalUser -Name 'ansible'"));
         assert!(script.contains(&format!("'{PUBLIC_KEY}'")));
         assert!(script.contains("-RemoteAddress '192.0.2.1'"));
+        // On the registry provider, New-Item -Force recreates an existing key.
+        assert!(!script.contains("New-Item -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Force"));
         assert!(script.contains(&format!("ready '{READY}' '{}'", pin())));
         assert!(!script.contains('@'), "every placeholder is filled");
         assert!(!script.replace("\r\n", "").contains('\n'), "Windows line endings");
