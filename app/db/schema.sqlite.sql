@@ -242,6 +242,25 @@ CREATE TABLE IF NOT EXISTS user_identities (
 );
 CREATE INDEX IF NOT EXISTS user_identities_owner ON user_identities(user_id);
 
+-- Groupes transmis par le fournisseur à la dernière connexion de l'identité, tels
+-- quels. Les droits d'un compte géré par groupes en sont recalculés.
+CREATE TABLE IF NOT EXISTS identity_groups (
+    identity_id  INTEGER NOT NULL REFERENCES user_identities(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    PRIMARY KEY(identity_id, name)
+);
+
+-- Droits accordés aux membres d'un groupe d'un fournisseur. L'émetteur est noté
+-- sans barre oblique finale ; le nom se compare à l'identique.
+CREATE TABLE IF NOT EXISTS group_rights (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    issuer       TEXT NOT NULL,
+    name         TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 512),
+    is_admin     INTEGER NOT NULL DEFAULT 0 CHECK(is_admin IN (0, 1)),
+    permissions  INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(issuer, name)
+);
+
 -- Code remis à une personne refusée : un administrateur le saisit pour lier
 -- cette identité à un compte. Ni nom ni e-mail n'est conservé.
 CREATE TABLE IF NOT EXISTS identity_requests (

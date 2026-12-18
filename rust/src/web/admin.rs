@@ -452,7 +452,11 @@ impl Console {
             return reply;
         }
         let query = request.uri.query().unwrap_or_default();
-        let (identity, purpose) = match self.sign_in.finish(provider, &request.headers, query).await {
+        let oidc::Finished {
+            identity,
+            groups,
+            purpose,
+        } = match self.sign_in.finish(provider, &request.headers, query).await {
             Ok(finished) => finished,
             Err(reply) => return reply,
         };
@@ -461,12 +465,16 @@ impl Console {
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
+        let sign_in = self.sign_in.clone();
         let result = task::spawn_blocking(move || {
             let db_path = configured_database(&config)?;
             let mut db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
             match purpose {
                 Purpose::SignIn { next } => Some(match oidc::linked_account(&db, &identity).ok()? {
                     oidc::Linked::Active { username, hash, epoch } => {
+                        if let Some(groups) = &groups {
+                            super::groups::sync(&mut db, &identity, groups, &sign_in).ok()?;
+                        }
                         if !touch_login(&db, &username, &hash, epoch).ok()? {
                             return Some(oidc::failure(
                                 StatusCode::CONFLICT,
@@ -513,7 +521,12 @@ impl Console {
                         }
                         oidc::ProfileLink::LastBreakGlass => "last-break-glass",
                         oidc::ProfileLink::Done(oidc::Link::LinkedElsewhere) => "linked-elsewhere",
-                        oidc::ProfileLink::Done(_) => "linked",
+                        oidc::ProfileLink::Done(_) => {
+                            if let Some(groups) = &groups {
+                                super::groups::sync(&mut db, &identity, groups, &sign_in).ok()?;
+                            }
+                            "linked"
+                        }
                     };
                     let mut reply = ui::guest_continue(
                         "Mon profil",

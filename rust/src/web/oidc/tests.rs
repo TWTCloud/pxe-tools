@@ -153,8 +153,8 @@ impl Drop for FakeProvider {
     }
 }
 
-fn sign_in(issuer: &str, local_enabled: bool) -> SignIn {
-    let variables = HashMap::from([
+fn sign_in(issuer: &str, local_enabled: bool, groups: bool) -> SignIn {
+    let mut variables = HashMap::from([
         ("AUTH_OIDC_PROVIDERS", "test".to_owned()),
         ("AUTH_OIDC_TEST_ISSUER", issuer.to_owned()),
         ("AUTH_OIDC_TEST_CLIENT_ID", CLIENT_ID.to_owned()),
@@ -165,6 +165,9 @@ fn sign_in(issuer: &str, local_enabled: bool) -> SignIn {
         ("AUTH_OIDC_TEST_LABEL", "Fournisseur de test".to_owned()),
         ("AUTH_LOCAL_ENABLED", local_enabled.to_string()),
     ]);
+    if groups {
+        variables.insert("AUTH_OIDC_TEST_GROUPS_CLAIM", "groups".to_owned());
+    }
     SignIn::new(AuthSettings::from_vars(|name| variables.get(name).cloned()))
 }
 
@@ -176,6 +179,7 @@ struct Bench {
     provider: Option<FakeProvider>,
     issuer: String,
     local_enabled: bool,
+    groups: bool,
     database: DatabaseFile,
     root: PathBuf,
     config: PathBuf,
@@ -193,6 +197,19 @@ impl Bench {
         let provider = FakeProvider::start().await;
         let issuer = provider.issuer.clone();
         Self::with(Some(provider), issuer, true)
+    }
+
+    /// A provider set to pass on the `groups` claim.
+    async fn with_groups() -> Self {
+        let provider = FakeProvider::start().await;
+        let issuer = provider.issuer.clone();
+        let mut bench = Self::with(Some(provider), issuer, true);
+        bench.groups = true;
+        bench.console = Console::for_tests(
+            Sessions::at(bench.root.join("sessions")),
+            sign_in(&bench.issuer, true, true),
+        );
+        bench
     }
 
     /// A provider that no longer answers.
@@ -229,11 +246,15 @@ impl Bench {
             json!({"driver": "sqlite", "path": database.0}).to_string(),
         )
         .unwrap();
-        let console = Console::for_tests(Sessions::at(sessions), sign_in(&issuer, local_enabled));
+        let console = Console::for_tests(
+            Sessions::at(sessions),
+            sign_in(&issuer, local_enabled, false),
+        );
         Self {
             provider,
             issuer,
             local_enabled,
+            groups: false,
             database,
             root,
             config,
@@ -349,6 +370,46 @@ impl Bench {
         }
     }
 
+    /// A complete round trip for `subject`, with `groups` as its groups claim, left out when
+    /// it is `null`.
+    async fn sign_in_with_groups(&self, subject: &str, groups: Value) -> Reply {
+        let started = self.start().await;
+        let mut claims = self.provider().claims(subject, &started.nonce);
+        if !groups.is_null() {
+            claims["groups"] = groups;
+        }
+        self.provider().issue(&claims);
+        self.callback(Some(&started.cookie), &started.state).await
+    }
+
+    /// Whether `username` is an administrator, and its rights.
+    fn rights(&self, username: &str) -> (bool, i64) {
+        self.database
+            .open()
+            .query_row(
+                "SELECT is_admin,permissions FROM users WHERE username=?1",
+                [username],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    /// Comptes et droits, as `root` sees it.
+    fn accounts_page(&self) -> String {
+        let db = self.database.open();
+        let actor = access::account(&db, "root", false).unwrap().unwrap();
+        html(
+            access::users(
+                &db,
+                &self.database.0,
+                &actor,
+                None,
+                &sign_in(&self.issuer, self.local_enabled, self.groups),
+            )
+            .unwrap(),
+        )
+    }
+
     /// Submits the account form of Comptes et droits as `root`.
     fn manage_accounts(&self, form: &str) -> Reply {
         let db = self.database.open();
@@ -358,7 +419,7 @@ impl Bench {
             &self.database.0,
             &actor,
             Some(form.as_bytes()),
-            &sign_in(&self.issuer, self.local_enabled),
+            &sign_in(&self.issuer, self.local_enabled, self.groups),
         )
         .unwrap()
     }
@@ -760,4 +821,99 @@ fn link_codes_tolerate_how_people_copy_them() {
     );
     assert!(normalized_code("ABCD-EFGH-JKM").is_none());
     assert!(normalized_code("ABCD-EFGH-JKMU").is_none());
+}
+
+// Rights of `devices.read` and `devices.power`, as `users.permissions` stores them.
+const DEVICES_READ: i64 = 1;
+const POWER: i64 = 1 << 3;
+
+#[tokio::test]
+async fn group_rights_follow_the_groups_of_each_sign_in() {
+    let bench = Bench::with_groups().await;
+    for form in [
+        "action=group-create&provider=test&group=%2Fpxe%2Foperateurs&scope=devices.read",
+        "action=group-create&provider=test&group=%2Fpxe%2Fadmins&admin=1",
+    ] {
+        assert_eq!(bench.manage_accounts(form).status(), StatusCode::SEE_OTHER);
+    }
+    let signed_in = bench
+        .sign_in_with_groups("alice-sub", json!(["/pxe/operateurs", "/autre"]))
+        .await;
+    assert_eq!(bench.session_user(&signed_in).as_deref(), Some("alice"));
+    assert_eq!(bench.rights("alice"), (false, DEVICES_READ));
+
+    // Groups compare as exact strings.
+    bench.sign_in_with_groups("alice-sub", json!(["/PXE/operateurs"])).await;
+    assert_eq!(bench.rights("alice"), (false, 0));
+
+    bench.sign_in_with_groups("alice-sub", json!(["/pxe/admins"])).await;
+    assert_eq!(bench.rights("alice"), (true, 0));
+
+    // A provider that stops sending the claim takes every right that came from groups away.
+    let signed_in = bench.sign_in_with_groups("alice-sub", Value::Null).await;
+    assert_eq!(bench.session_user(&signed_in).as_deref(), Some("alice"));
+    assert_eq!(bench.rights("alice"), (false, 0));
+    assert_eq!(bench.rights("root"), (true, 0));
+}
+
+#[tokio::test]
+async fn changing_the_rights_of_a_group_applies_at_once() {
+    let bench = Bench::with_groups().await;
+    bench.manage_accounts("action=group-create&provider=test&group=%2Fpxe%2Foperateurs&scope=devices.read");
+    bench.sign_in_with_groups("alice-sub", json!(["/pxe/operateurs"])).await;
+    assert_eq!(bench.rights("alice"), (false, DEVICES_READ));
+    let page = bench.accounts_page();
+    assert!(page.contains("droits par groupes"));
+    assert!(page.contains("Groupes reçus de Fournisseur de test : <code>/pxe/operateurs</code>"));
+
+    let updated =
+        bench.manage_accounts("action=group-update&id=1&scope=devices.read&scope=devices.power");
+    assert_eq!(updated.status(), StatusCode::SEE_OTHER);
+    assert_eq!(bench.rights("alice"), (false, DEVICES_READ | POWER));
+
+    // The account form cannot change the rights of an account managed by groups.
+    let form = bench.manage_accounts("action=update&id=2&enabled=1&admin=1");
+    assert_eq!(form.status(), StatusCode::SEE_OTHER);
+    assert_eq!(bench.rights("alice"), (false, DEVICES_READ | POWER));
+
+    let deleted = bench.manage_accounts("action=group-update&id=1&delete=1");
+    assert_eq!(deleted.status(), StatusCode::SEE_OTHER);
+    assert_eq!(bench.rights("alice"), (false, 0));
+    assert_eq!(bench.rights("root"), (true, 0));
+    assert_eq!(bench.rights("dave"), (false, 0));
+}
+
+#[tokio::test]
+async fn linking_from_the_profile_hands_the_rights_to_the_groups() {
+    let bench = Bench::with_groups().await;
+    bench.manage_accounts("action=update&id=3&enabled=1&scope=presets.read");
+    bench.manage_accounts("action=group-create&provider=test&group=%2Fpxe%2Foperateurs&scope=devices.read");
+    let token = cookie(&bench.password("dave").await, SESSION_COOKIE).unwrap();
+    let started = bench.started(bench.link(&token, PASSWORD).await);
+    let mut claims = bench.provider().claims("dave-sub", &started.nonce);
+    claims["groups"] = json!(["/pxe/operateurs"]);
+    bench.provider().issue(&claims);
+    let linked = bench.callback(Some(&started.cookie), &started.state).await;
+    assert!(html(linked).contains("identity=linked"));
+    assert_eq!(bench.rights("dave"), (false, DEVICES_READ));
+}
+
+#[tokio::test]
+async fn unreadable_groups_refuse_the_sign_in() {
+    let bench = Bench::with_groups().await;
+    let refused = bench.sign_in_with_groups("alice-sub", json!("/pxe/admins")).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(cookie(&refused, SESSION_COOKIE), None);
+}
+
+#[tokio::test]
+async fn without_the_groups_setting_rights_stay_in_the_account_form() {
+    let bench = Bench::new().await;
+    bench.manage_accounts("action=update&id=2&enabled=1&scope=devices.read");
+    bench.sign_in_with_groups("alice-sub", json!(["/pxe/admins"])).await;
+    assert_eq!(bench.rights("alice"), (false, DEVICES_READ));
+    let refused =
+        bench.manage_accounts("action=group-create&provider=test&group=%2Fpxe%2Fadmins&admin=1");
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!bench.accounts_page().contains("Groupes des fournisseurs"));
 }
