@@ -196,7 +196,7 @@ fn retry(db_path: &Path, id: i64) -> Result<Reply, ErrorBox> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     db.execute(
-        "UPDATE init_jobs SET status='pending', started_at=NULL, ended_at=NULL,
+        "UPDATE init_jobs SET status='pending', created_at=CURRENT_TIMESTAMP, started_at=NULL, ended_at=NULL,
            updated_at=NULL, progress_percent=0, message=NULL,
            log=CASE WHEN job_type LIKE 'image:delete:%' THEN log ELSE '' END
          WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4)
@@ -466,6 +466,7 @@ fn list(
         )?;
     }
     html.push_str("</nav>");
+    super::worker_status::alert(db, crate::now(), &mut html)?;
     if list.is_empty() {
         let text = if filter.is_empty() {
             "Aucune tâche enregistrée."
@@ -511,6 +512,8 @@ fn list(
             html,
             r#"<section class="job-detail-pane" aria-label="Détail de la tâche"><a class="job-list-back" href="/jobs{query}">Retour à la liste</a>"#
         )?;
+        // The list and its alert are hidden next to an open task on a narrow screen.
+        super::worker_status::alert(db, crate::now(), &mut html)?;
         task_detail(&mut html, &job, &log, account)?;
         detail_links(&mut html, &job, &query, account)?;
         html.push_str("</section>");

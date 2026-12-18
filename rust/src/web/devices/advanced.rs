@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{escape, page, record_plan, redirect, Device, ErrorBox, Reply};
+use super::{escape, page, readiness, record_plan, redirect, Device, ErrorBox, Reply};
 use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
 use hyper::StatusCode;
@@ -48,20 +48,34 @@ pub(super) fn form(
     can_ansible: bool,
 ) -> Result<Reply, ErrorBox> {
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(rejected(StatusCode::CONFLICT, "Inventaire PXE requis"));
+        return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
-    let mut html = format!(
+    let mut blockers = readiness::device(db, id, device, None)?;
+    let mut images = String::new();
+    super::image_options(db, &mut images, arch)?;
+    if images.is_empty() {
+        blockers.push(readiness::debian_image(arch));
+    }
+    let mut models = String::new();
+    super::debian_model_options(db, &mut models, MODELS)?;
+    if models.is_empty() {
+        blockers.push(readiness::debian_model(false));
+    }
+    let mut html = String::new();
+    readiness::notice(&mut html, &blockers)?;
+    write!(
+        html,
         r#"<form class="panel form-stack panel--form" method="post" action="/admin/inventaire/{id}/install-preview">
 <div class="field"><label for="review-hostname">Nom d’hôte</label><input id="review-hostname" name="hostname" required maxlength="63" value=""#
-    );
+    )?;
     escape(&mut html, &device.hostname);
     html.push_str(
         r#""></div>
 <div class="field"><label for="review-image">Image Debian</label><select id="review-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#,
     );
-    super::image_options(db, &mut html, arch)?;
+    html.push_str(&images);
     html.push_str(r#"</select></div><div class="field"><label for="review-preset">Modèle Debian</label><select id="review-preset" name="preset" data-deploy-preset required><option value="">Sélectionner</option>"#);
-    super::debian_model_options(db, &mut html, MODELS)?;
+    html.push_str(&models);
     html.push_str("</select></div>");
     super::image_recovery(&mut html, "debian")?;
     html.push_str(r#"<div class="field"><label for="review-disk">Disque pour le LVM guidé</label>
@@ -75,9 +89,13 @@ pub(super) fn form(
     }
     html.push_str("</select><small>Sélectionnez un disque pour un modèle en LVM guidé. Une recette personnalisée fixe ses propres disques.</small></div>");
     if can_ansible {
-        preset_ansible::deployment(db, &mut html)?;
+        preset_ansible::deployment(db, &mut html, |_| "")?;
     }
-    html.push_str("<button>Vérifier l’installation</button></form>");
+    write!(
+        html,
+        "<button{}>Vérifier l’installation</button></form>",
+        readiness::disabled(&blockers)
+    )?;
     Ok(page(
         ConsoleSection::Devices,
         "Installation Debian avancée",
@@ -119,14 +137,12 @@ pub(super) fn submit(
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(rejected(StatusCode::NOT_FOUND, "Appareil introuvable"));
     };
-    if !super::schedule_allowed(&tx, id, &device, None)? {
-        return Ok(rejected(
-            StatusCode::CONFLICT,
-            "L’appareil ou le serveur PXE est occupé ou indisponible",
-        ));
+    let blockers = readiness::device(&tx, id, &device, None)?;
+    if !blockers.is_empty() {
+        return Ok(readiness::refused(id, &blockers)?);
     }
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(rejected(StatusCode::CONFLICT, "Inventaire PXE requis"));
+        return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
     let Some((series, version)) = super::image_version(&tx, selection.image, arch)? else {
         return super::missing_image("debian", "L’image sélectionnée n’est plus disponible pour cet appareil.");
@@ -235,7 +251,7 @@ pub(super) fn submit(
                 &mut html,
                 snapshot["admin_user_login"].as_str().unwrap_or_default(),
             );
-            html.push_str("</dd></dl></section><h2>Disques à partitionner</h2><p>Le prochain démarrage PXE repartitionnera les disques vérifiés.</p><ul>");
+            html.push_str("</dd></dl></section><h2>Disques cibles</h2><p>Toutes les données de ces disques seront effacées au prochain démarrage PXE.</p><ul>");
             for (disk, serial, capacity) in review {
                 html.push_str("<li>");
                 escape(&mut html, &disk);
@@ -280,11 +296,11 @@ pub(super) fn submit(
             let image = selection.image;
             write!(
                 html,
-                r#"<form method="post" action="/admin/inventaire/{id}/install/advanced">
+                r#"<form class="form-stack" method="post" action="/admin/inventaire/{id}/install/advanced">
 <input type="hidden" name="preset" value="{preset}"><input type="hidden" name="image" value="{image}">
-<input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">
-<p><label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement des disques indiqués</label></p>"#
+<input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">"#
             )?;
+            super::erasure_consent(&mut html, &device, "des disques indiqués", &super::Draft::default());
             if selection.replace_image == "yes" {
                 html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);
             }
@@ -297,7 +313,10 @@ pub(super) fn submit(
             if !wipe.is_empty() {
                 html.push_str(r#"<p><label>Saisissez EFFACER pour confirmer le pré-effacement <input name="erase" autocomplete="off" required></label></p>"#);
             }
-            html.push_str("<button>Programmer l’installation</button></form>");
+            write!(
+                html,
+                r#"<div class="form-actions"><button class="button--danger">Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#
+            )?;
             Ok(page(
                 ConsoleSection::Devices,
                 "Vérifier la partition Debian",

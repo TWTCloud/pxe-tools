@@ -3,10 +3,21 @@
 mod advanced;
 pub(super) mod approved_sources;
 pub(super) mod bulk;
+#[cfg(test)]
+mod cancel_tests;
 mod diagnostics;
 mod disk_history;
 mod inventory;
+mod readiness;
+mod refusal;
+#[cfg(test)]
+mod refusal_tests;
+#[cfg(test)]
+mod install_tests;
+#[cfg(test)]
+mod readiness_tests;
 pub(super) mod linux;
+pub(super) mod systems;
 pub(super) mod windows;
 mod removal;
 mod wipe;
@@ -26,6 +37,7 @@ use super::{
     ErrorBox, Reply,
 };
 use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
+use refusal::{Draft, Refusal};
 use hyper::StatusCode;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -166,6 +178,10 @@ impl DeviceRoute {
         }
     }
 
+    pub(super) fn lists_systems(&self) -> bool {
+        matches!(self.section, Section::DeployChoice)
+    }
+
     pub(super) fn form_limit(&self, method: &hyper::Method) -> Option<usize> {
         match (&self.section, method) {
             (Section::Diagnostics(diagnostics::Route::Start), &hyper::Method::POST) => Some(24 * 1024),
@@ -195,6 +211,7 @@ impl DeviceRoute {
         method: &hyper::Method,
         form: Option<&[u8]>,
         account: &Account,
+        library: Option<&systems::Library>,
     ) -> Result<Reply, ErrorBox> {
         let can_ansible = account.allows(Permission::Ansible);
         if let Some(form) = form {
@@ -208,7 +225,8 @@ impl DeviceRoute {
                 Section::RemoveReservation => Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Demande invalide\n")),
                 Section::Wipe => wipe::submit(path, self.id, form, username),
                 Section::Diagnostics(route) => {
-                    diagnostics::submit(route, path, self.id, form, username)
+                    let destructive = account.allows(Permission::Wipe);
+                    diagnostics::submit(route, path, self.id, form, username, destructive)
                 }
                 Section::Advanced(route) => advanced::submit(route, path, self.id, form, username, can_ansible),
                 Section::Command(operation) => operation.run(path, self.id, form),
@@ -242,18 +260,13 @@ impl DeviceRoute {
             });
         };
         match self.section {
-            Section::DeployChoice => {
-                let base = format!("/admin/inventaire/{}", self.id);
-                let uefi = linux::supports(&device);
-                let mut html = format!(r#"<nav class="page-links"><a href="{base}">Retour à la fiche</a></nav><p>Cible · "#);
-                escape(&mut html, if device.hostname.is_empty() { &device.mac } else { &device.hostname });
-                html.push_str("</p>");
-                html.push_str(&super::presets::system_choices(&base, uefi, uefi && device.arch.as_deref() == Some("amd64"))?);
-                Ok(page(ConsoleSection::Devices, "Programmer une installation", &html))
-            }
+            Section::DeployChoice => match library {
+                Some(library) => systems::choose(db, self.id, &device, library),
+                None => Err("The image folders are required to list the systems".into()),
+            },
             Section::Install => install_form(db, self.id, &device, can_ansible),
             Section::Wipe => wipe::form(&device, self.id),
-            Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe)),
+            Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
             Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible),
             Section::Detail => detail(db, self.id, &device, account),
             Section::Live => {
@@ -300,6 +313,14 @@ impl Device {
                     .and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default(),
             }),
         ).optional()
+    }
+
+    fn name(&self) -> &str {
+        if self.hostname.is_empty() {
+            &self.mac
+        } else {
+            &self.hostname
+        }
     }
 
     fn disks(&self) -> impl Iterator<Item = (String, String, Value)> {
@@ -507,15 +528,61 @@ fn confirmation(
 }
 
 fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) -> Result<Reply, ErrorBox> {
+    install_form_with(db, id, device, can_ansible, &Draft::default())
+}
+
+fn install_form_with(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+    can_ansible: bool,
+    draft: &Draft,
+) -> Result<Reply, ErrorBox> {
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(plain(StatusCode::CONFLICT, "Inventaire PXE requis\n"));
+        return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
+    let diagnostic = if device.status == "testing" {
+        active_diagnostic(db, id)?.map(|(test, action, _)| (test, action))
+    } else {
+        None
+    };
+    let mut blockers = readiness::device(db, id, device, diagnostic)?;
+    if device.disks().next().is_none() {
+        blockers.push(readiness::disk(id));
+    }
+    let mut images = String::new();
+    image_options(db, &mut images, arch)?;
+    draft.select(&mut images, "image");
+    if images.is_empty() {
+        blockers.push(readiness::debian_image(arch));
+    }
+    let mut models = String::new();
+    debian_model_options(db, &mut models, GUIDED)?;
+    draft.select(&mut models, "preset");
+    if models.is_empty() {
+        blockers.push(readiness::debian_model(true));
+    }
     let mut output = format!(
-        r#"<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install">
-<div class="field"><label for="install-hostname">Nom d’hôte</label><input id="install-hostname" name="hostname" maxlength="63" required value=""#
+        r#"<nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a></nav>"#
     );
-    escape(&mut output, &device.hostname);
-    output.push_str(r#""></div><div class="field"><label for="install-disk">Disque vérifié</label><select id="install-disk" name="disk" required><option value="">Sélectionner</option>"#);
+    readiness::notice(&mut output, &blockers)?;
+    draft.notice(&mut output);
+    write!(
+        output,
+        r#"
+<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install">
+<div class="field"><label for="install-hostname">Nom d’hôte</label><input id="install-hostname" name="hostname" maxlength="63" autocapitalize="none" spellcheck="false"{} required value=""#,
+        draft.attributes("hostname", "install-hostname-help")
+    )?;
+    escape(&mut output, draft.value("hostname", &device.hostname));
+    output.push_str(r#"">"#);
+    draft.problem(&mut output, "hostname");
+    write!(
+        output,
+        r#"<small id="install-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small></div>
+<div class="field"><label for="install-disk">Disque cible</label><select id="install-disk" name="disk" data-erase-disk{} required><option value="">Sélectionner</option>"#,
+        draft.attributes("disk", "install-disk-help")
+    )?;
     for (path, serial, _) in device.disks() {
         output.push_str("<option value=\"");
         escape(&mut output, &format!("{path}:{serial}"));
@@ -523,50 +590,104 @@ fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) ->
         escape(&mut output, &device.disk_label(&path, &serial));
         output.push_str("</option>");
     }
-    output.push_str(r#"</select></div><div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image required><option value="">Sélectionner</option>"#);
-    image_options(db, &mut output, arch)?;
-    output.push_str(r#"</select></div><div class="field"><label for="install-preset">Modèle Debian</label><select id="install-preset" name="preset" data-deploy-preset required><option value="">Sélectionner</option>"#);
-    debian_model_options(db, &mut output, GUIDED)?;
-    output.push_str(r#"</select><small><a href="/presets">Gérer les modèles</a></small></div>"#);
+    draft.select(&mut output, "disk");
+    output.push_str("</select>");
+    draft.problem(&mut output, "disk");
+    write!(
+        output,
+        r#"<small id="install-disk-help">Le disque est reconnu par son numéro de série ou son identifiant matériel, relevé pendant l’inventaire.</small></div>
+<div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image{} required><option value="">Sélectionner</option>{images}</select>"#,
+        draft.attributes("image", "")
+    )?;
+    draft.problem(&mut output, "image");
+    write!(
+        output,
+        r#"</div>
+<div class="field"><label for="install-preset">Modèle Debian</label><select id="install-preset" name="preset" data-deploy-preset{} required><option value="">Sélectionner</option>{models}</select>"#,
+        draft.attributes("preset", "")
+    )?;
+    draft.problem(&mut output, "preset");
+    output.push_str(r#"<small><a href="/presets">Gérer les modèles</a></small></div>"#);
     image_recovery(&mut output, "debian")?;
-    output.push_str(r#"<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"><option value="">Utiliser le modèle</option><option value="dhcp">DHCP automatique</option><option value="static">IPv4 fixe dans Debian</option>"#);
     let reservations = dhcp_server::configured(db)?.is_some();
+    let mut modes = String::from(r#"<option value="">Utiliser le modèle</option><option value="dhcp">DHCP automatique</option><option value="static">IPv4 fixe dans Debian</option>"#);
     if reservations {
-        output.push_str(r#"<option value="reservation">Réservation DHCP par PXE Tools</option>"#);
+        modes.push_str(r#"<option value="reservation">Réservation DHCP par PXE Tools</option>"#);
     }
-    output.push_str("</select></div>");
+    draft.select(&mut modes, "network_mode");
+    write!(
+        output,
+        r#"<div class="field"><label for="install-network">Réseau de l’appareil</label><select id="install-network" name="network_mode"{}>{modes}</select>"#,
+        draft.attributes("network_mode", "")
+    )?;
+    draft.problem(&mut output, "network_mode");
+    output.push_str("</div>");
     if reservations {
-        output.push_str(r#"<div class="field install-dhcp-reservation"><label for="install-reserved-ip">Adresse IPv4 à réserver</label><input id="install-reserved-ip" name="reserved_ip" maxlength="15" autocomplete="off" spellcheck="false" aria-describedby="install-reservation-help" value=""#);
-        if let Some(address) = dhcp_server::reserved_address(db, id)? {
-            write!(output, "{address}")?;
-        }
-        output.push_str(r#""><small id="install-reservation-help">Choisissez une adresse libre du réseau, hors de la plage dynamique. Champ vide, PXE Tools reprend l’adresse IPv4 du modèle. Debian utilise DHCP sur la MAC de cet appareil.</small></div>"#);
+        let reserved = dhcp_server::reserved_address(db, id)?.map(|address| address.to_string());
+        write!(
+            output,
+            r#"<div class="field install-dhcp-reservation"><label for="install-reserved-ip">Adresse IPv4 à réserver</label><input id="install-reserved-ip" name="reserved_ip" maxlength="15" autocomplete="off" spellcheck="false"{} value=""#,
+            draft.attributes("reserved_ip", "install-reservation-help")
+        )?;
+        escape(
+            &mut output,
+            draft.value("reserved_ip", reserved.as_deref().unwrap_or_default()),
+        );
+        output.push_str(r#"">"#);
+        draft.problem(&mut output, "reserved_ip");
+        output.push_str(r#"<small id="install-reservation-help">Choisissez une adresse libre du réseau, hors de la plage dynamique. Champ vide, PXE Tools reprend l’adresse IPv4 du modèle. Debian utilise DHCP sur la MAC de cet appareil.</small></div>"#);
     }
-    output.push_str(r#"
-<details><summary>Paramètres IPv4 statiques</summary>
-<p><label>Adresse IPv4 <input name="static_ip"></label></p>
-<p><label>Préfixe réseau <input name="static_cidr" type="number" min="1" max="32" value="24"></label></p>
-<p><label>Passerelle IPv4 <input name="static_gateway"></label></p>
-<p><label>DNS IPv4 <input name="static_dns" value=""#);
-    let defaults = crate::migrations::dns_list(&Value::String(setting(db, "default_dns")?));
-    escape(&mut output, &defaults.join(" "));
-    output.push_str(r#""></label></p></details>"#);
+    let open = if draft.value("network_mode", "") == "static" { " open" } else { "" };
+    write!(output, r#"
+<details{open}><summary>Paramètres IPv4 statiques</summary>"#)?;
+    let servers = crate::migrations::dns_list(&Value::String(setting(db, "default_dns")?)).join(" ");
+    for (field, label, kind, default) in [
+        ("static_ip", "Adresse IPv4", "", ""),
+        ("static_cidr", "Préfixe réseau", r#" type="number" min="1" max="32""#, "24"),
+        ("static_gateway", "Passerelle IPv4", "", ""),
+        ("static_dns", "DNS IPv4", "", servers.as_str()),
+    ] {
+        write!(output, r#"
+<p><label>{label} <input name="{field}" value=""#)?;
+        escape(&mut output, draft.value(field, default));
+        write!(output, r#""{kind}{}></label>"#, draft.attributes(field, ""))?;
+        draft.problem(&mut output, field);
+        output.push_str("</p>");
+    }
+    output.push_str("</details>");
     if can_ansible {
-        preset_ansible::deployment(db, &mut output)?;
+        preset_ansible::deployment(db, &mut output, |field| draft.value(field, ""))?;
     }
     if device.status == "testing" {
         output.push_str(r#"<label class="check-label"><input type="checkbox" name="after_diagnostic" value="yes" required> Attendre la qualification du disque avant d’autoriser le prochain démarrage PXE</label>"#);
     }
-    output.push_str(r#"<label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE</label><div class="form-actions"><button>Programmer l’installation</button></div></form>"#);
+    erasure_consent(&mut output, device, "du disque cible", draft);
     write!(
         output,
-        r#"<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#
+        r#"<div class="form-actions"><button class="button--danger"{}>Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>
+<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#,
+        readiness::disabled(&blockers)
     )?;
-    Ok(page(
+    let mut reply = page(
         ConsoleSection::Devices,
         "Installation Debian guidée",
         &output,
-    ))
+    );
+    *reply.status_mut() = draft.status();
+    Ok(reply)
+}
+
+// Installing always replaces the partition table, so the consent states the loss, not the method.
+fn erasure_consent(html: &mut String, device: &Device, target: &str, draft: &Draft) {
+    html.push_str(r#"<div class="field"><label class="check-label"><input type="checkbox" name="confirm" value="yes""#);
+    html.push_str(&draft.attributes("confirm", ""));
+    html.push_str(r#" required><span>Toutes les données <span data-erase-target>"#);
+    html.push_str(target);
+    html.push_str("</span> sur <strong>");
+    escape(html, device.name());
+    html.push_str("</strong> seront effacées au prochain démarrage PXE</span></label>");
+    draft.problem(html, "confirm");
+    html.push_str("</div>");
 }
 
 #[derive(serde::Deserialize)]
@@ -597,36 +718,36 @@ struct Selection {
 }
 
 impl Selection {
-    fn network(&self, db: &Connection) -> rusqlite::Result<Option<Value>> {
+    fn network(&self, db: &Connection) -> rusqlite::Result<Result<Value, Refusal>> {
         if matches!(self.network_mode.as_str(), "" | "dhcp" | "reservation") {
-            return Ok(Some(json!({"network_mode":"dhcp"})));
+            return Ok(Ok(json!({"network_mode":"dhcp"})));
         }
         if self.network_mode != "static" {
-            return Ok(None);
+            return Ok(Err(Refusal::invalid("network_mode", "Choisissez un mode réseau de la liste.")));
         }
         let Ok(address) = self.static_ip.trim().parse::<Ipv4Addr>() else {
-            return Ok(None);
+            return Ok(Err(Refusal::invalid("static_ip", "Indiquez une adresse IPv4, par exemple 192.0.2.80.")));
         };
         let Ok(cidr @ 1..=32) = self.static_cidr.trim().parse::<u8>() else {
-            return Ok(None);
+            return Ok(Err(Refusal::invalid("static_cidr", "Indiquez un préfixe réseau entre 1 et 32.")));
         };
         let gateway = match self.static_gateway.trim() {
             "" => None,
             raw => {
                 let Ok(gateway) = raw.parse::<Ipv4Addr>() else {
-                    return Ok(None);
+                    return Ok(Err(Refusal::invalid("static_gateway", "Indiquez une passerelle IPv4 ou laissez le champ vide.")));
                 };
                 Some(gateway)
             }
         };
         let dns = crate::migrations::dns_list(&Value::String(self.static_dns.clone()));
         if dns.iter().any(|value| value.parse::<Ipv4Addr>().is_err()) {
-            return Ok(None);
+            return Ok(Err(Refusal::invalid("static_dns", "Indiquez des adresses IPv4 séparées par un espace.")));
         }
         if !static_pxe_address(db, address, cidr, gateway)? {
-            return Ok(None);
+            return Ok(Err(Refusal::invalid("static_ip", "Cette adresse ne convient pas au réseau PXE. Choisissez une adresse du sous-réseau PXE, différente de celle du serveur, et une passerelle du même réseau.")));
         }
-        Ok(Some(
+        Ok(Ok(
             json!({"network_mode":"static", "static_ip":address, "static_cidr":cidr,
             "static_gateway":gateway,"static_dns":dns}),
         ))
@@ -687,64 +808,96 @@ fn selection(form: &[u8]) -> Option<Selection> {
 }
 
 fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool) -> Result<Reply, ErrorBox> {
-    let Some(selection) = selection(form) else {
-        return Ok(plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Sélection incomplète\n",
-        ));
-    };
-    let hostname = selection.hostname.trim().to_ascii_lowercase();
-    if selection.confirm != "yes"
-        || !matches!(selection.after_diagnostic.as_str(), "" | "yes")
-        || !valid_hostname(&hostname)
-    {
-        return Ok(plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Nom ou confirmation invalide\n",
-        ));
-    }
-
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
     };
+    match plan_installation(&tx, id, &device, form, username, can_ansible)? {
+        Ok(action) => {
+            tx.commit()?;
+            Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
+        }
+        Err(refusal) => {
+            drop(tx);
+            install_form_with(&db, id, &device, can_ansible, &Draft::new(form, refusal))
+        }
+    }
+}
+
+fn unreadable(form: &[u8]) -> Refusal {
+    let draft: std::collections::HashMap<_, _> = form_urlencoded::parse(form).collect();
+    for (field, message) in [
+        ("hostname", "Indiquez le nom d’hôte."),
+        ("disk", "Choisissez le disque cible."),
+        ("image", "Choisissez une image Debian."),
+        ("preset", "Choisissez un modèle Debian."),
+        ("confirm", CONSENT),
+    ] {
+        let value = draft.get(field).map(|value| value.trim()).unwrap_or_default();
+        let number = matches!(field, "image" | "preset");
+        if value.is_empty() || number && !value.parse::<i64>().is_ok_and(|id| id > 0) {
+            return Refusal::invalid(field, message);
+        }
+    }
+    Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez votre saisie.")
+}
+
+const CONSENT: &str = "Cochez la case pour confirmer l’effacement des données.";
+
+fn plan_installation(
+    tx: &Transaction<'_>,
+    id: i64,
+    device: &Device,
+    form: &[u8],
+    username: &str,
+    can_ansible: bool,
+) -> Result<Result<i64, Refusal>, ErrorBox> {
+    let Some(selection) = selection(form) else {
+        return Ok(Err(unreadable(form)));
+    };
+    let hostname = selection.hostname.trim().to_ascii_lowercase();
+    if !valid_hostname(&hostname) {
+        return Ok(Err(Refusal::invalid("hostname", "Utilisez uniquement des lettres sans accent, des chiffres et des tirets, 63 caractères au plus. Le nom ne peut pas commencer ni finir par un tiret.")));
+    }
+    if selection.disk.is_empty() || !matches!(selection.after_diagnostic.as_str(), "" | "yes") {
+        return Ok(Err(unreadable(form)));
+    }
+    if selection.confirm != "yes" {
+        return Ok(Err(Refusal::invalid("confirm", CONSENT)));
+    }
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(plain(StatusCode::CONFLICT, "Inventaire PXE requis\n"));
+        return Ok(Err(Refusal::conflict("", "")));
     };
     let Some((disk, serial, proof)) = device
         .disks()
         .find(|(path, serial, _)| selection.disk == format!("{path}:{serial}"))
     else {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Le disque sélectionné ne correspond plus à l’inventaire\n",
-        ));
+        return Ok(Err(Refusal::conflict("disk", "Ce disque ne correspond plus à l’inventaire. Choisissez à nouveau le disque cible.")));
     };
     let diagnostic = if selection.after_diagnostic == "yes" && device.status == "testing" {
-        active_disk_diagnostic(&tx, id, &disk, &serial, &proof)?
+        active_disk_diagnostic(tx, id, &disk, &serial, &proof)?
     } else {
         None
     };
-    if (selection.after_diagnostic == "yes" && diagnostic.is_none())
-        || !schedule_allowed(&tx, id, &device, diagnostic)?
-    {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Appareil ou PXE indisponible, ou le disque sélectionné n’est pas couvert par le diagnostic actif\n",
-        ));
+    if selection.after_diagnostic == "yes" && device.status == "testing" && diagnostic.is_none() {
+        return Ok(Err(Refusal::conflict("disk", "Le diagnostic en cours ne couvre pas ce disque. Choisissez un disque testé ou attendez la fin du diagnostic.")));
     }
-    let Some((series, version)) = image_version(&tx, selection.image, arch)? else {
-        return missing_image("debian", "L’image sélectionnée n’est plus disponible pour cet appareil.");
+    if !schedule_allowed(tx, id, device, diagnostic)? {
+        // The form explains every blocker by itself.
+        return Ok(Err(Refusal::conflict("", "")));
+    }
+    let Some((series, version)) = image_version(tx, selection.image, arch)? else {
+        return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
     };
-    if !debian_model_matches(&tx, selection.preset, GUIDED, &series, &version, arch, selection.replace_image == "yes")? {
-        return missing_image("debian", "Le modèle ne correspond pas à cette image. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible.");
+    if !debian_model_matches(tx, selection.preset, GUIDED, &series, &version, arch, selection.replace_image == "yes")? {
+        return Ok(Err(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible.")));
     }
-    let Some(mut snapshot) = crate::migrations::snapshot_for_preset(&tx, selection.preset)? else {
-        return Ok(plain(StatusCode::CONFLICT, "Modèle incompatible ou indisponible\n"));
+    let Some(mut snapshot) = crate::migrations::snapshot_for_preset(tx, selection.preset)? else {
+        return Ok(Err(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle.")));
     };
     if !valid_install_account(&snapshot) {
-        return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Compte d’installation du modèle invalide\n"));
+        return Ok(Err(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre.")));
     }
     let role = snapshot["ansible_role"].as_str();
     let role = role
@@ -752,20 +905,15 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
         .map(str::trim)
         .filter(|role| !role.is_empty());
     if role.is_some_and(|role| !valid_playbook(role)) {
-        return Ok(plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Playbook Ansible du modèle invalide\n",
-        ));
+        return Ok(Err(Refusal::invalid("preset", "Le playbook Ansible de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre.")));
     }
-    let Some(Value::Object(network)) = selection.network(&tx)? else {
-        return Ok(plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Adresse, préfixe ou DNS IPv4 invalides pour le réseau PXE\n",
-        ));
+    let network = match selection.network(tx)? {
+        Ok(network) => network,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let reservation = if selection.network_mode == "reservation" {
-        let Some((link, dhcp)) = dhcp_server::configured(&tx)? else {
-            return Ok(plain(StatusCode::CONFLICT, "Activez le serveur DHCP de PXE Tools avant de créer une réservation.\n"));
+        let Some((link, dhcp)) = dhcp_server::configured(tx)? else {
+            return Ok(Err(Refusal::conflict("network_mode", "Activez le serveur DHCP de PXE Tools avant de créer une réservation.")));
         };
         let ip = match selection.reserved_ip.trim() {
             "" => {
@@ -781,15 +929,15 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
             entered => entered.parse().ok(),
         };
         let Some(ip) = ip else {
-            return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Indiquez l’adresse IPv4 à réserver.\n"));
+            return Ok(Err(Refusal::invalid("reserved_ip", "Indiquez l’adresse IPv4 à réserver.")));
         };
         if !dhcp.reservable(ip, &link) {
-            return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Choisissez une adresse libre du sous-réseau DHCP, hors de la plage dynamique, de la passerelle, des DNS et de l’adresse du serveur.\n"));
+            return Ok(Err(Refusal::invalid("reserved_ip", "Choisissez une adresse libre du sous-réseau DHCP, hors de la plage dynamique, de la passerelle, des DNS et de l’adresse du serveur.")));
         }
-        if dhcp_server::used_by_other(&tx, id, &link, ip)?
-            || dhcp_server::static_in_use(&tx, Some(id), |address| address == ip)?
+        if dhcp_server::used_by_other(tx, id, &link, ip)?
+            || dhcp_server::static_in_use(tx, Some(id), |address| address == ip)?
         {
-            return Ok(plain(StatusCode::CONFLICT, "Cette adresse est déjà réservée ou configurée en IPv4 fixe pour un autre appareil.\n"));
+            return Ok(Err(Refusal::conflict("reserved_ip", "Cette adresse est déjà réservée ou configurée en IPv4 fixe pour un autre appareil.")));
         }
         Some((link, ip))
     } else {
@@ -812,9 +960,10 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
     if !selection.network_mode.is_empty() {
         // A single-interface override takes precedence over the saved plan.
         snapshot["network"] = Value::Null;
-        snapshot.as_object_mut().expect("installation object").extend(network);
-    } else if snapshot["network_mode"] == "static" && !advanced::bind_network(&tx, &device, &mut snapshot["network"])? {
-        return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Le plan réseau du modèle ne correspond pas à l’inventaire.\n"));
+        snapshot.as_object_mut().expect("installation object")
+            .extend(network.as_object().expect("network object").clone());
+    } else if snapshot["network_mode"] == "static" && !advanced::bind_network(tx, device, &mut snapshot["network"])? {
+        return Ok(Err(Refusal::invalid("preset", "Le plan réseau de ce modèle ne correspond pas à l’inventaire de l’appareil.")));
     }
     if let Some((_, ip)) = &reservation {
         for field in ["static_ip", "static_cidr", "static_gateway", "static_dns", "static_netmask"] {
@@ -825,13 +974,13 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
             "match_by":"mac", "match":{"mac": device.mac}, "mode":"dhcp"
         }], "primary":0});
     }
-    if let Err(reason) = selection.ansible.apply(&tx, &mut snapshot, can_ansible) {
-        return Ok(advanced::rejected(StatusCode::UNPROCESSABLE_ENTITY, &reason.to_string()));
+    if let Err(reason) = selection.ansible.apply(tx, &mut snapshot, can_ansible) {
+        return Ok(Err(Refusal::invalid("", reason.to_string())));
     }
     let candidate =
-        crate::install::machine(&tx, &device.mac, false)?.ok_or("Missing device for plan")?;
-    if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
-        return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, reason));
+        crate::install::machine(tx, &device.mac, false)?.ok_or("Missing device for plan")?;
+    if let Err(reason) = preseed::validate_plan(tx, &candidate, &snapshot)? {
+        return Ok(Err(Refusal::invalid("", reason)));
     }
     if let Some((link, ip)) = &reservation {
         tx.execute(
@@ -842,16 +991,15 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
     } else if selection.network_mode == "dhcp" || snapshot["network_mode"] == "static" {
         tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
     }
-    let action = record_plan(
-        &tx,
+    record_plan(
+        tx,
         id,
         username,
         Some(selection.preset),
         snapshot,
         diagnostic,
-    )?;
-    tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
+    )
+    .map(Ok)
 }
 
 fn remove_reservation(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
@@ -1010,6 +1158,22 @@ fn valid_install_account(config: &Value) -> bool {
         }
 }
 
+fn active_diagnostic(
+    db: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<(i64, i64, String)>> {
+    db.query_row(
+        "SELECT t.id,a.id,t.jobs_json FROM disk_tests t
+         JOIN actions a ON a.id=t.action_id AND a.machine_id=t.machine_id
+         WHERE t.machine_id=?1 AND t.job_status IN ('pending','running')
+         AND a.type='disktest' AND a.status IN ('pending','running')
+         ORDER BY t.id DESC LIMIT 1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+}
+
 fn active_disk_diagnostic(
     db: &Connection,
     id: i64,
@@ -1020,18 +1184,7 @@ fn active_disk_diagnostic(
     if proof["kind"] != "serial" {
         return Ok(None);
     }
-    let active: Option<(i64, i64, String)> = db
-        .query_row(
-            "SELECT t.id,a.id,t.jobs_json FROM disk_tests t
-             JOIN actions a ON a.id=t.action_id AND a.machine_id=t.machine_id
-             WHERE t.machine_id=?1 AND t.job_status IN ('pending','running')
-             AND a.type='disktest' AND a.status IN ('pending','running')
-             ORDER BY t.id DESC LIMIT 1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((test, action, raw)) = active else {
+    let Some((test, action, raw)) = active_diagnostic(db, id)? else {
         return Ok(None);
     };
     let jobs: Value = serde_json::from_str(&raw).unwrap_or_default();
@@ -1050,19 +1203,7 @@ fn schedule_allowed(
     device: &Device,
     diagnostic: Option<(i64, i64)>,
 ) -> rusqlite::Result<bool> {
-    let refreshing: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type='bootstrap:auto_refresh_catalog_v2' AND status='running')",
-        [], |row| row.get(0),
-    )?;
-    Ok(setting(db, "pxe_enabled")? == "on"
-        && !refreshing
-        && !device.rescue
-        && !device_operations::busy_except_diagnostic(db, id, false, diagnostic)?
-        && (diagnostic.is_some()
-            || matches!(
-                device.status.as_str(),
-                "discovered" | "tested" | "wiped" | "installed" | "provisioned"
-            )))
+    Ok(readiness::device(db, id, device, diagnostic)?.is_empty())
 }
 
 fn record_plan(
@@ -1080,6 +1221,7 @@ fn record_plan(
     let action = tx.last_insert_rowid();
     approved_sources::bind(tx, action, id, &mut snapshot)?;
     snapshot["_pending_action_id"] = json!(action);
+    crate::install::remember_previous(tx, id, &mut snapshot)?;
     if let Some((test, _)) = diagnostic {
         snapshot["wake_now"] = json!(true);
         tx.execute(
@@ -1141,6 +1283,7 @@ fn record_reinstall(
     let action = tx.last_insert_rowid();
     approved_sources::bind(tx, action, id, &mut snapshot)?;
     snapshot["_pending_action_id"] = json!(action);
+    crate::install::remember_previous(tx, id, &mut snapshot)?;
     let chain = json!({"hostname":snapshot["hostname"],"domain":snapshot["domain"],"install_config":snapshot});
     wipe::track(tx, id, action, wipe, "reboot", Some(&chain))?;
     pxe::set_machine_status(tx, id, current_status, "wiping")?;

@@ -35,9 +35,12 @@ mod sessions;
 mod settings;
 mod setup;
 mod startup_updates;
+#[cfg(test)]
+mod testing;
 mod ui;
 mod updates;
 mod winpe;
+mod worker_status;
 
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
@@ -1107,13 +1110,23 @@ async fn dispatch(
         } else {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
         };
+        let library = if route.lists_systems() {
+            Some(devices::systems::Library {
+                root: site.assets.http_root().to_owned(),
+                repositories: site.rhel_repositories.clone(),
+                editions: windows_editions(site).await,
+                windows_client: site.winpe_client.is_some(),
+            })
+        } else {
+            None
+        };
         return site
             .admin
             .serve(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Device(route, form),
+                admin::Action::Device(route, form, library),
             )
             .await;
     }

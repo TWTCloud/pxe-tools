@@ -9,10 +9,12 @@ use std::{borrow::Cow, collections::HashMap, fmt::Write, path::Path};
 
 pub(super) type Fields<'a> = HashMap<Cow<'a, str>, Cow<'a, str>>;
 
+const INSTALLER_CHOICE: &str = "choix de l’installateur";
 const PLAN_LIMIT: usize = 24 * 1024;
 
 #[derive(Clone, Copy)]
 enum Control {
+    // The text is an example, for the settings without a default value.
     Text(&'static str),
     List(&'static str),
     Switch,
@@ -27,10 +29,10 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
         "localization",
         "Langue et clavier",
         &[
-            ("locale", "Locale", Text("fr_FR.UTF-8")),
+            ("locale", "Locale", Text("")),
             ("language", "Langue", Text("fr")),
             ("country", "Pays", Text("FR")),
-            ("keymap", "Disposition du clavier", Text("fr(latin9)")),
+            ("keymap", "Disposition du clavier", Text("")),
             (
                 "keymap_toggle",
                 "Raccourci de changement de disposition",
@@ -52,7 +54,7 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
         "timezone",
         "Horloge",
         &[
-            ("zone", "Fuseau horaire", Text("Europe/Paris")),
+            ("zone", "Fuseau horaire", Text("")),
             ("utc", "Horloge matérielle en UTC", Switch),
             ("ntp", "Activer la synchronisation NTP", Switch),
             ("ntp_server", "Serveur NTP", Text("")),
@@ -62,9 +64,9 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
         "mirror",
         "Miroir Debian",
         &[
-            ("mirror_country", "Pays du miroir", Text("manual")),
-            ("hostname", "Hôte du miroir", Text("deb.debian.org")),
-            ("directory", "Répertoire du miroir", Text("/debian")),
+            ("mirror_country", "Pays du miroir", Text("")),
+            ("hostname", "Hôte du miroir", Text("")),
+            ("directory", "Répertoire du miroir", Text("")),
             (
                 "proxy",
                 "Proxy HTTP du miroir",
@@ -79,12 +81,12 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
             (
                 "tasksel",
                 "Tâches Debian à installer",
-                List("ssh-server, standard"),
+                List(""),
             ),
             (
                 "pkgsel_include",
                 "Paquets supplémentaires",
-                List("sudo openssh-server python3 ca-certificates curl"),
+                List(""),
             ),
             (
                 "install_recommends",
@@ -109,7 +111,7 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
                     ("landscape", "Landscape"),
                 ]),
             ),
-            ("popcon", "Participer à popularity-contest", Switch),
+            ("popcon", "Envoyer des statistiques d’usage à Debian (popularity-contest)", Switch),
         ],
     ),
     (
@@ -124,10 +126,14 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
                 "Charger les microprogrammes détectés",
                 Switch,
             ),
-            ("services_select", "Services APT", List("security, updates")),
+            (
+                "services_select",
+                "Dépôts Debian complémentaires (services APT)",
+                List("security, updates"),
+            ),
             (
                 "disable_services",
-                "Désactiver les services APT additionnels",
+                "Désactiver les dépôts Debian complémentaires",
                 Switch,
             ),
             (
@@ -146,7 +152,7 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
                 "Installer GRUB si Debian est le seul système",
                 Switch,
             ),
-            ("bootdev", "Disque de destination de GRUB", Text("default")),
+            ("bootdev", "Disque de destination de GRUB", Text("")),
             (
                 "with_other_os",
                 "Autoriser GRUB en présence d’un autre système",
@@ -161,7 +167,7 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
             ("eject_cdrom", "Éjecter le média d’installation", Switch),
             (
                 "reboot",
-                "Signal de redémarrage de l’installateur",
+                "Une fois l’installation terminée",
                 Choice(&[
                     ("note", "Redémarrer automatiquement"),
                     ("prompt", "Afficher le message avant de redémarrer"),
@@ -180,6 +186,30 @@ const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
         )],
     ),
 ];
+
+fn help(key: &str, default: &str, example: &str) -> String {
+    let empty = match key {
+        "language" | "country" => "valeur déduite de la locale",
+        "supported_locales" => "aucune",
+        "mirror_country" => "manual, pour utiliser l’hôte indiqué",
+        "proxy" => "aucun proxy",
+        "bootdev" => "default, le disque choisi par l’installateur",
+        _ if default.is_empty() => INSTALLER_CHOICE,
+        _ => default,
+    };
+    let example = match example {
+        "" => String::new(),
+        example => format!("Exemple : {example}. "),
+    };
+    format!("{example}Si vide : {empty}.")
+}
+
+fn lower_first(label: &str) -> String {
+    let mut letters = label.chars();
+    letters
+        .next()
+        .map_or_else(String::new, |first| first.to_lowercase().chain(letters).collect())
+}
 
 fn display(value: Option<&Value>, control: Control) -> String {
     match value {
@@ -348,18 +378,28 @@ fn render(
 <p>Ressaisissez les clés, le proxy ou les données JSON à modifier. Laissez ces champs vides pour conserver leurs valeurs enregistrées.</p>"#);
     }
     super::debian_fields::render(db, id, &mut html, correction.map(|(fields, _)| fields))?;
-    for &(group, name, fields) in GROUPS {
-        write!(
-            html,
-            r#"<fieldset class="panel"><legend>{name}</legend><div class="panel-grid">"#
-        )?;
+    let defaults = crate::migrations::advanced_defaults();
+    for (index, &(group, name, fields)) in GROUPS.iter().enumerate() {
+        let folded = index > 0;
+        let mut section = String::new();
+        let mut changed = 0;
         for &(key, label, control) in fields {
-            let saved = display(
-                config
-                    .get(group)
-                    .and_then(|group| group.get(config_key(key))),
-                control,
-            );
+            let html = &mut section;
+            let stored = config
+                .get(group)
+                .and_then(|group| group.get(config_key(key)));
+            let saved = display(stored, control);
+            let default = match stored {
+                // The installation keeps these empty values instead of the default ones.
+                Some(_) if saved.is_empty() && matches!(key, "tasksel" | "pkgsel_include" | "upgrade") => String::new(),
+                _ => display(
+                    defaults[group]
+                        .get(config_key(key))
+                        .filter(|value| !value.is_null()),
+                    control,
+                ),
+            };
+            changed += usize::from(!saved.is_empty() && saved != default);
             let current = if correcting && reenter_field(key) {
                 ""
             } else {
@@ -382,38 +422,58 @@ fn render(
                 RemoteKeys => {
                     write!(
                         html,
-                        r#"<textarea id="option-{key}" name="{key}" rows="4" maxlength="8192" placeholder="https://example.net/keys.pub Contact technique">"#
+                        r#"<textarea id="option-{key}" name="{key}" rows="4" maxlength="8192" aria-describedby="help-{key}">"#
                     )?;
-                    escape(&mut html, current);
-                    html.push_str("</textarea><small>Une URL par ligne, suivie d’un libellé facultatif.</small>");
+                    escape(html, current);
+                    write!(html, r#"</textarea><small id="help-{key}">Une URL par ligne, suivie d’un libellé facultatif. Exemple : https://example.net/keys.pub Contact technique</small>"#)?;
                 }
-                Text(default) | List(default) => {
+                Text(example) | List(example) => {
                     write!(html, r#"<input id="option-{key}" name="{key}" value=""#)?;
-                    escape(&mut html, current);
-                    html.push_str(r#"" placeholder=""#);
-                    escape(&mut html, default);
-                    html.push_str(r#"" maxlength="1024">"#);
+                    escape(html, current);
+                    write!(html, r#"" maxlength="1024" aria-describedby="help-{key}"><small id="help-{key}">"#)?;
+                    escape(html, &help(key, &default, example));
+                    html.push_str("</small>");
                 }
                 Switch | Choice(_) => {
                     write!(html, r#"<select id="option-{key}" name="{key}">"#)?;
-                    option(&mut html, current, "", "Par défaut")?;
                     let choices = match control {
                         Switch => &[("true", "Oui"), ("false", "Non")][..],
                         Choice(choices) => choices,
                         _ => unreachable!(),
                     };
+                    let applied = choices
+                        .iter()
+                        .find(|(value, _)| *value == default)
+                        .map_or_else(
+                            || match key {
+                                "disable_services" => "non".to_owned(),
+                                _ => INSTALLER_CHOICE.to_owned(),
+                            },
+                            |(_, label)| lower_first(label),
+                        );
+                    option(html, current, "", &format!("Par défaut ({applied})"))?;
                     if !current.is_empty() && !choices.iter().any(|(value, _)| *value == current) {
-                        option(&mut html, current, current, current)?;
+                        option(html, current, current, current)?;
                     }
                     for &(value, label) in choices {
-                        option(&mut html, current, value, label)?;
+                        option(html, current, value, label)?;
                     }
                     html.push_str("</select>");
                 }
             }
             html.push_str("</div>");
         }
-        html.push_str("</div></fieldset>");
+        if folded {
+            let open = if correcting { " open" } else { "" };
+            let changed = match changed {
+                0 => String::new(),
+                1 => r#" <span class="record-meta">1 réglage modifié</span>"#.to_owned(),
+                _ => format!(r#" <span class="record-meta">{changed} réglages modifiés</span>"#),
+            };
+            write!(html, r#"<details class="panel option-section"{open}><summary>{name}{changed}</summary><div class="panel-grid">{section}</div></details>"#)?;
+        } else {
+            write!(html, r#"<fieldset class="panel"><legend>{name}</legend><div class="panel-grid">{section}</div></fieldset>"#)?;
+        }
     }
     let (partition_mode, recipe, pre_wipe, inventory) = plans(db, id)?;
     let mode = draft("partition_mode")
@@ -486,8 +546,8 @@ fn render(
     html.push_str("</div></details></div>");
     write!(
         html,
-        r#"<div class="form-actions"><button>Enregistrer le modèle</button>
-<a class="button button--quiet" href="{ROUTE}/{id}">Retour au modèle</a></div></form>"#
+        r#"<div class="form-actions option-submit"><button>Enregistrer le modèle</button>
+<a class="button button--quiet" href="{ROUTE}/{id}">Annuler</a></div></form>"#
     )?;
     let reply = debian_configurator("Réglages de déploiement Debian", &html);
     Ok(if correcting {
@@ -916,4 +976,81 @@ fn inventory_field(
     }
     html.push_str(r#"</select><small>Enregistrez pour charger les suggestions de disques et de cartes réseau de cet inventaire.</small></div>"#);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{database, html};
+
+    fn page_for(advanced: &str) -> String {
+        let db = database();
+        db.execute(
+            "INSERT INTO presets(id,name,distro,codename,admin_user_login,advanced_config_json) VALUES(1,'Demo','debian','trixie','technique',?1)",
+            [advanced],
+        )
+        .unwrap();
+        html(render(&db, 1, false, None).unwrap())
+    }
+
+    fn field<'a>(page: &'a str, key: &str) -> &'a str {
+        let start = page.find(&format!(r#"<label for="option-{key}">"#)).unwrap();
+        page[start..].split("</div>").next().unwrap()
+    }
+
+    #[test]
+    fn every_default_choice_names_what_the_installation_applies() {
+        let page = page_for("{}");
+        assert!(!page.contains(">Par défaut<"));
+        for (key, applied) in [
+            ("ntp", "oui"),
+            ("non_free_firmware", "oui"),
+            ("non_free", "non"),
+            ("disable_services", "non"),
+            ("upgrade", "mise à niveau complète"),
+            ("reboot", "redémarrer automatiquement"),
+            ("update_policy", "choix de l’installateur"),
+            ("eject_cdrom", "choix de l’installateur"),
+        ] {
+            let expected = format!(r#"<option value="" selected>Par défaut ({applied})</option>"#);
+            assert!(field(&page, key).contains(&expected), "{key}");
+        }
+    }
+
+    #[test]
+    fn examples_and_default_values_stay_out_of_the_empty_fields() {
+        let page = page_for("{}");
+        assert!(!page.contains("placeholder="));
+        for (key, help) in [
+            ("locale", "Si vide : fr_FR.UTF-8."),
+            ("tasksel", "Si vide : ssh-server standard."),
+            ("proxy", "Exemple : http://proxy.example:3128. Si vide : aucun proxy."),
+            ("security_host", "Exemple : security.debian.org. Si vide : choix de l’installateur."),
+        ] {
+            let field = field(&page, key);
+            assert!(field.contains(&format!(r#"aria-describedby="help-{key}""#)), "{key}");
+            assert!(field.contains(&format!(r#"<small id="help-{key}">{help}</small>"#)), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_folded_section_says_when_it_holds_custom_settings() {
+        let page = page_for(
+            r#"{"timezone":{"zone":"Europe/Brussels","utc":true,"ntp":false},"packages":{"upgrade":null}}"#,
+        );
+        assert!(page.contains(r#"<fieldset class="panel"><legend>Langue et clavier</legend>"#));
+        assert!(page.contains(r#"<details class="panel option-section"><summary>Horloge <span class="record-meta">2 réglages modifiés</span></summary>"#));
+        assert!(page.contains(r#"<details class="panel option-section"><summary>Miroir Debian</summary>"#));
+        // An explicit null sends no upgrade directive: the installer decides.
+        assert!(field(&page, "upgrade").contains("Par défaut (choix de l’installateur)"));
+    }
+
+    #[test]
+    fn a_correction_shows_every_section() {
+        let db = database();
+        db.execute_batch("INSERT INTO presets(id,name,distro,codename,admin_user_login) VALUES(1,'Demo','debian','trixie','technique');").unwrap();
+        let page = html(render(&db, 1, false, Some((&Fields::new(), "Vérifiez les champs du formulaire."))).unwrap());
+        assert!(page.contains(r#"<details class="panel option-section" open>"#));
+        assert!(!page.contains(r#"<details class="panel option-section">"#));
+    }
 }

@@ -118,9 +118,16 @@ pub(super) fn live(
         "Adresse observée",
         &value(&device.inventory["discovery_ip"]),
     );
+    let scheduled = crate::install::scheduled(db, id)?;
     let instruction = match next.as_deref() {
         Some("reboot") => "Redémarrage demandé",
         Some("poweroff") => "Arrêt demandé",
+        _ if scheduled.is_some() && device.status == "testing" => {
+            "Installation après le diagnostic"
+        }
+        _ if scheduled.is_some() && device.status == "wiping" => {
+            "Effacement puis installation au prochain démarrage PXE"
+        }
         _ if device.status == "configured" => "Installation au prochain démarrage PXE",
         _ => "Aucune instruction programmée",
     };
@@ -172,6 +179,19 @@ pub(super) fn live(
             html,
             r#"<form method="post" action="/admin/inventaire/{id}/power"><input type="hidden" name="action" value="cancel"><button class="button--quiet">Annuler l’instruction</button></form>"#
         )?;
+    }
+    if let Some(action) = scheduled {
+        html.push_str(r#"<div class="form-actions">"#);
+        if account.allows(Permission::Deploy) {
+            write!(
+                html,
+                r#"<form method="post" action="/actions/{action}/cancel"><button class="button--quiet">Annuler l’installation programmée</button></form>"#
+            )?;
+        }
+        if account.allows(Permission::ActivityRead) {
+            write!(html, r#"<a href="/tasks/{action}">Voir le suivi</a>"#)?;
+        }
+        html.push_str("</div>");
     }
     html.push_str("</section>");
     if !account.allows(Permission::ActivityRead) {

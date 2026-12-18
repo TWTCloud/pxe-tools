@@ -156,3 +156,16 @@ fn xml_escape(value: &str) -> String {
     }
     escaped
 }
+
+#[cfg(test)]
+mod tests {
+    use super::interactive;
+
+    #[test]
+    fn interactive_answer_keeps_first_boot_without_password() {
+        let callback = "https://fixture.invalid/pxe/windows/start/example/first-boot";
+        let answer = interactive(callback);
+        assert!(!answer.contains("Password"));
+        assert!(answer.contains(&format!("pxe-winpe.exe first-boot {callback}</Path>")));
+    }
+}
