@@ -227,6 +227,27 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 CREATE INDEX IF NOT EXISTS api_tokens_owner ON api_tokens(user_id);
 
+-- Identités OpenID Connect liées à un compte local. Le compte est retrouvé
+-- par l'émetteur et le sujet, jamais par l'adresse e-mail.
+CREATE TABLE IF NOT EXISTS user_identities (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    issuer       TEXT NOT NULL,
+    subject      TEXT NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(issuer, subject)
+);
+CREATE INDEX IF NOT EXISTS user_identities_owner ON user_identities(user_id);
+
+-- Code remis à une personne refusée : un administrateur le saisit pour lier
+-- cette identité à un compte. Ni nom ni e-mail n'est conservé.
+CREATE TABLE IF NOT EXISTS identity_requests (
+    code_hash    BLOB PRIMARY KEY CHECK(length(code_hash) = 32),
+    issuer       TEXT NOT NULL,
+    subject      TEXT NOT NULL,
+    expires_at   INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS access_events (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     actor        TEXT NOT NULL,
