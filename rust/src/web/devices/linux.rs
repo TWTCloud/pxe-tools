@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT};
+use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
 use crate::{
     connect, deployment_model,
     linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Source},
@@ -402,7 +402,7 @@ fn schedule(
         return Ok(Err(Refusal::invalid("hostname", "Proxmox VE demande un nom DNS complet : lettres sans accent, chiffres et tirets, avec des points entre les parties. Exemple : pve-01.example.test")));
     }
     if distro != "proxmox" && !valid_hostname(&hostname) {
-        return Ok(Err(Refusal::invalid("hostname", "Utilisez uniquement des lettres sans accent, des chiffres et des tirets, 63 caractères au plus. Le nom ne peut pas commencer ni finir par un tiret.")));
+        return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
     let (login, hash, email) = if let Some(preset) = preset {
         let record = tx.query_row(

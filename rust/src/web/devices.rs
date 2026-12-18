@@ -268,7 +268,7 @@ impl DeviceRoute {
             Section::Install => install_form(db, self.id, &device, can_ansible),
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
-            Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible),
+            Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible, &Draft::default()),
             Section::Detail => detail(db, self.id, &device, account),
             Section::Live => {
                 let (summary, history) = inventory::live(db, self.id, &device, account)?;
@@ -845,6 +845,7 @@ fn unreadable(form: &[u8]) -> Refusal {
 }
 
 const CONSENT: &str = "Cochez la case pour confirmer l’effacement des données.";
+const HOSTNAME_RULE: &str = "Utilisez uniquement des lettres sans accent, des chiffres et des tirets, 63 caractères au plus. Le nom ne peut pas commencer ni finir par un tiret.";
 
 fn plan_installation(
     tx: &Transaction<'_>,
@@ -859,7 +860,7 @@ fn plan_installation(
     };
     let hostname = selection.hostname.trim().to_ascii_lowercase();
     if !valid_hostname(&hostname) {
-        return Ok(Err(Refusal::invalid("hostname", "Utilisez uniquement des lettres sans accent, des chiffres et des tirets, 63 caractères au plus. Le nom ne peut pas commencer ni finir par un tiret.")));
+        return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
     if selection.disk.is_empty() || !matches!(selection.after_diagnostic.as_str(), "" | "yes") {
         return Ok(Err(unreadable(form)));
@@ -1123,15 +1124,6 @@ fn image_recovery(html: &mut String, system: &str) -> std::fmt::Result {
 <a data-deploy-media-link href="{}">Récupérer l’image dans le catalogue</a>
 <label class="check-label" data-deploy-replace hidden><input type="checkbox" name="replace_image" value="yes" disabled>
 Utiliser une autre image pour cette installation</label></div>"#, image_catalog_link(system))
-}
-
-fn missing_image(system: &str, message: &str) -> Result<Reply, ErrorBox> {
-    let mut html = String::from(r#"<section class="panel panel--form" role="alert"><p>"#);
-    escape(&mut html, message);
-    write!(html, r#"</p><div class="form-actions"><a class="button button--quiet" href="{}">Ouvrir le catalogue des images</a></div></section>"#, image_catalog_link(system))?;
-    let mut reply = page(ConsoleSection::Devices, "Image d’installation indisponible", &html);
-    *reply.status_mut() = StatusCode::CONFLICT;
-    Ok(reply)
 }
 
 fn image_version(db: &Connection, id: i64, arch: &str) -> Result<Option<(String, String)>, ErrorBox> {
