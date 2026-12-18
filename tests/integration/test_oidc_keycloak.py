@@ -28,6 +28,7 @@ KEYCLOAK = ('quay.io/keycloak/keycloak:26.8.3@sha256:'
 REALM = 'pxe-tools'
 CLIENT_ID = 'pxe-tools'
 PENDING = '__Host-pxe-oidc'
+OPERATORS = '/pxe/operateurs'
 SESSION = '__Host-pxe-session'
 
 
@@ -125,10 +126,12 @@ def realm(console, passwords, secret):
     def user(name):
         return {'username': name, 'enabled': True, 'email': f'{name}@example.test',
                 'emailVerified': True, 'firstName': name.title(), 'lastName': 'Example',
+                'groups': [OPERATORS] if name == 'alice' else [],
                 'credentials': [{'type': 'password', 'value': passwords[name], 'temporary': False}]}
 
     return {
         'realm': REALM, 'enabled': True, 'sslRequired': 'none',
+        'groups': [{'name': 'pxe', 'subGroups': [{'name': 'operateurs'}]}],
         'users': [user(name) for name in passwords],
         'clients': [{
             'clientId': CLIENT_ID, 'enabled': True, 'protocol': 'openid-connect',
@@ -136,6 +139,13 @@ def realm(console, passwords, secret):
             'standardFlowEnabled': True, 'directAccessGrantsEnabled': False,
             'redirectUris': [f'{console}/login/oidc/keycloak/callback'],
             'attributes': {'pkce.code.challenge.method': 'S256'},
+            # The Group Membership mapper with full paths, as docs/connexion-oidc.md describes it.
+            'protocolMappers': [{
+                'name': 'groups', 'protocol': 'openid-connect',
+                'protocolMapper': 'oidc-group-membership-mapper',
+                'config': {'claim.name': 'groups', 'full.path': 'true', 'id.token.claim': 'true',
+                           'access.token.claim': 'true', 'userinfo.token.claim': 'true'},
+            }],
         }],
     }
 
@@ -205,9 +215,16 @@ def exercise(console, keycloak, context, passwords, database, stop_keycloak):
             conn.close()
 
     for form in ({'action': 'create', 'username': 'alice', 'code': code},
-                 {'action': 'create', 'username': 'dave', 'password': passwords['dave']}):
+                 {'action': 'create', 'username': 'dave', 'password': passwords['dave']},
+                 {'action': 'group-create', 'provider': 'keycloak', 'group': OPERATORS,
+                  'scope': 'devices.read'}):
         result = manage(form)
         assert result[0] == 303, result
+
+    def rights(username):
+        with closing(sqlite3.connect(database)) as db:
+            return db.execute(
+                'SELECT is_admin,permissions FROM users WHERE username=?', (username,)).fetchone()
 
     # Her next sign-in opens the usual session.
     person = browser()
@@ -220,6 +237,22 @@ def exercise(console, keycloak, context, passwords, database, stop_keycloak):
     status, _, page, _ = person.request(f'{console}/admin/profile')
     assert status == 200 and 'alice' in page and 'Keycloak' in page, (status, page[:400])
     print('A linked person signed in through Keycloak with the usual session', flush=True)
+
+    # Keycloak sent her group's full path: its rights are hers, and leave when the group's do.
+    assert rights('alice') == (0, 1), rights('alice')
+    status, _, page, _ = person.request(f'{console}/admin/inventaire')
+    assert status == 200, (status, page[:400])
+    with closing(sqlite3.connect(database)) as db:
+        [mapping] = db.execute('SELECT id FROM group_rights').fetchall()
+        received = db.execute('SELECT name FROM identity_groups').fetchall()
+    assert received == [(OPERATORS,)], received
+    result = manage({'action': 'group-update', 'id': mapping[0], 'delete': '1'})
+    assert result[0] == 303, result
+    assert rights('alice') == (0, 0), rights('alice')
+    status, _, page, _ = person.request(f'{console}/admin/inventaire')
+    assert status == 403, (status, page[:400])
+    assert rights('root') == (1, 0), rights('root')
+    print('Rights came from the Keycloak group, and left with its mapping', flush=True)
 
     # The callback served once, even with the cookie of the browser that started it.
     assert person.cookie(console, PENDING) is None
@@ -357,6 +390,7 @@ def run(binary):
                'AUTH_OIDC_KEYCLOAK_CLIENT_ID': CLIENT_ID,
                'AUTH_OIDC_KEYCLOAK_CLIENT_SECRET_FILE': str(secret_file),
                'AUTH_OIDC_KEYCLOAK_LABEL': 'Keycloak',
+               'AUTH_OIDC_KEYCLOAK_GROUPS_CLAIM': 'groups',
                'AUTH_LOCAL_ENABLED': 'false'}
         server = stack.enter_context(subprocess.Popen([str(binary), '--serve-guided', str(config)], env=env))
         stack.callback(server.terminate)

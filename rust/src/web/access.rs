@@ -2,6 +2,7 @@
 
 use super::{
     admin::escape,
+    groups,
     oidc::{self, SignIn},
     plain,
     setup::redirect,
@@ -404,7 +405,11 @@ pub(super) fn users(
     let Some(body) = form else {
         return users_page(db, actor, sign_in);
     };
-    let extra: &[&str] = if actor.external { &[] } else { &["code", "unlink"] };
+    let extra: &[&str] = if actor.external {
+        &[]
+    } else {
+        &["code", "unlink", "provider", "group", "delete"]
+    };
     let Some(form) = Form::parse(body, extra) else {
         return Ok(bad("Formulaire de compte invalide\n"));
     };
@@ -485,6 +490,7 @@ pub(super) fn users(
                 if let Some(refusal) = link_code(&tx, &current, created, username, form.get("code"))? {
                     return Ok(refusal);
                 }
+                groups::apply(&tx, created, sign_in)?;
             }
             "update" => {
                 let Some(id) = form.id() else {
@@ -526,21 +532,6 @@ pub(super) fn users(
                      WHERE id=?1",
                     params![id, administrator, enabled, form.rights, hash],
                 )?;
-                if !enabled || hash.is_some() {
-                    tx.execute("UPDATE api_tokens SET revoked_at=unixepoch() WHERE user_id=?1 AND revoked_at IS NULL", [id])?;
-                } else {
-                    // Permanently narrow issued grants when rights are removed.
-                    // Tokens with no remaining scope are revoked without violating the nonzero constraint.
-                    let mask =
-                        stored_account(&tx, id)?.map_or(0, |account| account.token_permissions());
-                    tx.execute(
-                        "UPDATE api_tokens SET revoked_at=unixepoch() WHERE user_id=?1
-                                AND revoked_at IS NULL AND (scopes & ?2)=0",
-                        params![id, mask],
-                    )?;
-                    tx.execute("UPDATE api_tokens SET scopes=scopes & ?2 WHERE user_id=?1 AND revoked_at IS NULL",
-                               params![id, mask])?;
-                }
                 record(&tx, &current, "account.update", &name)?;
                 for identity in &form.unlink {
                     let Some(issuer) = tx
@@ -560,6 +551,22 @@ pub(super) fn users(
                     tx.execute("UPDATE users SET session_epoch=session_epoch+1 WHERE id=?1", [id])?;
                 }
                 if let Some(refusal) = link_code(&tx, &current, id, &name, form.get("code"))? {
+                    return Ok(refusal);
+                }
+                // The rights of an account managed by groups come from them, whatever the form
+                // says, and only then are its tokens narrowed.
+                groups::apply(&tx, id, sign_in)?;
+                if !enabled || hash.is_some() {
+                    tx.execute("UPDATE api_tokens SET revoked_at=unixepoch() WHERE user_id=?1 AND revoked_at IS NULL", [id])?;
+                } else {
+                    narrow_tokens(&tx, id)?;
+                }
+            }
+            "group-create" | "group-update" => {
+                if actor.external {
+                    return Ok(denied());
+                }
+                if let Some(refusal) = save_group(&tx, &current, &form, sign_in)? {
                     return Ok(refusal);
                 }
             }
@@ -594,6 +601,104 @@ fn link_code(
     }
     record(tx, actor, "identity.link", &format!("{name} · {issuer}"))?;
     Ok(None)
+}
+
+/// Narrows the scopes of the account's tokens to its rights, for good: a right taken away does
+/// not come back to a token when it is given again. A token left with no scope is revoked.
+pub(super) fn narrow_tokens(db: &Connection, id: i64) -> rusqlite::Result<()> {
+    let mask = stored_account(db, id)?.map_or(0, |account| account.token_permissions());
+    db.execute(
+        "UPDATE api_tokens SET revoked_at=unixepoch() WHERE user_id=?1
+                AND revoked_at IS NULL AND (scopes & ?2)=0",
+        params![id, mask],
+    )?;
+    db.execute(
+        "UPDATE api_tokens SET scopes=scopes & ?2 WHERE user_id=?1 AND revoked_at IS NULL",
+        params![id, mask],
+    )?;
+    Ok(())
+}
+
+/// Creates, changes or deletes the rights given to a provider's group, then recalculates every
+/// account managed by groups.
+fn save_group(
+    tx: &Connection,
+    actor: &Account,
+    form: &Form,
+    sign_in: &SignIn,
+) -> Result<Option<Reply>, ErrorBox> {
+    let administrator = form.get("admin") == "1";
+    let (label, name, operation) = if form.get("action") == "group-create" {
+        let name = form.get("group");
+        if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
+            return Ok(Some(bad("Nom de groupe invalide\n")));
+        }
+        let Some((provider, issuer)) = sign_in
+            .group_providers()
+            .find(|(provider, _)| provider.name == form.get("provider"))
+        else {
+            return Ok(Some(bad("Ce fournisseur ne transmet pas de groupes\n")));
+        };
+        if !administrator && form.rights == 0 {
+            return Ok(Some(bad("Choisissez le rôle administrateur ou au moins un droit\n")));
+        }
+        if tx.execute(
+            "INSERT INTO group_rights(issuer,name,is_admin,permissions) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(issuer,name) DO NOTHING",
+            params![issuer, name, administrator, form.rights],
+        )? != 1
+        {
+            return Ok(Some(conflict("Ce groupe a déjà des droits : modifiez-les\n")));
+        }
+        (provider.label.clone(), name.to_owned(), "group.create")
+    } else {
+        let Some(id) = form.id() else {
+            return Ok(Some(bad("Groupe invalide\n")));
+        };
+        let deleting = form.get("delete") == "1";
+        if !deleting && !administrator && form.rights == 0 {
+            return Ok(Some(bad("Choisissez le rôle administrateur ou au moins un droit\n")));
+        }
+        let changed = if deleting {
+            tx.query_row(
+                "DELETE FROM group_rights WHERE id=?1 RETURNING issuer,name",
+                [id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+        } else {
+            tx.query_row(
+                "UPDATE group_rights SET is_admin=?2,permissions=?3 WHERE id=?1 RETURNING issuer,name",
+                params![id, administrator, form.rights],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+        }
+        .optional()?;
+        let Some((issuer, name)) = changed else {
+            return Ok(Some(conflict("Groupe introuvable. Actualisez la page.\n")));
+        };
+        let operation = if deleting { "group.delete" } else { "group.update" };
+        (sign_in.label_for(&issuer).to_owned(), name, operation)
+    };
+    record(tx, actor, operation, &format!("{label} · {name}"))?;
+    groups::apply_all(tx, sign_in)?;
+    Ok(None)
+}
+
+/// The rights of an account or a group, in words.
+fn rights_summary(admin: bool, permissions: i64) -> String {
+    if admin {
+        return "Administrateur".into();
+    }
+    let labels: Vec<&str> = SCOPES
+        .iter()
+        .filter(|(scope, ..)| permissions & scope.bit() != 0)
+        .map(|(_, _, label, _)| *label)
+        .collect();
+    if labels.is_empty() {
+        "Aucun droit".into()
+    } else {
+        labels.join(", ")
+    }
 }
 
 fn token_expiration(db: &Connection, form: &Form) -> rusqlite::Result<Option<i64>> {
@@ -809,6 +914,18 @@ fn account_dialog(
     } else {
         ("Ajouter un compte", "create", "Créer le compte")
     };
+    dialog(html, id, (title, account), action, submit, fields)
+}
+
+/// A dialog of Comptes et droits: `heading` is its title and the name it is about.
+fn dialog(
+    html: &mut String,
+    id: &str,
+    (title, account): (&str, Option<&str>),
+    action: &str,
+    submit: &str,
+    fields: &str,
+) -> std::fmt::Result {
     write!(
         html,
         r##"<dialog class="account-dialog" id="{id}" aria-labelledby="{id}-title">
@@ -829,6 +946,121 @@ fn account_dialog(
 <footer class="account-dialog-actions"><a class="button button--quiet" href="#accounts-list" data-account-close>Annuler</a>
 <button type="submit">{submit}</button></footer></form></dialog>"##
     )
+}
+
+/// What the account dialog shows instead of the rights fields of an account managed by groups.
+fn group_rights_notice(
+    fields: &mut String,
+    db: &Connection,
+    linked: &[(i64, String)],
+    admin: bool,
+    permissions: i64,
+    sign_in: &SignIn,
+) -> Result<(), ErrorBox> {
+    fields.push_str(r#"<fieldset class="group-rights-notice"><legend>Droits</legend><p>Les droits de ce compte viennent de ses groupes, recalculés à chaque connexion par le fournisseur : modifiez-les dans « Groupes des fournisseurs ».</p><p><strong>"#);
+    escape(fields, &rights_summary(admin, permissions));
+    fields.push_str("</strong></p>");
+    for (identity, issuer) in linked.iter().filter(|(_, issuer)| sign_in.reads_groups(issuer)) {
+        let received = groups::received(db, *identity)?;
+        fields.push_str(r#"<p class="muted">Groupes reçus de "#);
+        escape(fields, sign_in.label_for(issuer));
+        fields.push_str(" : ");
+        if received.is_empty() {
+            fields.push_str("aucun");
+        } else {
+            for (index, group) in received.iter().enumerate() {
+                if index > 0 {
+                    fields.push_str(", ");
+                }
+                fields.push_str("<code>");
+                escape(fields, group);
+                fields.push_str("</code>");
+            }
+        }
+        fields.push_str(".</p>");
+    }
+    fields.push_str("</fieldset>");
+    Ok(())
+}
+
+/// The rights given to the groups of providers that pass them on.
+fn group_section(
+    html: &mut String,
+    db: &Connection,
+    offered: i64,
+    sign_in: &SignIn,
+) -> Result<(), ErrorBox> {
+    let providers: Vec<_> = sign_in.group_providers().collect();
+    if providers.is_empty() {
+        return Ok(());
+    }
+    html.push_str(r##"<h2 id="group-rights">Groupes des fournisseurs</h2>
+<p>Les membres d’un groupe reçoivent ses droits à leur connexion par le fournisseur. Le nom se compare à l’identique, casse comprise : copiez-le depuis « Groupes reçus » dans la fiche d’un compte. Les comptes de secours ne sont jamais concernés.</p>
+<div class="accounts-toolbar"><a class="button" href="#add-group" aria-haspopup="dialog" data-account-open>Donner des droits à un groupe</a></div>"##);
+    let mut fields = String::new();
+    if let [(provider, _)] = providers.as_slice() {
+        write!(fields, r#"<input type="hidden" name="provider" value="{}">"#, provider.name)?;
+    } else {
+        fields.push_str(r#"<div class="field"><label for="group-provider">Fournisseur</label><select id="group-provider" name="provider" required>"#);
+        for (provider, _) in &providers {
+            write!(fields, r#"<option value="{}">"#, provider.name)?;
+            escape(&mut fields, &provider.label);
+            fields.push_str("</option>");
+        }
+        fields.push_str("</select></div>");
+    }
+    fields.push_str(r#"<div class="field"><label for="group-name">Groupe</label><input id="group-name" name="group" required maxlength="512" autocomplete="off" spellcheck="false" aria-describedby="group-name-help"><small id="group-name-help">Tel que le fournisseur l’envoie, par exemple <code>/pxe/operateurs</code> pour un chemin Keycloak.</small></div>
+<label class="check-label"><input type="checkbox" name="admin" value="1"> Administrateur</label>"#);
+    checkboxes(&mut fields, offered, 0, Some(false))?;
+    let mut dialogs = String::new();
+    dialog(
+        &mut dialogs,
+        "add-group",
+        ("Donner des droits à un groupe", None),
+        "group-create",
+        "Enregistrer",
+        &fields,
+    )?;
+    html.push_str(r#"<ul class="accounts-list" aria-label="Groupes des fournisseurs">"#);
+    let mappings = groups::mappings(db)?;
+    if mappings.is_empty() {
+        html.push_str(r#"<li class="account-row account-row--group"><span class="muted">Aucun groupe n’a de droits : les comptes gérés par groupes n’en ont aucun.</span></li>"#);
+    }
+    for mapping in mappings {
+        let id = mapping.id;
+        let label = sign_in.label_for(&mapping.issuer);
+        write!(html, r#"<li class="account-row account-row--group"><div class="account-identity"><strong id="group-name-{id}"><code>"#)?;
+        escape(html, &mapping.name);
+        html.push_str(r#"</code></strong><span class="muted">"#);
+        escape(html, label);
+        html.push_str(" · ");
+        escape(html, &rights_summary(mapping.admin, mapping.permissions));
+        write!(
+            html,
+            r##"</span></div><a class="button button--quiet" href="#edit-group-{id}" aria-haspopup="dialog" aria-labelledby="group-edit-{id} group-name-{id}" id="group-edit-{id}" data-account-open>Modifier</a></li>"##
+        )?;
+        let admin = if mapping.admin { " checked" } else { "" };
+        fields.clear();
+        write!(
+            fields,
+            r#"<input type="hidden" name="id" value="{id}">
+<label class="check-label"><input type="checkbox" name="admin" value="1"{admin}> Administrateur</label>"#
+        )?;
+        checkboxes(&mut fields, offered, mapping.permissions, Some(mapping.admin))?;
+        fields.push_str(r#"<label class="check-label"><input type="checkbox" name="delete" value="1"> Retirer les droits de ce groupe</label>"#);
+        let heading = format!("{} · {label}", mapping.name);
+        dialog(
+            &mut dialogs,
+            &format!("edit-group-{id}"),
+            ("Droits du groupe", Some(&heading)),
+            "group-update",
+            "Enregistrer",
+            &fields,
+        )?;
+    }
+    html.push_str("</ul>");
+    html.push_str(&dialogs);
+    Ok(())
 }
 
 fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Reply, ErrorBox> {
@@ -876,6 +1108,11 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
     let mut dialogs = String::new();
     account_dialog(&mut dialogs, "add-account", None, &fields)?;
     let mut identities: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    let managed_by_groups = |linked: &[(i64, String)]| {
+        linked
+            .iter()
+            .any(|(_, issuer)| sign_in.reads_groups(issuer))
+    };
     let mut linked = db.prepare("SELECT user_id,id,issuer FROM user_identities ORDER BY id")?;
     let mut linked = linked.query([])?;
     while let Some(row) = linked.next()? {
@@ -929,6 +1166,9 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
             if row.get::<_, bool>(6)? {
                 methods.push_str(" · compte de secours");
             }
+            if managed_by_groups(&linked) {
+                methods.push_str(" · droits par groupes");
+            }
         }
         let dialog_id = format!("edit-account-{id}");
         write!(
@@ -942,13 +1182,19 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
 <span class="status-badge{tone}">{status}</span>
 <a class="button button--quiet" href="#{dialog_id}" aria-haspopup="dialog" aria-labelledby="account-edit-{id} account-name-{id}" id="account-edit-{id}" data-account-open>Modifier</a></li>"##
         )?;
+        let managed = !actor.external && managed_by_groups(&linked);
         fields.clear();
         write!(
             fields,
             r#"<input type="hidden" name="id" value="{id}">
-<label class="check-label"><input type="checkbox" name="enabled" value="1"{enabled}> Compte actif</label>
-<label class="check-label"><input type="checkbox" name="admin" value="1"{admin}> Administrateur</label>"#
+<label class="check-label"><input type="checkbox" name="enabled" value="1"{enabled}> Compte actif</label>"#
         )?;
+        if !managed {
+            write!(
+                fields,
+                r#"<label class="check-label"><input type="checkbox" name="admin" value="1"{admin}> Administrateur</label>"#
+            )?;
+        }
         if !actor.external {
             write!(
                 fields,
@@ -973,11 +1219,18 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
             }
             fields.push_str("</fieldset>");
         }
-        checkboxes(&mut fields, offered, row.get(4)?, Some(is_admin))?;
+        if managed {
+            group_rights_notice(&mut fields, db, &linked, is_admin, row.get(4)?, sign_in)?;
+        } else {
+            checkboxes(&mut fields, offered, row.get(4)?, Some(is_admin))?;
+        }
         account_dialog(&mut dialogs, &dialog_id, Some(name), &fields)?;
     }
     html.push_str("</ul>");
     html.push_str(&dialogs);
+    if !actor.external {
+        group_section(&mut html, db, offered, sign_in)?;
+    }
     let mut events = db.prepare(
         "SELECT datetime(created_at,'unixepoch'),actor,operation,target
                                  FROM access_events ORDER BY id DESC LIMIT 30",

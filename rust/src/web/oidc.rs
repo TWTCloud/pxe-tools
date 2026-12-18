@@ -58,6 +58,14 @@ pub(super) enum Purpose {
     },
 }
 
+/// A round trip that came back verified.
+pub(super) struct Finished {
+    pub(super) identity: Identity,
+    /// The groups the provider sent, when it is set to pass them on; `None` otherwise.
+    pub(super) groups: Option<Vec<String>>,
+    pub(super) purpose: Purpose,
+}
+
 struct Pending {
     login: PendingLogin,
     purpose: Purpose,
@@ -68,6 +76,9 @@ pub(super) struct Provider {
     pub(super) name: String,
     pub(super) label: String,
     issuer: String,
+    /// Whether `AUTH_OIDC_<NOM>_GROUPS_CLAIM` is set: the accounts it signs in then take their
+    /// rights from their groups.
+    pub(super) groups: bool,
 }
 
 impl Provider {
@@ -138,8 +149,36 @@ impl SignIn {
                         ProviderKind::Github => "https://github.com".into(),
                         ProviderKind::Oidc => String::new(),
                     }),
+                groups: provider.groups_claim.is_some(),
+            })
+            .collect::<Vec<_>>();
+        // Identities and group mappings belong to an issuer: two providers of one issuer must
+        // read groups alike, or a sign-in through the other would leave stale rights in place.
+        let readers: Vec<_> = providers
+            .iter()
+            .zip(&settings.oidc.providers)
+            .map(|(provider, setting)| {
+                (
+                    provider.issuer.trim_end_matches('/'),
+                    &setting.groups_claim,
+                    &provider.name,
+                )
             })
             .collect();
+        for (index, (issuer, claim, name)) in readers.iter().enumerate() {
+            if let Some((_, _, other)) =
+                readers[index + 1..]
+                    .iter()
+                    .find(|(other_issuer, other_claim, _)| {
+                        other_issuer == issuer && other_claim != claim
+                    })
+            {
+                return Err(format!(
+                    "providers {name} and {other} share an issuer but not their GROUPS_CLAIM setting"
+                )
+                .into());
+            }
+        }
         Ok(Self {
             oidc: enabled.then_some(oidc),
             client,
@@ -170,6 +209,22 @@ impl SignIn {
 
     pub(super) fn knows(&self, provider: &str) -> bool {
         self.providers().iter().any(|known| known.name == provider)
+    }
+
+    /// Whether the provider that issued `issuer` passes on groups: an account with such an
+    /// identity takes its rights from its groups.
+    pub(super) fn reads_groups(&self, issuer: &str) -> bool {
+        self.providers()
+            .iter()
+            .any(|provider| provider.groups && provider.issued(issuer))
+    }
+
+    /// The providers that pass on groups, with their issuer as `group_rights` stores it.
+    pub(super) fn group_providers(&self) -> impl Iterator<Item = (&Provider, &str)> {
+        self.providers()
+            .iter()
+            .filter(|provider| provider.groups)
+            .map(|provider| (provider, provider.issuer.trim_end_matches('/')))
     }
 
     /// The button label of the provider that issued `issuer`, or the issuer itself.
@@ -308,7 +363,7 @@ impl SignIn {
         provider: &str,
         headers: &HeaderMap,
         query: &str,
-    ) -> Result<(Identity, Purpose), Reply> {
+    ) -> Result<Finished, Reply> {
         let (Some(oidc), Some(client)) = (&self.oidc, &self.client) else {
             return Err(failure(
                 StatusCode::NOT_FOUND,
@@ -324,7 +379,15 @@ impl SignIn {
             ));
         };
         match oidc.finish(client, provider, pending.login, query).await {
-            Ok(login) => Ok((login.identity, pending.purpose)),
+            Ok(login) => Ok(Finished {
+                groups: self
+                    .providers()
+                    .iter()
+                    .any(|known| known.name == provider && known.groups)
+                    .then_some(login.groups),
+                identity: login.identity,
+                purpose: pending.purpose,
+            }),
             Err(error) => {
                 eprintln!("OIDC sign-in with {provider} refused: {error}");
                 Err(match error {
@@ -334,6 +397,12 @@ impl SignIn {
                     one_auth::Error::Unreachable { .. }
                     | one_auth::Error::Status { .. }
                     | one_auth::Error::Unreadable { .. } => failure(StatusCode::BAD_GATEWAY, UNREACHABLE),
+                    // Unreadable groups refuse the sign-in rather than grant none: the rights
+                    // they carry must not lapse or linger because of a broken mapping.
+                    one_auth::Error::InvalidGroups => failure(
+                        StatusCode::FORBIDDEN,
+                        "Les groupes transmis par le fournisseur d’identité sont illisibles : la connexion est refusée. Un administrateur doit corriger le fournisseur (liste de noms attendue ; Entra ID n’en transmet plus au-delà de 200).",
+                    ),
                     _ => failure(
                         StatusCode::BAD_REQUEST,
                         "La réponse du fournisseur d’identité est invalide. Recommencez la connexion.",

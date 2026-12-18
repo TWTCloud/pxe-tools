@@ -1407,6 +1407,9 @@ html:has(.option-submit) { scroll-padding-block-end: 6rem; }
   padding: var(--space-4) var(--space-5);
 }
 .account-row + .account-row { border-block-start: 1px solid var(--line); }
+.account-row--group { grid-template-columns: minmax(0, 1fr) auto; }
+.group-rights-notice { display: grid; gap: var(--space-2); }
+.group-rights-notice p { margin: 0; }
 .account-identity { display: grid; gap: var(--space-1); }
 .account-identity .muted { font-size: .875rem; }
 .token-toolbar {
