@@ -61,12 +61,15 @@ impl Draft {
         }
     }
 
-    pub(in crate::web) fn attributes(&self, field: &str, help: &str) -> String {
-        let refused = self
-            .refusal
+    // A refusal without a field concerns the whole form, never a field without a name.
+    fn refusal_of(&self, field: &str) -> Option<&Refusal> {
+        self.refusal
             .as_ref()
-            .is_some_and(|refusal| refusal.field == field);
-        match (refused, help) {
+            .filter(|refusal| !field.is_empty() && refusal.field == field)
+    }
+
+    pub(in crate::web) fn attributes(&self, field: &str, help: &str) -> String {
+        match (self.refusal_of(field).is_some(), help) {
             (true, "") => {
                 r#" aria-invalid="true" aria-describedby="form-problem" autofocus"#.into()
             }
@@ -80,7 +83,7 @@ impl Draft {
 
     // The message next to the field to correct.
     pub(in crate::web) fn problem(&self, html: &mut String, field: &str) {
-        if let Some(refusal) = self.refusal.as_ref().filter(|item| item.field == field) {
+        if let Some(refusal) = self.refusal_of(field) {
             html.push_str(r#"<small class="field-error" id="form-problem">"#);
             escape(html, &refusal.message);
             html.push_str("</small>");
