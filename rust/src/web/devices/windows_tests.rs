@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{report, serve, Report};
+use super::{ready, report, serve, Report};
 use crate::web::{
     testing::{html, master_key, DatabaseFile, WindowsMedia},
     winpe::Editions,
@@ -228,4 +228,87 @@ fn the_applied_image_opens_the_ansible_installation() {
         .query_row("SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id=?1 AND checkpoint='os_first_boot_expected')", [action], |row| row.get(0))
         .unwrap();
     assert!(expected);
+}
+
+fn host_key() -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+    blob.extend([7; 32]);
+    format!("ssh-ed25519 {}", STANDARD.encode(blob))
+}
+
+const TARGET: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 50));
+
+// The image is applied with a playbook: returns the first-boot key.
+fn applied(fixture: &Fixture) -> String {
+    assert_eq!(fixture.post(&unattended("3")), StatusCode::SEE_OTHER);
+    let mut db = fixture.database.open();
+    db.execute("UPDATE settings SET value=json_set(value,'$.served',json('true')) WHERE key='winpe_model_target'", []).unwrap();
+    let key = binding(fixture)["plan"]["key"].as_str().unwrap().to_owned();
+    assert!(report(&mut db, &key, TARGET, Report::Applied).unwrap());
+    binding(fixture)["plan"]["first_boot_key"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn ready_signal_hands_the_host_key_to_the_playbook() {
+    let fixture = provisioned();
+    let key = applied(&fixture);
+    let mut db = fixture.database.open();
+
+    assert!(!report(&mut db, &key, TARGET, Report::FirstBoot).unwrap(), "only the SSH script confirms the first boot");
+    for refused in ["ready\nssh-rsa AAAAB3NzaC1yc2E\n", &format!("ready\n{} ansible@demo\n", host_key()), "ready\n", "prête\n"] {
+        assert!(!ready(&mut db, &key, TARGET, refused.as_bytes()).unwrap(), "{refused}");
+    }
+    let body = format!("ready\n{}\n", host_key());
+    assert!(ready(&mut db, &key, TARGET, body.as_bytes()).unwrap());
+    assert!(ready(&mut db, &key, TARGET, body.as_bytes()).unwrap());
+
+    let messages: Vec<String> = db
+        .prepare("SELECT message FROM machine_events WHERE machine_id=7 AND checkpoint='os_first_boot'").unwrap()
+        .query_map([], |row| row.get(0)).unwrap()
+        .collect::<Result<_, _>>().unwrap();
+    assert_eq!(messages.len(), 1);
+    let payload: Value = serde_json::from_str(messages[0].strip_prefix("checkpoint:os_first_boot ").unwrap()).unwrap();
+    assert_eq!(payload, json!({"ssh_host_key": host_key(), "_observed_remote_ip": "192.0.2.50"}));
+    assert_eq!(binding(&fixture)["plan"]["first_boot"], true);
+}
+
+#[test]
+fn a_failed_ssh_step_fails_the_installation() {
+    let fixture = provisioned();
+    let key = applied(&fixture);
+    let mut db = fixture.database.open();
+
+    assert!(!ready(&mut db, &key, TARGET, b"failed\nunknown\n").unwrap());
+    assert!(ready(&mut db, &key, TARGET, b"failed\nsshd\n").unwrap());
+
+    let (ansible, log, action): (String, String, String) = db
+        .query_row(
+            "SELECT i.ansible_status,i.ansible_log,a.status FROM installations i JOIN actions a ON a.id=i.action_id WHERE i.machine_id=7",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((ansible.as_str(), action.as_str()), ("failed", "failed"));
+    assert!(log.contains("service OpenSSH"), "{log}");
+    let status: String = db.query_row("SELECT status FROM machines WHERE id=7", [], |row| row.get(0)).unwrap();
+    assert_eq!(status, "failed");
+    let confirmed: bool = db
+        .query_row("SELECT EXISTS(SELECT 1 FROM machine_events WHERE checkpoint='os_first_boot')", [], |row| row.get(0))
+        .unwrap();
+    assert!(!confirmed);
+}
+
+#[test]
+fn ready_signal_needs_a_provisioned_installation() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.post(&unattended("3")), StatusCode::SEE_OTHER);
+    let mut db = fixture.database.open();
+    db.execute("UPDATE settings SET value=json_set(value,'$.served',json('true')) WHERE key='winpe_model_target'", []).unwrap();
+    let key = binding(&fixture)["plan"]["key"].as_str().unwrap().to_owned();
+    assert!(report(&mut db, &key, TARGET, Report::Applied).unwrap());
+    let first_boot = binding(&fixture)["plan"]["first_boot_key"].as_str().unwrap().to_owned();
+
+    let body = format!("ready\n{}\n", host_key());
+    assert!(!ready(&mut db, &first_boot, TARGET, body.as_bytes()).unwrap());
+    assert!(report(&mut db, &first_boot, TARGET, Report::FirstBoot).unwrap());
 }

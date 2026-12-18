@@ -111,7 +111,8 @@ impl Unattended {
         self.sealed_product_key = None;
     }
 
-    pub(in crate::web) fn xml(&self, report_url: &str) -> Result<Option<String>, ErrorBox> {
+    /// Without a report URL, the SSH script confirms the first boot instead.
+    pub(in crate::web) fn xml(&self, report_url: Option<&str>) -> Result<Option<String>, ErrorBox> {
         let Some(sealed_password) = self.sealed_password.as_deref() else {
             return Ok(None);
         };
@@ -230,12 +231,25 @@ fn valid_product_key(key: &str) -> bool {
 }
 
 pub(super) fn interactive(report_url: &str) -> String {
-    render(report_url, "", "")
+    render(Some(report_url), "", "")
 }
 
-fn render(report_url: &str, specialize: &str, oobe: &str) -> String {
-    let template = include_str!("../../../../tools/windows-pxe/unattend.xml")
-        .replace("@FIRST_BOOT_URL@", &xml_escape(report_url));
+fn render(report_url: Option<&str>, specialize: &str, oobe: &str) -> String {
+    let template = include_str!("../../../../tools/windows-pxe/unattend.xml");
+    let template = match report_url {
+        Some(url) => template.replace("@FIRST_BOOT_URL@", &xml_escape(url)),
+        None => {
+            let start = template
+                .find("    <component name=\"Microsoft-Windows-Deployment\"")
+                .expect("Windows answer file first-boot report");
+            let end = start
+                + template[start..]
+                    .find("    </component>\n")
+                    .expect("Windows answer file first-boot report end")
+                + "    </component>\n".len();
+            format!("{}{}", &template[..start], &template[end..])
+        }
+    };
     let (before, after) = template
         .split_once("@SPECIALIZE@")
         .expect("Windows answer file specialize section");
@@ -275,7 +289,7 @@ mod tests {
 
     #[test]
     fn server_answer_sets_the_administrator_password_without_local_account() {
-        let xml = server("").unwrap().xml(CALLBACK).unwrap().unwrap();
+        let xml = server("").unwrap().xml(Some(CALLBACK)).unwrap().unwrap();
         assert!(xml.contains(
             "<AdministratorPassword><Value>Fixture &lt;&amp;&quot;&apos; A1</Value><PlainText>true</PlainText></AdministratorPassword>"
         ));
@@ -292,7 +306,7 @@ mod tests {
 
     #[test]
     fn server_answer_adds_a_normalised_product_key() {
-        let xml = server(" abcde-fghij-klmno-pqrst-uvw12 ").unwrap().xml(CALLBACK).unwrap().unwrap();
+        let xml = server(" abcde-fghij-klmno-pqrst-uvw12 ").unwrap().xml(Some(CALLBACK)).unwrap().unwrap();
         let key = xml.find("<ProductKey>ABCDE-FGHIJ-KLMNO-PQRST-UVW12</ProductKey>").unwrap();
         assert!(key < xml.find(r#"<settings pass="oobeSystem">"#).unwrap());
     }
@@ -314,7 +328,7 @@ mod tests {
     fn forgetting_secrets_drops_password_and_key() {
         let mut settings = server("ABCDE-FGHIJ-KLMNO-PQRST-UVW12").unwrap();
         settings.forget_secrets();
-        assert!(settings.xml(CALLBACK).unwrap().is_none());
+        assert!(settings.xml(Some(CALLBACK)).unwrap().is_none());
         let stored = serde_json::to_string(&settings).unwrap();
         assert!(!stored.contains("sealed_password") && !stored.contains("sealed_product_key"));
         assert!(stored.contains(r#""server":true"#));
@@ -329,9 +343,17 @@ mod tests {
         }))
         .unwrap();
         assert!(!stored.server);
-        let xml = stored.xml(CALLBACK).unwrap().unwrap();
+        let xml = stored.xml(Some(CALLBACK)).unwrap().unwrap();
         assert!(xml.contains("<Name>pxe-local</Name>") && !xml.contains("AdministratorPassword"));
         assert!(!serde_json::to_string(&stored).unwrap().contains("server"));
+    }
+
+    #[test]
+    fn provisioned_answer_leaves_the_first_boot_to_the_ssh_script() {
+        let xml = server("").unwrap().xml(None).unwrap().unwrap();
+        assert!(!xml.contains("first-boot") && !xml.contains("Microsoft-Windows-Deployment"));
+        assert!(xml.contains(r#"<settings pass="specialize">"#));
+        assert!(xml.contains("<ComputerName>PXE-SRV-01</ComputerName>"));
     }
 
     #[test]

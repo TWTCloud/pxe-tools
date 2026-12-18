@@ -452,6 +452,9 @@ pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
 pub(super) const HELPER: &str = "pxe-winpe.exe";
 pub(super) const ANSWER: &str = "pxe-unattend.xml";
 pub(super) const SECURE_ANSWER: &str = "unattend-secure.xml";
+pub(super) const SETUP_SCRIPT: &str = "pxe-tools-ssh.ps1";
+pub(super) const READY: &str = "ready";
+pub(super) const READY_LIMIT: usize = 1024;
 
 pub(super) fn esp_label(key: &str) -> String {
     let suffix = key
@@ -513,6 +516,9 @@ pub(super) fn installer(
     let endpoint = plan.unattended.as_ref().map(|_| {
         format!("https://{server}:{tls_port}{LAUNCHER}{key}/{SECURE_ANSWER}")
     });
+    let setup = plan
+        .provisioning
+        .then(|| format!("https://{server}:{tls_port}{LAUNCHER}{key}/{SETUP_SCRIPT}"));
     Ok(stock::installer(
         root,
         &plan.edition,
@@ -521,6 +527,7 @@ pub(super) fn installer(
         plan.first_boot_key.as_deref(),
         &origin(server, port),
         endpoint.as_deref().map(|url| (url, pin)),
+        setup.as_deref(),
     ))
 }
 
@@ -553,7 +560,8 @@ pub(super) fn secure_answer(
         return Ok(None);
     };
     let report_url = format!("{}{LAUNCHER}{report_key}/first-boot", origin(server, http_port));
-    Ok(settings.xml(&report_url)?.map(|answer| {
+    let report_url = (!plan.provisioning).then_some(report_url.as_str());
+    Ok(settings.xml(report_url)?.map(|answer| {
         let mut reply = response(answer);
         reply.headers_mut().insert(
             hyper::header::CONTENT_TYPE,
@@ -561,6 +569,42 @@ pub(super) fn secure_answer(
         );
         reply
     }))
+}
+
+pub(super) fn setup_script(
+    config: &Path,
+    key: &str,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    tls: (u16, &str),
+) -> Result<Option<Reply>, ErrorBox> {
+    let Some(plan) = launch_plan(config, key, peer)? else {
+        return Ok(None);
+    };
+    let (true, Some(report_key)) = (plan.provisioning, plan.first_boot_key) else {
+        return Ok(None);
+    };
+    let Some(database) = configured_database(config) else {
+        return Ok(None);
+    };
+    let connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let Some((account, public_key)) = super::devices::windows::ansible_access(&connection)? else {
+        return Ok(None);
+    };
+    let (tls_port, pin) = tls;
+    let ready = format!("https://{server}:{tls_port}{LAUNCHER}{report_key}/{READY}");
+    Ok(Some(response(stock::setup_script(&account, &public_key, server, &ready, pin))))
+}
+
+pub(super) fn ready(config: &Path, key: &str, peer: IpAddr, body: &[u8]) -> Result<bool, ErrorBox> {
+    if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let Some(database) = configured_database(config) else {
+        return Ok(false);
+    };
+    let mut connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::devices::windows::ready(&mut connection, key, peer, body)
 }
 
 pub(super) fn report(

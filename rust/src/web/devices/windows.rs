@@ -123,6 +123,7 @@ pub(in crate::web) struct LaunchPlan {
     pub serial: String,
     pub first_boot_key: Option<String>,
     pub unattended: Option<Unattended>,
+    pub provisioning: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -201,6 +202,7 @@ pub(in crate::web) fn launcher(
             serial: plan.serial,
             first_boot_key: plan.first_boot_key,
             unattended: plan.unattended,
+            provisioning: plan.provisioning.is_some(),
         })
     }))
 }
@@ -218,6 +220,9 @@ pub(in crate::web) fn report(
     let Some(plan) = binding.plan.as_mut() else {
         return Ok(false);
     };
+    if matches!(report, Report::FirstBoot) && plan.provisioning.is_some() {
+        return Ok(false);
+    }
     let (recorded, message) = match report {
         Report::Applied => (&mut plan.applied, "Image Windows appliquée. Redémarrage sur disque demandé."),
         Report::FirstBoot => (&mut plan.first_boot, "Premier démarrage de Windows sur disque confirmé."),
@@ -236,6 +241,97 @@ pub(in crate::web) fn report(
         crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
         pxe::log_event(&tx, binding.device, "info", message, None, None)?;
     }
+    tx.commit()?;
+    Ok(true)
+}
+
+const SSH_STEPS: [(&str, &str); 6] = [
+    ("account", "création du compte Ansible"),
+    ("key", "dépôt de la clé publique Ansible"),
+    ("sshd", "installation ou démarrage du service OpenSSH"),
+    ("shell", "choix de PowerShell comme shell SSH"),
+    ("firewall", "limitation du port 22 au serveur PXE Tools"),
+    ("hostkey", "lecture de la clé d’hôte SSH"),
+];
+
+enum SshReport {
+    Ready(String),
+    Failed(&'static str),
+}
+
+// One status line, then the Ed25519 host key or the failed step.
+fn ssh_report(body: &[u8]) -> Option<SshReport> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (status, value) = std::str::from_utf8(body).ok()?.strip_suffix('\n')?.split_once('\n')?;
+    if value.contains(['\r', '\n']) {
+        return None;
+    }
+    match status {
+        "ready" => value
+            .strip_prefix("ssh-ed25519 ")
+            .and_then(|encoded| STANDARD.decode(encoded).ok())
+            .filter(|blob| blob.len() == 51 && blob.starts_with(b"\0\0\0\x0bssh-ed25519\0\0\0\x20"))
+            .map(|_| SshReport::Ready(value.to_owned())),
+        "failed" => SSH_STEPS
+            .iter()
+            .find(|(code, _)| *code == value)
+            .map(|(_, step)| SshReport::Failed(step)),
+        _ => None,
+    }
+}
+
+/// Windows confirms over pinned HTTPS that SSH is open, with its host key,
+/// or reports the step that failed.
+pub(in crate::web) fn ready(
+    db: &mut Connection,
+    key: &str,
+    peer: IpAddr,
+    body: &[u8],
+) -> Result<bool, ErrorBox> {
+    let Some(report) = ssh_report(body) else {
+        return Ok(false);
+    };
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut binding) = active_binding(&tx, key, peer, Report::FirstBoot)? else {
+        return Ok(false);
+    };
+    let device = binding.device;
+    let Some(plan) = binding.plan.as_mut() else {
+        return Ok(false);
+    };
+    let Some(action) = plan.provisioning.as_ref().and_then(|provisioning| provisioning.action) else {
+        return Ok(false);
+    };
+    if plan.first_boot {
+        return Ok(true);
+    }
+    plan.first_boot = true;
+    match report {
+        SshReport::Ready(host_key) => {
+            let payload = json!({"ssh_host_key": host_key, "_observed_remote_ip": peer.to_string()});
+            pxe::log_event(
+                &tx,
+                device,
+                "info",
+                &format!("checkpoint:os_first_boot {payload}"),
+                Some("os_first_boot"),
+                Some(action),
+            )?;
+        }
+        SshReport::Failed(step) => {
+            let message = format!("Windows n’a pas ouvert SSH à PXE Tools : échec à l’étape « {step} ».");
+            tx.execute(
+                "UPDATE installations SET ansible_status='failed',ansible_log=COALESCE(ansible_log,'')||?2
+                 WHERE action_id=?1 AND ansible_status='pending'",
+                params![action, format!("[PXE Tools] {message}\n")],
+            )?;
+            let status: String = tx.query_row("SELECT status FROM machines WHERE id=?1", [device], |row| row.get(0))?;
+            pxe::set_machine_status(&tx, device, &status, "failed")?;
+            pxe::log_event(&tx, device, "error", &message, None, Some(action))?;
+            crate::install::recompute(&tx, action)?;
+        }
+    }
+    crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
     tx.commit()?;
     Ok(true)
 }

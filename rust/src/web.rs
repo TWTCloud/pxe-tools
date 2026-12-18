@@ -1433,6 +1433,24 @@ async fn dispatch(
         false
     };
     if winpe && parts.method == Method::POST {
+        if let Some((key, winpe::READY)) = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/')) {
+            if !secure {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
+            }
+            let Ok(Ok(body)) = timeout(Duration::from_secs(10), Limited::new(body, winpe::READY_LIMIT).collect()).await else {
+                return plain(StatusCode::BAD_REQUEST, "Invalid report\n");
+            };
+            let body = body.to_bytes();
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let success = task::spawn_blocking(move || winpe::ready(&config, &key, peer, &body))
+                .await.ok().and_then(Result::ok).unwrap_or(false);
+            return if success {
+                plain(StatusCode::NO_CONTENT, "")
+            } else {
+                plain(StatusCode::NOT_FOUND, "Not found\n")
+            };
+        }
         let report = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| {
             let (key, name) = tail.split_once('/')?;
             let stage = match name {
@@ -1454,6 +1472,21 @@ async fn dispatch(
         }
     }
     if winpe && readable {
+        if let Some((key, winpe::SETUP_SCRIPT)) =
+            path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
+        {
+            if !secure || parts.method != Method::GET {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
+            }
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let pin = site.tls.pin();
+            return match task::spawn_blocking(move || winpe::setup_script(&config, &key, peer, server, (https_port, &pin))).await {
+                Ok(Ok(Some(reply))) => reply,
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Not found\n"),
+                _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows SSH script unavailable\n"),
+            };
+        }
         if let Some((key, winpe::SECURE_ANSWER)) =
             path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
         {
