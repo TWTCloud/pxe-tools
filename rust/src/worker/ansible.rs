@@ -191,6 +191,15 @@ fn requeue(db: &Connection, action: i64) -> rusqlite::Result<Result<i64, String>
     )? {
         return Ok(Err(format!("Un essai Ansible est déjà actif pour l’action #{action}.")));
     }
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM machine_events e WHERE e.action_id=?1 AND e.checkpoint='os_first_boot_expected'
+           AND NOT EXISTS(SELECT 1 FROM machine_events b WHERE b.action_id=e.action_id AND b.checkpoint='os_first_boot'))",
+        [action], |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(Err(format!(
+            "Le système installé n’a jamais confirmé son premier démarrage pour l’action #{action} : réinstallez la machine."
+        )));
+    }
     let installation = db.query_row(
         "SELECT id FROM installations WHERE action_id=?1 AND ansible_status IN ('failed','aborted')
          ORDER BY id DESC LIMIT 1",
@@ -224,4 +233,42 @@ fn requeue(db: &Connection, action: i64) -> rusqlite::Result<Result<i64, String>
         Some(action),
     )?;
     Ok(Ok(installation))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::requeue;
+    use rusqlite::Connection;
+
+    fn failed_installation(confirmed: bool) -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql")).unwrap();
+        db.execute_batch(
+            "INSERT INTO machines(id,mac,hostname,status) VALUES(7,'02:00:00:00:00:07','PXE-SRV-01','failed');
+             INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'install_only','failed','fixture');
+             INSERT INTO installations(id,machine_id,action_id,install_status,ansible_status) VALUES(5,7,3,'success','failed');
+             INSERT INTO machine_events(machine_id,level,message,checkpoint,action_id)
+               VALUES(7,'info','Ouverture de SSH par Windows attendue','os_first_boot_expected',3);",
+        ).unwrap();
+        if confirmed {
+            db.execute(
+                "INSERT INTO machine_events(machine_id,level,message,checkpoint,action_id) VALUES(7,'info','checkpoint:os_first_boot','os_first_boot',3)",
+                [],
+            ).unwrap();
+        }
+        db
+    }
+
+    // The dispatcher never delivers an installation whose system did not
+    // confirm its first boot: requeuing it would leave the action running forever.
+    #[test]
+    fn an_unconfirmed_first_boot_cannot_be_retried() {
+        let db = failed_installation(false);
+        let refused = requeue(&db, 3).unwrap().unwrap_err();
+        assert!(refused.contains("réinstallez"), "{refused}");
+        let status: String = db.query_row("SELECT ansible_status FROM installations WHERE id=5", [], |row| row.get(0)).unwrap();
+        assert_eq!(status, "failed");
+
+        assert_eq!(requeue(&failed_installation(true), 3).unwrap(), Ok(5));
+    }
 }
