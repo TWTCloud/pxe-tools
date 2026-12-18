@@ -91,6 +91,7 @@ and shows how to update the existing Compose service from the Docker host.
 
 - [Operations guide](docs/operations.md) covers initial setup, networking, updates, media storage, and recovery.
 - [API and access guide](docs/access-api.md) covers accounts, permissions, and API tokens.
+- [OpenID Connect sign-in guide](docs/connexion-oidc.md) (in French) covers Keycloak, Authentik, Authelia and Cloudflare Access sign-in, and the break-glass account.
 - [Issues](https://github.com/TWTCloud/pxe-tools/issues) for reproducible bugs and project feedback.
 - [Security policy](SECURITY.md) for private vulnerability reports.
 - [Contributing](CONTRIBUTING.md) for change and test instructions.

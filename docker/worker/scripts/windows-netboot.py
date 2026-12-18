@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
+from urllib.parse import parse_qsl, urlsplit
 from xml.etree import ElementTree
 
 WIMBOOT_URL = "https://github.com/ipxe/wimboot/releases/download/v2.9.0/wimboot"
@@ -27,14 +28,45 @@ BOOT_WIM_MAX = 2 * 1024**3
 WIM_INFO_MAX = 1024 * 1024
 
 
-MICROSOFT_ISO_HOSTS = {
+MICROSOFT_FILE_HOSTS = {
     "software.download.prss.microsoft.com",
     "software-static.download.prss.microsoft.com",
 }
+# Evaluation Center links reach the file hosts through these Microsoft redirectors.
+MICROSOFT_ISO_HOSTS = MICROSOFT_FILE_HOSTS | {"go.microsoft.com", "aka.ms"}
+ISO_FILE = r"[A-Za-z0-9._-]+\.iso"
+EVALUATION_FILE = re.compile(rf"/(?:dbazure|sg/download)/[A-Za-z0-9-]{{1,64}}/{ISO_FILE}", re.IGNORECASE)
+FWLINK_PARAMETERS = {
+    "linkid": r"[0-9]{1,10}", "clcid": r"0x[0-9a-f]{1,4}", "culture": r"[a-z]{2}-[a-z]{2}", "country": r"[a-z]{2}",
+}
 
 
-def microsoft_iso_path(path):
-    return re.fullmatch(r"/dbazure/[A-Za-z0-9._-]+\.iso", path, re.IGNORECASE) is not None
+def fwlink(parsed):
+    if re.fullmatch(r"/fwlink(?:/p)?/?", parsed.path) is None:
+        return False
+    try:
+        pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return False
+    keys = [key.lower() for key, _ in pairs]
+    return ("linkid" in keys and len(keys) == len(set(keys))
+            and all(key in FWLINK_PARAMETERS and re.fullmatch(FWLINK_PARAMETERS[key], value, re.IGNORECASE)
+                    for key, (_, value) in zip(keys, pairs)))
+
+
+def evaluation_center_link(url):
+    parsed = urlsplit(url) if isinstance(url, str) else url
+    if parsed.hostname == "go.microsoft.com":
+        return fwlink(parsed)
+    return parsed.hostname in MICROSOFT_FILE_HOSTS and EVALUATION_FILE.fullmatch(parsed.path) is not None
+
+
+def microsoft_iso_url(parsed):
+    if parsed.hostname == "aka.ms":
+        return not parsed.query and re.fullmatch(r"/[A-Za-z0-9-]{1,64}", parsed.path) is not None
+    return evaluation_center_link(parsed) or (
+        parsed.hostname in MICROSOFT_FILE_HOSTS and re.fullmatch(rf"/dbazure/{ISO_FILE}", parsed.path, re.IGNORECASE) is not None
+    )
 
 
 def signed_ipxe(data, fingerprint):
@@ -91,6 +123,9 @@ def editions(image, stage, error):
             continue
         index = item.get("INDEX", "")
         name = (item.findtext("DISPLAYNAME") or item.findtext("NAME") or "").strip()
+        # The Desktop Experience image already says so; the Core one does not.
+        if item.findtext("WINDOWS/INSTALLATIONTYPE") == "Server Core":
+            name += " · Server Core"
         identifier = item.findtext("WINDOWS/EDITIONID") or item.findtext("FLAGS") or ""
         if (not re.fullmatch(r"[1-9][0-9]{0,2}", index) or int(index) > 128 or int(index) in result
                 or not re.fullmatch(r"[A-Za-z0-9]{1,40}", identifier)
