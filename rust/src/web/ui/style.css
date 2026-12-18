@@ -496,6 +496,7 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .profile-settings .wizard-summary { margin-bottom: 0; }
 .profile-feedback { margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--success-bg); color: var(--success-ink); }
 .profile-feedback--error { background: var(--danger-bg); color: var(--danger); }
+.disktest-form:not(:has(option[value$="_rw"]:checked)) .disktest-erase, .disktest-form:has(option[value$="_rw"]:checked) .disktest-safe { display: none; }
 .form-refusal { margin-block-end: var(--space-5); }
 .console-main :is(input, select, textarea)[aria-invalid="true"] { border-color: var(--danger); scroll-margin-block: 8rem; }
 .wipe-feedback { scroll-margin-block-start: calc(var(--header-height) + env(safe-area-inset-top) + var(--space-3)); }
@@ -535,7 +536,18 @@ body:has(.notification-panel[open]) { overflow: hidden; }
   border-radius: 13px 13px 0 0;
   padding-inline: var(--space-5);
 }
-.sidebar > .rail { overflow: hidden auto; padding: var(--space-3) 1rem; }
+/* The covers scroll with the links: an edge stays shaded only while links are hidden behind it. */
+.sidebar > .rail {
+  overflow: hidden auto;
+  scroll-padding-block: var(--space-4);
+  padding: var(--space-3) 1rem;
+  background:
+    linear-gradient(var(--nav-surface) 50%, transparent) top / 100% 2rem local no-repeat,
+    linear-gradient(transparent, var(--nav-surface) 50%) bottom / 100% 2rem local no-repeat,
+    linear-gradient(var(--rail-edge), transparent) top / 100% 1rem scroll no-repeat,
+    linear-gradient(transparent, var(--rail-edge)) bottom / 100% 1rem scroll no-repeat;
+  --rail-edge: color-mix(in srgb, var(--control-border) 40%, transparent);
+}
 .sidebar-footer {
   margin: 0 var(--space-2);
   padding-block: var(--space-2);
@@ -586,11 +598,12 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .rail-settings[open] > summary > svg:last-child { transform: none; }
 .rail-submenu {
   display: grid;
-  gap: var(--space-1);
-  margin: var(--space-1) 0 var(--space-2) 1.25rem;
+  gap: .125rem;
+  margin: var(--space-1) 0 0 1.25rem;
   padding-inline-start: var(--space-2);
   border-inline-start: 1px solid var(--line);
 }
+.sidebar .rail-submenu a { min-height: 1.875rem; padding-block: var(--space-1); }
 @media (min-width: 921px) {
   .sidebar {
     --rail-inset: var(--space-2);
@@ -692,7 +705,6 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .table-empty { padding: 2.5rem 1rem; text-align: center; }
 .table-empty strong { display: block; font-weight: 680; }
 .table-mac { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .87rem; white-space: nowrap; }
-.device-state { display: inline-block; padding: .18rem .48rem; border-radius: 5px; background: var(--blue-pale); color: var(--info-ink); font-size: .82rem; font-weight: 650; }
 .muted { color: var(--muted); }
 
 .mobile-drawer {
@@ -1091,11 +1103,13 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 @container (max-width: 54rem) {
   .overview-summary:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.job-detail-pane .worker-alert { display: none; }
 @container (max-width: 46rem) {
   .overview-columns:has(> :nth-child(2)), .jobs-board--split { grid-template-columns: minmax(0, 1fr); }
   .jobs-workspace[data-job-open] .job-list,
   .jobs-workspace:not([data-job-open]) .job-detail-pane { display: none; }
   .job-detail-pane { border: 0; }
+  .job-detail-pane .worker-alert { display: block; }
   .job-list-back {
     display: flex;
     align-items: center;
@@ -1687,6 +1701,11 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
   background: var(--nav-surface);
 }
 .deploy-media-notice p { margin: 0; }
+.worker-alert { margin-block-end: var(--space-5); padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--warning-bg); color: var(--warning-ink); }
+.worker-alert p { margin: 0; }
+.worker-alert p + p { margin-block-start: var(--space-1); }
+.overview > .worker-alert { margin: 0; }
+.jobs-board .worker-alert { margin: var(--space-3) var(--space-4); }
 .install-blockers {
   margin-block-end: var(--space-5);
   padding: var(--space-3) var(--space-4);
@@ -2237,6 +2256,9 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-options-fields > section p { margin: 0; }
 .wizard-options-fields h2 { margin: 0; font-size: 1.15rem; }
 .overview-setup-success { max-width: none; margin: 0; padding: var(--space-3) var(--space-4); background: var(--success-bg); color: var(--success-ink); border-radius: var(--radius); }
+.command-status { max-width: none; margin: 0; padding: var(--space-3) var(--space-4); background: var(--blue-pale); color: var(--info-ink); border-radius: var(--radius); }
+.command-status--error { background: var(--danger-bg); color: var(--danger); }
+.command-status a { color: inherit; font-weight: 600; }
 .overview-next-step { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-5); }
 .overview-next-step h2 { margin: 0; font-size: 1.22rem; }
 .overview-next-step p { margin: var(--space-2) 0 0; }

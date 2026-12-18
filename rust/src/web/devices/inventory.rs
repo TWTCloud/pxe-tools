@@ -101,7 +101,17 @@ pub(super) fn live(
         [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let mut html = format!(
-        r#"<div class="panel-stack" data-live-fragment="/admin/inventaire/{id}/suivi" data-live-part="summary"><section class="panel" id="suivi"><h2>Suivi</h2><dl class="device-observation">"#
+        r#"<div class="panel-stack" data-live-fragment="/admin/inventaire/{id}/suivi" data-live-part="summary">"#
+    );
+    super::command_status::banner(
+        db,
+        id,
+        device,
+        account.allows(Permission::JobsRead),
+        &mut html,
+    )?;
+    html.push_str(
+        r#"<section class="panel" id="suivi"><h2>Suivi</h2><dl class="device-observation">"#,
     );
     entry(
         &mut html,
@@ -558,7 +568,7 @@ fn count(data: &Value) -> String {
     }
 }
 
-fn capacity(size: Option<u64>) -> String {
+pub(super) fn capacity(size: Option<u64>) -> String {
     let Some(size) = size else {
         return "—".into();
     };
