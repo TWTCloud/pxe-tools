@@ -18,6 +18,7 @@ mod device_operations;
 mod device_settings;
 mod devices;
 mod fleet;
+mod groups;
 mod hardware_context;
 mod hostnames;
 mod images;

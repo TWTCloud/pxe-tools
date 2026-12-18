@@ -50,6 +50,7 @@ l’adresse vient de `X-Forwarded-Host`, à condition que le proxy figure dans
 | `AUTH_OIDC_<NOM>_CLIENT_SECRET_FILE` | Fichier contenant le secret du client. À préférer à `AUTH_OIDC_<NOM>_CLIENT_SECRET`. |
 | `AUTH_OIDC_<NOM>_LABEL` | Texte du bouton ; le nom par défaut. |
 | `AUTH_OIDC_<NOM>_SCOPES` | Portées demandées en plus d’`openid` ; `openid,email` par défaut. |
+| `AUTH_OIDC_<NOM>_GROUPS_CLAIM` | Claim qui porte les groupes, souvent `groups`. Absent par défaut : les droits restent ceux de **Comptes et droits**. Voir [Droits par groupes](#droits-par-groupes). |
 | `AUTH_LOCAL_ENABLED` | `true` par défaut. `false` réserve la connexion par mot de passe aux comptes de secours. |
 
 Dans les noms de variables, `<NOM>` s’écrit en majuscules, les `-` devenant
@@ -114,9 +115,9 @@ l’émetteur exact affiché par le fournisseur : il doit être identique au cha
 ## Comptes
 
 Une personne est reconnue par l’émetteur et l’identifiant que le fournisseur
-lui attribue (`iss`, `sub`), jamais par son adresse e-mail. Les droits restent
-ceux de **Comptes et droits** : les groupes du fournisseur ne sont pas encore
-lus.
+lui attribue (`iss`, `sub`), jamais par son adresse e-mail. Ses droits sont
+ceux de **Comptes et droits**, sauf si son fournisseur transmet les groupes
+(voir [Droits par groupes](#droits-par-groupes)).
 
 - **Première connexion d’une personne inconnue** : la console la refuse et lui
   affiche un code de liaison, valable 24 heures. Elle le transmet à un
@@ -135,6 +136,73 @@ lus.
   l’identité à délier. Les sessions du compte sont fermées.
 - Un compte sans mot de passe PXE Tools n’a pas de changement de mot de passe
   dans **Mon profil**.
+
+## Droits par groupes
+
+Quand `AUTH_OIDC_<NOM>_GROUPS_CLAIM` est posé, les comptes liés à ce
+fournisseur prennent leurs droits dans leurs groupes. Dans **Comptes et droits
+→ Groupes des fournisseurs**, donnez à un groupe le rôle administrateur ou des
+droits. Un compte reçoit la réunion des droits de ses groupes.
+
+- **Nom du groupe** : il se compare à l’identique, casse et espaces compris.
+  La fiche d’un compte affiche les « Groupes reçus » à sa dernière connexion :
+  copiez le nom depuis là. Préférez les chemins complets ou les identifiants
+  aux noms courts, que deux groupes peuvent partager.
+- **À chaque connexion** par le fournisseur, les droits sont recalculés
+  d’après les groupes reçus. Un groupe retiré, renommé ou supprimé chez le
+  fournisseur emporte ses droits à la connexion suivante. Si le fournisseur
+  n’envoie plus le claim, la liste est vide et le compte perd tous les droits
+  venus des groupes : la console échoue fermée.
+- **Changer ou retirer les droits d’un groupe** recalcule tout de suite les
+  comptes concernés, d’après les groupes de leur dernière connexion. Les
+  jetons d’API d’un compte perdent les droits qu’il perd, définitivement.
+- **Connexion** : un compte géré par groupes ne se connecte que par son
+  fournisseur. Le mot de passe et l’authentification HTTP Basic lui sont
+  refusés, puisqu’ils ne relisent pas ses groupes.
+- **Départ d’une personne** : PXE Tools n’apprend ses groupes qu’à la
+  connexion. Ses sessions ouvertes et ses jetons d’API gardent les droits de
+  sa dernière connexion. Pour couper l’accès tout de suite, désactivez son
+  compte dans **Comptes et droits** : ses sessions sont fermées et ses jetons
+  révoqués.
+- Les droits d’un compte géré par groupes ne se modifient pas dans sa fiche.
+  Délier l’identité rend la main à **Comptes et droits** et retire ses
+  droits : redonnez-les dans sa fiche.
+- **Poser le réglage sur un fournisseur déjà utilisé** : les comptes liés
+  n’ont encore reçu aucun groupe. La première correspondance enregistrée leur
+  retire leurs droits jusqu’à leur prochaine connexion. Enregistrez les
+  correspondances depuis le compte de secours, puis faites reconnecter les
+  personnes.
+- **Retirer le réglage** rend la main à **Comptes et droits**, avec les
+  derniers droits calculés. Si vous le remettez, un compte modifié entre-temps
+  a perdu ses anciens groupes : il reçoit ceux de sa prochaine connexion.
+- Deux fournisseurs du même émetteur, par exemple deux clients d’un même
+  realm, doivent avoir le même `GROUPS_CLAIM` : sinon les réglages sont
+  refusés.
+- Un compte de secours n’a aucune identité liée : les groupes ne le touchent
+  jamais.
+- Des groupes illisibles (un claim qui n’est pas une liste de noms, ou Entra
+  ID au-delà de 200 groupes) refusent la connexion plutôt que de la laisser
+  passer sans droits ou avec les anciens.
+
+Configuration par fournisseur (seul Keycloak a été essayé) :
+
+- **Keycloak** : sur le client, onglet **Client scopes**, portée
+  `<client>-dedicated`, **Add mapper → By configuration → Group Membership**.
+  **Token Claim Name** : `groups`, **Full group path** et **Add to ID token**
+  activés. Puis `AUTH_OIDC_<NOM>_GROUPS_CLAIM=groups`. Les groupes arrivent
+  sous la forme `/parent/enfant` ; seuls les groupes directs sont listés.
+- **Authentik** : `AUTH_OIDC_<NOM>_SCOPES=openid,email,profile` et
+  `AUTH_OIDC_<NOM>_GROUPS_CLAIM=groups` ; les groupes arrivent par leur nom.
+- **Authelia** : portée `groups` sur le client,
+  `AUTH_OIDC_<NOM>_SCOPES=openid,email,groups` et
+  `AUTH_OIDC_<NOM>_GROUPS_CLAIM=groups`.
+- **Cloudflare Access** : portée `groups` dans l’application SaaS,
+  `AUTH_OIDC_<NOM>_SCOPES=openid,email,groups` et
+  `AUTH_OIDC_<NOM>_GROUPS_CLAIM=groups` ; le format des noms dépend du
+  fournisseur placé derrière Access : vérifiez-le à la première connexion.
+
+Le détail par fournisseur est dans la documentation de
+[one-auth](https://crates.io/crates/one-auth) (`docs/providers.md`).
 
 ## Compte de secours
 
