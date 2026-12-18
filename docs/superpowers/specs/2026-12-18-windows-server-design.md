@@ -68,8 +68,8 @@ en Server Core ou en Expérience de bureau (`INSTALLATIONTYPE` = `Server Core` o
    hors production. La machine doit s'activer en ligne dans les 10 jours, sinon elle
    s'arrête automatiquement. Conversion ultérieure possible avec `DISM /Set-Edition` et une
    clé retail (une évaluation Datacenter ne devient que Datacenter).
-   - L'utilisateur s'inscrit sur la page Evaluation Center, accepte les conditions et copie
-     le lien « ISO » : PXE Tools ne contourne pas ce formulaire.
+   - Au 18/12/2026, les pages Evaluation Center listent les liens ISO sans formulaire
+     d'inscription : un lien par version et par langue (8 langues pour 2025 et 2022).
    - Les liens sont des `go.microsoft.com/fwlink/?linkid=…` (2025) ou `/fwlink/p/?LinkID=…`
      (2022), qui redirigent (via `aka.ms` pour 2025) vers
      `software-static.download.prss.microsoft.com/dbazure/<id>/<fichier>.iso` ou
@@ -121,8 +121,13 @@ déjà lui-même le fichier de réponse. Ce cas Proxmox reste une piste séparé
 - Éditions : `windows-netboot.py` lit `INSTALLATIONTYPE` et suffixe « · Server Core » au
   libellé des images Core (le libellé Desktop porte déjà « (Desktop Experience) »).
   Une édition est « Server » quand son `EDITIONID` commence par `Server`.
-- Aide de l'import : liens vers les pages Evaluation Center 2025 et 2022, et rappel
-  « 180 jours, activation en ligne sous 10 jours, hors production ».
+- Catalogue (demande de William, 18/12/2026) : ces liens étant publics et stables, la
+  console les embarque. Une source « Windows Server (évaluation) » propose la version et
+  la langue, sans lien à copier, et rappelle « 180 jours, hors production, activation en
+  ligne sous 10 jours ; pour la production, importez votre propre ISO ». Un lien
+  Evaluation Center collé reste accepté, en secours si Microsoft change un lien.
+- Le corps final du téléchargement doit venir d'un hôte de fichiers Microsoft : les
+  redirecteurs (`go.microsoft.com`, `aka.ms`) ne peuvent pas servir l'ISO eux-mêmes.
 
 ### 2. Installation sans intervention (PR 2)
 
