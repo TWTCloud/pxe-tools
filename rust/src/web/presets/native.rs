@@ -2,13 +2,22 @@
 
 use super::{enqueue, invalid, repository_configured, valid_password, valid_profile_name, ROUTE};
 use crate::{
-    connect, deployment_model, preseed,
-    web::{admin::escape, plain, setup::redirect, winpe::Editions, ErrorBox, Reply},
+    connect, deployment_model,
+    linux_install::valid_email,
+    preseed,
+    web::{
+        admin::escape,
+        devices::{Draft, Refusal},
+        setup::redirect,
+        ui::{page, ConsoleSection},
+        winpe::Editions,
+        ErrorBox, Reply,
+    },
 };
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path};
+use std::{fmt::Write, path::Path};
 
 struct Model {
     name: String,
@@ -58,62 +67,84 @@ pub(super) fn form(
     id: Option<i64>,
     system: &str,
     root: &Path,
+    draft: &Draft,
 ) -> Result<String, ErrorBox> {
     let system = deployment_model::system(system).ok_or("Système de déploiement invalide")?;
     let model = id.map(|id| Model::find(db, id)).transpose()?.flatten();
+    let saved = |field: fn(&Model) -> &str| model.as_ref().map(field).unwrap_or_default();
     let mut html = format!(
         r#"<form class="panel panel--form form-stack" method="post" action="{ROUTE}{}">
 <input type="hidden" name="system" value="{system}">
-<div class="field"><label for="preset-name">Nom du modèle</label><input id="preset-name" name="name" maxlength="100" required value=""#,
-        id.map_or_else(String::new, |id| format!("/{id}"))
+<div class="field"><label for="preset-name">Nom du modèle</label><input id="preset-name" name="name" maxlength="100" required{} value=""#,
+        id.map_or_else(String::new, |id| format!("/{id}")),
+        draft.attributes("name", "")
     );
-    if let Some(model) = &model {
-        escape(&mut html, &model.name);
-    }
-    html.push_str(r#""></div>"#);
-    let version = model
-        .as_ref()
-        .map(|model| model.version.as_str())
-        .unwrap_or_default();
+    escape(&mut html, draft.value("name", saved(|model| &model.name)));
+    html.push_str(r#"">"#);
+    draft.problem(&mut html, "name");
+    html.push_str("</div>");
+    let version = saved(|model| &model.version);
     if system == "windows" {
         let editions = editions(root);
         if version.is_empty() && !editions.is_imported() {
             return Ok(r#"<section class="panel"><p>Importez une ISO Windows x64 ou une archive WinPE pour créer un modèle Windows.</p>
 <a class="button" href="/settings/images/media?kind=windows-iso">Ouvrir les images Windows</a></section>"#.into());
         }
-        html.push_str(r#"<div class="field"><label for="preset-version">Édition Windows</label><select id="preset-version" name="version" required><option value="">Choisir une édition</option>"#);
-        editions.write_options(&mut html, version, false)?;
-        html.push_str(r#"</select><small>L’édition et le scénario d’installation sont définis par le média WinPE préparé.</small></div>"#);
+        write!(
+            html,
+            r#"<div class="field"><label for="preset-version">Édition Windows</label><select id="preset-version" name="version" required{}><option value="">Choisir une édition</option>"#,
+            draft.attributes("version", "")
+        )?;
+        editions.write_options(&mut html, draft.value("version", version), false)?;
+        html.push_str("</select>");
+        draft.problem(&mut html, "version");
+        html.push_str(r#"<small>L’édition et le scénario d’installation sont définis par le média WinPE préparé.</small></div>"#);
     } else {
-        html.push_str(r#"<div class="field"><label for="preset-version">Version du système</label><input id="preset-version" name="version" maxlength="24" placeholder="Toutes les versions compatibles" value=""#);
-        escape(&mut html, version);
-        html.push_str(r#""><small>Vous pourrez choisir le média prêt sur la fiche de la cible.</small></div>"#);
+        write!(
+            html,
+            r#"<div class="field"><label for="preset-version">Version du système</label><input id="preset-version" name="version" maxlength="24" placeholder="Toutes les versions compatibles"{} value=""#,
+            draft.attributes("version", "")
+        )?;
+        escape(&mut html, draft.value("version", version));
+        html.push_str(r#"">"#);
+        draft.problem(&mut html, "version");
+        html.push_str(r#"<small>Vous pourrez choisir le média prêt sur la fiche de la cible.</small></div>"#);
         if system == "proxmox" {
-            html.push_str(r#"<div class="field"><label for="preset-email">Adresse e-mail Proxmox VE</label><input id="preset-email" name="email" type="email" maxlength="254" required value=""#);
-            escape(
-                &mut html,
-                model
-                    .as_ref()
-                    .map(|model| model.email.as_str())
-                    .unwrap_or_default(),
-            );
-            html.push_str(r#""><small>Proxmox VE utilise le compte root. Le nom DNS complet se renseigne pour chaque cible.</small></div>"#);
+            write!(
+                html,
+                r#"<div class="field"><label for="preset-email">Adresse e-mail Proxmox VE</label><input id="preset-email" name="email" type="email" maxlength="254" required{} value=""#,
+                draft.attributes("email", "")
+            )?;
+            escape(&mut html, draft.value("email", saved(|model| &model.email)));
+            html.push_str(r#"">"#);
+            draft.problem(&mut html, "email");
+            html.push_str(r#"<small>Proxmox VE utilise le compte root. Le nom DNS complet se renseigne pour chaque cible.</small></div>"#);
         } else {
-            html.push_str(r#"<div class="field"><label for="preset-login">Compte administrateur installé</label><input id="preset-login" name="login" maxlength="32" required value=""#);
-            escape(
-                &mut html,
-                model
-                    .as_ref()
-                    .map(|model| model.login.as_str())
-                    .unwrap_or_default(),
-            );
-            html.push_str(r#""></div>"#);
+            write!(
+                html,
+                r#"<div class="field"><label for="preset-login">Compte administrateur installé</label><input id="preset-login" name="login" maxlength="32" required autocapitalize="none" spellcheck="false"{} value=""#,
+                draft.attributes("login", "")
+            )?;
+            escape(&mut html, draft.value("login", saved(|model| &model.login)));
+            html.push_str(r#"">"#);
+            draft.problem(&mut html, "login");
+            html.push_str("</div>");
         }
         let required = if id.is_none() { " required" } else { "" };
-        html.push_str(&format!(
-            r#"<div class="field"><label for="preset-password">Mot de passe du compte installé</label><input id="preset-password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password"{required}></div>
-<div class="field"><label for="preset-confirm">Confirmation du mot de passe</label><input id="preset-confirm" name="confirm" type="password" maxlength="128" autocomplete="new-password"{required}></div>"#
-        ));
+        write!(
+            html,
+            r#"<div class="field"><label for="preset-password">Mot de passe du compte installé</label><input id="preset-password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password"{required}{}>"#,
+            draft.attributes("password", "")
+        )?;
+        draft.problem(&mut html, "password");
+        write!(
+            html,
+            r#"</div>
+<div class="field"><label for="preset-confirm">Confirmation du mot de passe</label><input id="preset-confirm" name="confirm" type="password" maxlength="128" autocomplete="new-password"{required}{}>"#,
+            draft.attributes("confirm", "")
+        )?;
+        draft.problem(&mut html, "confirm");
+        html.push_str("</div>");
         if id.is_some() {
             html.push_str("<p>Laissez le mot de passe vide pour conserver celui du modèle.</p>");
         }
@@ -122,34 +153,67 @@ pub(super) fn form(
     Ok(html)
 }
 
+// A refused model comes back in its form. The passwords are never shown again.
+fn refused(
+    db: &Connection,
+    id: Option<i64>,
+    system: &str,
+    root: &Path,
+    draft: &Draft,
+) -> Result<Reply, ErrorBox> {
+    let mut html = match id {
+        Some(id) => format!(r#"<nav class="page-links"><a href="{ROUTE}/{id}">Retour au modèle</a></nav>"#),
+        None => r#"<nav class="page-links"><a href="/presets/new">Choisir un autre système</a></nav>"#.into(),
+    };
+    draft.unsaved_notice(&mut html);
+    html.push_str(&form(db, id, system, root, draft)?);
+    let title = match id {
+        Some(_) => "Modèle d’installation".to_owned(),
+        None => format!("Nouveau modèle · {}", deployment_model::label(system)),
+    };
+    let mut reply = page(ConsoleSection::Presets, &title, &html);
+    *reply.status_mut() = draft.status();
+    Ok(reply)
+}
+
+const ACCOUNT_RULE: &str = "Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.";
+
 pub(super) fn save(
+    db: &Connection,
     path: &Path,
     id: Option<i64>,
-    fields: &HashMap<std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>>,
+    form: &[u8],
     root: &Path,
 ) -> Result<Reply, ErrorBox> {
+    let Some(fields) = super::fields(form) else {
+        return Ok(invalid());
+    };
     let field = |name| fields.get(name).map(|v| v.as_ref()).unwrap_or_default();
+    let system = field("system");
     if fields.keys().any(|key| {
         !matches!(
             key.as_ref(),
             "system" | "name" | "version" | "login" | "password" | "confirm" | "email"
         )
-    }) {
-        return Ok(invalid());
-    }
-    let name = field("name").trim();
-    let system = field("system");
-    let version = field("version").trim();
-    let password = field("password");
-    if !valid_profile_name(name)
-        || deployment_model::system(system).is_none()
+    }) || deployment_model::system(system).is_none()
         || system == "debian"
-        || password != field("confirm")
-        || (!password.is_empty() && !valid_password(password))
         || (system == "windows"
-            && (!password.is_empty() || !field("login").is_empty() || !field("email").is_empty()))
+            && (!field("password").is_empty() || !field("login").is_empty() || !field("email").is_empty()))
     {
         return Ok(invalid());
+    }
+    let refuse = |refusal| refused(db, id, system, root, &Draft::new(form, refusal));
+    let name = field("name").trim();
+    let version = field("version").trim();
+    let password = field("password");
+    if !valid_profile_name(name) {
+        return refuse(Refusal::invalid("name", "Indiquez un nom de modèle de 100 caractères au plus."));
+    }
+    if !password.is_empty() && !valid_password(password) {
+        return refuse(Refusal::invalid("password", "Le mot de passe doit compter entre 12 et 128 caractères."));
+    }
+    if password != field("confirm") {
+        return refuse(Refusal::invalid("confirm", "Les deux mots de passe sont différents."));
     }
 
     let mut db = connect(
@@ -174,22 +238,32 @@ pub(super) fn save(
     } else {
         preseed::hash_installation_password(password)?
     };
+    let email = field("email").trim();
     let advanced = if system == "proxmox" {
-        json!({"deployment":{"proxmox_email":field("email").trim()}})
+        json!({"deployment":{"proxmox_email":email}})
     } else {
         Value::Null
     };
-    if !deployment_model::valid(system, login, &hash, version, &advanced)
-        || (system == "windows"
-            && !current
-                .as_ref()
-                .is_some_and(|model| model.version == version)
-            && !editions(root).contains(version))
-    {
-        return Ok(plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Vérifiez le système, sa version et les paramètres du modèle.\n",
-        ));
+    if system == "windows" {
+        if !deployment_model::valid(system, login, &hash, version, &advanced)
+            || !current.as_ref().is_some_and(|model| model.version == version)
+                && !editions(root).contains(version)
+        {
+            return refuse(Refusal::invalid("version", "Choisissez une édition Windows de la liste."));
+        }
+    } else if !deployment_model::valid(system, login, &hash, version, &advanced) {
+        let refusal = if !deployment_model::valid(system, login, &hash, "", &advanced) {
+            if system == "proxmox" && !valid_email(email) {
+                Refusal::invalid("email", "Indiquez une adresse e-mail valide, par exemple admin@example.test.")
+            } else if system != "proxmox" && !preseed::technical_account(login) {
+                Refusal::invalid("login", ACCOUNT_RULE)
+            } else {
+                Refusal::invalid("password", "Indiquez le mot de passe du compte installé, de 12 à 128 caractères.")
+            }
+        } else {
+            Refusal::invalid("version", "Indiquez des chiffres séparés par des points ou des tirets, par exemple 24.04, ou laissez le champ vide.")
+        };
+        return refuse(refusal);
     }
     let collision: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM presets WHERE name=?1 AND id IS NOT ?2)",
@@ -197,10 +271,7 @@ pub(super) fn save(
         |row| row.get(0),
     )?;
     if collision {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Ce nom de modèle est déjà utilisé\n",
-        ));
+        return refuse(Refusal::conflict("name", "Ce nom de modèle est déjà utilisé. Choisissez un autre nom."));
     }
     let advanced = (!advanced.is_null()).then(|| advanced.to_string());
     let id = if let Some(id) = id {

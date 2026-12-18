@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{readiness, record_plan, Device};
+use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
 use crate::{
     connect, deployment_model,
-    linux_install::{Plan, Source},
+    linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Source},
     preseed, pxe,
     web::{
         admin::escape,
@@ -81,6 +81,7 @@ fn form(
     id: i64,
     device: &Device,
     system: &str,
+    draft: &Draft,
 ) -> Result<Reply, ErrorBox> {
     let title = if system.is_empty() {
         "Installation automatique Linux".to_owned()
@@ -107,13 +108,16 @@ fn form(
         r#"<nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a></nav>"#
     );
     readiness::notice(&mut html, &blockers)?;
+    draft.notice(&mut html);
     write!(
         html,
         r#"
 <form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install/linux">
 <input type="hidden" name="system" value="{system}">
-<label>Modèle d’installation <select name="preset" data-deploy-preset><option value="">Saisir les paramètres pour cette cible</option>"#
+<label>Modèle d’installation <select name="preset" data-deploy-preset{}><option value="">Saisir les paramètres pour cette cible</option>"#,
+        draft.attributes("preset", "")
     )?;
+    let mut options = String::new();
     let mut models = db.prepare(
         "SELECT id,name,distro,COALESCE(version_full,'') FROM presets WHERE variant=?1 AND distro<>'windows' ORDER BY name,id",
     )?;
@@ -124,67 +128,120 @@ fn form(
         if system.is_empty() || system == model_system
         {
             write!(
-                html,
+                options,
                 r#"<option value="{}" data-system=""#,
                 row.get::<_, i64>(0)?
             )?;
-            escape(&mut html, &model_system);
-            html.push_str(r#"" data-version=""#);
-            escape(&mut html, &version);
-            html.push_str(r#"">"#);
-            escape(&mut html, &row.get::<_, String>(1)?);
-            html.push_str("</option>");
+            escape(&mut options, &model_system);
+            options.push_str(r#"" data-version=""#);
+            escape(&mut options, &version);
+            options.push_str(r#"">"#);
+            escape(&mut options, &row.get::<_, String>(1)?);
+            options.push_str("</option>");
         }
     }
-    html.push_str(r#"</select></label>
-<label>Image <select name="image" data-deploy-image required><option value="" selected disabled>Choisir</option>"#);
+    draft.select(&mut options, "preset");
+    html.push_str(&options);
+    html.push_str("</select></label>");
+    draft.problem(&mut html, "preset");
+    write!(
+        html,
+        r#"<label>Image <select name="image" data-deploy-image{} required><option value="" selected disabled>Choisir</option>"#,
+        draft.attributes("image", "")
+    )?;
+    options.clear();
     for entry in entries {
         let (entry_system, entry_version) = identity(&entry);
         write!(
-            html,
+            options,
             r#"<option value="{}" data-system=""#,
             selector(&entry)
         )?;
-        escape(&mut html, entry_system);
-        html.push_str(r#"" data-version=""#);
-        escape(&mut html, entry_version);
-        html.push_str(r#"">"#);
-        escape(&mut html, &entry.title);
-        html.push_str("</option>");
+        escape(&mut options, entry_system);
+        options.push_str(r#"" data-version=""#);
+        escape(&mut options, entry_version);
+        options.push_str(r#"">"#);
+        escape(&mut options, &entry.title);
+        options.push_str("</option>");
     }
+    draft.select(&mut options, "image");
+    html.push_str(&options);
     html.push_str("</select></label>");
+    draft.problem(&mut html, "image");
     super::image_recovery(&mut html, system)?;
-    html.push_str(r#"<label>Disque cible <select name="disk" data-erase-disk required><option value="" selected disabled>Choisir</option>"#);
+    write!(
+        html,
+        r#"<label>Disque cible <select name="disk" data-erase-disk{} required><option value="" selected disabled>Choisir</option>"#,
+        draft.attributes("disk", "")
+    )?;
+    options.clear();
     for (path, serial) in disks {
-        html.push_str("<option value=\"");
-        escape(&mut html, &format!("{path}:{serial}"));
-        html.push_str("\">");
-        escape(&mut html, &format!("{path} · {serial}"));
-        html.push_str("</option>");
+        options.push_str("<option value=\"");
+        escape(&mut options, &format!("{path}:{serial}"));
+        options.push_str("\">");
+        escape(&mut options, &format!("{path} · {serial}"));
+        options.push_str("</option>");
     }
-    html.push_str(r#"</select></label><label>Nom d’hôte <input name="hostname" required maxlength="253" value=""#);
-    escape(&mut html, &device.hostname);
-    html.push_str(
-        r#""></label><fieldset data-deploy-manual><legend>Paramètres sans modèle</legend>"#,
-    );
+    draft.select(&mut options, "disk");
+    html.push_str(&options);
+    html.push_str("</select></label>");
+    draft.problem(&mut html, "disk");
+    let rule = if system == "proxmox" { "linux-hostname-fqdn" } else { "linux-hostname-help" };
+    write!(
+        html,
+        r#"<label>Nom d’hôte <input name="hostname" required maxlength="253" autocapitalize="none" spellcheck="false"{} value=""#,
+        draft.attributes("hostname", rule)
+    )?;
+    escape(&mut html, draft.value("hostname", &device.hostname));
+    html.push_str(r#""></label>"#);
+    draft.problem(&mut html, "hostname");
     if system != "proxmox" {
-        html.push_str(
-            r#"<label>Compte administrateur Linux <input name="login" maxlength="32"></label>"#,
-        );
+        html.push_str(r#"<small id="linux-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small>"#);
+    }
+    html.push_str(r#"<fieldset data-deploy-manual><legend>Paramètres sans modèle</legend>"#);
+    if system != "proxmox" {
+        write!(
+            html,
+            r#"<label>Compte administrateur Linux <input name="login" maxlength="32" autocapitalize="none" spellcheck="false"{} value=""#,
+            draft.attributes("login", "")
+        )?;
+        escape(&mut html, draft.value("login", ""));
+        html.push_str(r#""></label>"#);
+        draft.problem(&mut html, "login");
     }
     if matches!(system, "" | "proxmox") {
-        html.push_str(r#"<p>Pour Proxmox VE, indiquez un nom DNS complet. Le compte est root.</p>
-<label>Adresse e-mail Proxmox VE <input name="proxmox_email" type="email" maxlength="254"></label>"#);
+        write!(
+            html,
+            r#"<p id="linux-hostname-fqdn">Pour Proxmox VE, indiquez un nom DNS complet. Le compte est root.</p>
+<label>Adresse e-mail Proxmox VE <input name="proxmox_email" type="email" maxlength="254"{} value=""#,
+            draft.attributes("proxmox_email", "")
+        )?;
+        escape(&mut html, draft.value("proxmox_email", ""));
+        html.push_str(r#""></label>"#);
+        draft.problem(&mut html, "proxmox_email");
     }
-    html.push_str(r#"<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128"></label>
-<label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"></label></fieldset>"#);
-    super::erasure_consent(&mut html, device, "du disque cible", &super::Draft::default());
+    write!(
+        html,
+        r#"<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128"{}></label>"#,
+        draft.attributes("password", "")
+    )?;
+    draft.problem(&mut html, "password");
+    write!(
+        html,
+        r#"<label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"{}></label>"#,
+        draft.attributes("password_confirm", "")
+    )?;
+    draft.problem(&mut html, "password_confirm");
+    html.push_str("</fieldset>");
+    super::erasure_consent(&mut html, device, "du disque cible", draft);
     write!(
         html,
         r#"<div class="form-actions"><button class="button--danger"{}>Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#,
         readiness::disabled(&blockers)
     )?;
-    Ok(page(ConsoleSection::Devices, &title, &html))
+    let mut reply = page(ConsoleSection::Devices, &title, &html);
+    *reply.status_mut() = draft.status();
+    Ok(reply)
 }
 
 #[derive(Deserialize)]
@@ -233,24 +290,11 @@ pub(in crate::web) fn serve(
     username: &str,
     query: &str,
 ) -> Result<Reply, ErrorBox> {
-    let missing = || plain(StatusCode::NOT_FOUND, "Appareil introuvable\n");
-    let unavailable = || {
-        plain(
-            StatusCode::CONFLICT,
-            "Inventaire UEFI, disque ou image Linux indisponibles\n",
-        )
-    };
-    let invalid = || {
-        plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Nom, compte ou confirmation invalide\n",
-        )
-    };
     let Some(device) = Device::get(read, id)? else {
-        return Ok(missing());
+        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
     };
     if !supports(&device) {
-        return Ok(unavailable());
+        return Ok(readiness::refused(id, &[readiness::uefi(id)])?);
     }
     let Some(input) = input else {
         let system = form_urlencoded::parse(query.as_bytes())
@@ -261,42 +305,72 @@ pub(in crate::web) fn serve(
             })
             .unwrap_or_default();
         if matches!(system, "debian" | "windows") {
-            return Ok(unavailable());
+            return Ok(redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}/deploy")));
         }
-        return form(read, root, repositories, id, &device, system);
+        return form(read, root, repositories, id, &device, system, &Draft::default());
     };
-    let Some(input) = selection(input) else {
-        return Ok(invalid());
+    match schedule(path, id, root, repositories, input, username)? {
+        Ok(action) => Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}"))),
+        Err(refusal) => {
+            let draft = Draft::new(input, refusal);
+            let system = deployment_model::system(draft.value("system", ""))
+                .filter(|system| !matches!(*system, "debian" | "windows"))
+                .unwrap_or_default();
+            form(read, root, repositories, id, &device, system, &draft)
+        }
+    }
+}
+
+fn unreadable(form: &[u8]) -> Refusal {
+    let values: std::collections::HashMap<_, _> = form_urlencoded::parse(form).collect();
+    for (field, message) in [
+        ("image", "Choisissez une image."),
+        ("disk", "Choisissez le disque cible."),
+        ("hostname", "Indiquez le nom d’hôte."),
+        ("confirm", CONSENT),
+    ] {
+        if values.get(field).is_none_or(|value| value.trim().is_empty()) {
+            return Refusal::invalid(field, message);
+        }
+    }
+    Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez votre saisie.")
+}
+
+fn schedule(
+    path: &Path,
+    id: i64,
+    root: &Path,
+    repositories: &RhelRepositories,
+    form: &[u8],
+    username: &str,
+) -> Result<Result<i64, Refusal>, ErrorBox> {
+    let Some(input) = selection(form) else {
+        return Ok(Err(unreadable(form)));
     };
-    let hostname = input.hostname.trim().to_ascii_lowercase();
     if input.confirm != "yes" {
-        return Ok(invalid());
+        return Ok(Err(Refusal::invalid("confirm", CONSENT)));
     }
     let preset = if input.preset.is_empty() {
         None
     } else if let Ok(id) = input.preset.parse::<i64>() {
         Some(id)
     } else {
-        return Ok(invalid());
+        return Ok(Err(Refusal::invalid("preset", "Choisissez un modèle de la liste.")));
     };
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(device) = Device::get(&tx, id)? else {
-        return Ok(missing());
+    let Some(device) = Device::get(&tx, id)?.filter(supports) else {
+        return Ok(Err(Refusal::conflict("", "Cet appareil ne peut plus recevoir d’installation Linux. Revenez à sa fiche.")));
     };
-    if !supports(&device) {
-        return Ok(unavailable());
-    }
-    let blockers = readiness::device(&tx, id, &device, None)?;
-    if !blockers.is_empty() {
-        return Ok(readiness::refused(id, &blockers)?);
+    if !readiness::device(&tx, id, &device, None)?.is_empty() {
+        return Ok(Err(Refusal::conflict("", "")));
     }
     let arch = device.arch.as_deref().unwrap_or_default();
     let Some(boot_mac) = device.inventory["boot_mac"]
         .as_str()
         .and_then(pxe::normalize_mac)
     else {
-        return Ok(unavailable());
+        return Ok(Err(Refusal::conflict("", "L’adresse MAC de démarrage manque dans l’inventaire. Refaites l’inventaire de l’appareil.")));
     };
     let Some(client) = device.inventory["discovery_ip"]
         .as_str()
@@ -308,23 +382,27 @@ pub(in crate::web) fn serve(
         .transpose()?
         .flatten()
     else {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Relancez l’inventaire sur le sous-réseau PXE avant de programmer l’installation.\n",
-        ));
+        return Ok(Err(Refusal::conflict("", "Relancez l’inventaire sur le sous-réseau PXE avant de programmer l’installation.")));
     };
     let Some((disk, serial)) =
         serial_disks(&device).find(|(path, serial)| input.disk == format!("{path}:{serial}"))
     else {
-        return Ok(unavailable());
+        return Ok(Err(Refusal::conflict("disk", "Ce disque ne correspond plus à l’inventaire. Choisissez à nouveau le disque cible.")));
     };
     let available = linux_boot::available(&tx, root, repositories, arch, "127.0.0.1")?;
     let Some(entry) = available.iter().find(|entry| selector(entry) == input.image) else {
-        return super::missing_image(&input.system, "Le média sélectionné n’est plus disponible. Récupérez-le ou choisissez un autre média prêt.");
+        return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
     };
     let (distro, version) = identity(entry);
     if !input.system.is_empty() && input.system != distro {
-        return Ok(invalid());
+        return Ok(Err(Refusal::invalid("image", "Choisissez une image du système demandé.")));
+    }
+    let hostname = input.hostname.trim().to_ascii_lowercase();
+    if distro == "proxmox" && !valid_fqdn(&hostname) {
+        return Ok(Err(Refusal::invalid("hostname", "Proxmox VE demande un nom DNS complet : lettres sans accent, chiffres et tirets, avec des points entre les parties. Exemple : pve-01.example.test")));
+    }
+    if distro != "proxmox" && !valid_hostname(&hostname) {
+        return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
     let (login, hash, email) = if let Some(preset) = preset {
         let record = tx.query_row(
@@ -335,7 +413,7 @@ pub(in crate::web) fn serve(
                 row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?)),
         ).optional()?;
         let Some((system, version, login, hash, config)) = record else {
-            return Ok(unavailable());
+            return Ok(Err(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle.")));
         };
         let advanced = config
             .and_then(|config| serde_json::from_str::<Value>(&config).ok())
@@ -343,11 +421,11 @@ pub(in crate::web) fn serve(
         let replacement = input.replace_image == "yes"
             && system == distro
             && !available.iter().any(|candidate| compatible(candidate, &system, &version));
-        if (!compatible(entry, &system, &version) && !replacement)
-            || !deployment_model::valid(&system, &login, &hash, &version, &advanced)
-        {
-            return super::missing_image(&system, "Le modèle ne correspond pas au média sélectionné. Récupérez son image ou choisissez explicitement une image de remplacement.");
-
+        if !compatible(entry, &system, &version) && !replacement {
+            return Ok(Err(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible.")));
+        }
+        if !deployment_model::valid(&system, &login, &hash, &version, &advanced) {
+            return Ok(Err(Refusal::invalid("preset", "Les paramètres de ce modèle sont incomplets. Corrigez le modèle ou choisissez-en un autre.")));
         }
         (
             login,
@@ -358,11 +436,18 @@ pub(in crate::web) fn serve(
                 .to_owned(),
         )
     } else {
-        if !(12..=128).contains(&input.password.len())
-            || input.password.chars().any(char::is_control)
-            || input.password != input.password_confirm
-        {
-            return Ok(invalid());
+        let email = input.proxmox_email.trim().to_ascii_lowercase();
+        if distro != "proxmox" && !preseed::technical_account(&input.login) {
+            return Ok(Err(Refusal::invalid("login", "Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.")));
+        }
+        if distro == "proxmox" && !valid_email(&email) {
+            return Ok(Err(Refusal::invalid("proxmox_email", "Indiquez une adresse e-mail valide, par exemple admin@example.test.")));
+        }
+        if !(12..=128).contains(&input.password.len()) || input.password.chars().any(char::is_control) {
+            return Ok(Err(Refusal::invalid("password", "Le mot de passe doit compter entre 12 et 128 caractères.")));
+        }
+        if input.password != input.password_confirm {
+            return Ok(Err(Refusal::invalid("password_confirm", "Les deux mots de passe sont différents.")));
         }
         let login = if distro == "proxmox" {
             "root".into()
@@ -370,7 +455,7 @@ pub(in crate::web) fn serve(
             input.login
         };
         let hash = preseed::hash_installation_password(&input.password)?;
-        (login, hash, input.proxmox_email.trim().to_ascii_lowercase())
+        (login, hash, email)
     };
     let plan = Plan {
         source: entry.source.clone(),
@@ -385,11 +470,125 @@ pub(in crate::web) fn serve(
         proxmox_email: email,
     };
     if !plan.valid() {
-        return Ok(invalid());
+        return Ok(Err(Refusal::invalid("", "Ces paramètres d’installation ne conviennent pas. Vérifiez l’image, le disque et le modèle.")));
     }
     let snapshot = json!({"distro": distro, "version_full": version, "hostname": plan.hostname,
                           "network_mode": "dhcp", "linux_deployment": plan});
     let action = record_plan(&tx, id, username, preset, snapshot, None)?;
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
+    Ok(Ok(action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{html, DatabaseFile};
+
+    const SEED: &str = r#"
+        INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1'),('pxe_enabled','on');
+        INSERT INTO machines(id,mac,hostname,status,boot_arch,inventory_json) VALUES(7,'02:00:00:00:00:07','srv-demo','discovered','amd64',
+          '{"boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50","inventory":{"boot_mode":"UEFI"},
+            "disks":[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#;
+
+    struct Media(std::path::PathBuf);
+
+    impl Media {
+        fn new() -> Self {
+            let root = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("pxe-tools-linux-{}", crate::random_hex::<16>().unwrap()));
+            let image = root.join("media/rhel9").join("a".repeat(64));
+            std::fs::create_dir_all(&image).unwrap();
+            std::fs::write(image.join(".pxe-media.json"), r#"{"arch":"amd64","version":"9.6"}"#).unwrap();
+            Self(root)
+        }
+    }
+
+    impl Drop for Media {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn install(seed: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+        let file = DatabaseFile::new(&format!("{SEED}{seed}"));
+        let media = Media::new();
+        let image = format!("rhel9-{}", "a".repeat(64));
+        let mut values = vec![
+            ("image", image.as_str()),
+            ("disk", "/dev/sda:DEMO-01"),
+            ("hostname", "srv-demo"),
+            ("login", "exploitant"),
+            ("password", "phrase-de-demo"),
+            ("password_confirm", "phrase-de-demo"),
+            ("confirm", "yes"),
+        ];
+        for (key, value) in fields {
+            values.retain(|(name, _)| name != key);
+            values.push((key, value));
+        }
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(values.iter().filter(|(_, value)| *value != "-"))
+            .finish();
+        let reply = serve(&file.open(), &file.0, 7, &media.0, &RhelRepositories::default(),
+            Some(body.as_bytes()), "operator", "").unwrap();
+        (reply.status(), html(reply))
+    }
+
+    fn field<'a>(page: &'a str, name: &str) -> &'a str {
+        let name = format!(r#"name="{name}""#);
+        page.split('<')
+            .find(|tag| (tag.starts_with("input") || tag.starts_with("select")) && tag.contains(&name))
+            .expect("form field")
+    }
+
+    #[test]
+    fn a_refused_entry_comes_back_in_the_console_form() {
+        let (status, page) = install("", &[("hostname", "Srv-Demo"), ("password_confirm", "autre-phrase-de-demo")]);
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(page.contains(r#"action="/admin/inventaire/7/install/linux""#));
+        assert!(page.contains("Les deux mots de passe sont différents"));
+        assert!(field(&page, "password_confirm").contains(r#"aria-invalid="true""#));
+        assert!(page.contains(r#"name="hostname""#) && page.contains(r#"value="Srv-Demo""#));
+        assert!(field(&page, "login").contains(r#"value="exploitant""#));
+        assert!(page.contains(r#"<option value="/dev/sda:DEMO-01" selected>"#));
+        assert!(page.contains(&format!(r#"<option value="rhel9-{}" selected"#, "a".repeat(64))));
+        assert!(!page.contains("phrase-de-demo"));
+        assert!(!field(&page, "confirm").contains("checked"));
+    }
+
+    #[test]
+    fn each_refusal_points_to_its_field() {
+        for (change, status, name) in [
+            (("hostname", "Srv_Demo"), 422, "hostname"),
+            (("disk", "/dev/sda:AUTRE"), 409, "disk"),
+            (("disk", "-"), 422, "disk"),
+            (("image", "rhel9-inconnue"), 409, "image"),
+            (("login", "root"), 422, "login"),
+            (("password", "courte"), 422, "password"),
+            (("preset", "x"), 422, "preset"),
+            (("confirm", "-"), 422, "confirm"),
+        ] {
+            let (found, page) = install("", &[change]);
+            assert_eq!(found.as_u16(), status, "{change:?}");
+            let tag = field(&page, name);
+            assert!(tag.contains(r#"aria-invalid="true""#), "{change:?}: {tag}");
+            assert!(page.contains(r#"<small class="field-error" id="form-problem">"#), "{change:?}");
+        }
+        assert_eq!(install("", &[]).0, StatusCode::SEE_OTHER);
+    }
+
+    #[test]
+    fn a_device_outside_the_pxe_network_gets_the_reason_above_the_kept_form() {
+        let (status, page) = install(
+            "UPDATE machines SET inventory_json=json_set(inventory_json,'$.discovery_ip','198.51.100.7');",
+            &[("hostname", "srv-autre")],
+        );
+
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains(r#"role="alert" tabindex="-1" autofocus>Relancez l’inventaire sur le sous-réseau PXE"#));
+        assert!(page.contains(r#"value="srv-autre""#));
+    }
 }

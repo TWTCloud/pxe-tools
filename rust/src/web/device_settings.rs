@@ -2,7 +2,9 @@
 
 use super::{
     admin::{escape, DEVICE_STATES},
-    bytes, plain,
+    bytes,
+    devices::{Draft, Refusal},
+    plain,
     setup::redirect,
     ErrorBox, Reply,
 };
@@ -11,30 +13,42 @@ use hyper::{Method, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{fmt::Write, path::Path};
 
-pub(super) fn form(db: &Connection, id: i64, output: &mut String) -> Result<(), ErrorBox> {
+pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft) -> Result<(), ErrorBox> {
     let (notes, boot, local, status): (Option<String>, String, String, String) = db.query_row(
         "SELECT notes,boot_mode,local_boot_source,status FROM machines WHERE id=?1",
         [id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
-    write!(output, "<h2>Notes</h2><form method=\"post\" action=\"/admin/inventaire/{id}\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"><label>Notes <textarea name=\"notes\">")?;
-    escape(output, notes.as_deref().unwrap_or_default());
-    output.push_str("</textarea></label><button>Enregistrer les notes</button></form>");
-    write!(output, "<h2>Démarrage</h2><form method=\"post\" action=\"/admin/inventaire/{id}\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"><label>Protocole <select name=\"boot_mode\">")?;
-    option(output, "http", "HTTP", &boot)?;
-    option(output, "tftp", "TFTP", &boot)?;
-    output.push_str("</select></label><label>Démarrage local <select name=\"local_boot_source\">");
-    option(output, "none", "Désactivé", &local)?;
-    option(output, "manual", "Activé manuellement", &local)?;
+    write!(output, "<h2>Notes</h2><form method=\"post\" action=\"/admin/inventaire/{id}\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"><label>Notes <textarea name=\"notes\"{}>", draft.attributes("notes", ""))?;
+    escape(output, draft.value("notes", notes.as_deref().unwrap_or_default()));
+    output.push_str("</textarea></label>");
+    draft.problem(output, "notes");
+    output.push_str("<button>Enregistrer les notes</button></form>");
+    write!(output, "<h2>Démarrage</h2><form method=\"post\" action=\"/admin/inventaire/{id}\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"><label>Protocole <select name=\"boot_mode\"{}>", draft.attributes("boot_mode", ""))?;
+    let boot_choice = draft.value("boot_mode", &boot);
+    option(output, "http", "HTTP", boot_choice)?;
+    option(output, "tftp", "TFTP", boot_choice)?;
+    output.push_str("</select></label>");
+    draft.problem(output, "boot_mode");
+    write!(output, "<label>Démarrage local <select name=\"local_boot_source\"{}>", draft.attributes("local_boot_source", ""))?;
+    let local_choice = draft.value("local_boot_source", &local);
+    option(output, "none", "Désactivé", local_choice)?;
+    option(output, "manual", "Activé manuellement", local_choice)?;
     if local == "pxe" {
-        option(output, "pxe", "Activé après installation PXE", &local)?;
+        option(output, "pxe", "Activé après installation PXE", local_choice)?;
     }
-    output.push_str("</select></label><button>Enregistrer le démarrage</button></form>");
-    write!(output, "<details id=\"settings\"><summary>Corriger le suivi</summary><p>Cette action clôture le suivi des opérations actives. Elle ne garantit aucun arrêt à distance.</p><form method=\"post\" action=\"/admin/inventaire/{id}/status\"><label>État <select name=\"status\">")?;
+    output.push_str("</select></label>");
+    draft.problem(output, "local_boot_source");
+    output.push_str("<button>Enregistrer le démarrage</button></form>");
+    let open = if draft.attributes("status", "").is_empty() { "" } else { " open" };
+    write!(output, "<details id=\"settings\"{open}><summary>Corriger le suivi</summary><p>Cette action clôture le suivi des opérations actives. Elle ne garantit aucun arrêt à distance.</p><form method=\"post\" action=\"/admin/inventaire/{id}/status\"><label>État <select name=\"status\"{}>", draft.attributes("status", ""))?;
+    let status_choice = draft.value("status", &status);
     for &(value, label) in DEVICE_STATES {
-        option(output, value, label, &status)?;
+        option(output, value, label, status_choice)?;
     }
-    output.push_str("</select></label><button>Corriger le suivi</button></form></details>");
+    output.push_str("</select></label>");
+    draft.problem(output, "status");
+    output.push_str("<button>Corriger le suivi</button></form></details>");
     Ok(())
 }
 
@@ -112,39 +126,37 @@ impl Changes {
     }
 }
 
+// A refusal names the field to correct; the caller shows the device page again.
 pub(super) fn update(
     path: &Path,
     id: i64,
     method: &Method,
     form: &[u8],
     force_status: bool,
-) -> Result<Reply, ErrorBox> {
+) -> Result<Result<Reply, Refusal>, ErrorBox> {
+    let unreadable = || Refusal::invalid("", "Le formulaire n’a pas pu être lu. Rechargez la fiche puis réessayez.");
     let Some(changes) = Changes::parse(form) else {
-        return Ok(plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Réglages invalides\n",
-        ));
+        return Ok(Err(unreadable()));
     };
     if !force_status && method != Method::PUT && changes.method.as_deref() != Some("PUT") {
-        return Ok(plain(
+        return Ok(Ok(plain(
             StatusCode::METHOD_NOT_ALLOWED,
             "Méthode non autorisée\n",
-        ));
+        )));
     }
     let requested_status =
         changes
             .status
             .as_deref()
             .map(|status| if force_status { status.trim() } else { status });
-    if (force_status
-        && (changes.notes.is_some()
-            || changes.local.is_some()
-            || changes.boot.is_some()
-            || requested_status.is_none()))
+    if force_status && (changes.notes.is_some() || changes.local.is_some() || changes.boot.is_some()) {
+        return Ok(Err(unreadable()));
+    }
+    if (force_status && requested_status.is_none())
         || requested_status
             .is_some_and(|status| !DEVICE_STATES.iter().any(|(value, _)| *value == status))
     {
-        return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Statut invalide\n"));
+        return Ok(Err(Refusal::invalid("status", "Choisissez un état de la liste.")));
     }
     let mut db = connect(
         path,
@@ -159,16 +171,16 @@ pub(super) fn update(
         )
         .optional()?;
     let Some((status, local)) = current else {
-        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+        return Ok(Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n")));
     };
     let mut render = false;
     if changes.local.as_deref().is_some_and(|source| {
         !(matches!(source, "none" | "manual") || source == "pxe" && local == "pxe")
     }) {
-        return Ok(plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choix de démarrage local invalide\n",
-        ));
+        return Ok(Err(Refusal::invalid(
+            "local_boot_source",
+            "Ce choix de démarrage local n’est plus proposé. Choisissez Désactivé ou Activé manuellement.",
+        )));
     }
     if let Some(source) = changes.local.as_deref().filter(|source| *source != local) {
         let message = match source {
@@ -211,10 +223,10 @@ pub(super) fn update(
     }
     tx.commit()?;
     let anchor = if force_status { "#settings" } else { "" };
-    Ok(redirect(
+    Ok(Ok(redirect(
         StatusCode::SEE_OTHER,
         format!("/admin/inventaire/{id}{anchor}"),
-    ))
+    )))
 }
 
 fn correct_status(db: &Connection, id: i64, current: &str, target: &str) -> rusqlite::Result<()> {
@@ -275,7 +287,7 @@ fn event(db: &Connection, id: i64, level: &str, message: &str) -> rusqlite::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::testing::database;
+    use crate::web::testing::{database, html, DatabaseFile};
 
     #[test]
     fn the_correction_form_names_the_states_like_the_rest_of_the_console() {
@@ -283,11 +295,59 @@ mod tests {
         db.execute_batch("INSERT INTO machines(id,mac,status) VALUES(7,'02:00:00:00:00:07','tested');")
             .unwrap();
         let mut html = String::new();
-        form(&db, 7, &mut html).unwrap();
+        form(&db, 7, &mut html, &Draft::default()).unwrap();
         for (value, label) in DEVICE_STATES {
             let selected = if *value == "tested" { " selected" } else { "" };
             let option = format!("<option value=\"{value}\"{selected}>{label}</option>");
             assert!(html.contains(&option), "{option}");
         }
+    }
+
+    fn send(path: &str, body: &str) -> (StatusCode, String, Connection) {
+        let file = DatabaseFile::new(
+            "INSERT INTO users(username,password_hash,is_admin) VALUES('admin','unused',1);
+             INSERT INTO machines(id,mac,hostname,status,boot_mode,local_boot_source,notes)
+               VALUES(7,'02:00:00:00:00:07','srv-demo','installed','http','manual','Baie 2');",
+        );
+        let db = file.open();
+        let admin = crate::web::access::account(&db, "admin", false).unwrap().unwrap();
+        let reply = super::super::devices::route(path)
+            .unwrap()
+            .serve(&db, &file.0, &Method::POST, Some(body.as_bytes()), &admin, None)
+            .unwrap();
+        let status = reply.status();
+        (status, html(reply), file.open())
+    }
+
+    fn select<'a>(page: &'a str, name: &str) -> &'a str {
+        let start = page.find(&format!(r#"<select name="{name}""#)).expect("select");
+        page[start..].split("</select>").next().unwrap()
+    }
+
+    #[test]
+    fn a_refused_boot_choice_comes_back_on_the_device_page() {
+        let (status, page, db) = send(
+            "/admin/inventaire/7",
+            "_method=PUT&boot_mode=tftp&local_boot_source=pxe",
+        );
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(page.contains("Rien n’a été enregistré. Corrigez le champ signalé ci-dessous."));
+        assert!(page.contains("Ce choix de démarrage local n’est plus proposé"));
+        assert!(select(&page, "local_boot_source").contains(r#"aria-invalid="true""#));
+        assert!(select(&page, "boot_mode").contains(r#"<option value="tftp" selected>"#));
+        assert!(page.contains(">Baie 2</textarea>"));
+        let saved: String = db.query_row("SELECT boot_mode FROM machines WHERE id=7", [], |row| row.get(0)).unwrap();
+        assert_eq!(saved, "http");
+    }
+
+    #[test]
+    fn a_refused_state_correction_opens_its_section_again() {
+        let (status, page, _) = send("/admin/inventaire/7/status", "status=inconnu");
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(page.contains(r#"<details id="settings" open>"#));
+        assert!(select(&page, "status").contains(r#"aria-invalid="true""#));
+        assert!(page.contains("Choisissez un état de la liste."));
     }
 }
