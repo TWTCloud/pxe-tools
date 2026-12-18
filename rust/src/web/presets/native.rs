@@ -83,7 +83,7 @@ pub(super) fn form(
         }
         html.push_str(r#"<div class="field"><label for="preset-version">Édition Windows</label><select id="preset-version" name="version" required><option value="">Choisir une édition</option>"#);
         editions.write_options(&mut html, version, false)?;
-        html.push_str(r#"</select><small>L’édition et le scénario d’installation sont définis par le média WinPE préparé.</small></div>"#);
+        html.push_str(r#"</select><small>Le modèle fixe l’édition. Avec une édition importée d’une ISO, le disque et le mode interactif ou automatique se choisissent sur la fiche de la machine, ainsi que le compte local en mode automatique. Avec une archive WinPE, le média préparé définit l’installation.</small></div>"#);
     } else {
         html.push_str(r#"<div class="field"><label for="preset-version">Version du système</label><input id="preset-version" name="version" maxlength="24" placeholder="Toutes les versions compatibles" value=""#);
         escape(&mut html, version);
