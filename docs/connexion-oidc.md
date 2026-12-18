@@ -139,6 +139,11 @@ de désactiver ou de rétrograder le dernier. Il se connecte par mot de passe m�
 quand le fournisseur est arrêté ou quand `AUTH_LOCAL_ENABLED=false`. Conservez
 son mot de passe hors du fournisseur.
 
+Passer `AUTH_LOCAL_ENABLED` à `false` ne ferme pas les sessions déjà ouvertes
+par mot de passe : elles durent jusqu’à leur expiration. Pour les fermer plus
+tôt, désactivez puis réactivez les comptes concernés ; leurs jetons d’API sont
+alors révoqués.
+
 Le document de découverte reste en mémoire 24 heures : quand le fournisseur
 est arrêté, le bouton de connexion mène encore vers lui et l’erreur apparaît
 chez lui.
