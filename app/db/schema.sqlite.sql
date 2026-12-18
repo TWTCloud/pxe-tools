@@ -81,10 +81,13 @@ CREATE TABLE IF NOT EXISTS machine_events (
     message         TEXT NOT NULL,
     checkpoint      TEXT NULL,    -- code structuré du catalogue ActionCheckpoints (NULL = log libre)
     action_id       INTEGER NULL REFERENCES actions(id),  -- lie l'event à l'action en cours
-    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    request_id      TEXT NULL     -- clé X-PXE-Checkpoint-Id : un renvoi n'enregistre pas deux fois
 );
 CREATE INDEX IF NOT EXISTS idx_machine_events_machine_ts ON machine_events(machine_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_machine_events_action ON machine_events(action_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_machine_events_request ON machine_events(action_id, request_id)
+    WHERE request_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS installations (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
