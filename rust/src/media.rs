@@ -111,6 +111,7 @@ enum PreparationUpdate<'a> {
 pub(crate) enum WindowsSource {
     Computer,
     Microsoft,
+    Evaluation,
     Server,
 }
 
@@ -119,6 +120,7 @@ impl WindowsSource {
         match self {
             Self::Computer => "computer",
             Self::Microsoft => "microsoft",
+            Self::Evaluation => "evaluation",
             Self::Server => "server",
         }
     }
@@ -127,9 +129,54 @@ impl WindowsSource {
         match self {
             Self::Computer => "Depuis cet ordinateur",
             Self::Microsoft => "Depuis un lien HTTPS",
+            Self::Evaluation => "Windows Server (évaluation)",
             Self::Server => "Fichier sur le serveur PXE",
         }
     }
+
+    pub(crate) fn remote(self) -> bool {
+        matches!(self, Self::Microsoft | Self::Evaluation)
+    }
+}
+
+pub(crate) const SERVER_EVALUATION_LANGUAGES: [(&str, &str); 8] = [
+    ("fr-fr", "Français"),
+    ("en-us", "Anglais (États-Unis)"),
+    ("de-de", "Allemand"),
+    ("es-es", "Espagnol"),
+    ("it-it", "Italien"),
+    ("ja-jp", "Japonais"),
+    ("ru-ru", "Russe"),
+    ("zh-cn", "Chinois (simplifié)"),
+];
+
+// ISO links of the Microsoft Evaluation Center pages, checked on 2026-12-18:
+// each one redirects to …SERVER_EVAL_x64FRE_<language>.iso. 2025 has one link
+// per language; 2022 one link whose query names the language.
+pub(crate) const SERVER_EVALUATIONS: [(&str, &str, &str); 16] = [
+    ("2025", "fr-fr", "https://go.microsoft.com/fwlink/?linkid=2345733&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "en-us", "https://go.microsoft.com/fwlink/?linkid=2345730&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "de-de", "https://go.microsoft.com/fwlink/?linkid=2345827&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "es-es", "https://go.microsoft.com/fwlink/?linkid=2345734&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "it-it", "https://go.microsoft.com/fwlink/?linkid=2345927&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "ja-jp", "https://go.microsoft.com/fwlink/?linkid=2345828&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "ru-ru", "https://go.microsoft.com/fwlink/?linkid=2345829&clcid=0x409&culture=en-us&country=us"),
+    ("2025", "zh-cn", "https://go.microsoft.com/fwlink/?linkid=2345732&clcid=0x409&culture=en-us&country=us"),
+    ("2022", "fr-fr", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x40c&culture=fr-fr&country=FR"),
+    ("2022", "en-us", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US"),
+    ("2022", "de-de", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x407&culture=de-de&country=DE"),
+    ("2022", "es-es", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x40a&culture=es-es&country=ES"),
+    ("2022", "it-it", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x410&culture=it-it&country=IT"),
+    ("2022", "ja-jp", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x411&culture=ja-jp&country=JP"),
+    ("2022", "ru-ru", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x419&culture=ru-ru&country=RU"),
+    ("2022", "zh-cn", "https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x804&culture=zh-cn&country=CN"),
+];
+
+pub(crate) fn server_evaluation(version: &str, language: &str) -> Option<&'static str> {
+    SERVER_EVALUATIONS
+        .iter()
+        .find(|(entry_version, entry_language, _)| *entry_version == version && *entry_language == language)
+        .map(|(_, _, link)| *link)
 }
 
 impl WindowsJob {
@@ -138,6 +185,8 @@ impl WindowsJob {
             kind: request.kind.clone(),
             source: if request.uploaded {
                 WindowsSource::Computer
+            } else if request.remote && request.sha256.is_empty() {
+                WindowsSource::Evaluation
             } else if request.remote {
                 WindowsSource::Microsoft
             } else {
@@ -648,6 +697,32 @@ mod tests {
         assert!(!evaluation_link(WINDOWS11_LINK));
         assert!(!import("windows-iso", WINDOWS11_LINK, "").valid());
         assert!(import("windows-iso", WINDOWS11_LINK, &"a".repeat(64)).valid());
+    }
+
+    #[test]
+    fn server_evaluation_catalogue_offers_each_version_in_each_language() {
+        let mut links = std::collections::HashSet::new();
+        for version in ["2025", "2022"] {
+            for (language, _) in SERVER_EVALUATION_LANGUAGES {
+                let link = server_evaluation(version, language).unwrap_or_else(|| panic!("{version} {language}"));
+                assert!(link.starts_with("https://go.microsoft.com/fwlink/") && evaluation_link(link), "{link}");
+                assert!(import("windows-iso", link, "").valid(), "{link}");
+                if version == "2022" {
+                    assert!(link.contains(&format!("culture={language}&")), "{link}");
+                }
+                assert!(links.insert(link), "{link}");
+            }
+        }
+        assert_eq!(SERVER_EVALUATIONS.len(), links.len());
+        assert_eq!(server_evaluation("2019", "fr-fr"), None);
+        assert_eq!(server_evaluation("2025", "pt-br"), None);
+    }
+
+    #[test]
+    fn evaluation_downloads_are_shown_as_such_in_the_job() {
+        let job = |sha256: &str| WindowsJob::from_request(&import("windows-iso", EVALUATION_LINKS[0], sha256)).unwrap();
+        assert!(job("").source == WindowsSource::Evaluation && job("").source.remote());
+        assert!(job(&"a".repeat(64)).source == WindowsSource::Microsoft);
     }
 
     #[test]
