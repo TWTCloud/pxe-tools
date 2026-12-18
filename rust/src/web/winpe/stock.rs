@@ -20,7 +20,7 @@ pub(super) struct Media {
 #[derive(Deserialize)]
 pub(super) struct Image {
     pub(super) index: u8,
-    id: String,
+    pub(super) id: String,
     pub(super) label: String,
 }
 

@@ -1855,18 +1855,24 @@ for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
   const disk = preset.form.querySelector('[data-winpe-disk]');
   const setup = preset.form.querySelector('[data-winpe-setup]');
   const account = preset.form.querySelector('[data-winpe-account]');
+  const serverAccount = preset.form.querySelector('[data-winpe-server-account]');
   const update = () => {
-    const stock = preset.selectedOptions[0]?.hasAttribute('data-winpe-stock') === true;
+    const option = preset.selectedOptions[0];
+    const stock = option?.hasAttribute('data-winpe-stock') === true;
+    const server = option?.hasAttribute('data-winpe-server') === true;
     const automatic = stock && setup.querySelector('[value="unattended"]').checked;
     disk.hidden = !stock;
     disk.disabled = !stock;
     setup.hidden = !stock;
     setup.disabled = !stock;
-    account.hidden = !automatic;
-    account.disabled = !automatic;
     for (const input of disk.elements ?? disk.querySelectorAll('select, input')) input.required = stock;
-    for (const input of account.querySelectorAll('input, select')) input.required = automatic;
-    if (!automatic) account.querySelector('[name="password"]').value = '';
+    // Both sets share field names: only the enabled one is submitted.
+    for (const [fields, active] of [[account, automatic && !server], [serverAccount, automatic && server]]) {
+      fields.hidden = !active;
+      fields.disabled = !active;
+      for (const input of fields.querySelectorAll('input, select')) input.required = active && input.name !== 'product_key';
+      if (!active) fields.querySelector('[name="password"]').value = '';
+    }
   };
   preset.addEventListener('change', update);
   setup.addEventListener('change', event => {
