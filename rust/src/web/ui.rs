@@ -653,26 +653,33 @@ fn notification_menu(account: &Account) -> String {
         ""
     };
     let route = super::notifications::ROUTE;
+    let activity = if account.allows(Permission::ActivityRead) {
+        r#"<a class="notification-all" href="/activity">Voir toute l’activité</a>"#
+    } else {
+        ""
+    };
     format!(
         r#"<div class="notification-menu" data-notifications="{route}" data-account="{key}"{check}>
 <button type="button" class="button button--quiet" data-notification-bell aria-label="Notifications" aria-haspopup="dialog" aria-controls="notification-panel" aria-expanded="false" disabled>{}<span data-notification-count aria-hidden="true" hidden></span></button>
 <dialog class="notification-panel" id="notification-panel" aria-labelledby="notifications-heading">
 <header class="notification-heading"><h2 id="notifications-heading">Notifications</h2>
-<form method="dialog"><button type="submit" class="button button--quiet notification-close" aria-label="Fermer les notifications" title="Fermer les notifications" autofocus>{}</button></form></header>
-<div class="notification-actions">
+<button type="button" class="notification-text-action" data-notification-read disabled>Tout marquer comme lu</button></header>
 <div class="notification-filters" role="group" aria-label="Filtrer les notifications">
 <button type="button" class="button button--quiet" data-notification-filter="all" aria-pressed="true">Toutes</button>
 <button type="button" class="button button--quiet" data-notification-filter="unread" aria-pressed="false">Non lues</button></div>
-<button type="button" class="button button--quiet" data-notification-refresh>Actualiser</button>
-<button type="button" class="button button--quiet" data-notification-read disabled>Tout marquer comme lu</button></div>
 <p class="notification-status" data-notification-status role="status">Chargement des notifications…</p>
 <ul class="notification-list" data-notification-list></ul>
+<div class="notification-browser" data-notification-browser hidden><p><strong>Alertes du navigateur</strong> · <span data-notification-browser-state></span></p>
+<button type="button" class="button button--quiet" data-notification-browser-toggle hidden></button></div>
+{activity}
 <template data-notification-mark-icons>{}{}</template>
-</dialog></div><span class="notification-announcement" data-notification-announcement role="status"></span>"#,
+<template data-toast-close-icon>{}</template>
+</dialog></div><span class="notification-announcement" data-notification-announcement role="status"></span>
+<div class="toast-region" data-toast-region role="status" aria-label="Messages récents"></div>"#,
         icon(BELL),
-        icon(CLOSE),
         icon(CHECK),
         icon(ENVELOPE),
+        icon(CLOSE),
     )
 }
 
@@ -1037,6 +1044,34 @@ mod tests {
             assert!(menu.contains(
                 r#"<span class="profile-name" title="Équipe &quot;PXE&quot; &amp; &lt;ops&gt;">Équipe &quot;PXE&quot; &amp; &lt;ops&gt;</span>"#,
             ));
+        }
+    }
+
+    #[test]
+    fn the_notification_menu_links_to_the_activity_only_for_accounts_allowed_to_read_it() {
+        let db = crate::web::testing::database();
+        for (name, permissions, activity) in [
+            ("inventory", vec![Permission::DevicesRead], false),
+            (
+                "activity",
+                vec![Permission::DevicesRead, Permission::ActivityRead],
+                true,
+            ),
+        ] {
+            let mask = permissions
+                .into_iter()
+                .fold(0_i64, |mask, permission| mask | (1 << permission as u8));
+            db.execute(
+                "INSERT INTO users(username,password_hash,permissions) VALUES(?1,'fixture',?2)",
+                rusqlite::params![name, mask],
+            )
+            .unwrap();
+            let account = super::super::access::account(&db, name, false)
+                .unwrap()
+                .unwrap();
+            let menu = notification_menu(&account);
+            assert_eq!(menu.contains(r#"href="/activity""#), activity, "{name}");
+            assert!(menu.contains("data-toast-region"), "{name}");
         }
     }
 
