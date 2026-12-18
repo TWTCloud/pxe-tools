@@ -1150,8 +1150,7 @@ ping_phase "post_${posted}_${method:-none}" "$MAC"
 # Au lieu de poweroff inconditionnel, on poll /api/discovery-action toutes les
 # 5s. Le serveur retourne {"action":"wait"|"poweroff"|"reboot"} en fonction de
 # machines.next_action. L'admin déclenche l'action via l'UI.
-# Sécurité : timeout 1h (720 ticks de 5s) → poweroff de fallback pour éviter
-# une machine oubliée allumée.
+# Le premier délai valide reçu fixe le repli local, borné à 24 heures.
 
 POLL_URL="http://$ORCH_IP/api/discovery-action?mac=$MAC"
 # Cadence interne (boucle d'affichage) : 1 tick = 1 seconde. Le countdown
@@ -1160,8 +1159,9 @@ POLL_URL="http://$ORCH_IP/api/discovery-action?mac=$MAC"
 # ne pas surcharger le serveur PXE. La réponse API resynchronise REMAINING.
 POLL_INTERVAL=5
 MAX_ATTEMPTS=3600
+WINDOW_RECEIVED=0
 ATTEMPTS=0
-TICKS_SINCE_POLL=0
+TICKS_SINCE_POLL=$POLL_INTERVAL
 # Flag pour le redraw anti-flicker : reset terminal complet au 1er appel,
 # puis simple repositionnement du curseur en haut à gauche (\033[H) aux
 # suivants → les caractères s'écrasent en place, pas de clear visible.
@@ -1306,17 +1306,36 @@ else
     echo "Envoi de l'inventaire non confirmé. Vérifiez le réseau et relancez la découverte."
 fi
 
+# /proc/uptime continue d’avancer pendant les requêtes et les pauses de la console.
+discovery_uptime() {
+    read -r _uptime _idle < /proc/uptime 2>/dev/null || return 1
+    printf '%s' "${_uptime%%.*}"
+}
+WAIT_STARTED=$(discovery_uptime)
 FRESH_POLL=0
 ACTION=""
 REMAINING=0
-while [ "$ATTEMPTS" -lt "$MAX_ATTEMPTS" ]; do
+while :; do
+    NOW_UPTIME=$(discovery_uptime)
+    if [ -n "$WAIT_STARTED" ] && [ -n "$NOW_UPTIME" ]; then
+        ATTEMPTS=$((NOW_UPTIME - WAIT_STARTED))
+    fi
     # Fetch API uniquement toutes les POLL_INTERVAL secondes (le countdown
     # interpole localement entre 2 fetches → animation fluide à 1s sans
     # surcharger le serveur PXE). Premier tick : fetch immédiat.
-    if [ "$ATTEMPTS" -eq 0 ] || [ "$TICKS_SINCE_POLL" -ge "$POLL_INTERVAL" ]; then
-        RESP=$(wget -qO- "$POLL_URL" 2>/dev/null)
+    if [ "$ATTEMPTS" -eq 0 ] || [ "$TICKS_SINCE_POLL" -ge "$POLL_INTERVAL" ] || [ "$ATTEMPTS" -ge "$MAX_ATTEMPTS" ]; then
+        RESP=$(media_timeout 10 wget -qO- "$POLL_URL" 2>/dev/null)
         ACTION=$(echo "$RESP" | sed -n 's/.*"action"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-        REMAINING_API=$(echo "$RESP" | sed -n 's/.*"remaining_seconds"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p')
+        REMAINING_API=$(echo "$RESP" | sed -n 's/.*"remaining_seconds"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*[,}].*/\1/p')
+        case "$REMAINING_API" in
+            ''|*[!0-9]*|??????*|0[0-9]*) REMAINING_API="" ;;
+        esac
+        if [ -n "$REMAINING_API" ] && [ "$REMAINING_API" -gt 86400 ]; then REMAINING_API=""; fi
+        if [ "$WINDOW_RECEIVED" -eq 0 ] && [ "$ACTION" = wait ] && [ "${REMAINING_API:-0}" -gt 0 ]; then
+            MAX_ATTEMPTS=$((ATTEMPTS + REMAINING_API))
+            [ "$MAX_ATTEMPTS" -le 86400 ] || MAX_ATTEMPTS=86400
+            WINDOW_RECEIVED=1
+        fi
         REMAINING=${REMAINING_API:-$REMAINING}
         TICKS_SINCE_POLL=0
         FRESH_POLL=1
@@ -1364,6 +1383,9 @@ while [ "$ATTEMPTS" -lt "$MAX_ATTEMPTS" ]; do
                 # vient du serveur) + redessin plein écran du banner d'attente
                 # (le banner disktest a pris le tty4 pendant le test).
                 ACTION=""
+                MAX_ATTEMPTS=3600
+                WINDOW_RECEIVED=0
+                WAIT_STARTED=$(discovery_uptime)
                 ATTEMPTS=0
                 TICKS_SINCE_POLL=$POLL_INTERVAL
                 RENDERED_ONCE=0
@@ -1378,6 +1400,8 @@ while [ "$ATTEMPTS" -lt "$MAX_ATTEMPTS" ]; do
         esac
     fi
 
+    [ "$ATTEMPTS" -lt "$MAX_ATTEMPTS" ] || break
+
     # Décrément local pour faire vivre le countdown chaque seconde entre
     # deux polls API (le prochain poll réaligne sur la valeur serveur).
     [ "$REMAINING" -gt 0 ] && REMAINING=$((REMAINING - 1))
@@ -1388,7 +1412,7 @@ while [ "$ATTEMPTS" -lt "$MAX_ATTEMPTS" ]; do
 done
 
 # Timeout sécurité : poweroff de fallback
-echo "Timeout 1h dépassé sans action → poweroff de sécurité"
+echo "Délai de découverte dépassé sans action → poweroff de sécurité"
 ping_phase "action_timeout_poweroff" "$MAC"
 poweroff -f 2>/dev/null
 halt -p 2>/dev/null

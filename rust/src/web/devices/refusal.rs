@@ -6,14 +6,14 @@ use std::{borrow::Cow, collections::HashMap};
 
 // Why a form was refused, and the field to correct when there is a single one.
 #[derive(Debug)]
-pub(super) struct Refusal {
-    pub(super) status: StatusCode,
-    pub(super) field: &'static str,
-    pub(super) message: Cow<'static, str>,
+pub(in crate::web) struct Refusal {
+    pub(in crate::web) status: StatusCode,
+    pub(in crate::web) field: &'static str,
+    pub(in crate::web) message: Cow<'static, str>,
 }
 
 impl Refusal {
-    pub(super) fn invalid(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
+    pub(in crate::web) fn invalid(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             field,
@@ -21,7 +21,7 @@ impl Refusal {
         }
     }
 
-    pub(super) fn conflict(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
+    pub(in crate::web) fn conflict(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             status: StatusCode::CONFLICT,
             ..Self::invalid(field, message)
@@ -31,25 +31,25 @@ impl Refusal {
 
 // The submitted values of a refused form, empty when the form is opened for the first time.
 #[derive(Default)]
-pub(super) struct Draft {
+pub(in crate::web) struct Draft {
     values: HashMap<String, String>,
     refusal: Option<Refusal>,
 }
 
 impl Draft {
-    pub(super) fn new(form: &[u8], refusal: Refusal) -> Self {
+    pub(in crate::web) fn new(form: &[u8], refusal: Refusal) -> Self {
         Self {
             values: form_urlencoded::parse(form).into_owned().collect(),
             refusal: Some(refusal),
         }
     }
 
-    pub(super) fn value<'a>(&'a self, field: &str, default: &'a str) -> &'a str {
+    pub(in crate::web) fn value<'a>(&'a self, field: &str, default: &'a str) -> &'a str {
         self.values.get(field).map_or(default, String::as_str)
     }
 
     // Selects the submitted choice again in options that are already rendered.
-    pub(super) fn select(&self, options: &mut String, field: &str) {
+    pub(in crate::web) fn select(&self, options: &mut String, field: &str) {
         let Some(value) = self.values.get(field) else {
             return;
         };
@@ -61,12 +61,15 @@ impl Draft {
         }
     }
 
-    pub(super) fn attributes(&self, field: &str, help: &str) -> String {
-        let refused = self
-            .refusal
+    // A refusal without a field concerns the whole form, never a field without a name.
+    fn refusal_of(&self, field: &str) -> Option<&Refusal> {
+        self.refusal
             .as_ref()
-            .is_some_and(|refusal| refusal.field == field);
-        match (refused, help) {
+            .filter(|refusal| !field.is_empty() && refusal.field == field)
+    }
+
+    pub(in crate::web) fn attributes(&self, field: &str, help: &str) -> String {
+        match (self.refusal_of(field).is_some(), help) {
             (true, "") => {
                 r#" aria-invalid="true" aria-describedby="form-problem" autofocus"#.into()
             }
@@ -79,8 +82,8 @@ impl Draft {
     }
 
     // The message next to the field to correct.
-    pub(super) fn problem(&self, html: &mut String, field: &str) {
-        if let Some(refusal) = self.refusal.as_ref().filter(|item| item.field == field) {
+    pub(in crate::web) fn problem(&self, html: &mut String, field: &str) {
+        if let Some(refusal) = self.refusal_of(field) {
             html.push_str(r#"<small class="field-error" id="form-problem">"#);
             escape(html, &refusal.message);
             html.push_str("</small>");
@@ -88,7 +91,15 @@ impl Draft {
     }
 
     // The message at the top of the form. The field to correct carries its own explanation.
-    pub(super) fn notice(&self, html: &mut String) {
+    pub(in crate::web) fn notice(&self, html: &mut String) {
+        self.summary(html, "Rien n’a été programmé.");
+    }
+
+    pub(in crate::web) fn unsaved_notice(&self, html: &mut String) {
+        self.summary(html, "Rien n’a été enregistré.");
+    }
+
+    fn summary(&self, html: &mut String, outcome: &str) {
         let Some(refusal) = self.refusal.as_ref().filter(|item| !item.message.is_empty()) else {
             return;
         };
@@ -99,12 +110,14 @@ impl Draft {
             html.push_str(r#" tabindex="-1" autofocus>"#);
             escape(html, &refusal.message);
         } else {
-            html.push_str(">Rien n’a été programmé. Corrigez le champ signalé ci-dessous.");
+            html.push('>');
+            html.push_str(outcome);
+            html.push_str(" Corrigez le champ signalé ci-dessous.");
         }
         html.push_str("</p>");
     }
 
-    pub(super) fn status(&self) -> StatusCode {
+    pub(in crate::web) fn status(&self) -> StatusCode {
         self.refusal
             .as_ref()
             .map_or(StatusCode::OK, |refusal| refusal.status)
