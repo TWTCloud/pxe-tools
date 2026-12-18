@@ -65,6 +65,7 @@ python3 tests/unit/test_discovery_wait_window.py
 python3 tests/unit/test_grub_sbat_distribution.py
 python3 tests/unit/test_debian_shim_acquisition.py
 python3 tests/unit/test_windows_pxe_evidence.py
+python3 tests/unit/test_windows_netboot.py
 echo '::endgroup::'
 
 echo '::group::Signed Debian netboot freshness and integrity'
@@ -130,5 +131,6 @@ python3 tests/unit/test_ansible_runtime_observation.py
 python3 tests/integration/test_ansible_runtime.py
 python3 tests/integration/test_ansible_module_candidate.py
 python3 tests/unit/test_checkpoint_resend.py
+python3 tests/unit/test_checkpoint_catalog.py
 python3 tests/integration/test_ansible_target_receipt.py
 echo '::endgroup::'

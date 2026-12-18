@@ -882,4 +882,18 @@ mod tests {
         assert_eq!(send(&mut db, "ansible_started", None), "");
         assert_eq!(recorded(&db, "ansible_started"), 2);
     }
+
+    #[test]
+    fn the_first_boot_assumed_by_the_worker_is_recorded_for_installations() {
+        let mut db = database();
+        send(&mut db, "os_first_boot_assumed", None);
+        db.execute("UPDATE actions SET type = 'reinstall' WHERE id = 7", [])
+            .unwrap();
+        send(&mut db, "os_first_boot_assumed", None);
+        assert_eq!(recorded(&db, "os_first_boot_assumed"), 2);
+        db.execute("UPDATE actions SET type = 'wipe_only' WHERE id = 7", [])
+            .unwrap();
+        send(&mut db, "os_first_boot_assumed", None);
+        assert_eq!(recorded(&db, "os_first_boot_assumed"), 2);
+    }
 }
