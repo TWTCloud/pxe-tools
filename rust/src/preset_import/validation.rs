@@ -17,6 +17,21 @@ use std::{
     net::{IpAddr, Ipv4Addr},
 };
 
+fn role(db: &Connection, payload: &Map<String, Value>, roles: Option<&[String]>) -> Result<(), ErrorBox> {
+    let role = payload["ansible_role"].as_str().unwrap_or_default();
+    let profile_active = !php_trim(&crate::setting(db, "ansible_repo_profile")?).is_empty();
+    if !role.is_empty()
+        && (!role
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+            || (profile_active
+                && roles.is_none_or(|roles| !roles.iter().any(|allowed| allowed == role))))
+    {
+        return Err("Rôle Ansible invalide ou absent du profil de provisionnement".into());
+    }
+    Ok(())
+}
+
 pub(super) fn preset(
     db: &Connection,
     payload: &Map<String, Value>,
@@ -29,7 +44,7 @@ pub(super) fn preset(
         if text("name").is_empty()
             || payload["network_mode"] != "dhcp"
             || payload["partition_mode"] != "default"
-            || !text("ansible_role").is_empty()
+            || (!text("ansible_role").is_empty() && text("distro") != "windows")
             || !crate::deployment_model::valid(
                 text("distro"), text("admin_user_login"), text("admin_user_pwhash"),
                 text("version_full"), &advanced,
@@ -37,7 +52,7 @@ pub(super) fn preset(
         {
             return Err(fail("Configuration du modèle d’installation réseau invalide"));
         }
-        return Ok(());
+        return role(db, payload, roles);
     }
     if ["name", "distro", "admin_user_login"]
         .into_iter()
@@ -45,19 +60,7 @@ pub(super) fn preset(
     {
         return Err(fail("Nom, distribution et compte administrateur requis"));
     }
-    let role = payload["ansible_role"].as_str().unwrap_or_default();
-    let profile_active = !php_trim(&crate::setting(db, "ansible_repo_profile")?).is_empty();
-    if !role.is_empty()
-        && (!role
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-            || (profile_active
-                && roles.is_none_or(|roles| !roles.iter().any(|allowed| allowed == role))))
-    {
-        return Err(fail(
-            "Rôle Ansible invalide ou absent du profil de provisionnement",
-        ));
-    }
+    role(db, payload, roles)?;
     let distro = &payload["distro"];
     let allowed: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM catalog_entries WHERE distro=?1)

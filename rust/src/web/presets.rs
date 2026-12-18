@@ -142,7 +142,7 @@ pub(super) fn item(
             if system == "debian" {
                 content.push_str(&create_form("", "", "trixie")?);
             } else {
-                content.push_str(&native::form(db, None, system, winpe_root, &Draft::default())?);
+                content.push_str(&native::form(db, None, system, winpe_root, &Draft::default(), manage_ansible)?);
             }
             return Ok(page(ConsoleSection::Presets, &format!("Nouveau modèle · {}", deployment_model::label(system)), &content));
         }
@@ -188,7 +188,7 @@ pub(super) fn item(
     if let Some(form) = form {
         if matches!(route, Route::Detail(_)) && *method == Method::POST {
             if fields(form).is_some_and(|fields| fields.contains_key("system")) {
-                return native::save(db, path, Some(id), form, winpe_root);
+                return native::save(db, path, Some(id), form, winpe_root, manage_ansible);
             }
         }
         return change(path, id, route, method, form, manage_ansible);
@@ -207,7 +207,7 @@ pub(super) fn serve(
     if let Some(form) = form {
         let Some(fields) = fields(form) else { return Ok(invalid()) };
         return match fields.get("system").map(|value| value.as_ref()) {
-            Some(system) if system != "debian" => native::save(db, path, None, form, winpe_root),
+            Some(system) if system != "debian" => native::save(db, path, None, form, winpe_root, account.allows(Permission::Ansible)),
             _ => create(path, form),
         };
     }
@@ -424,7 +424,7 @@ fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Res
     html.push_str("</p>");
     super::images::model_media(db, &mut html, id, account.allows(Permission::ImagesEdit))?;
     if variant == deployment_model::VARIANT {
-        html.push_str(&native::form(db, Some(id), &system, winpe_root, &Draft::default())?);
+        html.push_str(&native::form(db, Some(id), &system, winpe_root, &Draft::default(), account.allows(Permission::Ansible))?);
         write!(html, r#"<p><a href="{ROUTE}/{id}/duplicate">Dupliquer le modèle</a></p>"#)?;
     } else if variant != "proxmox-ve" {
         edit_fields(&mut html, id, &name, description.as_deref().unwrap_or_default(), &login)?;
@@ -979,7 +979,7 @@ fn invalid() -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::testing::{html, DatabaseFile};
+    use crate::web::testing::{html, DatabaseFile, WindowsMedia};
 
     const EXISTING: &str = "INSERT INTO presets(id,name,distro,codename,admin_user_login) VALUES(1,'Debian 13','debian','trixie','technique'),(2,'Autre','debian','trixie','technique');";
 
@@ -1036,7 +1036,7 @@ mod tests {
             ("confirm", "phrase-de-demo"),
         ];
 
-        let reply = native::save(&db, &file.0, None, form(&fields).as_bytes(), root).unwrap();
+        let reply = native::save(&db, &file.0, None, form(&fields).as_bytes(), root, false).unwrap();
         assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let page = html(reply);
         assert!(page.contains("Rien n’a été enregistré. Corrigez le champ signalé ci-dessous."));
@@ -1047,12 +1047,12 @@ mod tests {
         assert!(!page.contains("phrase-de-demo"));
 
         fields[3].1 = "exploitant";
-        let created = native::save(&db, &file.0, None, form(&fields).as_bytes(), root).unwrap();
+        let created = native::save(&db, &file.0, None, form(&fields).as_bytes(), root, false).unwrap();
         assert_eq!(created.status(), StatusCode::SEE_OTHER);
         let id: i64 = db.query_row("SELECT id FROM presets WHERE name='Ubuntu serveurs'", [], |row| row.get(0)).unwrap();
 
         fields[1].1 = "Debian 13";
-        let reply = native::save(&db, &file.0, Some(id), form(&fields).as_bytes(), root).unwrap();
+        let reply = native::save(&db, &file.0, Some(id), form(&fields).as_bytes(), root, false).unwrap();
         assert_eq!(reply.status(), StatusCode::CONFLICT);
         let page = html(reply);
         assert!(page.contains(&format!(r#"href="/presets/{id}">Retour au modèle"#)));
@@ -1080,5 +1080,94 @@ mod tests {
         let page = html(reply);
         assert!(page.contains("Le formulaire n’a pas pu être lu") && page.contains(r#"href="/presets">Retour aux modèles"#));
         assert!(page.to_ascii_lowercase().starts_with("<!doctype html>"));
+    }
+
+    #[test]
+    fn a_windows_server_model_carries_its_playbook() {
+        let media = WindowsMedia::new(&[
+            (1, "ServerDatacenterEval", "Windows Server 2025 Datacenter Evaluation"),
+            (2, "Professional", "Windows 11 Professionnel"),
+        ]);
+        let file = DatabaseFile::new("");
+        let db = file.open();
+        let server = media.edition(1);
+        let fields = [
+            ("system", "windows"),
+            ("name", "Serveurs"),
+            ("version", server.as_str()),
+            ("ansible_role", "baseline"),
+            ("ansible_extra_vars", r#"{"site":"demo"}"#),
+        ];
+
+        let reply = native::save(&db, &file.0, None, form(&fields).as_bytes(), &media.root, true).unwrap();
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+        let (id, role, vars): (i64, String, String) = db
+            .query_row("SELECT id,ansible_role,ansible_extra_vars FROM presets WHERE name='Serveurs'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((role.as_str(), vars.as_str()), ("baseline", r#"{"site":"demo"}"#));
+        let page = native::form(&db, Some(id), "windows", &media.root, &Draft::default(), true).unwrap();
+        assert!(page.contains(r#"name="ansible_role" maxlength="128" placeholder="baseline" value="baseline""#));
+
+        let renamed = [("system", "windows"), ("name", "Serveurs 2025"), ("version", server.as_str())];
+        let reply = native::save(&db, &file.0, Some(id), form(&renamed).as_bytes(), &media.root, false).unwrap();
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+        let role: String = db.query_row("SELECT ansible_role FROM presets WHERE id=?1", [id], |row| row.get(0)).unwrap();
+        assert_eq!(role, "baseline", "an edit without the Ansible right keeps the playbook");
+        let page = native::form(&db, Some(id), "windows", &media.root, &Draft::default(), false).unwrap();
+        assert!(page.contains("Playbook Ansible associé <strong>baseline</strong>") && !page.contains(r#"name="ansible_role""#));
+
+        let reply = native::save(&db, &file.0, Some(id), form(&fields).as_bytes(), &media.root, false).unwrap();
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn only_a_windows_server_edition_takes_a_playbook() {
+        let media = WindowsMedia::new(&[(2, "Professional", "Windows 11 Professionnel")]);
+        let file = DatabaseFile::new("");
+        let db = file.open();
+        let client = media.edition(2);
+        let fields = [
+            ("system", "windows"),
+            ("name", "Postes"),
+            ("version", client.as_str()),
+            ("ansible_role", "baseline"),
+            ("ansible_extra_vars", ""),
+        ];
+
+        let reply = native::save(&db, &file.0, None, form(&fields).as_bytes(), &media.root, true).unwrap();
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html(reply).contains("Un playbook Ansible ne s’applique qu’à une édition Windows Server."));
+
+        let ubuntu = [("system", "ubuntu"), ("name", "Ubuntu"), ("version", ""), ("login", "exploitant"),
+                      ("password", "phrase-de-demo"), ("confirm", "phrase-de-demo"), ("ansible_role", "baseline")];
+        let reply = native::save(&db, &file.0, None, form(&ubuntu).as_bytes(), &media.root, true).unwrap();
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html(reply).contains("Le formulaire n’a pas pu être lu"));
+        assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM presets)", [], |row| row.get::<_, bool>(0)).unwrap());
+    }
+
+    #[test]
+    fn an_imported_windows_model_keeps_its_playbook() {
+        let file = DatabaseFile::new("");
+        let mut payload = json!({
+            "name": "Serveurs", "distro": "windows", "variant": "netboot",
+            "version_full": format!("iso:{}:1", "6".repeat(64)), "admin_user_login": "",
+            "network_mode": "dhcp", "partition_mode": "default", "ansible_role": "baseline",
+        });
+
+        let body = form(&[("preset_json_raw", &payload.to_string())]);
+        assert_eq!(import(&file.0, body.as_bytes(), true).unwrap().status(), StatusCode::SEE_OTHER);
+        let role: String = file.open().query_row("SELECT ansible_role FROM presets WHERE name='Serveurs'", [], |row| row.get(0)).unwrap();
+        assert_eq!(role, "baseline");
+
+        payload["name"] = json!("Ubuntu");
+        payload["distro"] = json!("ubuntu");
+        payload["version_full"] = json!("");
+        payload["admin_user_login"] = json!("exploitant");
+        let body = form(&[("preset_json_raw", &payload.to_string())]);
+        let page = html(import(&file.0, body.as_bytes(), true).unwrap());
+        assert!(page.contains("Configuration du modèle d’installation réseau invalide"));
     }
 }
