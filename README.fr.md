@@ -87,6 +87,7 @@ et les fichiers persistants. [Guide de sauvegarde et de restauration](docs/backu
 
 - [Guide d’exploitation](docs/operations.md) pour la configuration initiale, le réseau, les mises à jour, le stockage des médias et le secours.
 - [Guide des accès et de l’API](docs/access-api.md) pour les comptes, les droits et les jetons d’API.
+- [Guide de connexion OpenID Connect](docs/connexion-oidc.md) pour la connexion par Keycloak, Authentik, Authelia ou Cloudflare Access, et le compte de secours.
 - [Issues](https://github.com/TWTCloud/pxe-tools/issues) pour les bugs reproductibles et les retours sur le projet.
 - [Politique de sécurité](SECURITY.md) pour signaler une vulnérabilité en privé.
 - [Contribution](CONTRIBUTING.md) pour proposer et tester un changement.
