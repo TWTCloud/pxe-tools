@@ -2,6 +2,16 @@
 
 Le candidat applicatif de la PR #246 est `870d61a28420bc2d6fa4067d22613a1d624f67ee`. Sur PC HP, `pxe-test` tient le rôle du serveur PXE de préproduction avant la reprise de ce rôle par l’Atom. Une VM cliente Hyper-V sur le VLAN 10 existant sert à valider les recettes d’installation. Réutiliser la même VM cliente nommée, le switch existant et les deux disques de recette. Effectuer les cas en série. L’ancien mode GitHub Actions de ce lot est retiré. Les contrôles sans VM peuvent tourner sur GitHub Actions.
 
+## Obtenir le binaire de recette
+
+Le workflow manuel `Partman Hyper-V fixture binary` (`.github/workflows/partman-hyperv-fixture-binary.yml`) compile nativement en amd64 le binaire `pxe-tools-rust` du SHA applicatif ci-dessus. Il n’a aucun déclencheur automatique et ne lance aucun banc QEMU. GitHub ne propose un workflow `workflow_dispatch` qu’une fois présent sur la branche par défaut : le lancer depuis `main`, le SHA compilé reste celui qui est épinglé. L’artefact `pxe-hyperv-rust-amd64`, conservé un jour, contient le binaire, `SHA256SUMS`, `source-commit.txt` et `PROVENANCE.txt`.
+
+```bash
+gh workflow run partman-hyperv-fixture-binary.yml --repo TWTCloud/pxe-tools --ref main
+gh run download "$RUN_ID" --repo TWTCloud/pxe-tools --name pxe-hyperv-rust-amd64 --dir "$PRIVATE_BINARY_DIR"
+(cd "$PRIVATE_BINARY_DIR" && sha256sum --check SHA256SUMS && cat source-commit.txt)
+```
+
 ## Rendre le banc admissible
 
 - Relever les UUID Hyper-V de `pxe-test` et du client, la génération et l’architecture du client, sa MAC et le raccordement des deux VM au VLAN 10. Relever les deux VHDX de recette avec leur chemin, leur identifiant, leur chaîne de différenciation et leur emplacement contrôleur. Vérifier depuis Discovery puis dans d-i les deux WWID NAA réellement lus et les attributs `MSFT / VIRTUAL DISK`. Le nom VHDX sert uniquement au repérage sur l’hôte.
@@ -11,7 +21,7 @@ Le candidat applicatif de la PR #246 est `870d61a28420bc2d6fa4067d22613a1d624f67
 
 ## Préparer le profil ciblé
 
-1. Vérifier la version Debian 13 amd64, les signatures et les empreintes des médias. Sur le serveur de recette, identifier le binaire issu du SHA applicatif. Dans la console de ce serveur, créer l’action de recette pour la seule fiche du client, en partitionnement guidé sur le WWID cible, GRUB par défaut, sans pré-effacement. Capturer dans un dossier privé la réponse réelle du moteur Rust pour cette action depuis le chemin interne autorisé. Le helper compare le script embarqué à l’asset du commit et vérifie l’argument WWID. L’instrumentation utilise une réponse d-i de fixture avec partitionnement regular/atomic et incorpore uniquement le hook applicatif. Elle ne sert pas la réponse complète, ses secrets ou ses callbacks.
+1. Vérifier la version Debian 13 amd64, les signatures et les empreintes des médias. Sur le serveur de recette, identifier le binaire issu du SHA applicatif, obtenu comme décrit plus haut. Dans la console de ce serveur, créer l’action de recette pour la seule fiche du client, en partitionnement guidé sur le WWID cible, GRUB par défaut, sans pré-effacement. Capturer dans un dossier privé la réponse réelle du moteur Rust pour cette action depuis le chemin interne autorisé. Le helper compare le script embarqué à l’asset du commit et vérifie l’argument WWID. L’instrumentation utilise une réponse d-i de fixture avec partitionnement regular/atomic et incorpore uniquement le hook applicatif. Elle ne sert pas la réponse complète, ses secrets ou ses callbacks.
 2. Préparer chacun des trois dossiers séparément. Exemple de forme, où toutes les valeurs d’identité et d’adresse proviennent du relevé du banc admis.
 
    ```bash
