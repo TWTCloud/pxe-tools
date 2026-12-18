@@ -53,14 +53,16 @@ pub(super) fn form(
         return Ok(page(
             ConsoleSection::Devices,
             title,
-            "<p>Aucun disque avec un numéro de série unique. Relancez l’inventaire.</p>",
+            &format!(
+                r#"<p>Aucun disque avec un numéro de série unique. Relancez l’inventaire.</p><p><a href="/admin/inventaire/{id}">Retour à l’appareil</a></p>"#
+            ),
         ));
     }
     let mut html = String::new();
     draft.notice(&mut html);
     write!(
         html,
-        r#"<form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/disktest"><fieldset class="form-stack"><legend>Disques vérifiés</legend><p>Choisissez le test à exécuter sur chaque disque.</p>"#
+        r#"<form class="panel panel--form form-stack disktest-form" method="post" action="/admin/inventaire/{id}/disktest"><fieldset class="form-stack"><legend>Disques vérifiés</legend><p>Choisissez le test à exécuter sur chaque disque.</p>"#
     )?;
     for (path, serial, _) in disks {
         html.push_str("<label>");
@@ -70,11 +72,18 @@ pub(super) fn form(
         escape(&mut html, &target);
         html.push_str(r#""><option value="">Aucun test</option>"#);
         let mut modes = String::new();
-        for (value, label) in TEST_MODES
-            .iter()
-            .filter(|(mode, _)| destructive || !mode.ends_with("_rw"))
-        {
-            write!(modes, r#"<option value="{value}">{label}</option>"#)?;
+        for (group, erases) in [("Sans effacement", false), ("Efface le disque", true)] {
+            if erases && !destructive {
+                continue;
+            }
+            write!(modes, r#"<optgroup label="{group}">"#)?;
+            for (value, label) in TEST_MODES
+                .iter()
+                .filter(|(mode, _)| mode.ends_with("_rw") == erases)
+            {
+                write!(modes, r#"<option value="{value}">{label}</option>"#)?;
+            }
+            modes.push_str("</optgroup>");
         }
         draft.select(&mut modes, &format!("mode:{target}"));
         html.push_str(&modes);
@@ -100,15 +109,21 @@ pub(super) fn form(
     if destructive {
         write!(
             html,
-            r#"<div class="field"><label for="disktest-confirm">Les tests en écriture effacent les disques choisis. Saisissez DETRUIRE pour les confirmer.</label><input id="disktest-confirm" name="confirm" autocomplete="off" spellcheck="false"{}>"#,
+            r#"<div class="field disktest-erase"><label for="disktest-confirm">Les tests en écriture effacent les disques choisis. Saisissez DETRUIRE pour les confirmer.</label><input id="disktest-confirm" name="confirm" autocomplete="off" spellcheck="false"{}>"#,
             draft.attributes("confirm", "")
         )?;
         draft.problem(&mut html, "confirm");
         html.push_str("</div>");
     }
-    html.push_str(
-        r#"<div class="form-actions"><button>Programmer les tests</button></div></form>"#,
-    );
+    // The stylesheet shows the confirmation and its button once a writing test is selected.
+    html.push_str(r#"<div class="form-actions"><button class="disktest-safe">Programmer les tests</button>"#);
+    if destructive {
+        html.push_str(r#"<button class="button--danger disktest-erase">Effacer et tester les disques</button>"#);
+    }
+    write!(
+        html,
+        r#"<a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#
+    )?;
     let mut reply = page(ConsoleSection::Devices, title, &html);
     *reply.status_mut() = draft.status();
     Ok(reply)
@@ -356,4 +371,43 @@ fn cancel(
 
 fn bad(message: &'static str) -> Reply {
     plain(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{database, html};
+
+    fn page_for(destructive: bool) -> String {
+        let db = database();
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,hostname,status,inventory_json) VALUES(7,'02:00:00:00:00:07','srv-demo','discovered',
+              '{"disks":[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#,
+        )
+        .unwrap();
+        let device = Device::get(&db, 7).unwrap().unwrap();
+        html(form(&device, 7, destructive, &Draft::default()).unwrap())
+    }
+
+    #[test]
+    fn tests_that_erase_are_grouped_apart_from_the_safe_ones() {
+        let page = page_for(true);
+        let safe = page.find(r#"<optgroup label="Sans effacement">"#).unwrap();
+        let erase = page.find(r#"<optgroup label="Efface le disque">"#).unwrap();
+        for (mode, _) in TEST_MODES {
+            let option = page.find(&format!(r#"<option value="{mode}""#)).unwrap();
+            assert!(option > safe, "{mode}");
+            assert_eq!(option > erase, mode.ends_with("_rw"), "{mode}");
+        }
+        assert!(page.contains(r#"<button class="button--danger disktest-erase">"#));
+        assert!(page.contains(r#"<div class="field disktest-erase">"#));
+        assert!(page.contains(r#"href="/admin/inventaire/7">Annuler</a>"#));
+    }
+
+    #[test]
+    fn an_account_that_cannot_erase_only_sees_the_safe_tests() {
+        let page = page_for(false);
+        assert!(page.contains("Sans effacement") && !page.contains("Efface le disque"));
+        assert!(!page.contains("_rw") && !page.contains("disktest-erase"));
+    }
 }
