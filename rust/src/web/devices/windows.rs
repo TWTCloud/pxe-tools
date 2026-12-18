@@ -143,7 +143,7 @@ pub(in crate::web) fn report(
         *recorded = true;
         if matches!(report, Report::Applied) {
             if let Some(settings) = plan.unattended.as_mut() {
-                settings.forget_password();
+                settings.forget_secrets();
             }
         }
         crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
