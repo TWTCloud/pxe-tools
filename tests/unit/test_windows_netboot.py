@@ -33,6 +33,10 @@ WIM_XML = b"""<WIM>
 <IMAGE INDEX="6"><DISPLAYNAME>Windows 11 Pro</DISPLAYNAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Professional</EDITIONID></WINDOWS></IMAGE>
 <IMAGE INDEX="7"><NAME>Windows on ARM</NAME><WINDOWS><ARCH>12</ARCH><EDITIONID>Core</EDITIONID></WINDOWS></IMAGE>
 </WIM>"""
+SERVER_XML = b"""<WIM>
+<IMAGE INDEX="1"><DISPLAYNAME>Windows Server 2025 Standard Evaluation</DISPLAYNAME><WINDOWS><ARCH>9</ARCH><EDITIONID>ServerStandardEval</EDITIONID><INSTALLATIONTYPE>Server Core</INSTALLATIONTYPE></WINDOWS></IMAGE>
+<IMAGE INDEX="2"><DISPLAYNAME>Windows Server 2025 Standard Evaluation (Desktop Experience)</DISPLAYNAME><WINDOWS><ARCH>9</ARCH><EDITIONID>ServerStandardEval</EDITIONID><INSTALLATIONTYPE>Server</INSTALLATIONTYPE></WINDOWS></IMAGE>
+</WIM>"""
 WIM = b'MSWIM\0\0\0fixture'
 LOADER = b'Pinned wimboot fixture'
 UDF_LISTING = (
@@ -116,6 +120,17 @@ class WindowsNetbootTest(unittest.TestCase):
         self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/dir/Windows.iso'))
         self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/Win%20dows.iso'))
         self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/Windows.iso.exe'))
+
+    def test_server_core_images_say_so_in_their_label(self):
+        def tool(args, **_):
+            Path(args[-1].split('=', 1)[1]).write_bytes(SERVER_XML)
+
+        with patch.object(NETBOOT.subprocess, 'run', side_effect=tool):
+            found = NETBOOT.editions(Path('install.wim'), self.stage, ValueError)
+        self.assertEqual([entry['label'] for entry in found], [
+            'Windows Server 2025 Standard Evaluation · Server Core',
+            'Windows Server 2025 Standard Evaluation (Desktop Experience)',
+        ])
 
     def test_signed_ipxe_pair_is_verified_before_publication(self):
         archive = self.stage.parent / 'release.tar.gz'

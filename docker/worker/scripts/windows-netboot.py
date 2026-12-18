@@ -91,6 +91,9 @@ def editions(image, stage, error):
             continue
         index = item.get("INDEX", "")
         name = (item.findtext("DISPLAYNAME") or item.findtext("NAME") or "").strip()
+        # The Desktop Experience image already says so; the Core one does not.
+        if item.findtext("WINDOWS/INSTALLATIONTYPE") == "Server Core":
+            name += " · Server Core"
         identifier = item.findtext("WINDOWS/EDITIONID") or item.findtext("FLAGS") or ""
         if (not re.fullmatch(r"[1-9][0-9]{0,2}", index) or int(index) > 128 or int(index) in result
                 or not re.fullmatch(r"[A-Za-z0-9]{1,40}", identifier)
