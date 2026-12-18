@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{ansible, bootstrap, download, factory_reset, image_delete, postboot, power, schedule};
+use super::{
+    ansible, bootstrap, download, factory_reset, image_delete, postboot, power, pulse, schedule,
+};
 use crate::{configured_database, connect, menu_store::Menus, setting};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
@@ -62,6 +64,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
         }
         thread::sleep(pause);
     };
+    pulse::watch(config.to_path_buf(), database.clone())?;
     super::recover(&database)?;
     enqueue_initial(&database, &worker.tftp)?;
     super::windows_boot::watch(config.to_path_buf(), database.clone(), &worker.scripts)?;

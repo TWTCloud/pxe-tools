@@ -40,7 +40,7 @@ pub(super) fn route(path: &str) -> Option<(&'static str, Loader)> {
     Some((arch, loader))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct RhelRepositories {
     amd64: Option<Uri>,
     arm64: Option<Uri>,

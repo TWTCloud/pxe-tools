@@ -202,7 +202,7 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String) -> Result<(), 
     if crate::setting(db, "ansible_enabled")? != "on" {
         return Ok(());
     }
-    output.push_str("<h2>Automatisation Ansible</h2>");
+    output.push_str(r#"<h2 id="ansible">Automatisation Ansible</h2>"#);
     let auto: bool = db.query_row(
         "SELECT auto_deploy=1 FROM machines WHERE id=?1",
         [id],
