@@ -1969,15 +1969,18 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, log="".join(log_buffer), updated_at=now())
 
     try:
-        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
+                target_receipt() as receipt:
             returncode = run_subprocess_streaming(
-                cmd, cwd=WORKDIR, env=ansible_subprocess_env(vault_path),
+                cmd, cwd=WORKDIR,
+                env=target_receipt_env(ansible_subprocess_env(vault_path), hostname, receipt),
                 timeout_sec=30 * 60,  # 30 min hard cap
                 on_line=_log,
                 on_flush=_flush_log,
                 flush_interval_sec=1.0,
-                process_kwargs={**ansible_options, 'pass_fds': (vault_fd,)},
+                process_kwargs={**ansible_options, 'pass_fds': (vault_fd, receipt)},
             )
+            untouched = target_untouched(hostname, receipt) if returncode == 0 else None
     except VaultLocked:
         update_init_job(job_id, status="pending", updated_at=now())
         return
@@ -1991,7 +1994,14 @@ def run_ansible_redeploy_job(job: dict) -> None:
         return
     _log(f"\n[worker] ansible-playbook exit code = {returncode}\n")
 
-    if returncode == 0:
+    if untouched:
+        _log(f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
+        update_init_job(job_id, status="failed",
+                        message=f"Redéploiement Ansible sans effet ({hostname}/{role}) : {untouched}",
+                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        _log_machine_event(machine_id, None, "warning",
+                           f"Redéploiement Ansible en échec (playbook {role}.yml) : {untouched}")
+    elif returncode == 0:
         update_init_job(job_id, status="success",
                         message=f"Redéploiement Ansible OK ({hostname}/{role})",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
@@ -2367,6 +2377,42 @@ def ansible_subprocess_env(vault_password_file: str) -> dict:
                 'PYTHONNOUSERSITE':'1',
                 'ANSIBLE_HOST_KEY_CHECKING':'True', 'ANSIBLE_VAULT_PASSWORD_FILE':vault_password_file})
     return env
+
+
+TARGET_RECEIPT_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "callback_plugins")
+
+
+@contextmanager
+def target_receipt():
+    """Anonymous memory where the pxe_provision_receipt callback reports its run."""
+    descriptor = os.memfd_create("pxe-ansible-receipt", flags=os.MFD_CLOEXEC)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def target_receipt_env(env: dict, hostname: str, receipt: int) -> dict:
+    """Load the receipt callback for `hostname`; `receipt` must be in pass_fds."""
+    plugins = os.pathsep.join(filter(None, (TARGET_RECEIPT_PLUGINS, env.get("ANSIBLE_CALLBACK_PLUGINS"))))
+    return {**env, "ANSIBLE_CALLBACK_PLUGINS": plugins,
+            "PXE_PROVISION_TARGET": hostname, "PXE_PROVISION_RECEIPT_FD": str(receipt)}
+
+
+def target_untouched(hostname: str, receipt: int) -> str | None:
+    """Why an ansible-playbook exit code 0 does not prove work on `hostname`."""
+    try:
+        report = json.loads(os.pread(receipt, 4096, 0))
+        reached, effective = report["target_reached"], report["effective_tasks"]
+    except (ValueError, KeyError, TypeError):
+        return "le contrôle d’exécution pxe_provision_receipt n’a rendu aucun compte"
+    if reached is not True:
+        return (f"aucune tâche ne visait {hostname} : vérifier la ligne hosts: du playbook "
+                "et le nom de la machine dans l’inventaire")
+    if not isinstance(effective, int) or effective < 1:
+        return (f"aucune tâche n’a agi sur {hostname} : seules des tâches ignorées, locales "
+                "(debug, assert, set_fact…), de collecte de faits ou déléguées ont été exécutées")
+    return None
 
 
 def publish_ansible_runtime_status() -> None:
@@ -3276,7 +3322,8 @@ def run_playbook(job: dict) -> None:
         workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
                      else nullcontext((WORKDIR, playbook)))
         with workspace as (execution_dir, selected_playbook), \
-                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
+                target_receipt() as receipt:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
                 # The inventory is deployment configuration. Do not inherit
@@ -3292,8 +3339,8 @@ def run_playbook(job: dict) -> None:
             proc = subprocess.Popen(
                 cmd,
                 cwd=execution_dir,
-                env=execution_env,
-                pass_fds=(vault_fd,),
+                env=target_receipt_env(execution_env, hostname, receipt),
+                pass_fds=(vault_fd, receipt),
                 **ansible_options,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -3304,6 +3351,7 @@ def run_playbook(job: dict) -> None:
             for line in proc.stdout:
                 append_install_log(install_id, line)
             rc = proc.wait()
+            untouched = target_untouched(hostname, receipt) if rc == 0 else None
     except VaultLocked:
         append_install_log(install_id, "[worker] Mot de passe Vault absent : exécution reportée.\n")
         return
@@ -3317,17 +3365,23 @@ def run_playbook(job: dict) -> None:
         update_install(install_id, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
-    final = "success" if rc == 0 else "failed"
-    machine_final = "provisioned" if rc == 0 else "failed"
+    succeeded = rc == 0 and untouched is None
+    final = "success" if succeeded else "failed"
+    machine_final = "provisioned" if succeeded else "failed"
     append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
+    if untouched:
+        append_install_log(install_id, f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
 
     # Checkpoint ansible_finished émis AVANT update_install (qui déclenche
     # trigger_recompute_action → action.status='failed' sur rc!=0 → rejet
     # action_terminal côté InternalApiController:128). Cf. Decision_ANSRETRY01
     # Option A : self-block déterministe sinon, badge phase Post-installation
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
-    # succès/échec, level=error si rc!=0.
-    send_install_checkpoint(job, "ansible_finished", {"returncode": rc}, level="error" if rc != 0 else None)
+    # succès/échec, level=error en cas d'échec.
+    finished = {"returncode": rc}
+    if untouched:
+        finished["error"] = untouched
+    send_install_checkpoint(job, "ansible_finished", finished, level=None if succeeded else "error")
 
     update_install(install_id, ansible_status=final)
     update_machine_status(job["machine_id"], machine_final)
