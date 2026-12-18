@@ -2,7 +2,9 @@
 
 use super::{
     access::{self, Account},
-    admin, ansible_settings, onboarding, plain, sessions,
+    admin, ansible_settings,
+    devices::{Draft, Refusal},
+    onboarding, plain, sessions,
     setup::redirect,
     ui::{page, ConsoleSection},
     updates, ErrorBox, Reply,
@@ -11,6 +13,9 @@ use crate::{connect, setting, worker::{bootstrap, factory_reset as reset_job}};
 use hyper::{body::Bytes, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{collections::HashMap, net::Ipv4Addr, path::Path};
+
+#[cfg(test)]
+mod refusal_tests;
 
 pub(super) const NETWORK: &str = "/settings/network";
 pub(super) const IPXE: &str = "/settings/ipxe";
@@ -125,6 +130,7 @@ impl Route {
                         .any(|(key, value)| key == "session" && value == "updated");
                     self.general(
                         db, can_logs, account, saved.then_some((StatusCode::OK, "Délai enregistré.")),
+                        &Draft::default(), None,
                     )
                 }
                 Self::Network => self.network(db, None),
@@ -143,7 +149,14 @@ impl Route {
             {
                 return Ok(invalid());
             }
-            return reset(db_path, factory, wants_json);
+            return match reset(db_path, factory, wants_json)? {
+                Ok(reply) => Ok(reply),
+                // The reset dialog shows this text in place.
+                Err(reason) if wants_json => Ok(plain(StatusCode::CONFLICT, reason)),
+                Err(reason) => Self::General.general(
+                    db, can_logs, account, None, &Draft::new(b"", Refusal::conflict("", reason)), None,
+                ),
+            };
         }
         let mut database = connect(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -161,6 +174,16 @@ impl Route {
                         super::onboarding::store(&tx, key, value)?;
                         "/settings"
                     }
+                    crate::discovery::WAIT_KEY => {
+                        if !account.admin {
+                            return Ok(access::denied());
+                        }
+                        if !matches!(value.as_ref(), "60" | "720" | "1440") {
+                            return Ok(invalid());
+                        }
+                        super::onboarding::store(&tx, key, value)?;
+                        "/settings"
+                    }
                     sessions::IDLE_KEY => {
                         if !account.admin || account.is_external() {
                             return Ok(access::denied());
@@ -174,6 +197,8 @@ impl Route {
                                     StatusCode::UNPROCESSABLE_ENTITY,
                                     "Choisissez un nombre entier de minutes compris entre 1 et 480.",
                                 )),
+                                &Draft::default(),
+                                None,
                             );
                         };
                         super::onboarding::store(&tx, key, &minutes.to_string())?;
@@ -239,16 +264,23 @@ impl Route {
             }
             Self::Dns => {
                 let mut addresses = Vec::new();
-                for (name, value) in input {
-                    if !matches!(name.as_ref(), "default_dns" | "default_dns[]") {
-                        return Ok(invalid());
-                    }
+                if input.iter().any(|(name, _)| !matches!(name.as_ref(), "default_dns" | "default_dns[]")) {
+                    return Ok(invalid());
+                }
+                for (index, (_, value)) in input.iter().enumerate() {
                     let value = value.trim();
                     if value.is_empty() {
                         continue;
                     }
                     let Ok(address) = value.parse::<Ipv4Addr>() else {
-                        return Ok(invalid());
+                        let entries = DnsEntries {
+                            values: input.iter().map(|(_, value)| value.to_string()).collect(),
+                            refused: index,
+                        };
+                        let refusal = Refusal::invalid(DNS_FIELD, "Indiquez une adresse IPv4, par exemple 192.0.2.53, ou laissez le champ vide.");
+                        return Self::General.general(
+                            &tx, can_logs, account, None, &Draft::new(b"", refusal), Some(&entries),
+                        );
                     };
                     if !addresses.contains(&address) {
                         addresses.push(address);
@@ -345,8 +377,12 @@ impl Route {
         can_logs: bool,
         account: &Account,
         session_feedback: Option<(StatusCode, &str)>,
+        draft: &Draft,
+        dns: Option<&DnsEntries>,
     ) -> Result<Reply, ErrorBox> {
-        let mut html = String::from(
+        let mut html = String::new();
+        draft.unsaved_notice(&mut html);
+        html.push_str(
             r#"<div class="panel-grid">
 <div class="panel-stack">
 <section class="panel"><h2>Découverte réseau</h2>
@@ -366,19 +402,44 @@ impl Route {
         }
         html.push_str(
             r#"</select><small id="discovery-protocol-help">Gardez HTTP pour charger rapidement l’image de découverte. Si le menu PXE s’affiche mais que l’image ne se charge pas, essayez TFTP, notamment sur un appareil ancien ou une VM. Les autres opérations suivent le mode choisi dans l’inventaire.</small></div>
-<div class="form-actions"><button>Enregistrer le protocole</button></div></form></section>
+<div class="form-actions"><button>Enregistrer le protocole</button></div></form>"#,
+        );
+        if account.admin {
+            html.push_str(r#"<form class="form-stack" method="post" action="/settings">
+<div class="field"><label for="discovery-wait">Attente avant arrêt automatique après découverte</label>
+<select id="discovery-wait" name="discovery_wait_minutes" aria-describedby="discovery-wait-help">"#);
+            let minutes = crate::discovery::wait_minutes(db)?;
+            for (value, label) in [(60, "60 minutes"), (720, "12 heures"), (1440, "24 heures")] {
+                let selected = if minutes == value { " selected" } else { "" };
+                html.push_str(&format!(
+                    r#"<option value="{value}"{selected}>{label}</option>"#
+                ));
+            }
+            html.push_str(r#"</select><small id="discovery-wait-help">Le délai s’applique aux nouvelles périodes d’attente.</small></div>
+<div class="form-actions"><button>Enregistrer le délai</button></div></form>"#);
+        }
+        html.push_str(r#"</section>
 <section class="panel"><h2>DNS par défaut</h2><form class="form-stack" method="post" action="/settings/default-dns">"#,
         );
         let mut addresses =
             serde_json::from_str::<Vec<String>>(&setting(db, "default_dns")?).unwrap_or_default();
+        if let Some(entries) = dns {
+            addresses.clone_from(&entries.values);
+        }
         addresses.resize(addresses.len().max(2) + 1, String::new());
         for (index, address) in addresses.into_iter().enumerate() {
             let number = index + 1;
+            let refused = dns.is_some_and(|entries| entries.refused == index);
             html.push_str(&format!(
-                r#"<div class="field"><label for="dns-{number}">Serveur DNS IPv4 {number}</label><input id="dns-{number}" name="default_dns[]" value=""#
+                r#"<div class="field"><label for="dns-{number}">Serveur DNS IPv4 {number}</label><input id="dns-{number}" name="default_dns[]"{} value=""#,
+                if refused { draft.attributes(DNS_FIELD, "") } else { String::new() }
             ));
             admin::escape(&mut html, &address);
-            html.push_str(r#""></div>"#);
+            html.push_str(r#"">"#);
+            if refused {
+                draft.problem(&mut html, DNS_FIELD);
+            }
+            html.push_str("</div>");
         }
         html.push_str(r#"<div class="form-actions"><button>Enregistrer les DNS</button></div></form></section></div>
 <div class="panel-stack">
@@ -420,9 +481,7 @@ impl Route {
             html.push_str(RESET_CONTROLS);
         }
         let mut reply = page(ConsoleSection::Settings, "Paramètres PXE", &html);
-        if let Some((status, _)) = session_feedback {
-            *reply.status_mut() = status;
-        }
+        *reply.status_mut() = session_feedback.map_or(draft.status(), |(status, _)| status);
         Ok(reply)
     }
 
@@ -489,15 +548,13 @@ const RESET_CONTROLS: &str = r##"
 <button class="button--danger" type="submit">Confirmer la réinitialisation</button></footer></form></dialog>
 "##;
 
-fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Reply, ErrorBox> {
+// A refused reset says why, so that it can be shown in the console or in the dialog.
+fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reply, &'static str>, ErrorBox> {
     let _menus = match crate::menu_store::Menus::lock_configured() {
         Ok(menus) => menus,
         Err(error) => {
             eprintln!("Rust PXE menu lock: {error}");
-            return Ok(plain(
-                StatusCode::CONFLICT,
-                "Menus PXE indisponibles. Réessayez la réinitialisation.\n",
-            ));
+            return Ok(Err("Les menus PXE sont indisponibles. Rien n’a été effacé : réessayez la réinitialisation dans quelques instants."));
         }
     };
     let mut db = connect(
@@ -516,15 +573,12 @@ fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Reply, ErrorBox
     )?;
     let job = tx.last_insert_rowid();
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}")))
+    Ok(Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}"))))
 }
 
-fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Reply, ErrorBox> {
+fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Result<Reply, &'static str>, ErrorBox> {
     if reset_job::pending(&tx)? {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Réinitialisation déjà demandée\n",
-        ));
+        return Ok(Err("Une réinitialisation est déjà demandée. Attendez qu’elle se termine."));
     }
     // Keep the sequence numbers so that callbacks and retained job processes
     // cannot accidentally refer to a new record after setup.
@@ -556,21 +610,32 @@ fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Repl
     )?;
     tx.commit()?;
     if !wants_json {
-        return Ok(super::sessions::cookie("", "/init"));
+        return Ok(Ok(super::sessions::cookie("", "/init")));
     }
     let mut reply = super::jobs::json_reply(
         StatusCode::ACCEPTED,
         serde_json::json!({ "state": "pending" }),
     )?;
     super::sessions::set_cookie(&mut reply, "");
-    Ok(reply)
+    Ok(Ok(reply))
 }
 
+const DNS_FIELD: &str = "default_dns[]";
+
+// The DNS servers of a refused form, in the order they were entered.
+struct DnsEntries {
+    values: Vec<String>,
+    refused: usize,
+}
+
+// Only a stale or altered page sends such a form: there is no entry to give back.
 fn invalid() -> Reply {
-    plain(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Valeurs de configuration invalides\n",
-    )
+    let mut html = String::new();
+    Draft::new(b"", Refusal::invalid("", "Le formulaire n’a pas pu être lu. Rouvrez la page puis reprenez votre saisie.")).unsaved_notice(&mut html);
+    html.push_str(r#"<div class="form-actions"><a class="button" href="/settings">Retour aux paramètres PXE</a></div>"#);
+    let mut reply = page(ConsoleSection::Settings, "Paramètres PXE", &html);
+    *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    reply
 }
 
 fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<(), ErrorBox> {
@@ -592,4 +657,58 @@ fn add_jobs(
 ) -> Result<(), ErrorBox> {
     let jobs = serde_json::from_str::<Vec<i64>>(&setting(db, tracking)?).unwrap_or_default();
     super::jobs::task_links(html, db, &jobs, url, can_logs)
+}
+
+#[cfg(test)]
+mod discovery_wait_settings_tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    #[test]
+    fn administrator_saves_window_and_invalid_writes_preserve_it() {
+        let path = std::env::temp_dir().join(format!(
+            "pxe-wait-settings-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch("INSERT INTO users(username,password_hash,is_admin) VALUES('admin','unused',1),('viewer','unused',0)").unwrap();
+        let admin = access::account(&db, "admin", false).unwrap().unwrap();
+        let viewer = access::account(&db, "viewer", false).unwrap().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let page = |account| {
+            let reply = Route::General
+                .serve(&db, &path, None, false, account, "")
+                .unwrap();
+            let bytes = rt.block_on(reply.into_body().collect()).unwrap().to_bytes();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        assert!(page(&admin).contains(r#"value="60" selected"#));
+        assert!(!page(&viewer).contains("discovery_wait_minutes"));
+        for (account, value, status) in [
+            (&admin, "720", 303),
+            (&admin, "1440", 303),
+            (&admin, "12", 422),
+            (&viewer, "60", 403),
+        ] {
+            let body = Bytes::from(format!("discovery_wait_minutes={value}"));
+            assert_eq!(
+                Route::General
+                    .serve(&db, &path, Some(body), false, account, "")
+                    .unwrap()
+                    .status(),
+                status
+            );
+        }
+        assert!(page(&admin).contains(r#"value="1440" selected"#));
+        assert_eq!(crate::discovery::wait_minutes(&db).unwrap(), 1440);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
 }
