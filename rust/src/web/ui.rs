@@ -990,6 +990,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn navigation_looks_up_page_elements_only_after_the_document_is_parsed() {
+        // The script is inlined in <head>: a lookup that runs earlier finds no
+        // form in the body and silently installs no listener.
+        let opening = "document.addEventListener('DOMContentLoaded', () => {\n";
+        let closing = "\n}, { once: true });\n";
+        let start = NAVIGATION_SCRIPT
+            .find(opening)
+            .expect("navigation waits for the document")
+            + opening.len();
+        let end = NAVIGATION_SCRIPT
+            .rfind(closing)
+            .expect("navigation closes its handler");
+        for early in [&NAVIGATION_SCRIPT[..start], &NAVIGATION_SCRIPT[end..]] {
+            for lookup in [
+                "querySelector",
+                "getElementById",
+                "getElementsBy",
+                "document.body",
+            ] {
+                assert!(
+                    !early.contains(lookup),
+                    "{lookup} runs before DOMContentLoaded"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn account_menu_names_its_purpose_and_account_in_both_layouts() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
