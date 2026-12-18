@@ -38,7 +38,7 @@ use super::{
     ErrorBox, Reply,
 };
 use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
-use refusal::{Draft, Refusal};
+pub(super) use refusal::{Draft, Refusal};
 use hyper::StatusCode;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
