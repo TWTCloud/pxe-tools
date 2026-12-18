@@ -38,6 +38,16 @@ pub fn client_in_subnet(ip: Ipv4Addr, subnet: &str) -> bool {
         .is_some_and(|(network, mask)| u32::from(ip) & mask == network)
 }
 
+/// GRUB's `source` returns 0 and discards the HTTP 404 error, so an entry
+/// cannot test it: only the accepted reply sets the variable the entry tests.
+pub fn boot_selection_reply(accepted: bool) -> (u16, &'static str) {
+    if accepted {
+        (200, "# boot selection recorded\nset pxe_boot_selected=1\n")
+    } else {
+        (404, "# boot selection rejected\n")
+    }
+}
+
 pub fn record_boot_selection(
     db: &mut Connection,
     id: &str,

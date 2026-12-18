@@ -393,11 +393,8 @@ fn handle(
                 param(&args, "menu"),
                 ip,
             )?;
-            Ok(if accepted {
-                response(200, TEXT, "# boot selection recorded\n")
-            } else {
-                response(404, TEXT, "# boot selection rejected\n")
-            })
+            let (status, body) = pxe::boot_selection_reply(accepted);
+            Ok(response(status, TEXT, body))
         }
         (
             method @ (Method::Get | Method::Post),

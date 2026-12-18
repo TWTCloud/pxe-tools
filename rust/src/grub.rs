@@ -198,14 +198,12 @@ pub fn serve(
     } else {
         None
     };
-    let signal_source = |selected| {
+    let signal = |selected| {
         boot.map(|id| format!(
             "source \"(http,{server})/api/boot-selected?boot_id={id}&token={token}&menu={selected}\""
         ))
+        .unwrap_or_default()
     };
-    let signal = |selected| signal_source(selected)
-        .map(|source| format!("if {source}; then true; fi"))
-        .unwrap_or_default();
     let arch = machine
         .as_ref()
         .and_then(|m| m.architecture.as_deref())
@@ -283,11 +281,7 @@ pub fn serve(
             )
             .replace("$orch_ip", &server.to_string())
             .replace("$mac", &mac)
-            .replace("$signal", &if selected == "install" {
-                signal_source(selected).expect("an install choice has a boot session")
-            } else {
-                signal(selected)
-            })
+            .replace("$signal", &signal(selected))
             .replace("$kernel_opts", kernel)
     };
     match menu {
@@ -300,9 +294,14 @@ pub fn serve(
                 let host = linux_install::authority(server, port);
                 let prefix = linux_install::PREFIX;
                 body.push_str(&format!(
-                    "menuentry 'Installation Linux programmée' {{\n    if [ \"$grub_platform\" = efi ]; then\n\
-                         if source \"(http,{host})/api/boot-selected?boot_id={id}&token={token}&menu=install\"; then\n\
-                           configfile (http,{host}){prefix}{id}/{token}/grub.cfg\n    fi\n    fi\n}}\n"
+                    "menuentry 'Installation Linux programmée' {{\n\
+                     \x20   if [ \"$grub_platform\" = efi ]; then\n\
+                     \x20       set pxe_boot_selected=0\n\
+                     \x20       source \"(http,{host})/api/boot-selected?boot_id={id}&token={token}&menu=install\"\n\
+                     \x20       if [ \"$pxe_boot_selected\" = 1 ]; then\n\
+                     \x20           configfile (http,{host}){prefix}{id}/{token}/grub.cfg\n\
+                     \x20       fi\n\
+                     \x20   fi\n}}\n"
                 ));
             }
         }
@@ -418,6 +417,7 @@ mod tests {
                           row.get::<_, String>(2)?, row.get::<_, Option<i64>>(3)?)),
             ).unwrap();
             assert!(body.contains("set default=0"));
+            assert!(!body.contains("if source"), "GRUB's source always succeeds: {body}");
             let first = body.lines().find(|line| line.starts_with("menuentry ")).unwrap();
             match session.2.as_str() {
                 "local" => {
@@ -427,7 +427,8 @@ mod tests {
                 "install" => {
                     assert!(first.contains("Installation automatique : cible-a"));
                     assert!(body.contains(&format!("/pxe/preseed.cfg?mac={mac}")));
-                    assert!(body.contains("if source \"(http,192.0.2.1)/api/boot-selected?"));
+                    assert_selection_guard(&body, "    set pxe_boot_selected=0\n    source \"(http,192.0.2.1)/api/boot-selected?",
+                        "    if [ \"$pxe_boot_selected\" = 1 ]; then\n        linux ");
                 }
                 "discovery" => assert!(first.contains("Identification du matériel")),
                 other => panic!("unexpected menu {other}: {first}"),
@@ -487,6 +488,75 @@ mod tests {
         assert_eq!(crate::install::end(&mut db, true, a, &token, "success", false, None).unwrap().0, 200);
         assert_eq!(menu(&mut db, a, client_a).2, "local");
         assert_eq!(menu(&mut db, b, client_b).2, "local");
+    }
+
+    fn assert_selection_guard(body: &str, source: &str, guarded: &str) {
+        let source = body.find(source).unwrap_or_else(|| panic!("missing selection source: {body}"));
+        let guarded = body.find(guarded).unwrap_or_else(|| panic!("missing selection test: {body}"));
+        assert!(source < guarded, "the selection must be recorded before it is tested: {body}");
+    }
+
+    #[test]
+    fn native_install_entry_only_continues_when_the_reply_sets_the_variable() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql")).unwrap();
+        let mac = "02:00:00:00:00:0c";
+        let client = Ipv4Addr::new(192, 0, 2, 12);
+        db.execute_batch(
+            "INSERT INTO settings(key,value) VALUES
+             ('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1');",
+        ).unwrap();
+        db.execute(
+            "INSERT INTO machines(mac,hostname,status) VALUES (?1,'cible-c','configured')",
+            [mac],
+        ).unwrap();
+        let machine = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO actions(machine_id,type,status,token) VALUES (?1,'install_only','pending',?2)",
+            params![machine, "c".repeat(64)],
+        ).unwrap();
+        let action = db.last_insert_rowid();
+        let plan = json!({
+            "_pending_action_id": action,
+            "linux_deployment": {
+                "source": {"Ubuntu": "24.04"}, "arch": "amd64", "boot_mac": mac,
+                "client": client, "disk": "/dev/sda", "serial": "FIXTURE-C",
+                "hostname": "cible-c", "login": "technique",
+                "password_hash": "$6$fixturesalt$fixturehash"
+            }
+        });
+        db.execute(
+            "UPDATE machines SET install_config_json=?1 WHERE id=?2",
+            params![plan.to_string(), machine],
+        ).unwrap();
+
+        let response = serve(&mut db, Some(client.into()), mac, "amd64", None).unwrap();
+        let body = String::from_utf8(response.into_reader().into_inner()).unwrap();
+        let (boot, token): (i64, String) = db.query_row(
+            "SELECT id,token FROM boot_sessions WHERE default_menu='install'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert!(body.contains("menuentry 'Installation Linux programmée'"), "{body}");
+        assert!(!body.contains("if source"), "GRUB's source always succeeds: {body}");
+        assert_selection_guard(
+            &body,
+            &format!("        set pxe_boot_selected=0\n        source \"(http,192.0.2.1)/api/boot-selected?boot_id={boot}&token={token}&menu=install\"\n"),
+            &format!("        if [ \"$pxe_boot_selected\" = 1 ]; then\n            configfile (http,192.0.2.1)/pxe/linux/auto/{boot}/{token}/grub.cfg\n"),
+        );
+
+        let select = |db: &mut Connection| {
+            let accepted = crate::pxe::record_boot_selection(
+                db, &boot.to_string(), &token, "install", Some(client.into()),
+            ).unwrap();
+            crate::pxe::boot_selection_reply(accepted)
+        };
+        let (status, accepted) = select(&mut db);
+        assert_eq!(status, 200);
+        assert!(accepted.lines().any(|line| line == "set pxe_boot_selected=1"), "{accepted}");
+        let (status, replayed) = select(&mut db);
+        assert_eq!(status, 404);
+        assert!(!replayed.contains("pxe_boot_selected"), "{replayed}");
     }
 
     #[test]
