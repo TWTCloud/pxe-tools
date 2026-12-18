@@ -340,6 +340,32 @@ impl Device {
             })
     }
 
+    // Display label only: the option value stays `path:serial`, which the POST handler matches.
+    // The report is skipped when two inventory entries claim the same name.
+    fn disk_label(&self, path: &str, serial: &str) -> String {
+        let mut reports = pxe::array_values(&self.inventory["disks"]).filter(|disk| {
+            disk["name"]
+                .as_str()
+                .is_some_and(|name| name == path || path.strip_prefix("/dev/") == Some(name))
+        });
+        let report = reports.next().filter(|_| reports.next().is_none());
+        let mut parts = vec![path.to_owned()];
+        if let Some(report) = report {
+            if let Some(size) = report["size_bytes"].as_u64().filter(|size| *size > 0) {
+                parts.push(inventory::capacity(Some(size)));
+            }
+            if let Some(model) = report["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+            {
+                parts.push(model.to_owned());
+            }
+        }
+        parts.push(serial.to_owned());
+        parts.join(" · ")
+    }
+
     fn serial_target(&self, selected: &str) -> Option<(&str, Value)> {
         let mut candidates = self.disks().filter(|(path, value, proof)| {
             selected == format!("{path}:{value}") && proof["kind"] == "serial"
@@ -394,6 +420,11 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
         output.push_str("</section>");
     }
     disk_history::render(db, &mut output, device, account.allows(Permission::Logs))?;
+    let title = if device.hostname.is_empty() {
+        &device.mac
+    } else {
+        &device.hostname
+    };
     output.push_str(r#"<section class="panel" id="operations"><h2>Opérations PXE</h2><div class="form-actions">"#);
     write!(
         output,
@@ -410,24 +441,46 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
             r#"<a class="button button--quiet" href="/admin/inventaire/{id}/disktest">Programmer un diagnostic de disque</a>"#
         )?;
     }
-    write!(
-        output,
-        r#"<form method="post" action="/admin/inventaire/{id}/reboot"><button class="button--quiet">Redémarrer</button></form>
-<form method="post" action="/admin/inventaire/{id}/shutdown"><button class="button--quiet">Arrêter</button></form>"#
-    )?;
+    let mut dialogs = String::new();
+    let mut confirm = |route, label, effect, submit| {
+        let (trigger, dialog) = confirmation(id, title, route, label, effect, submit);
+        output.push_str(&trigger);
+        dialogs.push_str(&dialog);
+    };
+    confirm(
+        "reboot",
+        "Redémarrer",
+        "sera redémarré dès que la commande aura été traitée. Les services qui s’y exécutent et les sessions ouvertes seront interrompus.",
+        "Redémarrer l’appareil",
+    );
+    confirm(
+        "shutdown",
+        "Arrêter",
+        "sera éteint dès que la commande aura été traitée. Les services qui s’y exécutent seront interrompus et l’appareil restera éteint tant que vous ne l’aurez pas rallumé.",
+        "Arrêter l’appareil",
+    );
     if device.rescue {
         write!(
             output,
             r#"<form method="post" action="/admin/inventaire/{id}/rescue/exit"><button class="button--quiet">Quitter le mode récupération</button></form>"#
         )?;
     } else {
-        write!(
-            output,
-            r#"<form method="post" action="/admin/inventaire/{id}/rediscover"><button class="button--quiet">Redémarrer pour refaire l’inventaire</button></form>
-<form method="post" action="/admin/inventaire/{id}/rescue"><button class="button--quiet">Redémarrer en mode récupération</button></form>"#
-        )?;
+        confirm(
+            "rediscover",
+            "Redémarrer pour refaire l’inventaire",
+            "redémarrera sur l’environnement PXE pour relever de nouveau son matériel. Les services qui s’y exécutent seront interrompus.",
+            "Redémarrer l’appareil",
+        );
+        confirm(
+            "rescue",
+            "Redémarrer en mode récupération",
+            "redémarrera sur l’environnement de récupération PXE. Il y reviendra à chaque démarrage tant que vous n’aurez pas quitté ce mode. Les services qui s’y exécutent seront interrompus.",
+            "Redémarrer en mode récupération",
+        );
     }
-    output.push_str("</div></section>");
+    output.push_str("</div>");
+    output.push_str(&dialogs);
+    output.push_str("</section>");
     super::device_settings::form(db, id, &mut output)?;
     write!(
         output,
@@ -441,8 +494,37 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     device_ansible::form(db, id, &mut output)?;
     output.push_str(&history);
     output.push_str("</div>");
-    let title = if device.hostname.is_empty() { &device.mac } else { &device.hostname };
     Ok(page(ConsoleSection::Devices, title, &output))
+}
+
+// Power commands queue straight away, so each one opens a dialog that names the device and what
+// will happen to it. The `#confirm-…` link falls back to the static `:target` dialog without JavaScript.
+fn confirmation(
+    id: i64,
+    name: &str,
+    route: &str,
+    label: &str,
+    effect: &str,
+    submit: &str,
+) -> (String, String) {
+    let trigger = format!(
+        r##"<a class="button button--quiet" href="#confirm-{route}" aria-haspopup="dialog" data-form-open>{label}</a>"##
+    );
+    let mut dialog = format!(
+        r##"<dialog class="account-dialog" id="confirm-{route}" aria-labelledby="confirm-{route}-title">
+<form method="post" action="/admin/inventaire/{id}/{route}">
+<header class="account-dialog-header"><h2 id="confirm-{route}-title" tabindex="-1" autofocus>{label}&nbsp;?</h2></header>
+<div class="account-dialog-body form-stack"><p><strong>"##
+    );
+    escape(&mut dialog, name);
+    write!(
+        dialog,
+        r##"</strong> {effect}</p></div>
+<footer class="account-dialog-actions"><a class="button button--quiet" href="#operations" data-form-close>Annuler</a>
+<button type="submit">{submit}</button></footer></form></dialog>"##
+    )
+    .expect("write to String");
+    (trigger, dialog)
 }
 
 fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) -> Result<Reply, ErrorBox> {
@@ -505,9 +587,7 @@ fn install_form_with(
         output.push_str("<option value=\"");
         escape(&mut output, &format!("{path}:{serial}"));
         output.push_str("\">");
-        escape(&mut output, &path);
-        output.push_str(" · ");
-        escape(&mut output, &serial);
+        escape(&mut output, &device.disk_label(&path, &serial));
         output.push_str("</option>");
     }
     draft.select(&mut output, "disk");
@@ -1224,4 +1304,97 @@ fn record_reinstall(
         Some(action),
     )?;
     Ok(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(inventory: Value) -> Device {
+        Device {
+            mac: "02:00:00:00:00:01".into(),
+            hostname: "srv-demo.invalid".into(),
+            domain: None,
+            status: "discovered".into(),
+            arch: Some("amd64".into()),
+            rescue: false,
+            inventory,
+        }
+    }
+
+    #[test]
+    fn disk_label_adds_capacity_and_model_when_the_inventory_knows_them() {
+        let device = device(json!({"disks": [
+            {"name": "/dev/nvme0n1", "size_bytes": 512110190592_u64, "model": " DEMO NVMe ", "serial": "S1"},
+            {"name": "sda", "size_bytes": 256060514304_u64, "model": "  ", "serial": "S2"},
+            {"name": "/dev/sdb", "model": "Sans taille", "serial": "S3"},
+            {"name": "/dev/sdc", "serial": "S4"},
+        ]}));
+        assert_eq!(
+            device.disk_label("/dev/nvme0n1", "S1"),
+            "/dev/nvme0n1 · 476,9 Gio · DEMO NVMe · S1"
+        );
+        assert_eq!(
+            device.disk_label("/dev/sda", "S2"),
+            "/dev/sda · 238,5 Gio · S2"
+        );
+        assert_eq!(
+            device.disk_label("/dev/sdb", "S3"),
+            "/dev/sdb · Sans taille · S3"
+        );
+        assert_eq!(device.disk_label("/dev/sdc", "S4"), "/dev/sdc · S4");
+        assert_eq!(device.disk_label("/dev/sdz", "S5"), "/dev/sdz · S5");
+    }
+
+    #[test]
+    fn disk_label_skips_details_when_two_entries_share_a_name() {
+        let device = device(json!({"disks": [
+            {"name": "/dev/sda", "size_bytes": 1_000_000_000_u64, "model": "A", "serial": "S1"},
+            {"name": "sda", "size_bytes": 2_000_000_000_u64, "model": "B", "serial": "S2"},
+        ]}));
+        assert_eq!(device.disk_label("/dev/sda", "S1"), "/dev/sda · S1");
+    }
+
+    #[test]
+    fn install_form_keeps_the_posted_disk_value_and_escapes_the_label() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let device = device(json!({"disks": [
+            {"name": "/dev/sda", "size_bytes": 1000204886016_u64, "model": "<b>X</b> & \"Q\"", "serial": "S1"},
+        ]}));
+        let reply = install_form(&db, 7, &device, false).unwrap();
+        let body = futures_util::FutureExt::now_or_never(http_body_util::BodyExt::collect(
+            reply.into_body(),
+        ))
+        .expect("complete body")
+        .unwrap()
+        .to_bytes();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains(
+            r#"<option value="/dev/sda:S1">/dev/sda · 931,5 Gio · &lt;b&gt;X&lt;/b&gt; &amp; &quot;Q&quot; · S1</option>"#
+        ));
+    }
+
+    #[test]
+    fn confirmation_names_the_device_and_posts_to_the_confirmed_route() {
+        let (trigger, dialog) = confirmation(
+            7,
+            "<srv>&",
+            "reboot",
+            "Redémarrer",
+            "sera redémarré.",
+            "Redémarrer l’appareil",
+        );
+        assert!(
+            trigger.contains(r##"href="#confirm-reboot""##) && trigger.contains("data-form-open")
+        );
+        assert!(dialog.contains(r#"id="confirm-reboot""#));
+        assert!(dialog.contains(r#"<form method="post" action="/admin/inventaire/7/reboot">"#));
+        assert!(dialog.contains("<strong>&lt;srv&gt;&amp;</strong> sera redémarré."));
+        assert!(dialog.contains(
+            r##"<a class="button button--quiet" href="#operations" data-form-close>Annuler</a>"##
+        ));
+        assert!(dialog.contains(r#"<button type="submit">Redémarrer l’appareil</button>"#));
+    }
 }

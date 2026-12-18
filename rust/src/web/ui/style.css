@@ -705,7 +705,6 @@ body:has(.notification-panel[open]) { overflow: hidden; }
 .table-empty { padding: 2.5rem 1rem; text-align: center; }
 .table-empty strong { display: block; font-weight: 680; }
 .table-mac { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .87rem; white-space: nowrap; }
-.device-state { display: inline-block; padding: .18rem .48rem; border-radius: 5px; background: var(--blue-pale); color: var(--info-ink); font-size: .82rem; font-weight: 650; }
 .muted { color: var(--muted); }
 
 .mobile-drawer {
