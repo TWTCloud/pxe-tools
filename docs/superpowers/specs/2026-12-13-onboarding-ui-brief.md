@@ -83,7 +83,7 @@ Captures faites le 13/12 sur une instance locale jetable (1440 px, 390 px, thèm
 - **Jetons existants seulement** : `--space-*`, `--radius`, couleurs de `:root` et du thème sombre. Vérifier chaque écran en clair et en sombre, à 390 px et 1440 px.
 - **Accessibilité** : un seul `h1` par page, `aria-current="step"`, erreurs reliées par `aria-describedby`, focus visible, cibles de 44 px, `prefers-reduced-motion` respecté.
 - **Terminologie** : « Inventaire », « appareils », « Images PXE », comme dans la console.
-- **Vérification** : `cargo test` et `cargo clippy` dans `rust/`, puis le banc `tests/integration/test_rust_initial_setup.py` (Linux, root, `PXE_DISPOSABLE_SETUP_TEST=1`, exécuté par la CI `pxe-debian-first-boot`). Joindre des captures avant/après à chaque PR.
+- **Vérification** : `cargo test` et `cargo clippy` dans `rust/`, puis le banc `tests/integration/test_rust_initial_setup.py` (Linux, root, `PXE_DISPOSABLE_SETUP_TEST=1`, à lancer sur un poste Linux de test). Joindre des captures avant/après à chaque PR.
 
 ## Découpage proposé
 
