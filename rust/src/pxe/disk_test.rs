@@ -498,8 +498,8 @@ fn end(db: &Connection, job: &Job, reported: &str) -> ApiResult {
     set_machine_status(db, job.machine, &old, state)?;
     if after == "wait" && job.in_session {
         db.execute(
-            "UPDATE machines SET awaiting_action_until=datetime('now','+1 hour') WHERE id=?1",
-            [job.machine],
+            "UPDATE machines SET awaiting_action_until=datetime('now',?2 || ' minutes') WHERE id=?1",
+            params![job.machine, crate::discovery::wait_minutes(db)?],
         )?;
     }
     Ok((

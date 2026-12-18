@@ -79,6 +79,18 @@ pub(super) fn receive(
     else {
         return Ok(plain(StatusCode::BAD_REQUEST, "invalid json\n"));
     };
+    let reference = payload["ref"].as_str();
+    let deleted = payload.get("deleted").map_or(Some(false), Value::as_bool);
+    let tracks_branch = |db: &Connection| -> rusqlite::Result<bool> {
+        Ok(matches_branch(
+            &setting(db, "ansible_repo_branch")?,
+            reference,
+            deleted,
+        ))
+    };
+    if !tracks_branch(&db)? {
+        return json_reply(StatusCode::OK, json!({"ignored":true,"ref":reference}));
+    }
     let changed: BTreeSet<_> = pxe::array_values(&payload["commits"])
         .flat_map(|commit| {
             ["added", "modified", "removed"]
@@ -93,6 +105,7 @@ pub(super) fn receive(
     let mut db = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !enabled(&tx)?
+        || !tracks_branch(&tx)?
         || setting(&tx, "ansible_repo_webhook_secret")? != encrypted
         || workdir(&setting(&tx, "ansible_playbooks_dir")?) != directory
     {
@@ -323,4 +336,223 @@ fn json_reply(code: StatusCode, payload: Value) -> Result<Reply, ErrorBox> {
         .header("Content-Type", "application/json")
         .header("Cache-Control", "no-store")
         .body(bytes(payload.to_string()))?)
+}
+
+fn matches_branch(configured: &str, reference: Option<&str>, deleted: Option<bool>) -> bool {
+    let branch = configured.trim();
+    let branch = if branch.is_empty() { "main" } else { branch };
+    deleted == Some(false)
+        && super::ansible_settings::valid_branch(branch)
+        && reference.and_then(|r| r.strip_prefix("refs/heads/")) == Some(branch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        random_hex,
+        web::testing::{html, DatabaseFile},
+    };
+    use std::{path::PathBuf, sync::OnceLock};
+
+    const CONFIGURED: &str = "release/next";
+
+    fn master_key() {
+        static KEY: OnceLock<PathBuf> = OnceLock::new();
+        KEY.get_or_init(|| {
+            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "pxe-tools-test-{}.key",
+                random_hex::<16>().unwrap()
+            ));
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .and_then(|mut file| {
+                    std::io::Write::write_all(&mut file, random_hex::<16>().unwrap().as_bytes())
+                })
+                .unwrap();
+            // Set once for the whole test process: every test shares this fixture key.
+            std::env::set_var("PXE_MASTER_KEY_PATH", &path);
+            path
+        });
+    }
+
+    struct Fixture {
+        database: DatabaseFile,
+        root: PathBuf,
+        secret: String,
+    }
+
+    impl Fixture {
+        fn new(branch: &str) -> Self {
+            master_key();
+            let root = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("pxe-tools-webhook-{}", random_hex::<16>().unwrap()));
+            fs::create_dir_all(root.join("playbooks")).unwrap();
+            fs::write(root.join("inventory.ini"), "[fixture]\nwebhook-ready\n").unwrap();
+            fs::write(root.join("playbooks/check.yml"), "- hosts: fixture\n").unwrap();
+            let secret = random_hex::<32>().unwrap();
+            let database = DatabaseFile::new(
+                "INSERT INTO machines(mac,hostname,status,auto_deploy,install_config_json)
+                 VALUES('02:00:00:00:09:80','webhook-ready','installed',1,'{\"ansible_role\":\"check\"}');",
+            );
+            database
+                .open()
+                .execute(
+                    "INSERT INTO settings(key,value) VALUES
+                     ('ansible_enabled','on'),('ansible_repo_webhook_enabled','on'),
+                     ('ansible_repo_webhook_secret',?1),('ansible_playbooks_dir',?2),
+                     ('ansible_repo_branch',?3)",
+                    params![
+                        instance_secrets::seal(secret.as_bytes()).unwrap(),
+                        root.to_str().unwrap(),
+                        branch,
+                    ],
+                )
+                .unwrap();
+            fs::write(
+                root.join("database.json"),
+                json!({"driver":"sqlite","path":database.0}).to_string(),
+            )
+            .unwrap();
+            Self {
+                database,
+                root,
+                secret,
+            }
+        }
+
+        fn deliver_signed_with(&self, secret: &str, payload: &Value) -> (StatusCode, Value) {
+            let body = payload.to_string();
+            let tag = hmac::sign(
+                &hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes()),
+                body.as_bytes(),
+            );
+            let signature: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            let reply = receive(
+                &self.root.join("database.json"),
+                &format!("sha256={signature}"),
+                "push",
+                body.as_bytes(),
+            )
+            .unwrap();
+            let status = reply.status();
+            let text = html(reply);
+            (
+                status,
+                serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            )
+        }
+
+        fn deliver(&self, payload: &Value) -> (StatusCode, Value) {
+            self.deliver_signed_with(&self.secret, payload)
+        }
+
+        fn queued(&self) -> i64 {
+            self.database
+                .open()
+                .query_row(
+                    "SELECT COUNT(*) FROM init_jobs WHERE job_type LIKE 'machine:ansible_redeploy:%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        }
+
+        fn assert_ignored(&self, payload: &Value) {
+            let (status, body) = self.deliver(payload);
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["ignored"], true, "{body}");
+            assert_eq!(self.queued(), 0);
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    // The commits always touch a playbook, so only the ref or the deleted flag can explain why
+    // no job is queued.
+    fn push(reference: &str) -> Value {
+        json!({
+            "ref": reference,
+            "commits": [{"modified": ["playbooks/check.yml"]}],
+            "head_commit": {"id": "ab01234aaaaa"},
+        })
+    }
+
+    #[test]
+    fn a_push_to_the_configured_branch_queues_the_redeploy() {
+        let fixture = Fixture::new(CONFIGURED);
+        let (status, body) = fixture.deliver(&push("refs/heads/release/next"));
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["triggered"], json!(["webhook-ready"]));
+        assert_eq!(fixture.queued(), 1);
+    }
+
+    #[test]
+    fn a_push_to_another_branch_is_acknowledged_without_a_job() {
+        let fixture = Fixture::new(CONFIGURED);
+        fixture.assert_ignored(&push("refs/heads/main"));
+        fixture.assert_ignored(&push("refs/heads/release/next-hotfix"));
+    }
+
+    #[test]
+    fn a_tag_push_is_acknowledged_without_a_job() {
+        let fixture = Fixture::new(CONFIGURED);
+        fixture.assert_ignored(&push("refs/tags/release/next"));
+    }
+
+    #[test]
+    fn a_branch_deletion_is_acknowledged_without_a_job() {
+        let fixture = Fixture::new(CONFIGURED);
+        let mut deletion = push("refs/heads/release/next");
+        deletion["deleted"] = json!(true);
+        fixture.assert_ignored(&deletion);
+    }
+
+    #[test]
+    fn an_unset_branch_follows_main() {
+        let fixture = Fixture::new("");
+        fixture.assert_ignored(&push("refs/heads/release/next"));
+        let (status, body) = fixture.deliver(&push("refs/heads/main"));
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(fixture.queued(), 1);
+    }
+
+    #[test]
+    fn an_invalid_signature_is_still_refused() {
+        let fixture = Fixture::new(CONFIGURED);
+        let other = random_hex::<32>().unwrap();
+        let (status, _) = fixture.deliver_signed_with(&other, &push("refs/heads/release/next"));
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(fixture.queued(), 0);
+    }
+
+    #[test]
+    fn branch_scope_edge_cases() {
+        for (branch, reference, deleted, expected) in [
+            (" ", Some("refs/heads/main"), Some(false), true),
+            ("main", Some("refs/heads/main"), None, false),
+            ("main", None, Some(false), false),
+            (
+                "main.lock",
+                Some("refs/heads/main.lock"),
+                Some(false),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                matches_branch(branch, reference, deleted),
+                expected,
+                "{branch:?} {reference:?} {deleted:?}"
+            );
+        }
+    }
 }

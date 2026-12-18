@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS machines (
     rescue_mode     INTEGER NOT NULL DEFAULT 0,    -- 1 = prochain boot servira le menuentry rescue (Debian d-i en récupération)
     auto_deploy     INTEGER NOT NULL DEFAULT 0,    -- autorise un redéploiement Ansible déclenché par le webhook
     next_action     TEXT,                          -- consigne lue par discover.sh en boucle de poll : NULL=wait (rester allumée), 'poweroff', 'reboot'
-    awaiting_action_until DATETIME,                -- timestamp UTC d'expiration de la fenêtre d'attente post-discovery (NOW+1h). NULL = pas en attente.
+    awaiting_action_until DATETIME,                -- timestamp UTC d'expiration de la fenêtre d'attente post-discovery (durée configurée à l’entrée en attente). NULL = pas en attente.
     boot_arch       TEXT,                          -- Spec D.4 : arch détectée au discovery (uname -m → mapping amd64/arm64) — sert /netboot/<distro>/<boot_arch>/
     root_password_hash TEXT,                       -- Spec F.2 : hash root pwd per-machine (override global setting)
     root_password_cipher TEXT,                     -- Crypto::encrypt(clair) via master.key — affichage en clair dans l'aperçu

@@ -19,6 +19,16 @@ pub const MAX_BODY: usize = 4_198_400;
 const MAX_BASE64: usize = 4 * MAX_JSON.div_ceil(3);
 const CONFLICT: &str = "Conflit de découverte multi-NIC : plusieurs fiches correspondent aux MAC déclarées. Vérifiez leur identité avant rapprochement manuel.";
 
+pub const WAIT_KEY: &str = "discovery_wait_minutes";
+
+pub fn wait_minutes(db: &Connection) -> rusqlite::Result<i64> {
+    Ok(match crate::setting(db, WAIT_KEY)?.as_str() {
+        "720" => 720,
+        "1440" => 1440,
+        _ => 60,
+    })
+}
+
 fn decode_base64(encoded: &str) -> Result<Vec<u8>, (u16, &'static str)> {
     if encoded.len() > MAX_BASE64 {
         return Err((413, "discovery payload too large"));
@@ -168,8 +178,8 @@ pub fn report(
         [] => {
             tx.execute(
                 "INSERT INTO machines (mac, status, inventory_json, last_seen_at, awaiting_action_until, boot_arch)
-                 VALUES (?, 'discovered', ?, CURRENT_TIMESTAMP, datetime('now', '+1 hour'), ?)",
-                params![mac, inventory, boot_arch],
+                 VALUES (?, 'discovered', ?, CURRENT_TIMESTAMP, datetime('now', ? || ' minutes'), ?)",
+                params![mac, inventory, wait_minutes(&tx)?, boot_arch],
             )?;
             let machine = tx.last_insert_rowid();
             (machine, json!({"status":"created", "machine_id":machine}))
@@ -177,9 +187,9 @@ pub fn report(
         [(machine, primary, status)] => {
             tx.execute(
                 "UPDATE machines SET inventory_json = ?, last_seen_at = CURRENT_TIMESTAMP,
-                 awaiting_action_until = datetime('now', '+1 hour'), boot_arch = COALESCE(?, boot_arch)
+                 awaiting_action_until = datetime('now', ? || ' minutes'), boot_arch = COALESCE(?, boot_arch)
                  WHERE id = ?",
-                params![inventory, boot_arch, machine],
+                params![inventory, wait_minutes(&tx)?, boot_arch, machine],
             )?;
             if !matches!(
                 status.as_str(),
@@ -235,16 +245,20 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(machine) = machine_for_mac(&tx, &mac)? else {
+        let minutes = wait_minutes(&tx)?;
         tx.execute(
             "INSERT INTO machines (mac,status,last_seen_at,awaiting_action_until)
-             VALUES (?,'discovered',CURRENT_TIMESTAMP,datetime('now','+1 hour'))",
-            [&mac],
+             VALUES (?,'discovered',CURRENT_TIMESTAMP,datetime('now',? || ' minutes'))",
+            params![mac, minutes],
         )?;
         log_event(&tx, tx.last_insert_rowid(), "warning",
-            "Appareil réinscrit dans l’inventaire après suppression. Choisissez une action ou attendez l’arrêt automatique dans une heure.",
+            "Appareil réinscrit dans l’inventaire après suppression. Choisissez une action ou attendez l’arrêt automatique.",
             None, None)?;
         tx.commit()?;
-        return Ok((200, json!({"action":"wait","remaining_seconds":3600})));
+        return Ok((
+            200,
+            json!({"action":"wait","remaining_seconds":minutes * 60}),
+        ));
     };
     let (action, mut deadline): (Option<String>, Option<String>) = tx.query_row(
         "SELECT next_action, awaiting_action_until FROM machines WHERE id = ?",
@@ -328,7 +342,7 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
                 &tx,
                 machine,
                 "action",
-                "Auto-poweroff serveur après 1h sans action",
+                "Arrêt automatique à l’échéance de découverte sans action",
                 None,
                 None,
             )?;
@@ -336,4 +350,96 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
     }
     tx.commit()?;
     Ok((200, reply))
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    const MAC: &str = "02:00:00:11:22:33";
+    const INVENTORY: &[u8] = br#"{"mac":"02:00:00:11:22:33","inventory":{"cpu_arch":"aarch64"},"disks":[],"interfaces":[]}"#;
+
+    #[test]
+    fn discovery_window_and_order_priority() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        for (raw, minutes) in [
+            (None, 60),
+            (Some("720"), 720),
+            (Some("1440"), 1440),
+            (Some("9999"), 60),
+        ] {
+            if let Some(value) = raw {
+                db.execute(
+                    "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)",
+                    params![WAIT_KEY, value],
+                )
+                .unwrap();
+            }
+            db.execute("DELETE FROM machines", []).unwrap();
+            let (_, registered) = poll(&mut db, MAC).unwrap();
+            assert_eq!(registered["remaining_seconds"], minutes * 60);
+            assert_eq!(report(&mut db, None, INVENTORY, None, None).unwrap().0, 200);
+            let (_, waiting) = poll(&mut db, MAC).unwrap();
+            let remaining = waiting["remaining_seconds"].as_i64().unwrap();
+            assert!((minutes * 60 - 1..=minutes * 60).contains(&remaining));
+            db.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES(?,'60')",
+                [WAIT_KEY],
+            )
+            .unwrap();
+            let still_waiting = poll(&mut db, MAC).unwrap().1["remaining_seconds"]
+                .as_i64()
+                .unwrap();
+            assert!((minutes * 60 - 1..=minutes * 60).contains(&still_waiting));
+            db.execute(
+                "UPDATE machines SET awaiting_action_until=datetime('now','-1 second')",
+                [],
+            )
+            .unwrap();
+            assert_eq!(poll(&mut db, MAC).unwrap().1["action"], "poweroff");
+            db.execute("UPDATE machines SET next_action='reboot'", [])
+                .unwrap();
+            assert_eq!(poll(&mut db, MAC).unwrap().1["action"], "reboot");
+            assert_eq!(poll(&mut db, MAC).unwrap().1["action"], "wait");
+        }
+    }
+
+    #[test]
+    fn committed_order_wins_at_expiry() {
+        let path = std::env::temp_dir().join(format!(
+            "pxe-wait-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        report(&mut writer, None, INVENTORY, None, None).unwrap();
+        let mut reader = Connection::open(&path).unwrap();
+        let tx = writer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute(
+            "UPDATE machines SET awaiting_action_until=CURRENT_TIMESTAMP,next_action='reboot'",
+            [],
+        )
+        .unwrap();
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let peer = gate.clone();
+        let task = std::thread::spawn(move || {
+            peer.wait();
+            poll(&mut reader, MAC).unwrap().1
+        });
+        gate.wait();
+        tx.commit().unwrap();
+        assert_eq!(task.join().unwrap()["action"], "reboot");
+        assert_eq!(poll(&mut writer, MAC).unwrap().1["action"], "wait");
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
+    }
 }
