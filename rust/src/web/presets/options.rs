@@ -697,10 +697,9 @@ pub(super) fn serve(
                 .entry(group)
                 .or_insert_with(|| Value::Object(Map::new()));
             let Some(section) = section.as_object_mut() else {
-                return Ok(plain(
-                    StatusCode::CONFLICT,
-                    "Réglage historique incompatible avec ce formulaire\n",
-                ));
+                let mut reply = reject("Ce groupe de réglages est enregistré dans un ancien format que ce formulaire ne peut pas modifier. Importez de nouveau le modèle ou créez-en un autre.")?;
+                *reply.status_mut() = StatusCode::CONFLICT;
+                return Ok(reply);
             };
             section.insert(key.to_owned(), value);
         }
@@ -982,6 +981,18 @@ fn inventory_field(
 mod tests {
     use super::*;
     use crate::web::testing::{database, html};
+
+    #[test]
+    fn a_setting_saved_in_an_old_shape_is_refused_in_the_form() {
+        let file = crate::web::testing::DatabaseFile::new(
+            r#"INSERT INTO presets(id,name,distro,codename,admin_user_login,advanced_config_json) VALUES(1,'Demo','debian','trixie','technique','{"localization":"fr"}');"#,
+        );
+        let reply = serve(&file.open(), &file.0, 1, Some(b"language=en"), false).unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        let page = html(reply);
+        assert!(page.contains("ancien format"));
+        assert!(page.contains(r#"action="/presets/1/options""#));
+    }
 
     fn page_for(advanced: &str) -> String {
         let db = database();

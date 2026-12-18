@@ -38,7 +38,7 @@ use super::{
     ErrorBox, Reply,
 };
 use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
-use refusal::{Draft, Refusal};
+pub(super) use refusal::{Draft, Refusal};
 use hyper::StatusCode;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -236,13 +236,19 @@ impl DeviceRoute {
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Method not allowed\n",
                 )),
-                Section::Detail | Section::Status => super::device_settings::update(
+                Section::Detail | Section::Status => match super::device_settings::update(
                     path,
                     self.id,
                     method,
                     form,
                     matches!(self.section, Section::Status),
-                ),
+                )? {
+                    Ok(reply) => Ok(reply),
+                    Err(refusal) => match Device::get(db, self.id)? {
+                        Some(device) => detail(db, self.id, &device, account, &Draft::new(form, refusal)),
+                        None => Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n")),
+                    },
+                },
             };
         }
         let device = Device::get(db, self.id)?;
@@ -268,8 +274,8 @@ impl DeviceRoute {
             Section::Install => install_form(db, self.id, &device, can_ansible),
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
-            Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible),
-            Section::Detail => detail(db, self.id, &device, account),
+            Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible, &Draft::default()),
+            Section::Detail => detail(db, self.id, &device, account, &Draft::default()),
             Section::Live => {
                 let (summary, history) = inventory::live(db, self.id, &device, account)?;
                 Ok(hyper::Response::builder()
@@ -385,8 +391,10 @@ impl Device {
     }
 }
 
-fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Result<Reply, ErrorBox> {
-    let mut output = String::from(r#"<p class="record-meta"><code>"#);
+fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &Draft) -> Result<Reply, ErrorBox> {
+    let mut output = String::new();
+    draft.unsaved_notice(&mut output);
+    output.push_str(r#"<p class="record-meta"><code>"#);
     escape(&mut output, &device.mac);
     output.push_str(r#"</code></p><nav class="device-actions" aria-label="Actions de l’inventaire">"#);
     if account.allows(Permission::Deploy) {
@@ -482,7 +490,7 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     output.push_str("</div>");
     output.push_str(&dialogs);
     output.push_str("</section>");
-    super::device_settings::form(db, id, &mut output)?;
+    super::device_settings::form(db, id, &mut output, draft)?;
     write!(
         output,
         r#"<details><summary>Supprimer cet appareil</summary>
@@ -495,7 +503,9 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account) -> Resul
     device_ansible::form(db, id, &mut output)?;
     output.push_str(&history);
     output.push_str("</div>");
-    Ok(page(ConsoleSection::Devices, title, &output))
+    let mut reply = page(ConsoleSection::Devices, title, &output);
+    *reply.status_mut() = draft.status();
+    Ok(reply)
 }
 
 // Power commands queue straight away, so each one opens a dialog that names the device and what
@@ -845,6 +855,7 @@ fn unreadable(form: &[u8]) -> Refusal {
 }
 
 const CONSENT: &str = "Cochez la case pour confirmer l’effacement des données.";
+const HOSTNAME_RULE: &str = "Utilisez uniquement des lettres sans accent, des chiffres et des tirets, 63 caractères au plus. Le nom ne peut pas commencer ni finir par un tiret.";
 
 fn plan_installation(
     tx: &Transaction<'_>,
@@ -859,7 +870,7 @@ fn plan_installation(
     };
     let hostname = selection.hostname.trim().to_ascii_lowercase();
     if !valid_hostname(&hostname) {
-        return Ok(Err(Refusal::invalid("hostname", "Utilisez uniquement des lettres sans accent, des chiffres et des tirets, 63 caractères au plus. Le nom ne peut pas commencer ni finir par un tiret.")));
+        return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
     if selection.disk.is_empty() || !matches!(selection.after_diagnostic.as_str(), "" | "yes") {
         return Ok(Err(unreadable(form)));
@@ -1123,15 +1134,6 @@ fn image_recovery(html: &mut String, system: &str) -> std::fmt::Result {
 <a data-deploy-media-link href="{}">Récupérer l’image dans le catalogue</a>
 <label class="check-label" data-deploy-replace hidden><input type="checkbox" name="replace_image" value="yes" disabled>
 Utiliser une autre image pour cette installation</label></div>"#, image_catalog_link(system))
-}
-
-fn missing_image(system: &str, message: &str) -> Result<Reply, ErrorBox> {
-    let mut html = String::from(r#"<section class="panel panel--form" role="alert"><p>"#);
-    escape(&mut html, message);
-    write!(html, r#"</p><div class="form-actions"><a class="button button--quiet" href="{}">Ouvrir le catalogue des images</a></div></section>"#, image_catalog_link(system))?;
-    let mut reply = page(ConsoleSection::Devices, "Image d’installation indisponible", &html);
-    *reply.status_mut() = StatusCode::CONFLICT;
-    Ok(reply)
 }
 
 fn image_version(db: &Connection, id: i64, arch: &str) -> Result<Option<(String, String)>, ErrorBox> {
