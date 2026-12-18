@@ -95,7 +95,7 @@ fn a_device_without_architecture_gets_a_page_of_the_console() {
     let device = Device::get(&db, 7).unwrap().unwrap();
     for reply in [
         install_form(&db, 7, &device, false).unwrap(),
-        advanced::form(&db, 7, &device, false).unwrap(),
+        advanced::form(&db, 7, &device, false, &Draft::default()).unwrap(),
     ] {
         let page = html(reply);
         assert!(page.contains("<!doctype html>") || page.contains("<!DOCTYPE html>"));
