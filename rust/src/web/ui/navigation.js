@@ -1664,10 +1664,6 @@ for (const disk of document.querySelectorAll('[data-erase-disk]')) {
   update();
 }
 
-}, { once: true });
-})();
-
-
 for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
   const disk = preset.form.querySelector('[data-winpe-disk]');
   const setup = preset.form.querySelector('[data-winpe-setup]');
@@ -1691,3 +1687,6 @@ for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
   });
   update();
 }
+
+}, { once: true });
+})();
