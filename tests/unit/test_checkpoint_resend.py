@@ -74,13 +74,18 @@ class CheckpointResend(unittest.TestCase):
         self.assertEqual(len(received), 1)
 
     def test_a_definitive_loss_is_written_to_the_installation_log(self):
-        received = self.console(LOST, b'closed\n')
+        received = self.console(LOST, LOST)
         log = self.send()
         self.assertEqual(len(received), 2)
         log.assert_called_once()
         install_id, message = log.call_args.args
         self.assertEqual(install_id, 3)
-        self.assertIn('pas confirmé le jalon ansible_finished après deux envois', message)
+        self.assertIn('pas enregistré le jalon ansible_finished', message)
+
+    def test_a_closed_action_is_final(self):
+        received = self.console(b'closed\n')
+        self.send().assert_called_once()
+        self.assertEqual(len(received), 1)
 
     def test_other_checkpoints_keep_a_single_unkeyed_send(self):
         received = self.console(b'')

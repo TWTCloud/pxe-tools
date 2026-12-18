@@ -2591,8 +2591,8 @@ def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None
     Sans `confirmed`, retourne True si HTTP 200 reçu. Avec `confirmed`, la
     console doit répondre `accepted` : sinon le même envoi part une seconde
     fois, sous la même clé X-PXE-Checkpoint-Id pour qu'elle ne l'enregistre
-    qu'une fois. Pas d'exception remontée : le checkpoint ne doit jamais
-    bloquer le flow appelant.
+    qu'une fois. `closed` (action déjà terminée) est définitif. Pas
+    d'exception remontée : le checkpoint ne doit jamais bloquer le flow appelant.
     """
     if not token or not mac or not code:
         return False
@@ -2622,6 +2622,8 @@ def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None
             if reply == b"accepted\n":
                 return True
             logging.warning("send_checkpoint not accepted (code=%s, attempt=%d): %r", code, attempt + 1, reply)
+            if reply == b"closed\n":
+                return False
         except Exception as e:
             logging.warning("send_checkpoint failed (code=%s, attempt=%d): %s", code, attempt + 1, e)
     return False
@@ -2635,8 +2637,8 @@ def send_install_checkpoint(job: dict, code: str, payload: dict | None = None, l
     if not send_checkpoint(str(token), str(mac), code, payload, level, confirmed=True):
         append_install_log(
             job["install_id"],
-            f"[worker] La console n’a pas confirmé le jalon {code} après deux envois : "
-            "la liste des étapes peut rester incomplète.\n",
+            f"[worker] La console n’a pas enregistré le jalon {code} (action déjà close, "
+            "ou aucune confirmation après deux envois) : la liste des étapes peut rester incomplète.\n",
         )
 
 
