@@ -55,7 +55,11 @@ pub(super) enum Action {
         Option<Vec<crate::boot_networks::Network>>,
         PathBuf,
     ),
-    Device(super::devices::DeviceRoute, Option<Bytes>),
+    Device(
+        super::devices::DeviceRoute,
+        Option<Bytes>,
+        Option<super::devices::systems::Library>,
+    ),
     Linux(
         i64,
         std::path::PathBuf,
@@ -97,7 +101,7 @@ impl Action {
         Some(match self {
             Self::Devices => DevicesRead,
             Self::Overview(..) => SettingsRead,
-            Self::Device(route, form) => route.permission(method, form.as_deref()),
+            Self::Device(route, form, _) => route.permission(method, form.as_deref()),
             Self::Linux(..) | Self::WindowsTarget(..) => Deploy,
             Self::Register(..) => DevicesEdit,
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
@@ -127,6 +131,7 @@ impl Action {
             Self::Jobs(Job::Retry(_)) => Admin,
             Self::Jobs(Job::Detail(_) | Job::Poll(_)) => Logs,
             Self::Jobs(Job::List | Job::ListPoll | Job::Status(_) | Job::Latest(_)) => JobsRead,
+            Self::Activity(Activity::CancelScheduled(_), _) => Deploy,
             Self::Activity(Activity::ForceComplete(_) | Activity::CancelInstallation(_), _) => {
                 ActivityClose
             }
@@ -500,9 +505,9 @@ impl Console {
                         None => Some(super::profile::page(&account, query == "password=updated")),
                     };
                 }
-                if let Action::Device(route, form) = &action {
+                if let Action::Device(route, form, library) = &action {
                     return route
-                        .serve(&db, &db_path, &method, form.as_deref(), &account)
+                        .serve(&db, &db_path, &method, form.as_deref(), &account, library.as_ref())
                         .ok();
                 }
                 if let Action::Linux(id, root, repositories, form) = &action {
@@ -527,7 +532,7 @@ impl Console {
                         .ok();
                 }
                 if let Action::Activity(view, catalog) = &action {
-                    return view.serve(&db, &db_path, &path, &query, page, catalog).ok();
+                    return view.serve(&db, &db_path, (&path, &query), page, catalog, &account).ok();
                 }
                 if let Action::Jobs(view) = &action {
                     return view.serve(&db, &db_path, page, &query, &account).ok();
@@ -703,5 +708,17 @@ pub(super) fn escape(output: &mut String, value: &str) {
             '\'' => output.push_str("&#39;"),
             _ => output.push(char),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_an_installation_needs_the_right_to_schedule_one() {
+        let view = super::super::activity::View::for_route("/actions/3/cancel").unwrap();
+        let permission = Action::Activity(view, Default::default()).permission(&hyper::Method::POST);
+        assert!(matches!(permission, Some(Permission::Deploy)));
     }
 }

@@ -9,8 +9,10 @@ change.
 For application changes, the [Debian 13 CI workflow](.github/workflows/application-ci.yml)
 defines the test environment and commands. Build it with
 `docker build --tag pxe-tools-application-test:local tests/ci` from the
-repository root. Use a dedicated host or isolated network for tests that
-exercise DHCP, PXE boot, disk operations, or Ansible. See the
+repository root. The same workflow runs the Rust unit tests on every pull
+request; run them locally with `cargo test --locked` in `rust/`. Use a
+dedicated host or isolated network for tests that exercise DHCP, PXE boot,
+disk operations, or Ansible. See the
 [architecture and packaging guide](docs/native-preparation.md).
 
 Keep the existing license and attribution for any third-party material you
@@ -29,8 +31,10 @@ les liens vers les versions changent.
 Pour les changements applicatifs, le [workflow CI Debian 13](.github/workflows/application-ci.yml)
 définit l’environnement et les commandes de test. Depuis la racine du dépôt,
 construisez-le avec `docker build --tag pxe-tools-application-test:local tests/ci`.
-Utilisez un hôte dédié ou un réseau isolé pour les essais DHCP, de démarrage
-PXE, d’opérations disque ou d’Ansible. Consultez le
+Ce workflow exécute aussi les tests unitaires Rust sur chaque pull request ;
+lancez-les en local avec `cargo test --locked` dans `rust/`. Utilisez un hôte
+dédié ou un réseau isolé pour les essais DHCP, de démarrage PXE, d’opérations
+disque ou d’Ansible. Consultez le
 [guide de préparation et de distribution](docs/native-preparation.md).
 
 Conservez les licences et attributions des éléments tiers ajoutés. Renseignez

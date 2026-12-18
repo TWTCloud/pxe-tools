@@ -4,7 +4,7 @@ use super::{
     access::{Account, Permission},
     admin::{device_status_label, escape, DEVICE_STATES},
     bytes,
-    ui::{page, ConsoleSection},
+    ui::{page, status_badge, ConsoleSection},
     ErrorBox, Reply,
 };
 use hyper::Response;
@@ -37,6 +37,17 @@ const ORDERS: &[(&str, &str, &str)] = &[
     ),
 ];
 const SIZES: &[i64] = &[25, 50, 100];
+
+// `status_badge` colors by Activity vocabulary: success, running, failed, anything else neutral.
+// The label always carries the state, so the color never stands alone.
+fn badge_tone(status: &str) -> &'static str {
+    match status {
+        "installed" | "provisioned" | "wiped" | "tested" => "success",
+        "inventorying" | "configured" | "installing" | "wiping" | "testing" => "running",
+        "failed" => "failed",
+        _ => "neutral",
+    }
+}
 
 const FLEET: &str = "WITH observed AS (
     SELECT id,COALESCE(NULLIF(hostname,''),mac) AS name, mac,status,last_seen_at,updated_at,
@@ -343,11 +354,9 @@ fn render_rows(
         html.push_str(r#"</td><td class="fleet-ip" role="cell"><code>"#);
         let ip: String = row.get(4)?;
         escape(html, if ip.is_empty() { "—" } else { &ip });
-        html.push_str(
-            r#"</code></td><td class="inventory-state" role="cell"><span class="device-state">"#,
-        );
-        escape(html, device_status_label(&row.get::<_, String>(3)?));
-        html.push_str("</span>");
+        html.push_str(r#"</code></td><td class="inventory-state" role="cell">"#);
+        let status: String = row.get(3)?;
+        status_badge(html, badge_tone(&status), device_status_label(&status));
         if let Some(action) = row
             .get::<_, Option<i64>>(7)?
             .filter(|_| account.allows(Permission::ActivityRead))
@@ -390,4 +399,41 @@ fn render_rows(
         html.push_str("</form>");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_stored_state_is_colored_by_family_and_keeps_its_written_label() {
+        let expected = [
+            ("unknown", "neutral"),
+            ("inventorying", "active"),
+            ("discovered", "neutral"),
+            ("configured", "active"),
+            ("installing", "active"),
+            ("installed", "success"),
+            ("provisioned", "success"),
+            ("failed", "error"),
+            ("wiping", "active"),
+            ("wiped", "success"),
+            ("testing", "active"),
+            ("tested", "success"),
+        ];
+        assert_eq!(expected.len(), DEVICE_STATES.len());
+        for (state, family) in expected {
+            let mut html = String::new();
+            status_badge(&mut html, badge_tone(state), device_status_label(state));
+            assert_eq!(
+                html,
+                format!(
+                    r#"<span class="status-badge status-badge--{family}">{}</span>"#,
+                    device_status_label(state)
+                ),
+                "{state}"
+            );
+        }
+        assert_eq!(badge_tone("valeur-inattendue"), "neutral");
+    }
 }

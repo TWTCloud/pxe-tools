@@ -580,20 +580,11 @@ d’après son empreinte. L’édition devient disponible sous
 
 ### UEFI, Secure Boot et premier déploiement Windows
 
-Les qualifications PXE tournent dans GitHub Actions sur le dépôt PXE Tools.
-Sur une PR issue du dépôt, l’ajout du label `ci:pxe-debian` lance la matrice
-APT et Docker amd64/ARM64. Le label `ci:pxe-windows` lance le banc Windows
-avec les médias Microsoft sur le runner Windows. Le label `ci:pxe-raid-lvm`
-exerce le profil LVM sur RAID1 avec APT amd64. Chaque workflow récupère
-le SHA exact de la PR. Le déclenchement manuel est aussi disponible
-depuis Actions une fois les workflows présents sur la branche par défaut.
-
-Le label `ci:rust-distributions` vérifie aussi l’installation vierge du
-paquet nommé `pxe-tools` et de l’image Rust sur les deux architectures.
-Il contrôle l’accès HTTPS à l’assistant et l’absence d’écoute DHCP avant
-la configuration. Le démarrage de l’invité PXE exige KVM avec ce label.
-Si le runner ne l’expose pas, le résultat se limite aux vérifications
-du serveur et le journal le signale.
+Les bancs QEMU de GitHub Actions (workflows `pxe-debian-first-boot`,
+`pxe-proxmox-first-boot` et `pxe-windows-first-boot`, labels `ci:pxe-*`)
+ont été retirés le 18/12/2026 : trop longs pour la boucle de travail. Les
+résultats ci-dessous sont historiques. Un démarrage PXE réel se vérifie
+désormais sur le réseau de test, selon le protocole écrit dans la PR.
 
 Le client de test Debian x86-64 utilise OVMF avec Secure Boot actif.
 Le banc prend le shim et le GRUB signés que fournit le serveur, inscrit

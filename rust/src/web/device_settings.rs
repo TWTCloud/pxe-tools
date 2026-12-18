@@ -1,25 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{admin::escape, bytes, plain, setup::redirect, ErrorBox, Reply};
+use super::{
+    admin::{escape, DEVICE_STATES},
+    bytes, plain,
+    setup::redirect,
+    ErrorBox, Reply,
+};
 use crate::connect;
 use hyper::{Method, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{fmt::Write, path::Path};
-
-const STATUSES: &[(&str, &str)] = &[
-    ("unknown", "Inconnu"),
-    ("inventorying", "Inventaire en cours"),
-    ("discovered", "Inventorié"),
-    ("configured", "Configuré"),
-    ("installing", "Installation en cours"),
-    ("installed", "Installé"),
-    ("provisioned", "Provisionné"),
-    ("failed", "Échec"),
-    ("wiping", "Effacement en cours"),
-    ("wiped", "Effacé"),
-    ("testing", "Test en cours"),
-    ("tested", "Testé"),
-];
 
 pub(super) fn form(db: &Connection, id: i64, output: &mut String) -> Result<(), ErrorBox> {
     let (notes, boot, local, status): (Option<String>, String, String, String) = db.query_row(
@@ -41,7 +31,7 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String) -> Result<(), 
     }
     output.push_str("</select></label><button>Enregistrer le démarrage</button></form>");
     write!(output, "<details id=\"settings\"><summary>Corriger le suivi</summary><p>Cette action clôture le suivi des opérations actives. Elle ne garantit aucun arrêt à distance.</p><form method=\"post\" action=\"/admin/inventaire/{id}/status\"><label>État <select name=\"status\">")?;
-    for &(value, label) in STATUSES {
+    for &(value, label) in DEVICE_STATES {
         option(output, value, label, &status)?;
     }
     output.push_str("</select></label><button>Corriger le suivi</button></form></details>");
@@ -152,7 +142,7 @@ pub(super) fn update(
             || changes.boot.is_some()
             || requested_status.is_none()))
         || requested_status
-            .is_some_and(|status| !STATUSES.iter().any(|(value, _)| *value == status))
+            .is_some_and(|status| !DEVICE_STATES.iter().any(|(value, _)| *value == status))
     {
         return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Statut invalide\n"));
     }
@@ -280,4 +270,24 @@ fn event(db: &Connection, id: i64, level: &str, message: &str) -> rusqlite::Resu
         params![id, level, message],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::database;
+
+    #[test]
+    fn the_correction_form_names_the_states_like_the_rest_of_the_console() {
+        let db = database();
+        db.execute_batch("INSERT INTO machines(id,mac,status) VALUES(7,'02:00:00:00:00:07','tested');")
+            .unwrap();
+        let mut html = String::new();
+        form(&db, 7, &mut html).unwrap();
+        for (value, label) in DEVICE_STATES {
+            let selected = if *value == "tested" { " selected" } else { "" };
+            let option = format!("<option value=\"{value}\"{selected}>{label}</option>");
+            assert!(html.contains(&option), "{option}");
+        }
+    }
 }

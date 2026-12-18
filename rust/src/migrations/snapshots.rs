@@ -299,6 +299,11 @@ fn normalized_interface(index: i64, interface: &Value) -> Value {
     })
 }
 
+// The values an installation receives when the preset leaves a setting empty.
+pub(crate) fn advanced_defaults() -> Value {
+    advanced(&Value::Null)
+}
+
 fn advanced(config: &Value) -> Value {
     let mut defaults = json!({
         "localization": {"locale":"fr_FR.UTF-8","language":null,"country":null,"supported_locales":[],"keymap":"fr(latin9)","keymap_toggle":null,"console_ask_detect":null},

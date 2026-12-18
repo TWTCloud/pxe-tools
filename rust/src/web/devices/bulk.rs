@@ -269,10 +269,8 @@ fn make_plan(
     device: &Device,
     mut snapshot: Value,
 ) -> Result<Result<Plan, Rejection>, ErrorBox> {
-    if !super::schedule_allowed(db, id, device, None)? {
-        return Ok(Err(Rejection::block(
-            "L’appareil ou le serveur PXE est occupé ou indisponible.",
-        )));
+    if let Some(blocker) = super::readiness::device(db, id, device, None)?.first() {
+        return Ok(Err(Rejection::block(blocker.reason)));
     }
     let hostname = device.hostname.trim().to_ascii_lowercase();
     if !super::valid_hostname(&hostname) {
@@ -481,7 +479,7 @@ fn preview_page(selection: &Selection, targets: &[Value], ready: usize) -> Resul
         html.push_str(r#"<p><label>Saisissez EFFACER pour confirmer le pré-effacement des disques indiqués <input name="erase" required autocomplete="off"></label></p>"#);
     }
     if ready > 0 {
-        write!(html, "<button>Programmer le repartitionnement et l’installation sur {ready} appareil(s)</button>")?;
+        write!(html, "<p>Toutes les données des disques indiqués seront effacées au prochain démarrage PXE.</p><button class=\"button--danger\">Effacer les disques et installer {ready} appareil(s)</button>")?;
     }
     html.push_str("</form><a href=\"/admin/inventaire/bulk\">Modifier la sélection</a>");
     Ok(page(
