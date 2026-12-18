@@ -223,6 +223,9 @@ Le proxy autorisé doit supprimer ou remplacer les en-têtes `X-Forwarded-Host`,
 l'accès direct aux ports d'administration. Les essais couvrent les proxys
 simulés ; ils ne constituent pas une validation d'un fournisseur SSO réel.
 
+La connexion par un fournisseur OpenID Connect, sans authentification déléguée
+au proxy, est décrite dans le [guide de connexion OpenID Connect](connexion-oidc.md).
+
 
 ## Métadonnées SBAT du GRUB signé
 
