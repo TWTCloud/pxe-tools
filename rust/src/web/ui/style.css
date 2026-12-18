@@ -2458,6 +2458,14 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
   font-size: .9rem;
 }
 .auth-content .notice--session { border-color: var(--line); background: var(--blue-pale); color: var(--info-ink); }
+.sign-in-providers { display: grid; gap: var(--space-2); margin-top: var(--space-5); }
+.auth-content .sign-in-providers .button, .auth-content p > .button { display: flex; justify-content: center; min-height: 3.1rem; width: 100%; }
+.sign-in-separator { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-5) 0 0; color: var(--muted); font-size: .85rem; }
+.sign-in-separator::before, .sign-in-separator::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.sign-in-break-glass { margin-top: var(--space-5); }
+.sign-in-break-glass > summary { cursor: pointer; color: var(--muted); }
+.sign-in-break-glass form { margin-top: var(--space-3); }
+.sign-in-code code { display: block; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas); font-size: 1.5rem; letter-spacing: .08em; text-align: center; user-select: all; }
 
 @media (max-width: 920px) {
   .masthead {

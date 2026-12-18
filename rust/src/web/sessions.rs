@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{plain, setup::redirect, single, ui, ErrorBox, Reply};
+use super::{access, oidc::SignIn, plain, setup::redirect, single, ui, ErrorBox, Reply};
 use hyper::{
     header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CACHE_CONTROL, COOKIE, SET_COOKIE},
     StatusCode,
@@ -99,6 +99,14 @@ impl Sessions {
             path: std::env::var_os("PXE_SESSION_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "/var/lib/pxe-tools/sessions".into()),
+            activity: Arc::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn at(path: PathBuf) -> Self {
+        Self {
+            path,
             activity: Arc::default(),
         }
     }
@@ -265,8 +273,26 @@ fn digest(value: &str) -> String {
         .collect()
 }
 
-pub(super) fn password_hash(db: &Connection, user: &str) -> rusqlite::Result<Option<String>> {
-    Ok(credential(db, user)?.map(|(hash, _)| hash))
+/// The credential a password sign-in checks: every local account's, or only a break-glass
+/// account's when `AUTH_LOCAL_ENABLED=false`.
+pub(super) fn password_credential(
+    db: &Connection,
+    user: &str,
+    local_enabled: bool,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    if local_enabled {
+        return credential(db, user);
+    }
+    db.query_row(
+        &format!(
+            "SELECT COALESCE(u.managed_password_hash,u.password_hash),u.session_epoch FROM users u
+             WHERE u.username=?1 AND {}",
+            access::BREAK_GLASS
+        ),
+        [user],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
 }
 
 pub(super) fn credential(db: &Connection, user: &str) -> rusqlite::Result<Option<(String, i64)>> {
@@ -417,8 +443,18 @@ fn login_target(next: Option<&str>, expiry: Option<Expiry>) -> String {
     }
 }
 
-pub(super) fn login_page(next: &str, warning: Option<&str>, status: StatusCode) -> Reply {
-    let mut form = String::from("<p>Utilisez votre compte d’administration.</p>");
+pub(super) fn login_page(
+    next: &str,
+    warning: Option<&str>,
+    status: StatusCode,
+    sign_in: &SignIn,
+) -> Reply {
+    let providers = !sign_in.providers().is_empty();
+    let mut form = String::from(if providers {
+        "<p>Connectez-vous avec votre fournisseur d’identité.</p>"
+    } else {
+        "<p>Utilisez votre compte d’administration.</p>"
+    });
     if let Some(warning) = warning {
         form.push_str(if status == StatusCode::OK {
             r#"<p class="notice notice--session" role="status">"#
@@ -428,6 +464,18 @@ pub(super) fn login_page(next: &str, warning: Option<&str>, status: StatusCode) 
         super::admin::escape(&mut form, warning);
         form.push_str("</p>");
     }
+    form.push_str(&sign_in.login_options(next));
+    let break_glass_only = !sign_in.local_enabled();
+    if break_glass_only {
+        form.push_str(if providers {
+            r#"<details class="sign-in-break-glass"><summary>Compte de secours</summary>"#
+        } else {
+            r#"<details class="sign-in-break-glass" open><summary>Compte de secours</summary>"#
+        });
+        form.push_str("<p>La connexion par mot de passe est réservée aux comptes de secours.</p>");
+    } else if providers {
+        form.push_str(r#"<p class="sign-in-separator">ou avec un mot de passe</p>"#);
+    }
     form.push_str(
         r#"<form class="form-stack" method="post" action="/login"><input type="hidden" name="next" value=""#,
     );
@@ -436,5 +484,8 @@ pub(super) fn login_page(next: &str, warning: Option<&str>, status: StatusCode) 
 <div class="field"><label for="login-username">Identifiant</label><input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
 <div class="field"><label for="login-password">Mot de passe</label><input id="login-password" type="password" name="password" autocomplete="current-password" required></div>
 <button type="submit">Se connecter</button></form>"#);
+    if break_glass_only {
+        form.push_str("</details>");
+    }
     ui::guest("Connexion", &form, status)
 }

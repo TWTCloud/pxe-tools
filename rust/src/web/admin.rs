@@ -3,7 +3,9 @@
 use super::{
     access::{self, Permission},
     auth_proxy::TrustedProxies,
-    bytes, plain,
+    bytes,
+    oidc::{self, Purpose, SignIn},
+    plain,
     sessions::{self, Sessions},
     single,
     ui::{self, ConsoleSection},
@@ -17,7 +19,7 @@ use hyper::{
     http::request::Parts,
     Response, StatusCode,
 };
-use rusqlite::{params, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
@@ -182,6 +184,7 @@ pub(super) struct Console {
     jobs: Semaphore,
     proxies: TrustedProxies,
     pub(super) sessions: Sessions,
+    sign_in: Arc<SignIn>,
 }
 
 impl Console {
@@ -191,6 +194,18 @@ impl Console {
             jobs: Semaphore::new(2),
             proxies: TrustedProxies::from_environment(),
             sessions: Sessions::from_environment(),
+            sign_in: Arc::new(SignIn::from_environment()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_tests(sessions: Sessions, sign_in: SignIn) -> Self {
+        Self {
+            attempts: Mutex::new(HashMap::new()),
+            jobs: Semaphore::new(2),
+            proxies: TrustedProxies::from_environment(),
+            sessions,
+            sign_in: Arc::new(sign_in),
         }
     }
 
@@ -230,6 +245,7 @@ impl Console {
                 next,
                 expiry.map(sessions::Expiry::message),
                 StatusCode::OK,
+                &self.sign_in,
             );
         };
         let mut username = None;
@@ -254,6 +270,7 @@ impl Console {
                 next,
                 Some("Saisissez votre identifiant et votre mot de passe."),
                 StatusCode::UNPROCESSABLE_ENTITY,
+                &self.sign_in,
             );
         }
         let Ok(_permit) = self.jobs.try_acquire() else {
@@ -268,13 +285,15 @@ impl Console {
         let username = username.to_owned();
         let password = password.to_owned();
         let next = next.to_owned();
+        let sign_in = self.sign_in.clone();
         let result = task::spawn_blocking(move || {
             // Exercise bcrypt for unknown accounts as well as existing accounts.
             const UNKNOWN_ACCOUNT_HASH: &str =
                 "$2y$12$BivNwfeaFgD7FobF2xFxFeacHAMld9a7bYBP0yCpqXk/Ve6YOFioi";
             let db_path = configured_database(&config)?;
             let db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
-            let credential = sessions::credential(&db, &username).ok()?;
+            let credential =
+                sessions::password_credential(&db, &username, sign_in.local_enabled()).ok()?;
             let verified = bcrypt::verify(password, credential.as_ref().map_or(UNKNOWN_ACCOUNT_HASH, |(hash, _)| hash))
                 .unwrap_or(false);
             let Some((hash, epoch)) = credential.filter(|_| verified) else {
@@ -282,36 +301,23 @@ impl Console {
                     &next,
                     Some("Identifiants incorrects."),
                     StatusCode::UNAUTHORIZED,
+                    &sign_in,
                 ));
             };
-            if db.execute(
-                "UPDATE users SET last_login_at=CURRENT_TIMESTAMP WHERE username=?1
-                 AND COALESCE(managed_password_hash,password_hash)=?2 AND session_epoch=?3 AND enabled=1 AND external=0",
-                params![username, hash, epoch],
-            ).ok()? != 1 {
+            if !touch_login(&db, &username, &hash, epoch).ok()? {
                 return Some(unauthorized());
             }
-            let account = access::account(&db, &username, false).ok()??;
-            let setup_pending = account.admin && crate::setting(&db, "wizard_completed").ok()? != "1";
-            let next = if next == "/admin/inventaire" && !account.allows(Permission::DevicesRead) {
-                ui::home(&account)
-            } else if setup_pending {
-                super::onboarding::resume(&db, &next).ok()?
-            } else {
-                &next
-            };
-            let idle_minutes = sessions::idle_minutes(&db).ok()?;
-            let token = sessions
-                .issue(username, &hash, epoch, idle_minutes, current_token.as_deref())
-                .ok()?;
-            if account.admin && !setup_pending && crate::apt_updates::enabled() {
-                drop(task::spawn_blocking(move || {
-                    if let Err(error) = super::updates::schedule_automatic_check(&db_path) {
-                        eprintln!("APT update check at login: {error}");
-                    }
-                }));
-            }
-            Some(sessions::cookie(&token, next))
+            let (token, next) = open_session(
+                &db,
+                &db_path,
+                &sessions,
+                username,
+                &hash,
+                epoch,
+                &next,
+                current_token.as_deref(),
+            )?;
+            Some(sessions::cookie(&token, &next))
         })
         .await;
         if result.as_ref().is_ok_and(|result| {
@@ -321,6 +327,155 @@ impl Console {
         }) {
             self.refund_attempt(peer, window);
         }
+        result.ok().flatten().unwrap_or_else(auth_unavailable)
+    }
+
+    /// `GET /login/oidc/{provider}`: starts a sign-in at the provider.
+    pub(super) async fn oidc_start(&self, request: &Parts, peer: IpAddr, provider: &str, origin: &str) -> Reply {
+        if let Some(reply) = outside_local_mode() {
+            return reply;
+        }
+        if !self.sign_in.knows(provider) {
+            return oidc::failure(StatusCode::NOT_FOUND, "Ce fournisseur d’identité n’est pas configuré.");
+        }
+        if self.reserve_attempt(peer).is_none() {
+            return rate_limited();
+        }
+        let query = request.uri.query().unwrap_or_default();
+        let next = form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == "next")
+            .map(|(_, value)| sessions::local_next(&value).to_owned())
+            .unwrap_or_else(|| "/admin/".into());
+        self.sign_in.start(provider, origin, Purpose::SignIn { next }).await
+    }
+
+    /// `GET /admin/profile/oidc/{provider}`: links the provider's identity to the signed-in
+    /// account, from Mon profil.
+    pub(super) async fn oidc_link(
+        &self,
+        request: &Parts,
+        peer: IpAddr,
+        config: &Path,
+        provider: &str,
+        origin: &str,
+    ) -> Reply {
+        if let Some(reply) = outside_local_mode() {
+            return reply;
+        }
+        let Some(token) = sessions::token(&request.headers) else {
+            return sessions::login_required(request, None);
+        };
+        if !self.sign_in.knows(provider) {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        if self.reserve_attempt(peer).is_none() {
+            return rate_limited();
+        }
+        let Ok(permit) = self.jobs.try_acquire() else {
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+        };
+        let config = config.to_owned();
+        let sessions = self.sessions.clone();
+        let checked = task::spawn_blocking(move || {
+            let db = connect(&configured_database(&config)?, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            let user = match sessions.check(&db, &token, true).ok()? {
+                sessions::SessionAccess::Active { user, .. } => user,
+                sessions::SessionAccess::Ended(expiry) => return Some(Err(Some(expiry))),
+                sessions::SessionAccess::Invalid => return Some(Err(None)),
+            };
+            let (id, epoch): (i64, i64) = db
+                .query_row(
+                    "SELECT id,session_epoch FROM users WHERE username=?1 AND external=0 AND enabled=1",
+                    [user],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok()?;
+            Some(Ok((id, epoch, access::last_break_glass(&db, id).ok()?)))
+        })
+        .await;
+        drop(permit);
+        match checked.ok().flatten() {
+            None => auth_unavailable(),
+            Some(Err(expiry)) => sessions::login_required(request, expiry),
+            Some(Ok((.., true))) => super::setup::redirect(
+                StatusCode::SEE_OTHER,
+                format!("{}?identity=last-break-glass", super::profile::ROUTE),
+            ),
+            Some(Ok((user_id, epoch, false))) => {
+                self.sign_in
+                    .start(provider, origin, Purpose::Link { user_id, epoch })
+                    .await
+            }
+        }
+    }
+
+    /// `GET /login/oidc/{provider}/callback`: finishes a sign-in or a link.
+    pub(super) async fn oidc_callback(&self, request: &Parts, config: &Path, provider: &str) -> Reply {
+        if let Some(reply) = outside_local_mode() {
+            return reply;
+        }
+        let query = request.uri.query().unwrap_or_default();
+        let (identity, purpose) = match self.sign_in.finish(provider, &request.headers, query).await {
+            Ok(finished) => finished,
+            Err(reply) => return reply,
+        };
+        let Ok(_permit) = self.jobs.try_acquire() else {
+            return oidc::failure(StatusCode::SERVICE_UNAVAILABLE, "La console est occupée. Recommencez la connexion.");
+        };
+        let config = config.to_owned();
+        let sessions = self.sessions.clone();
+        let result = task::spawn_blocking(move || {
+            let db_path = configured_database(&config)?;
+            let mut db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
+            match purpose {
+                Purpose::SignIn { next } => Some(match oidc::linked_account(&db, &identity).ok()? {
+                    oidc::Linked::Active { username, hash, epoch } => {
+                        if !touch_login(&db, &username, &hash, epoch).ok()? {
+                            return Some(oidc::failure(
+                                StatusCode::CONFLICT,
+                                "Le compte a changé pendant la connexion. Recommencez.",
+                            ));
+                        }
+                        let (token, next) =
+                            open_session(&db, &db_path, &sessions, username, &hash, epoch, &next, None)?;
+                        let mut reply = ui::guest_continue(
+                            "Connexion",
+                            "<p>Connexion réussie.</p>",
+                            &next,
+                        );
+                        sessions::set_cookie(&mut reply, &token);
+                        oidc::forget_pending(&mut reply);
+                        reply
+                    }
+                    oidc::Linked::Disabled => oidc::failure(
+                        StatusCode::FORBIDDEN,
+                        "Le compte PXE Tools lié à cette identité est désactivé.",
+                    ),
+                    oidc::Linked::Unknown { code } => oidc::unknown(&code),
+                }),
+                Purpose::Link { user_id, epoch } => {
+                    let notice = match oidc::link_signed_in(&mut db, &identity, user_id, epoch).ok()? {
+                        oidc::ProfileLink::AccountChanged => {
+                            return Some(oidc::failure(
+                                StatusCode::CONFLICT,
+                                "Votre compte a changé pendant la liaison. Reconnectez-vous puis recommencez.",
+                            ))
+                        }
+                        oidc::ProfileLink::LastBreakGlass => "last-break-glass",
+                        oidc::ProfileLink::Done(oidc::Link::LinkedElsewhere) => "linked-elsewhere",
+                        oidc::ProfileLink::Done(_) => "linked",
+                    };
+                    let mut reply = ui::guest_continue(
+                        "Mon profil",
+                        "<p>Retour à votre profil.</p>",
+                        &format!("{}?identity={notice}", super::profile::ROUTE),
+                    );
+                    oidc::forget_pending(&mut reply);
+                    Some(reply)
+                }
+            }
+        })
+        .await;
         result.ok().flatten().unwrap_or_else(auth_unavailable)
     }
 
@@ -417,6 +572,7 @@ impl Console {
             .headers
             .get(ACCEPT)
             .is_some_and(|value| value == "application/json");
+        let sign_in = self.sign_in.clone();
         let reply = task::spawn_blocking(move || {
             let mut authenticated = false;
             let mut session_ended = None;
@@ -425,9 +581,9 @@ impl Console {
                 let db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
                 let (username, external, remaining) = match identity {
                     Identity::Basic(username, password) => {
-                        if !sessions::password_hash(&db, &username)
+                        if !sessions::password_credential(&db, &username, sign_in.local_enabled())
                             .ok()?
-                            .is_some_and(|hash| bcrypt::verify(password, &hash).unwrap_or(false))
+                            .is_some_and(|(hash, _)| bcrypt::verify(password, &hash).unwrap_or(false))
                         {
                             return login_required;
                         }
@@ -481,7 +637,7 @@ impl Console {
                     return Some(super::setup::redirect(StatusCode::FOUND, ui::home(&account)));
                 }
                 if let Action::Users(form) = &action {
-                    return access::users(&db, &db_path, &account, form.as_deref()).ok();
+                    return access::users(&db, &db_path, &account, form.as_deref(), &sign_in).ok();
                 }
                 if matches!(action, Action::Notifications) {
                     return super::notifications::feed(&db, &account).ok();
@@ -500,9 +656,9 @@ impl Console {
                 if let Action::Profile(form) = &action {
                     return match form {
                         Some(form) => super::profile::change_password(
-                            &db, &db_path, &account, form, &sessions, profile_token.as_deref()
+                            &db, &db_path, &account, form, &sessions, profile_token.as_deref(), &sign_in
                         ).ok(),
-                        None => Some(super::profile::page(&account, query == "password=updated")),
+                        None => super::profile::page(&db, &account, &query, &sign_in).ok(),
                     };
                 }
                 if let Action::Device(route, form, library) = &action {
@@ -643,6 +799,61 @@ impl Console {
             }
         }
     }
+}
+
+/// OIDC works with local sessions: the Authentik proxy mode keeps its own sign-in.
+fn outside_local_mode() -> Option<Reply> {
+    match std::env::var("AUTH_MODE").unwrap_or_default().as_str() {
+        "" | "local" => None,
+        "authentik" => Some(sso_required()),
+        _ => Some(auth_unavailable()),
+    }
+}
+
+/// Records the sign-in, if the account still has this credential and epoch.
+fn touch_login(db: &Connection, username: &str, hash: &str, epoch: i64) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+        "UPDATE users SET last_login_at=CURRENT_TIMESTAMP WHERE username=?1
+         AND COALESCE(managed_password_hash,password_hash)=?2 AND session_epoch=?3 AND enabled=1 AND external=0",
+        params![username, hash, epoch],
+    )? == 1)
+}
+
+/// Opens the usual browser session, whatever proved the identity, and gives its token and the
+/// page to open.
+#[allow(clippy::too_many_arguments)]
+fn open_session(
+    db: &Connection,
+    db_path: &Path,
+    sessions: &Sessions,
+    username: String,
+    hash: &str,
+    epoch: i64,
+    next: &str,
+    obsolete: Option<&str>,
+) -> Option<(String, String)> {
+    let account = access::account(db, &username, false).ok()??;
+    let setup_pending = account.admin && crate::setting(db, "wizard_completed").ok()? != "1";
+    let next = if next == "/admin/inventaire" && !account.allows(Permission::DevicesRead) {
+        ui::home(&account).to_owned()
+    } else if setup_pending {
+        super::onboarding::resume(db, next).ok()?.to_owned()
+    } else {
+        next.to_owned()
+    };
+    let idle_minutes = sessions::idle_minutes(db).ok()?;
+    let token = sessions
+        .issue(username, hash, epoch, idle_minutes, obsolete)
+        .ok()?;
+    if account.admin && !setup_pending && crate::apt_updates::enabled() {
+        let db_path = db_path.to_owned();
+        drop(task::spawn_blocking(move || {
+            if let Err(error) = super::updates::schedule_automatic_check(&db_path) {
+                eprintln!("APT update check at login: {error}");
+            }
+        }));
+    }
+    Some((token, next))
 }
 
 fn console_unavailable() -> Reply {
