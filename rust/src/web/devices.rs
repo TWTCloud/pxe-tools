@@ -6,6 +6,7 @@ pub(super) mod bulk;
 #[cfg(test)]
 mod cancel_tests;
 mod diagnostics;
+mod command_status;
 mod disk_history;
 mod inventory;
 mod readiness;

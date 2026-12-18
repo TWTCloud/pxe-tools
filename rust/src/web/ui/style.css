@@ -2256,6 +2256,9 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-options-fields > section p { margin: 0; }
 .wizard-options-fields h2 { margin: 0; font-size: 1.15rem; }
 .overview-setup-success { max-width: none; margin: 0; padding: var(--space-3) var(--space-4); background: var(--success-bg); color: var(--success-ink); border-radius: var(--radius); }
+.command-status { max-width: none; margin: 0; padding: var(--space-3) var(--space-4); background: var(--blue-pale); color: var(--info-ink); border-radius: var(--radius); }
+.command-status--error { background: var(--danger-bg); color: var(--danger); }
+.command-status a { color: inherit; font-weight: 600; }
 .overview-next-step { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-5); }
 .overview-next-step h2 { margin: 0; font-size: 1.22rem; }
 .overview-next-step p { margin: var(--space-2) 0 0; }
