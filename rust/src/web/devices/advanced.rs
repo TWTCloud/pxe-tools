@@ -741,4 +741,22 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_account_comes_from_the_model_and_belongs_to_the_review() {
+        let baseline = "preset=1&image=1&hostname=srv-demo";
+        assert!(selection(baseline.as_bytes()).is_some());
+        for field in ["admin_user_login", "admin_user_pwhash", "admin_user_pubkeys"] {
+            let form = format!("{baseline}&{field}=demo");
+            assert!(selection(form.as_bytes()).is_none(), "{field}");
+        }
+        let fingerprint = |machine: i64, login: &str| {
+            crate::web::devices::review_fingerprint(json!({
+                "machine": machine, "model": 1, "snapshot": {"admin_user_login": login}
+            }))
+            .unwrap()
+        };
+        assert_ne!(fingerprint(7, "technique"), fingerprint(8, "technique"));
+        assert_ne!(fingerprint(7, "technique"), fingerprint(7, "exploitant"));
+    }
 }
