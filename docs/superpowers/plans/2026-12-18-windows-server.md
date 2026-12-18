@@ -99,4 +99,16 @@ Branche : `feat/windows-server-evaluation-import`. Le catalogue a été ajouté 
 
 ## PR C — Provisionnement Ansible par SSH
 
-À détailler au démarrage, sur `main` à jour après #342. Contenu figé par la spec, section 3 : rôle Ansible sur un modèle Windows Server ; script `SetupComplete` servi par le canal HTTPS épinglé ; `installed` crée l'installation et le nom d'hôte ; `first-boot` porte la clé d'hôte SSH, pose `os_first_boot` et alimente `known_hosts` ; attente Windows allongée ; `-e ansible_shell_type=powershell` ; `docs/windows-server.md`.
+- [x] Modèle Windows Server porteur d'un playbook et de ses variables (formulaire, import, refus pour une édition client ou un compte sans droit Ansible) ; surcharge à l'affectation.
+- [x] Affectation : playbook exigé en configuration automatique d'une édition Server, avec clé publique et compte technique (20 caractères au plus) ; `installed` ouvre l'action `install_only`, l'installation (`ansible_status='pending'`), le nom d'hôte et le jalon `os_first_boot_expected`.
+- [x] `pxe-tools-ssh.ps1` servi en HTTPS épinglé (`/pxe/windows/start/<clé>/pxe-tools-ssh.ps1`) et déposé par `start.cmd` avec `SetupComplete.cmd` ; compte, clé, OpenSSH, shell PowerShell, pare-feu limité au serveur, puis `pxe-winpe.exe ready`.
+- [x] Signal `POST …/<clé premier démarrage>/ready` en HTTPS seulement : `ready` + clé Ed25519 pose `os_first_boot` (clé et adresse dans le jalon) ; `failed` + étape connue met l'installation et la machine en échec.
+- [x] Worker : clé d'hôte écrite dans `known_hosts` sous le compte Ansible (nom en minuscules et adresse), refus sans clé valide, `-e ansible_shell_type=powershell`, pas de rendu `postboot.sh`.
+- [x] `docs/windows-server.md`.
+
+Décisions prises en cours de route :
+
+- Signal distinct `ready` plutôt qu'un `first-boot` enrichi — `first-boot` passe en HTTP clair et la clé d'hôte doit venir du canal épinglé — coût si faux : une route de plus à maintenir.
+- `known_hosts` écrit par le worker et non par la console — seul le worker prend l'identité du compte Ansible, propriétaire de ce fichier — coût si faux : une clé reçue n'est inscrite qu'au lancement du playbook.
+- Aucune attente allongée côté worker — le répartiteur ne livre le travail qu'après `os_first_boot`, sans délai maximal, comme pour Linux — coût si faux : une cible qui ne répond jamais laisse l'action en cours jusqu'à son annulation.
+- `first-boot` retiré du fichier de réponse en mode provisionné — seul `ready` confirme le premier démarrage — coût si faux : aucun jalon si `SetupComplete.cmd` ne s'exécute pas.
