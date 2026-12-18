@@ -467,7 +467,7 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
         html,
         r##"<details class="ansible-details"{webhook_open}><summary>Redéploiement automatique (facultatif)</summary>
 <div class="form-stack ansible-details-body">
-<p>Un webhook GitHub avertit PXE Tools des changements du dépôt et peut lancer Ansible sur les machines qui ont activé le redéploiement automatique.</p>
+<p>Un webhook GitHub avertit PXE Tools des changements poussés sur la branche configurée et peut lancer Ansible sur les machines qui ont activé le redéploiement automatique.</p>
 <label class="check-label"><input type="checkbox" name="webhook_enabled" value="on"{webhook} aria-describedby="webhook-help"> Activer les redéploiements automatiques</label>
 <small id="webhook-help">Dans les réglages du dépôt GitHub, ajoutez un webhook pour les événements <code>push</code>. Pour son adresse, ajoutez <code>{}</code> à l’URL HTTPS de PXE Tools.</small>
 <div class="field"><label for="webhook-secret-input">Secret de signature</label>
