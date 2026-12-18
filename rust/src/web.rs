@@ -40,6 +40,7 @@ mod testing;
 mod ui;
 mod updates;
 mod winpe;
+mod worker_status;
 
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
