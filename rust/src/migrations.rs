@@ -174,6 +174,7 @@ const LEGACY_COLUMNS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("action_id", "INTEGER REFERENCES actions(id)"),
             ("checkpoint", "TEXT"),
+            ("request_id", "TEXT"),
         ],
     ),
     (
@@ -511,4 +512,51 @@ pub fn image_metadata(config: &Path) -> Result<(), Box<dyn Error + Send + Sync>>
     tx.commit()?;
     println!("Rust backfilled historical Debian image metadata");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_machine_events_with_a_unique_checkpoint_key() {
+        let directory = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("pxe-tools-migration-{}", crate::random_hex::<8>().unwrap()));
+        std::fs::create_dir(&directory).unwrap();
+        let database = directory.join("pxe.sqlite");
+        let config = directory.join("db.conf");
+        std::fs::write(
+            &config,
+            serde_json::json!({"driver": "sqlite", "path": database}).to_string(),
+        )
+        .unwrap();
+        let db = Connection::open(&database).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            "DROP INDEX idx_machine_events_request;
+             ALTER TABLE machine_events DROP COLUMN request_id;
+             INSERT INTO machines(id, mac) VALUES (1, '02:00:00:00:00:01');
+             INSERT INTO actions(id, machine_id, type, token) VALUES (7, 1, 'install_only', 'token');
+             INSERT INTO machine_events(machine_id, message) VALUES (1, 'before upgrade');",
+        )
+        .unwrap();
+        drop(db);
+
+        schema(&config).unwrap();
+        schema(&config).unwrap();
+
+        let db = Connection::open(&database).unwrap();
+        let insert = "INSERT INTO machine_events(machine_id, message, action_id, request_id)
+                      VALUES (1, 'checkpoint', 7, 'key')";
+        db.execute(insert, []).unwrap();
+        assert!(db.execute(insert, []).is_err());
+        let events: i64 = db
+            .query_row("SELECT COUNT(*) FROM machine_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(events, 2);
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

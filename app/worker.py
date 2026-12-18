@@ -2527,7 +2527,11 @@ def trigger_recompute_action(action_id: int) -> bool:
         return False
 
 
-def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None, level: str | None = None) -> bool:
+CHECKPOINT_RETRY_DELAY_S = 2.0
+
+
+def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None, level: str | None = None,
+                    *, confirmed: bool = False) -> bool:
     """Émet un ping checkpoint vers /api/internal/checkpoint (best-effort).
 
     POURQUOI urllib (stdlib) plutôt que requests : la lib `requests` n'est pas
@@ -2538,8 +2542,11 @@ def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None
     `level` optionnel ('error') pour marquer un checkpoint en erreur côté UI.
     Transmis en query string (pxe_subnet filter côté controller accepte).
 
-    Retourne True si HTTP 200 reçu, False sinon. Pas d'exception remontée :
-    le checkpoint est best-effort, ne doit jamais bloquer le flow appelant.
+    Sans `confirmed`, retourne True si HTTP 200 reçu. Avec `confirmed`, la
+    console doit répondre `accepted` : sinon le même envoi part une seconde
+    fois, sous la même clé X-PXE-Checkpoint-Id pour qu'elle ne l'enregistre
+    qu'une fois. Pas d'exception remontée : le checkpoint ne doit jamais
+    bloquer le flow appelant.
     """
     if not token or not mac or not code:
         return False
@@ -2555,14 +2562,36 @@ def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None
     if payload is not None:
         body_bytes = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
+    if confirmed:
+        headers["X-PXE-Checkpoint-Id"] = os.urandom(16).hex()
     req = urllib.request.Request(url, data=body_bytes or b"", method="POST", headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status == 200
-    except Exception as e:
-        # Log discret — le ping checkpoint est best-effort.
-        logging.warning("send_checkpoint failed (code=%s): %s", code, e)
-        return False
+    for attempt in range(2 if confirmed else 1):
+        if attempt:
+            time.sleep(CHECKPOINT_RETRY_DELAY_S)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if not confirmed:
+                    return resp.status == 200
+                reply = resp.read(64)
+            if reply == b"accepted\n":
+                return True
+            logging.warning("send_checkpoint not accepted (code=%s, attempt=%d): %r", code, attempt + 1, reply)
+        except Exception as e:
+            logging.warning("send_checkpoint failed (code=%s, attempt=%d): %s", code, attempt + 1, e)
+    return False
+
+
+def send_install_checkpoint(job: dict, code: str, payload: dict | None = None, level: str | None = None) -> None:
+    """Jalon confirmé d'une installation ; sa perte définitive est écrite dans son journal Ansible."""
+    token, mac = job.get("action_token"), job.get("mac")
+    if not (job.get("action_id") and token and mac):
+        return
+    if not send_checkpoint(str(token), str(mac), code, payload, level, confirmed=True):
+        append_install_log(
+            job["install_id"],
+            f"[worker] La console n’a pas confirmé le jalon {code} après deux envois : "
+            "la liste des étapes peut rester incomplète.\n",
+        )
 
 
 def run_render_postboot_job(job: dict) -> None:
@@ -3215,7 +3244,7 @@ def run_playbook(job: dict) -> None:
     # ce jalon avant les contrôles Proxmox permet de rattacher leur erreur à
     # une tentative démarrée, sans cocher une étape jamais lancée.
     if action_id and action_token and mac:
-        send_checkpoint(action_token, mac, "ansible_started")
+        send_install_checkpoint(job, "ansible_started")
     else:
         logging.warning(
             "Skip checkpoint ansible_started (legacy install_id=%s, action_id=%s)",
@@ -3284,8 +3313,7 @@ def run_playbook(job: dict) -> None:
         # action.status='failed' → rejet action_terminal côté InternalApiController:128).
         # Cf. Decision_ANSRETRY01 Option A : self-block déterministe sinon, badge phase
         # Post-installation reste pending gris au lieu de failed rouge.
-        if action_id and action_token and mac:
-            send_checkpoint(action_token, mac, "ansible_finished", {"returncode": -1, "error": str(e)}, level="error")
+        send_install_checkpoint(job, "ansible_finished", {"returncode": -1, "error": str(e)}, level="error")
         update_install(install_id, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
@@ -3299,9 +3327,7 @@ def run_playbook(job: dict) -> None:
     # Option A : self-block déterministe sinon, badge phase Post-installation
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
     # succès/échec, level=error si rc!=0.
-    if action_id and action_token and mac:
-        cp_level = "error" if rc != 0 else None
-        send_checkpoint(action_token, mac, "ansible_finished", {"returncode": rc}, level=cp_level)
+    send_install_checkpoint(job, "ansible_finished", {"returncode": rc}, level="error" if rc != 0 else None)
 
     update_install(install_id, ansible_status=final)
     update_machine_status(job["machine_id"], machine_final)
