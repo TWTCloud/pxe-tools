@@ -23,6 +23,9 @@ pub struct Checkpoint {
     label: String,
     #[serde(default)]
     kind: String,
+    // Recorded by the server when it goes on without the device's own signal.
+    #[serde(default)]
+    assumed: Option<String>,
 }
 
 impl Checkpoint {
@@ -32,7 +35,11 @@ impl Checkpoint {
     }
 
     pub fn has_code(&self, code: &str) -> bool {
-        self.code == code
+        self.code == code || self.assumed_by(code)
+    }
+
+    pub fn assumed_by(&self, code: &str) -> bool {
+        self.assumed.as_deref() == Some(code)
     }
 
     pub fn label(&self) -> &str {
@@ -104,7 +111,7 @@ pub fn snapshot(db: &mut Connection, catalog: &Catalog, now: i64) -> rusqlite::R
         let mut steps_done: usize = 0;
         let mut phase = String::new();
         for step in steps {
-            if seen.contains(&step.code) {
+            if seen.iter().any(|code| step.has_code(code)) {
                 steps_done += 1;
                 phase.clone_from(&step.label);
             }
@@ -206,4 +213,28 @@ fn disk_progress(db: &Connection, action_id: i64) -> rusqlite::Result<(i64, Opti
     }
     let pct = (count > 0).then(|| (total / f64::from(count)).round().clamp(0.0, 100.0) as usize);
     Ok((last_update, pct))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_boot_the_server_assumed_counts_as_the_step_it_stands_for() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO machines(id,mac,hostname,status) VALUES(7,'02:00:00:00:00:07','srv-demo','installing');
+             INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'install_only','running','jeton');
+             INSERT INTO machine_events(machine_id,action_id,level,message,checkpoint)
+             VALUES(7,3,'info','signal','os_first_boot_assumed');",
+        )
+        .unwrap();
+        let catalog: Catalog = serde_json::from_str(include_str!("checkpoints.json")).unwrap();
+        let snapshot = snapshot(&mut db, &catalog, crate::now()).unwrap();
+        let install = &snapshot.installs[0];
+        assert_eq!(install.steps_done, 1);
+        assert_eq!(install.phase, "Démarrage du système installé");
+    }
 }
