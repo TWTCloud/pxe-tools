@@ -102,6 +102,10 @@ impl Unattended {
         }))
     }
 
+    pub(in crate::web) fn computer_name(&self) -> &str {
+        &self.computer_name
+    }
+
     pub(in crate::web) fn forget_secrets(&mut self) {
         self.sealed_password = None;
         self.sealed_product_key = None;
