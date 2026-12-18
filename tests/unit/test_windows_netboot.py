@@ -281,7 +281,8 @@ class EvaluationImportTest(unittest.TestCase):
     def run_import(self, source, digest='', ready=False):
         published = []
 
-        def download(url, target, hosts, progress=None, *, validate_url=None, transfer=None):
+        def download(url, target, hosts, progress=None, *, validate_url=None, final_hosts=None, transfer=None):
+            self.assertEqual(final_hosts, NETBOOT.MICROSOFT_FILE_HOSTS)
             self.assertEqual(url, source)
             self.assertTrue(validate_url(urlsplit(url)))
             self.assertIn('aka.ms', hosts)
@@ -312,6 +313,52 @@ class EvaluationImportTest(unittest.TestCase):
         self.assertEqual(published, [])
         self.assertIn('déjà prêt', message)
         self.assertIn(self.digest, message)
+
+    def download_through(self, answers):
+        class Response(BytesIO):
+            def __init__(self, status, location=None):
+                super().__init__(b'' if location else self_iso)
+                self.status, self.location = status, location
+
+            def getheader(self, name):
+                return self.location if name == 'Location' else None
+
+        class Connection:
+            def __init__(self, host, timeout):
+                self.host = host
+
+            def request(self, method, resource):
+                self.response = Response(*answers[self.host])
+
+            def getresponse(self):
+                return self.response
+
+            def close(self):
+                pass
+
+        self_iso = self.ISO
+        with patch.object(MEDIA, 'PublicHttpsConnection', side_effect=Connection):
+            return MEDIA.download(
+                EVALUATION_LINKS[0], self.root / 'download', NETBOOT.MICROSOFT_ISO_HOSTS,
+                validate_url=NETBOOT.microsoft_iso_url, final_hosts=NETBOOT.MICROSOFT_FILE_HOSTS,
+            )
+
+    def test_redirect_to_a_foreign_host_is_refused(self):
+        for location in ('https://example.invalid/SERVER_EVAL_x64FRE_fr-fr.iso',
+                         'https://learn.microsoft.com/microsoft-365/commerce/no-billing-acount-found'):
+            with self.subTest(location=location), self.assertRaisesRegex(MEDIA.MediaError, 'refusé'):
+                self.download_through({'go.microsoft.com': (302, location)})
+        self.assertFalse((self.root / 'download').exists())
+
+    def test_only_a_microsoft_file_host_may_serve_the_iso(self):
+        with self.assertRaisesRegex(MEDIA.MediaError, 'refusé'):
+            self.download_through({'go.microsoft.com': (302, 'https://aka.ms/WinServ2025iso-frfr'), 'aka.ms': (200,)})
+        source = self.download_through({
+            'go.microsoft.com': (302, 'https://aka.ms/WinServ2025iso-frfr'),
+            'aka.ms': (302, EVALUATION_LINKS[2]),
+            'software-static.download.prss.microsoft.com': (200,),
+        })
+        self.assertEqual(source.read_bytes(), self.ISO)
 
     def test_other_microsoft_links_still_need_the_published_digest(self):
         with self.assertRaisesRegex(MEDIA.MediaError, 'empreinte'):

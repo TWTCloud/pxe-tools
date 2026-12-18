@@ -113,7 +113,7 @@ def copy_bounded(source, destination, limit, report=None):
     return written
 
 
-def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url=None, transfer=None):
+def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url=None, final_hosts=None, transfer=None):
     for _ in range(6):
         parsed = urlsplit(url)
         if (len(url) > 4096 or parsed.scheme != "https" or not parsed.hostname
@@ -131,6 +131,9 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url
             if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
                 url = urljoin(url, response.getheader("Location"))
                 continue
+            # Redirectors may lead to the file but never serve it themselves.
+            if final_hosts is not None and parsed.hostname not in final_hosts:
+                raise MediaError("L’hôte HTTPS de la source ou de sa redirection est refusé.")
             if response.status != 200:
                 raise MediaError("La source HTTPS ne fournit pas le média demandé.")
             length = response.getheader("Content-Length")
@@ -502,6 +505,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
                     source = download(
                         url, download_stage / "download", windows_netboot.MICROSOFT_ISO_HOSTS if official else hosts,
                         progress, validate_url=windows_netboot.microsoft_iso_url if official else None,
+                        final_hosts=windows_netboot.MICROSOFT_FILE_HOSTS if official else None,
                         transfer=transfer,
                     )
             else:
