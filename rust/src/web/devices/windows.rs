@@ -417,9 +417,18 @@ pub(in crate::web) fn serve(
                             if username.is_some() {
                                 return Ok(invalid());
                             }
+                            if editions.evaluation(&edition)
+                                && product_key.as_deref().is_some_and(|key| !key.trim().is_empty())
+                            {
+                                return Ok(render(
+                                    id,
+                                    "<p>Une ISO d’évaluation n’accepte pas de clé de produit : laissez le champ vide.</p>",
+                                    StatusCode::UNPROCESSABLE_ENTITY,
+                                ));
+                            }
                             (
                                 Unattended::server(computer, locale, password, product_key.as_deref().unwrap_or_default())?,
-                                "<p>Vérifiez le nom du serveur, la langue, la clé de produit et le mot de passe du compte Administrator : au moins huit caractères, dont trois types parmi majuscules, minuscules, chiffres et symboles.</p>",
+                                "<p>Vérifiez le nom du serveur, la langue, la clé de produit et le mot de passe du compte Administrator : au moins huit caractères, dont trois types parmi majuscules, minuscules, chiffres et symboles, sans le nom du compte Administrator.</p>",
                             )
                         } else {
                             if product_key.is_some() {
@@ -572,14 +581,14 @@ pub(in crate::web) fn serve(
 <fieldset hidden disabled data-winpe-server-account><legend>Serveur et compte Administrator</legend>
 <label>Nom du serveur <input name="computer_name" type="text" maxlength="15" pattern="[A-Za-z0-9\-]{1,15}"></label>
 <label>Mot de passe du compte Administrator <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
-<p>Au moins huit caractères, dont trois types parmi majuscules, minuscules, chiffres et symboles.</p>
+<p>Au moins huit caractères, dont trois types parmi majuscules, minuscules, chiffres et symboles, sans le nom du compte Administrator.</p>
 <label>Langue du média Windows <select name="locale"><option value="">Choisir la langue de l’ISO</option>"#);
         for (code, label) in LOCALES {
             write!(html, r#"<option value="{code}">{label}</option>"#)?;
         }
         html.push_str(r#"</select></label>
 <label>Clé de produit <input name="product_key" type="text" autocomplete="off" spellcheck="false" maxlength="40" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"></label>
-<p>Facultative : laissez vide pour une ISO d’évaluation ou une ISO en licence en volume.</p>
+<p>Facultative : laissez vide pour une ISO en licence en volume. Une ISO d’évaluation n’en accepte pas.</p>
 </fieldset></fieldset>
 <p>Le média sera proposé au prochain démarrage iPXE compatible.</p>
 <button>Affecter le modèle à cette cible</button></form>"#);

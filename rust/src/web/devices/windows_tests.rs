@@ -37,6 +37,7 @@ impl Fixture {
             "editions": [
                 {"index": 1, "id": "ServerDatacenterEval", "label": "Windows Server 2025 Datacenter Evaluation"},
                 {"index": 2, "id": "Professional", "label": "Windows 11 Professionnel"},
+                {"index": 3, "id": "ServerStandard", "label": "Windows Server 2025 Standard"},
             ],
         });
         fs::write(folder.join("media.json"), manifest.to_string()).unwrap();
@@ -48,7 +49,8 @@ impl Fixture {
                 "disks":[{{"name":"sda","serial":"DEMO-01","identity":{{"kind":"serial","value":"DEMO-01","status":"valid"}}}}]}}');
             INSERT INTO presets(id,name,distro,variant,version_full,admin_user_login) VALUES
               (1,'Serveur','windows','netboot','iso:{digest}:1',''),
-              (2,'Poste','windows','netboot','iso:{digest}:2','');"#
+              (2,'Poste','windows','netboot','iso:{digest}:2',''),
+              (3,'Serveur sous licence','windows','netboot','iso:{digest}:3','');"#
         ));
         let editions = Editions::load(&root).unwrap();
         Self { database, root, editions }
@@ -109,7 +111,7 @@ fn server_model_offers_the_administrator_fieldset() {
 #[test]
 fn server_assignment_seals_the_password_and_key() {
     let fixture = Fixture::new();
-    let mut fields = unattended("1");
+    let mut fields = unattended("3");
     fields.push(("product_key", KEY));
 
     assert_eq!(fixture.post(&fields), StatusCode::SEE_OTHER);
@@ -137,4 +139,16 @@ fn server_assignment_refuses_a_username_and_client_refuses_a_key() {
     client.pop();
     assert_eq!(fixture.post(&client), StatusCode::SEE_OTHER);
     assert!(!fixture.stored().contains(r#""server""#));
+}
+
+// The key only applies to retail or volume media; an evaluation image fails in specialize.
+#[test]
+fn evaluation_media_refuses_a_product_key() {
+    let fixture = Fixture::new();
+    let mut fields = unattended("1");
+    fields.push(("product_key", KEY));
+
+    assert_eq!(fixture.post(&fields), StatusCode::UNPROCESSABLE_ENTITY);
+    fields.pop();
+    assert_eq!(fixture.post(&fields), StatusCode::SEE_OTHER);
 }

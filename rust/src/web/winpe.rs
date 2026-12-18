@@ -39,6 +39,7 @@ pub(super) struct Edition {
     image_index: u8,
     installation_image: Option<String>,
     server: bool,
+    evaluation: bool,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +151,7 @@ impl Editions {
                 image_index: media.image_index,
                 installation_image: media.install_image,
                 server: false,
+                evaluation: false,
             });
         }
         for media in stock::collection(root) {
@@ -159,7 +161,9 @@ impl Editions {
                     label: image.label,
                     image_index: image.index,
                     installation_image: Some(media.install_image.clone()),
-                    server: image.id.starts_with("Server"),
+                    // ServerRdsh is the multi-session edition of Windows 10/11 Enterprise.
+                    server: image.id.starts_with("Server") && image.id != "ServerRdsh",
+                    evaluation: image.id.ends_with("Eval"),
                 });
             }
         }
@@ -177,6 +181,10 @@ impl Editions {
 
     pub(super) fn server(&self, id: &str) -> bool {
         matches!(self, Self::Imported(editions) if editions.iter().any(|edition| edition.id == id && edition.server))
+    }
+
+    pub(super) fn evaluation(&self, id: &str) -> bool {
+        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| edition.id == id && edition.evaluation))
     }
 
     pub(super) fn contains(&self, id: &str) -> bool {
@@ -621,6 +629,7 @@ mod tests {
             "editions": [
                 {"index": 1, "id": "ServerStandard", "label": "Windows Server 2025 Standard"},
                 {"index": 2, "id": "Professional", "label": "Windows 11 Professionnel"},
+                {"index": 3, "id": "ServerRdsh", "label": "Windows 11 Entreprise multisession"},
             ],
         });
         fs::write(folder.join("media.json"), manifest.to_string()).unwrap();
@@ -630,6 +639,7 @@ mod tests {
 
         assert!(editions.server(&format!("iso:{digest}:1")));
         assert!(!editions.server(&format!("iso:{digest}:2")));
+        assert!(!editions.server(&format!("iso:{digest}:3")));
         assert!(!editions.server("windows11-professional"));
     }
 }

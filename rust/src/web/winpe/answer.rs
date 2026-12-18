@@ -200,15 +200,20 @@ fn valid_locale(locale: &str) -> bool {
 
 // The default Windows Server policy rejects a password without three character
 // classes or containing the account name; OOBE would then stop on that screen.
+// Only ASCII punctuation counts as a symbol, and the built-in account is renamed
+// on French, Spanish and Portuguese media.
 fn meets_server_complexity(password: &str) -> bool {
     let classes = [
         password.chars().any(char::is_uppercase),
         password.chars().any(char::is_lowercase),
         password.chars().any(|character| character.is_ascii_digit()),
-        password.chars().any(|character| !character.is_alphanumeric()),
+        password.chars().any(|character| character.is_ascii_punctuation()),
     ];
+    let lowered = password.to_lowercase();
     classes.iter().filter(|present| **present).count() >= 3
-        && !password.to_lowercase().contains("administrator")
+        && !["administrator", "administrateur", "administrador"]
+            .iter()
+            .any(|name| lowered.contains(name))
 }
 
 // An invalid key makes Windows Setup fail; refuse it before erasing the disk.
@@ -291,7 +296,7 @@ mod tests {
     #[test]
     fn server_settings_refuse_weak_passwords_and_malformed_keys() {
         master_key();
-        for password in ["password1", "Administrator1!x", "Ab1!"] {
+        for password in ["password1", "Administrator1!x", "Ab1!", "Administrateur2026!", "Administrador2026!", "motdepasse€2026", "motdepasse 2026"] {
             assert!(Unattended::server("PXE-SRV-01", "fr-FR", password, "").unwrap().is_none(), "{password}");
         }
         for key in ["ABCDE-FGHIJ-KLMNO-PQRST", "ABCDE FGHIJ-KLMNO-PQRST-UVW12", "ABCDE-FGHIJ-KLMNO-PQRST-UVW1!"] {
@@ -314,12 +319,12 @@ mod tests {
     #[test]
     fn bindings_saved_before_server_support_still_load() {
         master_key();
-        let mut stored: Unattended = serde_json::from_str(
-            r#"{"username":"pxe-local","computer_name":"PXE-WIN11-01","locale":"fr-FR"}"#,
-        )
+        let sealed = crate::instance_secrets::seal(PASSWORD.as_bytes()).unwrap();
+        let stored: Unattended = serde_json::from_value(serde_json::json!({
+            "username": "pxe-local", "computer_name": "PXE-WIN11-01", "locale": "fr-FR", "sealed_password": sealed,
+        }))
         .unwrap();
         assert!(!stored.server);
-        stored = Unattended::new("pxe-local", "PXE-WIN11-01", "fr-FR", PASSWORD).unwrap().unwrap();
         let xml = stored.xml(CALLBACK).unwrap().unwrap();
         assert!(xml.contains("<Name>pxe-local</Name>") && !xml.contains("AdministratorPassword"));
         assert!(!serde_json::to_string(&stored).unwrap().contains("server"));
