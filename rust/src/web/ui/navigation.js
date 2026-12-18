@@ -448,15 +448,24 @@ if (location.hash === '#suppression-modele') {
   if (!menu) return;
   const trigger = menu.querySelector('[data-notification-bell]');
   const panel = menu.querySelector('dialog');
-  const refreshButton = menu.querySelector('[data-notification-refresh]');
   const count = menu.querySelector('[data-notification-count]');
   const status = menu.querySelector('[data-notification-status]');
   const list = menu.querySelector('[data-notification-list]');
   const read = menu.querySelector('[data-notification-read]');
   const filters = menu.querySelectorAll('[data-notification-filter]');
   const markIcons = menu.querySelector('[data-notification-mark-icons]').content;
+  const closeIcon = menu.querySelector('[data-toast-close-icon]').content;
+  const browser = menu.querySelector('[data-notification-browser]');
+  const browserState = menu.querySelector('[data-notification-browser-state]');
+  const browserToggle = menu.querySelector('[data-notification-browser-toggle]');
   const announcement = document.querySelector('[data-notification-announcement]');
+  const toasts = document.querySelector('[data-toast-region]');
   const key = 'pxe-notifications:' + menu.dataset.account;
+  const announcedKey = 'pxe-notifications-announced:' + menu.dataset.account;
+  const browserKey = 'pxe-notifications-browser:' + menu.dataset.account;
+  const toastLimit = 3;
+  const toastDuration = { success: 6000, info: 6000, error: 10_000 };
+  const recentSeconds = 10 * 60;
   let entries = [];
   let snapshot = '';
   let loading = false;
@@ -465,6 +474,8 @@ if (location.hash === '#suppression-modele') {
   let filter = 'all';
   let seen = loadSeen() ?? new Set();
   let canStore = true;
+  let announced = null;
+  let queued = [];
 
   function loadSeen() {
     try {
@@ -473,6 +484,20 @@ if (location.hash === '#suppression-modele') {
     } catch {
       return null;
     }
+  }
+
+  function utc(at) {
+    return new Date(at * 1000).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+  }
+
+  function ago(at) {
+    const minutes = Math.floor(Math.max(0, Date.now() / 1000 - at) / 60);
+    if (minutes < 1) return 'à l’instant';
+    if (minutes < 60) return `il y a ${minutes} min`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `il y a ${hours} h`;
+    const days = Math.floor(hours / 24);
+    return days === 1 ? 'hier' : `il y a ${days} j`;
   }
 
   function update() {
@@ -490,6 +515,8 @@ if (location.hash === '#suppression-modele') {
       mark.title = action;
       mark.children[0].toggleAttribute('hidden', marked);
       mark.children[1].toggleAttribute('hidden', !marked);
+      const time = row.querySelector('time');
+      if (time) time.textContent = ago(Date.parse(time.dateTime) / 1000);
     }
     for (const button of filters) {
       button.setAttribute('aria-pressed', String(button.dataset.notificationFilter === filter));
@@ -531,29 +558,25 @@ if (location.hash === '#suppression-modele') {
       row.className = 'notification-row notification-row--' + entry.tone;
       const body = document.createElement('div');
       body.className = 'notification-row-content';
-      const heading = document.createElement('div');
-      heading.className = 'notification-row-heading';
       const link = document.createElement('a');
       link.className = 'notification-title';
       link.href = entry.href;
       link.textContent = entry.title;
-      heading.append(link);
+      const meta = document.createElement('p');
+      meta.className = 'notification-meta';
+      if (entry.detail) meta.append(entry.detail);
       if (entry.at !== null) {
-        const timestamp = new Date(entry.at * 1000).toISOString();
         const time = document.createElement('time');
-        time.dateTime = timestamp;
-        time.textContent = timestamp.slice(0, 19).replace('T', ' ') + ' UTC';
-        heading.append(time);
+        time.dateTime = new Date(entry.at * 1000).toISOString();
+        time.title = utc(entry.at);
+        meta.append(entry.detail ? ' · ' : '', time);
       }
-      const detail = document.createElement('p');
-      detail.textContent = entry.detail;
-      detail.hidden = !entry.detail;
       const mark = document.createElement('button');
       mark.type = 'button';
       mark.className = 'button button--quiet notification-mark';
       mark.dataset.notificationMark = '';
       mark.append(markIcons.cloneNode(true));
-      body.append(heading, detail);
+      body.append(link, meta);
       row.append(body, mark);
       if (entry.key === focused) focusedRow = row;
       return row;
@@ -567,10 +590,142 @@ if (location.hash === '#suppression-modele') {
     }
   }
 
+  function browserAlerts() {
+    try {
+      return typeof Notification === 'function' && Notification.permission === 'granted' &&
+        localStorage.getItem(browserKey) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function renderBrowser() {
+    if (typeof Notification !== 'function' || !isSecureContext) return;
+    const enabled = browserAlerts();
+    const denied = Notification.permission === 'denied';
+    browser.hidden = false;
+    browserState.textContent = denied ? 'bloquées dans les réglages du site.'
+      : enabled ? 'activées quand l’onglet est en arrière-plan.'
+        : 'être alerté quand l’onglet est en arrière-plan.';
+    browserToggle.hidden = denied;
+    browserToggle.textContent = enabled ? 'Désactiver' : 'Activer';
+  }
+
+  function alertBrowser(entry) {
+    if (!document.hidden || !browserAlerts()) return;
+    try {
+      const alert = new Notification(entry.title, {
+        body: entry.detail, tag: entry.key, icon: '/console-assets/mark.svg',
+      });
+      alert.addEventListener('click', () => {
+        window.focus();
+        location.assign(entry.href);
+      });
+    } catch {
+      // Android browsers only allow notifications from a service worker.
+    }
+  }
+
+  function toast({ title, detail, href, tone }) {
+    const node = document.createElement('div');
+    node.className = 'toast toast--' + tone;
+    const body = document.createElement('div');
+    body.className = 'toast-body';
+    const heading = document.createElement(href ? 'a' : 'strong');
+    heading.className = 'toast-title';
+    heading.textContent = title;
+    if (href) heading.href = href;
+    body.append(heading);
+    if (detail) {
+      const text = document.createElement('p');
+      text.textContent = detail;
+      body.append(text);
+    }
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'button button--quiet';
+    close.setAttribute('aria-label', 'Fermer ce message');
+    close.append(closeIcon.cloneNode(true));
+    const timer = document.createElement('span');
+    timer.className = 'toast-timer';
+    let remaining = toastDuration[tone] ?? toastDuration.info;
+    timer.style.animationDuration = remaining + 'ms';
+    node.append(body, close, timer);
+    let started = performance.now();
+    let handle = setTimeout(dismiss, remaining);
+    let paused = false;
+    let hovered = false;
+    function dismiss() {
+      clearTimeout(handle);
+      node.remove();
+    }
+    function pause() {
+      if (paused) return;
+      paused = true;
+      clearTimeout(handle);
+      remaining -= performance.now() - started;
+    }
+    function resume() {
+      if (!paused || hovered || node.contains(document.activeElement)) return;
+      paused = false;
+      started = performance.now();
+      handle = setTimeout(dismiss, Math.max(remaining, 1500));
+    }
+    node.addEventListener('pointerenter', () => {
+      hovered = true;
+      pause();
+    });
+    node.addEventListener('pointerleave', () => {
+      hovered = false;
+      resume();
+    });
+    node.addEventListener('focusin', pause);
+    node.addEventListener('focusout', event => { if (!node.contains(event.relatedTarget)) resume(); });
+    node.addEventListener('keydown', event => { if (event.key === 'Escape') dismiss(); });
+    close.addEventListener('click', dismiss);
+    toasts.prepend(node);
+    while (toasts.children.length > toastLimit) toasts.lastElementChild.remove();
+  }
+
+  function showQueued() {
+    const fresh = queued;
+    queued = [];
+    if (fresh.length > toastLimit) {
+      const failures = fresh.filter(entry => entry.tone === 'error').length;
+      toast({
+        title: `${fresh.length} nouvelles notifications`,
+        detail: failures ? `Dont ${failures} en échec.` : 'Le détail est dans le menu Notifications.',
+        href: null,
+        tone: failures ? 'error' : 'info',
+      });
+      return;
+    }
+    for (const entry of fresh.reverse()) toast(entry);
+  }
+
+  // Each event is announced once per account and browser, even across pages and
+  // tabs; the first visit only records what already exists.
+  function announce(items) {
+    let known = announced;
+    try {
+      const stored = JSON.parse(localStorage.getItem(announcedKey));
+      if (Array.isArray(stored)) known = new Set(stored);
+    } catch { /* Keep this page's memory. */ }
+    const now = Date.now() / 1000;
+    const fresh = known
+      ? items.filter(entry => !known.has(entry.key) && (entry.at === null || now - entry.at < recentSeconds))
+      : [];
+    announced = new Set([...(known ?? []), ...items.map(entry => entry.key)].slice(-200));
+    try { localStorage.setItem(announcedKey, JSON.stringify([...announced])); } catch { /* Memory only. */ }
+    for (const entry of fresh) alertBrowser(entry);
+    if (panel.open || !fresh.length) return;
+    queued.push(...fresh);
+    if (!document.hidden) showQueued();
+  }
+
   async function refresh() {
-    if (loading || expired || document.hidden) return;
+    if (loading || expired || (document.hidden && !browserAlerts())) return;
     loading = true;
-    refreshButton.disabled = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
@@ -580,7 +735,9 @@ if (location.hash === '#suppression-modele') {
       expired = response.redirected || [401, 403].includes(response.status);
       if (!response.ok || expired) throw new Error();
       error = '';
-      render(await response.json());
+      const items = await response.json();
+      render(items);
+      announce(items);
     } catch {
       error = expired ? 'Reconnectez-vous pour recevoir les notifications.' : 'Notifications indisponibles. Un nouvel essai aura lieu automatiquement.';
       if (expired) render([]);
@@ -588,7 +745,6 @@ if (location.hash === '#suppression-modele') {
     } finally {
       clearTimeout(timeout);
       loading = false;
-      refreshButton.disabled = expired;
     }
   }
 
@@ -605,6 +761,13 @@ if (location.hash === '#suppression-modele') {
     update();
   }
 
+  function closePanel(returnFocus) {
+    if (!panel.open) return;
+    panel.close();
+    trigger.setAttribute('aria-expanded', 'false');
+    if (returnFocus) trigger.focus({ preventScroll: true });
+  }
+
   for (const button of filters) {
     button.addEventListener('click', () => {
       filter = button.dataset.notificationFilter;
@@ -616,25 +779,49 @@ if (location.hash === '#suppression-modele') {
     const row = event.target.closest('[data-notification-mark]')?.closest('li');
     if (row) setRead([row.dataset.key], row.classList.contains('is-unread'));
   });
+  browserToggle.addEventListener('click', async () => {
+    if (browserAlerts()) {
+      try { localStorage.removeItem(browserKey); } catch { /* Nothing stored. */ }
+    } else if (await Notification.requestPermission() === 'granted') {
+      try { localStorage.setItem(browserKey, '1'); } catch { /* Not kept on this browser. */ }
+    }
+    renderBrowser();
+  });
   window.addEventListener('storage', event => {
+    if (event.key === browserKey || event.key === null) renderBrowser();
     if (canStore && (event.key === key || event.key === null)) {
       seen = loadSeen() ?? seen;
       update();
     }
   });
-  if (typeof panel.showModal !== 'function') return;
+  renderBrowser();
+  if (typeof panel.show !== 'function') return;
   trigger.disabled = false;
   trigger.addEventListener('click', () => {
-    panel.showModal();
+    if (panel.open) {
+      closePanel(false);
+      return;
+    }
+    panel.show();
     trigger.setAttribute('aria-expanded', 'true');
+    menu.querySelector('[data-notification-filter][aria-pressed="true"]').focus({ preventScroll: true });
     refresh();
   });
-  panel.addEventListener('close', () => {
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.focus({ preventScroll: true });
+  menu.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !panel.open) return;
+    event.preventDefault();
+    closePanel(true);
   });
-  refreshButton.addEventListener('click', refresh);
-  document.addEventListener('visibilitychange', refresh);
+  menu.addEventListener('focusout', event => {
+    if (event.relatedTarget && !menu.contains(event.relatedTarget)) closePanel(false);
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!menu.contains(event.target)) closePanel(false);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && queued.length) showQueued();
+    refresh();
+  });
   setInterval(refresh, 15_000);
   refresh();
 
