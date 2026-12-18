@@ -2,45 +2,28 @@
 
 use super::serve;
 use crate::web::{
-    testing::{html, master_key, DatabaseFile},
+    testing::{html, master_key, DatabaseFile, WindowsMedia},
     winpe::Editions,
 };
 use hyper::StatusCode;
-use std::{fs, path::PathBuf};
 
 const PASSWORD: &str = "Fixture-Serveur-1";
 const KEY: &str = "abcde-fghij-klmno-pqrst-uvw12";
 
 struct Fixture {
     database: DatabaseFile,
-    root: PathBuf,
+    _media: WindowsMedia,
     editions: Editions,
 }
 
 impl Fixture {
     fn new() -> Self {
         master_key();
-        let digest = "6".repeat(64);
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("pxe-tools-windows-{}", crate::random_hex::<16>().unwrap()));
-        let folder = root.join("media/windows").join(&digest);
-        fs::create_dir_all(&folder).unwrap();
-        for name in ["wimboot", "boot.wim", "install.wim"] {
-            fs::write(folder.join(name), b"x").unwrap();
-        }
-        let manifest = serde_json::json!({
-            "iso_sha256": digest, "arch": "amd64", "install_image": "install.wim",
-            "install_sha256": "a".repeat(64), "install_size": 1,
-            "boot_sha256": "b".repeat(64), "boot_size": 1, "wimboot_size": 1,
-            "editions": [
-                {"index": 1, "id": "ServerDatacenterEval", "label": "Windows Server 2025 Datacenter Evaluation"},
-                {"index": 2, "id": "Professional", "label": "Windows 11 Professionnel"},
-                {"index": 3, "id": "ServerStandard", "label": "Windows Server 2025 Standard"},
-            ],
-        });
-        fs::write(folder.join("media.json"), manifest.to_string()).unwrap();
+        let media = WindowsMedia::new(&[
+            (1, "ServerDatacenterEval", "Windows Server 2025 Datacenter Evaluation"),
+            (2, "Professional", "Windows 11 Professionnel"),
+            (3, "ServerStandard", "Windows Server 2025 Standard"),
+        ]);
         let database = DatabaseFile::new(&format!(
             r#"
             INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1'),('pxe_enabled','on');
@@ -48,12 +31,13 @@ impl Fixture {
               '{{"boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50","inventory":{{"boot_mode":"UEFI"}},
                 "disks":[{{"name":"sda","serial":"DEMO-01","identity":{{"kind":"serial","value":"DEMO-01","status":"valid"}}}}]}}');
             INSERT INTO presets(id,name,distro,variant,version_full,admin_user_login) VALUES
-              (1,'Serveur','windows','netboot','iso:{digest}:1',''),
-              (2,'Poste','windows','netboot','iso:{digest}:2',''),
-              (3,'Serveur sous licence','windows','netboot','iso:{digest}:3','');"#
+              (1,'Serveur','windows','netboot','{}',''),
+              (2,'Poste','windows','netboot','{}',''),
+              (3,'Serveur sous licence','windows','netboot','{}','');"#,
+            media.edition(1), media.edition(2), media.edition(3)
         ));
-        let editions = Editions::load(&root).unwrap();
-        Self { database, root, editions }
+        let editions = Editions::load(&media.root).unwrap();
+        Self { database, _media: media, editions }
     }
 
     fn page(&self) -> String {
@@ -74,12 +58,6 @@ impl Fixture {
             .open()
             .query_row("SELECT value FROM settings WHERE key='winpe_model_target'", [], |row| row.get(0))
             .unwrap()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
