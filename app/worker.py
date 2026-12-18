@@ -1973,7 +1973,8 @@ def run_ansible_redeploy_job(job: dict) -> None:
                 target_receipt() as receipt:
             returncode = run_subprocess_streaming(
                 cmd, cwd=WORKDIR,
-                env=target_receipt_env(ansible_subprocess_env(vault_path), hostname, receipt),
+                env=target_receipt_env(ansible_subprocess_env(vault_path), hostname, receipt,
+                                       ansible_executable, WORKDIR, ansible_options),
                 timeout_sec=30 * 60,  # 30 min hard cap
                 on_line=_log,
                 on_flush=_flush_log,
@@ -2392,10 +2393,31 @@ def target_receipt():
         os.close(descriptor)
 
 
-def target_receipt_env(env: dict, hostname: str, receipt: int) -> dict:
-    """Load the receipt callback for `hostname`; `receipt` must be in pass_fds."""
-    plugins = os.pathsep.join(filter(None, (TARGET_RECEIPT_PLUGINS, env.get("ANSIBLE_CALLBACK_PLUGINS"))))
-    return {**env, "ANSIBLE_CALLBACK_PLUGINS": plugins,
+def configured_callback_plugins(executable: str, cwd: str, env: dict, options: dict) -> list[str]:
+    """Callback paths of this run, from an ansible.cfg, the environment or Ansible's defaults."""
+    try:
+        dump = subprocess.run(
+            [os.path.join(os.path.dirname(executable), "ansible-config"), "dump", "--format", "json"],
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            check=True, timeout=60, **options,
+        )
+        paths = next(item["value"] for item in json.loads(dump.stdout)
+                     if item["name"] == "DEFAULT_CALLBACK_PLUGIN_PATH")
+        if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
+            return paths
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, subprocess.SubprocessError) as error:
+        logging.warning("ansible-config dump unavailable, keeping only ANSIBLE_CALLBACK_PLUGINS: %s", error)
+    return [path for path in env.get("ANSIBLE_CALLBACK_PLUGINS", "").split(os.pathsep) if path]
+
+
+def target_receipt_env(env: dict, hostname: str, receipt: int, executable: str, cwd: str, options: dict) -> dict:
+    """Load the receipt callback for `hostname`; `receipt` must be in pass_fds.
+
+    ANSIBLE_CALLBACK_PLUGINS replaces the configured paths: they are kept
+    after ours, so an operator's callbacks still load.
+    """
+    plugins = [TARGET_RECEIPT_PLUGINS, *configured_callback_plugins(executable, cwd, env, options)]
+    return {**env, "ANSIBLE_CALLBACK_PLUGINS": os.pathsep.join(plugins),
             "PXE_PROVISION_TARGET": hostname, "PXE_PROVISION_RECEIPT_FD": str(receipt)}
 
 
@@ -3341,7 +3363,8 @@ def run_playbook(job: dict) -> None:
             proc = subprocess.Popen(
                 cmd,
                 cwd=execution_dir,
-                env=target_receipt_env(execution_env, hostname, receipt),
+                env=target_receipt_env(execution_env, hostname, receipt,
+                                       ansible_executable, execution_dir, ansible_options),
                 pass_fds=(vault_fd, receipt),
                 **ansible_options,
                 stdout=subprocess.PIPE,

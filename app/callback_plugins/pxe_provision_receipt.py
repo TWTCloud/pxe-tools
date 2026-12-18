@@ -15,7 +15,7 @@ NO_TARGET_EFFECT = frozenset({
     "add_host", "assert", "debug", "fail", "gather_facts", "group_by",
     "import_role", "import_tasks", "include_role", "include_tasks", "include_vars",
     "meta", "pause", "ping", "set_fact", "set_stats", "setup",
-    "validate_argument_spec", "wait_for_connection",
+    "validate_argument_spec", "wait_for_connection", "win_ping",
 })
 
 
@@ -33,8 +33,10 @@ class CallbackModule(CallbackBase):
         self._effective_tasks = 0
 
     def v2_runner_on_ok(self, result):
-        task = result._task
-        if (result._host.get_name() == self._target and not task.delegate_to
+        # ansible-core 2.23 drops the private names that older releases only offer.
+        host = getattr(result, "host", None) or result._host
+        task = getattr(result, "task", None) or result._task
+        if (host.get_name() == self._target and task.delegate_to in (None, "", self._target)
                 and task.action.rsplit(".", 1)[-1] not in NO_TARGET_EFFECT):
             self._effective_tasks += 1
 
