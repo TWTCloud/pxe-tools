@@ -323,6 +323,12 @@ impl Editions {
             };
             let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let tx = db.transaction()?;
+            if super::devices::windows::provisioning_active(&tx)?.is_some() {
+                return Ok(plain(
+                    StatusCode::CONFLICT,
+                    "Une installation Windows Server attend encore son provisionnement Ansible.\n",
+                ));
+            }
             tx.execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",

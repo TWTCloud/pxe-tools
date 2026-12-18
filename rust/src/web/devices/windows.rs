@@ -60,6 +60,9 @@ struct Provisioning {
     extra_vars: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     action: Option<i64>,
+    /// Approved sources receipt, checked while the operator scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
 }
 
 /// The account and public key a Windows Server opens to Ansible over SSH.
@@ -93,7 +96,9 @@ fn open_installation(
         "hostname": hostname, "target_os": "windows",
         "ansible_role": provisioning.role, "ansible_extra_vars": provisioning.extra_vars,
     });
-    approved_sources::bind(tx, action, machine, &mut config)?;
+    if let Some(receipt) = &provisioning.receipt {
+        approved_sources::attach(tx, action, machine, receipt, &mut config)?;
+    }
     config["_pending_action_id"] = json!(action);
     tx.execute(
         "INSERT INTO installations(machine_id,action_id,started_at,ended_at,install_status,ansible_status)
@@ -363,8 +368,10 @@ pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<(Ipv4Addr, S
     let Some(plan) = binding.plan.as_ref() else {
         return Ok(None);
     };
+    // A playbook may restart Windows: still_scheduled ends the provisioning case.
+    let provisioning = plan.provisioning.as_ref().is_some_and(|provisioning| provisioning.action.is_some());
     let active = if plan.applied {
-        !plan.first_boot && plan.expires.saturating_add(5 * 3600) >= crate::now()
+        provisioning || (!plan.first_boot && plan.expires.saturating_add(5 * 3600) >= crate::now())
     } else {
         plan.expires >= crate::now()
     };
@@ -565,6 +572,13 @@ pub(in crate::web) fn serve(
         let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = serde_json::from_str::<Binding>(&setting(&tx, BINDING)?).ok();
+        if let Some(device) = provisioning_active(&tx)? {
+            return Ok(render(
+                id,
+                &format!("<p>L’installation Windows Server de la cible #{device} attend encore son provisionnement Ansible : attendez sa fin ou annulez son action avant de modifier l’affectation Windows.</p>"),
+                StatusCode::CONFLICT,
+            ));
+        }
         if let Some(preset) = selection {
             let Some(device) = Device::get(&tx, id)? else {
                 return Ok(missing());
@@ -690,10 +704,20 @@ pub(in crate::web) fn serve(
                         StatusCode::UNPROCESSABLE_ENTITY,
                     ));
                 }
+                let receipt = match approved_sources::selected(&tx, &ansible) {
+                    Ok(receipt) => receipt,
+                    Err(error) => {
+                        let mut message = String::from("<p>");
+                        escape(&mut message, &error.to_string());
+                        message.push_str("</p>");
+                        return Ok(render(id, &message, StatusCode::UNPROCESSABLE_ENTITY));
+                    }
+                };
                 plan.provisioning = Some(Provisioning {
                     role: role.to_owned(),
                     extra_vars: ansible["ansible_extra_vars"].as_str().filter(|vars| !vars.is_empty()).map(str::to_owned),
                     action: None,
+                    receipt,
                 });
             }
             let binding = Binding {
@@ -841,6 +865,23 @@ pub(in crate::web) fn serve(
 
 pub(in crate::web) fn binding(db: &Connection) -> rusqlite::Result<String> {
     setting(db, BINDING)
+}
+
+/// The target whose provisioning action still needs this assignment: its
+/// first-boot key and its disk boot steering live only here.
+pub(in crate::web) fn provisioning_active(db: &Connection) -> rusqlite::Result<Option<i64>> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(None);
+    };
+    let Some(action) = binding.plan.and_then(|plan| plan.provisioning).and_then(|provisioning| provisioning.action) else {
+        return Ok(None);
+    };
+    let active: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM actions WHERE id=?1 AND status IN ('pending','running'))",
+        [action],
+        |row| row.get(0),
+    )?;
+    Ok(active.then_some(binding.device))
 }
 
 pub(in crate::web) fn clear(db: &Connection) -> rusqlite::Result<()> {

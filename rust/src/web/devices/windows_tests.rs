@@ -312,3 +312,98 @@ fn ready_signal_needs_a_provisioned_installation() {
     assert!(!ready(&mut db, &first_boot, TARGET, body.as_bytes()).unwrap());
     assert!(report(&mut db, &first_boot, TARGET, Report::FirstBoot).unwrap());
 }
+
+#[test]
+fn a_running_provisioning_keeps_its_assignment() {
+    let fixture = provisioned();
+    applied(&fixture);
+    let before = fixture.stored();
+    fixture.database.open().execute_batch(
+        r#"INSERT INTO machines(id,mac,hostname,status,boot_arch,inventory_json) VALUES(8,'02:00:00:00:00:08','srv-other','discovered','amd64',
+             '{"boot_mac":"02:00:00:00:00:08","discovery_ip":"192.0.2.51","inventory":{"boot_mode":"UEFI"},
+               "disks":[{"name":"sda","serial":"DEMO-02","identity":{"kind":"serial","value":"DEMO-02","status":"valid"}}]}');"#,
+    ).unwrap();
+    let other = || {
+        let form = "preset=2&disk=%2Fdev%2Fsda%3ADEMO-02&confirm=yes";
+        serve(&fixture.database.open(), &fixture.database.0, 8, &fixture.editions, None, true, Some(form.as_bytes()))
+            .unwrap()
+            .status()
+    };
+
+    assert_eq!(other(), StatusCode::CONFLICT, "the first-boot key lives only in this assignment");
+    assert_eq!(fixture.post(&[("preset", "clear")]), StatusCode::CONFLICT);
+    assert_eq!(fixture.stored(), before);
+
+    fixture.database.open().execute("UPDATE actions SET status='cancelled' WHERE machine_id=7", []).unwrap();
+    assert_eq!(other(), StatusCode::SEE_OTHER);
+}
+
+// Approved sources are checked while the operator schedules, as for Linux:
+// the image may be applied long after the candidate check expired.
+fn approve(db: &rusqlite::Connection, checked_at: i64) -> String {
+    use crate::web::devices::approved_sources::{fingerprint, receipt};
+    let scope = ["https://git.invalid/playbooks.git", "main", "config", "playbooks"];
+    let content = "- hosts: all\n";
+    let candidate = json!({
+        "profile_fingerprint": fingerprint(&scope.join("\0")), "checked_at": checked_at,
+        "revision": "a".repeat(40), "playbooks": {"baseline": "playbooks/baseline.yml"},
+        "files": {"playbooks/baseline.yml": {"content": content, "sha256": fingerprint(content)}},
+    });
+    let raw = receipt(&candidate, "baseline").unwrap();
+    for (key, value) in [
+        ("ansible_repo_url", scope[0]), ("ansible_repo_branch", scope[1]), ("ansible_repo_profile", scope[2]),
+        ("ansible_playbooks_dir", scope[3]), ("ansible_approved_sources", "on"),
+        ("ansible_approved_candidate", &candidate.to_string()), ("ansible_approved_source:baseline", &raw),
+    ] {
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [key, value],
+        ).unwrap();
+    }
+    raw
+}
+
+#[test]
+fn approved_sources_are_bound_when_scheduling() {
+    let fixture = provisioned();
+    let db = fixture.database.open();
+    db.execute("INSERT INTO settings(key,value) VALUES('ansible_approved_sources','on')", []).unwrap();
+    assert_eq!(fixture.post(&unattended("3")), StatusCode::UNPROCESSABLE_ENTITY, "no approved receipt for the role");
+
+    let raw = approve(&db, crate::now());
+    applied_after(&fixture, || {
+        approve(&db, crate::now() - 3600);
+    });
+
+    let bound: String = db
+        .query_row("SELECT s.receipt FROM ansible_action_sources s JOIN actions a ON a.id=s.action_id WHERE a.machine_id=7", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(bound, raw);
+    let config: Value = serde_json::from_str(
+        &db.query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get::<_, String>(0)).unwrap(),
+    ).unwrap();
+    assert_eq!(config["_approved_ansible_source"], crate::web::devices::approved_sources::fingerprint(&raw));
+}
+
+fn applied_after(fixture: &Fixture, before_applied: impl FnOnce()) {
+    assert_eq!(fixture.post(&unattended("3")), StatusCode::SEE_OTHER);
+    before_applied();
+    let mut db = fixture.database.open();
+    db.execute("UPDATE settings SET value=json_set(value,'$.served',json('true')) WHERE key='winpe_model_target'", []).unwrap();
+    let key = binding(fixture)["plan"]["key"].as_str().unwrap().to_owned();
+    assert!(report(&mut db, &key, TARGET, Report::Applied).unwrap());
+}
+
+// A playbook may restart Windows: a target that boots PXE first must keep
+// reaching its disk until the provisioning action ends.
+#[test]
+fn the_disk_stays_the_boot_target_while_the_playbook_runs() {
+    let fixture = provisioned();
+    let key = applied(&fixture);
+    let mut db = fixture.database.open();
+    assert!(ready(&mut db, &key, TARGET, format!("ready\n{}\n", host_key()).as_bytes()).unwrap());
+
+    assert!(super::boot_target(&db).unwrap().is_some());
+    db.execute("UPDATE actions SET status='success' WHERE machine_id=7", []).unwrap();
+    assert!(super::boot_target(&db).unwrap().is_none());
+}
