@@ -337,8 +337,9 @@ aria-describedby="windows-source-help" autocomplete="off" spellcheck="false" req
             escape(&mut html, &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy());
             html.push_str("</code>.</small>");
         } else {
-            html.push_str(r#"<small id="windows-source-help">Sur le site Microsoft, choisissez la langue puis copiez le lien du bouton x64.</small>
-<a href="https://www.microsoft.com/fr-fr/software-download/windows11" target="_blank" rel="noopener noreferrer" aria-label="Téléchargements Microsoft (nouvel onglet)">Téléchargements Microsoft</a>"#);
+            html.push_str(r#"<small id="windows-source-help">Sur la page Microsoft de <a href="https://www.microsoft.com/fr-fr/software-download/windows11" target="_blank" rel="noopener noreferrer" aria-label="Windows 11 (nouvel onglet)">Windows 11</a>
+ou de <a href="https://www.microsoft.com/fr-fr/software-download/windows10" target="_blank" rel="noopener noreferrer" aria-label="Windows 10 (nouvel onglet)">Windows 10</a>,
+choisissez la langue puis copiez le lien du bouton x64. Ce lien est valable 24&nbsp;heures&nbsp;; s’il a expiré, générez-en un nouveau.</small>"#);
         }
         let hint = if server_file { "Saisissez l’empreinte SHA-256 du fichier placé sur le serveur." } else {
             "Copiez l’empreinte publiée par Microsoft pour la langue et la version de votre ISO."
@@ -2093,6 +2094,24 @@ mod tests {
                 assert!(!html.contains(hidden), "{name}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn microsoft_source_links_both_download_pages_and_warns_about_expiry() {
+        let db = Connection::open_in_memory().unwrap();
+        let reply = windows_media_form(&db, "windows-iso", Some(WindowsSource::Microsoft), None).unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body = reply.into_body().collect().await.unwrap().to_bytes();
+        let html = std::str::from_utf8(&body).unwrap();
+        let start = html.find(r#"<small id="windows-source-help">"#).unwrap();
+        let help = &html[start..start + html[start..].find("</small>").unwrap()];
+        for version in ["11", "10"] {
+            assert!(help.contains(&format!(
+                r#"<a href="https://www.microsoft.com/fr-fr/software-download/windows{version}" target="_blank" rel="noopener noreferrer" aria-label="Windows {version} (nouvel onglet)">Windows {version}</a>"#
+            )), "{version}");
+        }
+        assert!(help.contains("valable 24&nbsp;heures") && help.contains("générez-en un nouveau"));
+        assert!(html.contains(r#"aria-describedby="windows-source-help" autocomplete="off" spellcheck="false""#));
     }
 
     #[test]
