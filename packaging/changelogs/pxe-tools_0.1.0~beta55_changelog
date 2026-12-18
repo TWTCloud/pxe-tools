@@ -1,0 +1,6 @@
+pxe-tools (0.1.0~beta55) stable; urgency=medium
+
+  * Afficher les chemins ISO par défaut et le dossier courant dans l’assistant.
+  * Expliquer les restrictions des dossiers et la préparation d’un volume selon le mode d’installation.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 12 Dec 2026 02:39:58 +0100

@@ -5,6 +5,7 @@ mod apt_updates;
 mod boot_networks;
 mod catalog;
 mod discovery;
+mod dhcp_server;
 mod disk_identity;
 mod grub;
 mod images;
@@ -122,6 +123,10 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     }
     if let [flag, config] = args.as_slice() {
+        if flag == "--dhcp-server-config" && Path::new(config).is_absolute() {
+            println!("{}", serde_json::to_string(&dhcp_server::runtime(Path::new(config))?)?);
+            return Ok(());
+        }
         if (flag == "--pxe-networks" || flag == "--active-pxe-networks")
             && Path::new(config).is_absolute()
         {

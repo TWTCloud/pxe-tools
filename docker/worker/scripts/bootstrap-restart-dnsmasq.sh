@@ -98,8 +98,12 @@ if ! dnsmasq --test -C "$config"; then
 fi
 
 if [[ "$manager" == systemd && -n "$ready_file" && ! -f "$ready_file" ]]; then
-    if [[ "$render_ok" -ne 1 ]] || ! systemctl start pxe-tools-pxe-http.service || [[ ! -f "$ready_file" ]]; then
+    if ! systemctl start pxe-tools-pxe-http.service || [[ ! -f "$ready_file" ]]; then
         echo '[restart-dnsmasq] ERREUR : le service HTTP PXE est indisponible sur le port 80.' >&2
+        exit 1
+    fi
+    if [[ "$render_ok" -ne 1 ]]; then
+        echo '[restart-dnsmasq] Configuration DHCP/TFTP refusée. La console reste accessible.' >&2
         exit 1
     fi
 fi

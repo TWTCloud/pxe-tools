@@ -1,0 +1,6 @@
+pxe-tools (0.1.0~beta62) stable; urgency=medium
+
+  * Présélectionner le démarrage réseau lors de la configuration initiale.
+  * Clarifier le rôle du serveur DHCP dans les différents modes.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 14 Dec 2026 13:36:41 +0100

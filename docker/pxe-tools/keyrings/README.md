@@ -1,9 +1,8 @@
 # Keyrings de confiance — vérification d'intégrité des images OS (F-05)
 
-Clés publiques **officielles** des autorités de signature des images CD/installer
-Debian et Ubuntu. Elles servent à `gpgv` (cf. `docker/worker/scripts/lib-image-verify.sh`)
-pour valider les `SHA256SUMS` détachés (`.sign` Debian / `.gpg` Ubuntu) des ISO et
-du firmware **avant** que le worker ne promeuve un artefact comme servable.
+Clés publiques **officielles** des autorités de signature des images
+d’installation Debian, Ubuntu et Proxmox. Elles servent à `gpgv` pour valider
+les signatures détachées des `SHA256SUMS` des médias avant leur préparation.
 
 Le netboot Debian (kernel/initrd direct) n'utilise PAS ces fichiers : sa racine de
 confiance est `debian-archive-keyring` (paquet apt, signe l'`InRelease` des suites).
@@ -22,6 +21,15 @@ confiance est `debian-archive-keyring` (paquet apt, signe l'`InRelease` des suit
 `pxe-ubuntu-cd.gpg` — sha256 `b18339267171c54f4270ceedb4655af062f4d5fc18c6b1acf1db427d186242fc`
 - `C5986B4F1257FFA86632CBA746181433FBB75451` — Ubuntu CD Image Automatic Signing Key
 - `843938DF228D22F7B3742BC0D94AA3F0EFE21092` — Ubuntu CD Image Automatic Signing Key (2012)
+
+`pxe-proxmox-release.gpg` — sha256 `87b74cb3f6ec6ad926b954507b01acd50d6474292ca8fe22c3e6966c5d075dc6`
+- `24B30F06ECC1836A4E5EFECBA7BCD1420BFE778E` — Proxmox Trixie Release Key
+- `F4E136C67CDCE41AE6DE6FC81140AF8F639E0C39` — Proxmox Bookworm Release Key
+
+Le trousseau Proxmox réunit les fichiers publics `proxmox-release-trixie.gpg` et
+`proxmox-release-bookworm.gpg` d’`enterprise.proxmox.com/debian/`. Le catalogue
+Rust l’embarque et vérifie `SHA256SUMS.asc` avant d’accepter le nouvel index.
+[Empreintes et méthode de vérification Proxmox](https://download.proxmox.com/iso/)
 
 Sources autoritatives des fingerprints : <https://www.debian.org/CD/verify> et
 <https://ubuntu.com/tutorials/tutorial/tutorial-how-to-verify-ubuntu>.

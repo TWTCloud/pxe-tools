@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod git_probe;
 mod options;
+mod dhcp_form;
+
+pub(super) use dhcp_form::accepts as dhcp_server_field;
 
 use super::{
     admin::escape,
@@ -13,17 +17,18 @@ use super::{
 use crate::{
     boot_networks::{self, Network as Link},
     connect,
+    dhcp_server,
     pxe::parse_subnet,
     setting,
 };
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, net::Ipv4Addr, path::Path};
+use std::{collections::HashMap, fmt::Write, net::Ipv4Addr, path::Path};
 
 const NETWORK_DRAFT: &str = "rust_wizard_network";
 const OPTIONS_DRAFT: &str = "rust_wizard_options";
-const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
+pub(super) const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
 pub(crate) const ACTIVATE_PXE: &str = "bootstrap:activate_initial_pxe";
 pub(super) const PENDING_PXE_ADDRESS: &str = "pending_pxe_address";
 
@@ -33,6 +38,24 @@ enum Role {
     Console,
     External,
     Proxy,
+    Server,
+}
+
+impl Role {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Proxy => "Garder mon DHCP et ajouter le démarrage PXE",
+            Self::External => "Garder mon DHCP déjà configuré pour PXE",
+            Self::Server => "Confier le DHCP et le démarrage PXE à PXE Tools",
+            Self::Console => "Tester la console",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NetworkForm {
+    Setup,
+    Settings,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -43,17 +66,28 @@ pub(super) struct Network {
     subnet: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proxy_subnet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dhcp: Option<dhcp_server::Config>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     additional: Vec<Link>,
 }
 
 impl Network {
-    pub(super) fn parse(fields: &HashMap<String, String>) -> Result<Self, &'static str> {
+    pub(super) fn parse(
+        fields: &HashMap<String, String>,
+        form: NetworkForm,
+    ) -> Result<Self, (&'static str, &'static str)> {
         let role = match field(fields, "role") {
             "console" => Role::Console,
             "external" => Role::External,
             "proxy" => Role::Proxy,
-            _ => return Err("Choisissez comment PXE Tools doit fonctionner avec votre réseau."),
+            "server" => Role::Server,
+            _ => {
+                return Err((
+                    "network-mode",
+                    "Choisissez comment PXE Tools doit fonctionner avec votre réseau.",
+                ))
+            }
         };
         if role == Role::Console {
             return Ok(Self {
@@ -62,6 +96,7 @@ impl Network {
                 address: Ipv4Addr::UNSPECIFIED,
                 subnet: String::new(),
                 proxy_subnet: None,
+                dhcp: None,
                 additional: Vec::new(),
             });
         }
@@ -71,42 +106,71 @@ impl Network {
             .collect();
         selections.sort_unstable_by_key(|(key, _)| *key);
         let mut links = Vec::new();
-        if !selections.is_empty() {
+        let detected_choice = !selections.is_empty();
+        if detected_choice {
             let detected = boot_networks::detected();
             for (_, selection) in selections {
                 let network = detected
                     .iter()
                     .find(|item| format!("{}|{}", item.interface, item.address) == *selection)
-                    .ok_or("Une adresse choisie n’est plus disponible. Rechargez la page puis sélectionnez les adresses utilisées actuellement.")?;
+                    .ok_or(("network-addresses", "Une adresse choisie n’est plus disponible. Sélectionnez une adresse encore affichée."))?;
                 links.push(network.clone());
             }
         }
-        let custom_proxy = field(fields, "dhcp_proxy_cidr").trim();
+        let settings = form == NetworkForm::Settings;
+        let custom_client_subnet = settings && field(fields, "custom_client_subnet") == "yes";
+        let custom_proxy = if settings && role == Role::Proxy {
+            field(fields, "dhcp_proxy_cidr")
+        } else {
+            ""
+        };
+        if custom_client_subnet && (links.len() != 1 || role == Role::Server) {
+            return Err((
+                "pxe_subnet",
+                "Le sous-réseau personnalisé s’applique à une seule interface. Avec le serveur DHCP de PXE Tools, utilisez le réseau de son adresse fixe.",
+            ));
+        }
         if links.len() > 1 {
+            if role == Role::Server {
+                return Err(("network-addresses", "Sélectionnez une seule interface pour le serveur DHCP de PXE Tools."));
+            }
             if !boot_networks::valid(&links) {
-                return Err(
+                return Err((
+                    "network-addresses",
                     "Cochez une seule IPv4 par interface et choisissez des sous-réseaux distincts.",
-                );
+                ));
             }
             if !custom_proxy.is_empty() {
-                return Err("Videz le sous-réseau personnalisé pour utiliser automatiquement le réseau de chaque interface.");
+                return Err(("dhcp_proxy_cidr", "Videz le sous-réseau personnalisé pour utiliser automatiquement le réseau de chaque interface."));
             }
         }
-        let (interface, address, subnet) = if links.is_empty() {
+        let (interface, address, subnet) = if !links.is_empty() {
+            let first = links.remove(0);
+            let subnet = if custom_client_subnet {
+                field(fields, "pxe_subnet").to_owned()
+            } else {
+                first.subnet
+            };
+            (first.interface, first.address, subnet)
+        } else if settings && !field(fields, "pxe_ip").is_empty() {
+            // Keep accepting the former settings form during upgrades.
             (
                 field(fields, "pxe_interface").to_owned(),
                 field(fields, "pxe_ip").parse::<Ipv4Addr>().map_err(|_| {
-                    "Sélectionnez une IPv4 détectée ou saisissez l’adresse IPv4 attribuée à l’interface PXE."
+                    ("network-addresses", "Sélectionnez une adresse IPv4 détectée.")
                 })?,
                 field(fields, "pxe_subnet").to_owned(),
             )
         } else {
-            let first = links.remove(0);
-            (first.interface, first.address, first.subnet)
+            return Err((
+                "network-addresses",
+                "Choisissez le réseau sur lequel vos appareils doivent démarrer. Si aucune interface n’est disponible, choisissez « Tester la console » pour continuer.",
+            ));
         };
-        let (network, mask) = parse_subnet(&subnet).ok_or(
+        let (network, mask) = parse_subnet(&subnet).ok_or((
+            "pxe_subnet",
             "Indiquez le sous-réseau PXE au format IPv4/CIDR, par exemple 192.168.10.0/24.",
-        )?;
+        ))?;
         if address.is_unspecified()
             || address.is_multicast()
             || address.is_broadcast()
@@ -114,15 +178,30 @@ impl Network {
             || (mask.count_ones() <= 30
                 && (u32::from(address) == network || u32::from(address) == (network | !mask)))
         {
-            return Err("Choisissez une adresse IPv4 d’hôte appartenant au sous-réseau PXE.");
+            return Err((
+                if custom_client_subnet { "pxe_subnet" } else { "network-addresses" },
+                "Choisissez une adresse IPv4 d’hôte appartenant au sous-réseau PXE.",
+            ));
         }
         let proxy_subnet = if role == Role::Proxy && !custom_proxy.is_empty() {
             let (network, mask) = parse_subnet(custom_proxy)
-                .ok_or("Indiquez un sous-réseau d’annonce du proxy au format IPv4/CIDR, par exemple 192.168.10.0/25.")?;
+                .ok_or(("dhcp_proxy_cidr", "Indiquez un sous-réseau d’annonce du proxy au format IPv4/CIDR, par exemple 192.168.10.0/25."))?;
             if u32::from(address) & mask != network {
-                return Err("Le sous-réseau d’annonce du proxy doit contenir l’adresse IPv4 PXE du serveur. Laissez le champ vide pour utiliser le sous-réseau de l’interface.");
+                return Err(("dhcp_proxy_cidr", "Le sous-réseau d’annonce du proxy doit contenir l’adresse IPv4 PXE du serveur. Laissez le champ vide pour utiliser le sous-réseau de l’interface."));
             }
             Some(format!("{}/{}", Ipv4Addr::from(network), mask.count_ones()))
+        } else {
+            None
+        };
+        let subnet = format!("{}/{}", Ipv4Addr::from(network), mask.count_ones());
+        let dhcp = if role == Role::Server {
+            let link = Link::new(interface.clone(), address, &subnet)
+                .filter(|link| boot_networks::detected_static().contains(link))
+                .ok_or((
+                    "network-addresses",
+                    "Le serveur DHCP requiert une IPv4 fixe configurée dans Debian sur cette interface, avec le même préfixe.",
+                ))?;
+            Some(dhcp_form::parse(fields, &link)?)
         } else {
             None
         };
@@ -130,13 +209,15 @@ impl Network {
             role,
             interface,
             address,
-            subnet: format!("{}/{}", Ipv4Addr::from(network), mask.count_ones()),
+            subnet,
             proxy_subnet,
+            dhcp,
             additional: links,
         };
-        plan.assigned().then_some(plan).ok_or(
+        plan.assigned().then_some(plan).ok_or((
+            "network-addresses",
             "Vérifiez que l’adresse IPv4 est attribuée à l’interface choisie sur le serveur.",
-        )
+        ))
     }
 
     pub(super) fn current(db: &Connection) -> rusqlite::Result<Self> {
@@ -144,8 +225,11 @@ impl Network {
             .parse()
             .unwrap_or(Ipv4Addr::UNSPECIFIED);
         let enabled = setting(db, "pxe_enabled")?;
+        let dhcp = dhcp_server::configured(db)?.map(|(_, config)| config);
         let role = if enabled == "off" || (enabled.is_empty() && address.is_unspecified()) {
             Role::Console
+        } else if dhcp.is_some() {
+            Role::Server
         } else if setting(db, "dhcp_proxy_enabled")? == "on" {
             Role::Proxy
         } else {
@@ -167,6 +251,7 @@ impl Network {
             address,
             subnet: setting(db, "pxe_subnet")?,
             proxy_subnet,
+            dhcp,
             additional: boot_networks::configured(db)?
                 .map_or_else(Vec::new, |items| items.into_iter().skip(1).collect()),
         })
@@ -207,6 +292,8 @@ impl Network {
             )?;
             store(db, "dhcp_proxy_netmask", &Ipv4Addr::from(mask).to_string())?;
         }
+        let server = self.dhcp.as_ref().map(serde_json::to_string).transpose()?;
+        store(db, dhcp_server::KEY, server.as_deref().unwrap_or_default())?;
         store(db, "pxe_enabled", if self.enabled() { "on" } else { "off" })?;
         store(
             db,
@@ -224,6 +311,11 @@ impl Network {
         if self.role == Role::Console {
             return true;
         }
+        if self.role == Role::Server {
+            return self.additional.is_empty() && Link::new(self.interface.clone(), self.address, &self.subnet)
+                .is_some_and(|link| self.dhcp.as_ref().is_some_and(|config| config.valid(&link))
+                    && boot_networks::detected_static().contains(&link));
+        }
         #[cfg(target_os = "linux")]
         return super::validate_interface(self.address, &self.interface).is_ok()
             && self
@@ -232,6 +324,17 @@ impl Network {
                 .all(|link| super::validate_interface(link.address, &link.interface).is_ok());
         #[cfg(not(target_os = "linux"))]
         false
+    }
+
+    pub(super) fn reservations_fit(&self, db: &Connection) -> Result<bool, ErrorBox> {
+        let Some(config) = &self.dhcp else { return Ok(true); };
+        let link = Link::new(self.interface.clone(), self.address, &self.subnet)
+            .ok_or("Interface DHCP invalide")?;
+        match dhcp_server::reservations(db, &link, config) {
+            Ok(_) => Ok(!dhcp_server::static_in_use(db, None, |address| config.in_pool(address))?),
+            Err(rusqlite::Error::InvalidQuery) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -247,6 +350,9 @@ pub(crate) fn refresh_pxe_address(config: &Path) -> Result<String, ErrorBox> {
     let plan = Network::current(&tx)?;
     if !plan.enabled() {
         return Ok("unchanged".into());
+    }
+    if plan.role == Role::Server {
+        return Ok(if plan.assigned() { "unchanged" } else { "suspended" }.into());
     }
     if !plan.additional.is_empty() {
         return Ok("multiple".into());
@@ -357,6 +463,11 @@ fn pending(db: &Connection) -> rusqlite::Result<bool> {
         && setting(db, "pxe_enabled")? != "on")
 }
 
+pub(crate) fn onboarding_git_pending(db: &Connection) -> rusqlite::Result<bool> {
+    Ok(pending(db)?
+        && git_probe::fresh(db)?.is_some_and(|probe| probe.state == git_probe::State::Pending))
+}
+
 fn draft(db: &Connection) -> Result<Option<Network>, ErrorBox> {
     let saved = setting(db, NETWORK_DRAFT)?;
     if saved.is_empty() {
@@ -373,6 +484,23 @@ fn draft_options(db: &Connection) -> Result<Option<options::Options>, ErrorBox> 
     Ok(Some(serde_json::from_str(&saved)?))
 }
 
+pub(super) fn resume(db: &Connection, requested: &str) -> Result<&'static str, ErrorBox> {
+    if draft(db)?.is_none() {
+        return Ok("/init/network");
+    }
+    if requested == "/init/options" {
+        return Ok("/init/options");
+    }
+    if requested == "/init/network" {
+        return Ok("/init/network");
+    }
+    if draft_options(db)?.is_some() {
+        Ok("/init/done")
+    } else {
+        Ok("/init/options")
+    }
+}
+
 fn field<'a>(fields: &'a HashMap<String, String>, name: &str) -> &'a str {
     fields.get(name).map_or("", |value| value.trim())
 }
@@ -383,7 +511,7 @@ fn view(db: &Connection, endpoint: &str) -> Result<Reply, ErrorBox> {
     }
     let plan = draft(db)?;
     if endpoint == "/init/network" {
-        return Ok(network_page(plan.as_ref()));
+        return Ok(network_page(plan.as_ref(), None));
     }
     let Some(plan) = plan else {
         return Ok(redirect(StatusCode::FOUND, "/init/network"));
@@ -416,10 +544,15 @@ fn change(
         ));
     }
     if endpoint == "/init/network" {
-        let plan = match Network::parse(fields) {
+        let plan = match Network::parse(fields, NetworkForm::Setup) {
             Ok(plan) => plan,
-            Err(message) => return Ok(invalid(endpoint, message)),
+            Err(problem) => return Ok(network_page(draft(&tx)?.as_ref(), Some((fields, problem)))),
         };
+        if !plan.reservations_fit(&tx)? {
+            return Ok(network_page(Some(&plan), Some((fields, ("dhcp_first",
+                "La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres."
+            )))));
+        }
         store(&tx, NETWORK_DRAFT, &serde_json::to_string(&plan)?)?;
         tx.commit()?;
         return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
@@ -431,12 +564,63 @@ fn change(
         return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
     }
     if endpoint == options::ROUTE {
-        let options = match options::Options::parse(fields) {
-            Ok(options) => options,
-            Err(message) => return options::page(&tx, None, Some((StatusCode::UNPROCESSABLE_ENTITY, message))),
+        if fields.contains_key("git_probe_action") {
+            let reply = git_probe::request(&tx, fields)?;
+            tx.commit()?;
+            return Ok(reply);
+        }
+        let skipping = field(fields, "skip_options") == "yes";
+        let mut options = if skipping {
+            options::Options::current(&tx)?
+        } else {
+            match options::Options::parse(fields) {
+                Ok(options) => options,
+                Err(message) => return options::page(&tx, None, Some((StatusCode::UNPROCESSABLE_ENTITY, message))),
+            }
         };
+        if !skipping && field(fields, "ansible_action") == "activate" {
+            if !crate::apt_updates::enabled() && !ansible_settings::module_available(&tx)? {
+                return options::page(&tx, Some(&options), Some((StatusCode::CONFLICT,
+                    "Préparez l’environnement Ansible avant d’activer le module.")));
+            }
+            if matches!(ansible_settings::configure_activation(&tx, true)?, Activation::Busy) {
+                return options::page(&tx, Some(&options), Some((StatusCode::CONFLICT, ansible_settings::APT_BUSY)));
+            }
+            let reply = options::page(&tx, Some(&options), None)?;
+            tx.commit()?;
+            return Ok(reply);
+        }
+        options.ansible |= options::ansible_configured(&tx)?;
+        if !skipping && options.git && matches!(field(fields, "git_lookup"), "check" | "refresh") {
+            if !options::repository_url(&options.repository) {
+                return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
+                    git_probe::INVALID_REPOSITORY)));
+            }
+            if field(fields, "git_lookup") == "check" {
+                let profile = field(fields, "git_profile_path");
+                if (!options.branch.is_empty() && !ansible_settings::valid_branch(&options.branch))
+                    || !ansible_settings::valid_profile(profile)
+                {
+                    return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
+                        "Choisissez une branche valide et indiquez un chemin de profil relatif au dépôt.")));
+                }
+                git_probe::start(&tx, &options.repository, &options.branch, profile)?;
+            }
+            let reply = options::page(&tx, Some(&options), None)?;
+            tx.commit()?;
+            return Ok(reply);
+        }
+        if !skipping && options.git && !git_probe::resolve(&tx, &mut options, field(fields, "git_probe"),
+            field(fields, "git_profile_path"),
+            field(fields, "git_whole_repository") == "on")? {
+            return options::page(&tx, Some(&options), Some((StatusCode::UNPROCESSABLE_ENTITY,
+                git_probe::INVALID_SELECTION)));
+        }
         if let Some(feedback) = options.problem(&tx)? {
             return options::page(&tx, Some(&options), Some(feedback));
+        }
+        if !options.git {
+            git_probe::clear(&tx)?;
         }
         store(&tx, OPTIONS_DRAFT, &serde_json::to_string(&options)?)?;
         tx.commit()?;
@@ -460,6 +644,9 @@ fn change(
             "L’adresse IPv4 sélectionnée a changé. Confirmez de nouveau le réseau.",
         ));
     }
+    if !plan.reservations_fit(&tx)? {
+        return Ok(invalid("/init/network", "Les réservations ont changé. Vérifiez la plage DHCP."));
+    }
     let Some(options) = draft_options(&tx)? else {
         return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
     };
@@ -472,7 +659,7 @@ fn change(
         return options::page(&tx, Some(&options), Some(feedback));
     }
     let destination = match ansible_settings::configure_activation(&tx, options.ansible)? {
-        Activation::Saved => "/admin/inventaire",
+        Activation::Saved => "/overview?setup=complete",
         Activation::Installing => super::updates::ROUTE,
         Activation::Busy => {
             return Ok(ui::wizard_error(
@@ -493,6 +680,7 @@ fn change(
     if plan.enabled() && !crate::alpine::all_ready() {
         store(&tx, "pxe_enabled", "off")?;
         store(&tx, "dhcp_proxy_enabled", "off")?;
+        store(&tx, dhcp_server::KEY, "")?;
         store(&tx, DEFERRED_NETWORK, &serde_json::to_string(&plan)?)?;
         crate::alpine::queue(&tx, true)?;
         queue_initial_activation(&tx)?;
@@ -508,6 +696,7 @@ fn change(
     store(&tx, "https_enabled", "on")?;
     store(&tx, "network_override", "off")?;
     store(&tx, "wizard_completed", "1")?;
+    git_probe::clear(&tx)?;
     tx.execute(
         "DELETE FROM settings WHERE key IN (?1, ?2, 'rust_wizard_image', 'rust_wizard_additional_images', 'init_completed')",
         params![NETWORK_DRAFT, OPTIONS_DRAFT],
@@ -547,7 +736,7 @@ pub(crate) fn activate_initial_network(path: &Path, job: i64) -> Result<(), Erro
         ("failed", "La préparation d’Alpine a échoué. Relancez-la dans Images PXE avant de réessayer cette tâche.")
     } else {
         let plan: Network = serde_json::from_str(&saved)?;
-        if plan.assigned() {
+        if plan.assigned() && plan.reservations_fit(&tx)? {
             apply_network(&tx, &plan)?;
             ("success", "Préparation des menus et activation du réseau programmées.")
         } else {
@@ -590,13 +779,38 @@ fn invalid(endpoint: &str, message: &'static str) -> Reply {
     ui::wizard_error(step, StatusCode::UNPROCESSABLE_ENTITY, message, back)
 }
 
-fn network_page(plan: Option<&Network>) -> Reply {
-    let html = network_form(plan, "/init/network", "Suivant");
+fn network_page(
+    plan: Option<&Network>,
+    feedback: Option<(&HashMap<String, String>, (&str, &str))>,
+) -> Reply {
+    let mut html = String::new();
+    if let Some((_, (field, message))) = feedback {
+        html.push_str(r#"<p id="wizard-network-problem" class="wizard-error" role="alert">"#);
+        escape(&mut html, message);
+        write!(
+            &mut html,
+            r##" <a href="#{field}">Aller au champ concerné</a>"##
+        )
+        .expect("write to String");
+        html.push_str("</p>");
+    }
+    html.push_str(&render_network_form(
+        plan,
+        NetworkForm::Setup,
+        "/init/network",
+        "Continuer vers les options",
+        feedback.map(|(fields, _)| fields),
+        feedback.map(|(_, (field, _))| field),
+    ));
     ui::wizard(
         Some(WizardStep::Network),
-        "Réseau PXE",
+        "Configurer le démarrage réseau",
         &html,
-        StatusCode::OK,
+        if feedback.is_some() {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::OK
+        },
     )
 }
 
@@ -604,40 +818,73 @@ pub(super) fn network_form(
     plan: Option<&Network>,
     action: &'static str,
     submit: &'static str,
+    feedback: Option<(&HashMap<String, String>, &str)>,
 ) -> String {
+    render_network_form(
+        plan,
+        NetworkForm::Settings,
+        action,
+        submit,
+        feedback.map(|(fields, _)| fields),
+        feedback.map(|(_, field)| field),
+    )
+}
+
+fn render_network_form(
+    plan: Option<&Network>,
+    form: NetworkForm,
+    action: &'static str,
+    submit: &'static str,
+    attempted: Option<&HashMap<String, String>>,
+    invalid_field: Option<&str>,
+) -> String {
+    let described_by = if attempted.is_some() && form == NetworkForm::Setup {
+        r#" aria-describedby="wizard-network-problem""#
+    } else {
+        ""
+    };
     let mut html = format!(
-        r#"<form class="form-stack wizard-network-form" method="post" action="{action}" data-network-form>
-<fieldset class="form-stack network-modes"><legend>Mode de fonctionnement</legend>"#,
+        r#"<form class="form-stack wizard-network-form" method="post" action="{action}" data-network-form{described_by}>
+<fieldset id="network-mode" class="form-stack network-modes" aria-describedby="network-dhcp-help"><legend>Rôle de PXE Tools</legend>
+<p id="network-dhcp-help" class="muted">Le DHCP attribue automatiquement des adresses IP aux appareils.</p>"#,
     );
     let current_role = plan.map_or(Role::Proxy, |saved| saved.role);
-    for (name, label, help, role) in [
+    for (name, role, help) in [
         (
             "proxy",
-            "Ajouter PXE au DHCP existant (recommandé)",
-            "Votre DHCP continue d’attribuer les adresses IP. PXE Tools fournit les informations de démarrage par le réseau (proxy DHCP).",
             Role::Proxy,
+            "Votre routeur ou serveur DHCP conserve ses réglages. PXE Tools indique aux appareils comment démarrer.",
         ),
         (
             "external",
-            "Utiliser un DHCP déjà configuré pour PXE",
-            "Votre DHCP attribue les adresses IP et indique aux appareils comment démarrer. PXE Tools fournit les fichiers de démarrage.",
             Role::External,
+            "Votre DHCP doit annoncer l’adresse du serveur PXE et le fichier de démarrage. PXE Tools héberge les fichiers.",
+        ),
+        (
+            "server",
+            Role::Server,
+            "Désactivez le DHCP actuel sur le réseau choisi avant d’activer ce mode.",
         ),
         (
             "console",
-            "Console seule",
-            "Utiliser uniquement la console, sans démarrage par le réseau.",
             Role::Console,
+            "Le démarrage réseau reste désactivé. Vous pourrez l’activer plus tard dans les paramètres.",
         ),
     ] {
-        let checked = if current_role == role { " checked" } else { "" };
+        let checked = if attempted.map_or(current_role == role, |fields| field(fields, "role") == name) {
+            " checked"
+        } else {
+            ""
+        };
+        let label = role.label();
         html.push_str(&format!(
             r#"<label class="check-label"><input type="radio" name="role" value="{name}"{checked}>
 <span>{label}<small>{help}</small></span></label>"#
         ));
     }
     html.push_str(
-        r#"</fieldset><fieldset class="form-stack wizard-network"><legend>Paramètres PXE</legend>"#,
+        r#"</fieldset><section class="form-stack wizard-network" aria-labelledby="network-addresses">
+<h2 id="network-addresses" tabindex="-1">Réseau des appareils à démarrer</h2>"#,
     );
     let choices = boot_networks::detected();
     let saved_network = plan.filter(|saved| !saved.address.is_unspecified());
@@ -648,64 +895,92 @@ pub(super) fn network_form(
             .collect()
     });
     let saved_count = saved_links.len();
-    let selected = boot_networks::resolve(saved_links, &choices);
-    let manual = choices.is_empty() || (saved_network.is_some() && selected.is_empty());
+    // A saved access subnet can differ from the interface's actual prefix.
+    let exact = saved_network.filter(|_| saved_count == 1).and_then(|saved| {
+        choices
+            .iter()
+            .find(|link| link.interface == saved.interface && link.address == saved.address)
+            .cloned()
+    });
+    let selected = match exact {
+        Some(link) => vec![link],
+        None => boot_networks::resolve(saved_links, &choices),
+    };
     if choices.is_empty() {
-        html.push_str(r#"<p class="muted">Aucune interface avec une IPv4 active. Connectez le réseau ou renseignez son adresse ci-dessous.</p>"#);
+        write!(&mut html, r##"<p>Aucune interface avec une adresse IPv4 détectée.</p>
+<p class="muted">Vérifiez que l’interface est connectée et qu’une adresse IPv4 lui a été attribuée dans Debian. Vous pouvez aussi choisir « Tester la console » pour continuer.</p>
+<div><a class="button button--quiet" href="{action}#network-addresses">Relancer la détection</a></div>"##)
+            .expect("write to String");
     } else {
-        html.push_str(r#"<fieldset class="form-stack network-addresses"><legend>Réseaux desservis</legend>
-<p class="muted">Cochez une adresse par interface à desservir. Chaque réseau utilise l’IPv4 de son interface comme adresse du serveur PXE.</p>
-<div class="network-address-list">"#);
+        html.push_str(if choices.len() == 1 {
+            "<p>Vérifiez que cette interface est reliée aux appareils à démarrer.</p>"
+        } else {
+            "<p>Choisissez les interfaces reliées aux appareils à démarrer.</p>"
+        });
+        html.push_str(r#"
+<div class="network-address-list" role="group" aria-labelledby="network-addresses">"#);
         for (index, link) in choices.iter().take(128).enumerate() {
             let Link {
                 interface,
                 address: ip,
                 subnet,
             } = link;
-            let checked = if selected.contains(link) || (plan.is_none() && choices.len() == 1) {
+            let value = format!("{interface}|{ip}");
+            let checked = if attempted.map_or(
+                selected.contains(link) || (saved_network.is_none() && choices.len() == 1),
+                |fields| {
+                    fields.iter().any(|(key, selected)| {
+                        network_address_field(key) && selected == &value
+                    })
+                },
+            ) {
                 " checked"
             } else {
                 ""
             };
             html.push_str(&format!(r#"<label class="check-label"><input type="checkbox" name="network_address_{index}" value=""#));
-            escape(&mut html, &format!("{interface}|{ip}"));
+            escape(&mut html, &value);
             html.push_str(&format!(r#""{checked}><span>"#));
             escape(&mut html, interface);
             html.push_str("<small>");
-            escape(&mut html, &format!("{subnet} · Serveur PXE {ip}"));
+            escape(&mut html, &format!("Adresse du serveur : {ip} · Réseau : {subnet}"));
             html.push_str("</small></span></label>");
         }
-        html.push_str("</div></fieldset>");
+        html.push_str("</div>");
         if saved_count > selected.len() {
             html.push_str(r#"<p class="muted">Certaines interfaces configurées sont indisponibles. Réactivez-les avant d’enregistrer pour les conserver.</p>"#);
         }
     }
-    let open = if manual { " open" } else { "" };
-    html.push_str(&format!(r#"<details{open}><summary>Saisir les paramètres IPv4</summary><div class="form-stack network-details network-manual">"#));
-    if !choices.is_empty() {
-        html.push_str(r#"<p class="muted">Décochez les réseaux détectés pour utiliser la saisie manuelle.</p>"#);
+    if form == NetworkForm::Settings {
+        advanced_network(&mut html, saved_network, &selected, attempted, invalid_field);
     }
-    let address = saved_network.map_or_else(String::new, |saved| saved.address.to_string());
-    for (key, label, value, placeholder) in [
-        (
-            "pxe_interface",
-            "Interface PXE",
-            plan.map_or("", |plan| &plan.interface),
-            "enp1s0",
-        ),
-        ("pxe_ip", "Adresse IPv4 attribuée", &address, "192.168.10.2"),
-        (
-            "pxe_subnet",
-            "Sous-réseau PXE",
-            plan.map_or("", |plan| &plan.subnet),
-            "192.168.10.0/24",
-        ),
-    ] {
-        html.push_str(&format!(r#"<div class="field"><label for="{key}">{label}</label><input id="{key}" name="{key}" placeholder="{placeholder}" autocomplete="off" spellcheck="false" value=""#));
-        escape(&mut html, value);
-        html.push_str(r#""></div>"#);
-    }
-    let proxy_subnet = plan
+    dhcp_form::render(&mut html, plan.and_then(|plan| plan.dhcp.as_ref()), attempted, invalid_field);
+    html.push_str(&format!(r#"</section><div class="form-actions wizard-footer"><button type="submit">{submit}</button></div></form>"#));
+    html
+}
+
+fn advanced_network(
+    html: &mut String,
+    saved: Option<&Network>,
+    selected: &[Link],
+    attempted: Option<&HashMap<String, String>>,
+    invalid_field: Option<&str>,
+) {
+    let custom_subnet = saved
+        .filter(|saved| saved.additional.is_empty())
+        .and_then(|saved| match selected {
+            [link] if parse_subnet(&saved.subnet) != parse_subnet(&link.subnet) => {
+                Some(saved.subnet.as_str())
+            }
+            _ => None,
+        });
+    let custom_enabled = attempted.map_or(custom_subnet.is_some(), |fields| {
+        field(fields, "custom_client_subnet") == "yes"
+    });
+    let custom_value = attempted.map_or(custom_subnet.unwrap_or_default(), |fields| {
+        field(fields, "pxe_subnet")
+    });
+    let proxy_subnet = saved
         .filter(|saved| saved.role == Role::Proxy)
         .and_then(|saved| {
             saved
@@ -713,32 +988,57 @@ pub(super) fn network_form(
                 .as_deref()
                 .filter(|cidr| parse_subnet(cidr) != parse_subnet(&saved.subnet))
         });
-    let proxy_open = if proxy_subnet.is_some() { " open" } else { "" };
-    html.push_str(&format!(r#"</div></details>
-<p class="muted" data-proxy-multiple hidden>Avec plusieurs interfaces, le proxy utilise automatiquement le sous-réseau de chacune.</p>
-<details class="network-proxy-subnet" data-proxy-scope{proxy_open}>
-<summary>Avancé · Sous-réseau du proxy DHCP</summary><div class="field network-details">
-<label for="dhcp_proxy_cidr">Sous-réseau d’annonce (facultatif)</label>
-<input id="dhcp_proxy_cidr" name="dhcp_proxy_cidr" aria-describedby="dhcp-proxy-help dhcp-proxy-example" placeholder="Ex. 192.168.10.0/25" autocomplete="off" spellcheck="false" value=""#));
-    escape(&mut html, proxy_subnet.unwrap_or_default());
-    html.push_str(r#""><small id="dhcp-proxy-help">Laissez vide pour utiliser le sous-réseau de l’interface choisie. Modifiez-le seulement si vous avez prévu un autre sous-réseau pour les annonces de démarrage sur cette interface. Votre DHCP continue d’attribuer les adresses IP.</small>
-<small id="dhcp-proxy-example">Par exemple, avec un serveur à <code>192.168.10.2</code> sur <code>192.168.10.0/24</code>, saisissez <code>192.168.10.0/25</code> si ce sous-réseau est prévu pour les annonces PXE. Il doit contenir l’IPv4 du serveur.</small></div></details>"#);
-    html.push_str(&format!(r#"</fieldset><div class="form-actions wizard-footer"><button type="submit">{submit}</button></div></form>"#));
-    html
+    let proxy_value = attempted.map_or(proxy_subnet.unwrap_or_default(), |fields| {
+        field(fields, "dhcp_proxy_cidr")
+    });
+    let open = if custom_enabled
+        || !proxy_value.is_empty()
+        || matches!(invalid_field, Some("pxe_subnet" | "dhcp_proxy_cidr"))
+    {
+        " open"
+    } else {
+        ""
+    };
+    let checked = if custom_enabled { " checked" } else { "" };
+    let invalid = |field: &str| {
+        if invalid_field == Some(field) {
+            r#" aria-invalid="true""#
+        } else {
+            ""
+        }
+    };
+    let client_invalid = invalid("pxe_subnet");
+    let proxy_invalid = invalid("dhcp_proxy_cidr");
+    write!(html, r#"<details class="network-advanced" data-network-advanced{open}>
+<summary>Réglages avancés de démarrage</summary>
+<p class="muted network-details" data-network-scope-note hidden>Sélectionnez une seule interface pour régler sa portée PXE. Avec plusieurs interfaces, PXE Tools utilise le sous-réseau de chacune.</p>
+<fieldset class="form-stack network-details" data-network-scope>
+<legend>Réseau des appareils autorisés</legend>
+<p class="muted">PXE Tools déduit le réseau de l’interface choisie. Personnalisez-le pour contrôler quels appareils peuvent accéder aux menus et aux configurations d’installation.</p>
+<label class="check-label"><input type="checkbox" name="custom_client_subnet" value="yes"{checked}><span>Indiquer un autre sous-réseau</span></label>
+<div class="field" data-custom-client-subnet>
+<label for="pxe_subnet">Sous-réseau autorisé</label>
+<input id="pxe_subnet" name="pxe_subnet" aria-describedby="network-scope-help"{client_invalid} placeholder="192.168.10.0/25" autocomplete="off" spellcheck="false" value=""#)
+        .expect("write to String");
+    escape(html, custom_value);
+    write!(html, r#""><small id="network-scope-help">Incluez l’adresse du serveur dans le sous-réseau indiqué.</small></div></fieldset>
+<fieldset class="form-stack network-details network-proxy-subnet" data-proxy-scope>
+<legend>Annonces de démarrage</legend>
+<div class="field"><label for="dhcp_proxy_cidr">Sous-réseau des annonces PXE (facultatif)</label>
+<input id="dhcp_proxy_cidr" name="dhcp_proxy_cidr" aria-describedby="dhcp-proxy-help"{proxy_invalid} placeholder="192.168.10.0/25" autocomplete="off" spellcheck="false" value=""#)
+        .expect("write to String");
+    escape(html, proxy_value);
+    html.push_str(r#""><small id="dhcp-proxy-help">Par défaut, le proxy utilise le réseau des appareils autorisés. Pour une portée différente, indiquez un sous-réseau qui contient l’adresse du serveur.</small></div></fieldset></details>"#);
 }
 
 fn done_page(plan: &Network, options: &options::Options) -> Result<Reply, ErrorBox> {
     let mut html = String::from(
-        r#"<p class="wizard-intro">Relisez les paramètres avant de les appliquer.</p><dl class="wizard-summary"><dt>Mode</dt><dd>"#,
+        r#"<div class="wizard-review"><section aria-labelledby="review-network"><h2 id="review-network">Démarrage réseau</h2><dl class="wizard-summary"><dt>Mode</dt><dd>"#,
     );
     if plan.role == Role::Console {
-        html.push_str("Console seule</dd>");
+        html.push_str("Désactivé. Vous pourrez explorer la console et activer PXE plus tard.</dd>");
     } else {
-        html.push_str(if plan.role == Role::Proxy {
-            "Ajouter PXE au DHCP existant (proxy DHCP)"
-        } else {
-            "Utiliser un DHCP déjà configuré pour PXE"
-        });
+        html.push_str(plan.role.label());
         html.push_str("</dd><dt>Interface</dt><dd>");
         escape(&mut html, &plan.interface);
         html.push_str("</dd><dt>Adresse IPv4</dt><dd>");
@@ -759,12 +1059,25 @@ fn done_page(plan: &Network, options: &options::Options) -> Result<Reply, ErrorB
             escape(&mut html, cidr);
             html.push_str("</dd>");
         }
+        if let Some(config) = &plan.dhcp {
+            write!(html, "<dt>Plage DHCP</dt><dd>{} à {}</dd>", config.first, config.last)?;
+            if let Some(gateway) = config.gateway {
+                write!(html, "<dt>Passerelle IPv4</dt><dd>{gateway}</dd>")?;
+            }
+            if !config.dns.is_empty() {
+                write!(html, "<dt>DNS IPv4</dt><dd>{}</dd>",
+                       config.dns.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", "))?;
+            }
+        }
         html.push_str("<dt>Secours PXE</dt><dd>Alpine · ");
         html.push_str(if crate::alpine::all_ready() { "Prêt" } else { "Préparation en arrière-plan après validation" });
         html.push_str("</dd>");
     }
-    html.push_str("<dt>Répertoire des ISO</dt><dd>");
-    escape(&mut html, if options.directory.is_empty() { "Emplacements par défaut" } else { &options.directory });
+    html.push_str(r#"</dl></section><section aria-labelledby="review-options"><h2 id="review-options">Stockage et intégrations</h2><dl class="wizard-summary"><dt>Dossier d’import des ISO</dt><dd>"#);
+    escape(
+        &mut html,
+        &crate::iso_storage::inbox(&options.directory).to_string_lossy(),
+    );
     html.push_str("</dd><dt>Module Ansible</dt><dd>");
     html.push_str(if !options.ansible {
         "Désactivé"
@@ -779,16 +1092,15 @@ fn done_page(plan: &Network, options: &options::Options) -> Result<Reply, ErrorB
     } else {
         html.push_str("Désactivée");
     }
-    html.push_str(r#"</dd></dl><form class="form-stack" method="post" action="/init/complete"><input type="hidden" name="plan" value=""#);
+    html.push_str(r#"</dd></dl></section></div><form class="form-stack" method="post" action="/init/complete"><input type="hidden" name="plan" value=""#);
     escape(&mut html, &serde_json::to_string(plan)?);
     html.push_str(r#""><input type="hidden" name="options" value=""#);
     escape(&mut html, &serde_json::to_string(options)?);
     html.push_str(r#""><div class="form-actions wizard-footer">
-<a class="button button--quiet" href="/init/options">Modifier les options</a><button type="submit" name="confirmation" value="yes">Appliquer la configuration</button></div></form>
-<p class="muted">Ajoutez vos systèmes depuis Images PXE après l’ouverture de la console.</p>"#);
+<button type="submit" name="confirmation" value="yes">Appliquer la configuration</button></div></form>"#);
     Ok(ui::wizard(
         Some(WizardStep::Confirmation),
-        "Confirmer la configuration",
+        "Vérifier la configuration",
         &html,
         StatusCode::OK,
     ))

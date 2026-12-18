@@ -133,13 +133,13 @@ pub(super) fn item(
     let manage_ansible = account.allows(Permission::Ansible);
     let id = match route {
         Route::New => {
-            let content = system_choices("/presets/new", true, true)?;
+            let content = system_choices()?;
             return Ok(page(ConsoleSection::Presets, "Nouveau modèle", &content));
         }
         Route::NewFor(system) => {
             let mut content = String::from(r#"<nav class="page-links"><a href="/presets/new">Choisir un autre système</a></nav>"#);
             if system == "debian" {
-                content.push_str(&create_form()?);
+                content.push_str(&create_form("", "", "trixie")?);
             } else {
                 content.push_str(&native::form(db, None, system, winpe_root)?);
             }
@@ -299,17 +299,10 @@ pub(super) fn serve(
     ))
 }
 
-pub(super) fn system_choices(base: &str, linux: bool, windows: bool) -> Result<String, ErrorBox> {
+fn system_choices() -> Result<String, ErrorBox> {
     let mut html = String::from(r#"<section class="panel panel--form"><h2>Système d’exploitation</h2><ul class="system-choices">"#);
     for &(system, label) in deployment_model::SYSTEMS {
-        let href = match system {
-            "debian" if base.starts_with("/admin/") => format!("{base}/install"),
-            "windows" if windows && base.starts_with("/admin/") => format!("{base}/install/windows"),
-            _ if base.starts_with("/admin/") && linux && system != "windows" => format!("{base}/install/linux?system={system}"),
-            _ if base == "/presets/new" => format!("{base}/{system}"),
-            _ => continue,
-        };
-        write!(html, r#"<li><a href="{href}">{label}</a></li>"#)?;
+        write!(html, r#"<li><a href="/presets/new/{system}">{label}</a></li>"#)?;
     }
     html.push_str("</ul></section>");
     Ok(html)
@@ -325,17 +318,20 @@ fn fields(form: &[u8]) -> Option<std::collections::HashMap<std::borrow::Cow<'_, 
     Some(fields)
 }
 
-fn create_form() -> Result<String, ErrorBox> {
+fn create_form(name: &str, login: &str, codename: &str) -> Result<String, ErrorBox> {
     let mut html = String::from(r#"<form class="panel panel--form form-stack" method="post" action="/presets">
 <input type="hidden" name="system" value="debian">
-<label>Nom du modèle <input name="name" maxlength="100" required></label>
-<label>Série Debian <select name="codename">"#);
+<label>Nom du modèle <input name="name" maxlength="100" required value=""#);
+    escape(&mut html, name);
+    html.push_str(r#""></label><label>Série Debian <select name="codename">"#);
     for &(series, label) in debian_fields::SERIES {
-        let selected = if series == "trixie" { " selected" } else { "" };
+        let selected = if series == codename { " selected" } else { "" };
         write!(html, r#"<option value="{series}"{selected}>{label}</option>"#)?;
     }
     html.push_str(r#"</select></label>
-<label>Compte administrateur installé <input name="login" maxlength="32" required></label>
+<label>Compte administrateur installé <input name="login" maxlength="32" required value=""#);
+    escape(&mut html, login);
+    html.push_str(r#""></label>
 <label>Mot de passe <input type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
 <label>Confirmation du mot de passe <input type="password" name="confirm" minlength="12" maxlength="128" autocomplete="new-password" required></label>
 <p>Le modèle utilise initialement DHCP et le LVM guidé. Ces réglages restent modifiables.</p>
@@ -431,20 +427,7 @@ fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Res
         html.push_str(&native::form(db, Some(id), &system, winpe_root)?);
         write!(html, r#"<p><a href="{ROUTE}/{id}/duplicate">Dupliquer le modèle</a></p>"#)?;
     } else if variant != "proxmox-ve" {
-        write!(
-            html,
-            r#"<form method="post" action="{ROUTE}/{id}"><input type="hidden" name="_method" value="PUT">
-<p><label>Nom du modèle <input name="name" required maxlength="100" value=""#
-        )?;
-        escape(&mut html, &name);
-        html.push_str(
-            r#""></label></p><p><label>Description <textarea name="description" maxlength="5000">"#,
-        );
-        escape(&mut html, description.as_deref().unwrap_or_default());
-        html.push_str(r#"</textarea></label></p><p><label>Compte administrateur installé <input name="login" required maxlength="32" value=""#);
-        escape(&mut html, &login);
-        html.push_str(r#""></label></p><p><label>Nouveau mot de passe <input type="password" name="password" autocomplete="new-password" maxlength="128"></label></p>
-<p><label>Confirmation <input type="password" name="confirm" autocomplete="new-password" maxlength="128"></label></p>"#);
+        edit_fields(&mut html, id, &name, description.as_deref().unwrap_or_default(), &login)?;
         if account.allows(Permission::Ansible) {
             preset_ansible::model(db, &mut html, &ansible_role, &ansible_extra_vars)?;
         } else if !ansible_role.is_empty() {
@@ -483,6 +466,33 @@ fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Res
         "Modèle d’installation",
         &html,
     ))
+}
+
+fn edit_fields(html: &mut String, id: i64, name: &str, description: &str, login: &str) -> Result<(), ErrorBox> {
+    write!(
+        html,
+        r#"<form method="post" action="{ROUTE}/{id}"><input type="hidden" name="_method" value="PUT">
+<p><label>Nom du modèle <input name="name" required maxlength="100" value=""#
+    )?;
+    escape(html, name);
+    html.push_str(
+        r#""></label></p><p><label>Description <textarea name="description" maxlength="5000">"#,
+    );
+    escape(html, description);
+    html.push_str(r#"</textarea></label></p><p><label>Compte administrateur installé <input name="login" required maxlength="32" value=""#);
+    escape(html, login);
+    html.push_str(r#""></label></p><p><label>Nouveau mot de passe <input type="password" name="password" autocomplete="new-password" maxlength="128"></label></p>
+<p><label>Confirmation <input type="password" name="confirm" autocomplete="new-password" maxlength="128"></label></p>"#);
+    Ok(())
+}
+
+fn rejected_edit(id: i64, name: &str, description: &str, login: &str, message: &str) -> Result<Reply, ErrorBox> {
+    let mut html = correction_notice(message);
+    edit_fields(&mut html, id, &bounded_draft(name, 100), &bounded_draft(description, 5000), &bounded_draft(login, 32))?;
+    html.push_str(r#"<p>Ressaisissez tout nouveau mot de passe. Pour modifier les réglages Ansible, rouvrez la fiche du modèle.</p>
+<div class="form-actions"><button>Enregistrer</button>"#);
+    write!(html, r#"<a class="button button--quiet" href="{ROUTE}/{id}">Retour au modèle</a></div></form>"#)?;
+    Ok(unprocessable(page(ConsoleSection::Presets, "Modèle d’installation", &html)))
 }
 
 fn duplicate(
@@ -641,6 +651,7 @@ fn change(
             let login = get("login").trim();
             let description = get("description").trim();
             let password = get("password");
+            let reject = |message| rejected_edit(id, name, description, login, message);
             let role = fields.get("ansible_role").map(|value| value.trim());
             let extra = fields.get("ansible_extra_vars").map(|value| value.trim());
             if (role.is_some() || extra.is_some()) && !manage_ansible {
@@ -655,11 +666,11 @@ fn change(
             )?;
             if let Some(role) = role.filter(|role| *role != previous_role.trim()) {
                 if !Choices::read(&tx)?.allows(role) {
-                    return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Ce playbook ne figure pas dans le profil validé.\n"));
+                    return reject("Ce playbook ne figure pas dans le profil validé.");
                 }
             }
             let extra = match extra.filter(|extra| *extra != previous_extra.trim()).map(preset_ansible::extra_json) {
-                Some(None) => return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Les variables Ansible doivent former un objet JSON.\n")),
+                Some(None) => return reject("Les variables Ansible doivent former un objet JSON."),
                 Some(Some(extra)) => Some(extra.unwrap_or_default()),
                 None => None,
             };
@@ -675,17 +686,16 @@ fn change(
                 || (!password.is_empty() && !valid_password(password))
                 || get("confirm") != password
             {
-                return Ok(invalid());
+                return reject("Vérifiez le nom, le compte, la description et la confirmation du mot de passe.");
             }
             if tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM presets WHERE name=?2 AND id<>?1)",
                 params![id, name],
                 |row| row.get::<_, bool>(0),
             )? {
-                return Ok(plain(
-                    StatusCode::CONFLICT,
-                    "Ce nom de modèle est déjà utilisé\n",
-                ));
+                let mut reply = reject("Ce nom de modèle est déjà utilisé. Choisissez un autre nom.")?;
+                *reply.status_mut() = StatusCode::CONFLICT;
+                return Ok(reply);
             }
             let generated = if password.is_empty() {
                 None
@@ -842,39 +852,37 @@ pub(super) fn pull(path: &Path) -> Result<Reply, ErrorBox> {
 }
 
 fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
-    let (mut name, mut login, mut password, mut confirmation, mut codename) = (None, None, None, None, None);
-    for (field, value) in form_urlencoded::parse(form) {
-        let slot = match field.as_ref() {
-            "system" if value == "debian" => continue,
-            "codename" => &mut codename,
-            "name" => &mut name,
-            "login" => &mut login,
-            "password" => &mut password,
-            "confirm" => &mut confirmation,
-            _ => return Ok(invalid()),
-        };
-        if slot.replace(value).is_some() {
-            return Ok(invalid());
-        }
-    }
-    let (Some(name), Some(login), Some(password), Some(confirmation)) =
-        (name, login, password, confirmation)
-    else {
-        return Ok(invalid());
+    let Some(fields) = fields(form) else {
+        return rejected_create("", "", "trixie", "Le formulaire n’a pas pu être lu. Reprenez votre saisie.");
     };
-    let name = name.trim();
-    let login = login.trim();
-    let codename = codename.as_deref().unwrap_or("trixie");
-    if !valid_profile_name(name)
-        || !debian_fields::SERIES.iter().any(|(series, _)| *series == codename)
-        || !preseed::technical_account(login)
-        || !valid_password(&password)
-        || password != confirmation
+    let get = |key| fields.get(key).map(|value| value.as_ref()).unwrap_or_default();
+    let name = get("name").trim();
+    let login = get("login").trim();
+    let password = get("password");
+    let codename = fields.get("codename").map_or("trixie", |value| value.as_ref());
+    let problem = if fields.keys().any(|key| !matches!(
+        key.as_ref(), "system" | "codename" | "name" | "login" | "password" | "confirm"
+    )) || (fields.contains_key("system") && get("system") != "debian")
     {
-        return Ok(invalid());
+        Some("Le formulaire n’a pas pu être lu. Reprenez votre saisie.")
+    } else if !valid_profile_name(name) {
+        Some("Indiquez un nom de modèle de 100 caractères au plus.")
+    } else if !debian_fields::SERIES.iter().any(|(series, _)| *series == codename) {
+        Some("Choisissez une série Debian de la liste.")
+    } else if !preseed::technical_account(login) {
+        Some("Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.")
+    } else if !valid_password(password) {
+        Some("Le mot de passe doit compter entre 12 et 128 caractères.")
+    } else if password != get("confirm") {
+        Some("Les deux mots de passe sont différents.")
+    } else {
+        None
+    };
+    if let Some(problem) = problem {
+        return rejected_create(name, login, codename, problem);
     }
 
-    let hash = preseed::hash_installation_password(&password)?;
+    let hash = preseed::hash_installation_password(password)?;
     let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -887,10 +895,9 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         params![name, codename, login, hash.as_str()],
     )?;
     if created == 0 {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Ce nom de modèle est déjà utilisé\n",
-        ));
+        let mut reply = rejected_create(name, login, codename, "Ce nom de modèle est déjà utilisé. Choisissez un autre nom.")?;
+        *reply.status_mut() = StatusCode::CONFLICT;
+        return Ok(reply);
     }
     if repository_configured(&tx)? {
         let id = tx.last_insert_rowid();
@@ -904,9 +911,87 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
 }
 
+fn rejected_create(name: &str, login: &str, codename: &str, problem: &str) -> Result<Reply, ErrorBox> {
+    let mut html = correction_notice(&format!("{problem} Ressaisissez aussi le mot de passe et sa confirmation."));
+    let selected = if debian_fields::SERIES.iter().any(|(series, _)| *series == codename) {
+        codename
+    } else {
+        "trixie"
+    };
+    html.push_str(&create_form(
+        &bounded_draft(name, 100),
+        &bounded_draft(login, 32),
+        selected,
+    )?);
+    Ok(unprocessable(page(ConsoleSection::Presets, "Nouveau modèle · Debian", &html)))
+}
+
+fn bounded_draft(value: &str, limit: usize) -> String {
+    value
+        .chars()
+        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
+        .take(limit)
+        .collect()
+}
+
+fn correction_notice(message: &str) -> String {
+    let mut html = String::from(
+        r#"<p class="profile-feedback profile-feedback--error form-refusal" role="alert" tabindex="-1" autofocus>"#,
+    );
+    escape(&mut html, message);
+    html.push_str("</p>");
+    html
+}
+
+fn unprocessable(mut reply: Reply) -> Reply {
+    *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    reply.headers_mut().insert(hyper::header::CACHE_CONTROL, hyper::header::HeaderValue::from_static("no-store"));
+    reply
+}
+
 fn invalid() -> Reply {
     plain(
         StatusCode::UNPROCESSABLE_ENTITY,
         "Vérifiez le compte, le nom du modèle et la confirmation du mot de passe\n",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{html, DatabaseFile};
+
+    const EXISTING: &str = "INSERT INTO presets(id,name,distro,codename,admin_user_login) VALUES(1,'Debian 13','debian','trixie','technique'),(2,'Autre','debian','trixie','technique');";
+
+    fn form(fields: &[(&str, &str)]) -> String {
+        form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish()
+    }
+
+    #[test]
+    fn a_name_already_used_comes_back_in_the_creation_form() {
+        let file = DatabaseFile::new(EXISTING);
+        let mut fields = vec![
+            ("system", "debian"),
+            ("codename", "bookworm"),
+            ("name", "Debian 13"),
+            ("login", "exploitant"),
+            ("password", "phrase-de-demo"),
+            ("confirm", "phrase-de-demo"),
+        ];
+
+        let reply = create(&file.0, form(&fields).as_bytes()).unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        let page = html(reply);
+        assert!(page.contains("Ce nom de modèle est déjà utilisé"));
+        assert!(page.contains(r#"value="Debian 13""#) && page.contains(r#"value="exploitant""#));
+        assert!(page.contains(r#"<option value="bookworm" selected>"#));
+        assert!(!page.contains("phrase-de-demo"));
+
+        fields[5].1 = "autre-phrase-de-demo";
+        let reply = create(&file.0, form(&fields).as_bytes()).unwrap();
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html(reply).contains("Les deux mots de passe sont différents"));
+    }
 }

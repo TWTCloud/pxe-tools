@@ -101,7 +101,17 @@ pub(super) fn live(
         [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let mut html = format!(
-        r#"<div class="panel-stack" data-live-fragment="/admin/inventaire/{id}/suivi" data-live-part="summary"><section class="panel" id="suivi"><h2>Suivi</h2><dl class="device-observation">"#
+        r#"<div class="panel-stack" data-live-fragment="/admin/inventaire/{id}/suivi" data-live-part="summary">"#
+    );
+    super::command_status::banner(
+        db,
+        id,
+        device,
+        account.allows(Permission::JobsRead),
+        &mut html,
+    )?;
+    html.push_str(
+        r#"<section class="panel" id="suivi"><h2>Suivi</h2><dl class="device-observation">"#,
     );
     entry(
         &mut html,
@@ -118,9 +128,16 @@ pub(super) fn live(
         "Adresse observée",
         &value(&device.inventory["discovery_ip"]),
     );
+    let scheduled = crate::install::scheduled(db, id)?;
     let instruction = match next.as_deref() {
         Some("reboot") => "Redémarrage demandé",
         Some("poweroff") => "Arrêt demandé",
+        _ if scheduled.is_some() && device.status == "testing" => {
+            "Installation après le diagnostic"
+        }
+        _ if scheduled.is_some() && device.status == "wiping" => {
+            "Effacement puis installation au prochain démarrage PXE"
+        }
         _ if device.status == "configured" => "Installation au prochain démarrage PXE",
         _ => "Aucune instruction programmée",
     };
@@ -172,6 +189,19 @@ pub(super) fn live(
             html,
             r#"<form method="post" action="/admin/inventaire/{id}/power"><input type="hidden" name="action" value="cancel"><button class="button--quiet">Annuler l’instruction</button></form>"#
         )?;
+    }
+    if let Some(action) = scheduled {
+        html.push_str(r#"<div class="form-actions">"#);
+        if account.allows(Permission::Deploy) {
+            write!(
+                html,
+                r#"<form method="post" action="/actions/{action}/cancel"><button class="button--quiet">Annuler l’installation programmée</button></form>"#
+            )?;
+        }
+        if account.allows(Permission::ActivityRead) {
+            write!(html, r#"<a href="/tasks/{action}">Voir le suivi</a>"#)?;
+        }
+        html.push_str("</div>");
     }
     html.push_str("</section>");
     if !account.allows(Permission::ActivityRead) {
@@ -538,7 +568,7 @@ fn count(data: &Value) -> String {
     }
 }
 
-fn capacity(size: Option<u64>) -> String {
+pub(super) fn capacity(size: Option<u64>) -> String {
     let Some(size) = size else {
         return "—".into();
     };

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{record_plan, schedule_allowed, Device};
+use super::{readiness, record_plan, Device};
 use crate::{
     connect, deployment_model,
     linux_install::{Plan, Source},
@@ -59,7 +59,7 @@ fn selector(entry: &Entry) -> String {
     }
 }
 
-fn identity(entry: &Entry) -> (&str, &str) {
+pub(super) fn identity(entry: &Entry) -> (&str, &str) {
     let system = match &entry.source {
         Source::Ubuntu(_) => "ubuntu",
         Source::Proxmox(_) => "proxmox",
@@ -96,21 +96,24 @@ fn form(
     )?;
     entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
     let disks: Vec<_> = serial_disks(device).collect();
+    let mut blockers = readiness::device(db, id, device, None)?;
     if disks.is_empty() {
-        return Ok(page(
-            ConsoleSection::Devices,
-            &title,
-            &format!(
-                r#"<p>Un média prêt pour cette architecture et un disque avec un numéro de série unique sont nécessaires.</p><nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a><a href="/settings/images">Ouvrir les images PXE</a></nav>"#
-            ),
-        ));
+        blockers.push(readiness::disk(id));
+    }
+    if entries.is_empty() {
+        blockers.push(readiness::image(system));
     }
     let mut html = format!(
-        r#"<nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a></nav>
+        r#"<nav class="page-links"><a href="/admin/inventaire/{id}/deploy">Changer de système</a></nav>"#
+    );
+    readiness::notice(&mut html, &blockers)?;
+    write!(
+        html,
+        r#"
 <form class="panel panel--form form-stack" method="post" action="/admin/inventaire/{id}/install/linux">
 <input type="hidden" name="system" value="{system}">
 <label>Modèle d’installation <select name="preset" data-deploy-preset><option value="">Saisir les paramètres pour cette cible</option>"#
-    );
+    )?;
     let mut models = db.prepare(
         "SELECT id,name,distro,COALESCE(version_full,'') FROM presets WHERE variant=?1 AND distro<>'windows' ORDER BY name,id",
     )?;
@@ -151,7 +154,7 @@ fn form(
     }
     html.push_str("</select></label>");
     super::image_recovery(&mut html, system)?;
-    html.push_str(r#"<label>Disque à partitionner <select name="disk" required><option value="" selected disabled>Choisir</option>"#);
+    html.push_str(r#"<label>Disque cible <select name="disk" data-erase-disk required><option value="" selected disabled>Choisir</option>"#);
     for (path, serial) in disks {
         html.push_str("<option value=\"");
         escape(&mut html, &format!("{path}:{serial}"));
@@ -174,9 +177,13 @@ fn form(
 <label>Adresse e-mail Proxmox VE <input name="proxmox_email" type="email" maxlength="254"></label>"#);
     }
     html.push_str(r#"<label>Mot de passe <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128"></label>
-<label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"></label></fieldset>
-<p><label class="check-label"><input type="checkbox" name="confirm" value="yes" required> Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE UEFI</label></p>
-<button>Programmer l’installation</button></form>"#);
+<label>Confirmer le mot de passe <input name="password_confirm" type="password" autocomplete="new-password"></label></fieldset>"#);
+    super::erasure_consent(&mut html, device, "du disque cible", &super::Draft::default());
+    write!(
+        html,
+        r#"<div class="form-actions"><button class="button--danger"{}>Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#,
+        readiness::disabled(&blockers)
+    )?;
     Ok(page(ConsoleSection::Devices, &title, &html))
 }
 
@@ -277,8 +284,12 @@ pub(in crate::web) fn serve(
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(missing());
     };
-    if !supports(&device) || !schedule_allowed(&tx, id, &device, None)? {
+    if !supports(&device) {
         return Ok(unavailable());
+    }
+    let blockers = readiness::device(&tx, id, &device, None)?;
+    if !blockers.is_empty() {
+        return Ok(readiness::refused(id, &blockers)?);
     }
     let arch = device.arch.as_deref().unwrap_or_default();
     let Some(boot_mac) = device.inventory["boot_mac"]

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -14,6 +15,9 @@ import tempfile
 
 IMAGE_PATHS = {'sources/install.wim', 'sources/install.esd'}
 SHA256 = re.compile(r'[0-9a-f]{64}')
+
+class ImageFormatError(ValueError):
+    """A fixed diagnostic safe for the console."""
 
 
 def fingerprint(path):
@@ -23,7 +27,21 @@ def fingerprint(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def extract(iso, expected, cache):
+def iso_listing(iso):
+    # Microsoft media can expose only a README in ISO 9660. The worker's
+    # temporary filenames have no extension, so 7-Zip needs the type explicitly.
+    command = ['7z', 'l', '-slt', '-ba', '-sccUTF-8']
+    try:
+        return '-tUdf', subprocess.check_output(
+            [*command, '-tUdf', iso], encoding='utf-8', stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        return '-tIso', subprocess.check_output(
+            [*command, '-tIso', iso], encoding='utf-8', stderr=subprocess.DEVNULL,
+        )
+
+
+def extract(iso, expected, cache, *, listing=None):
     if not SHA256.fullmatch(expected):
         raise ValueError('Invalid approved ISO digest')
     record = cache/f'iso-{expected}.json'
@@ -44,23 +62,38 @@ def extract(iso, expected, cache):
     if fingerprint(iso) != expected:
         raise ValueError('ISO differs from the approved digest')
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    listing = subprocess.check_output(['7z', 'l', '-slt', iso], text=True)
-    matches = [
-        line.removeprefix('Path = ') for line in listing.splitlines()
-        if line.startswith('Path = ') and line.removeprefix('Path = ').lower() in IMAGE_PATHS
-    ]
+    archive_type, paths = iso_listing(iso) if listing is None else listing
+    matches = []
+    for block in paths.split('\n\n'):
+        fields = dict(line.split(' = ', 1) for line in block.splitlines() if ' = ' in line)
+        if fields.get('Path', '').lower() in IMAGE_PATHS:
+            matches.append(fields)
     if len(matches) != 1:
-        raise ValueError('Expected exactly one install.wim or install.esd in the ISO')
-    entry = matches[0]
+        raise ImageFormatError("L’ISO doit contenir un seul fichier sources/install.wim ou sources/install.esd.")
+    entry = matches[0]['Path']
+    raw_size = matches[0].get('Size', '')
+    if not raw_size.isascii() or not raw_size.isdecimal() or int(raw_size) <= 0:
+        raise ImageFormatError("La taille de l’image d’installation contenue dans l’ISO est invalide.")
+    install_size = int(raw_size)
+    available = shutil.disk_usage(cache).free
+    if install_size > available:
+        required_gib = f"{install_size / 1024**3:.2f}".replace(".", ",")
+        available_gib = f"{available / 1024**3:.2f}".replace(".", ",")
+        raise ImageFormatError(
+            f"Espace insuffisant pour extraire l’image Windows. "
+            f"{required_gib} Gio nécessaires, {available_gib} Gio disponibles dans le stockage PXE."
+        )
     name = Path(entry).name.lower()
     with tempfile.TemporaryDirectory(prefix='.import-', dir=cache) as staging:
         staged = Path(staging)/name
         with staged.open('xb') as destination:
-            subprocess.run(['7z', 'x', '-so', iso, entry], stdout=destination, check=True)
+            subprocess.run(
+                ['7z', 'x', '-so', '-spd', archive_type, iso, entry], stdout=destination, check=True,
+            )
         size = staged.stat().st_size
         with staged.open('rb') as stream:
-            if stream.read(8) != b'MSWIM\0\0\0':
-                raise ValueError('The extracted installation image is not a WIM or ESD file')
+            if size != install_size or stream.read(8) != b'MSWIM\0\0\0':
+                raise ImageFormatError("Le fichier extrait de l’ISO n’est pas une image WIM ou ESD valide.")
         digest = fingerprint(staged)
         final = cache/digest/name
         final.parent.mkdir(mode=0o700, exist_ok=True)

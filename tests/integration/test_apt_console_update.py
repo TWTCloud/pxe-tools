@@ -194,6 +194,83 @@ with closing(sqlite3.connect(lifecycle().database(), timeout=5)) as db:
     dropin.mkdir()
     (dropin / 'fixture.conf').write_text(f'[Service]\nExecStart=\nExecStart=/usr/bin/python3 {launcher}\n')
     command('systemctl', 'daemon-reload')
+    return source
+
+
+def welcome_install(current):
+    """Upgrade from the signed fixture through the real worker, before any account exists."""
+    target = current + '+welcome-test1'
+    config = Path('/etc/pxe-tools/db.conf')
+    assert Path('/.dockerenv').is_file() and not config.exists()
+    source = signed_fixture(current, target)
+    updater = Path(UPDATER)
+    text = updater.read_text()
+    original = 'source = SOURCE if official_source() else LEGACY_SOURCE if legacy_source() else None'
+    assert text.count(original) == 1
+    updater.write_text(text.replace(original, f'source = Path({str(source)!r})'))
+
+    def page(path, form=None, **options):
+        return request(path, form, authenticate=False, **options)
+
+    def wait_welcome(marker):
+        limit = time.monotonic() + 180
+        while time.monotonic() < limit:
+            try:
+                status, body = page('/init/update-status')
+                if status == 200 and marker in body:
+                    return body
+                assert 'La mise à jour n’a pas abouti'.encode() not in body, body
+            except OSError:
+                pass  # The packaged web service restarts during APT.
+            time.sleep(.5)
+        raise AssertionError(f'No startup update state for {marker!r}')
+
+    console = ['systemctl', 'show', '-p', 'MainPID', '--value', 'pxe-tools-pxe-http.service']
+    pid = command(*console, capture_output=True, text=True).stdout
+    assert pid.strip().isdigit() and pid.strip() != '0'
+    command('systemctl', 'stop', 'pxe-tools-worker.service')
+    assert page('/init/welcome')[0] == 200
+    offer = wait_welcome(b'data-startup-install')
+    assert target.encode() in offer and b'action="/init/update-install"' in offer
+    setup_code = Path('/run/pxe-tools-rust-guided/setup-code').read_text().strip()
+    apply = '/init/update-install'
+    valid = {'version': target, 'code': setup_code}
+    assert page(apply)[0] == 405
+    assert page(apply, valid, origin='https://outside.example')[0] == 403
+    assert page(apply, {'version': target})[0] == 403
+    assert page(apply, {**valid, 'code': 'invalid'})[0] == 403
+    assert page(apply, {**valid, 'version': target + '99'})[0] == 409
+    assert not config.exists()
+    assert page(apply, valid)[0] == 303
+    assert page(apply, valid)[0] == 409
+    status, progress = page('/init/update-status')
+    assert status == 202 and b'data-startup-installing' in progress
+    auth = {'code': setup_code, 'username': 'would-be-admin', 'password': 'fixture-only-password',
+            'password_confirm': 'fixture-only-password'}
+    assert page('/init/admin', auth)[0] == 409
+    db_path = json.loads(config.read_text())['path']
+    with sqlite3.connect(db_path) as db:
+        state = json.loads(db.execute("SELECT value FROM settings WHERE key='apt_console_update'").fetchone()[0])
+        assert state['phase'] == 'install_queued' and state['initial_setup'] is True
+        assert state['candidates'] == {'pxe-tools': target}
+        assert db.execute('SELECT COUNT(*) FROM users').fetchone() == (0,)
+    tls = Path('/var/lib/pxe-tools-native/tls/cert.pem')
+    certificate = sha256(tls.read_bytes()).digest()
+    command('systemctl', 'start', 'pxe-tools-worker.service')
+    completed = wait_welcome(b'data-startup-installed')
+    assert target.encode() in completed and b'Commencer' in completed
+    assert command(*console, capture_output=True, text=True).stdout != pid
+    assert sha256(tls.read_bytes()).digest() == certificate
+    assert command('dpkg-query', '-W', '-f=${Version}', 'pxe-tools',
+                   capture_output=True, text=True).stdout == target
+    assert subprocess.run(['dpkg-query', '-W', 'pxe-tools-ansible'],
+                          capture_output=True, check=False).returncode != 0
+    status, code_page = page('/init/code')
+    assert status == 200 and b'name="code"' in code_page
+    with sqlite3.connect(db_path) as db:
+        assert db.execute('SELECT COUNT(*) FROM users').fetchone() == (0,)
+        assert db.execute("SELECT value FROM settings WHERE key='pxe_enabled'").fetchone() == ('off',)
+    print('The authorized welcome click upgraded the signed core package through systemd before the first account.')
 
 
 def main():
@@ -211,7 +288,7 @@ def main():
     assert page.count(b'<details class="profile-menu">') == 1
     assert b'data-notifications="/admin/notifications"' in page
     assert b'data-check-updates' in page and b'data-update-notice' not in page
-    assert b'<span class="profile-name">setup-fixture</span>' in page
+    assert b'<span class="profile-name" title="setup-fixture">setup-fixture</span>' in page
     assert b'href="/admin/profile/tokens"' in page and b'action="/logout"' in page
     assert request(ROUTE + '/status', authenticate=False)[0] == 401
     assert request(ROUTE, {'action': 'auto'}, origin='https://example.invalid')[0] == 403
@@ -220,6 +297,9 @@ def main():
 
     command('systemctl', 'stop', 'pxe-tools-worker.service')
     try:
+        command('systemctl', 'stop', 'pxe-tools-apt-update.service')
+        with sqlite3.connect(db_path) as db:
+            db.execute("DELETE FROM settings WHERE key='apt_console_update'")
         assert request(ROUTE, {'action': 'auto-disable'}, authenticate=False)[0] == 401
         assert request(ROUTE, {'action': 'auto-disable'}, origin='https://example.invalid')[0] == 403
         assert request(ROUTE, {'action': 'auto-disable'})[0] == 303
@@ -288,7 +368,22 @@ def main():
     query = subprocess.run(['dpkg-query', '-W', '-f=${db:Status-Status}', 'hello'],
                            capture_output=True, text=True)
     assert query.stdout != 'installed'
-    assert request(ROUTE, {'action': 'check'})[0] == 303
+    probe = subprocess.run(
+        ['runuser', '-u', 'www-data', '--', '/usr/bin/python3', '-B', '-c', """
+import runpy
+import sys
+from pathlib import Path
+probe = runpy.run_path(sys.argv[1])['probe_available']
+probe.__globals__.update(SOURCE=Path(sys.argv[2]), official_source=lambda: True)
+probe()
+""", UPDATER, WORK/'fixture.list'], capture_output=True, text=True,
+    )
+    assert probe.returncode == 0, probe.stderr
+    assert json.loads(probe.stdout) == {'installed': current, 'candidate': target}
+    command('systemctl', 'stop', 'pxe-tools-worker.service')
+    with sqlite3.connect(db_path) as db:
+        db.execute("DELETE FROM settings WHERE key='apt_console_update'")
+    command('systemctl', 'start', 'pxe-tools-worker.service')
     wait_for('available')
     code, page = request(ROUTE)
     assert code == 200 and target.encode() in page and b'Installer la mise' in page
@@ -412,4 +507,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[2:] == ['--welcome']:
+        welcome_install(sys.argv[1])
+    else:
+        main()

@@ -3,6 +3,7 @@
 """Exercise the Windows and Linux installer menus in an isolated network namespace."""
 import base64
 from ctypes import CDLL, c_char_p
+import gzip
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import ssl
 import subprocess
@@ -21,6 +23,8 @@ import tomllib
 from urllib.parse import urlencode
 from xml.etree import ElementTree
 from zipfile import ZipFile
+
+from fixtures.git_https import git_server, prepare_repositories
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -193,8 +197,9 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
-        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/presets/new/windows"'),
-        'proxmox': (b'<form method="post" action="/settings/images/proxmox"', b'href="https://www.proxmox.com/"'),
+        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/settings/images"'),
+        'proxmox': (b'<form method="post" action="/settings/images/proxmox"',
+                    b'href="https://download.proxmox.com/iso/"'),
         'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
     }.items():
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
@@ -223,9 +228,12 @@ def check_catalog_selection(database, tls, auth, form_headers):
         assert db.execute("""SELECT distro,version_full,arch FROM os_images WHERE status='pending'
                              AND version_full IN ('13.99','45') ORDER BY distro,arch""").fetchall() == choices
     page = request(catalogue, tls=tls, headers=auth)[2]
-    assert 'Ajoutée'.encode() in page
+    for version, count in (('13.99', 2), ('45', 1)):
+        row = re.search(rb'<tr><th scope="row" class="catalog-version">'
+                        + re.escape(version.encode()) + rb'(?: |<).*?</tr>', page, re.S)
+        assert row and row[0].count('En attente'.encode()) == count
     for identifier in ids:
-        assert f'type="checkbox" name="image" value="{identifier}"'.encode() not in page
+        assert f'type="checkbox" form="catalog-selection" name="image" value="{identifier}"'.encode() not in page
 
 
 def check_model_systems(database, tls, auth, form_headers):
@@ -587,27 +595,123 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     print('Ubuntu Autoinstall and RPM Kickstart console actions, private seeds and first-boot callbacks verified.')
 
 
-def check_proxmox(root, public, database, tls, auth, headers):
+def check_proxmox_catalogue(binary, root, database, env):
+    fixture = root/'proxmox-catalogue'
+    fixture.mkdir()
+    for tool in ('curl', 'gpgv'):
+        shutil.copyfile(ROOT/'tests/integration/fixtures/proxmox_catalog_tool.py', fixture/tool)
+        (fixture/tool).chmod(0o755)
+    key = ROOT/'docker/pxe-tools/keyrings/pxe-proxmox-release.gpg'
+    shutil.copyfile(key, fixture/key.name)
+    db_path, config = fixture/'catalogue.sqlite', fixture/'catalogue.json'
+    config.write_text(json.dumps({'driver': 'sqlite', 'path': str(db_path)}))
+    with sqlite3.connect(db_path) as db:
+        db.executescript((ROOT/'app/db/schema.sqlite.sql').read_text())
+
+    def refresh(rows, valid=True):
+        digest_index = ''.join(f'{digest * 64}  {name}\n' for digest, name in rows)
+        (fixture/'SHA256SUMS').write_text(digest_index)
+        (fixture/'SHA256SUMS.asc').write_text(sha256(digest_index.encode()).hexdigest() if valid else 'invalid')
+        fixture_env = {**env, 'PATH': f"{fixture}:{env['PATH']}",
+                       'PXE_TEST_PROXMOX_CATALOG': str(fixture), 'TMPDIR': str(fixture)}
+        assert subprocess.check_output(
+            [fixture/'curl', 'https://download.proxmox.com/iso/SHA256SUMS'],
+            env=fixture_env, timeout=5).decode() == digest_index
+        signature = subprocess.run(
+            [fixture/'gpgv', '--homedir', fixture, '--keyring', fixture/key.name,
+             fixture/'SHA256SUMS.asc', fixture/'SHA256SUMS'], env=fixture_env, timeout=5)
+        assert signature.returncode == (0 if valid else 1)
+        subprocess.run([binary, '--refresh-catalog', config], check=True, timeout=30, env=fixture_env)
+        with sqlite3.connect(db_path) as db:
+            data, = db.execute("SELECT value FROM settings WHERE key='proxmox_iso_catalog'").fetchone()
+        return data, json.loads(data)
+
+    available = [('a', 'proxmox-ve_9.2-1-arm64.iso'), ('c', 'proxmox-ve_9.3-1.iso'),
+                 ('d', 'proxmox-ve_9.3-1-arm64.iso'), ('9', 'proxmox-ve_9.1-1.iso')]
+    other = [('b', 'proxmox-backup-server_4.2-1.iso')]
+    _, first = refresh(available + other + [('e', 'proxmox-ve_9.10-1.iso')])
+    assert [image['version'] for image in first['images']] == ['9.10-1', '9.3-1', '9.3-1', '9.2-1'], first
+    _, untrusted = refresh(other, valid=False)
+    assert untrusted['unavailable'] and untrusted['images'] == first['images']
+    _, ambiguous = refresh(available + [('f', 'proxmox-ve_9.3-1.iso')])
+    assert ambiguous['unavailable'] and ambiguous['images'] == first['images']
+    _, empty = refresh(other)
+    assert empty['checked'] and not empty['unavailable'] and empty['images'] == []
+    data, refreshed = refresh(available + other)
+    assert [image['version'] for image in refreshed['images']] == ['9.3-1', '9.3-1', '9.2-1']
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO settings(key,value) VALUES('proxmox_iso_catalog',?)", (data,))
+    print('Proxmox signed catalogue refresh, numeric sorting, removal and cache preservation verified with fixtures.')
+
+
+def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     pin = sha256(ssl.PEM_cert_to_DER_cert((root/'cert.pem').read_text())).hexdigest()
     address = f'{SERVER}:{HTTPS}'
     media = public/'netboot/proxmox/9.2-1/amd64'
     (media/'.managed-answer').write_text(json.dumps({'authority': address, 'pin': pin}))
-    assert b'/settings/images/proxmox' in request('/settings/images/add', tls=tls, headers=auth)[2]
-    status, job, _ = request('/settings/images/proxmox', tls=tls, form={'arch':'arm64'}, headers=headers)
+    endpoint = '/settings/images/proxmox'
+    page = request('/settings/images/add', tls=tls, headers=auth)[2]
+    page = page.split(b'<section id="catalog-panel-proxmox"', 1)[1].split(b'</section>', 1)[0]
+    assert endpoint.encode() in page
+    options = page.split(b'<select name="image" required>', 1)[1].split(b'</select>', 1)[0]
+    assert options.index(b'value="9.3-1/amd64"') < options.index(b'value="9.2-1/arm64"')
+    assert b'value="9.2-1/amd64"' not in options and b'9.10-1' not in options
+    for unavailable in ('9.1-1/amd64', '9.10-1/amd64', '9.2-1/amd64'):
+        assert request(endpoint, tls=tls, form={'image': unavailable}, headers=headers)[0] == 409
+    assert request(endpoint, tls=tls, form=[('image','9.3-1/amd64'), ('image','9.2-1/arm64')],
+                   headers=headers)[0] == 422
+    assert request(MEDIA, tls=tls, headers=headers, form={
+        'kind': 'proxmox', 'source': 'amd64', 'profile': f'{address}:{pin}', 'sha256': 'c' * 64,
+    })[0] == 422
+    status, job, _ = request(endpoint, tls=tls, form={'arch':'arm64'}, headers=headers)
     assert status == 303 and job.startswith('/jobs/')
     with sqlite3.connect(database) as db:
         row = db.execute('SELECT value FROM settings WHERE key=?',
                          ('media_import_request_'+job.rsplit('/', 1)[1],)).fetchone()
         queued = json.loads(row[0])
         assert queued['source'] == 'arm64' and queued['profile'] == f'{address}:{pin}'
+        assert queued['proxmox_version'] == '9.2-1'
+
+    status, location, _ = request(endpoint, tls=tls, form={'image':'9.3-1/amd64'}, headers=headers)
+    assert status == 303 and location.startswith('/jobs/')
+    job = location.rsplit('/',1)[1]
+    with sqlite3.connect(database) as db:
+        saved, = db.execute('SELECT value FROM settings WHERE key=?', ('media_import_request_'+job,)).fetchone()
+    queued = json.loads(saved)
+    assert queued['source'] == 'amd64' and queued['proxmox_version'] == '9.3-1'
+    assert queued['sha256'] == 'c' * 64
+    fixture = root/'proxmox-scripts'
+    fixture.mkdir()
+    shutil.copyfile(ROOT/'tests/integration/fixtures/proxmox_media_worker.py', fixture/'prepare-pxe-media.py')
+    subprocess.run([binary, '--run-media-import', database, job, fixture], check=True, timeout=30, env={
+        **env, 'PXE_TEST_PROXMOX_SCRIPTS': str(ROOT/'docker/worker/scripts'),
+        'PXE_TEST_PROXMOX_DB': str(database), 'PXE_TEST_PROXMOX_JOB': job,
+    })
+    progress = [(int(percent), message) for percent, message in (
+        line.split(' ', 1) for line in (root/'proxmox-progress').read_text().splitlines())]
+    assert progress == [
+        *((percent, 'Téléchargement de l’ISO Proxmox VE') for percent in (15, 35, 55, 80)),
+        (85, 'Vérification de l’empreinte SHA-256 de l’ISO'),
+        (88, 'Téléchargement et vérification de l’assistant Proxmox VE'),
+        (90, 'Préparation de l’ISO et des fichiers de démarrage PXE'),
+        (95, 'Enregistrement du média dans le stockage PXE'),
+    ]
+    assert 'Proxmox VE 9.3-1 amd64 prêt'.encode() in request(location, tls=tls, headers=auth)[2]
+    prepared = public/'netboot/proxmox/9.3-1/amd64'
+    assert (prepared/'source.iso').read_bytes() == b'fixture Proxmox 9.3-1'
+    assert json.loads((prepared/'.managed-answer').read_text()) == {
+        'authority': address, 'pin': pin, 'source_sha256': 'c' * 64,
+    }
+    with sqlite3.connect(database) as db:
         mac = '02:00:00:00:73:01'
         inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT,
                      'inventory': {'boot_mode': 'UEFI'}, 'disks': [{'name': 'vda', 'serial': 'PVE-PXE'}]}
         device = db.execute("""INSERT INTO machines(mac,status,boot_arch,inventory_json)
                                VALUES (?,'discovered','amd64',?) RETURNING id""", (mac,json.dumps(inventory))).fetchone()[0]
     route = f'/admin/inventaire/{device}/install/linux'
-    assert b'Proxmox VE 9.2-1' in request(route, tls=tls, headers=auth)[2]
-    form = {'image': 'proxmox-9.2-1', 'disk': '/dev/vda:PVE-PXE', 'hostname': 'pve01.example.test',
+    page = request(route, tls=tls, headers=auth)[2]
+    assert b'Proxmox VE 9.2-1' in page and b'Proxmox VE 9.3-1' in page
+    form = {'image': 'proxmox-9.3-1', 'disk': '/dev/vda:PVE-PXE', 'hostname': 'pve01.example.test',
             'login': '', 'proxmox_email': 'admin@example.test', 'password': 'fixture-proxmox-password',
             'password_confirm': 'fixture-proxmox-password', 'confirm': 'yes'}
     assert request(route, tls=tls, form={**form, 'disk': '/dev/vda:WRONG'}, headers=headers)[0] == 409
@@ -627,7 +731,7 @@ def check_proxmox(root, public, database, tls, auth, headers):
     assert request(selected, **public_request)[0] == 200
     boot_config = request(base+'grub.cfg', **public_request)[2]
     assert b'proxmox-start-auto-installer' in boot_config
-    assert b'newc:/proxmox.iso:' in boot_config
+    assert b'/netboot/proxmox/9.3-1/amd64/source.iso' in boot_config
     assert request(answer, json_body=identity, **public_request)[0] == 404
     assert request(answer, json_body={'network_interfaces':[]}, **secure)[0] == 404
     assert request(answer, json_body=identity, **{**secure,'source':OTHER_CLIENT})[0] == 404
@@ -649,7 +753,7 @@ def check_proxmox(root, public, database, tls, auth, headers):
     assert request(answer, json_body=identity, **secure)[0] == 404
     checkpoint = '/api/internal/checkpoint?'+urlencode({'mac': mac,'code':'os_first_boot','ack':'1'})
     assert request(checkpoint, form={}, headers={'Authorization':'Bearer '+token}, **public_request)[2] == b'accepted\n'
-    print('Proxmox PXE answer, pinned TLS, disk selection, webhook and first-boot receipt verified.')
+    print('Proxmox VE 9.3-1 selection, transfer and preparation progress, PXE answer, disk selection and callbacks verified with a fixture.')
 
 
 def create_iso(path, tree, files):
@@ -803,7 +907,7 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
         job = location.rsplit('/', 1)[1]
         if kind == 'windows-iso':
             page = request(location, tls=tls, headers=auth)[2]
-            assert b'<progress' in page
+            assert b'Journal de la pr' in page and 'Tâche ajoutée à la file'.encode() in page
             assert request(location+'/status', tls=tls, headers=auth)[0] == 200
         if source.startswith('https://'):
             with sqlite3.connect(database) as db:
@@ -812,12 +916,13 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
         subprocess.run([binary, '--run-media-import', database, job, ROOT/'docker/worker/scripts'],
                        check=True, env=env)
         with sqlite3.connect(database) as db:
-            state, message, progress = db.execute(
-                'SELECT status,message,progress_percent FROM init_jobs WHERE id=?', (job,)).fetchone()
+            state, message, progress, log = db.execute(
+                'SELECT status,message,progress_percent,log FROM init_jobs WHERE id=?', (job,)).fetchone()
             assert state == expected, (state, message)
             if expected_progress is not None:
                 assert progress == expected_progress
-            assert 'opaque-proof' not in message
+            assert 'opaque-proof' not in message and 'opaque-proof' not in log
+            assert ('Terminé' if state == 'success' else 'Échec') in log and message in log
         return message
 
     assert request(MEDIA, tls=tls)[0] == 401
@@ -880,6 +985,8 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
             thread.join()
     iso = create_iso(inbox/'windows.iso', root/'windows-tree', {'sources/install.wim': image})
     assert 'SHA-256' in submit('windows-iso', 'windows.iso', 'a'*64, expected='failed', expected_progress=85)
+    malformed = create_iso(inbox/'windows-no-install.iso', root/'windows-no-install-tree', {'sources/boot.wim': image})
+    assert 'sources/install.wim' in submit('windows-iso', 'windows-no-install.iso', malformed, expected='failed', expected_progress=90)
     assert digest in submit('windows-iso', 'windows.iso', iso)
     assert digest in submit('windows-iso', 'missing.iso', iso)
     binaries = {name: name.encode() for name in ('wimboot','BCD','boot.sdi','boot.wim')}
@@ -942,7 +1049,8 @@ def verify_access(secure, private, admin, database):
     assert request('/admin/', **secure, headers=observer)[:2] == (302, '/admin/inventaire')
     visible = request('/admin/inventaire', **secure, headers=observer)
     assert visible[0] == 200 and personal.encode() in visible[2] and users.encode() not in visible[2]
-    assert b'class="profile-name">observer<' in visible[2] and b'action="/logout"' in visible[2]
+    assert re.search(rb'<span class="profile-name"[^>]*>observer</span>', visible[2])
+    assert b'action="/logout"' in visible[2]
     assert request(profile, **secure)[0] == 401
     identity = request(profile, **secure, headers=observer)
     assert identity[0] == 200 and b'<h1>Mon profil</h1>' in identity[2] and b'name="current"' in identity[2]
@@ -1150,6 +1258,183 @@ def verify_authentik_access(binary, config, secure, origin, env):
     print('Verified trusted SSO transition from legacy access to explicit administrator and viewer accounts.')
 
 
+def verify_git_options(root, secure, admin, database):
+    endpoint = '/init/options'
+    prepare_repositories(root)
+
+    def api(action, repo, identifier=None, **options):
+        form = {'git_probe_action': action, 'repo_url': repo, **options}
+        if identifier is not None:
+            form['git_probe'] = identifier
+        code, _, body = request(endpoint, **secure, headers=admin, form=form)
+        return code, json.loads(body)
+
+    git_env = {**os.environ, 'PXE_DB_PATH': str(database), 'PYTHONPATH': str(ROOT/'app'),
+               'GIT_SSL_CAINFO': str(root/'cert.pem'), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
+               'NO_PROXY': LAN, 'no_proxy': LAN}
+
+    def run_worker(**overrides):
+        subprocess.run([sys.executable, '-B', '-c', 'from worker import process_wizard_git_probe; process_wizard_git_probe()'],
+                       env={**git_env, **overrides}, check=True, timeout=25)
+
+    def check(repo, **options):
+        code, started = api('check', repo, **options)
+        assert code == 200 and started['state'] == 'pending'
+        run_worker()
+        code, result = api('status', repo, started['id'])
+        assert code == 200 and result['state'] == 'ready', (code, result)
+        return result
+
+    def submit(form):
+        return request(endpoint, **secure, headers=admin, form=form)[:2]
+
+    with git_server(root, LAN, root/'cert.pem', root/'key.pem') as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f'https://{LAN}:{server.server_port}'
+            repository = base+'/branches.git'
+            form = {'git_probe_action': 'check', 'repo_url': repository}
+            assert request(endpoint, **secure, form=form)[0] == 403
+            assert request(endpoint, **secure, headers={**admin, 'Origin': 'https://other.invalid'}, form=form)[0] == 403
+            anonymous = {'Origin': admin['Origin'], 'Content-Type': 'application/x-www-form-urlencoded'}
+            assert request(endpoint, **secure, headers=anonymous, form=form)[0] == 401
+            assert api('check', repository.replace('https://', 'http://'))[0] == 422
+            status, pending = api('check', repository)
+            assert status == 200 and pending['state'] == 'pending' and not pending['branches']
+            git_http = subprocess.run(['git', 'ls-remote', '--symref', '--', repository, 'HEAD', 'refs/heads/*'],
+                                      env=git_env, capture_output=True, timeout=10)
+            assert git_http.returncode == 0, git_http.stderr.decode(errors='replace')
+            run_worker()
+            status, result = api('status', repository, pending['id'])
+            assert status == 200 and result['state'] == 'ready', (status, result.get('state'), result.get('message'))
+            assert result['branches'] == ['release/next', 'stable'] and result['default_branch'] == 'stable'
+            assert result['inspected_branch'] == 'stable' and result['profile_state'] == 'found'
+            assert result['profiles'] == [{'name': 'Debian du banc', 'path': '.pxe-tools/repository.json'}]
+            choices = {'git': 'on', 'repo_url': repository, 'git_probe': result['id']}
+            assert submit({**choices, 'repo_branch': 'release/next'})[0] == 422
+            assert submit({**choices, 'repo_profile': 'pxe/special.json'})[0] == 422
+            assert submit({**choices, 'git_whole_repository': 'on'})[0] == 422
+            assert submit(choices) == (303, '/init/done')
+            with sqlite3.connect(database) as db:
+                draft = db.execute("SELECT value FROM settings WHERE key='rust_wizard_options'").fetchone()[0]
+            assert (json.loads(draft)['branch'], json.loads(draft)['profile']) == ('stable', '.pxe-tools/repository.json')
+
+            advanced = check(repository, repo_branch='release/next')
+            assert advanced['inspected_branch'] == 'release/next' and advanced['profile_state'] == 'found'
+            assert [profile['name'] for profile in advanced['profiles']] == ['Debian du banc', 'Recette suivante']
+            selection = {**choices, 'git_probe': advanced['id'], 'repo_branch': 'release/next'}
+            assert submit(selection)[0] == 422
+            assert submit({**selection, 'repo_profile': 'pxe-profile.json'}) == (303, '/init/done')
+            page = request(endpoint, **secure, headers=admin)[2]
+            assert b'<option value="release/next" selected>release/next</option>' in page
+            assert b'<option value="pxe-profile.json" selected>Recette suivante</option>' in page
+            assert b'<details id="wizard-git-private">' in page
+            assert b'id="wizard-git-use-ssh"' in page and b'docs/git-private-access.md' in page
+            print('Onboarding Git rendered fixture:', base64.b64encode(gzip.compress(page)).decode())
+
+            explicit = check(repository, git_profile_path='pxe/special.json')
+            assert explicit['profiles'] == [{'name': 'Profil spécial', 'path': 'pxe/special.json'}]
+            explicit_choices = {**choices, 'git_probe': explicit['id'], 'git_profile_path': 'pxe/special.json'}
+            assert submit({**explicit_choices, 'git_profile_path': 'pxe-profile.json'})[0] == 422
+            assert submit(explicit_choices) == (303, '/init/done')
+
+            legacy = base + '/legacy.git'
+            missing = check(legacy)
+            legacy_choices = {'git': 'on', 'repo_url': legacy, 'git_probe': missing['id']}
+            assert missing['profile_state'] == 'missing' and missing['whole_allowed']
+            assert submit(legacy_choices)[0] == 422
+            assert submit({**legacy_choices, 'git_whole_repository': 'on'}) == (303, '/init/done')
+            with sqlite3.connect(database) as db:
+                db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ansible_approved_sources','on')")
+            try:
+                assert not api('status', legacy, missing['id'])[1]['whole_allowed']
+                assert submit({**legacy_choices, 'git_whole_repository': 'on'})[0] == 422
+            finally:
+                with sqlite3.connect(database) as db:
+                    db.execute("DELETE FROM settings WHERE key='ansible_approved_sources'")
+
+            invalid = base + '/invalid.git'
+            malformed = check(invalid)
+            assert malformed['profile_state'] == 'invalid' and malformed['profiles'] == []
+            assert submit({'git': 'on', 'repo_url': invalid, 'git_probe': malformed['id'], 'git_whole_repository': 'on'})[0] == 422
+            empty_repo = base+'/empty.git'
+            _, new = api('check', empty_repo)
+            assert api('status', invalid, malformed['id'])[0] == 409
+            assert submit(choices)[0] == 422
+            run_worker()
+            _, result = api('status', empty_repo, new['id'])
+            assert result['state'] == 'ready' and result['branches'] == []
+            _, pending = api('check', repository)
+            run_worker(PATH=str(root/'no-git'))
+            assert api('status', repository, pending['id'])[1]['state'] == 'git_unavailable'
+            inaccessible = base + '/inaccessible.git'
+            _, pending = api('check', inaccessible)
+            run_worker()
+            _, failure = api('status', inaccessible, pending['id'])
+            assert failure['state'] == 'failed' and 'Vérifiez son adresse' in failure['message']
+            refresh = {'git': 'on', 'repo_url': inaccessible, 'git_lookup': 'refresh'}
+            status, _, page = request(endpoint, **secure, headers=admin, form=refresh)
+            assert status == 200 and b'<details id="wizard-git-private" open>' in page
+            assert b'Add deploy key' in page and b'V\xc3\xa9rifiez son adresse' in page
+            ssh_repo = 'git@example.invalid:repo.git'
+            _, pending = api('check', ssh_repo)
+            run_worker(PXE_GIT_SSH_KEY=str(root/'missing-key'))
+            assert api('status', ssh_repo, pending['id'])[1]['state'] == 'ssh_unavailable'
+        finally:
+            server.shutdown()
+            thread.join()
+    print('Verified Git branches and profiles over TLS, explicit legacy fallback, missing access, and stale requests.')
+
+
+def check_startup_update(binary, root, tls, env):
+    runtime = root/'startup-update'
+    runtime.mkdir()
+    config = runtime/'db.conf'
+    (runtime/'docker-update.py').write_text(
+        'import json, sys\n'
+        'assert sys.argv[1:] == ["0.1.0~beta55"]\n'
+        'print(json.dumps({"installed":"v0.1.0-beta55", "candidate":"v0.1.0-beta57"}))\n')
+    service_env = {**env, 'PXE_SETUP_IN_CONTAINER': '1', 'PXE_DOCKER_IMAGE_VERSION': '0.1.0~beta55',
+                   'BOOTSTRAP_SCRIPTS_DIR': str(runtime)}
+    secure = {'host': LAN, 'source': LAN_CLIENT, 'tls': tls}
+    endpoint = '/init/update-status'
+    with subprocess.Popen([binary, '--serve-guided', config], env=service_env) as service:
+        try:
+            for _ in range(60):
+                try:
+                    assert 'Bienvenue dans PXE Tools'.encode() in request('/init/welcome', **secure)[2]
+                    break
+                except OSError:
+                    time.sleep(.2)
+            else:
+                raise AssertionError('The Docker welcome page did not start')
+            for _ in range(60):
+                try:
+                    status, _, page = request(endpoint, **secure)
+                    if status == 200 and b'ghcr.io/twtcloud/pxe-tools:v0.1.0-beta57' in page:
+                        break
+                except OSError:
+                    pass
+                time.sleep(.2)
+            else:
+                raise AssertionError('The Docker startup update notice did not appear')
+            status, _, page = request('/init/welcome', **secure)
+            assert status == 200 and b'v0.1.0-beta57' in page
+            assert b'docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools' in page
+            assert b'Passer' in page and b'name="code"' not in page
+            assert b'/init/update-install' not in page
+            status, _, page = request('/init/code', **secure)
+            assert status == 200 and b'name="code"' in page and b'v0.1.0-beta57' not in page
+            assert request(endpoint, host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            assert request(endpoint, host=LAN, source=LAN_CLIENT)[0] == 404
+            assert request(endpoint, **secure, form={'action': 'install'})[0] == 405
+            assert not config.exists()
+        finally:
+            service.terminate()
+    print('Verified the Docker update proposal on first launch, before database or account creation.')
+
+
 def check_lan(binary, root, tls, env):
     runtime = root/'lan'
     runtime.mkdir(mode=0o700)
@@ -1178,6 +1463,18 @@ def check_lan(binary, root, tls, env):
             assert request('/', **private, headers={'Host': 'other.invalid'})[:2] == (302, origin+'/admin/')
             assert request('/admin/', **secure)[:2] == (302, '/init/welcome')
             assert request('/init/welcome', host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            onboarding_paths = (
+                '/init/network', '/init/options', '/init/images', '/init/done', '/init/complete',
+                '/init/network?from=settings',
+            )
+            stale = {'Cookie': '__Host-pxe-session=' + '0'*32}
+            for path in onboarding_paths:
+                assert request(path, **secure)[:2] == (302, '/init/welcome')
+                assert request(path, **secure, headers=stale)[:2] == (302, '/init/welcome')
+            assert request('/init/network', **secure, method='HEAD')[:2] == (302, '/init/welcome')
+            assert request('/init/network', host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
+            assert request('/init/network', **private)[0] == 404
+            assert request('/admin/inventaire', **secure)[0] == 401
 
             def wizard_page(path, phase, *, headers=None, form=None, expected=200):
                 status, content_type, document = request(
@@ -1185,7 +1482,8 @@ def check_lan(binary, root, tls, env):
                 assert status == expected and content_type.startswith('text/html'), (path, status)
                 assert b'class="wizard-main"' in document
                 if phase:
-                    assert b'aria-current="step">' + phase.encode() + b'</li>' in document
+                    current = document.split(b'aria-current="step">', 1)[1].split(b'</li>', 1)[0]
+                    assert b'<span>' + phase.encode() + b'</span>' in current
                 link = re.search(rb'<link rel="stylesheet" href="([^"]+)">', document)
                 assert link and link[1].startswith(b'/console-assets/style.css')
                 return link[1].decode(), document
@@ -1201,7 +1499,8 @@ def check_lan(binary, root, tls, env):
                 assert f"script-src 'sha256-{digest}'" in policy.split('; ')
 
             css_path, welcome = wizard_page('/init/welcome', None)
-            assert b'id="setup-command"' not in welcome and b'id="setup-continue"' in welcome
+            assert 'Bienvenue dans PXE Tools'.encode() in welcome
+            assert b'href="/init/code" data-setup-next' in welcome and b'name="code"' not in welcome
             assert request('/init/db', **secure)[:2] == (302, '/init/admin')
             assert request('/init/admin', **secure)[:2] == (302, '/init/code')
             check_setup_command('/init/code', 'Code')
@@ -1225,17 +1524,43 @@ def check_lan(binary, root, tls, env):
             assert b'Code de configuration invalide' in invalid_code and b'b'*48 not in invalid_code
             assert request('/init/admin', **secure, form={'code':'a'*48},
                            headers={**headers, 'Origin':'https://other.invalid'})[0] == 403
+            assert request('/init/network', **secure, headers=headers, form={'role':'console'})[0] == 401
+            status, grant, _ = request('/init/code', **secure, headers=headers, form={'code':'a'*48},
+                                       response_header='Set-Cookie')
+            assert status == 303 and grant
+            setup_headers = {**headers, 'Cookie': grant.partition(';')[0]}
+            assert not config.exists()
+            for path in onboarding_paths:
+                assert request(path, **secure, headers=setup_headers)[:2] == (302, '/init/admin')
+            assert request('/init/db', **secure, headers=headers,
+                           form={'code':'a'*48})[:2] == (303, '/init/admin')
+            assert request('/init/network', **secure, headers=stale)[:2] == (302, '/init/code')
+            assert request('/init/network', **secure, headers=setup_headers)[:2] == (302, '/init/admin')
             credentials = {'username':'lan-admin', 'password':'fixture-lan-password'}
-            assert request('/init/admin', **secure, headers=headers,
-                           form={**credentials,'password_confirm': credentials['password'],'code':'a'*48})[:2] == (303,'/admin/inventaire')
+            assert request('/init/admin', **secure, headers=setup_headers,
+                           form={**credentials, 'password_confirm': credentials['password']})[:2] == (303, '/init/network')
+            login = '/login?next=%2Finit%2Fnetwork'
+            assert request('/init/network', **secure)[:2] == (302, login)
+            assert request('/init/network', **secure, headers=stale)[:2] == (302, login)
+            assert request('/init/network?from=settings', **secure)[:2] == (302, '/settings/network')
             assert request('/login', **secure, headers=headers, form=credentials)[0] == 303
             authorization = base64.b64encode(b'lan-admin:fixture-lan-password').decode()
             admin = {'Authorization': 'Basic ' + authorization, **headers}
-            _, network_page = wizard_page('/init/network', 'Réseau', headers=admin)
+            original_config = config.read_bytes()
+            try:
+                config.write_text('{')
+                assert request('/init/network', **secure, headers=admin) == (503, None, b'Console unavailable\n')
+            finally:
+                config.write_bytes(original_config)
+            _, network_page = wizard_page('/init/network', 'Réseau PXE', headers=admin)
+            print('Verified onboarding redirects, session boundaries and an unavailable configuration.')
+            assert 'Configurer le démarrage réseau'.encode() in network_page
             assert b'name="role" value="proxy" checked' in network_page
-            assert b'Ajouter PXE au DHCP existant' in network_page
-            assert b'Votre DHCP continue' in network_page
-            assert 'Réseaux desservis'.encode() in network_page
+            assert 'Garder mon DHCP et ajouter le démarrage PXE'.encode() in network_page
+            assert 'Confier le DHCP et le démarrage PXE à PXE Tools'.encode() in network_page
+            assert 'Réseau des appareils à démarrer'.encode() in network_page
+            assert all(f'name="{field}"'.encode() not in network_page
+                       for field in ('pxe_ip', 'pxe_subnet', 'dhcp_proxy_cidr'))
             for address in (LAN, LAN_CLIENT):
                 assert re.search(rb'type="checkbox" name="network_address_\d+" value="lo\|'
                                  + re.escape(address.encode()) + rb'">', network_page)
@@ -1243,7 +1568,9 @@ def check_lan(binary, root, tls, env):
             plan = {'role':'proxy', 'pxe_interface':'lo', 'pxe_ip':LAN, 'pxe_subnet':'10.77.0.0/24'}
             assert request('/init/network', **secure, form={**plan, 'network_address_0': 'other|10.77.0.1'},
                            headers=admin)[0] == 422
-            detected = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'pxe_ip': 'invalid'}
+            detected = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'pxe_ip': 'invalid',
+                        'custom_client_subnet': 'yes', 'pxe_subnet': '0.0.0.0/0',
+                        'dhcp_proxy_cidr': '0.0.0.0/0'}
             assert request('/init/network', **secure, form=detected, headers=admin)[:2] == (303,'/init/options')
             with sqlite3.connect(runtime/'install.sqlite') as db:
                 values = dict(db.execute('SELECT key,value FROM settings'))
@@ -1251,19 +1578,23 @@ def check_lan(binary, root, tls, env):
                     'role': 'proxy', 'interface': 'lo', 'address': LAN, 'subnet': f'{LAN}/32',
                 }
                 assert values.get('pxe_enabled') != 'on' and values.get('dhcp_proxy_enabled') != 'on'
-            _, resumed_network = wizard_page('/init/network', 'Réseau', headers=admin)
+            _, resumed_network = wizard_page('/init/network', 'Réseau PXE', headers=admin)
             assert f'value="lo|{LAN}" checked>'.encode() in resumed_network
-            assert request('/init/network', **secure, form=plan, headers=admin)[:2] == (303,'/init/options')
-            _, manual_network = wizard_page('/init/network', 'Réseau', headers=admin)
-            assert f'value="lo|{LAN}" checked>'.encode() not in manual_network
-            assert b'<details open><summary>Saisir les' in manual_network
+            assert request('/init/network', **secure, form=plan, headers=admin)[0] == 422
+            with sqlite3.connect(runtime/'install.sqlite') as db:
+                saved, = db.execute("SELECT value FROM settings WHERE key='rust_wizard_network'").fetchone()
+                assert json.loads(saved)['subnet'] == f'{LAN}/32'
             _, options = wizard_page('/init/options', 'Options', headers=admin)
             assert 'Stockage des ISO'.encode() in options
-            assert b'name="ansible"' in options and b'name="git"' in options
+            assert b'name="git"' in options
+            assert b'name="ansible"' not in options
             assert request('/init/images', **secure, headers=admin)[:2] == (302, '/init/options')
             assert request('/init/done', **secure, headers=admin)[:2] == (302, '/init/options')
+            verify_git_options(root, secure, admin, runtime/'install.sqlite')
             assert request('/init/options', **secure, form={}, headers=admin)[0] == 303
-            _, pending_media = wizard_page('/init/done', 'Validation', headers=admin)
+            with sqlite3.connect(runtime/'install.sqlite') as db:
+                assert db.execute("SELECT 1 FROM settings WHERE key='rust_wizard_git_probe'").fetchone() is None
+            _, pending_media = wizard_page('/init/done', 'Vérification', headers=admin)
             assert b'name="confirmation" value="yes"' in pending_media
             assert "en arrière-plan".encode() in pending_media
             with sqlite3.connect(runtime/'install.sqlite') as db:
@@ -1285,7 +1616,7 @@ def check_lan(binary, root, tls, env):
                 staged, = db.execute("SELECT value FROM settings WHERE key='rust_wizard_options'").fetchone()
             result = request('/init/complete', **secure, headers=admin,
                              form={'confirmation': 'yes', 'plan': draft, 'options': staged})
-            assert result[:2] == (303, '/admin/inventaire')
+            assert result[:2] == (303, '/overview?setup=complete')
             with sqlite3.connect(runtime/'install.sqlite') as db:
                 values = dict(db.execute('SELECT key,value FROM settings'))
                 assert values['wizard_completed'] == '1'
@@ -1312,6 +1643,10 @@ def check_lan(binary, root, tls, env):
 
 def verify_restored_console(secure, private, admin, database, plan, http_root):
     network = '/settings/network'
+    media = http_root/'netboot'/'debian'/'12.14.0'/'amd64'
+    media.mkdir(parents=True, exist_ok=True)
+    (media/'linux').write_bytes(b'test kernel')
+    (media/'initrd.gz').write_bytes(b'test initrd')
     image_status = request('/api/images-status', **secure, headers=admin)
     assert image_status[0] == 200
     assert b'data-state="pending"' in image_status[2] and b'data-state="downloaded"' in image_status[2]
@@ -1323,8 +1658,9 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
         db.execute("UPDATE os_images SET status='pending',progress_percent=0 WHERE distro='ubuntu'")
     images = request('/settings/images', **secure, headers=admin)[2]
     assert b'/console-assets/debian.svg' in images and b'/console-assets/ubuntu.svg' in images
-    assert b'/settings/images/media?kind=windows-iso' in images and b'Confirmer la suppression' in images
-    windows_media = request('/settings/images/media?kind=windows-iso', **secure, headers=admin)[2]
+    assert b'/settings/images/media?kind=windows-iso' in images
+    assert 'Dernière image de découverte et de secours'.encode() in images
+    windows_media = request('/settings/images/media?kind=windows-iso&source=computer', **secure, headers=admin)[2]
     assert b'<input name="kind" type="hidden" value="windows-iso">' in windows_media
     assert b'type="file" accept=".iso"' in windows_media and b'DVD RHEL' not in windows_media
     assert request(network, **private)[0] == 404
@@ -1336,24 +1672,22 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     for section in (b'id="overview-networks"', b'id="overview-services"',
                     b'id="overview-activity"', b'id="overview-files"'):
         assert section in overview
-    with sqlite3.connect(database) as db:
-        db.execute("UPDATE os_images SET enabled=1,status='downloaded' WHERE distro='debian' AND version_full='12.14.0'")
-    media = http_root/'netboot'/'debian'/'12.14.0'/'amd64'
-    media.mkdir(parents=True, exist_ok=True)
-    (media/'linux').write_bytes(b'test kernel')
-    (media/'initrd.gz').write_bytes(b'test initrd')
     overview = request('/overview', **secure, headers=admin)[2]
     assert b'1 disponible' in overview and b'Debian 12.14.0' in overview
     (media/'initrd.gz').unlink()
     overview = request('/overview', **secure, headers=admin)[2]
     assert b'0 disponibles' in overview and 'Fichiers absents ou illisibles'.encode() in overview
+    damaged = request('/settings/images', **secure, headers=admin)[2]
+    assert b'<dialog class="image-delete-dialog"' in damaged
+    assert b'name="_method" value="DELETE"' in damaged
     network_page = request(network, **secure, headers=admin)[2]
-    assert b'name="dhcp_proxy_cidr"' in network_page
+    assert b'name="dhcp_proxy_cidr"' in network_page and b'name="custom_client_subnet"' in network_page
     assert b'name="role" value="console" checked' in network_page
     assert request(network, **secure, form=plan,
                    headers={**admin, 'Origin': 'https://outside.example'})[0] == 403
     assert request(network, **secure, form={**plan, 'dhcp_proxy_cidr': '10.77.1.0/24'}, headers=admin)[0] == 422
-    proxy = {**plan, 'dhcp_proxy_cidr': '10.77.0.0/25'}
+    proxy = {'role': 'proxy', 'network_address_0': f'lo|{LAN}', 'custom_client_subnet': 'yes',
+             'pxe_subnet': '10.77.0.0/24', 'dhcp_proxy_cidr': '10.77.0.0/25'}
     assert request(network, **secure, form=proxy, headers=admin)[:2] == (303, network)
     with sqlite3.connect(database) as db:
         values = dict(db.execute('SELECT key,value FROM settings'))
@@ -1390,7 +1724,9 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     assert b'&lt;fixture-network-log&gt;' in journal and b'data-job-journal' in journal
     assert b'data-journal-step="-1"' in journal and b'data-journal-step="1"' in journal
     assert b'PXE avec proxy DHCP' in request('/overview', **secure, headers=admin)[2]
-    assert b'value="10.77.0.0/25"' in request(network, **secure, headers=admin)[2]
+    saved_settings = request(network, **secure, headers=admin)[2]
+    assert b'value="10.77.0.0/25"' in saved_settings and b'value="10.77.0.0/24"' in saved_settings
+    assert b'name="custom_client_subnet" value="yes" checked' in saved_settings
     assert request(network, **secure, form={'role': 'console'}, headers=admin)[:2] == (303, network)
     with sqlite3.connect(database) as db:
         values = dict(db.execute('SELECT key,value FROM settings'))
@@ -1494,6 +1830,7 @@ def main(binary):
                'PXE_RHEL9_AMD64_REPO': 'http://192.0.2.99:8090/rhel/9/',
                'PXE_RHEL9_ARM64_REPO': 'http://192.0.2.99/rhel/9/?secret=fixture'}
         check_lan(binary, root, tls, env)
+        check_startup_update(binary, root, tls, env)
         with subprocess.Popen([binary, '--serve-guided', config], env=env) as service:
             try:
                 for _ in range(80):
@@ -1530,10 +1867,11 @@ def main(binary):
                 check_windows_model(database, tls, auth, form_headers)
                 check_windows_iso_models(public, database, tls, auth, form_headers)
                 check_linux(tls, auth, form_headers, root)
+                check_proxmox_catalogue(binary, root, database, env)
                 check_catalog_selection(database, tls, auth, form_headers)
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)
                 check_automatic_linux(database, tls, auth, form_headers, rhel_sha)
-                check_proxmox(root, public, database, tls, auth, form_headers)
+                check_proxmox(binary, root, public, database, tls, auth, form_headers, env)
             finally:
                 service.terminate()
         check_scheduled_windows(binary, config, env, database, tls, auth, form_headers)

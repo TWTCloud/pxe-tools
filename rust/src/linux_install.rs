@@ -38,6 +38,7 @@ impl Plan {
                 Source::Rpm { distro, version } => {
                     crate::catalog::rpm_repository(distro, version, &self.arch).is_some()
                 }
+                Source::Proxmox(version) => crate::catalog::proxmox::version(version).is_some(),
                 _ => true,
             }
             && normalize_mac(&self.boot_mac).as_deref() == Some(self.boot_mac.as_str())
@@ -203,5 +204,130 @@ pub fn authority(server: Ipv4Addr, port: u16) -> String {
         server.to_string()
     } else {
         format!("{server}:{port}")
+    }
+}
+
+#[cfg(test)]
+mod reusable_linux_model {
+    use super::*;
+
+    // Extract generated printf payloads as data. Never execute installer commands.
+    fn payload(script: &str) -> String {
+        let (_, rest) = script.split_once("printf '%s' '").unwrap();
+        let (encoded, _) = rest.split_once("' | base64 -d").unwrap();
+        String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap()
+    }
+
+    fn characterize(source: Source) {
+        let login = "fixtureadmin";
+        let password = "offline-fixture-only";
+        let hash = preseed::hash_installation_password(password).unwrap();
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        let targets = [
+            ("node-a", "02:00:00:00:00:01", "/dev/sda", "FIXTURE-A", "a"),
+            (
+                "node-b",
+                "02:00:00:00:00:02",
+                "/dev/nvme0n1",
+                "FIXTURE-B",
+                "b",
+            ),
+        ];
+        for (index, &(name, mac, disk, serial, digit)) in targets.iter().enumerate() {
+            let token = digit.repeat(64);
+            let mut plan = Plan {
+                source: source.clone(),
+                arch: "amd64".into(),
+                boot_mac: mac.into(),
+                client: Ipv4Addr::new(192, 0, 2, 10 + index as u8),
+                disk: disk.into(),
+                serial: serial.into(),
+                hostname: name.into(),
+                login: login.into(),
+                password_hash: hash.to_string(),
+                proxmox_email: String::new(),
+            };
+            let answer = plan.configuration(mac, &token, server, 80).unwrap();
+            let (guard, finish, save) = match &source {
+                Source::Ubuntu(_) => {
+                    let cloud: serde_json::Value =
+                        serde_json::from_str(answer.strip_prefix("#cloud-config\n").unwrap())
+                            .unwrap();
+                    let config = &cloud["autoinstall"];
+                    assert_eq!(
+                        config["identity"],
+                        json!({"hostname": name, "username": login, "password": hash.as_str()})
+                    );
+                    assert_eq!(
+                        config["storage"]["layout"],
+                        json!({"name":"lvm","match":{"path":disk}})
+                    );
+                    assert_eq!(config["shutdown"], "reboot");
+                    let early = config["early-commands"][0][2].as_str().unwrap();
+                    let late = config["late-commands"][0][2].as_str().unwrap();
+                    (early.to_owned(), late.to_owned(), payload(late))
+                }
+                Source::Rhel9(_) => {
+                    let drive = disk.strip_prefix("/dev/").unwrap();
+                    for line in [
+                        "#version=RHEL9".to_owned(),
+                        format!(
+                            "user --name={login} --groups=wheel --iscrypted --password={}",
+                            hash.as_str()
+                        ),
+                        format!(
+                            "network --bootproto=dhcp --device={mac} --activate --hostname={name}"
+                        ),
+                        format!("ignoredisk --only-use={drive}"),
+                        format!("clearpart --all --initlabel --drives={drive}"),
+                        "autopart --type=lvm --nohome".to_owned(),
+                        "reboot".to_owned(),
+                    ] {
+                        assert!(answer.lines().any(|entry| entry == line));
+                    }
+                    let guard = answer
+                        .split_once("%pre --erroronfail")
+                        .unwrap()
+                        .1
+                        .split_once("%end")
+                        .unwrap()
+                        .0;
+                    let finish = answer.split_once("%post --erroronfail").unwrap().1;
+                    (guard.to_owned(), finish.to_owned(), finish.to_owned())
+                }
+                _ => unreachable!(),
+            };
+            assert!(guard.contains(&format!("grep -Fiqx -- '{mac}'")));
+            assert!(guard.contains(&format!("awk -v serial='{serial}'")));
+            assert!(guard.contains(&format!("test \"$actual\" = '{disk}'")));
+            assert!(finish.contains(&format!("/api/install-end?mac={mac}&status=success")));
+            assert!(finish.contains("first_boot=1"));
+            assert!(save.contains("/etc/systemd/system-generators/pxe-first-boot"));
+            let launcher = payload(&save);
+            assert!(launcher.contains("code=os_first_boot&ack=1"));
+            assert!(launcher.contains(mac));
+            assert!(launcher.contains(&token));
+            let (other_name, other_mac, other_disk, other_serial, _) = targets[1 - index];
+            for rendered in [&answer, &save, &launcher] {
+                for forbidden in [password, other_name, other_mac, other_disk, other_serial] {
+                    assert!(!rendered.contains(forbidden));
+                }
+            }
+            plan.password_hash = password.into();
+            assert!(plan.configuration(mac, &token, server, 80).is_none());
+            plan.password_hash = hash.to_string();
+            plan.serial.clear();
+            assert!(plan.configuration(mac, &token, server, 80).is_none());
+        }
+    }
+
+    #[test]
+    fn ubuntu_autoinstall() {
+        characterize(Source::Ubuntu("24.04".into()));
+    }
+
+    #[test]
+    fn rhel_kickstart() {
+        characterize(Source::Rhel9("https://repo.example.invalid/rhel9".into()));
     }
 }

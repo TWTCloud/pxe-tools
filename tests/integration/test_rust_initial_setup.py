@@ -307,7 +307,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     def request(path, **kwargs):
         return client.request(path, authorization=authorization, **kwargs)
 
-    assert client.request('/init/network')[0] == 401
+    assert client.request('/init/network')[:2] == (302, '/login?next=%2Finit%2Fnetwork')
     assert client.request('/init/network', secure=False)[0] == 404
     assert request('/init/network')[0] == 200
     assert request('/init/done')[:2] == (302, '/init/network')
@@ -320,6 +320,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
         assert request('/init/network', form={**plan,'pxe_ip':'192.0.2.8'})[0] == 422
         assert request('/init/network', form=plan, origin='https://other.example')[0] == 403
         assert request('/init/network', form=plan)[:2] == (303, '/init/options')
+        assert request('/init/done')[:2] == (302, '/init/options')
         assert request('/init/images')[:2] == (302, '/init/options')
         assert request('/init/options', form={'directory':'/etc'})[0] == 422
         assert request('/init/options', form={'git':'on', 'repo_url':'https://user:pass@example.invalid/fixture.git'})[0] == 422
@@ -346,7 +347,10 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
     assert request('/init/options', form={} if packaged else {'ansible':'on'})[:2] == (303, '/init/done')
     fields = ConfirmationInputs(request('/init/done')[2]).values
     assert request('/init/complete', form={**fields, 'plan':'old', 'confirmation':'yes'})[0] == 422
-    assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/admin/inventaire')
+    assert request('/init/complete', form={**fields, 'confirmation':'yes'})[:2] == (303, '/overview?setup=complete')
+    overview = request('/overview?setup=complete')
+    assert overview[0] == 200 and b'Premiers pas' in overview[2]
+    assert b'/settings/images/add' in overview[2] and 'Le démarrage par le réseau reste désactivé'.encode() in overview[2]
     assert request('/init/complete', form={**fields, 'confirmation':'yes'})[0] == 409
     with closing(sqlite3.connect(database)) as db, db:
         values = dict(db.execute('SELECT key,value FROM settings'))
@@ -380,7 +384,7 @@ def verify_activation(client, database, request, plan, http_root, tftp_root, inp
     assert fields.get('options') and fields.get('plan'), page[2]
     assert request('/init/complete', form={**fields,'options':'old','confirmation':'yes'})[0] == 422
     result = request('/init/complete', form={**fields,'confirmation':'yes'})
-    assert result[:2] == (303, '/admin/inventaire'), result
+    assert result[:2] == (303, '/overview?setup=complete'), result
 
     deadline = time.monotonic() + 85
     jobs = {}
@@ -795,7 +799,7 @@ def verify_image_console(client, database, authorization, http_root):
     assert client.request(endpoint)[0] == 401
     assert client.request(endpoint, secure=False)[0] == 404
     assert action('/refresh', form={}, origin='https://other.example')[0] == 403
-    assert action('/refresh', form={})[:2] == (303, endpoint+'#catalogue')
+    assert action('/refresh', form={})[:2] == (303, endpoint+'/add')
     with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE status IN ('running','pending')").fetchone() == (1,)
         db.execute("UPDATE init_jobs SET status='success' WHERE job_type='bootstrap:refresh_catalog'")
@@ -804,7 +808,7 @@ def verify_image_console(client, database, authorization, http_root):
     assert action('/add', form={'image':'9001'})[:2] == (303, endpoint)
     assert action('', form={'action':'refresh', 'image':'9001'})[0] == 422
     for _ in range(2):
-        assert action('/refresh', form={})[:2] == (303, endpoint+'#catalogue')
+        assert action('/refresh', form={})[:2] == (303, endpoint+'/add')
     with closing(sqlite3.connect(database)) as db, db:
         job, = db.execute("SELECT id FROM init_jobs WHERE job_type='bootstrap:refresh_catalog_v2' "
                           "AND status='pending'").fetchall()
@@ -817,8 +821,10 @@ def verify_image_console(client, database, authorization, http_root):
     assert b'&lt;trixie&gt;' in page and b'1.0-console' not in page
     assert f'data-image-id="{image}" data-state="downloading"'.encode() in page
     assert b'<progress value="61" max="100"' in page
-    assert b'data-catalog-refresh="pending"' in page and 'Dans la file des tâches'.encode() in page
-    assert b'13.7.0 <small>Archive</small>' in page and b'13.6.0' not in page
+    assert b'<table class="catalog-versions"' not in page
+    catalogue = action('/add')[2]
+    assert b'data-catalog-refresh="pending"' in catalogue and 'Dans la file des tâches'.encode() in catalogue
+    assert b'13.7.0 <small>Archive</small>' in catalogue and b'13.6.0' not in catalogue
     assert action('/add', form={'image':'9003'})[:2] == (303, endpoint)
     with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT extract_method,iso_url,status FROM os_images WHERE version_full='13.7.0'").fetchone() == (
@@ -914,6 +920,10 @@ def verify_job_console(client, database, authorization):
     assert b'jobs-board--split' in page[2] and b'Activation du r' in page[2] and b'Application r' in page[2]
     assert b'status-badge--active' in page[2] and b'&lt;fixture-log&gt;' in page[2]
     assert f'href="{endpoint}" aria-current="true"'.encode() in page[2]
+    board = client.request(f'/jobs/list-poll?selected={job}', authorization=authorization)
+    assert board[0] == 200 and b'En cours et en attente' in board[2]
+    assert f'href="{endpoint}" aria-current="true"'.encode() in board[2]
+    assert b'<main' not in board[2]
     running = client.request('/jobs?status=running', authorization=authorization)[2]
     assert f'href="{endpoint}?status=running" aria-current="true"'.encode() in running
     page = client.request(endpoint+'?status=running', authorization=authorization)
@@ -973,6 +983,18 @@ def verify_preset_editor(client, database, authorization):
     def request(path, **kwargs):
         return client.request(path,authorization=authorization,**kwargs)
     assert request('/presets/new')[0] == 200
+    page = request('/presets/new/debian')
+    assert page[0] == 200 and b'action="/presets"' in page[2]
+    fake_password = 'fiction-only-passphrase-2026'
+    draft = {'system': 'debian', 'name': 'Debian rejected fixture', 'codename': 'trixie',
+             'login': 'fixture_admin', 'password': fake_password, 'confirm': 'mismatch-only'}
+    rejected = request('/presets', form=draft)
+    assert rejected[0] == 422
+    assert fake_password.encode() not in rejected[2] and b'mismatch-only' not in rejected[2]
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT COUNT(*) FROM presets WHERE name=?', (draft['name'],)).fetchone() == (0,)
+    assert b'<form' in rejected[2] and b'action="/presets"' in rejected[2]
+    assert b'Debian rejected fixture' in rejected[2] and b'fixture_admin' in rejected[2]
     create = {'name':'Fixture Profile','login':'fixture','password':'fixture-test-password',
               'confirm':'fixture-test-password'}
     assert request('/presets',form=create)[0] == 303
@@ -993,6 +1015,17 @@ def verify_preset_editor(client, database, authorization):
     update = {'_method':'PUT','name':'Fixture Nouveau','login':'fixture_ops',
               'description':'<description>','password':'','confirm':''}
     assert request(endpoint,form=update,origin='https://outside.example')[0] == 403
+    rejected_edit = request(endpoint, form={
+        **update, 'password': fake_password, 'confirm': 'mismatch-only',
+        'ansible_extra_vars': '{"fixture_token":"vars-marker-only"}',
+    })
+    assert rejected_edit[0] == 422
+    assert b'&lt;description&gt;' in rejected_edit[2] and b'fixture_ops' in rejected_edit[2]
+    assert all(value not in rejected_edit[2] for value in (
+        fake_password.encode(), b'mismatch-only', b'vars-marker-only', password.encode(),
+    ))
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT name FROM presets WHERE id=?', (preset,)).fetchone() == (create['name'],)
     assert request(endpoint,form=update)[0] == 303
     assert b'&lt;description&gt;' in request(endpoint)[2]
     snapshot = json.loads(request(endpoint+'.json')[2])
@@ -1106,7 +1139,7 @@ def verify_activity(client, database, authorization):
     assert checklist.startswith(b'<section id="checklist" ')
     assert f'data-live-fragment="/tasks/{action}/checklist"'.encode() in checklist
     assert b'data-live-terminal' not in checklist and checklist in detail
-    assert ' · Reçue</li>'.encode() in checklist and action_token.encode() not in checklist
+    assert b'<li data-stage="done"><span>' in checklist and action_token.encode() not in checklist
     assert request(f'/tasks/install-{finished}')[:2] == (301, f'/tasks/{action}')
     assert request(f'/tasks/install-{legacy}')[0] == 404
     assert request(f'/admin/inventaire/{device}/tasks/install-{finished}')[0] == 200
@@ -1649,6 +1682,10 @@ def verify_debian_configurator(client, database, authorization, http_root):
             "INSERT INTO machines(mac,hostname,status,boot_arch,inventory_json) VALUES(?,?,'discovered','amd64',?)",
             (mac, 'configurator-fixture', json.dumps(hardware)),
         ).lastrowid
+        reference = db.execute(
+            "INSERT INTO machines(mac,hostname,status,boot_arch,inventory_json) VALUES(?,?,'discovered','amd64',?)",
+            ('02:00:00:00:22:20', 'configurator-reference', json.dumps(hardware)),
+        ).lastrowid
         model = db.execute(
             """INSERT INTO presets(name,distro,codename,admin_user_login,admin_user_pwhash,based_on_machine_id)
                VALUES('Debian configurateur','debian','bookworm','fixture',?,?)""", (password, device),
@@ -1664,6 +1701,41 @@ def verify_debian_configurator(client, database, authorization, http_root):
                    'disk_constraints': json.dumps({disk: 'CONFIGURATOR-FIXTURE'}),
                    'mirror_country': 'manual', 'disable_services': 'true'}
         assert request(path+'/options', form=options)[0] == 303
+        def stored_options():
+            with closing(sqlite3.connect(database)) as db:
+                row = db.execute(
+                    'SELECT advanced_config_json,partition_custom_json,based_on_machine_id '
+                    'FROM presets WHERE id=?', (model,),
+                ).fetchone()
+                jobs = db.execute('SELECT COUNT(*) FROM init_jobs WHERE job_type=?',
+                                  (f'preset:push_github:{model}',)).fetchone()
+                return row, jobs
+
+        previous_options = stored_options()
+        rejected = request(path+'/options', form={
+            **options, 'hostname': 'mirror-fixture.invalid', 'based_on_machine_id': str(reference),
+            'network_plan': '{"token":"fixture-json-token",',
+            'proxy': 'http://user:fixture-proxy@proxy.invalid',
+            'remote_pubkey_urls': 'https://keys.invalid/fixture-key-url',
+            'admin_user_pubkeys': 'fixture-ssh-key',
+        })
+        assert rejected[0] == 422
+        assert stored_options() == previous_options
+        assert b'data-debian-configurator' in rejected[2]
+        assert b'name="network_plan"' in rejected[2] and b'mirror-fixture.invalid' in rejected[2]
+        assert f'<option value="{reference}" selected>'.encode() in rejected[2]
+        assert f'<option value="{device}" selected>'.encode() not in rejected[2]
+        assert all(value not in rejected[2] for value in (
+            b'fixture-json-token', b'fixture-proxy', b'fixture-key-url', b'fixture-ssh-key',
+        ))
+        retry = {'retry': 'yes', 'hostname': 'mirror-fixture.invalid', 'partition_mode': 'custom',
+                 'based_on_machine_id': str(reference),
+                 'network_plan': '', 'partition_recipe': '', 'disk_constraints': '', 'wipe_plan': '',
+                 'proxy': '', 'remote_pubkey_urls': '', 'admin_user_pubkeys': ''}
+        assert request(path+'/options', form=retry)[0] == 303
+        current_options, _ = stored_options()
+        assert current_options[1:] == (previous_options[0][1], reference)
+        assert json.loads(current_options[0])['disk_target_constraints'] == {disk: 'CONFIGURATOR-FIXTURE'}
         assert b'<option value="baseline"' in request(path)[2]
         edit = {'_method': 'PUT', 'name': 'Debian configurateur', 'login': 'fixture',
                 'ansible_extra_vars': '{"tier":"base"}'}

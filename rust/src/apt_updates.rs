@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, env, error::Error, fs, path::Path, process::Command};
 
 pub(crate) const KEY: &str = "apt_console_update";
+pub(crate) const CORE: &str = "pxe-tools";
 pub(crate) const ANSIBLE: &str = "pxe-tools-ansible";
 type ErrorBox = Box<dyn Error + Send + Sync>;
 
@@ -18,6 +19,7 @@ pub(crate) struct State {
     pub checked_at: i64,
     pub step: Option<Step>,
     pub progress: Option<u8>,
+    pub initial_setup: bool,
     pub install_module: bool,
     pub activate_module: bool,
     pub reboot_boot_id: String,
@@ -95,6 +97,7 @@ impl Phase {
 impl State {
     pub(crate) fn queue_module_install(&mut self, activate: bool) {
         self.phase = Phase::InstallQueued;
+        self.initial_setup = false;
         self.install_module = true;
         self.activate_module = activate;
         self.candidates.clear();

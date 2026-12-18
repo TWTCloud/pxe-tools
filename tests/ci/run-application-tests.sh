@@ -50,6 +50,7 @@ PXE_INIT_PATH_TEST=1 python3 tests/integration/test_php_init_sqlite_path_guard.p
 PXE_WIZARD_DB_TEST=1 python3 tests/integration/test_wizard_database_support.py
 python3 tests/unit/test_worker_database_selection.py
 PXE_WORKER_DB_TEST=1 python3 tests/integration/test_worker_database_process.py
+python3 tests/integration/test_preset_git_name_collision.py
 echo '::endgroup::'
 
 echo '::group::Debian preseed, signed bootloaders and disk guards'
@@ -73,6 +74,7 @@ python3 tests/unit/test_prototype_debian_netboot_freshness.py
 echo '::endgroup::'
 
 echo '::group::Native PXE HTTP interface binding'
+python3 tests/unit/test_startup_updates.py
 python3 tests/unit/test_atomic_publish.py
 python3 tests/unit/test_pxe_menu_rows.py
 python3 tests/unit/test_native_pxe_http_bind.py
@@ -116,6 +118,10 @@ echo '::endgroup::'
 
 echo '::group::Install-log HTTP request under SQLite contention'
 PXE_INSTALL_LOG_HTTP_ISOLATED=1 python3 tests/integration/test_install_log_http_contention.py
+echo '::endgroup::'
+
+echo '::group::Resume a partial Debian model import (legacy CLI)'
+python3 tests/integration/test_partial_model_seed.py -v
 echo '::endgroup::'
 
 echo '::group::Optional Ansible package and Vault execution'

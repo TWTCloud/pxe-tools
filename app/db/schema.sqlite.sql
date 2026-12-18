@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS machines (
     updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS dhcp_reservations (
+    machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+    interface TEXT NOT NULL,
+    subnet TEXT NOT NULL,
+    address TEXT NOT NULL,
+    UNIQUE(interface, subnet, address)
+);
+
 CREATE TABLE IF NOT EXISTS machine_events (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     machine_id      INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,

@@ -20,13 +20,27 @@ Ce parcours est un candidat de développement ; il ne modifie pas une installati
 
 Le serveur détecte les adresses IPv4 de ses interfaces et présente une proposition cohérente : interface, adresse actuelle et réseau correspondant. Ces valeurs sont lues sur la machine qui exécute PXE Tools. Une suggestion n'atteste ni le câblage vers les clients, ni la présence d'un DHCP externe, ni l'absence d'un autre serveur PXE.
 
-Une seule connexion utilisable peut être proposée directement. Plusieurs connexions ou adresses, une interface virtuelle ou un réseau inaccessible nécessitent un choix explicite. Un bridge peut être légitime ; il ne faut pas l'écarter systématiquement. Les réglages avancés restent disponibles pour les réseaux distants et les configurations particulières.
+L’assistant présélectionne l’adresse lorsqu’il ne détecte qu’une seule connexion utilisable. S’il trouve plusieurs adresses, sélectionnez les interfaces qui desservent vos appareils. Si aucune adresse IPv4 n’est détectée, vérifiez l’interface dans Debian puis relancez la détection. Pour modifier la portée PXE qui découle du réseau détecté, ouvrez **Paramètres → Réseau PXE → Réglages avancés de démarrage**.
 
-Le mode de démarrage distingue :
+L’assistant propose quatre modes.
 
-- **Console seule** : configurer et consulter PXE Tools sans servir le démarrage réseau.
-- **Démarrage avec proxy DHCP** : le DHCP existant continue d'attribuer les adresses IP ; PXE Tools fournit les indications de démarrage aux clients du réseau choisi. Ce mode demande une activation explicite.
-- **Démarrage avec un DHCP déjà configuré pour PXE** : le DHCP externe fournit les indications de démarrage et PXE Tools sert les fichiers. Il faut configurer ce DHCP séparément.
+- **Garder mon DHCP et ajouter le démarrage PXE** est présélectionné pour une nouvelle installation. Votre DHCP continue d’attribuer les adresses IP et PXE Tools fournit les indications de démarrage sur le réseau choisi via le proxy DHCP. L’activation dépend de la validation de la configuration.
+- **Garder mon DHCP déjà configuré pour PXE** s’applique si votre DHCP fournit déjà les indications de démarrage. PXE Tools sert les fichiers.
+- **Confier le DHCP et le démarrage PXE à PXE Tools** permet de servir à la fois le DHCP IPv4 et le démarrage PXE sur une interface choisie.
+- **Tester la console** permet de configurer et consulter PXE Tools avec le démarrage réseau désactivé.
+
+### Serveur DHCP de PXE Tools
+
+Configurez une IPv4 fixe dans Debian sur l’interface qui desservira les clients. Dans l’assistant ou dans **Paramètres → Réseau PXE**, choisissez cette interface et indiquez la première et la dernière adresse libres à distribuer. Réservez hors de la plage dynamique les adresses fixes du réseau. Les baux ont une durée de 12 heures.
+
+Pour donner accès aux autres réseaux, renseignez l’adresse IPv4 du routeur comme passerelle. Indiquez les adresses des DNS que recevront les clients. Pour un réseau isolé, la passerelle et les DNS peuvent rester vides.
+
+Désactivez le DHCP du routeur ou de l’ancien serveur sur ce réseau avant d’appliquer la configuration. PXE Tools s’occupe alors des baux IPv4. Le routeur peut continuer d’assurer la fonction de passerelle et, le cas échéant, de DNS.
+
+Depuis la fiche d’un appareil découvert, programmez une installation Debian guidée et ouvrez **Réseau de l’appareil**.
+
+- **Réservation DHCP par PXE Tools** associe à la MAC de démarrage une adresse libre du sous-réseau, en dehors de la plage dynamique. En laissant le champ vide, vous reprenez l’IPv4 indiquée dans le modèle Debian. Au démarrage, le client doit obtenir cette adresse par DHCP avant que PXE Tools lui serve le preseed. Debian utilise ensuite DHCP pour conserver la réservation. Vous pouvez retirer la réservation depuis la fiche de l’appareil.
+- **IPv4 fixe dans Debian** configure l’adresse dans le preseed. Le client peut utiliser DHCP au tout premier démarrage PXE pour atteindre l’installateur. Celui-ci configure ensuite l’IPv4 fixe demandée.
 
 Les deux réglages avancés de réseau ont des usages distincts : `pxe_subnet` délimite les clients autorisés à certains endpoints PXE ; `dhcp_proxy_network` et `dhcp_proxy_netmask` définissent la portée du proxy dnsmasq. Le cas courant utilise le même réseau détecté, mais une configuration existante peut avoir des valeurs différentes.
 
@@ -42,8 +56,10 @@ reste disponible et indique que le démarrage PXE est suspendu.
 Sur une instance neuve, `sudo pxe-tools setup` fournit un lien HTTPS vers
 l’assistant. Le code se trouve dans le fragment du lien (`#code=…`) et reste
 dans le navigateur jusqu’à la validation du formulaire. Vous pouvez aussi
-saisir le code manuellement. Après validation, créez le compte puis
-connectez-vous avec son identifiant et son mot de passe.
+saisir le code manuellement. Après la création du compte, choisissez le mode
+de démarrage réseau, puis les options de stockage et d’intégration. Le bouton
+**Passer les options** conserve les réglages actuels. La vérification récapitule
+les choix avant **Appliquer la configuration**.
 
 La console Rust en APT et Docker utilise le port HTTPS TCP 443 par défaut.
 Le démarrage utilise TCP 80 en HTTP, UDP 69 pour TFTP et UDP 67/4011 pour le proxy DHCP.

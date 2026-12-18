@@ -99,7 +99,11 @@ if (location.hash === '#suppression-modele') {
   if (!form) return;
   const button = form.querySelector('button[type="submit"]');
   const status = form.querySelector('[data-media-upload-status]');
+  const transfer = form.querySelector('[data-media-upload-transfer]');
   const progress = form.querySelector('progress');
+  const formatter = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
+  const bytes = size => size >= 1024 ** 3 ? `${formatter.format(size / 1024 ** 3)} Gio`
+    : size >= 1024 ** 2 ? `${formatter.format(size / 1024 ** 2)} Mio` : `${formatter.format(size)} octets`;
   button.disabled = false;
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -114,11 +118,14 @@ if (location.hash === '#suppression-modele') {
     const finish = message => {
       status.textContent = message;
       progress.hidden = true;
+      transfer.hidden = true;
       button.disabled = false;
     };
     button.disabled = true;
     progress.value = 0;
     progress.hidden = false;
+    transfer.textContent = `0 octet sur ${bytes(file.size)} · 0 %`;
+    transfer.hidden = false;
     status.textContent = 'Envoi du fichier…';
     const upload = new XMLHttpRequest();
     upload.open('POST', url);
@@ -127,7 +134,12 @@ if (location.hash === '#suppression-modele') {
     upload.setRequestHeader(consoleRequestHeader, '1');
     upload.upload.addEventListener('progress', ({lengthComputable, loaded, total}) => {
       if (lengthComputable) {
-        progress.value = Math.floor(100 * loaded / total);
+        const percent = total ? Math.floor(100 * loaded / total) : 0;
+        progress.value = percent;
+        transfer.textContent = `${bytes(loaded)} sur ${bytes(total)} · ${percent} %`;
+      } else {
+        progress.removeAttribute('value');
+        transfer.textContent = `${bytes(loaded)} envoyés · total inconnu`;
       }
     });
     upload.upload.addEventListener('load', () => {
@@ -141,11 +153,12 @@ if (location.hash === '#suppression-modele') {
           const {job} = JSON.parse(upload.responseText);
           if (/^\/jobs\/[1-9][0-9]*$/.test(job)) {
             const link = document.createElement('a');
-            link.href = job;
+            link.href = `${job}?from=images`;
             link.textContent = 'Suivre la préparation';
-            finish('Import envoyé au worker.');
+            finish('Fichier envoyé. La préparation est en file d’attente.');
             status.append(' ', link);
             form.reset();
+            if (data.get('kind') === 'windows-iso') location.assign(link.href);
             return;
           }
         } catch { /* Report the unexpected response below. */ }
@@ -157,6 +170,36 @@ if (location.hash === '#suppression-modele') {
     upload.addEventListener('error', () => finish('Connexion interrompue. Réessayez l’envoi du fichier.'));
     upload.send(file);
   });
+})();
+
+(() => {
+  let list = document.querySelector('[data-job-list]');
+  if (!list) return;
+  const url = list.dataset.jobList;
+
+  async function refreshList() {
+    try {
+      if (!document.hidden && list.getClientRects().length) {
+        const response = await consoleFetch(url, {cache: 'no-store', signal: AbortSignal.timeout(8000)});
+        if (response.redirected || [401, 403, 404].includes(response.status)) return;
+        if (response.ok) {
+          const next = new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('[data-job-list]');
+          if (next && next.innerHTML !== list.innerHTML) {
+            const focus = list.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+            const replacement = focus && [...next.querySelectorAll('a')].find(link => link.getAttribute('href') === focus);
+            if (!focus || replacement) {
+              list.replaceWith(next);
+              list = next;
+              replacement?.focus({preventScroll: true});
+            }
+          }
+        }
+      }
+    } catch { /* Keep the last available list visible during a disconnect. */ }
+    setTimeout(refreshList, 5000);
+  }
+
+  setTimeout(refreshList, 3000);
 })();
 
 (() => {
@@ -196,6 +239,7 @@ if (location.hash === '#suppression-modele') {
     toggle.title = text;
     toggle.setAttribute('aria-label', text);
     toggle.setAttribute('aria-expanded', String(!compact || peek));
+    toggle.querySelector('span').textContent = text;
   }
 
   apply();
@@ -413,7 +457,6 @@ if (location.hash === '#suppression-modele') {
   const markIcons = menu.querySelector('[data-notification-mark-icons]').content;
   const announcement = document.querySelector('[data-notification-announcement]');
   const key = 'pxe-notifications:' + menu.dataset.account;
-  const date = new Intl.DateTimeFormat('fr', { dateStyle: 'short', timeStyle: 'short' });
   let entries = [];
   let snapshot = '';
   let loading = false;
@@ -496,10 +539,10 @@ if (location.hash === '#suppression-modele') {
       link.textContent = entry.title;
       heading.append(link);
       if (entry.at !== null) {
-        const timestamp = new Date(entry.at * 1000);
+        const timestamp = new Date(entry.at * 1000).toISOString();
         const time = document.createElement('time');
-        time.dateTime = timestamp.toISOString();
-        time.textContent = date.format(timestamp);
+        time.dateTime = timestamp;
+        time.textContent = timestamp.slice(0, 19).replace('T', ' ') + ' UTC';
         heading.append(time);
       }
       const detail = document.createElement('p');
@@ -952,8 +995,9 @@ if (location.hash === '#suppression-modele') {
 
 (() => {
   let section = document.querySelector('[data-image-progress]');
-  const active = '[data-state="pending"], [data-state="downloading"], [data-state="deleting"]';
-  if (!section?.querySelector(active)) return;
+  const active = '[data-state="pending"], [data-state="preparing"], [data-state="downloading"], [data-state="deleting"]';
+  const needsRefresh = () => section?.hasAttribute('data-active-transfers') || section?.querySelector(active);
+  if (!needsRefresh()) return;
 
   const url = new URL('/api/images-status', location.origin);
   url.search = location.search;
@@ -968,14 +1012,20 @@ if (location.hash === '#suppression-modele') {
         if (!next) return;
         const rows = [...next.querySelectorAll('[data-image-id]')];
         const existing = [...section.querySelectorAll('[data-image-id]')];
-        if (rows.map(row => row.dataset.imageId).join() !== existing.map(row => row.dataset.imageId).join()) {
-          if (section.contains(document.activeElement)) {
+        const layout = rows => rows.map(row => `${row.dataset.imageGroup}:${row.dataset.imageId}`).join();
+        if (layout(rows) !== layout(existing)) {
+          if (section.contains(document.activeElement) || section.querySelector('dialog[open],.image-row-options[open]')) {
             setTimeout(poll, 2500);
             return;
           }
           section.replaceWith(next);
           section = next;
         } else {
+          section.toggleAttribute('data-active-transfers', next.hasAttribute('data-active-transfers'));
+          const count = section.querySelector('[data-image-transfer-count]');
+          const nextCount = next.querySelector('[data-image-transfer-count]');
+          count.textContent = nextCount.textContent;
+          count.hidden = nextCount.hidden;
           for (const [index, row] of rows.entries()) {
             const current = existing[index];
             const stateChanged = current.dataset.state !== row.dataset.state;
@@ -994,10 +1044,64 @@ if (location.hash === '#suppression-modele') {
             }
           }
         }
-        if (!section.querySelector(active)) return;
+        if (!needsRefresh()) return;
       }
     } catch {
       // Keep the last known progress visible during a temporary outage.
+    }
+    setTimeout(poll, 2500);
+  }
+
+  setTimeout(poll, 1000);
+})();
+
+document.addEventListener('keydown', event => {
+  const menu = event.target.closest('.image-row-options[open]');
+  if (event.key === 'Escape' && menu && !document.querySelector('dialog[open]')) {
+    menu.open = false;
+    menu.querySelector('summary').focus();
+  }
+});
+
+document.addEventListener('click', event => {
+  for (const menu of document.querySelectorAll('.image-row-options[open]')) {
+    if (!menu.contains(event.target) && !document.querySelector('dialog[open]')) menu.open = false;
+  }
+});
+
+(() => {
+  const catalog = document.getElementById('catalogue');
+  const active = '[data-catalog-state="pending"], [data-catalog-state="downloading"], [data-catalog-state="deleting"]';
+  if (!catalog?.querySelector(active)) return;
+
+  async function poll() {
+    try {
+      const response = await consoleFetch('/settings/images/add', {
+        cache: 'no-store', signal: AbortSignal.timeout(8000),
+      });
+      if (response.redirected || [401, 403, 404].includes(response.status)) return;
+      if (response.ok) {
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        if (!page.querySelector('#catalogue')) return;
+        const updates = new Map([...page.querySelectorAll('[data-catalog-entry]')]
+          .map(cell => [cell.dataset.catalogEntry, cell]));
+        let changed = false;
+        for (const cell of catalog.querySelectorAll(active)) {
+          const next = updates.get(cell.dataset.catalogEntry);
+          if (!next) {
+            cell.dataset.catalogState = 'unavailable';
+            cell.textContent = 'Non proposée';
+            changed = true;
+          } else if (next.dataset.catalogState !== cell.dataset.catalogState) {
+            cell.replaceWith(next);
+            changed = true;
+          }
+        }
+        if (changed) catalog.dispatchEvent(new Event('change'));
+        if (!catalog.querySelector(active)) return;
+      }
+    } catch {
+      // The visible status remains available while the request is retried.
     }
     setTimeout(poll, 2500);
   }
@@ -1119,12 +1223,10 @@ if (location.hash === '#suppression-modele') {
   if (!form) return;
   const submit = form.querySelector('button[type="submit"]');
   function update() {
-    const selection = [...form.elements].filter(input => ['image', 'remove'].includes(input.name) && input.checked);
+    const selection = [...form.elements].filter(input => input.name === 'image' && input.checked);
     const count = selection.length;
     submit.disabled = count === 0;
-    submit.textContent = selection.some(input => input.name === 'remove')
-      ? `Vérifier la sélection (${count})`
-      : count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
+    submit.textContent = count ? `Télécharger la sélection (${count})` : 'Télécharger la sélection';
   }
   form.closest('#catalogue').addEventListener('change', update);
   window.addEventListener('pageshow', update);
@@ -1163,7 +1265,7 @@ if (location.hash === '#suppression-modele') {
     const response = await consoleFetch('/settings/images/add', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!response.ok || response.redirected) return false;
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const image = ':is(input[name="image"], input[name="remove"])';
+    const image = 'input[name="image"]';
     const selection = new Set([...catalog.querySelectorAll(`${image}:checked`)]
       .map(input => input.getAttribute('aria-label')));
     const focused = catalog.contains(document.activeElement) && document.activeElement.matches(image)
@@ -1366,6 +1468,7 @@ if (location.hash === '#suppression-modele') {
   if (!panels.length) return;
   const url = panels[0].dataset.liveFragment;
   panels = panels.filter(panel => panel.dataset.liveFragment === url);
+  const task = /^\/jobs\/[1-9][0-9]*\/poll$/.test(url);
   let lastResponse = '';
   let countdown;
 
@@ -1376,10 +1479,26 @@ if (location.hash === '#suppression-modele') {
     clock.textContent = `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')} s`;
   }
 
-  function reading() {
+  function reading(panel, ignoreSummary = false) {
     const selection = document.getSelection();
-    return panels.some(panel => panel.contains(document.activeElement)
-      || (selection && !selection.isCollapsed && panel.contains(selection.anchorNode)));
+    const focused = document.activeElement;
+    return (panel.contains(focused) && !(ignoreSummary && focused.matches('summary')))
+      || (selection && !selection.isCollapsed && panel.contains(selection.anchorNode));
+  }
+
+  function updateJournal(panel, next) {
+    const currentDetails = panel.querySelector('[data-job-journal]');
+    const nextDetails = next.querySelector('[data-job-journal]');
+    const oldLog = currentDetails.querySelector('[data-live-log]');
+    const position = oldLog?.scrollTop;
+    const tail = oldLog && oldLog.scrollHeight - oldLog.clientHeight - position < 12;
+    const children = [...nextDetails.children].slice(1);
+    for (const part of [...currentDetails.children].slice(1)) part.remove();
+    currentDetails.append(...children);
+    currentDetails.removeAttribute('data-journal-ready');
+    const log = currentDetails.querySelector('[data-live-log]');
+    if (log && oldLog) log.scrollTop = tail ? log.scrollHeight : position;
+    panel.toggleAttribute('data-live-terminal', next.hasAttribute('data-live-terminal'));
   }
 
   function updateSelection(form) {
@@ -1406,7 +1525,7 @@ if (location.hash === '#suppression-modele') {
 
   async function refresh() {
     try {
-      if (!document.hidden && !reading()) {
+      if (!document.hidden && (task || !panels.some(panel => reading(panel)))) {
         const response = await consoleFetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
         if (response.redirected || [401, 403, 404].includes(response.status)) {
           clearInterval(countdown);
@@ -1414,12 +1533,24 @@ if (location.hash === '#suppression-modele') {
         }
         if (response.ok) {
           const html = await response.text();
-          if (html !== lastResponse && !reading()) {
+          if (html !== lastResponse && (task || !panels.some(panel => reading(panel)))) {
             const nextPanels = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[data-live-fragment]')];
+            let deferred = false;
             panels = panels.map(panel => {
               const next = nextPanels.find(candidate => candidate.dataset.liveFragment === url
                 && candidate.dataset.livePart === panel.dataset.livePart);
               if (!next) return panel;
+              if (task) {
+                const journal = panel.dataset.livePart === 'journal';
+                if (reading(panel, journal)) {
+                  deferred = true;
+                  return panel;
+                }
+                if (journal) {
+                  updateJournal(panel, next);
+                  return panel;
+                }
+              }
               const expanded = Array.from(panel.querySelectorAll('details'), item => item.open);
               next.querySelectorAll('details').forEach((item, index) => { item.open = !!expanded[index]; });
               const selected = new Set([...panel.querySelectorAll('input[name="machine_ids[]"]:checked')].map(input => input.value));
@@ -1436,7 +1567,7 @@ if (location.hash === '#suppression-modele') {
               if (previousLog && nextLog) nextLog.scrollTop = tail ? nextLog.scrollHeight : previousTop;
               return next;
             });
-            lastResponse = html;
+            if (!deferred) lastResponse = html;
             document.dispatchEvent(new Event('pxe:live-fragments'));
             tick();
             if (panels.every(panel => panel.hasAttribute('data-live-terminal'))) return;
@@ -1480,6 +1611,7 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   const choice = notice.querySelector('[data-deploy-replace]');
   const replace = choice.querySelector('input');
   const catalog = recovery.getAttribute('href');
+  const catalogPage = catalog.split('#')[0];
   const images = [...imageSelect.options].filter(option => option.value);
   const update = () => {
     const model = preset.selectedOptions[0];
@@ -1501,7 +1633,7 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
         : 'Aucune image n’est prête pour cette cible.';
       const system = hasModel && model.dataset.system;
       recovery.href = system
-        ? '/settings/images#catalog-panel-' + (system === 'rhel' ? 'rhel9' : system)
+        ? `${catalogPage}#catalog-panel-${system === 'rhel' ? 'rhel9' : system}`
         : catalog;
     }
     for (const image of images) {
@@ -1518,9 +1650,19 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   update();
 }
 
-}, { once: true });
-})();
-
+for (const disk of document.querySelectorAll('[data-erase-disk]')) {
+  const target = disk.form.querySelector('[data-erase-target]');
+  const consent = disk.form.querySelector('[name="confirm"]');
+  const unnamed = target.textContent;
+  const update = () => {
+    target.textContent = disk.value ? `de ${disk.selectedOptions[0].textContent}` : unnamed;
+  };
+  disk.addEventListener('change', () => {
+    consent.checked = false;
+    update();
+  });
+  update();
+}
 
 for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
   const disk = preset.form.querySelector('[data-winpe-disk]');
@@ -1545,3 +1687,6 @@ for (const preset of document.querySelectorAll('[data-winpe-preset]')) {
   });
   update();
 }
+
+}, { once: true });
+})();

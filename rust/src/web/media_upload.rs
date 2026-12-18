@@ -197,6 +197,7 @@ pub(super) async fn receive(
                 remote: false,
                 redhat_token: None,
                 uploaded: true,
+                proxmox_version: None,
             },
         )
     })

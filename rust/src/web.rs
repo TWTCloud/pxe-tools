@@ -3,6 +3,8 @@
 mod access;
 mod acme;
 mod activity;
+#[cfg(target_os = "linux")]
+mod address_events;
 mod admin;
 mod ansible_settings;
 mod ansible_webhook;
@@ -32,15 +34,23 @@ mod proxmox;
 mod sessions;
 mod settings;
 mod setup;
+mod startup_updates;
+#[cfg(test)]
+mod testing;
 mod ui;
 mod updates;
 mod winpe;
+mod worker_status;
 
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
-pub(crate) use onboarding::{activate_initial_network, finish_pxe_address, queue_initial_activation, refresh_pxe_address, ACTIVATE_PXE};
+pub(crate) use onboarding::{
+    activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
+    refresh_pxe_address, ACTIVATE_PXE,
+};
 pub(crate) use setup::adopt_existing_database;
+pub(crate) use updates::schedule_automatic_check;
 
 use crate::{configured_database, handle_request, monitoring, setting, PxeRequest, Routes};
 use http::uri::Authority;
@@ -96,7 +106,6 @@ struct Site {
     catalog: Arc<monitoring::Catalog>,
     pxe_ip: Option<Ipv4Addr>,
     boot_networks: Option<Vec<crate::boot_networks::Network>>,
-    addresses: Vec<Ipv4Addr>,
     local_names: Vec<String>,
     console_port: console_port::ConsolePort,
     http_port: u16,
@@ -158,19 +167,20 @@ pub fn serve(config: &Path) -> Result<(), ErrorBox> {
 }
 
 async fn run(config: &Path) -> Result<(), ErrorBox> {
+    #[cfg(target_os = "linux")]
+    let address_events = match address_events::AddressEvents::subscribe() {
+        Ok(events) => Some(events),
+        Err(error) => {
+            eprintln!("Unable to observe PXE Tools address changes: {error}");
+            None
+        }
+    };
     let boot_networks = crate::boot_networks::active(config, true)?;
     let pxe_ip = match &boot_networks {
         Some(networks) => networks.first().map(|network| network.address),
         None => active_pxe_address(config)?,
     };
-    let mut addresses = admin_addresses()?;
-    if let Some(networks) = &boot_networks {
-        addresses.extend(networks.iter().map(|network| network.address));
-    } else {
-        addresses.extend(pxe_ip);
-    }
-    addresses.sort_unstable();
-    addresses.dedup();
+    let addresses = listener_addresses(boot_networks.as_deref(), pxe_ip)?;
     let public_host = env::var("PXE_PUBLIC_HOST")
         .ok()
         .filter(|name| !name.is_empty())
@@ -195,15 +205,15 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
             .map(PathBuf::from)
             .ok_or("HTTP_ROOT is required")?,
     )?;
+    let (listener_errors, mut http_error) = tokio::sync::mpsc::unbounded_channel();
     let site = Arc::new(Site {
         database: config.to_owned(),
         assets,
         catalog: Arc::new(serde_json::from_str(include_str!("checkpoints.json"))?),
         pxe_ip,
         boot_networks,
-        addresses,
         local_names: admin_hostnames(),
-        console_port: console_port::ConsolePort::new(https_port),
+        console_port: console_port::ConsolePort::new(http_port, https_port, listener_errors),
         http_port,
         winpe_client: winpe::configured_client()?,
         rhel_repositories: linux_boot::RhelRepositories::from_environment(),
@@ -215,36 +225,35 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         tls,
         acme_challenge,
     });
-    let mut listeners = Vec::new();
-    for &address in &site.addresses {
-        let listener = TcpListener::bind((address, http_port))
-            .await
-            .map_err(|error| format!("Unable to listen on {address}:{http_port}: {error}"))?;
-        listeners.push(listener);
-    }
-    site.console_port.start(&site)?;
-    let mut servers = task::JoinSet::new();
-    for listener in listeners {
-        servers.spawn(accept(
-            listener,
-            false,
-            Arc::downgrade(&site),
-            site.connections.clone(),
-        ));
+    site.console_port.start(&site, addresses)?;
+    startup_updates::check_installed_docker(config);
+    #[cfg(target_os = "linux")]
+    if let Some(events) = address_events {
+        task::spawn(events.watch(site.clone()));
     }
     let tls = site.tls.clone();
     let challenge = site.acme_challenge.clone();
     task::spawn(async move { acme::run(tls.acme_configuration(), &challenge, &tls).await });
     notify_ready().map_err(|error| format!("Systemd readiness notification: {error}"))?;
-    for address in &site.addresses {
-        println!(
-            "PXE Tools Rust HTTP/HTTPS ready on {address}:{http_port} and {address}:{https_port}"
-        );
-    }
     tokio::select! {
-        result = servers.join_next() => result.ok_or("HTTP listeners unavailable")??,
+        error = http_error.recv() => Err(error.unwrap_or_else(|| "HTTP listeners unavailable".into())),
         signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
     }
+}
+
+fn listener_addresses(
+    boot_networks: Option<&[crate::boot_networks::Network]>,
+    pxe_ip: Option<Ipv4Addr>,
+) -> Result<Vec<Ipv4Addr>, ErrorBox> {
+    let mut addresses = admin_addresses()?;
+    if let Some(networks) = boot_networks {
+        addresses.extend(networks.iter().map(|network| network.address));
+    } else {
+        addresses.extend(pxe_ip);
+    }
+    addresses.sort_unstable();
+    addresses.dedup();
+    Ok(addresses)
 }
 
 pub(crate) fn admin_hostnames() -> Vec<String> {
@@ -312,6 +321,17 @@ pub(crate) fn active_pxe_address(config: &Path) -> Result<Option<Ipv4Addr>, Erro
     if !setting(&db, onboarding::PENDING_PXE_ADDRESS)?.is_empty() {
         eprintln!("PXE démarrage suspendu : les fichiers de démarrage doivent être régénérés.");
         return Ok(None);
+    }
+    if !setting(&db, crate::dhcp_server::KEY)?.is_empty() {
+        return match crate::dhcp_server::configured(&db) {
+            Ok(Some((link, _))) if crate::boot_networks::detected_static().contains(&link) => {
+                Ok(Some(link.address))
+            }
+            _ => {
+                eprintln!("PXE démarrage suspendu : configuration ou IPv4 fixe du serveur DHCP indisponible.");
+                Ok(None)
+            }
+        };
     }
     let Ok(ip) = address.parse::<Ipv4Addr>() else {
         eprintln!("PXE démarrage suspendu : adresse invalide.");
@@ -721,14 +741,43 @@ async fn dispatch(
     }
     if matches!(
         path,
-        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS
+        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS | startup_updates::STATUS | startup_updates::RETRY | startup_updates::INSTALL
     ) {
         // The old listener can still be active while the reset worker stops PXE.
         let reset_view = readable && matches!(path, "/init" | setup::RESET_STATUS);
         if !secure || !setup_network || (pxe_active && !reset_view) {
             return setup::not_found();
         }
+        if matches!(path, startup_updates::RETRY | startup_updates::INSTALL) {
+            if !setup_on_console || !setup::before_account(&site.database).await {
+                return setup::not_found();
+            }
+            if path == startup_updates::INSTALL && !crate::apt_updates::enabled() {
+                return setup::not_found();
+            }
+            if parts.method != Method::POST {
+                return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            }
+            if !admin_origin(&parts.headers, peer, site) {
+                return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+            }
+            if path == startup_updates::RETRY {
+                return startup_updates::retry(&site.database).await;
+            }
+            let form = match read_form(&parts.headers, body, 512).await {
+                Ok(form) => form,
+                Err(reply) => return reply,
+            };
+            return site.setup.install_startup_update(&site.database, &parts.headers, &form).await;
+        }
         if readable {
+            if path == startup_updates::STATUS {
+                return if setup_on_console && setup::before_account(&site.database).await {
+                    startup_updates::status(&site.database).await
+                } else {
+                    setup::not_found()
+                };
+            }
             if path == setup::RESET_STATUS {
                 return setup::reset_status(&site.database, pxe_active).await;
             }
@@ -748,7 +797,13 @@ async fn dispatch(
             };
             return site
                 .setup
-                .submit(path, &site.database, &parts.headers, &form)
+                .submit(
+                    path,
+                    &site.database,
+                    &parts.headers,
+                    &form,
+                    &site.admin.sessions,
+                )
                 .await;
         }
         return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
@@ -1055,13 +1110,23 @@ async fn dispatch(
         } else {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
         };
+        let library = if route.lists_systems() {
+            Some(devices::systems::Library {
+                root: site.assets.http_root().to_owned(),
+                repositories: site.rhel_repositories.clone(),
+                editions: windows_editions(site).await,
+                windows_client: site.winpe_client.is_some(),
+            })
+        } else {
+            None
+        };
         return site
             .admin
             .serve(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Device(route, form),
+                admin::Action::Device(route, form, library),
             )
             .await;
     }
@@ -1085,6 +1150,16 @@ async fn dispatch(
             )
             .await;
     }
+    let onboarding_route = onboarding::is_route(path);
+    if secure && readable && setup_allowed && onboarding_route {
+        if let Some(reply) = site
+            .setup
+            .resume_before_login(&site.database, &parts.headers)
+            .await
+        {
+            return reply;
+        }
+    }
     if secure
         && readable
         && path == "/init/network"
@@ -1093,7 +1168,7 @@ async fn dispatch(
     {
         return setup::redirect(StatusCode::FOUND, "/settings/network");
     }
-    if onboarding::is_route(path) {
+    if onboarding_route {
         if !secure || !setup_allowed {
             return plain(StatusCode::NOT_FOUND, "Not found\n");
         }
@@ -1151,7 +1226,7 @@ async fn dispatch(
                 Some(Bytes::new())
             } else {
                 let limit = match route {
-                    images::Route::List | images::Route::Add => images::MAX_CATALOG_FORM,
+                    images::Route::List(_) | images::Route::Add => images::MAX_CATALOG_FORM,
                     _ => 8192,
                 };
                 match read_form(&parts.headers, body, limit).await {
@@ -1611,7 +1686,7 @@ fn admin_authority(headers: &HeaderMap, header: &str, site: &Site) -> Option<Aut
     let name = host.host();
     (name
         .parse::<Ipv4Addr>()
-        .is_ok_and(|ip| site.addresses.contains(&ip))
+        .is_ok_and(|ip| site.console_port.contains_address(ip))
         || name.eq_ignore_ascii_case("localhost")
         || known_dns_name(site, name)
         || site.tls.allowed_acme_host(name)

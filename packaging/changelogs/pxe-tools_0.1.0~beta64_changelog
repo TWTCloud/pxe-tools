@@ -1,0 +1,5 @@
+pxe-tools (0.1.0~beta64) stable; urgency=medium
+
+  * Clarifier les rôles DHCP et le choix des interfaces dans l’assistant et les réglages réseau.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 14 Dec 2026 15:27:34 +0100

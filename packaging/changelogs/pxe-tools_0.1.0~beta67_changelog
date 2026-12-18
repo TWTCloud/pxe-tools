@@ -1,0 +1,10 @@
+pxe-tools (0.1.0~beta67) stable; urgency=medium
+
+  * Guider le choix de la source d’une image Windows et améliorer sa lisibilité
+    dans les thèmes clair et sombre.
+  * Suivre la préparation en direct, avec un journal par étape et un diagnostic
+    lors d’un échec.
+  * Afficher les médias Windows prêts dans la bibliothèque et ouvrir la création
+    d’un modèle à partir des éditions détectées.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 16 Dec 2026 18:27:35 +0100

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """Prepare an approved media file in the root-owned PXE store."""
 from configparser import ConfigParser, Error as ConfigError
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
+import errno
 import fcntl
 from http.client import HTTPException, HTTPSConnection
 import importlib.util
@@ -19,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from urllib.parse import urlencode, urljoin, urlsplit
 from zipfile import BadZipFile, ZipFile
 
@@ -51,6 +53,23 @@ RHEL_BOOT = ("images/install.img", "images/pxeboot/vmlinuz", "images/pxeboot/ini
 
 class MediaError(Exception):
     """A failure that can be displayed without leaking paths or URLs."""
+
+@contextmanager
+def windows_step(label, hint):
+    try:
+        yield
+    except windows.ImageFormatError as error:
+        raise MediaError(str(error)) from None
+    except MediaError:
+        raise
+    except OSError as error:
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise MediaError(f"{label} : espace insuffisant dans le stockage PXE.") from None
+        if error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise MediaError(f"{label} : le stockage PXE refuse l’accès en écriture.") from None
+        raise MediaError(f"{label} : {hint}") from None
+    except (HTTPException, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        raise MediaError(f"{label} : {hint}") from None
 
 
 def directory(root, relative):
@@ -94,7 +113,7 @@ def copy_bounded(source, destination, limit, report=None):
     return written
 
 
-def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_path=None):
+def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_path=None, transfer=None):
     for _ in range(6):
         parsed = urlsplit(url)
         if (len(url) > 4096 or parsed.scheme != "https" or not parsed.hostname
@@ -131,10 +150,26 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_pat
                         last = percent
                         progress(percent)
 
+            if transfer is not None:
+                report_phase = report
+                last_transfer = monotonic()
+                transfer(0, length)
+
+                def report(written):
+                    nonlocal last_transfer
+                    if report_phase is not None:
+                        report_phase(written)
+                    now = monotonic()
+                    if now - last_transfer >= 1:
+                        last_transfer = now
+                        transfer(written, length)
+
             with target.open("xb") as destination:
                 size = copy_bounded(response, destination, limit, report)
             if not size or length is not None and size != length:
                 raise MediaError("Le téléchargement du média est incomplet.")
+            if transfer is not None:
+                transfer(size, length)
             return target
     raise MediaError("La source HTTPS a fourni trop de redirections.")
 
@@ -372,14 +407,14 @@ def publish_winpe(archive, stage, cache, destination, bundle_sha):
     return f"Édition Windows {destination.name} prête dans la console."
 
 
-def prepare(request, root, progress, iso_storage=None, uploads=None):
+def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=None):
     kind, sha, profile = request["kind"], request["sha256"], request["profile"]
     if kind == "proxmox":
         media = directory(root, "media")
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return load("proxmox_media", "proxmox-media.py").prepare(
-                request, root, download, windows.fingerprint, directory, MediaError, iso_storage,
+                request, root, download, windows.fingerprint, directory, MediaError, progress, iso_storage,
             )
     if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
             or not SHA256.fullmatch(sha)
@@ -404,7 +439,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
                 tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
             ))
             source = claim_upload(uploads, request["source"], workspace / "uploaded-media")
-            if kind == "windows-iso":
+            if kind != "rhel9":
                 progress(85)
             if windows.fingerprint(source) != sha:
                 raise MediaError("Le fichier envoyé diffère de l’empreinte enregistrée. Importez-le de nouveau.")
@@ -416,9 +451,11 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
         no_winpe = cache / f"iso-{sha}.no-winpe"
         if windows_stock is not None:
             if windows_netboot.ready(windows_stock, sha):
-                windows_netboot.prepare_ipxe(
-                    directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
-                )
+                progress(98)
+                with windows_step("Chargeur réseau Windows", "impossible de récupérer ou de préparer les fichiers iPXE."):
+                    windows_netboot.prepare_ipxe(
+                        directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
+                    )
                 return "Média Windows x64 déjà prêt · WinPE partagé et éditions détectées."
             if no_winpe.is_file():
                 data = windows.extract(None, sha, cache)
@@ -449,15 +486,17 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
             official = kind == "windows-iso" and urlsplit(url).hostname in windows_netboot.MICROSOFT_ISO_HOSTS
             if windows_stock is not None:
                 progress(15)
-            source = download(
-                url, download_stage / "download",
-                windows_netboot.MICROSOFT_ISO_HOSTS if official else hosts,
-                progress if windows_stock is not None else None,
-                validate_path=windows_netboot.microsoft_iso_path if official else None,
-            )
+                with windows_step("Téléchargement de l’ISO Windows", "connexion interrompue ; vérifiez le lien et réessayez."):
+                    source = download(
+                        url, download_stage / "download", windows_netboot.MICROSOFT_ISO_HOSTS if official else hosts,
+                        progress, validate_path=windows_netboot.microsoft_iso_path if official else None,
+                        transfer=transfer,
+                    )
+            else:
+                source = download(url, download_stage / "download", hosts)
         elif source is None:
             source = local_file(inbox, request["source"])
-        if windows_stock is not None and not uploaded:
+        if kind != "rhel9" and not uploaded:
             progress(85)
         if not uploaded and windows.fingerprint(source) != sha:
             raise MediaError("L’empreinte SHA-256 ne correspond pas au média fourni.")
@@ -466,22 +505,36 @@ def prepare(request, root, progress, iso_storage=None, uploads=None):
                 progress(95)
             return prepare_rhel(source, stage, rhel)
         if profile_path is not None:
-            return publish_winpe(source, stage, cache, profile_path, sha)
+            progress(90)
+            with windows_step("Archive WinPE", "vérifiez les fichiers de l’archive et l’image d’installation associée."):
+                return publish_winpe(source, stage, cache, profile_path, sha)
         if windows_stock is not None:
+            progress(90)
+            with windows_step("Extraction de l’ISO Windows", "impossible de lire ou d’extraire install.wim ou install.esd."):
+                listing = windows.iso_listing(source)
+                data = windows.extract(source, sha, cache, listing=listing)
+
+            def prepare_loader():
+                progress(98)
+                with windows_step("Chargeur réseau Windows", "impossible de récupérer ou de préparer les fichiers iPXE."):
+                    windows_netboot.prepare_ipxe(
+                        directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
+                    )
+
             progress(95)
-            data = windows.extract(source, sha, cache)
-            result = windows_netboot.prepare(
-                source, data, stage, windows_stock, download, windows.fingerprint, MediaError,
-            )
-            if result is not None:
-                windows_netboot.prepare_ipxe(
-                    directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
+            with windows_step("Préparation de WinPE", "impossible d’extraire WinPE ou de lire les éditions Windows x64."):
+                result = windows_netboot.prepare(
+                    source, listing, data, stage, windows_stock, download, windows.fingerprint, MediaError,
+                    prepare_loader,
                 )
+            if result is not None:
                 return result
             no_winpe.touch()
             return f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']} · Aucun WinPE dans l’ISO."
         assert name is not None
-        prepare_image(source, stage, cache, name, sha)
+        progress(90)
+        with windows_step("Image d’installation Windows", "impossible d’enregistrer le fichier WIM ou ESD."):
+            prepare_image(source, stage, cache, name, sha)
         return f"Image Windows préparée · {name} · SHA-256 {sha}"
 
 
@@ -496,6 +549,7 @@ if __name__ == "__main__":
             lambda percent: print(f"progress:{percent}", flush=True),
             Path(iso_storage) if iso_storage else None,
             Path(uploads) if uploads else None,
+            lambda received, total: print(f"transfer:{received}:{total or ''}", flush=True),
         ))
     except MediaError as error:
         print(error)

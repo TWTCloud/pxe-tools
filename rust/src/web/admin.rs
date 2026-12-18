@@ -55,7 +55,11 @@ pub(super) enum Action {
         Option<Vec<crate::boot_networks::Network>>,
         PathBuf,
     ),
-    Device(super::devices::DeviceRoute, Option<Bytes>),
+    Device(
+        super::devices::DeviceRoute,
+        Option<Bytes>,
+        Option<super::devices::systems::Library>,
+    ),
     Linux(
         i64,
         std::path::PathBuf,
@@ -97,15 +101,18 @@ impl Action {
         Some(match self {
             Self::Devices => DevicesRead,
             Self::Overview(..) => SettingsRead,
-            Self::Device(route, form) => route.permission(method, form.as_deref()),
+            Self::Device(route, form, _) => route.permission(method, form.as_deref()),
             Self::Linux(..) | Self::WindowsTarget(..) => Deploy,
             Self::Register(..) => DevicesEdit,
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
-            Self::Images(super::images::Route::Storage | super::images::Route::StorageBrowser, ..) => {
-                Admin
-            }
+            Self::Images(
+                super::images::Route::Storage
+                | super::images::Route::StorageBrowser
+                | super::images::Route::StorageCreate,
+                ..,
+            ) => Admin,
             Self::Images(..) | Self::Windows(..) => select(ImagesRead, ImagesEdit),
             Self::Presets(..) => select(PresetsRead, PresetsEdit),
             Self::Preset(
@@ -123,7 +130,8 @@ impl Action {
             | Self::PullPresets => PresetsEdit,
             Self::Jobs(Job::Retry(_)) => Admin,
             Self::Jobs(Job::Detail(_) | Job::Poll(_)) => Logs,
-            Self::Jobs(Job::List | Job::Status(_) | Job::Latest(_)) => JobsRead,
+            Self::Jobs(Job::List | Job::ListPoll | Job::Status(_) | Job::Latest(_)) => JobsRead,
+            Self::Activity(Activity::CancelScheduled(_), _) => Deploy,
             Self::Activity(Activity::ForceComplete(_) | Activity::CancelInstallation(_), _) => {
                 ActivityClose
             }
@@ -173,7 +181,7 @@ pub(super) struct Console {
     attempts: Mutex<HashMap<IpAddr, (Instant, u8)>>,
     jobs: Semaphore,
     proxies: TrustedProxies,
-    sessions: Sessions,
+    pub(super) sessions: Sessions,
 }
 
 impl Console {
@@ -288,7 +296,7 @@ impl Console {
             let next = if next == "/admin/inventaire" && !account.allows(Permission::DevicesRead) {
                 ui::home(&account)
             } else if setup_pending {
-                "/init/network"
+                super::onboarding::resume(&db, &next).ok()?
             } else {
                 &next
             };
@@ -298,7 +306,7 @@ impl Console {
                 .ok()?;
             if account.admin && !setup_pending && crate::apt_updates::enabled() {
                 drop(task::spawn_blocking(move || {
-                    if let Err(error) = super::updates::schedule_login_check(&db_path) {
+                    if let Err(error) = super::updates::schedule_automatic_check(&db_path) {
                         eprintln!("APT update check at login: {error}");
                     }
                 }));
@@ -455,7 +463,7 @@ impl Console {
                     .permission(&method)
                     .is_some_and(|permission| !account.allows(permission))
                     && !(account.allows(Permission::ImagesEdit)
-                        && matches!(&action, Action::Jobs(view) if view.is_redhat_media(&db).unwrap_or(false)))
+                        && matches!(&action, Action::Jobs(view) if view.is_media_import(&db).unwrap_or(false)))
                 {
                     return Some(if path.starts_with("/api/") {
                         access::denied()
@@ -483,7 +491,7 @@ impl Console {
                 }
                 if let Action::Overview(address, networks, http_root) = &action {
                     return super::overview::show(
-                        &db, &account, *address, networks.as_deref(), http_root,
+                        &db, &account, *address, networks.as_deref(), http_root, query == "setup=complete",
                     ).ok();
                 }
                 if let Action::Tokens(form, personal) = &action {
@@ -497,9 +505,9 @@ impl Console {
                         None => Some(super::profile::page(&account, query == "password=updated")),
                     };
                 }
-                if let Action::Device(route, form) = &action {
+                if let Action::Device(route, form, library) = &action {
                     return route
-                        .serve(&db, &db_path, &method, form.as_deref(), &account)
+                        .serve(&db, &db_path, &method, form.as_deref(), &account, library.as_ref())
                         .ok();
                 }
                 if let Action::Linux(id, root, repositories, form) = &action {
@@ -524,7 +532,7 @@ impl Console {
                         .ok();
                 }
                 if let Action::Activity(view, catalog) = &action {
-                    return view.serve(&db, &db_path, &path, &query, page, catalog).ok();
+                    return view.serve(&db, &db_path, (&path, &query), page, catalog, &account).ok();
                 }
                 if let Action::Jobs(view) = &action {
                     return view.serve(&db, &db_path, page, &query, &account).ok();
@@ -700,5 +708,17 @@ pub(super) fn escape(output: &mut String, value: &str) {
             '\'' => output.push_str("&#39;"),
             _ => output.push(char),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_an_installation_needs_the_right_to_schedule_one() {
+        let view = super::super::activity::View::for_route("/actions/3/cancel").unwrap();
+        let permission = Action::Activity(view, Default::default()).permission(&hyper::Method::POST);
+        assert!(matches!(permission, Some(Permission::Deploy)));
     }
 }

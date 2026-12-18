@@ -28,6 +28,7 @@ const STATUS: &str =
 
 pub(super) enum View {
     List,
+    ListPoll,
     Detail(i64),
     Poll(i64),
     Status(i64),
@@ -39,6 +40,9 @@ impl View {
     pub(super) fn for_route(path: &str, query: &str) -> Option<Self> {
         if path == "/jobs" {
             return Some(Self::List);
+        }
+        if path == "/jobs/list-poll" {
+            return Some(Self::ListPoll);
         }
         if path == "/api/init-job-status" {
             let kind = form_urlencoded::parse(query.as_bytes())
@@ -68,15 +72,18 @@ impl View {
         }
     }
 
-    pub(super) fn is_redhat_media(&self, db: &Connection) -> rusqlite::Result<bool> {
+    pub(super) fn is_media_import(&self, db: &Connection) -> rusqlite::Result<bool> {
         let (Self::Detail(id) | Self::Poll(id) | Self::Status(id)) = self else {
             return Ok(false);
         };
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE id=?1 AND job_type=?2)",
-            rusqlite::params![id, media::REDHAT_JOB],
-            |row| row.get(0),
-        )
+        let kind: Option<String> = db.query_row(
+            "SELECT job_type FROM init_jobs WHERE id=?1", [id], |row| row.get(0),
+        ).optional()?;
+        Ok(match kind.as_deref() {
+            Some(media::REDHAT_JOB) => true,
+            Some(media::JOB) => media::WindowsJob::load(db, *id)?.is_some(),
+            _ => false,
+        })
     }
 
     pub(super) fn serve(
@@ -88,7 +95,13 @@ impl View {
         account: &Account,
     ) -> Result<Reply, ErrorBox> {
         match self {
-            Self::List => list(db, number, filter(query), account, None),
+            Self::List => list(db, number, filter(query), account, ListContent::Page(None)),
+            Self::ListPoll => {
+                let selected = form_urlencoded::parse(query.as_bytes())
+                    .find(|(name, _)| name == "selected")
+                    .and_then(|(_, id)| id.parse::<i64>().ok()).filter(|id| *id > 0);
+                list(db, number, filter(query), account, ListContent::Fragment(selected))
+            }
             Self::Detail(id) | Self::Poll(id) => {
                 let Some((job, log)) = load_detail(db, *id)? else {
                     return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
@@ -96,8 +109,13 @@ impl View {
                 if matches!(self, Self::Poll(_)) {
                     return fragment(&job, &log, account);
                 }
+                if job.windows.is_some() {
+                    let from_images = form_urlencoded::parse(query.as_bytes())
+                        .any(|(key, value)| key == "from" && value == "images");
+                    return windows_task_page(&job, &log, account, number, filter(query), from_images);
+                }
                 if account.allows(Permission::JobsRead) {
-                    return list(db, number, filter(query), account, Some((job, log)));
+                    return list(db, number, filter(query), account, ListContent::Page(Some((job, log))));
                 }
                 standalone(&job, &log, account)
             }
@@ -136,6 +154,8 @@ struct Job {
     started_at: Option<String>,
     ended_at: Option<String>,
     updated_at: Option<String>,
+    #[serde(skip)]
+    windows: Option<media::WindowsJob>,
 }
 
 impl Job {
@@ -149,6 +169,7 @@ impl Job {
             started_at: row.get(5)?,
             ended_at: row.get(6)?,
             updated_at: row.get(7)?,
+            windows: None,
         })
     }
 }
@@ -175,15 +196,20 @@ fn retry(db_path: &Path, id: i64) -> Result<Reply, ErrorBox> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     db.execute(
-        "UPDATE init_jobs SET status='pending', started_at=NULL, ended_at=NULL,
+        "UPDATE init_jobs SET status='pending', created_at=CURRENT_TIMESTAMP, started_at=NULL, ended_at=NULL,
            updated_at=NULL, progress_percent=0, message=NULL,
            log=CASE WHEN job_type LIKE 'image:delete:%' THEN log ELSE '' END
-         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3)
+         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4)
            AND NOT EXISTS (
              SELECT 1 FROM init_jobs AS active
              WHERE active.job_type=init_jobs.job_type AND active.status IN ('pending','running')
            )",
-        rusqlite::params![id, media::REDHAT_JOB, APPLY_NETWORK],
+        rusqlite::params![
+            id,
+            media::REDHAT_JOB,
+            APPLY_NETWORK,
+            crate::iso_storage::CREATE_JOB
+        ],
     )?;
     Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
 }
@@ -216,6 +242,7 @@ pub(super) fn title(kind: &str) -> &str {
         "system:factory_reset_wipe" => "Remise à zéro du serveur",
         "system:nginx_reload" => "Mise à jour de l’interface",
         media::JOB => "Préparation d’un média",
+        crate::iso_storage::CREATE_JOB => "Création d’un dossier ISO",
         media::REDHAT_JOB => "Téléchargement et préparation de RHEL",
         kind if kind.starts_with("image:delete:") => "Suppression d’une image",
         kind if kind.starts_with("preset:push_github:") => "Sauvegarde du modèle sur GitHub",
@@ -329,26 +356,39 @@ fn list_query(number: u32, filter: &str) -> String {
     }
 }
 
+enum ListContent {
+    Page(Option<(Job, String)>),
+    Fragment(Option<i64>),
+}
+
 fn list(
     db: &Connection,
     number: u32,
     filter: &str,
     account: &Account,
-    opened: Option<(Job, String)>,
+    content: ListContent,
 ) -> Result<Reply, ErrorBox> {
     let mut statement = db.prepare(
         "SELECT id,job_type,status,message,COALESCE(updated_at,ended_at,created_at)
-         FROM init_jobs WHERE (?1='' OR status=?1) ORDER BY id DESC LIMIT ?2 OFFSET ?3",
+         FROM init_jobs WHERE (?1='' OR status=?1)
+         ORDER BY status IN ('pending','running') DESC,id DESC LIMIT ?2 OFFSET ?3",
     )?;
     let mut rows = statement.query(rusqlite::params![
         filter,
         u64::from(PAGE_SIZE) + 1,
         u64::from(number - 1) * u64::from(PAGE_SIZE),
     ])?;
+    let (fragment, opened, mut selected) = match content {
+        ListContent::Page(opened) => {
+            let selected = opened.as_ref().map(|(job, _)| job.id);
+            (false, opened, selected)
+        }
+        ListContent::Fragment(selected) => (true, None, selected),
+    };
     let explicit = opened.is_some();
-    let mut selected = opened.as_ref().map(|(job, _)| job.id);
     let query = list_query(number, filter);
     let mut list = String::new();
+    let mut group = None;
     for _ in 0..PAGE_SIZE {
         let Some(row) = rows.next()? else { break };
         let id: i64 = row.get(0)?;
@@ -356,9 +396,16 @@ fn list(
         let state: String = row.get(2)?;
         let message: Option<String> = row.get(3)?;
         let date: Option<String> = row.get(4)?;
+        let windows = if kind == media::JOB { media::WindowsJob::load(db, id)? } else { None };
         let has_detail = account.allows(Permission::Logs)
-            || (kind == media::REDHAT_JOB && account.allows(Permission::ImagesEdit));
-        list.push_str("<li>");
+            || (account.allows(Permission::ImagesEdit) && (kind == media::REDHAT_JOB || windows.is_some()));
+        let active = matches!(state.as_str(), "pending" | "running");
+        if filter.is_empty() && group != Some(active) {
+            let label = if active { "En cours et en attente" } else { "Historique" };
+            write!(list, r#"<li class="job-group-heading">{label}</li>"#)?;
+            group = Some(active);
+        }
+        write!(list, r#"<li data-job-row="{id}">"#)?;
         if has_detail {
             let current = if *selected.get_or_insert(id) == id {
                 r#" aria-current="true""#
@@ -373,7 +420,11 @@ fn list(
             list.push_str(r#"<div class="job-item">"#);
         }
         list.push_str(r#"<span class="job-item-title"><strong>"#);
-        escape(&mut list, title(&kind));
+        let label = match &windows {
+            Some(windows) => windows.title(),
+            None => title(&kind),
+        };
+        escape(&mut list, label);
         write!(list, r#"</strong> <span class="operation-id">#{id}</span>"#)?;
         if let Some(message) = message.filter(|text| !text.trim().is_empty()) {
             list.push_str(r#"<span class="record-meta">"#);
@@ -394,19 +445,13 @@ fn list(
         });
     }
     let has_next = rows.next()?.is_some() && number < u32::MAX;
-    let selected = match (opened, selected) {
-        (Some(job), _) => Some(job),
-        (None, Some(id)) => load_detail(db, id)?,
-        _ => None,
+    let poll_query = match (query.is_empty(), selected) {
+        (true, Some(id)) => format!("?selected={id}"),
+        (false, Some(id)) => format!("{query}&amp;selected={id}"),
+        _ => query.clone(),
     };
-    let split = if selected.is_some() {
-        " jobs-board--split"
-    } else {
-        ""
-    };
-    let open = if explicit { " data-job-open" } else { "" };
     let mut html = format!(
-        r#"<div class="jobs-workspace"{open}><div class="panel jobs-board{split}"><section class="job-list" aria-labelledby="job-list-title"><header class="job-list-heading"><h2 id="job-list-title">Dernières tâches</h2><p class="record-meta">Dates en UTC</p></header><nav class="job-filters" aria-label="Filtrer les tâches">"#,
+        r#"<section class="job-list" data-job-list="/jobs/list-poll{poll_query}" aria-labelledby="job-list-title"><header class="job-list-heading"><h2 id="job-list-title">Activité des tâches</h2><p class="record-meta">Dates en UTC</p></header><nav class="job-filters" aria-label="Filtrer les tâches">"#,
     );
     for &(state, label) in FILTERS {
         let current = if state == filter {
@@ -421,6 +466,7 @@ fn list(
         )?;
     }
     html.push_str("</nav>");
+    super::worker_status::alert(db, crate::now(), &mut html)?;
     if list.is_empty() {
         let text = if filter.is_empty() {
             "Aucune tâche enregistrée."
@@ -450,11 +496,24 @@ fn list(
         html.push_str("</nav>");
     }
     html.push_str("</section>");
-    if let Some((job, log)) = selected {
+    if fragment {
+        return job_fragment(html);
+    }
+    let detail = match (opened, selected) {
+        (Some(job), _) => Some(job),
+        (None, Some(id)) => load_detail(db, id)?,
+        _ => None,
+    };
+    let split = if detail.is_some() { " jobs-board--split" } else { "" };
+    let open = if explicit { " data-job-open" } else { "" };
+    html = format!(r#"<div class="jobs-workspace"{open}><div class="panel jobs-board{split}">{html}"#);
+    if let Some((job, log)) = detail {
         write!(
             html,
             r#"<section class="job-detail-pane" aria-label="Détail de la tâche"><a class="job-list-back" href="/jobs{query}">Retour à la liste</a>"#
         )?;
+        // The list and its alert are hidden next to an open task on a narrow screen.
+        super::worker_status::alert(db, crate::now(), &mut html)?;
         task_detail(&mut html, &job, &log, account)?;
         detail_links(&mut html, &job, &query, account)?;
         html.push_str("</section>");
@@ -464,13 +523,17 @@ fn list(
 }
 
 fn load_detail(db: &Connection, id: i64) -> rusqlite::Result<Option<(Job, String)>> {
-    db.query_row(
+    let mut detail = db.query_row(
         "SELECT id,job_type,status,progress_percent,message,started_at,ended_at,updated_at,
             COALESCE(substr(log,-65536),'') FROM init_jobs WHERE id=?1",
         [id],
         |row| Ok((Job::read(row)?, row.get(8)?)),
     )
-    .optional()
+    .optional()?;
+    if let Some((job, _)) = detail.as_mut().filter(|(job, _)| job.job_type == media::JOB) {
+        job.windows = media::WindowsJob::load(db, id)?;
+    }
+    Ok(detail)
 }
 
 fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> std::fmt::Result {
@@ -485,7 +548,9 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
     )?;
     escape(
         html,
-        if redhat {
+        if let Some(windows) = &job.windows {
+            windows.title()
+        } else if redhat {
             "DVD RHEL"
         } else {
             title(&job.job_type)
@@ -511,6 +576,9 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
         }
     }
     html.push_str("</dl>");
+    if let Some(windows) = &job.windows {
+        write!(html, r#"<p class="record-meta">{}</p>"#, windows.source.label())?;
+    }
     if network {
         let (_, title, detail) = NETWORK_PHASES
             .iter()
@@ -541,15 +609,24 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
             .as_deref()
             .filter(|message| !message.trim().is_empty())
         {
-            html.push_str(r#"<p class="job-message" role="status">"#);
+            let class = if job.windows.is_some() && job.status == "running" {
+                "sr-only"
+            } else {
+                "job-message"
+            };
+            write!(html, r#"<p class="{class}" role="status">"#)?;
             escape(html, message);
             html.push_str("</p>");
         }
-        let progress = job.progress_percent.clamp(0, 100);
-        write!(
-            html,
-            r#"<div class="job-progress"><div><span>Progression</span><strong>{progress} %</strong></div><progress aria-label="Progression de la tâche" max="100" value="{progress}"></progress></div>"#,
-        )?;
+        if let Some(windows) = &job.windows {
+            windows_followup(html, job, windows, account)?;
+        } else {
+            let progress = job.progress_percent.clamp(0, 100);
+            write!(
+                html,
+                r#"<div class="job-progress"><div><span>Progression</span><strong>{progress} %</strong></div><progress aria-label="Progression de la tâche" max="100" value="{progress}"></progress></div>"#,
+            )?;
+        }
         if redhat && job.status == "failed" && account.allows(Permission::ImagesEdit) {
             write!(
                 html,
@@ -558,14 +635,108 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
             )?;
         }
     }
-    if job.status == "failed" && !redhat && !network && account.admin {
+    if job.status == "failed"
+        && job.windows.is_none()
+        && !redhat
+        && !network
+        && job.job_type != crate::iso_storage::CREATE_JOB
+        && account.admin
+    {
         write!(
             html,
             r#"<form method="post" action="/api/init-retry-job/{id}"><button>Relancer la tâche</button></form>"#
         )?;
     }
-    write!(html, r#"</section><div data-live-fragment="/jobs/{id}/poll" data-live-part="journal"{terminal}>"#)?;
-    journal(html, log, job.status == "failed");
+    write!(html, r#"</section><div id="job-journal" tabindex="-1" data-live-fragment="/jobs/{id}/poll" data-live-part="journal"{terminal}>"#)?;
+    journal(html, log, job.status == "failed" || job.windows.is_some(), job.windows.is_some());
+    html.push_str("</div>");
+    Ok(())
+}
+
+fn windows_followup(html: &mut String, job: &Job, windows: &media::WindowsJob, account: &Account) -> std::fmt::Result {
+    let remote = windows.source == media::WindowsSource::Microsoft;
+    let progress = job.progress_percent;
+    let ready = windows.kind == "winpe" || (windows.kind == "windows-iso"
+        && job.message.as_deref().is_some_and(|text| text.starts_with("Média Windows x64")));
+    if job.status == "running" && remote && (15..=80).contains(&progress) {
+        transfer_progress(html, windows.transfer)?;
+    }
+    let transfer = match windows.source {
+        media::WindowsSource::Computer => "Envoi du fichier",
+        media::WindowsSource::Microsoft => "Téléchargement de l’ISO",
+        media::WindowsSource::Server => "Lecture du fichier sur le serveur",
+    };
+    let iso = windows.kind == "windows-iso";
+    let phases = [
+        (15, transfer),
+        (85, "Vérification de l’empreinte SHA-256"),
+        (90, if iso { "Extraction de l’image d’installation" } else { "Préparation du média Windows" }),
+        (95, "Préparation de WinPE et lecture des éditions"),
+        (98, "Vérification des fichiers de démarrage réseau"),
+        (100, if job.status == "success" && !ready { "Média enregistré" } else { "Image prête pour PXE" }),
+    ];
+    let visible = |stage| iso || !matches!(stage, 95 | 98);
+    let current = phases.iter().rfind(|(stage, _)| visible(*stage) && *stage <= progress);
+    html.push_str(r#"<ol class="job-preparation-stages" aria-label="Étapes de la préparation">"#);
+    for (stage, label) in phases.into_iter().filter(|(stage, _)| visible(*stage)) {
+        let state = match job.status.as_str() {
+            "success" => r#" data-stage="done""#,
+            "failed" if current.is_some_and(|(active, _)| *active == stage) => r#" data-stage="failed" aria-current="step""#,
+            _ if current.is_some_and(|(active, _)| *active == stage) => r#" data-stage="current" aria-current="step""#,
+            _ if stage < progress => r#" data-stage="done""#,
+            _ => "",
+        };
+        write!(html, "<li{state}>{label}</li>")?;
+    }
+    html.push_str("</ol>");
+    if job.status == "success" {
+        if ready && account.allows(Permission::PresetsEdit) {
+            html.push_str(r#"<div class="form-actions"><a class="button" href="/presets/new/windows">Créer un modèle Windows</a>
+<a href="/settings/images">Voir les images PXE</a></div>"#);
+        } else if !ready && account.allows(Permission::ImagesEdit) {
+            html.push_str(r#"<p>Importez une archive WinPE associée avant de créer le modèle Windows.</p>
+<div class="form-actions"><a class="button" href="/settings/images/media?kind=winpe">Importer une archive WinPE</a></div>"#);
+        }
+    } else if job.status == "failed" && account.allows(Permission::ImagesEdit) {
+        if job.message.as_deref().is_some_and(|message| {
+            message.contains("espace insuffisant") || message.contains("Espace insuffisant")
+        }) {
+            if account.admin {
+                html.push_str(r#"<div class="form-actions"><a class="button button--quiet" href="/settings/images/storage">Voir le stockage PXE</a></div>"#);
+            }
+        } else {
+            let action = match windows.source {
+                media::WindowsSource::Computer => "Choisir de nouveau le fichier",
+                media::WindowsSource::Microsoft => "Vérifier ou remplacer le lien",
+                media::WindowsSource::Server => "Vérifier le fichier sur le serveur",
+            };
+            write!(html, r#"<div class="form-actions"><a class="button" href="/settings/images/media?kind={}&amp;source={}">{action}</a></div>"#,
+                windows.kind, windows.source.code())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn transfer_progress(html: &mut String, transfer: Option<media::TransferProgress>) -> std::fmt::Result {
+    let percent = transfer.and_then(media::TransferProgress::percent);
+    html.push_str(r#"<div class="job-progress media-transfer"><div><span>"#);
+    match transfer {
+        Some(transfer) => {
+            write!(html, "{} reçus", super::images::format_bytes(transfer.received, 2))?;
+            if let Some(total) = transfer.total {
+                write!(html, " sur {}", super::images::format_bytes(total, 2))?;
+            } else {
+                html.push_str(" · total inconnu");
+            }
+        }
+        None => html.push_str("Téléchargement de l’ISO"),
+    }
+    html.push_str("</span>");
+    if let Some(percent) = percent {
+        write!(html, r#"<strong>{percent} %</strong></div><progress aria-label="Téléchargement de l’ISO" max="100" value="{percent}"></progress>"#)?;
+    } else {
+        html.push_str(r#"</div><progress aria-label="Téléchargement de l’ISO" max="100"></progress>"#);
+    }
     html.push_str("</div>");
     Ok(())
 }
@@ -573,6 +744,10 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
 fn fragment(job: &Job, log: &str, account: &Account) -> Result<Reply, ErrorBox> {
     let mut html = String::new();
     task_detail(&mut html, job, log, account)?;
+    job_fragment(html)
+}
+
+fn job_fragment(html: String) -> Result<Reply, ErrorBox> {
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "text/html; charset=utf-8")
@@ -595,8 +770,33 @@ fn standalone(job: &Job, log: &str, account: &Account) -> Result<Reply, ErrorBox
     ))
 }
 
+fn windows_task_page(
+    job: &Job, log: &str, account: &Account, number: u32, filter: &str, from_images: bool,
+) -> Result<Reply, ErrorBox> {
+    let mut html = String::from(r#"<div class="panel-stack windows-task">"#);
+    html.push_str(r##"<a class="back-link windows-journal-link" href="#job-journal">Aller au journal</a><div class="windows-task-panel">"##);
+    task_detail(&mut html, job, log, account)?;
+    html.push_str("</div>");
+    detail_links(&mut html, job, &list_query(number, filter), account)?;
+    html.push_str("</div>");
+    let back = if from_images && account.allows(Permission::ImagesRead) {
+        Some(("/settings/images?view=transfers".to_owned(), "Transferts et préparation"))
+    } else if account.allows(Permission::JobsRead) {
+        Some((format!("/jobs{}", list_query(number, filter).replace("&amp;", "&")), "Toutes les tâches"))
+    } else {
+        None
+    };
+    Ok(if let Some((path, label)) = back {
+        super::ui::page_with_back(ConsoleSection::Jobs, "Préparation de Windows", &html, (&path, label))
+    } else {
+        page(ConsoleSection::Jobs, "Préparation de Windows", &html)
+    })
+}
+
 fn detail_links(html: &mut String, job: &Job, query: &str, account: &Account) -> std::fmt::Result {
-    let back = if job.job_type == media::REDHAT_JOB && account.allows(Permission::ImagesEdit) {
+    let back = if job.windows.is_some() && account.allows(Permission::ImagesRead) {
+        Some(("/settings/images", "Retour aux images PXE"))
+    } else if job.job_type == media::REDHAT_JOB && account.allows(Permission::ImagesEdit) {
         Some((media::REDHAT_ROUTE, "Télécharger RHEL"))
     } else if job.job_type == APPLY_NETWORK && job.status != "failed" && account.admin {
         Some((super::settings::NETWORK, "Réseau PXE"))
@@ -614,11 +814,14 @@ fn detail_links(html: &mut String, job: &Job, query: &str, account: &Account) ->
     )
 }
 
-fn journal(html: &mut String, log: &str, expanded: bool) {
+fn journal(html: &mut String, log: &str, expanded: bool, windows: bool) {
     let open = if expanded { " open" } else { "" };
-    html.push_str(&format!(r#"<details class="panel job-journal" data-job-journal{open}><summary>Journal technique</summary>"#));
+    let title = if windows { "Journal de la préparation" } else { "Journal technique" };
+    html.push_str(&format!(r#"<details class="panel job-journal" data-job-journal{open}><summary>{title}</summary>"#));
     if log.trim().is_empty() {
-        html.push_str(r#"<p class="muted">Aucune ligne de journal pour le moment.</p>"#);
+        let message = if windows && expanded { "Cette tâche n’a enregistré aucun diagnostic détaillé." }
+            else { "Aucune ligne de journal pour le moment." };
+        let _ = write!(html, r#"<p class="muted">{message}</p>"#);
     } else {
         html.push_str(r#"<div class="job-journal-tools" data-journal-tools hidden role="group" aria-label="Taille du texte du journal">
 <button type="button" class="button button--quiet" data-journal-step="-1" aria-label="Réduire le texte du journal">−</button>

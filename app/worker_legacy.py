@@ -14,9 +14,9 @@ def prepare_preset_import():
     if not cli_script.is_file():
         raise RuntimeError(f"CLI introuvable : {cli_script}")
 
-    def run(path):
+    def run(path, *, create_only=False):
         return subprocess.run(
-            ['php', str(cli_script), f'--json-file={path}'],
+            ['php', str(cli_script), f'--json-file={path}', *(['--create-only'] if create_only else [])],
             capture_output=True, text=True, timeout=30,
         )
 

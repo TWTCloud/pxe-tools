@@ -1,35 +1,68 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::{setting, worker::storage};
-use rusqlite::Connection;
-use serde::Serialize;
+use crate::{connect, setting, worker::storage};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    env, fs, io,
+    env, fs,
     fs::{File, OpenOptions},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    io::{self, Write},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
 };
 
 pub(crate) const KEY: &str = "iso_storage_path";
 pub(crate) const ENV: &str = "PXE_ISO_STORAGE_PATH";
 const MARKER: &str = ".pxe-iso-storage-v1";
+const MARKER_CONTENT: &[u8] = b"pxe-iso-storage-v1\n";
+const READ_ONLY: &str = "Volume monté en lecture seule.";
+const DIRECTORY_ACCESS: &str = "La console ne peut pas ouvrir ce dossier.";
 pub(crate) const RETAINED: &str = ".pxe-retained-iso-v1";
+pub(crate) const CREATE_JOB: &str = "image:create_iso_directory";
+const STORAGE_ROOTS: [&str; 4] = ["/mnt", "/media", "/srv", "/run/media"];
 
 pub(crate) fn validate(value: &str) -> io::Result<Option<&Path>> {
     if value.is_empty() {
         return Ok(None);
     }
     let path = Path::new(value);
+    approved_directory(path, value)?;
+    Ok(Some(path))
+}
+
+fn approved_directory(path: &Path, value: &str) -> io::Result<File> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Stockage ISO non autorisé");
     if value.len() > 1024 || value.chars().any(char::is_control) || path.file_name().is_none() {
         return Err(invalid());
     }
     let directory = storage::directory(path, false)?.ok_or_else(invalid)?;
-    if storage::marker(&directory, MARKER)? != b"pxe-iso-storage-v1\n" {
+    if storage::marker(&directory, MARKER)? != MARKER_CONTENT {
         return Err(invalid());
     }
-    Ok(Some(path))
+    Ok(directory)
+}
+
+fn read_only(directory: &File) -> io::Result<bool> {
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // fstatvfs initializes the buffer on success and checks the actual mount of this FD.
+    if unsafe { libc::fstatvfs(directory.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { stats.assume_init() }.f_flag & libc::ST_RDONLY != 0)
+}
+
+pub(crate) fn validate_choice(value: &str) -> io::Result<()> {
+    if !value.is_empty() {
+        let directory = approved_directory(Path::new(value), value)?;
+        if read_only(&directory)? {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, READ_ONLY));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn configured(db: &Connection) -> rusqlite::Result<String> {
@@ -119,6 +152,8 @@ fn writable_mounts() -> BTreeSet<PathBuf> {
 pub(crate) struct DirectoryEntry {
     name: String,
     path: String,
+    unavailable: Option<&'static str>,
+    note: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -126,13 +161,15 @@ pub(crate) struct Browser {
     path: Option<String>,
     parent: Option<String>,
     selectable: bool,
+    pub(crate) can_create: bool,
+    selection_reason: Option<&'static str>,
     directories: Vec<DirectoryEntry>,
     truncated: bool,
 }
 
 fn browser_roots(configured: &str) -> BTreeSet<PathBuf> {
     let system = ["/dev", "/etc", "/proc", "/sys", "/run", "/usr"];
-    ["/mnt", "/media", "/srv", "/run/media"]
+    STORAGE_ROOTS
         .into_iter()
         .map(PathBuf::from)
         .chain(writable_mounts().into_iter().filter(|mount| {
@@ -149,6 +186,8 @@ pub(crate) fn browse(configured: &str, requested: &str) -> io::Result<Browser> {
         path: None,
         parent: None,
         selectable: false,
+        can_create: false,
+        selection_reason: None,
         directories: Vec::new(),
         truncated: false,
     };
@@ -156,11 +195,13 @@ pub(crate) fn browse(configured: &str, requested: &str) -> io::Result<Browser> {
         result.directories = roots
             .into_iter()
             .filter_map(|root| {
-                storage::directory(&root, false).ok().flatten()?;
+                let directory = storage::directory(&root, false).ok().flatten()?;
                 let path = root.into_os_string().into_string().ok()?;
                 Some(DirectoryEntry {
                     name: path.clone(),
                     path,
+                    unavailable: (!can_list(&directory)).then_some(DIRECTORY_ACCESS),
+                    note: mount_note(&directory),
                 })
             })
             .collect();
@@ -174,14 +215,26 @@ pub(crate) fn browse(configured: &str, requested: &str) -> io::Result<Browser> {
         return Err(unavailable());
     }
     let directory = storage::directory(path, false)?.ok_or_else(unavailable)?;
+    if !can_list(&directory) {
+        return Err(unavailable());
+    }
     result.path = Some(requested.to_owned());
+    result.can_create = creation_location(path) && read_only(&directory).is_ok_and(|value| !value);
     result.parent = path
         .parent()
         .filter(|parent| roots.iter().any(|root| parent.starts_with(root)))
         .and_then(Path::to_str)
         .map(str::to_owned);
-    result.selectable = storage::marker(&directory, MARKER)
-        .is_ok_and(|content| content == b"pxe-iso-storage-v1\n");
+    result.selection_reason = mount_note(&directory).or_else(|| {
+        match storage::marker(&directory, MARKER) {
+            Ok(content) if content == MARKER_CONTENT => None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Some("Dossier à préparer sur le serveur. Le fichier d’autorisation manque.")
+            }
+            _ => Some("Fichier d’autorisation invalide ou illisible par la console."),
+        }
+    });
+    result.selectable = result.selection_reason.is_none();
     const LIMIT: usize = 256;
     result.directories = fs::read_dir(storage::descriptor_path(&directory))?
         .filter_map(Result::ok)
@@ -189,18 +242,41 @@ pub(crate) fn browse(configured: &str, requested: &str) -> io::Result<Browser> {
             if !entry.file_type().ok()?.is_dir() {
                 return None;
             }
-            let info = entry.metadata().ok()?;
             let name = entry.file_name().into_string().ok()?;
-            if !info.is_dir()
-                || info.uid() != 0
-                || info.mode() & 0o022 != 0
-                || name.starts_with('.')
-                || name.chars().any(char::is_control)
-            {
+            if name.starts_with('.') || name.chars().any(char::is_control) {
                 return None;
             }
-            let path = path.join(&name).into_os_string().into_string().ok()?;
-            (path.len() <= 1024).then_some(DirectoryEntry { name, path })
+            let child = path.join(&name);
+            let path = child.to_str()?.to_owned();
+            // Report only immediate entries from the already authorized listing.
+            // Inspect children through the open parent and never follow a link.
+            let (unavailable, note) = if path.len() > 1024 {
+                (Some("Chemin trop long pour le sélecteur."), None)
+            } else if let Ok(info) = entry.metadata() {
+                if !info.is_dir() {
+                    return None;
+                }
+                if info.uid() != 0 || info.mode() & 0o022 != 0 {
+                    (Some("Ce dossier doit appartenir à root et être protégé en écriture."), None)
+                } else {
+                    match OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                        .open(storage::descriptor_path(&directory).join(&name))
+                    {
+                        Ok(child) if can_list(&child) => (None, mount_note(&child)),
+                        _ => (Some(DIRECTORY_ACCESS), None),
+                    }
+                }
+            } else {
+                (Some(DIRECTORY_ACCESS), None)
+            };
+            Some(DirectoryEntry {
+                name,
+                path,
+                unavailable,
+                note,
+            })
         })
         .take(LIMIT + 1)
         .collect();
@@ -208,6 +284,172 @@ pub(crate) fn browse(configured: &str, requested: &str) -> io::Result<Browser> {
     result.directories.truncate(LIMIT);
     result.directories.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     Ok(result)
+}
+
+fn can_list(directory: &File) -> bool {
+    // Listing needs both read and search permission, including for effective IDs and ACLs.
+    (unsafe {
+        libc::faccessat(
+            directory.as_raw_fd(),
+            c".".as_ptr(),
+            libc::R_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    }) == 0
+}
+
+fn mount_note(directory: &File) -> Option<&'static str> {
+    match read_only(directory) {
+        Ok(true) => Some(READ_ONLY),
+        Ok(false) => None,
+        Err(_) => Some("Impossible de vérifier si le volume est accessible en écriture."),
+    }
+}
+
+fn creation_location(parent: &Path) -> bool {
+    let tftp = env::var_os("TFTP_ROOT").map_or_else(|| PathBuf::from("/srv/tftp"), PathBuf::from);
+    STORAGE_ROOTS.iter().any(|root| parent.starts_with(root))
+        && ![http_root(), tftp]
+            .iter()
+            .any(|root| parent.starts_with(root))
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct DirectoryRequest {
+    pub parent: String,
+    pub name: String,
+}
+
+impl DirectoryRequest {
+    pub(crate) fn destination(&self) -> io::Result<PathBuf> {
+        let parent = Path::new(&self.parent);
+        let name = &self.name;
+        if self.parent.len() > 1024
+            || self.parent.chars().any(char::is_control)
+            || !creation_location(parent)
+            || name.is_empty()
+            || name.len() > 128
+            || name.starts_with('.')
+            || name.trim() != name
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Emplacement ou nom de dossier invalide.",
+            ));
+        }
+        let destination = parent.join(name);
+        if destination.as_os_str().len() > 1024 || !creation_location(&destination) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Emplacement ou nom de dossier invalide.",
+            ));
+        }
+        Ok(destination)
+    }
+
+    fn create(&self) -> io::Result<()> {
+        self.destination()?;
+        let parent = storage::directory(Path::new(&self.parent), false)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Dossier parent absent."))?;
+        if read_only(&parent)? {
+            return Err(io::Error::new(io::ErrorKind::ReadOnlyFilesystem, READ_ONLY));
+        }
+        let target = storage::descriptor_path(&parent).join(&self.name);
+        fs::DirBuilder::new().mode(0o755).create(&target)?;
+        let prepared = (|| {
+            let directory = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&target)?;
+            directory.set_permissions(fs::Permissions::from_mode(0o755))?;
+            let marker_path = storage::descriptor_path(&directory).join(MARKER);
+            let mut marker = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o644)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&marker_path)?;
+            let written = marker
+                .set_permissions(fs::Permissions::from_mode(0o644))
+                .and_then(|()| marker.write_all(MARKER_CONTENT))
+                .and_then(|()| marker.sync_all());
+            if written.is_err() {
+                let _ = fs::remove_file(marker_path);
+            }
+            written
+        })();
+        if prepared.is_err() {
+            let _ = fs::remove_dir(target);
+        }
+        prepared
+    }
+}
+
+pub(crate) fn queue_creation(
+    db: &mut Connection,
+    request: &DirectoryRequest,
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
+    let payload = serde_json::to_string(request)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing = tx.query_row(
+        "SELECT id FROM init_jobs WHERE job_type=?1 AND log=?2 AND status IN ('pending','running')",
+        params![CREATE_JOB, payload], |row| row.get(0),
+    ).optional()?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    tx.execute(
+        "INSERT INTO init_jobs(job_type,status,message,log)
+         VALUES(?1,'pending','Création d’un dossier ISO demandée',?2)",
+        params![CREATE_JOB, payload],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok(id)
+}
+
+pub(crate) fn run_creation(
+    database: &Path,
+    id: i64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut db = connect(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let payload: Option<String> = tx.query_row(
+        "UPDATE init_jobs SET status='running',started_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+         WHERE id=?1 AND job_type=?2 AND status='pending' RETURNING log",
+        params![id, CREATE_JOB], |row| row.get(0),
+    ).optional()?;
+    let Some(payload) = payload else {
+        return Ok(());
+    };
+    let request: DirectoryRequest = serde_json::from_str(&payload)?;
+    let (state, message, progress) = match request.create() {
+        Ok(()) => ("success", "Dossier ISO créé.", 100),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            ("failed", "Un dossier ou un fichier porte déjà ce nom.", 0)
+        }
+        Err(error) if error.kind() == io::ErrorKind::ReadOnlyFilesystem => ("failed", READ_ONLY, 0),
+        Err(error) => {
+            eprintln!("Création du dossier ISO refusée : {error}");
+            (
+                "failed",
+                "Impossible de créer le dossier à cet emplacement. Choisissez un autre dossier.",
+                0,
+            )
+        }
+    };
+    tx.execute(
+        "UPDATE init_jobs SET status=?2,message=?3,progress_percent=?4,log=NULL,
+         ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
+        params![id, state, message, progress],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub(crate) fn busy(db: &Connection) -> rusqlite::Result<bool> {

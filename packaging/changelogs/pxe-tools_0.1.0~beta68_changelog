@@ -1,0 +1,7 @@
+pxe-tools (0.1.0~beta68) stable; urgency=medium
+
+  * Lire l’arborescence UDF des ISO Windows officielles quand le nom
+    temporaire du téléchargement ou de l’envoi ne porte pas l’extension .iso.
+  * Extraire l’image d’installation et WinPE depuis la même arborescence.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 16 Dec 2026 19:20:50 +0100

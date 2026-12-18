@@ -144,6 +144,14 @@ pub(crate) fn active(
 }
 
 pub(crate) fn detected() -> Vec<Network> {
+    detect(false)
+}
+
+pub(crate) fn detected_static() -> Vec<Network> {
+    detect(true)
+}
+
+fn detect(static_only: bool) -> Vec<Network> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
@@ -172,7 +180,9 @@ pub(crate) fn detected() -> Vec<Network> {
             ) else {
                 continue;
             };
-            if entry["family"] == "inet" {
+            let permanent = entry["dynamic"] != true
+                && (entry["valid_life_time"] == u32::MAX || entry["valid_life_time"] == "forever");
+            if entry["family"] == "inet" && (!static_only || permanent) {
                 if let Some(item) = Network::new(
                     interface.to_owned(),
                     address,

@@ -1,0 +1,7 @@
+pxe-tools (0.1.0~beta61) stable; urgency=medium
+
+  * Simplifier le parcours initial et les choix facultatifs.
+  * Guider la reprise et la première action après configuration.
+  * Corriger l’en-tête de la console lors du défilement.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 14 Dec 2026 12:15:03 +0100

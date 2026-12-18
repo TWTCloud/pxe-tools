@@ -1,0 +1,346 @@
+pxe-tools (0.1.0~beta51) stable; urgency=medium
+
+  * Vérifier la connexion au dépôt Git et proposer ses branches détectées dans l’assistant de configuration.
+
+ -- PXE Tools <security@pxetools.com>  Fri, 11 Dec 2026 22:34:09 +0100
+
+pxe-tools (0.1.0~beta50) stable; urgency=medium
+
+  * Reprendre l’assistant à l’étape accessible après l’ouverture d’un lien prématuré, y compris si la session a expiré.
+  * Réorganiser la navigation de la console, les commandes du compte et la recherche rapide au clavier.
+  * Afficher les détails des médias PXE, les usages des images et la disponibilité des ISO.
+  * Vérifier les sources approuvées avant le provisionnement Ansible.
+  * Conserver les saisies sûres lorsque le modèle Debian est refusé et reprendre son action après un amorçage interrompu.
+
+ -- PXE Tools <security@pxetools.com>  Fri, 11 Dec 2026 20:11:56 +0100
+
+pxe-tools (0.1.0~beta49) stable; urgency=medium
+
+  * Regrouper la commande de configuration et le bouton Copier dans l’assistant.
+  * Afficher une coche animée après la copie et proposer une copie manuelle si elle est refusée.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 02 Dec 2026 12:20:37 +0100
+
+pxe-tools (0.1.0~beta48) stable; urgency=medium
+
+  * Ouvrir l’assistant de configuration depuis la connexion tant que le premier compte n’a pas été créé.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 02 Dec 2026 11:37:40 +0100
+
+pxe-tools (0.1.0~beta47) stable; urgency=medium
+
+  * Placer la sélection de page dans l’en-tête du tableau et les actions par lots au-dessus de l’inventaire.
+  * Afficher l’attente pendant la réinitialisation et ouvrir automatiquement l’assistant dès que le serveur répond.
+  * Placer l’aide et la commande de récupération sous le champ du code de configuration.
+  * Permettre de régler le délai d’inactivité des comptes locaux et expliquer la déconnexion sur la page de connexion.
+
+ -- PXE Tools <security@pxetools.com>  Tue, 01 Dec 2026 12:33:28 +0100
+
+pxe-tools (0.1.0~beta46) stable; urgency=medium
+
+  * Créer les jetons d’API depuis une fenêtre dédiée et choisir leur durée ou leur date d’expiration.
+  * Revenir au profil depuis la liste des jetons et distinguer leurs états.
+  * Expliquer les réinitialisations, la découverte réseau, le proxy DHCP et iPXE dans les paramètres.
+  * Afficher le dossier local des playbooks et guider la configuration des comptes Ansible et du dépôt Git.
+  * Vérifier les mises à jour APT à la connexion et accéder à leur installation depuis une notification.
+  * Conserver la sélection des distributions après des clics répétés sur les flèches du catalogue.
+
+ -- PXE Tools <security@pxetools.com>  Tue, 01 Dec 2026 06:30:10 +0100
+
+pxe-tools (0.1.0~beta45) stable; urgency=medium
+
+  * Ouvrir la vue d’ensemble à la connexion pour les comptes qui y ont accès.
+  * Présenter les interfaces et l’état du réseau PXE, les services et les dernières opérations dans l’accueil.
+  * Afficher la liste des tâches et le détail sélectionné côte à côte sur ordinateur.
+  * Filtrer les tâches par état et retrouver le filtre au retour du détail sur mobile.
+
+ -- PXE Tools <security@pxetools.com>  Tue, 01 Dec 2026 05:02:55 +0100
+
+pxe-tools (0.1.0~beta44) stable; urgency=medium
+
+  * Afficher la version installée, la version proposée et les notes de version dans le dialogue de mise à jour.
+  * Régler la recherche automatique depuis le dialogue ou l’onglet Mises à jour.
+  * Consulter les mises à jour système proposées par les index APT locaux et signaler une nouvelle version stable de Debian.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 30 Nov 2026 08:57:43 +0100
+
+pxe-tools (0.1.0~beta43) stable; urgency=medium
+
+  * Retirer les liens d’activation systemd de PXE Tools une fois les unités du paquet supprimées.
+  * Préserver les liens personnalisés et signaler les liens résiduels dans le désinstallateur.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 30 Nov 2026 05:38:51 +0100
+
+pxe-tools (0.1.0~beta42) stable; urgency=medium
+
+  * Rester dans l’onglet actif pendant l’actualisation du catalogue et afficher sa progression sans déplacer la page.
+  * Sélectionner les images à télécharger ou supprimer et identifier les modèles et installations qui les utilisent.
+  * Proposer le téléchargement ou le remplacement d’un média manquant lors de la programmation d’une installation.
+  * Parcourir les répertoires du serveur pour choisir où stocker les ISO.
+  * Revenir à la connexion PXE Tools à l’expiration de la session et retrouver la page en cours après connexion.
+  * Harmoniser le suivi des mises à jour, le formulaire Proxmox et les cases à cocher dans les paramètres.
+  * Installer Ansible depuis l’assistant APT sur demande et rendre sa configuration disponible une fois le module installé.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 23:55:04 +0100
+
+pxe-tools (0.1.0~beta41) stable; urgency=medium
+
+  * Afficher le chapeau rouge officiel dans l’onglet Red Hat du catalogue Images PXE.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 14:09:42 +0100
+
+pxe-tools (0.1.0~beta40) stable; urgency=medium
+
+  * Rétablir le bandeau des distributions avec des chevrons superposés et un fondu aux extrémités.
+  * Aligner les en-têtes des architectures dans le catalogue et conserver la sélection entre onglets.
+  * Confirmer la suppression d’une image dans une boîte de dialogue qui identifie le média et garde la carte stable.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 13:48:04 +0100
+
+pxe-tools (0.1.0~beta39) stable; urgency=medium
+
+  * Rétablir la suppression des images Debian lorsque le secours Alpine est prêt dans le répertoire HTTP configuré.
+  * Afficher les étapes et leurs états dans le panneau Configuration PXE et aligner les commandes sur ordinateur et mobile.
+  * Espacer les cartes des images, regrouper les accès au catalogue et au stockage, et garder le tableau visible sur mobile.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 09:19:44 +0100
+
+pxe-tools (0.1.0~beta38) stable; urgency=medium
+
+  * Afficher les tâches qui bloquent une mise à jour et ouvrir leur suivi.
+  * Garder les cibles détectées en DHCP en attente jusqu’à la mise à disposition du menu de découverte.
+  * Confirmer l’enregistrement du réseau PXE et suivre son application ainsi que le journal.
+  * Rétablir les relevés matériels, les observations, les résultats SMART et les diagnostics par disque dans l’inventaire.
+  * Afficher la progression de la préparation des ISO Windows et conserver le choix d’édition et du mode d’installation.
+  * Conserver les notifications consultées et proposer l’installation du module facultatif Ansible depuis la console APT.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 08:17:11 +0100
+
+pxe-tools (0.1.0~beta37) stable; urgency=medium
+
+  * Créer des modèles pour Debian, Ubuntu, Fedora, CentOS Stream, AlmaLinux, Rocky Linux, RHEL, Proxmox VE et Windows.
+  * Programmer une installation depuis la fiche d’inventaire et choisir le système, le modèle et un média compatible.
+  * Rétablir le configurateur Debian, les disques, le RAID, le LVM, les interfaces et les réglages Preseed.
+  * Utiliser un modèle Windows pour affecter une édition WinPE préparée au client UEFI amd64 autorisé.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 00:00:00 +0100
+
+pxe-tools (0.1.0~beta36) stable; urgency=medium
+
+  * Terminer l’assistant sans attendre le téléchargement des images d’installation.
+  * Configurer séparément Ansible et la synchronisation des modèles avec un dépôt Git.
+  * Choisir le volume des ISO conservées pour Ubuntu et Proxmox dans l’assistant ou les paramètres.
+  * Préparer le secours Alpine en arrière-plan avant l’activation du réseau PXE.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 00:00:00 +0100
+
+pxe-tools (0.1.0~beta35) stable; urgency=medium
+
+  * Placer Vue d’ensemble avant Inventaire dans le menu.
+  * Afficher l’écoute PXE, les opérations récentes et la disponibilité des fichiers de démarrage.
+  * Stabiliser le panneau latéral, organiser les paramètres et harmoniser les notifications.
+  * Rétablir l’animation de vérification APT et afficher les refus d’effacement dans le formulaire.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 29 Nov 2026 00:00:00 +0100
+
+pxe-tools (0.1.0~beta34) stable; urgency=medium
+
+  * Afficher les notifications de découverte, de tâche terminée et de mise à jour.
+  * Ajouter le thème automatique, clair ou sombre et revoir la navigation et la gestion des comptes.
+  * Réorganiser l’assistant sur ordinateur et aligner les champs du compte initial.
+  * Choisir un volume pour les ISO à importer et les téléchargements temporaires.
+  * Importer l’ISO, les fichiers WIM ou ESD et les archives WinPE depuis la console.
+  * Rétablir les réglages preseed de Debian et associer des playbooks aux modèles via le dépôt Git.
+  * Afficher la progression APT et proposer un redémarrage confirmé si le système le demande.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta33) stable; urgency=medium
+
+  * Démarrer la découverte PXE, le secours et les opérations disque dans Alpine Linux en RAM.
+  * Préparer les médias Alpine signés pour amd64 et arm64 et afficher leur état dans Images PXE.
+  * Libérer la dernière image Debian de secours après le rendu des menus Alpine.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta32) stable; urgency=medium
+
+  * Windows, Proxmox VE et Red Hat disposent chacun d’un onglet dans Images PXE.
+  * Le menu Images PXE utilise une icône de disque optique.
+  * La console indique le motif d’un blocage et identifie l’image Debian protégée pour le secours.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta31) stable; urgency=medium
+
+  * Rétablir les libellés de canal et les noms de code dans le catalogue.
+  * Proposer les archives Debian et l’image hebdomadaire Debian Forky.
+  * Détecter les images Ubuntu par architecture et les séries RPM auprès des éditeurs.
+  * Afficher la progression et actualiser les tableaux du catalogue.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta30) stable; urgency=medium
+
+  * Sélectionner plusieurs interfaces PXE dans l’assistant et les paramètres réseau.
+  * Servir les paramètres, les menus et les preseeds Debian sur le réseau du client.
+  * Afficher les réseaux PXE en écoute dans la vue d’ensemble.
+  * Uniformiser le libellé Inventaire dans les liens de la console.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta29) stable; urgency=medium
+
+  * Terminer la distribution du serveur Rust intégré, sans PHP-FPM ni Nginx.
+  * Utiliser les nouvelles URL PXE tout en conservant les anciens chargeurs.
+  * Retirer les anciennes unités web PXE Tools à la mise à niveau.
+  * Préremplir le code de configuration et permettre de régler le port HTTPS.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 28 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta28) stable; urgency=medium
+
+  * Retrouver l’adresse IPv4 de l’interface PXE au démarrage.
+  * Régénérer les chargeurs et les menus avant d’annoncer la nouvelle adresse.
+  * Laisser la console accessible lorsque le démarrage PXE est suspendu.
+  * Réutiliser le trousseau Debian du worker au démarrage sur Ubuntu et Zorin.
+
+ -- PXE Tools <security@pxetools.com>  Fri, 27 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta27) stable; urgency=medium
+
+  * Autoriser la connexion HTTPS via le nom DNS local du serveur.
+  * Reconnaître les alias exacts indiqués dans le certificat actif.
+  * Inclure les noms locaux dans le certificat d’une installation neuve.
+
+ -- PXE Tools <security@pxetools.com>  Fri, 27 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta26) stable; urgency=medium
+
+  * Garder la même disposition pendant la vérification des mises à jour.
+  * Afficher les étapes de l’installation et reprendre le suivi après le redémarrage.
+  * Donner accès aux notes des versions proposées ou installées.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta25) stable; urgency=medium
+
+  * Configurer une autorité ACME privée depuis la page Certificats TLS.
+  * Afficher l’état des demandes ACME et l’expiration des certificats.
+  * Utiliser Inventaire dans la console et afficher /admin/inventaire après la découverte PXE.
+  * Rediriger les anciennes adresses d’inventaire en conservant les filtres.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta24) stable; urgency=medium
+
+  * Afficher un onglet par distribution et conserver la sélection entre les onglets.
+  * Faire défiler les onglets avec des chevrons lorsque la place manque.
+  * Uniformiser la hauteur des lignes et aligner les logos des médias d’installation.
+  * Utiliser le logo orange et noir d’origine de Proxmox.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta23) stable; urgency=medium
+
+  * Présenter le catalogue de téléchargement dans un tableau par distribution et version.
+  * Afficher les sélections amd64 et ARM64 côte à côte et garder le bouton de téléchargement visible.
+  * Présenter les actions de préparation de Proxmox VE, RHEL et Windows dans le tableau des médias.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta22) stable; urgency=medium
+
+  * Rétablir la sélection multiple des images PXE par version et architecture.
+  * Afficher les visuels officiels de Windows 11 et Red Hat Enterprise Linux.
+  * Fiabiliser l’installation des mises à jour APT depuis la console web.
+
+ -- PXE Tools <security@pxetools.com>  Thu, 26 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta21) stable; urgency=medium
+
+  * Télécharger et installer Proxmox VE depuis son ISO officielle.
+  * Restaurer les installateurs réseau CentOS Stream, Fedora, AlmaLinux et Rocky Linux.
+  * Télécharger les médias RHEL depuis Red Hat via un jeton API.
+  * Regrouper le profil et les jetons personnels dans le menu de compte.
+  * Reconnaître les unités systemd Rust pendant la désinstallation.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta20) stable; urgency=medium
+
+  * Harmoniser l’inventaire, les filtres, les tableaux et l’en-tête.
+  * Rétablir les titres lisibles des tâches et l’historique d’activité.
+  * Restaurer le catalogue des images par distribution et les actions par image.
+  * Afficher une barre de progression pendant la vérification des mises à jour.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta19) stable; urgency=medium
+
+  * Rétablir la sélection multiple et le suivi des images dans l’assistant.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta18) stable; urgency=medium
+
+  * Vérifier et installer les mises à jour APT depuis la console web.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta17) stable; urgency=medium
+
+  * Proposer les interfaces détectées et l’ajout de PXE au DHCP existant par défaut.
+  * Rétablir la vue d’ensemble et les réglages réseau PXE après l’assistant.
+  * Rétablir la recherche et le filtre par état dans l’inventaire.
+  * Dupliquer les modèles et retrouver leurs réglages de localisation, miroir et paquets.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta16) stable; urgency=medium
+
+  * Initialiser SQLite et créer le compte administrateur avec une seule saisie du code.
+  * Raccourcir le code de configuration à trois groupes de quatre caractères.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta15) stable; urgency=medium
+
+  * Moderniser la console et l’assistant avec un affichage adapté au mobile.
+  * Ajouter pxe-tools setup et une commande copiable dans l’assistant.
+  * Gérer les comptes, les droits et les jetons d’API.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta14) stable; urgency=medium
+
+  * Ouvrir l’assistant HTTPS et la console sur les IPv4 privées actives.
+  * Inclure les adresses locales dans le certificat initial.
+  * Conserver l’adresse PXE dédiée aux ressources de démarrage.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta13) stable; urgency=medium
+
+  * Servir la console HTTPS, l’API et les fichiers PXE depuis Rust.
+  * Confirmer le premier démarrage Debian avant de clôturer l’installation.
+  * Préparer Ubuntu Server et RHEL 9 et importer les médias Windows 10 et 11.
+    Les éditions Windows peuvent partager l’image d’installation en cache.
+  * Gérer le certificat local, l’import de certificats et ACME dans la console.
+
+ -- PXE Tools <security@pxetools.com>  Wed, 25 Nov 2026 00:00:00 +0000
+
+pxe-tools (0.1.0~beta12) stable; urgency=medium
+
+  * Ajouter la prise en charge des serveurs Debian 13 ARM64.
+  * Publier des index APT signés pour amd64 et arm64 avec le module Ansible facultatif.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 23 Nov 2026 07:59:30 +0000
+
+pxe-tools (0.1.0~beta11) stable; urgency=medium
+
+  * Enchaîner le premier démarrage de Debian et le provisionnement Ansible.
+  * Permettre de choisir le nom du compte technique des nouvelles installations.
+  * Améliorer la navigation de l’assistant et signaler les conflits sur le port HTTP de démarrage.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 23 Nov 2026 05:54:08 +0000

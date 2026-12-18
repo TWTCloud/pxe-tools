@@ -62,6 +62,20 @@ pub(super) enum Editions {
     Invalid,
 }
 
+pub(super) fn image_library(root: &Path) -> Vec<(&'static str, Vec<String>)> {
+    let Ok(Editions::Imported(editions)) = Editions::load(root) else { return Vec::new() };
+    let mut groups = std::collections::BTreeMap::new();
+    for edition in editions {
+        let (key, title) = if let Some((iso, _)) = crate::deployment_model::windows_iso_edition(&edition.id) {
+            (iso.to_owned(), "ISO Windows x64")
+        } else {
+            (edition.id, "Archive WinPE")
+        };
+        groups.entry(key).or_insert_with(|| (title, Vec::new())).1.push(edition.label);
+    }
+    groups.into_values().collect()
+}
+
 impl Editions {
     pub(super) fn load(root: &Path) -> Result<Self, ErrorBox> {
         let legacy = root.join("winpe/amd64");
@@ -172,6 +186,13 @@ impl Editions {
         matches!(self, Self::Imported(editions) if editions.iter().any(|edition| {
             crate::deployment_model::windows_iso_edition(&edition.id).is_some_and(|(source, _)| source == identifier)
                 && (matches!(asset, "wimboot" | "boot.wim") || edition.installation_image.as_deref() == Some(asset))
+        }))
+    }
+
+    // A WinPE archive needs the client on the PXE network; an ISO carries its own.
+    pub(super) fn installable(&self, client: bool) -> bool {
+        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| {
+            client || crate::deployment_model::windows_iso_edition(&edition.id).is_some()
         }))
     }
 

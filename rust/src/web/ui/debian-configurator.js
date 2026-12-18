@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-for (const editor of document.querySelectorAll('[data-debian-configurator]')) {
+for (const editor of document.querySelectorAll('[data-debian-configurator]:not([data-correction])')) {
   const form = editor.closest('form');
   const raw = name => form.elements.namedItem(name);
   const object = value => value && typeof value === 'object' && !Array.isArray(value);

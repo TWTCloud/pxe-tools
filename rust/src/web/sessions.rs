@@ -377,16 +377,17 @@ pub(super) fn login_required(
     if readable
         && (navigation
             || (!headers.contains_key(AUTHORIZATION)
-                && headers
-                    .get_all(ACCEPT)
-                    .iter()
-                    .filter_map(|value| value.to_str().ok())
-                    .flat_map(|value| value.split(','))
-                    .any(|mime| {
-                        mime.split(';')
-                            .next()
-                            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
-                    })))
+                && (super::onboarding::is_route(request.uri.path())
+                    || headers
+                        .get_all(ACCEPT)
+                        .iter()
+                        .filter_map(|value| value.to_str().ok())
+                        .flat_map(|value| value.split(','))
+                        .any(|mime| {
+                            mime.split(';')
+                                .next()
+                                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
+                        }))))
     {
         let next = local_next(
             request

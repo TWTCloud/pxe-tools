@@ -40,7 +40,7 @@ pub(super) fn route(path: &str) -> Option<(&'static str, Loader)> {
     Some((arch, loader))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct RhelRepositories {
     amd64: Option<Uri>,
     arm64: Option<Uri>,
@@ -326,7 +326,7 @@ pub(super) fn available(
     entries.extend(imported_rhel(root, arch, authority)?);
     for media in proxmox(root, arch)?
         .into_iter()
-        .filter(|media| media.managed)
+        .filter(|media| media.managed && crate::catalog::proxmox::version(&media.version).is_some())
     {
         if db.query_row(
             "SELECT EXISTS(SELECT 1 FROM os_images i JOIN init_jobs j ON j.job_type='image:delete:' || i.id

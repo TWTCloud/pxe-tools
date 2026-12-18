@@ -1,0 +1,6 @@
+pxe-tools (0.1.0~beta56) stable; urgency=medium
+
+  * Actualiser les versions de Proxmox VE à partir du catalogue officiel signé et afficher la progression du téléchargement et de la préparation des ISO.
+  * Guider l’accès aux dépôts GitHub privés dans l’assistant avec le lien vers les clés de déploiement et le remplissage de l’adresse SSH.
+
+ -- PXE Tools <security@pxetools.com>  Sun, 13 Dec 2026 11:55:30 +0100
