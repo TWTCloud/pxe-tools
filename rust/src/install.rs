@@ -547,6 +547,8 @@ pub struct Checkpoint<'a> {
     pub code: &'a str,
     pub level: &'a str,
     pub acknowledge: bool,
+    /// Sender's key for one checkpoint: resending it never records it twice.
+    pub request_id: Option<&'a str>,
     pub ip: IpAddr,
     pub proxy_headers_seen: bool,
     pub body: &'a [u8],
@@ -572,8 +574,23 @@ pub fn checkpoint(
     {
         return Ok("");
     }
-    let acknowledge = input.acknowledge && input.code == "os_first_boot";
-    if acknowledge
+    if let Some(request) = input.request_id {
+        if request.len() != 32 || !request.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok("");
+        }
+        // Checked before the terminal state: a resend whose first reply was
+        // lost must still be confirmed once the action has closed.
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id = ?1 AND request_id = ?2)",
+            params![action.id, request],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok("accepted\n");
+        }
+    }
+    let first_boot_ack = input.acknowledge && input.code == "os_first_boot";
+    let acknowledge = first_boot_ack || input.request_id.is_some();
+    if first_boot_ack
         && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id = ? AND checkpoint = 'os_first_boot')",
             [action.id],
@@ -615,13 +632,17 @@ pub fn checkpoint(
     } else {
         "info"
     };
-    log_event(
-        &tx,
-        action.machine,
-        level,
-        &message,
-        Some(input.code),
-        Some(action.id),
+    tx.execute(
+        "INSERT INTO machine_events (machine_id, level, message, checkpoint, action_id, request_id)
+         VALUES (?, ?, ?, ?, ?, ?)",
+        params![
+            action.machine,
+            level,
+            message,
+            input.code,
+            action.id,
+            input.request_id
+        ],
     )?;
     tx.execute("UPDATE actions SET status = 'running', ended_at = NULL WHERE id = ? AND status = 'pending'",
                [action.id])?;
@@ -771,4 +792,94 @@ pub fn other_active_install(
         "SELECT EXISTS(SELECT 1 FROM installations WHERE machine_id = ?1 AND install_status = 'in_progress'
          AND action_id IS NOT NULL AND action_id IS NOT ?2)", params![machine, action], |row| row.get(0)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const MAC: &str = "02:00:00:00:00:01";
+    const FIRST: &str = "0123456789abcdef0123456789abcdef";
+    const SECOND: &str = "fedcba9876543210fedcba9876543210";
+
+    fn database() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO machines(id, mac, status) VALUES (1, '{MAC}', 'installing');
+             INSERT INTO actions(id, machine_id, type, status, token)
+                 VALUES (7, 1, 'install_only', 'running', '{TOKEN}');"
+        ))
+        .unwrap();
+        db
+    }
+
+    fn send(db: &mut Connection, code: &str, request_id: Option<&str>) -> &'static str {
+        let catalog: Catalog = serde_json::from_str(include_str!("checkpoints.json")).unwrap();
+        checkpoint(
+            db,
+            &catalog,
+            Checkpoint {
+                token: TOKEN,
+                mac: MAC,
+                code,
+                level: "",
+                acknowledge: false,
+                request_id,
+                ip: IpAddr::from([127, 0, 0, 1]),
+                proxy_headers_seen: false,
+                body: br#"{"returncode":0}"#,
+            },
+        )
+        .unwrap()
+    }
+
+    fn recorded(db: &Connection, code: &str) -> i64 {
+        db.query_row(
+            "SELECT COUNT(*) FROM machine_events WHERE action_id = 7 AND checkpoint = ?",
+            [code],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_resent_checkpoint_is_confirmed_and_recorded_once() {
+        let mut db = database();
+        assert_eq!(send(&mut db, "ansible_finished", Some(FIRST)), "accepted\n");
+        assert_eq!(send(&mut db, "ansible_finished", Some(FIRST)), "accepted\n");
+        assert_eq!(recorded(&db, "ansible_finished"), 1);
+        // A later playbook attempt for the same action is a new checkpoint.
+        assert_eq!(
+            send(&mut db, "ansible_finished", Some(SECOND)),
+            "accepted\n"
+        );
+        assert_eq!(recorded(&db, "ansible_finished"), 2);
+    }
+
+    #[test]
+    fn a_resend_is_still_confirmed_after_the_action_closes() {
+        let mut db = database();
+        assert_eq!(send(&mut db, "ansible_finished", Some(FIRST)), "accepted\n");
+        db.execute("UPDATE actions SET status = 'failed' WHERE id = 7", [])
+            .unwrap();
+        assert_eq!(send(&mut db, "ansible_finished", Some(FIRST)), "accepted\n");
+        assert_eq!(send(&mut db, "ansible_started", Some(SECOND)), "closed\n");
+        assert_eq!(recorded(&db, "ansible_finished"), 1);
+        assert_eq!(recorded(&db, "ansible_started"), 0);
+    }
+
+    #[test]
+    fn malformed_keys_and_unkeyed_checkpoints_keep_their_reply() {
+        let mut db = database();
+        for request in ["", "0123", "0123456789abcdef0123456789abcdeg"] {
+            assert_eq!(send(&mut db, "ansible_started", Some(request)), "");
+        }
+        assert_eq!(recorded(&db, "ansible_started"), 0);
+        assert_eq!(send(&mut db, "ansible_started", None), "");
+        assert_eq!(send(&mut db, "ansible_started", None), "");
+        assert_eq!(recorded(&db, "ansible_started"), 2);
+    }
 }
