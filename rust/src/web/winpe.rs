@@ -38,6 +38,7 @@ pub(super) struct Edition {
     label: String,
     image_index: u8,
     installation_image: Option<String>,
+    server: bool,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +149,7 @@ impl Editions {
                 label: media.edition_label,
                 image_index: media.image_index,
                 installation_image: media.install_image,
+                server: false,
             });
         }
         for media in stock::collection(root) {
@@ -157,6 +159,7 @@ impl Editions {
                     label: image.label,
                     image_index: image.index,
                     installation_image: Some(media.install_image.clone()),
+                    server: image.id.starts_with("Server"),
                 });
             }
         }
@@ -170,6 +173,10 @@ impl Editions {
     pub(super) fn label(&self, id: &str) -> Option<&str> {
         let Self::Imported(editions) = self else { return None; };
         editions.iter().find(|edition| edition.id == id).map(|edition| edition.label.as_str())
+    }
+
+    pub(super) fn server(&self, id: &str) -> bool {
+        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| edition.id == id && edition.server))
     }
 
     pub(super) fn contains(&self, id: &str) -> bool {
@@ -588,4 +595,41 @@ pub(super) fn response(body: String) -> Reply {
                 "Unable to render WinPE boot\n",
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Editions;
+    use std::fs;
+
+    #[test]
+    fn server_editions_are_recognised_from_the_iso_edition_id() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("pxe-tools-winpe-{}", crate::random_hex::<16>().unwrap()));
+        let digest = "5".repeat(64);
+        let folder = root.join("media/windows").join(&digest);
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["wimboot", "boot.wim", "install.wim"] {
+            fs::write(folder.join(name), b"x").unwrap();
+        }
+        let manifest = serde_json::json!({
+            "iso_sha256": digest, "arch": "amd64", "install_image": "install.wim",
+            "install_sha256": "a".repeat(64), "install_size": 1,
+            "boot_sha256": "b".repeat(64), "boot_size": 1, "wimboot_size": 1,
+            "editions": [
+                {"index": 1, "id": "ServerStandard", "label": "Windows Server 2025 Standard"},
+                {"index": 2, "id": "Professional", "label": "Windows 11 Professionnel"},
+            ],
+        });
+        fs::write(folder.join("media.json"), manifest.to_string()).unwrap();
+
+        let editions = Editions::load(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(editions.server(&format!("iso:{digest}:1")));
+        assert!(!editions.server(&format!("iso:{digest}:2")));
+        assert!(!editions.server("windows11-professional"));
+    }
 }
