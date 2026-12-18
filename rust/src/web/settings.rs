@@ -174,6 +174,16 @@ impl Route {
                         super::onboarding::store(&tx, key, value)?;
                         "/settings"
                     }
+                    crate::discovery::WAIT_KEY => {
+                        if !account.admin {
+                            return Ok(access::denied());
+                        }
+                        if !matches!(value.as_ref(), "60" | "720" | "1440") {
+                            return Ok(invalid());
+                        }
+                        super::onboarding::store(&tx, key, value)?;
+                        "/settings"
+                    }
                     sessions::IDLE_KEY => {
                         if !account.admin || account.is_external() {
                             return Ok(access::denied());
@@ -392,7 +402,23 @@ impl Route {
         }
         html.push_str(
             r#"</select><small id="discovery-protocol-help">Gardez HTTP pour charger rapidement l’image de découverte. Si le menu PXE s’affiche mais que l’image ne se charge pas, essayez TFTP, notamment sur un appareil ancien ou une VM. Les autres opérations suivent le mode choisi dans l’inventaire.</small></div>
-<div class="form-actions"><button>Enregistrer le protocole</button></div></form></section>
+<div class="form-actions"><button>Enregistrer le protocole</button></div></form>"#,
+        );
+        if account.admin {
+            html.push_str(r#"<form class="form-stack" method="post" action="/settings">
+<div class="field"><label for="discovery-wait">Attente avant arrêt automatique après découverte</label>
+<select id="discovery-wait" name="discovery_wait_minutes" aria-describedby="discovery-wait-help">"#);
+            let minutes = crate::discovery::wait_minutes(db)?;
+            for (value, label) in [(60, "60 minutes"), (720, "12 heures"), (1440, "24 heures")] {
+                let selected = if minutes == value { " selected" } else { "" };
+                html.push_str(&format!(
+                    r#"<option value="{value}"{selected}>{label}</option>"#
+                ));
+            }
+            html.push_str(r#"</select><small id="discovery-wait-help">Le délai s’applique aux nouvelles périodes d’attente.</small></div>
+<div class="form-actions"><button>Enregistrer le délai</button></div></form>"#);
+        }
+        html.push_str(r#"</section>
 <section class="panel"><h2>DNS par défaut</h2><form class="form-stack" method="post" action="/settings/default-dns">"#,
         );
         let mut addresses =
@@ -631,4 +657,58 @@ fn add_jobs(
 ) -> Result<(), ErrorBox> {
     let jobs = serde_json::from_str::<Vec<i64>>(&setting(db, tracking)?).unwrap_or_default();
     super::jobs::task_links(html, db, &jobs, url, can_logs)
+}
+
+#[cfg(test)]
+mod discovery_wait_settings_tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    #[test]
+    fn administrator_saves_window_and_invalid_writes_preserve_it() {
+        let path = std::env::temp_dir().join(format!(
+            "pxe-wait-settings-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch("INSERT INTO users(username,password_hash,is_admin) VALUES('admin','unused',1),('viewer','unused',0)").unwrap();
+        let admin = access::account(&db, "admin", false).unwrap().unwrap();
+        let viewer = access::account(&db, "viewer", false).unwrap().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let page = |account| {
+            let reply = Route::General
+                .serve(&db, &path, None, false, account, "")
+                .unwrap();
+            let bytes = rt.block_on(reply.into_body().collect()).unwrap().to_bytes();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        assert!(page(&admin).contains(r#"value="60" selected"#));
+        assert!(!page(&viewer).contains("discovery_wait_minutes"));
+        for (account, value, status) in [
+            (&admin, "720", 303),
+            (&admin, "1440", 303),
+            (&admin, "12", 422),
+            (&viewer, "60", 403),
+        ] {
+            let body = Bytes::from(format!("discovery_wait_minutes={value}"));
+            assert_eq!(
+                Route::General
+                    .serve(&db, &path, Some(body), false, account, "")
+                    .unwrap()
+                    .status(),
+                status
+            );
+        }
+        assert!(page(&admin).contains(r#"value="1440" selected"#));
+        assert_eq!(crate::discovery::wait_minutes(&db).unwrap(), 1440);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
 }

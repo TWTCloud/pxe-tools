@@ -1146,6 +1146,7 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 }
 .panel-stack, .form-stack { display: grid; min-width: 0; gap: var(--space-4); }
 .panel-stack { gap: var(--space-5); }
+.panel > .form-stack + .form-stack { margin-block-start: var(--space-5); }
 .windows-import { max-inline-size: 46rem; gap: var(--space-3); }
 .windows-import h2 { font-size: 1.15rem; }
 .windows-source-panel { padding: 0; }
