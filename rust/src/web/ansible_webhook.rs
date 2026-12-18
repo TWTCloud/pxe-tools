@@ -351,33 +351,11 @@ mod tests {
     use super::*;
     use crate::{
         random_hex,
-        web::testing::{html, DatabaseFile},
+        web::testing::{html, master_key, DatabaseFile},
     };
-    use std::{path::PathBuf, sync::OnceLock};
+    use std::path::PathBuf;
 
     const CONFIGURED: &str = "release/next";
-
-    fn master_key() {
-        static KEY: OnceLock<PathBuf> = OnceLock::new();
-        KEY.get_or_init(|| {
-            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
-                "pxe-tools-test-{}.key",
-                random_hex::<16>().unwrap()
-            ));
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .and_then(|mut file| {
-                    std::io::Write::write_all(&mut file, random_hex::<16>().unwrap().as_bytes())
-                })
-                .unwrap();
-            // Set once for the whole test process: every test shares this fixture key.
-            std::env::set_var("PXE_MASTER_KEY_PATH", &path);
-            path
-        });
-    }
 
     struct Fixture {
         database: DatabaseFile,

@@ -4,7 +4,7 @@ use super::Reply;
 use futures_util::FutureExt;
 use http_body_util::BodyExt;
 use rusqlite::Connection;
-use std::path::PathBuf;
+use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::OnceLock};
 
 const SCHEMA: &str = include_str!("../../../app/db/schema.sqlite.sql");
 
@@ -56,4 +56,26 @@ pub(super) fn html(reply: Reply) -> String {
         .unwrap()
         .to_bytes();
     String::from_utf8(body.to_vec()).unwrap()
+}
+
+pub(super) fn master_key() {
+    static KEY: OnceLock<PathBuf> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "pxe-tools-test-{}.key",
+            crate::random_hex::<16>().unwrap()
+        ));
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut file| {
+                std::io::Write::write_all(&mut file, crate::random_hex::<16>().unwrap().as_bytes())
+            })
+            .unwrap();
+        // Set once for the whole test process: every test shares this fixture key.
+        std::env::set_var("PXE_MASTER_KEY_PATH", &path);
+        path
+    });
 }
