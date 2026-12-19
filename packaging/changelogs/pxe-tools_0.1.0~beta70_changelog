@@ -1,0 +1,19 @@
+pxe-tools (0.1.0~beta70) stable; urgency=medium
+
+  * Permettre la connexion à la console via OpenID Connect et attribuer des
+    droits selon les groupes du fournisseur d’identité.
+  * Importer les ISO d’évaluation de Windows Server depuis le catalogue
+    Microsoft et proposer une installation sans assistance, avec
+    provisionnement Ansible facultatif.
+  * Regrouper les notifications dans un menu déroulant, afficher les alertes
+    dans la console et présenter les heures en UTC.
+  * Consommer une seule fois la sélection d’installation transmise à GRUB.
+  * Préciser les prérequis, les refus et les confirmations d’installation,
+    identifier le disque à effacer et permettre d’annuler une installation
+    programmée.
+  * Afficher les systèmes prêts en premier et clarifier les états des
+    appareils, le suivi des tâches et le réglage de la découverte réseau.
+  * Réserver le webhook Ansible à la branche configurée et signaler les
+    collisions de noms lors de l’export des modèles vers Git.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 19 Dec 2026 13:36:06 +0100
