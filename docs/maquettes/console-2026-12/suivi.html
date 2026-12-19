@@ -36,7 +36,7 @@
           <div class="inline"><h1>Suivi de l’installation</h1><span class="badge badge--wait" data-install-state>En attente</span></div>
           <p><span data-hostname>atelier-01</span> · Debian 13.7.0 (amd64)</p>
         </div>
-        <div class="actions"><a class="button" href="appareil.html" data-current-device>Voir la fiche appareil</a></div>
+        <div class="actions"><a class="button" href="appareil.html" data-current-device data-progress-link>Voir la fiche appareil</a></div>
       </header>
       <div class="stack stack--loose">
         <section class="notice notice--wait" data-phase="attente" aria-labelledby="titre-attente">
@@ -58,7 +58,7 @@
         <section class="notice notice--good" data-phase="termine" aria-labelledby="titre-termine" hidden>
           <h2 id="titre-termine">Debian est installé</h2>
           <p>L’appareil a démarré sur le disque cible.</p>
-          <div class="actions"><a class="button" href="appareil.html#actions" data-current-device>Revenir aux actions de l’appareil</a></div>
+          <div class="actions"><a class="button" href="appareil.html#actions" data-current-device data-progress-link>Revenir aux actions de l’appareil</a></div>
         </section>
         <section class="notice notice--error" data-phase="erreur" aria-labelledby="titre-erreur" hidden>
           <h2 id="titre-erreur">Le téléchargement de l’image a échoué</h2>

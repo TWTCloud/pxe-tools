@@ -21,7 +21,8 @@
   const usingAdded = added !== null && query.get("appareil") === "ajoute";
   const device = usingAdded ? added : { name: "atelier-01", mac: "02:00:00:00:00:01" };
   const deviceKey = usingAdded ? "ajoute" : "atelier-01";
-  const installed = query.get("phase") === "termine" ? deviceKey : query.get("installation");
+  const installation = query.get("phase") === "annule" ? null : query.get("installation");
+  const installed = query.get("phase") === "termine" ? deviceKey : installation;
   const serialSuffix = Number.parseInt(device.mac.slice(-2), 16).toString().padStart(2, "0");
   const host = query.get("hote") || "";
   const disks = {
@@ -35,7 +36,11 @@
   function linkTo(path, { current = false, progress = false } = {}) {
     const url = new URL(path, page);
     if (root.dataset.theme) url.searchParams.set("theme", root.dataset.theme);
-    if (installed) url.searchParams.set("installation", installed);
+    if (installed && !url.searchParams.has("installation")) url.searchParams.set("installation", installed);
+    if (url.searchParams.get("phase") === "annule") url.searchParams.delete("installation");
+    if (page.pathname.endsWith("/suivi.html") && query.get("phase") === "attente" && url.pathname.endsWith("/appareil.html")) {
+      url.searchParams.set("installation", "programmee");
+    }
     if (added) {
       url.searchParams.set("machine", added.name);
       url.searchParams.set("mac", added.mac);
@@ -90,6 +95,7 @@
     let installedRow = installed === "atelier-01" ? fleet.querySelector("[data-demo]") : null;
     if (added) {
       const row = document.querySelector("#appareil-ajoute").content.firstElementChild.cloneNode(true);
+      row.dataset.addedRow = "";
       row.querySelector("[data-add-name]").textContent = added.name;
       row.querySelector("[data-add-mac]").textContent = added.mac;
       if (discovered) {
@@ -103,9 +109,16 @@
       if (installed === "ajoute") installedRow = row;
     }
 
+    const deleted = query.get("suppression");
+    const deletedRow = deleted === "atelier-01" ? fleet.querySelector("[data-demo]:not([data-added-row])")
+      : deleted === "ajoute" ? fleet.querySelector("[data-added-row]") : null;
+    if (deletedRow) {
+      deletedRow.remove();
+      document.querySelector("[data-deleted-feedback]").hidden = false;
+    }
     const rows = [...fleet.rows];
     showText("[data-device-count]", rows.length);
-    if (installedRow) {
+    if (installedRow?.isConnected) {
       installedRow.dataset.group = "installe";
       const badge = installedRow.querySelector(".badge");
       badge.className = "badge badge--good";
@@ -179,7 +192,7 @@
     const badge = document.querySelector("[data-current-state]");
     if (usingAdded) {
       showText("[data-current-ip]", discovered ? "192.0.2.40" : "IP inconnue");
-      showText("[data-device-notes]", "Aucune note pour cet appareil.");
+      showText("[data-device-notes]", "");
     }
     if (usingAdded && !discovered) {
       for (const ready of document.querySelectorAll("[data-ready]")) ready.hidden = true;
@@ -195,17 +208,14 @@
       showText("[data-device-image-label]", "Image installée");
     }
 
-    const rediscover = document.querySelector("[data-rediscover]");
-    rediscover?.addEventListener("click", () => {
-      document.querySelector("[data-rediscover-result]").hidden = false;
-    });
-
     const tablist = document.querySelector("[data-tabs]");
     if (!tablist) return;
     const tabs = [...tablist.querySelectorAll("[role=tab]")];
 
     function selectTab() {
-      const selected = tabs.find(tab => tab.hash === window.location.hash) || tabs[0];
+      const target = document.getElementById(window.location.hash.slice(1));
+      const activePanel = target?.closest("[role=tabpanel]");
+      const selected = tabs.find(tab => tab.getAttribute("aria-controls") === activePanel?.id) || tabs[0];
       for (const tab of tabs) {
         const active = tab === selected;
         tab.setAttribute("aria-selected", String(active));
@@ -214,6 +224,15 @@
         panel.hidden = !active;
         panel.tabIndex = 0;
       }
+      if (target instanceof HTMLDetailsElement) target.open = true;
+    }
+
+    for (const tab of tabs) {
+      tab.addEventListener("click", event => {
+        event.preventDefault();
+        if (window.location.hash !== tab.hash) window.history.pushState(null, "", tab.hash);
+        selectTab();
+      });
     }
 
     tablist.addEventListener("keydown", event => {
@@ -227,7 +246,297 @@
       next.click();
     });
     window.addEventListener("hashchange", selectTab);
+    window.addEventListener("popstate", selectTab);
     selectTab();
+    const openingTab = document.getElementById(window.location.hash.slice(1));
+    if (openingTab?.getAttribute("role") === "tabpanel") {
+      window.addEventListener("load", () => requestAnimationFrame(() => {
+        if (document.activeElement === openingTab) openingTab.blur();
+        window.scrollTo(0, 0);
+      }), { once: true });
+    }
+    setupDevicePanels();
+  }
+
+  const storageKey = "pxe-tools-maquette:" + device.mac;
+
+  function readDeviceState() {
+    try {
+      return JSON.parse(sessionStorage.getItem(storageKey)) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function rememberDeviceState(state) {
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(state));
+    } catch {
+      // The current page also works when the browser restricts storage for local files.
+    }
+  }
+
+  function addDeviceEvents(container, messages) {
+    for (const message of [...messages].reverse()) {
+      const item = document.createElement("li");
+      const description = document.createElement("span");
+      description.textContent = message;
+      const label = document.createElement("span");
+      label.className = "help";
+      label.textContent = "Simulation";
+      item.append(description, label);
+      container.prepend(item);
+    }
+  }
+
+  function setupDevicePanels() {
+    const saved = readDeviceState();
+    const forms = Object.fromEntries([...document.querySelectorAll("[data-device-form]")]
+      .map(form => [form.dataset.deviceForm, form]));
+    const next = document.querySelector("[data-next-instruction]");
+    const badge = document.querySelector("[data-current-state]");
+    const events = document.querySelector("[data-device-events]");
+    const boot = forms.boot.elements;
+    const corrections = forms.status.elements.statut;
+    let diagnostic = query.get("diagnostic") === "actif";
+    let planned = installation === "programmee";
+    let rescue = query.get("recuperation") === "active" || saved.rescue === true;
+    let power = query.get("instruction") === "arret" ? "Arrêt demandé" : saved.power || "";
+    let reservation = query.get("reservation") === "active";
+    const initialState = badge.textContent;
+
+    function show(selector, visible) {
+      document.querySelector(selector).hidden = !visible;
+    }
+
+    function announce(element, message) {
+      element.textContent = message;
+      element.hidden = false;
+    }
+
+    function record(message) {
+      saved.events = [message, ...(saved.events || [])].slice(0, 8);
+      addDeviceEvents(events, [message]);
+      rememberDeviceState(saved);
+    }
+
+    if (saved.events) addDeviceEvents(events, saved.events);
+    if (typeof saved.notes === "string") forms.notes.elements.notes.value = saved.notes;
+    if (saved.protocol) boot.protocole.value = saved.protocol;
+    if (installed === deviceKey && !saved.local) {
+      boot.demarrageLocal.add(new Option("Activé après installation PXE", "pxe", true, true));
+    }
+    if (saved.local) boot.demarrageLocal.value = saved.local;
+    forms["ansible-auto"].elements.automatique.checked = saved.auto === true;
+    corrections.value = saved.status || (installed === deviceKey ? "installed" : "discovered");
+    const json = { boot_mac: device.mac, discovery_ip: usingAdded ? "192.0.2.40" : "192.0.2.21", cpu_cores: 8, memory_kb: 33554432 };
+    showText("[data-inventory-json]", JSON.stringify(json, null, 2));
+    showText("[data-current-serial=usb]", "AUDIT-USB-" + serialSuffix);
+    if (usingAdded && !discovered) return;
+
+    function render() {
+      next.textContent = power || (rescue ? "Récupération au démarrage réseau" : diagnostic ? "Diagnostic au prochain démarrage réseau"
+        : planned ? "Installation au prochain démarrage réseau" : "Aucune instruction programmée");
+      show("[data-installation-scheduled]", planned);
+      show("[data-last-installation]", installed === deviceKey);
+      show("[data-power-scheduled]", ["Arrêt demandé", "Redémarrage demandé"].includes(power));
+      show("[data-diagnostic-start]", !diagnostic);
+      show("[data-device-action=cancel-diagnostic]", diagnostic);
+      show("[data-device-command=rescue-enter]", !rescue);
+      show("[data-device-command=rediscover]", !rescue);
+      show("[data-device-command=rescue-exit]", rescue);
+      show("[data-reservation-active]", reservation);
+      show("[data-reservation-empty]", !reservation);
+      const savedStatus = [...corrections.options].find(option => option.value === saved.status);
+      badge.textContent = rescue ? "Mode récupération" : diagnostic ? "Diagnostic programmé"
+        : savedStatus?.textContent || initialState;
+      badge.className = "badge";
+      if (rescue || diagnostic) badge.classList.add("badge--wait");
+      else if (["Installé", "Provisionné", "Diagnostic terminé"].includes(badge.textContent)) badge.classList.add("badge--good");
+      else if (badge.textContent === "Échec") badge.classList.add("badge--error");
+    }
+
+    const actions = {
+      "cancel-power": () => {
+        power = "";
+        saved.power = "";
+        return "Instruction annulée";
+      },
+      "cancel-diagnostic": () => {
+        diagnostic = false;
+        return "Diagnostic annulé";
+      },
+      "cancel-install": () => {
+        planned = false;
+        return "Installation programmée annulée";
+      },
+      "remove-reservation": () => {
+        reservation = false;
+        return "Réservation DHCP retirée";
+      },
+      "ansible-pull": () => "Synchronisation du dépôt Ansible demandée",
+      "ansible-redeploy": () => "Redéploiement du rôle Ansible demandé",
+      "ansible-retry": () => "Nouvelle exécution Ansible demandée",
+    };
+    for (const button of document.querySelectorAll("[data-device-action]")) {
+      button.addEventListener("click", () => {
+        const action = button.dataset.deviceAction;
+        const message = actions[action]();
+        const selector = {
+          "cancel-diagnostic": "[data-diagnostic-feedback]",
+          "remove-reservation": "[data-reservation-feedback]",
+          "cancel-power": "[data-followup-feedback]",
+          "cancel-install": "[data-followup-feedback]",
+        }[action] || "[data-ansible-feedback]";
+        if (action === "ansible-redeploy" || action === "ansible-retry") {
+          showText("[data-ansible-last]", "Exécution demandée");
+        }
+        const feedback = document.querySelector(selector);
+        announce(feedback, message + " · simulation");
+        record(message);
+        render();
+        if (button.hidden || button.closest("[hidden]")) {
+          feedback.tabIndex = -1;
+          feedback.focus();
+        }
+      });
+    }
+
+    const effects = {
+      restart: ["Redémarrer l’appareil", "redémarrera dès le traitement de la commande. Les services et les sessions ouvertes seront interrompus.", "Redémarrage demandé"],
+      shutdown: ["Arrêter l’appareil", "sera éteint. Rallumez-le pour remettre les services en route.", "Arrêt demandé"],
+      rediscover: ["Redémarrer pour refaire l’inventaire", "redémarrera sur l’environnement PXE pour relever de nouveau son matériel. Les services seront interrompus.", "Nouvel inventaire demandé"],
+      "rescue-enter": ["Redémarrer en mode récupération", "redémarrera en récupération et reviendra dans ce mode à chaque démarrage jusqu’à sa désactivation. Les services seront interrompus.", "Mode récupération activé"],
+      "rescue-exit": ["Quitter le mode récupération", "retrouvera son environnement de démarrage habituel au prochain démarrage.", "Mode récupération désactivé"],
+    };
+    const dialog = document.querySelector("#confirmation-commande");
+    let currentCommand;
+    for (const trigger of document.querySelectorAll("[data-device-command]")) {
+      trigger.addEventListener("click", () => {
+        currentCommand = trigger.dataset.deviceCommand;
+        const [title, effect] = effects[currentCommand];
+        showText("[data-command-title]", title);
+        showText("[data-command-effect]", effect);
+        showText("[data-command-submit]", title);
+        dialog.showModal();
+      });
+    }
+    dialog.querySelector("[data-dismiss-command]").addEventListener("click", () => dialog.close());
+    dialog.querySelector("form").addEventListener("submit", event => {
+      event.preventDefault();
+      const message = effects[currentCommand][2];
+      if (currentCommand.startsWith("rescue-")) {
+        rescue = currentCommand === "rescue-enter";
+        saved.rescue = rescue;
+        power = "";
+      } else {
+        power = message;
+      }
+      saved.power = power;
+      dialog.close();
+      const feedback = document.querySelector("[data-command-feedback]");
+      announce(feedback, message + " · simulation");
+      feedback.tabIndex = -1;
+      feedback.focus();
+      record(message);
+      render();
+    });
+
+    const changes = {
+      notes: () => {
+        saved.notes = forms.notes.elements.notes.value;
+        return "Notes enregistrées";
+      },
+      boot: () => {
+        saved.protocol = boot.protocole.value;
+        saved.local = boot.demarrageLocal.value === "pxe" ? "" : boot.demarrageLocal.value;
+        return "Réglages de démarrage enregistrés";
+      },
+      status: () => {
+        saved.status = corrections.value;
+        diagnostic = false;
+        planned = false;
+        power = "";
+        saved.power = "";
+        return "Suivi corrigé · " + corrections.selectedOptions[0].textContent;
+      },
+      "ansible-auto": () => {
+        saved.auto = forms["ansible-auto"].elements.automatique.checked;
+        return saved.auto ? "Redéploiement automatique activé" : "Redéploiement automatique désactivé";
+      },
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      forms[name].addEventListener("submit", event => {
+        event.preventDefault();
+        const message = change();
+        announce(forms[name].querySelector("[data-feedback]"), message + " · simulation");
+        record(message);
+        render();
+      });
+    }
+    forms.delete.addEventListener("submit", event => {
+      event.preventDefault();
+      const url = linkTo("index.html");
+      url.searchParams.set("suppression", deviceKey);
+      window.location.assign(url);
+    });
+    if (diagnostic) {
+      announce(document.querySelector("[data-diagnostic-feedback]"), "Diagnostic programmé pour le prochain démarrage réseau · simulation");
+    }
+    if (query.get("diagnostic") === "termine") {
+      show("[data-diagnostic-completed]", true);
+      show("[data-diagnostic-unrecorded]", false);
+    }
+    const ansibleEnabled = query.get("ansible") !== "desactive";
+    show("[data-ansible-enabled]", ansibleEnabled);
+    show("[data-ansible-disabled]", !ansibleEnabled);
+    render();
+  }
+
+  function setupActivity() {
+    const list = document.querySelector("[data-activity-events]");
+    if (!list) return;
+    addDeviceEvents(list, readDeviceState().events || []);
+  }
+
+  function setupDiagnostics() {
+    const form = document.querySelector("[data-diagnostic-form]");
+    if (!form) return;
+    const tests = [...form.querySelectorAll("[data-test-mode]")];
+    const warning = form.querySelector("[data-test-warning]");
+    const confirmation = form.elements.confirmation;
+    const submit = form.querySelector("button[type=submit]");
+    const validation = form.querySelector("[data-test-error]");
+
+    function update() {
+      const destructive = tests.some(test => test.value.endsWith("_rw"));
+      warning.hidden = !destructive;
+      confirmation.disabled = !destructive;
+      submit.classList.toggle("button--confirm", destructive);
+      submit.classList.toggle("button--primary", !destructive);
+      submit.textContent = destructive ? "Effacer et tester les disques" : "Programmer les tests";
+      validation.hidden = true;
+    }
+
+    form.addEventListener("change", event => {
+      if (event.target.hasAttribute("data-test-mode")) confirmation.value = "";
+      update();
+    });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const selected = tests.filter(test => test.value);
+      if (!selected.length) {
+        validation.hidden = false;
+        tests[0].focus();
+        return;
+      }
+      const state = readDeviceState();
+      const testNames = selected.map(test => disks[test.dataset.testMode].label + " · " + test.selectedOptions[0].textContent);
+      state.events = ["Diagnostic programmé : " + testNames.join(", "), ...(state.events || [])].slice(0, 8);
+      rememberDeviceState(state);
+      window.location.assign(linkTo("appareil.html?diagnostic=actif#stockage", { current: true }));
+    });
+    update();
   }
 
   function setupInstall() {
@@ -363,5 +672,7 @@
     setupProgress();
     setupWipe();
     setupSettings();
+    setupActivity();
+    setupDiagnostics();
   });
 })();

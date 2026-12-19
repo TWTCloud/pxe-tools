@@ -5,6 +5,7 @@
 import argparse
 from contextlib import closing, contextmanager
 import json
+from math import ceil, floor
 import os
 from pathlib import Path
 import secrets
@@ -119,6 +120,7 @@ def console(binary, empty, apt=False):
         fixture = root / "fixture"
         command = [sys.executable, str(SEED), str(fixture)]
         subprocess.run(command + (["--empty"] if empty else []), check=True)
+        database = fixture / "pxe-tools.sqlite"
         for directory in ("credentials", "sessions", "tftp", "playbooks", "tls-import", "vault"):
             (root / directory).mkdir(mode=0o700)
         credentials = root / "credentials"
@@ -151,6 +153,9 @@ def console(binary, empty, apt=False):
             "ANSIBLE_WORKDIR": str(root / "playbooks"),
         }
         if apt:
+            # Keep the APT-only setup from queuing an Ansible module installation.
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("UPDATE settings SET value='off' WHERE key='ansible_enabled'")
             env.update(PXE_APT_CONSOLE_UPDATES="1", PXE_SERVICE_MANAGER="systemd")
         elif not empty:
             secret = credentials / "demo-oidc"
@@ -185,7 +190,7 @@ def console(binary, empty, apt=False):
                     )
                     addresses = {line[1:] for line in listening.splitlines() if line.startswith("n")}
                     assert addresses == {f"127.0.0.1:{port}" for port in (http, https)}, addresses
-                yield f"https://127.0.0.1:{https}", fixture / "pxe-tools.sqlite"
+                yield f"https://127.0.0.1:{https}", database
             finally:
                 proc.terminate()
                 try:
@@ -222,19 +227,31 @@ class Series:
         assert response.status == status, (path, response.status, status)
         assert urlparse(self.page.url).path == urlparse(path).path, (path, self.page.url)
 
-    def shot(self, name, *, full_page=True):
+    def shot(self, name, *, full_page=True, crop=None):
         self.page.evaluate("document.fonts.ready")
         theme = self.page.locator("html").get_attribute("data-theme")
         if theme is not None:
             assert theme == self.theme, (name, theme, self.theme)
         filename = f"{name}-{self.width}-{THEMES[self.theme]}.png"
-        self.page.screenshot(path=self.output / filename, full_page=full_page, animations="disabled")
+        clip = None
+        if crop is not None:
+            self.page.evaluate("window.scrollTo(0, 0)")
+            main = self.page.locator("main").bounding_box()
+            first, last = (locator.bounding_box() for locator in crop)
+            top = max(0, floor(first["y"]) - 12)
+            bottom = min(self.page.evaluate("document.documentElement.scrollHeight"), ceil(last["y"] + last["height"]) + 12)
+            clip = {"x": floor(main["x"]), "y": top, "width": floor(main["width"]), "height": bottom - top}
+        self.page.screenshot(path=self.output / filename, full_page=full_page, animations="disabled", clip=clip)
         entry = self.page.evaluate("""() => ({
             path: location.pathname + location.search + location.hash,
             title: document.querySelector('h1')?.textContent || document.body.innerText.trim(),
             width: document.documentElement.scrollWidth,
             height: document.documentElement.scrollHeight,
         })""")
+        if clip is not None:
+            entry["clip"] = clip
+        if name == "23-fiche":
+            entry["actions"] = device_actions(self.page)
         if name == "78-fiche-materiel-et-partitions":
             entry["partitions"] = self.page.evaluate("""() => {
                 const region = document.querySelector('#stockage [aria-label="Partitions"]');
@@ -339,10 +356,51 @@ def reset_states(series, database):
             db.execute("DELETE FROM init_jobs WHERE job_type='system:factory_reset_wipe'")
 
 
+def device_actions(page):
+    return page.locator("main").evaluate("""main => {
+        const appearance = node => {
+            const style = getComputedStyle(node);
+            return {background: style.backgroundColor, color: style.color,
+                    weight: style.fontWeight, size: style.fontSize};
+        };
+        const primary = main.querySelector('.device-actions a.button:not(.button--quiet)');
+        const background = appearance(primary).background;
+        const visibleActions = [...main.querySelectorAll('button, a.button')].filter(node =>
+            node.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
+            !node.closest('details:not([open]), dialog:not([open])')
+        );
+        const ansible = main.querySelector('#ansible');
+        const ansibleForms = main.querySelectorAll('form[action*="/ansible/"], form[action$="/auto-deploy"]');
+        return {
+            primary: visibleActions.filter(node => appearance(node).background === background).map(node =>
+                ({label: node.textContent.trim(), ...appearance(node)})
+            ),
+            ansibleInPanel: !!ansible.closest('.panel'),
+            ansibleFormsInPanel: [...ansibleForms].filter(form => form.closest('.panel')).length,
+            ansibleForms: ansibleForms.length,
+        };
+    }""")
+
+
 def device_details(series):
     page = series.page
     series.visit(DEVICE)
     series.shot("77-fiche-premier-ecran", full_page=False)
+    series.shot("avant-fiche", crop=(page.locator("main h1"), page.locator("#suivi")))
+    operations = page.locator("#operations")
+    series.shot("avant-actions", crop=(operations, operations))
+    series.shot("avant-ansible", crop=(page.locator("#ansible"), page.locator(f'form[action="{DEVICE}/auto-deploy"]')))
+    correction = page.locator("#settings > summary")
+    removal = page.locator('.device-detail > details:has(input[name="_method"][value="DELETE"])')
+    correction.click()
+    removal.locator("summary").click()
+    series.shot("avant-reglages", crop=(page.get_by_role("heading", name="Notes", exact=True), removal))
+    correction.click()
+    removal.locator("summary").click()
+    boot_log = page.locator("#demarrages details > summary")
+    boot_log.click()
+    series.shot("avant-historique", crop=(page.locator("#demarrages"), page.locator("#evenements")))
+    boot_log.click()
     page.locator("#operations").evaluate("node => node.scrollIntoView()")
     series.shot("77-fiche-actions", full_page=False)
     page.evaluate("window.scrollTo(0, 0)")
@@ -352,6 +410,7 @@ def device_details(series):
     page.locator('#stockage details[open] > details > summary', has_text="Partitions").click()
     page.locator('#stockage details > summary', has_text="mmcblk0").click()
     series.shot("78-fiche-materiel-et-partitions")
+    series.shot("avant-materiel", crop=(page.locator("#materiel"), page.locator("#diagnostics")))
     for action in ("reboot", "shutdown", "rescue", "rediscover"):
         page.locator(f'a[href="#confirm-{action}"]').click()
         series.shot(f"79-dialogue-{action}")
@@ -512,6 +571,8 @@ def run_series(browser, args, manifest, width, theme, empty):
                 series.capture(EMPTY_SCREENS)
                 login(series, password)
                 return
+            with closing(sqlite3.connect(database)) as db:
+                assert db.execute("SELECT value FROM settings WHERE key='ansible_enabled'").fetchone() == ("on",)
             device_details(series)
             series.capture(SCREENS)
             overlays(series)

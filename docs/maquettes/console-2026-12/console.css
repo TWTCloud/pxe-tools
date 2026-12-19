@@ -288,6 +288,7 @@ small { font-size: var(--t-sm); }
 
 .panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s4);
   align-content: start;
   min-width: 0;
@@ -383,8 +384,31 @@ tbody tr:last-child > * { border-block-end: 0; }
   background: var(--inset);
 }
 .reveal summary { min-block-size: 1.5rem; color: var(--accent); font-weight: 640; cursor: pointer; }
+.panel--danger .reveal summary { color: var(--danger); }
 .reveal[open] > :not(summary) { margin-block-start: var(--s3); }
 .technical code { overflow-wrap: anywhere; }
+.technical pre {
+  max-inline-size: 100%;
+  max-block-size: 16rem;
+  margin: 0;
+  overflow: auto;
+  font-size: var(--t-sm);
+}
+.event-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.event-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s1) var(--s3);
+  min-width: 0;
+  padding-block: var(--s2);
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.event-list li:first-child { padding-block-start: 0; }
+.event-list li:last-child { padding-block-end: 0; border: 0; }
+.event-list time { color: var(--muted); font-size: var(--t-sm); white-space: nowrap; }
 .scroll-hint { display: none; }
 
 .device-tabs {
@@ -492,8 +516,26 @@ dialog::backdrop { background: rgb(5 11 22 / .65); }
 .steps li[data-kind="error"] .step-number { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
 
 .comparison .panel { padding: var(--s4); }
+.comparison-index {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+  margin-block-end: var(--s5);
+}
+.comparison-index a { display: inline-flex; align-items: center; min-block-size: var(--control-height); font-weight: 600; }
+.comparison-links { display: grid; gap: var(--s1); margin: 0; padding-inline-start: var(--s5); }
+.comparison-links a { display: inline-block; padding-block: var(--s1); }
 .capture-link { display: block; }
-.capture-link img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.capture-link img {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  max-block-size: 24rem;
+  object-fit: cover;
+  object-position: center top;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
 .capture--dark, :root[data-theme="light"] .capture--dark, :root[data-theme="dark"] .capture--light { display: none; }
 :root[data-theme="dark"] .capture--dark { display: block; }
 @media (prefers-color-scheme: dark) {

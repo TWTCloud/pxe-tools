@@ -1,0 +1,143 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Diagnostic des disques · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <a href="index.html">Inventaire</a>
+        <span aria-hidden="true">/</span>
+        <a href="appareil.html" data-current-device data-current-name>atelier-01</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Diagnostic des disques</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html" aria-current="true"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Diagnostic des disques</h1>
+          <p>Tests programmés pour <strong data-current-name>atelier-01</strong> au prochain démarrage réseau.</p>
+        </div>
+      </header>
+      <form class="panel form-layout" data-diagnostic-form>
+        <fieldset class="stack">
+          <legend>Tests par disque</legend>
+          <p class="help">Choisissez au moins un test. Les tests de lecture conservent les données, les tests en écriture effacent le support.</p>
+          <div class="field">
+            <label for="test-nvme">Test sur Atlas NVMe 512</label>
+            <small class="help inline" id="aide-test-nvme">
+              <span>476,9 Gio</span><code class="identifier">/dev/nvme0n1</code><code class="identifier" data-current-serial="nvme">AUDIT-NVME-01</code>
+            </small>
+            <select id="test-nvme" name="nvme" data-test-mode="nvme" aria-describedby="aide-test-nvme">
+              <option value="">Ignorer ce disque</option>
+              <optgroup label="Lecture sans effacement">
+                <option value="smart_short">Test SMART court</option>
+                <option value="smart_long">Test SMART long</option>
+                <option value="badblocks_quick_ro">Lecture de la surface</option>
+                <option value="badblocks_long_ro">Lecture approfondie de la surface</option>
+              </optgroup>
+              <optgroup label="Écriture avec effacement">
+                <option value="badblocks_fixed_rw">Écriture avec motif fixe</option>
+                <option value="badblocks_quick_rw">Écriture avec motif aléatoire</option>
+                <option value="badblocks_long_rw">Écriture avec plusieurs motifs</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="field">
+            <label for="test-sata">Test sur Archive SATA 4 To</label>
+            <small class="help inline" id="aide-test-sata">
+              <span>3,6 Tio</span><code class="identifier">/dev/sda</code><code class="identifier" data-current-serial="sata">AUDIT-SATA-01</code>
+            </small>
+            <select id="test-sata" name="sata" data-test-mode="sata" aria-describedby="aide-test-sata">
+              <option value="">Ignorer ce disque</option>
+              <optgroup label="Lecture sans effacement">
+                <option value="smart_short">Test SMART court</option>
+                <option value="smart_long">Test SMART long</option>
+                <option value="badblocks_quick_ro">Lecture de la surface</option>
+                <option value="badblocks_long_ro">Lecture approfondie de la surface</option>
+              </optgroup>
+              <optgroup label="Écriture avec effacement">
+                <option value="badblocks_fixed_rw">Écriture avec motif fixe</option>
+                <option value="badblocks_quick_rw">Écriture avec motif aléatoire</option>
+                <option value="badblocks_long_rw">Écriture avec plusieurs motifs</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="field">
+            <label for="test-mmc">Test sur Mémoire eMMC</label>
+            <small class="help inline" id="aide-test-mmc">
+              <span>59,6 Gio</span><code class="identifier">/dev/mmcblk0</code><code class="identifier" data-current-serial="mmc">AUDIT-MMC-01</code>
+            </small>
+            <select id="test-mmc" name="mmc" data-test-mode="mmc" aria-describedby="aide-test-mmc">
+              <option value="">Ignorer ce disque</option>
+              <optgroup label="Lecture sans effacement">
+                <option value="smart_short">Test SMART court</option>
+                <option value="smart_long">Test SMART long</option>
+                <option value="badblocks_quick_ro">Lecture de la surface</option>
+                <option value="badblocks_long_ro">Lecture approfondie de la surface</option>
+              </optgroup>
+              <optgroup label="Écriture avec effacement">
+                <option value="badblocks_fixed_rw">Écriture avec motif fixe</option>
+                <option value="badblocks_quick_rw">Écriture avec motif aléatoire</option>
+                <option value="badblocks_long_rw">Écriture avec plusieurs motifs</option>
+              </optgroup>
+            </select>
+          </div>
+          <p class="error-text" role="alert" data-test-error hidden>Choisissez au moins un test sur un disque.</p>
+        </fieldset>
+        <div class="split">
+          <div class="field">
+            <label for="ordre-tests">Exécution</label>
+            <select id="ordre-tests" name="execution">
+              <option value="sequence">Séquentielle</option>
+              <option value="parallele">En parallèle</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="apres-tests">Action après le test</label>
+            <select id="apres-tests" name="apres">
+              <option value="automatique">Automatique</option>
+              <option value="redemarrer">Redémarrer</option>
+              <option value="arreter">Arrêter</option>
+              <option value="attendre">Attendre</option>
+            </select>
+          </div>
+        </div>
+        <div class="notice notice--error" data-test-warning hidden>
+          <p>Les tests en écriture détruisent les données des disques concernés.</p>
+          <div class="field">
+            <label for="confirmation-diagnostic">Saisissez DETRUIRE pour confirmer</label>
+            <input id="confirmation-diagnostic" name="confirmation" pattern="DETRUIRE" required disabled autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <div class="actions">
+          <button type="submit" class="button button--primary">Programmer les tests</button>
+          <a class="button button--quiet" href="appareil.html#stockage" data-current-device>Annuler</a>
+        </div>
+      </form>
+    </main>
+  </div>
+</body>
+</html>

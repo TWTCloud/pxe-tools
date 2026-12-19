@@ -21,6 +21,7 @@ MIB = 1024**2
 MODEL_HASH = "$6$uiaudit$" + "A" * 86
 WINDOWS_ISO = sha256(b"Synthetic Windows Server ISO for the PXE Tools UI audit").hexdigest()
 WINDOWS_EDITION = f"iso:{WINDOWS_ISO}:1"
+DEMO_LAST_SEEN = "2026-12-19 10:37:12"
 
 MACHINES = (
     (1, "atelier-01", "discovered"),
@@ -200,12 +201,15 @@ def seed_models_and_machines(db, at):
         notes = None
         if device_id in (1, 3):
             notes = "Poste de démonstration. Le disque SATA sert aux exercices de stockage."
+        last_seen = None if status == "unknown" else at(-4)
+        if device_id == 1:
+            last_seen = DEMO_LAST_SEEN
         db.execute(
             """INSERT INTO machines(id,mac,hostname,status,domain,preset_id,install_config_json,
                                      inventory_json,notes,last_seen_at,local_boot_source,boot_arch,created_at)
                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (device_id, mac(device_id), hostname, status, domain, active_model, install_config, hardware,
-             notes, None if status == "unknown" else at(-4),
+             notes, last_seen,
              "pxe" if status in ("installed", "provisioned") else "none", arch, at(-180)),
         )
     plan = {"target_disks": ["/dev/nvme0n1"], "disks": [{"path": "/dev/nvme0n1", "partitions": [
@@ -291,11 +295,26 @@ def seed_operations(db, at):
     )
     for test_id, device_id, status in ((11, 11, "running"), (12, 12, "success"), (13, 3, "success")):
         seed_diagnostic(db, at, test_id, device_id, status)
+    boot_sessions = [
+        (1, None, "discovery", "localboot", "2026-12-19 10:22:00", "2026-12-19 10:22:06"),
+        (1, None, "discovery", "discovery", "2026-12-19 10:37:00", "2026-12-19 10:37:08"),
+        (3, 3, "discovery", "discovery", at(-18), at(-17)),
+        (5, 5, "install", "install", at(-18), at(-17)),
+        (9, 9, "wipe", "wipe", at(-18), at(-17)),
+    ]
     db.executemany(
         """INSERT INTO boot_sessions(machine_id,action_id,mac,default_menu,selected_menu,token,client_ip,served_at,selected_at)
            VALUES(?,?,?,?,?,?,?,?,?)""",
-        [(device_id, action_id, mac(device_id), menu, menu, secrets.token_hex(32), address(device_id), at(-18), at(-17))
-         for device_id, action_id, menu in [(3, 3, "discovery"), (5, 5, "install"), (9, 9, "wipe")]],
+        [(device_id, action_id, mac(device_id), default, selected, secrets.token_hex(32),
+          address(device_id), served_at, selected_at)
+         for device_id, action_id, default, selected, served_at, selected_at in boot_sessions],
+    )
+    db.executemany(
+        "INSERT INTO machine_events(machine_id,level,message,created_at) VALUES(1,'info',?,?)",
+        [("Démarrage local sélectionné", "2026-12-19 10:22:06"),
+         ("Menu GRUB servi", "2026-12-19 10:37:00"),
+         ("Entrée d’inventaire sélectionnée", "2026-12-19 10:37:08"),
+         ("Inventaire matériel reçu", DEMO_LAST_SEEN)],
     )
 
 
@@ -409,6 +428,12 @@ def create_fixture(directory, empty):
              ("pxe_enabled", "off"), ("dhcp_proxy_enabled", "off"), ("rust_setup_pending", "1")],
         )
         if not empty:
+            # L’état prêt sert à afficher les réglages. La fixture ne configure aucun dépôt.
+            db.executemany(
+                "INSERT INTO settings(key,value) VALUES(?,?)",
+                [("ansible_enabled", "on"),
+                 ("ansible_runtime_status", encoded({"state": "ready", "checked_at": int(anchor.timestamp())}))],
+            )
             seed_models_and_machines(db, at)
             seed_operations(db, at)
             seed_images_and_jobs(db, http_root, at)
