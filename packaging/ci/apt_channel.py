@@ -139,6 +139,8 @@ def validate_manifest(manifest, packages=None):
 
 def write_manifest(plan, packages):
     validate_plan(plan)
+    if {path.name for path in packages.iterdir()} != {asset_name(plan['version'], arch) for arch in PACKAGE_NAMES}:
+        raise ValueError('unexpected build output file set')
     members = {}
     for arch in PACKAGE_NAMES:
         name = asset_name(plan['version'], arch)
@@ -205,10 +207,11 @@ def fetch(relative, limit, destination=None):
         return destination
 
 
-def public_release(suite):
+def public_release(suite, *, allow_expired=False, signed=None):
     if suite not in ('stable', 'test'):
         raise ValueError('unsupported APT suite')
-    signed = fetch(f'dists/{suite}/InRelease', METADATA_LIMIT)
+    if signed is None:
+        signed = fetch(f'dists/{suite}/InRelease', METADATA_LIMIT)
     if signed is None:
         raise ValueError(f'public {suite} index is missing')
     with tempfile.TemporaryDirectory(prefix='pxe-channel-proof-') as temporary:
@@ -219,7 +222,8 @@ def public_release(suite):
         text = clear.read_text()
     if field(text, 'Suite') != suite or field(text, 'Codename') != suite:
         raise ValueError('public APT suite differs from signed metadata')
-    if parsedate_to_datetime(field(text, 'Valid-Until')) <= datetime.now(timezone.utc):
+    expires = parsedate_to_datetime(field(text, 'Valid-Until'))
+    if expires.tzinfo is None or (not allow_expired and expires <= datetime.now(timezone.utc)):
         raise ValueError(f'public {suite} index has expired')
     return text
 

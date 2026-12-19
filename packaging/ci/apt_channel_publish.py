@@ -101,7 +101,8 @@ def download_snapshot(asset, destination):
 
 
 def test_archives():
-    return sorted((entry for entry in archive_assets() if TEST_ARCHIVE.fullmatch(entry['name'])),
+    return sorted((entry for entry in archive_assets() if TEST_ARCHIVE.fullmatch(entry['name'])
+                   and not (entry.get('state') == 'starter' and entry.get('size') == 0)),
                   key=lambda entry: entry['id'], reverse=True)
 
 
@@ -134,6 +135,25 @@ def stable_snapshot(destination):
     recovery = runpy.run_path(str(Path(__file__).with_name('worker-snapshot.py')))
     recovery['recover'](destination, False, key='new', read_only=True)
     return destination / 'snapshot'
+
+
+def check_renewal():
+    release = channel.public_release('stable')
+    if not channel.matches(channel.DIGEST, channel.field(release, 'X-PXE-Snapshot-SHA256')):
+        raise ValueError('public Stable index lacks its signed snapshot digest')
+    stable_assets = []
+    for asset in archive_assets():
+        match = re.fullmatch(r'snapshot-([1-9][0-9]*)-([1-9][0-9]*)\.tar\.gz', asset['name'])
+        if match and not (asset.get('state') == 'starter' and asset.get('size') == 0):
+            stable_assets.append((tuple(map(int, match.groups())), asset))
+    if not stable_assets:
+        raise ValueError('Stable renewal archive is missing')
+    _, latest = max(stable_assets, key=lambda record: record[0])
+    if (latest.get('state') != 'uploaded' or not channel.integer(latest.get('size'))
+            or latest['size'] > ARCHIVE_LIMIT
+            or not channel.matches('sha256:' + channel.DIGEST, latest.get('digest'))):
+        raise ValueError('Stable renewal archive is unavailable or exceeds its budget')
+    print('Public Stable signature, validity and persistent renewal archive verified.')
 
 
 def test_plan(work, protected_tip, run_id, source):
@@ -252,6 +272,7 @@ def main():
     archive.add_argument('--previous', type=Path)
     check = commands.add_parser('check-stable')
     check.add_argument('stable', type=Path)
+    commands.add_parser('check-renewal')
     confirm = commands.add_parser('confirm')
     confirm.add_argument('stable', type=Path)
     confirm.add_argument('--test', type=Path)
@@ -272,6 +293,8 @@ def main():
     elif args.operation == 'check-stable':
         if live('stable') != signature_path(args.stable, 'stable').read_bytes():
             raise ValueError('Stable changed after recovery')
+    elif args.operation == 'check-renewal':
+        check_renewal()
     else:
         confirm_live(args.stable, args.test)
         if args.prune_test:

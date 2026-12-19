@@ -22,6 +22,23 @@ permissions:
   contents: read
 
 jobs:
+  stable-renewal-readiness:
+    if: >-
+      github.repository == 'TWTCloud/pxe-tools' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify the public Stable index and its renewal inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/ci/apt_channel_publish.py check-renewal
+
   plan:
     if: >-
       github.event_name == 'pull_request' ||
@@ -81,12 +98,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: pxe-apt-*
-          path: ${{ runner.temp }}/channel-packages
+          path: ${{ runner.temp }}/channel-build-outputs
           merge-multiple: true
       - name: Bind package checksums and metadata to their build
         env:
           PLAN: ${{ needs.plan.outputs.manifest }}
         run: |
+          mkdir "$RUNNER_TEMP/channel-packages"
+          cp -- "$RUNNER_TEMP/channel-build-outputs/"*.deb "$RUNNER_TEMP/channel-packages/"
           printf '%s\n' "$PLAN" > "$RUNNER_TEMP/plan.json"
           python3 packaging/ci/apt_channel.py manifest "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/channel-packages"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -124,6 +124,18 @@ class VersionAndBuild(unittest.TestCase):
 
 
 class SnapshotRecovery(unittest.TestCase):
+    def test_only_empty_starter_assets_are_skipped(self):
+        digest = hashlib.sha256(b'prepared index').hexdigest()
+        names = [f'test-snapshot-{number}-1-initial-{digest}-build-124.tar.gz'
+                 for number in (125, 126, 127)]
+        assets = [
+            {'name': names[0], 'id': 125, 'state': 'uploaded', 'size': 1},
+            {'name': names[1], 'id': 126, 'state': 'starter', 'size': 0},
+            {'name': names[2], 'id': 127, 'state': 'starter', 'size': 1},
+        ]
+        with patch.object(publication, 'archive_assets', return_value=assets):
+            self.assertEqual(publication.test_archives(), [assets[2], assets[0]])
+
     def test_first_test_requires_public_absence_and_no_archive(self):
         with patch.object(publication, 'test_archives', return_value=[]), \
                 patch.object(publication, 'live', return_value=None):

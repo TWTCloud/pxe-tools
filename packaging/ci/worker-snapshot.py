@@ -77,7 +77,8 @@ def recover(destination: Path, bootstrap: bool, *, key: str = 'old', read_only: 
     if len(all_assets) >= 950:
         raise ValueError('snapshot release is near its asset limit; rotate before publication')
     assets = [a for a in all_assets
-              if re.fullmatch(r'snapshot-[0-9]+-[0-9]+\.tar\.gz', a.get('name', ''))]
+              if re.fullmatch(r'snapshot-[0-9]+-[0-9]+\.tar\.gz', a.get('name', ''))
+              and not (a.get('state') == 'starter' and a.get('size') == 0)]
     # A DNS, TLS or network failure is never evidence that no repository
     # exists: bootstrap requires an explicit HTTP 404 from the HTTPS origin.
     live = live_release()
