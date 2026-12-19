@@ -910,6 +910,7 @@ if (location.hash === '#suppression-modele') {
   const reviewInstalled = review.querySelector('[data-update-review-installed]');
   const reviewCandidate = review.querySelector('[data-update-review-candidate]');
   const preferences = panel.querySelectorAll('[data-update-preferences]');
+  const channel = panel.querySelector('[data-update-channel]');
   const reviewList = panel.querySelector('[data-update-review-list]');
   const systemName = panel.querySelector('[data-update-system-name]');
   const systemRelease = panel.querySelector('[data-update-system-release]');
@@ -941,6 +942,9 @@ if (location.hash === '#suppression-modele') {
     installButton.setAttribute('aria-disabled', String(active || pending(phase)));
     reviewOpen.setAttribute('aria-disabled', String(active || pending(phase)));
     reboot.querySelector('button').disabled = active;
+    for (const control of channel.querySelectorAll('select, button')) {
+      control.disabled = active || pending(phase);
+    }
     checkButton.disabled = installButton.disabled = false;
   }
 

@@ -119,54 +119,70 @@ def notifications(db_path):
             db.execute('DELETE FROM machines WHERE id=?', [machine])
 
 
-def signed_fixture(current, target):
+def signed_fixture(current, target, *, stable_target=None):
     WORK.mkdir(mode=0o755)
     repo = WORK / 'repo'
     repo.mkdir()
-    unpack = WORK / 'unpack'
-    command('dpkg-deb', '-R', '/var/tmp/pxe-tools.deb', str(unpack))
-    for name, before, after in (
-        ('DEBIAN/control', f'Version: {current}\n', f'Version: {target}\n'),
-        ('DEBIAN/preinst', f"prepare '{current}'", f"prepare '{target}'"),
-        ('usr/lib/pxe-tools/native/default.env', f'PXE_APT_PACKAGE_VERSION={current}\n',
-         f'PXE_APT_PACKAGE_VERSION={target}\n'),
-    ):
-        file = unpack / name
-        text = file.read_text()
-        assert text.count(before) == 1, (name, before)
-        file.write_text(text.replace(before, after))
-    control = unpack / 'DEBIAN/control'
-    fields = control.read_text().splitlines()
-    depends = next(index for index, line in enumerate(fields) if line.startswith('Depends: '))
-    fields[depends] += ', hello'  # A new dependency available only from the system's repositories.
-    control.write_text('\n'.join(fields) + '\n')
-    command('dpkg-deb', '--root-owner-group', '-Zgzip', '-b', str(unpack), str(repo / 'pxe-tools.deb'))
-    if MODULE_DEB.is_file():
-        (repo / 'pxe-tools-ansible.deb').write_bytes(MODULE_DEB.read_bytes())
-    packages = command('apt-ftparchive', 'packages', '.', cwd=repo, capture_output=True).stdout
-    (repo / 'Packages').write_bytes(packages)
-    release = command('apt-ftparchive', 'release', '.', cwd=repo, capture_output=True).stdout
-    (repo / 'Release').write_bytes(release)
     gnupg = WORK / 'gnupg'
     gnupg.mkdir(mode=0o700)
     gpg = ['gpg', '--homedir', str(gnupg), '--batch', '--pinentry-mode', 'loopback', '--passphrase', '']
     command(*gpg, '--quick-gen-key', 'PXE Update Fixture <test@example.invalid>', 'ed25519', 'sign', '1d')
-    command(*gpg, '--output', str(repo / 'InRelease'), '--clearsign', str(repo / 'Release'))
+    arch = command('dpkg', '--print-architecture', capture_output=True, text=True).stdout.strip()
+    versions = {'stable': target} if stable_target is None else {'stable': stable_target, 'test': target}
+    for channel, version in versions.items():
+        unpack = WORK / f'unpack-{channel}'
+        command('dpkg-deb', '-R', '/var/tmp/pxe-tools.deb', str(unpack))
+        for name, before, after in (
+            ('DEBIAN/control', f'Version: {current}\n', f'Version: {version}\n'),
+            ('DEBIAN/preinst', f"prepare '{current}'", f"prepare '{version}'"),
+            ('usr/lib/pxe-tools/native/default.env', f'PXE_APT_PACKAGE_VERSION={current}\n',
+             f'PXE_APT_PACKAGE_VERSION={version}\n'),
+        ):
+            file = unpack / name
+            text = file.read_text()
+            assert text.count(before) == 1, (name, before)
+            file.write_text(text.replace(before, after))
+        control = unpack / 'DEBIAN/control'
+        fields = control.read_text().splitlines()
+        depends = next(index for index, line in enumerate(fields) if line.startswith('Depends: '))
+        fields[depends] += ', hello'  # A new dependency available only from the system's repositories.
+        control.write_text('\n'.join(fields) + '\n')
+        pool = repo / 'pool' / channel
+        pool.mkdir(parents=True)
+        command('dpkg-deb', '--root-owner-group', '-Zgzip', '-b', str(unpack), str(pool / 'pxe-tools.deb'))
+        if MODULE_DEB.is_file() and (stable_target is None or channel == 'test'):
+            (pool / 'pxe-tools-ansible.deb').write_bytes(MODULE_DEB.read_bytes())
+        release_dir = repo / 'dists' / channel
+        index = release_dir / 'main' / f'binary-{arch}'
+        index.mkdir(parents=True)
+        packages = command('apt-ftparchive', 'packages', f'pool/{channel}', cwd=repo,
+                           capture_output=True).stdout
+        (index / 'Packages').write_bytes(packages)
+        release = command('apt-ftparchive', '-o', f'APT::FTPArchive::Release::Suite={channel}',
+                          '-o', f'APT::FTPArchive::Release::Codename={channel}',
+                          '-o', f'APT::FTPArchive::Release::Architectures={arch}',
+                          '-o', 'APT::FTPArchive::Release::Components=main', 'release', str(release_dir),
+                          capture_output=True).stdout
+        (release_dir / 'Release').write_bytes(release)
+        command(*gpg, '--output', str(release_dir / 'InRelease'), '--clearsign', str(release_dir / 'Release'))
     key = WORK / 'archive.gpg'
     key.write_bytes(command(*gpg, '--export', capture_output=True).stdout)
-    source = WORK / 'fixture.list'
-    source.write_text(f'deb [signed-by={key}] file:{repo} ./\n')
+    source = WORK / 'fixture.sources'
+    source.write_text(f'Types: deb\nURIs: file:{repo}\nSuites: stable\nComponents: main\nSigned-By: {key}\n')
 
     module = runpy.run_path(UPDATER)
     official = module['SOURCE']
     keyring = module['KEYRING']
     keyring.parent.mkdir(exist_ok=True)
     keyring.write_bytes(key.read_bytes())
-    arch = command('dpkg', '--print-architecture', capture_output=True, text=True).stdout.strip()
     standard = (f'Types: deb\nURIs: {module["REPOSITORY"]}\nSuites: stable\nComponents: main\n'
                 f'Architectures: {arch}\nSigned-By: {keyring}\n')
     official.write_text(standard)
     assert module['official_source']()
+    official.write_text(standard.replace('Suites: stable', 'Suites: test'))
+    assert module['official_source']()
+    official.write_text(standard.replace('Suites: stable', 'Suites: stable test'))
+    assert not module['official_source']()
     official.write_text(standard + 'Trusted: yes\n')
     assert not module['official_source']()
     official.unlink()
@@ -176,20 +192,18 @@ def signed_fixture(current, target):
     legacy_keyring.write_bytes(key.read_bytes())
     legacy_source.write_text(f'deb [signed-by={legacy_keyring}] {module["REPOSITORY"]}/ stable main\n')
     assert module['legacy_source']()
+    legacy_source.write_text(f'deb [signed-by={legacy_keyring}] {module["REPOSITORY"]}/ test main\n')
+    assert module['legacy_source']()
     legacy_source.unlink()
     legacy_keyring.unlink()
 
     launcher = WORK / 'launch.py'
     launcher.write_text(f"""
-from contextlib import closing
 from pathlib import Path
 import runpy
-import sqlite3
-module = runpy.run_path({UPDATER!r})
-lifecycle = runpy.run_path('/usr/lib/pxe-tools/native/upgrade-lifecycle.py')['Lifecycle']
-with closing(sqlite3.connect(lifecycle().database(), timeout=5)) as db:
-    apt = module['Apt'](Path({str(source)!r}), module['LISTS'])
-    module['process'](db, apt, lifecycle.blockers)
+main = runpy.run_path({UPDATER!r})['main']
+main.__globals__.update(SOURCE=Path({str(source)!r}), KEYRING=Path({str(key)!r}), REPOSITORY={f'file:{repo}'!r})
+main()
 """.lstrip())
     dropin = Path('/etc/systemd/system/pxe-tools-apt-update.service.d')
     dropin.mkdir()
@@ -206,9 +220,16 @@ def welcome_install(current):
     source = signed_fixture(current, target)
     updater = Path(UPDATER)
     text = updater.read_text()
-    original = 'source = SOURCE if official_source() else LEGACY_SOURCE if legacy_source() else None'
-    assert text.count(original) == 1
-    updater.write_text(text.replace(original, f'source = Path({str(source)!r})'))
+    repository = f'file:{WORK / "repo"}'
+    for variable, value in {
+        'SOURCE': f'Path({str(source)!r})',
+        'KEYRING': f'Path({str(WORK / "archive.gpg")!r})',
+        'REPOSITORY': repr(repository),
+    }.items():
+        start = f'{variable} = '
+        original, = (line for line in text.splitlines() if line.startswith(start))
+        text = text.replace(original, start + value)
+    updater.write_text(text)
 
     def page(path, form=None, **options):
         return request(path, form, authenticate=False, **options)
@@ -277,6 +298,9 @@ def welcome_install(current):
 def main():
     current = sys.argv[1]
     target = current + '+console-test1'
+    stable_target = current + '+console-stable1'
+    stable_channel = {'action': 'set-channel', 'channel': 'stable'}
+    test_channel = {'action': 'set-channel', 'channel': 'test'}
     code, page = request(ROUTE)
     assert code == 200 and current.encode() in page
     assert 'Vérifier les mises à jour'.encode() in page
@@ -285,6 +309,8 @@ def main():
     assert b'data-update-review-open hidden' in page
     assert b'<dialog id="update-review"' in page
     assert b'role="switch" aria-checked="true"' in page
+    assert 'Canal de mise à jour'.encode() in page
+    assert b'<option value="stable" selected>' in page
     assert (RELEASES + current.replace('~', '-')).encode() in page
     assert page.count(b'<details class="profile-menu">') == 1
     assert b'data-notifications="/admin/notifications"' in page
@@ -293,6 +319,9 @@ def main():
     assert b'href="/admin/profile/tokens"' in page and b'action="/logout"' in page
     assert request(ROUTE + '/status', authenticate=False)[0] == 401
     assert request(ROUTE, {'action': 'auto'}, origin='https://example.invalid')[0] == 403
+    assert request(ROUTE, test_channel, authenticate=False)[0] == 401
+    assert request(ROUTE, test_channel, origin='https://example.invalid')[0] == 403
+    assert request(ROUTE, {**test_channel, 'channel': 'stable test'})[0] == 422
     db_path = json.loads(Path('/etc/pxe-tools/db.conf').read_text())['path']
     notifications(db_path)
 
@@ -320,6 +349,7 @@ def main():
         assert request('/login', {'username': 'setup-fixture', 'password': 'fixture-only-password',
                                   'next': ROUTE}, authenticate=False)[0] == 303
         wait_for('queued', timeout=10, starting='up_to_date')
+        assert request(ROUTE, test_channel, as_json=True)[0] == 409
         code, response = request(ROUTE, {'action': 'check'}, as_json=True)
         assert code == 200 and json.loads(response)['message'] == 'Recherche des mises à jour…'
         code, page = request(ROUTE)
@@ -365,7 +395,7 @@ def main():
     with sqlite3.connect(db_path) as db:
         assert db.execute("SELECT value FROM settings WHERE key='ansible_enabled'").fetchone() == ('off',)
 
-    signed_fixture(current, target)
+    source = signed_fixture(current, target, stable_target=stable_target)
     query = subprocess.run(['dpkg-query', '-W', '-f=${db:Status-Status}', 'hello'],
                            capture_output=True, text=True)
     assert query.stdout != 'installed'
@@ -375,19 +405,28 @@ import runpy
 import sys
 from pathlib import Path
 probe = runpy.run_path(sys.argv[1])['probe_available']
-probe.__globals__.update(SOURCE=Path(sys.argv[2]), official_source=lambda: True)
+probe.__globals__.update(SOURCE=Path(sys.argv[2]), KEYRING=Path(sys.argv[3]), REPOSITORY=sys.argv[4])
 probe()
-""", UPDATER, WORK/'fixture.list'], capture_output=True, text=True,
+""", UPDATER, source, WORK / 'archive.gpg', f'file:{WORK / "repo"}'], capture_output=True, text=True,
     )
     assert probe.returncode == 0, probe.stderr
-    assert json.loads(probe.stdout) == {'installed': current, 'candidate': target}
+    assert json.loads(probe.stdout) == {'installed': current, 'candidate': stable_target}
     command('systemctl', 'stop', 'pxe-tools-worker.service')
     with sqlite3.connect(db_path) as db:
         db.execute("DELETE FROM settings WHERE key='apt_console_update'")
     command('systemctl', 'start', 'pxe-tools-worker.service')
     wait_for('available')
+    stable_offer = json.loads(request(ROUTE + '/status')[1])
+    assert stable_offer['channel'] == 'stable' and stable_offer['candidates'] == {'pxe-tools': stable_target}
+    code, body = request(ROUTE, test_channel, as_json=True)
+    queued = json.loads(body)
+    assert code == 200 and queued['phase'] == 'queued' and queued['channel'] == 'test'
+    assert queued['candidates'] == {} and not queued['available']
+    wait_for('available')
+    assert request(ROUTE, {'action': 'install', 'plan': stable_offer['plan']})[0] == 409
     code, page = request(ROUTE)
     assert code == 200 and target.encode() in page and b'Installer la mise' in page
+    assert b'<option value="test" selected>' in page
     assert b'data-update-action="install"' in page and b'type="checkbox"' not in page
     assert b'data-update-review-open>' in page
     assert b'data-update-review-candidate>' + target.encode() + b'</strong>' in page
@@ -395,8 +434,8 @@ probe()
     success, body = request(ROUTE + '/status')
     status = json.loads(body)
     assert success == 200 and status['installed']['pxe-tools'] == current
-    assert status['candidates'] == {'pxe-tools': target}
-    assert status['release_notes'] == RELEASES + target.replace('~', '-')
+    assert status['channel'] == 'test' and status['candidates'] == {'pxe-tools': target}
+    assert status['release_notes'] == RELEASES.removesuffix('/tag/v')
     assert status['release_notes'].encode() in page
     code, body = request(NOTIFICATIONS)
     assert code == 200
@@ -405,6 +444,8 @@ probe()
     assert update['href'] == ROUTE + '?review=1#update-review'
     install = {'action': 'install', 'plan': status['plan']}
     assert request(ROUTE, {**install, 'plan': '{}'})[0] == 409
+    _, same_versions = json.loads(status['plan'])
+    assert request(ROUTE, {**install, 'plan': json.dumps(['stable', same_versions], separators=(',', ':'))})[0] == 409
     code, body = request(ROUTE, {**install, 'plan': '{}'}, as_json=True)
     assert code == 409 and json.loads(body)['plan'] == status['plan']
     with sqlite3.connect(db_path) as db:
@@ -444,6 +485,17 @@ probe()
     assert code == 200 and target.encode() in page and b'data-update-action="install" hidden' in page
     assert 'Mise à jour terminée'.encode() in page
     assert json.loads(request(NOTIFICATIONS)[1]) == []
+    assert request(ROUTE, stable_channel)[0] == 303
+    wait_for('up_to_date')
+    status = json.loads(request(ROUTE + '/status')[1])
+    assert status['channel'] == 'stable' and status['installed']['pxe-tools'] == target
+    assert not status['available'] and not status['candidates']
+    assert request(ROUTE, install, as_json=True)[0] == 409
+    assert command('dpkg-query', '-W', '-f=${Version}', 'pxe-tools',
+                   capture_output=True, text=True).stdout == target
+    assert source.read_text().splitlines()[2] == 'Suites: stable'
+    code, page = request(ROUTE)
+    assert code == 200
     marker = Path('/run/reboot-required')
     existed = marker.exists()
     if not existed:
@@ -470,6 +522,8 @@ probe()
             marker.unlink()
     command('systemctl', 'is-active', '--quiet', 'pxe-tools-worker.service')
     if MODULE_DEB.is_file():
+        assert request(ROUTE, test_channel)[0] == 303
+        wait_for('up_to_date')
         with sqlite3.connect(db_path) as db:
             fixture = db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','running')").lastrowid
         try:
