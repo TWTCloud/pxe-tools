@@ -21,6 +21,34 @@ try {
 } catch { /* Optional state. */ }
 
 document.addEventListener('DOMContentLoaded', () => {
+(() => {
+  function showLocalDates() {
+    const times = document.querySelectorAll('time.component-date[data-local-time]');
+    if (!times.length) return;
+    let formatter;
+    try {
+      formatter = new Intl.DateTimeFormat('fr-FR', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        timeZoneName: 'shortOffset',
+      });
+    } catch {
+      // The server-rendered UTC text is already visible.
+      return;
+    }
+    for (const time of times) {
+      const instant = new Date(time.dateTime);
+      if (Number.isFinite(instant.getTime())) time.textContent = formatter.format(instant);
+    }
+  }
+  showLocalDates();
+  document.addEventListener('pxe:live-fragments', showLocalDates);
+})();
+
 if (location.hash === '#suppression-modele') {
   const deletion = document.getElementById('suppression-modele');
   if (deletion) deletion.open = true;
@@ -1751,8 +1779,11 @@ document.addEventListener('click', event => {
               const nextLog = next.querySelector('[data-live-log]');
               const previousTop = previousLog?.scrollTop;
               const tail = previousLog && previousLog.scrollHeight - previousLog.clientHeight - previousTop < 12;
+              const previousLeft = panel.querySelector('.component-table')?.scrollLeft;
               panel.replaceWith(next);
               if (previousLog && nextLog) nextLog.scrollTop = tail ? nextLog.scrollHeight : previousTop;
+              const table = next.querySelector('.component-table');
+              if (table && previousLeft) table.scrollLeft = previousLeft;
               return next;
             });
             if (!deferred) lastResponse = html;

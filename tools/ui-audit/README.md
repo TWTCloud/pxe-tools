@@ -2,7 +2,7 @@
 
 # Références visuelles de la console
 
-La [CI visuelle](../../.github/workflows/console-visual-ci.yml) compile la base et la tête exactes d’une PR et capture les deux avec le même banc. `seed.py` crée des bases SQLite jetables, d’abord sans données métier, puis avec la fixture peuplée (appareils, opérations et médias fictifs). Le schéma SQLite et le catalogue des étapes proviennent du SHA capturé. Les parcours qui programment des opérations écrivent dans cette base locale. La console écoute sur la boucle locale et le conteneur de capture est isolé du réseau.
+La [CI visuelle](../../.github/workflows/console-visual-ci.yml) compile la base et la tête exactes d’une PR dans deux répertoires Cargo distincts et capture les deux avec le même banc. `seed.py` crée des bases SQLite jetables, d’abord sans données métier, puis avec la fixture peuplée (appareils, opérations et médias fictifs). Le schéma SQLite et le catalogue des étapes proviennent du SHA capturé. Les parcours qui programment des opérations écrivent dans cette base locale. La console écoute sur la boucle locale et le conteneur de capture est isolé du réseau.
 
 ## Matrice
 
@@ -54,6 +54,8 @@ done
 sha=$(git rev-parse HEAD)
 python3 tools/ui-audit/compare.py "$audit_dir/captures" --base-sha "$sha" --head-sha "$sha"
 ```
+
+Les [tests navigateur de l’Inventaire](test_inventory.py) tournent sur le binaire de tête dans le même job. Pour les rejouer, garder les montages `/source` et `/binaries` et lancer dans le même conteneur `python tools/ui-audit/test_inventory.py --binary /binaries/pxe-tools-server --fixture-repo /source --clock-library /binaries/ui-audit-clock.so`.
 
 ## Déclarer les routes modifiées
 

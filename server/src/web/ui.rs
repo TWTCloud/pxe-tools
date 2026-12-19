@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+pub(super) mod components;
+
 use super::{
     access::{Account, Permission},
     admin::escape,
@@ -332,20 +334,7 @@ pub(super) fn icon(path: &str) -> String {
 }
 
 pub(super) fn status_badge(output: &mut String, status: &str, label: &str) {
-    let tone = match status {
-        "success" | "downloaded" => "success",
-        "running" | "downloading" => "active",
-        "failed" | "error" => "error",
-        "warning" | "needs_confirmation" => "warning",
-        _ => "neutral",
-    };
-    write!(
-        output,
-        r#"<span class="status-badge status-badge--{tone}">"#
-    )
-    .expect("write to String");
-    escape(output, label);
-    output.push_str("</span>");
+    components::legacy_badge(output, status, label);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -693,11 +682,45 @@ pub(super) fn page_with_action(
     content: &str,
     action: Option<(&str, &str)>,
 ) -> Reply {
-    console(section, title, content, &CONSOLE_SCRIPT, action, None)
+    console(
+        section,
+        title,
+        content,
+        &CONSOLE_SCRIPT,
+        Heading::Legacy { action, back: None },
+    )
 }
 
-pub(super) fn page_with_back(section: ConsoleSection, title: &str, content: &str, back: (&str, &str)) -> Reply {
-    console(section, title, content, &CONSOLE_SCRIPT, None, Some(back))
+pub(super) fn page_with_back(
+    section: ConsoleSection,
+    title: &str,
+    content: &str,
+    back: (&str, &str),
+) -> Reply {
+    console(
+        section,
+        title,
+        content,
+        &CONSOLE_SCRIPT,
+        Heading::Legacy {
+            action: None,
+            back: Some(back),
+        },
+    )
+}
+
+pub(super) fn page_with_header(
+    section: ConsoleSection,
+    header: components::PageHeader<'_>,
+    content: &str,
+) -> Reply {
+    console(
+        section,
+        header.title,
+        content,
+        &CONSOLE_SCRIPT,
+        Heading::Shared(header),
+    )
 }
 
 pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
@@ -706,8 +729,10 @@ pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
         title,
         content,
         &DEBIAN_SCRIPT,
-        None,
-        None,
+        Heading::Legacy {
+            action: None,
+            back: None,
+        },
     )
 }
 
@@ -741,13 +766,49 @@ fn quick_search(show: impl Fn(ConsoleSection) -> bool) -> (String, String) {
     (trigger, dialog)
 }
 
+enum Heading<'a> {
+    Legacy {
+        action: Option<(&'a str, &'a str)>,
+        back: Option<(&'a str, &'a str)>,
+    },
+    Shared(components::PageHeader<'a>),
+}
+
+fn legacy_heading(
+    layout: &mut String,
+    title: &str,
+    action: Option<(&str, &str)>,
+    back: Option<(&str, &str)>,
+) {
+    if let Some((path, label)) = back {
+        layout.push_str(r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href=""#);
+        escape(layout, path);
+        layout.push_str(r#"">"#);
+        layout.push_str(&icon(ARROW_LEFT));
+        escape(layout, label);
+        layout.push_str("</a></nav>");
+    }
+    if action.is_some() {
+        layout.push_str(r#"<header class="console-page-heading">"#);
+    }
+    layout.push_str("<h1>");
+    escape(layout, title);
+    layout.push_str("</h1>");
+    if let Some((path, label)) = action {
+        write!(
+            layout,
+            r#"<a class="button button--quiet" href="{path}">{label}</a></header>"#
+        )
+        .expect("write to String");
+    }
+}
+
 fn console(
     section: ConsoleSection,
     title: &str,
     content: &str,
     script: &PageScript,
-    action: Option<(&str, &str)>,
-    back: Option<(&str, &str)>,
+    heading: Heading<'_>,
 ) -> Reply {
     let brand = brand();
     let (mask, notices, profile, drawer_profile) = NAVIGATION_CONTEXT.with_borrow(|context| {
@@ -845,26 +906,9 @@ fn console(
         icon(MENU),
         icon(CLOSE),
     );
-    if let Some((path, label)) = back {
-        layout.push_str(r#"<nav class="page-links" aria-label="Retour"><a class="back-link" href=""#);
-        escape(&mut layout, path);
-        layout.push_str(r#"">"#);
-        layout.push_str(&icon(ARROW_LEFT));
-        escape(&mut layout, label);
-        layout.push_str("</a></nav>");
-    }
-    if action.is_some() {
-        layout.push_str(r#"<header class="console-page-heading">"#);
-    }
-    layout.push_str("<h1>");
-    escape(&mut layout, title);
-    layout.push_str("</h1>");
-    if let Some((path, label)) = action {
-        write!(
-            layout,
-            r#"<a class="button button--quiet" href="{path}">{label}</a></header>"#
-        )
-        .expect("write to String");
+    match heading {
+        Heading::Legacy { action, back } => legacy_heading(&mut layout, title, action, back),
+        Heading::Shared(header) => header.render(&mut layout),
     }
     layout.push_str(content);
     layout.push_str("</main></div></div>");

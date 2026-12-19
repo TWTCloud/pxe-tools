@@ -60,7 +60,7 @@
                 <li class="type-sm"><code>14</code> Aide et tableaux</li>
                 <li class="type-base"><code>16</code> Texte courant</li>
                 <li class="type-lg"><code>20</code> Titre de section</li>
-                <li class="type-xl"><code>24</code> Grand indicateur</li>
+                <li class="type-xl"><code>24</code> Titre de page compact</li>
                 <li class="type-2xl"><code>32</code> Titre de page</li>
               </ul>
             </div>
@@ -69,10 +69,12 @@
         <section class="panel" aria-labelledby="titre-composant-entete">
           <h2 id="titre-composant-entete">En-tête de page et barre d’actions</h2>
           <p class="help">Un titre, le contexte de la page et une action principale par zone. Les liens de retour restent secondaires.</p>
-          <div class="inline">
-            <span class="type-2xl strong">Inventaire</span>
+          <div class="page-header">
+            <div class="stack stack--tight">
+              <h3 class="type-2xl">Inventaire</h3>
+              <p>Consultez l’état et le dernier relevé de chaque appareil.</p>
+            </div>
             <a class="button button--primary" href="ajout.html">Ajouter un appareil</a>
-            <a class="button button--quiet" href="index.html">Voir l’inventaire</a>
           </div>
         </section>
         <div class="split">
@@ -86,22 +88,24 @@
           </section>
           <section class="panel" aria-labelledby="titre-composant-badges">
             <h2 id="titre-composant-badges">Badges</h2>
-            <p class="help">Conservez le même libellé et la même couleur d’un écran à l’autre.</p>
-            <div class="inline">
-              <span class="badge">Détecté</span><span class="badge badge--active">En cours</span>
-              <span class="badge badge--wait">En attente</span><span class="badge badge--good">Installé</span>
-              <span class="badge badge--error">Échec</span>
-            </div>
+            <p class="help">Le libellé indique l’état. Le cycle de vie, l’opération et la joignabilité décrivent des informations distinctes.</p>
+            <dl class="key-value">
+              <div><dt>Cycle de vie</dt><dd class="inline"><span class="badge">Détecté</span><span class="badge badge--good">Installé</span></dd></div>
+              <div><dt>Opération</dt><dd class="inline"><span class="badge badge--active">En cours</span><span class="badge badge--wait">En attente</span><span class="badge badge--error">Échec</span></dd></div>
+              <div><dt>Joignabilité</dt><dd><span class="badge">Joignabilité inconnue</span></dd></div>
+            </dl>
           </section>
         </div>
         <section class="panel" aria-labelledby="titre-composant-tableau">
           <h2 id="titre-composant-tableau">Tableau</h2>
-          <p class="help">Conservez les valeurs et unités lisibles. Quand les colonnes ne tiennent plus, faites défiler le tableau seul.</p>
-          <table>
-            <caption class="sr-only">Exemple de tableau de partitions</caption>
-            <thead><tr><th scope="col">Partition</th><th scope="col">Capacité</th><th scope="col">Format</th></tr></thead>
-            <tbody><tr><th scope="row"><code class="identifier">/dev/nvme0n1p1</code></th><td class="identifier">512 Mio</td><td>FAT</td></tr></tbody>
-          </table>
+          <p class="help">Le tableau garde les identifiants sur une ligne. Pour faire défiler ses colonnes au clavier, placez le focus dans la zone puis utilisez les flèches.</p>
+          <div class="table-region" role="region" aria-label="Tableau défilant des partitions" tabindex="0">
+            <table>
+              <caption class="sr-only">Partitions d’un disque</caption>
+              <thead><tr><th scope="col">Partition</th><th scope="col">Capacité</th><th scope="col">Format</th></tr></thead>
+              <tbody><tr><th scope="row"><code class="identifier">/dev/nvme0n1p1</code></th><td class="identifier">512 Mio</td><td>FAT</td></tr></tbody>
+            </table>
+          </div>
         </section>
         <div class="split">
           <section class="panel" aria-labelledby="titre-composant-formulaire">
@@ -116,12 +120,20 @@
           <section class="panel" aria-labelledby="titre-composant-vide">
             <h2 id="titre-composant-vide">État vide</h2>
             <div class="empty stack stack--tight">
-              <h3>Aucun appareil dans l’inventaire</h3>
-              <p class="help">Démarrez un appareil par le réseau ou ajoutez son adresse MAC.</p>
-              <a href="ajout.html">Ajouter un appareil</a>
+              <h3>Aucun appareil ne correspond aux filtres</h3>
+              <p class="help">Élargissez votre recherche pour retrouver un appareil.</p>
+              <a href="index.html">Voir tout l’inventaire</a>
             </div>
           </section>
         </div>
+        <section class="panel" aria-labelledby="titre-composant-date">
+          <h2 id="titre-composant-date">Date</h2>
+          <p class="help">Le HTML affiche l’instant en UTC. Les dates opérationnelles prennent l’heure et le fuseau du navigateur lorsque le script s’exécute.</p>
+          <dl class="key-value">
+            <div><dt>Dernière observation</dt><dd><time datetime="2026-12-19T10:37:12Z" data-local-time>2026-12-19 10:37:12 UTC</time></dd></div>
+            <div><dt>Journal technique</dt><dd><time datetime="2026-12-19T10:37:08Z">2026-12-19 10:37:08 UTC</time></dd></div>
+          </dl>
+        </section>
         <div class="split">
           <section class="panel panel--danger" aria-labelledby="titre-composant-danger">
             <h2 id="titre-composant-danger">Action dangereuse</h2>

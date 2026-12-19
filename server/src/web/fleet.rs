@@ -2,13 +2,19 @@
 
 use super::{
     access::{Account, Permission},
-    admin::{device_status_label, escape, DEVICE_STATES},
+    admin::{escape, DEVICE_STATES},
     bytes,
-    ui::{page, status_badge, ConsoleSection},
+    ui::{
+        components::{
+            ActionLink, Date, DateMode, EmptyAction, EmptyState, Identifier, PageHeader,
+            StatusBadge, Table, TableColumn,
+        },
+        page_with_header, ConsoleSection,
+    },
     ErrorBox, Reply,
 };
 use hyper::Response;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Row};
 use std::fmt::Write;
 
 const ROUTE: &str = "/admin/inventaire";
@@ -37,17 +43,6 @@ const ORDERS: &[(&str, &str, &str)] = &[
     ),
 ];
 const SIZES: &[i64] = &[25, 50, 100];
-
-// `status_badge` colors by Activity vocabulary: success, running, failed, anything else neutral.
-// The label always carries the state, so the color never stands alone.
-fn badge_tone(status: &str) -> &'static str {
-    match status {
-        "installed" | "provisioned" | "wiped" | "tested" => "success",
-        "inventorying" | "configured" | "installing" | "wiping" | "testing" => "running",
-        "failed" => "failed",
-        _ => "neutral",
-    }
-}
 
 const FLEET: &str = "WITH observed AS (
     SELECT id,COALESCE(NULLIF(hostname,''),mac) AS name, mac,status,last_seen_at,updated_at,
@@ -205,15 +200,22 @@ pub(super) fn render(
             .body(bytes(list))?);
     }
     let mut html = String::new();
-    if account.allows(Permission::DevicesEdit) {
-        html.push_str(r#"<nav class="device-actions inventory-actions" aria-label="Actions de l’inventaire"><a class="button" href="/admin/inventaire/new">Ajouter un appareil</a></nav>"#);
-    }
     if account.admin && crate::setting(db, "wizard_completed")? != "1" {
         html.push_str(r#"<p><a href="/init/network">Poursuivre la configuration initiale</a></p>"#);
     }
     filters(&mut html, &filter)?;
     html.push_str(&list);
-    Ok(page(ConsoleSection::Devices, "Inventaire", &html))
+    let header = PageHeader {
+        title: "Inventaire",
+        context: "Consultez l’état et le dernier relevé de chaque appareil.",
+        action: account
+            .allows(Permission::DevicesEdit)
+            .then_some(ActionLink {
+                href: "/admin/inventaire/new",
+                label: "Ajouter un appareil",
+            }),
+    };
+    Ok(page_with_header(ConsoleSection::Devices, header, &html))
 }
 
 fn filters(html: &mut String, filter: &Filter) -> std::fmt::Result {
@@ -307,11 +309,25 @@ fn render_rows(
         html.push_str("</div>");
     }
     html.push_str("</div>");
-    html.push_str(r#"<div class="table-region device-inventory fleet-table" role="region" aria-label="Inventaire des appareils" tabindex="0"><table role="table"><thead role="rowgroup"><tr role="row">"#);
-    if selectable {
-        html.push_str(r#"<th class="fleet-select" scope="col" role="columnheader" aria-label="Sélection"><label class="fleet-checkbox" hidden><input type="checkbox" data-fleet-all><span>Sélectionner cette page</span></label></th>"#);
+    if filtered == 0 {
+        empty_state(filter).render(html);
+        return Ok(());
     }
-    html.push_str(r#"<th scope="col" role="columnheader">Identité</th><th scope="col" role="columnheader">IP observée</th><th scope="col" role="columnheader">État et opération</th><th scope="col" role="columnheader">Dernière observation (UTC)</th></tr></thead><tbody role="rowgroup">"#);
+    let columns = [
+        TableColumn::Selection {
+            label: "Sélection",
+            select_all: "Sélectionner cette page",
+        },
+        TableColumn::Text("Identité"),
+        TableColumn::Text("IP observée"),
+        TableColumn::Text("État et opération"),
+        TableColumn::Text("Dernière observation"),
+    ];
+    let table = Table {
+        label: "Inventaire des appareils",
+        columns: if selectable { &columns } else { &columns[1..] },
+    };
+    table.open(html);
     let order = filter.order.2;
     let mut query = db.prepare(&format!("{FLEET}, selection AS (SELECT * FROM fleet AS displayed WHERE {FILTER}
          ORDER BY {order} LIMIT ?4 OFFSET ?5)
@@ -325,79 +341,102 @@ fn render_rows(
         filter.size,
         (page - 1) * filter.size
     ])?;
+    let show_activity = account.allows(Permission::ActivityRead);
     while let Some(row) = rows.next()? {
-        let id: i64 = row.get(0)?;
-        let name: String = row.get(1)?;
-        html.push_str(r#"<tr class="inventory-row" role="row">"#);
-        if selectable {
-            write!(
-                html,
-                r#"<td class="fleet-select" role="cell"><label class="fleet-checkbox"><input type="checkbox" name="machine_ids[]" value="{id}" aria-label="Sélectionner "#
-            )?;
-            escape(html, &name);
-            html.push_str(r#""></label></td>"#);
-        }
-        write!(
-            html,
-            r#"<td class="inventory-host" role="cell"><a href="{ROUTE}/{id}">"#
-        )?;
-        escape(html, &name);
-        html.push_str(r#"</a><span class="record-meta"><code>"#);
-        escape(html, &row.get::<_, String>(2)?);
-        html.push_str("</code></span>");
-        let model: String = row.get(5)?;
-        if !model.is_empty() {
-            html.push_str(r#"<span class="record-meta">"#);
-            escape(html, &model);
-            html.push_str("</span>");
-        }
-        html.push_str(r#"</td><td class="fleet-ip" role="cell"><code>"#);
-        let ip: String = row.get(4)?;
-        escape(html, if ip.is_empty() { "—" } else { &ip });
-        html.push_str(r#"</code></td><td class="inventory-state" role="cell">"#);
-        let status: String = row.get(3)?;
-        status_badge(html, badge_tone(&status), device_status_label(&status));
-        if let Some(action) = row
-            .get::<_, Option<i64>>(7)?
-            .filter(|_| account.allows(Permission::ActivityRead))
-        {
-            let kind: String = row.get(8)?;
-            let label = match kind.as_str() {
-                "install" | "install_only" | "reinstall" => "Installation",
-                "wipe" | "wipe_only" => "Effacement",
-                "disktest" => "Test disque",
-                "discovery" => "Inventaire",
-                _ => "Opération",
-            };
-            write!(
-                html,
-                r#"<small class="record-meta"><a href="/tasks/{action}">{label}</a> · "#
-            )?;
-            escape(
-                html,
-                super::activity::status_label(&row.get::<_, String>(9)?),
-            );
-            html.push_str("</small>");
-        }
-        html.push_str(r#"</td><td class="fleet-observed" role="cell"><time>"#);
-        let observation: Option<String> = row.get(6)?;
-        escape(html, observation.as_deref().unwrap_or("Jamais observé"));
-        html.push_str("</time></td></tr>");
+        render_row(html, row, selectable, show_activity)?;
     }
-    if filtered == 0 {
-        html.push_str(r#"<tr role="row"><td colspan="4" class="table-empty" role="cell">"#);
-        let default = filter.search.is_empty() && filter.status.is_empty() && filter.group == "all";
-        html.push_str(if default {
-            "Aucun appareil dans l’inventaire. Les appareils détectés par PXE apparaîtront ici."
-        } else {
-            "Aucun appareil ne correspond aux filtres."
-        });
-        html.push_str("</td></tr>");
-    }
-    html.push_str("</tbody></table></div>");
+    table.close(html);
     if selectable {
         html.push_str("</form>");
     }
+    Ok(())
+}
+
+fn empty_state(filter: &Filter) -> EmptyState<'static> {
+    if filter.search.is_empty() && filter.status.is_empty() && filter.group == "all" {
+        return EmptyState {
+            title: "Aucun appareil dans l’inventaire",
+            cause: "Les appareils détectés par PXE apparaîtront ici.",
+            action: Some(EmptyAction::Guidance(
+                "Démarrez un appareil par le réseau pour lancer la découverte.",
+            )),
+        };
+    }
+    EmptyState {
+        title: "Aucun appareil ne correspond aux filtres",
+        cause: "Ajustez la recherche ou l’état sélectionné pour élargir les résultats.",
+        action: Some(EmptyAction::Link(ActionLink {
+            href: ROUTE,
+            label: "Voir tout l’inventaire",
+        })),
+    }
+}
+
+fn render_row(
+    html: &mut String,
+    row: &Row<'_>,
+    selectable: bool,
+    show_activity: bool,
+) -> Result<(), ErrorBox> {
+    let id: i64 = row.get(0)?;
+    let name: String = row.get(1)?;
+    let mac: String = row.get(2)?;
+    html.push_str(r#"<tr class="inventory-row">"#);
+    if selectable {
+        write!(
+            html,
+            r#"<td class="fleet-select"><label class="fleet-checkbox"><input type="checkbox" name="machine_ids[]" value="{id}" aria-label="Sélectionner "#
+        )?;
+        escape(html, &name);
+        html.push_str(r#""></label></td>"#);
+    }
+    write!(
+        html,
+        r#"<th class="inventory-host" scope="row"><a class="component-identifier" href="{ROUTE}/{id}">"#
+    )?;
+    escape(html, &name);
+    html.push_str("</a>");
+    if name != mac {
+        html.push_str(r#"<span class="record-meta">"#);
+        Identifier(&mac).render(html);
+        html.push_str("</span>");
+    }
+    let model: String = row.get(5)?;
+    if !model.is_empty() {
+        html.push_str(r#"<span class="record-meta">"#);
+        escape(html, &model);
+        html.push_str("</span>");
+    }
+    html.push_str(r#"</th><td class="fleet-ip">"#);
+    let ip: String = row.get(4)?;
+    Identifier(if ip.is_empty() { "—" } else { &ip }).render(html);
+    html.push_str(r#"</td><td class="inventory-state">"#);
+    StatusBadge::Lifecycle(&row.get::<_, String>(3)?).render(html);
+    if let Some(action) = row.get::<_, Option<i64>>(7)?.filter(|_| show_activity) {
+        let kind: String = row.get(8)?;
+        let label = match kind.as_str() {
+            "install" | "install_only" | "reinstall" => "Installation",
+            "wipe" | "wipe_only" => "Effacement",
+            "disktest" => "Test disque",
+            "discovery" => "Inventaire",
+            _ => "Opération",
+        };
+        write!(
+            html,
+            r#"<small class="record-meta fleet-operation"><a href="/tasks/{action}">{label}</a>"#
+        )?;
+        StatusBadge::Operation(&row.get::<_, String>(9)?).render(html);
+        html.push_str("</small>");
+    }
+    html.push_str(r#"</td><td class="fleet-observed">"#);
+    let observation: Option<String> = row.get(6)?;
+    Date {
+        value: observation.as_deref(),
+        missing_label: "Jamais observé",
+        mode: DateMode::Local,
+    }
+    .render(html);
+    html.push_str("</td></tr>");
     Ok(())
 }
 
@@ -406,34 +445,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_stored_state_is_colored_by_family_and_keeps_its_written_label() {
-        let expected = [
-            ("unknown", "neutral"),
-            ("inventorying", "active"),
-            ("discovered", "neutral"),
-            ("configured", "active"),
-            ("installing", "active"),
-            ("installed", "success"),
-            ("provisioned", "success"),
-            ("failed", "error"),
-            ("wiping", "active"),
-            ("wiped", "success"),
-            ("testing", "active"),
-            ("tested", "success"),
-        ];
-        assert_eq!(expected.len(), DEVICE_STATES.len());
-        for (state, family) in expected {
-            let mut html = String::new();
-            status_badge(&mut html, badge_tone(state), device_status_label(state));
-            assert_eq!(
-                html,
-                format!(
-                    r#"<span class="status-badge status-badge--{family}">{}</span>"#,
-                    device_status_label(state)
-                ),
-                "{state}"
-            );
-        }
-        assert_eq!(badge_tone("valeur-inattendue"), "neutral");
+    fn inventory_row_escapes_legacy_data_and_keeps_activity_and_selection_gated() {
+        let db = Connection::open_in_memory().unwrap();
+        let mut query = db
+            .prepare("SELECT 4, ?1, '02:00:00:00:00:01', 'discovered', '192.0.2.21', ?2, ?3, 9, 'disktest', 'running'")
+            .unwrap();
+        let mut rows = query
+            .query(params![
+                "Poste <test> \"A\"",
+                "Modèle <fictif>",
+                "Date <ancienne>"
+            ])
+            .unwrap();
+        let row = rows.next().unwrap().unwrap();
+
+        let mut html = String::new();
+        render_row(&mut html, row, true, true).unwrap();
+        assert!(html.contains(r#"name="machine_ids[]" value="4" aria-label="Sélectionner Poste &lt;test&gt; &quot;A&quot;""#));
+        assert!(html.contains(r#"href="/admin/inventaire/4">Poste &lt;test&gt; &quot;A&quot;"#));
+        assert!(html.contains(r#"href="/tasks/9">Test disque"#));
+        assert!(html.contains("Modèle &lt;fictif&gt;"));
+        assert!(html.contains("Date &lt;ancienne&gt;"));
+        assert!(!html.contains("<time"));
+
+        html.clear();
+        render_row(&mut html, row, false, false).unwrap();
+        assert!(!html.contains("machine_ids[]"));
+        assert!(!html.contains("/tasks/9"));
+        assert!(html.contains("Détecté"));
+    }
+
+    #[test]
+    fn unnamed_device_shows_its_mac_once_as_the_identity_link() {
+        let db = Connection::open_in_memory().unwrap();
+        let mut query = db
+            .prepare("SELECT 4, ?1, ?1, 'discovered', '', '', NULL, NULL, NULL, NULL")
+            .unwrap();
+        let mac = "02:00:00:00:00:01";
+        let mut rows = query.query(params![mac]).unwrap();
+        let mut html = String::new();
+
+        render_row(&mut html, rows.next().unwrap().unwrap(), false, false).unwrap();
+
+        assert!(html.contains(&format!(r#"href="/admin/inventaire/4">{mac}</a>"#)));
+        assert_eq!(html.matches(mac).count(), 1);
     }
 }

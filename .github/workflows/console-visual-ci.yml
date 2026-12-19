@@ -43,17 +43,20 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           path: head
           persist-credentials: false
-      - name: Build both versions with a shared dependency directory
+      - name: Build the base and head in separate target directories
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/visual-target
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           mkdir "$RUNNER_TEMP/visual-binaries"
+          test "$(git -C base rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C head rev-parse HEAD)" = "$HEAD_SHA"
+          # A shared target can reuse the same package fingerprint across checkout paths.
           for side in base head; do
-            cargo +1.96.0 build --locked --manifest-path "$side/server/Cargo.toml"
-            cp "$CARGO_TARGET_DIR/debug/pxe-tools-server" "$RUNNER_TEMP/visual-binaries/$side"
+            side_target="$RUNNER_TEMP/visual-target/$side"
+            cargo +1.96.0 build --locked --manifest-path "$side/server/Cargo.toml" --target-dir "$side_target"
+            cp "$side_target/debug/pxe-tools-server" "$RUNNER_TEMP/visual-binaries/$side"
           done
           cc -O2 -Wall -Wextra -Werror -fPIC -shared head/tools/ui-audit/fixed-clock.c \
             -o "$RUNNER_TEMP/visual-binaries/ui-audit-clock.so" -ldl
@@ -94,3 +97,12 @@ jobs:
         run: |
           printf '[Captures avant/après et rapport](%s)\n\nBase `%s`, tête `%s`.\n' \
             "$ARTIFACT_URL" "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise Inventory in the browser
+        run: |
+          docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges \
+            --shm-size=1g --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/head,dst=/source,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/visual-binaries,dst=/binaries,readonly" \
+            --workdir /source pxe-ui-audit:local \
+            python tools/ui-audit/test_inventory.py --binary /binaries/head \
+              --fixture-repo /source --clock-library /binaries/ui-audit-clock.so
