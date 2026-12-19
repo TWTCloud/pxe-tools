@@ -1617,6 +1617,7 @@ async fn dispatch(
             | crate::LEGACY_PRESEED
             | crate::GRUB_CONFIG
             | crate::LEGACY_GRUB_CONFIG
+            | crate::BIOS_CONFIG
             | "/wipe.sh"
     ) || path.starts_with("/api/")
         || path.starts_with("/pxe/postboot/");

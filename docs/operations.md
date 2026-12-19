@@ -39,8 +39,18 @@ sous-réseau de test conformément au [guide réseau](network-onboarding.md).
 
 Le paquet APT et l’image Docker utilisent le serveur HTTP et HTTPS intégré au
 binaire Rust. Les nouvelles configurations PXE utilisent
-`/pxe/grub.cfg` et `/pxe/preseed.cfg`. Le serveur répond aussi aux anciens
+`/pxe/grub.cfg`, `/pxe/bios.cfg` et `/pxe/preseed.cfg`. Le serveur répond aussi aux anciens
 chargeurs qui pointent vers `/grub.php` et `/preseed.php`.
+
+En BIOS, `lpxelinux.0` lit le fichier TFTP par MAC. Pour les machines en état
+`configured` ou `installing`, ce fichier charge `/pxe/bios.cfg` par HTTP.
+Le serveur vérifie l'action et le disque cible. Le chargement de l'entrée
+d'installation consomme ensuite la sélection une seule fois depuis l'adresse
+IP de la session de démarrage, avant le chargement du noyau Debian.
+Sans action éligible, `LOCALBOOT 0` rend la main au firmware si le démarrage
+local est autorisé. Le BIOS doit alors poursuivre sur le disque dans son ordre
+de démarrage. Les autres machines retombent sur la découverte.
+Pour lancer une installation, programmez-la depuis la console.
 
 ## Découverte, secours et opérations disque
 

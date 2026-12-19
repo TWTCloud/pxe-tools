@@ -71,9 +71,21 @@ class MenuSafety(unittest.TestCase):
         menu = self.tftp/'pxelinux.cfg'
         unarmed = (menu/'01-02-00-00-00-00-0a').read_text()
         armed = (menu/'01-02-00-00-00-00-0b').read_text()
-        self.assertNotIn('LABEL install', unarmed)
-        self.assertNotIn('LABEL reinstall', unarmed)
-        self.assertNotEqual(unarmed, armed)
+        for suffix, bootstrap in [('0a', unarmed), ('0b', armed)]:
+            self.assertNotIn('LABEL install', bootstrap)
+            self.assertNotIn('LABEL reinstall', bootstrap)
+            self.assertIn(f'CONFIG http://192.0.2.1/pxe/bios.cfg?mac=02:00:00:00:00:{suffix}',
+                          bootstrap)
+
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE machines SET status='installed' WHERE id=1")
+            db.execute("UPDATE machines SET status='wiping' WHERE id=2")
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        local = (menu/'01-02-00-00-00-00-0a').read_text()
+        self.assertIn('LOCALBOOT 0', local)
+        self.assertNotIn('LABEL reinstall', local)
+        self.assertIn('DEFAULT wipe', (menu/'01-02-00-00-00-00-0b').read_text())
 
     def test_real_renderer_preserves_target_and_existing_menus_on_bad_data(self):
         menu = self.tftp/'pxelinux.cfg'; menu.mkdir()
@@ -86,7 +98,7 @@ class MenuSafety(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sentinel.read_text(), 'unchanged')
         self.assertFalse(selected.is_symlink())
-        self.assertIn('LABEL install', selected.read_text())
+        self.assertIn('CONFIG http://192.0.2.1/pxe/bios.cfg?mac=02:00:00:00:00:01', selected.read_text())
         self.assertIn('Bureau | Étage', selected.read_text())
         self.assertIn('LABEL rescue', (menu/'01-02-00-00-00-00-02').read_text())
         self.assertFalse(stale.is_symlink())

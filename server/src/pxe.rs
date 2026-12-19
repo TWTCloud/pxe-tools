@@ -5,7 +5,7 @@ pub(crate) mod boot_events;
 pub(crate) mod disk_test;
 pub(crate) mod wipe;
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -55,6 +55,20 @@ pub fn record_boot_selection(
     menu: &str,
     peer: Option<IpAddr>,
 ) -> rusqlite::Result<bool> {
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let accepted = record_boot_selection_in_transaction(&transaction, id, token, menu, peer, "GRUB")?;
+    transaction.commit()?;
+    Ok(accepted)
+}
+
+pub(crate) fn record_boot_selection_in_transaction(
+    transaction: &Transaction<'_>,
+    id: &str,
+    token: &str,
+    menu: &str,
+    peer: Option<IpAddr>,
+    loader: &str,
+) -> rusqlite::Result<bool> {
     let Some(label) = menu_label(menu) else {
         return Ok(false);
     };
@@ -72,7 +86,6 @@ pub fn record_boot_selection(
         return Ok(false);
     }
 
-    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if menu == "install" {
         let client = peer.map(|peer| peer.to_string());
         let session = transaction.query_row(
@@ -85,7 +98,7 @@ pub fn record_boot_selection(
         let Some((machine, Some(action))) = session else {
             return Ok(false);
         };
-        if !crate::install::boot_action_available(&transaction, machine, action)? {
+        if !crate::install::boot_action_available(transaction, machine, action)? {
             return Ok(false);
         }
     }
@@ -102,7 +115,7 @@ pub fn record_boot_selection(
         transaction.execute(
             "INSERT INTO machine_events (machine_id, level, message, action_id)
              VALUES (?, 'action', ?, ?)",
-            params![machine, format!("Entrée GRUB lancée : {label}"), action],
+            params![machine, format!("Entrée {loader} lancée : {label}"), action],
         )?;
         if menu == "local" {
             transaction.execute(
@@ -126,7 +139,6 @@ pub fn record_boot_selection(
             .flatten();
         previous.as_deref() == Some(menu)
     };
-    transaction.commit()?;
     Ok(accepted)
 }
 
