@@ -81,6 +81,64 @@ disable_monitor() {
     fi
 }
 
+prune_activation_links() {
+    # systemctl disable can skip dangling links while an uninstaller mask exists.
+    python3 - "${DPKG_ROOT:-/}" "$@" <<'PXE_ACTIVATION_LINKS'
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import posixpath
+import stat
+import sys
+
+root = Path(sys.argv[1])
+units = sys.argv[2:]
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def trusted_directory(parent, name, opened):
+    directory = os.open(name, flags, dir_fd=parent)
+    opened.callback(os.close, directory)
+    info = os.fstat(directory)
+    if info.st_uid != 0 or info.st_mode & 0o022:
+        raise OSError('untrusted activation directory: ' + name)
+    return directory
+
+
+for scope in ('etc', 'run'):
+    prefix = f'/{scope}/systemd/system'
+    try:
+        with ExitStack() as opened:
+            parent = trusted_directory(None, root, opened)
+            for part in (scope, 'systemd', 'system'):
+                parent = trusted_directory(parent, part, opened)
+            for name in sorted(os.listdir(parent)):
+                if not name.endswith(('.wants', '.requires', '.upholds')):
+                    continue
+                try:
+                    with ExitStack() as dependency:
+                        directory = trusted_directory(parent, name, dependency)
+                        for unit in units:
+                            try:
+                                info = os.stat(unit, dir_fd=directory, follow_symlinks=False)
+                                if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
+                                    continue
+                                target = os.readlink(unit, dir_fd=directory)
+                                destination = posixpath.normpath(posixpath.join(prefix, name, target))
+                                if destination in (f'/usr/lib/systemd/system/{unit}', f'/lib/systemd/system/{unit}'):
+                                    if not os.path.lexists(root / destination.lstrip('/')):
+                                        os.unlink(unit, dir_fd=directory)
+                            except FileNotFoundError:
+                                pass
+                except OSError as error:
+                    print(f'PXE Tools: cannot check activation directory {prefix}/{name}: {error}', file=sys.stderr)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        print(f'PXE Tools: cannot check activation directory {prefix}: {error}', file=sys.stderr)
+PXE_ACTIVATION_LINKS
+}
+
 prune_runtime() {
     directory="/run/$1"
     shift
@@ -113,6 +171,7 @@ if [ "$1" = configure ] && [ -n "${2:-}" ]; then
         if systemctl is-failed --quiet "$legacy_monitor"; then systemctl reset-failed "$legacy_monitor"; fi
     fi
     disable_monitor "$legacy_monitor"
+    prune_activation_links "$legacy_monitor"
     if [ "${DPKG_ROOT:-/}" = / ]; then
         prune_runtime "${legacy_monitor%.service}" http.sock
         prune_runtime pxe-tools-rust-guided cert.pem key.pem setup-code
@@ -175,54 +234,10 @@ if [ "$1" = remove ] || [ "$1" = purge ]; then
         prune_runtime pxe-tools-rust-guided cert.pem key.pem setup-code
         prune_runtime pxe-tools-guided cert.pem key.pem setup-code
     fi
-    # The unit files are already gone. Remove the exact activation links even
-    # when there is no running systemd or the uninstaller has masked the units.
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "${DPKG_ROOT:-/}" <<'PXE_ACTIVATION_LINKS'
-from contextlib import ExitStack
-import os
-from pathlib import Path
-import stat
-import sys
-
-root = Path(sys.argv[1])
-parts = ('etc', 'systemd', 'system', 'multi-user.target.wants')
-directory = '/' + '/'.join(parts)
-flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-try:
-    with ExitStack() as opened:
-        parent = os.open(root, flags)
-        opened.callback(os.close, parent)
-        for part in parts:
-            parent = os.open(part, flags, dir_fd=parent)
-            opened.callback(os.close, parent)
-            info = os.fstat(parent)
-            if info.st_uid != 0 or info.st_mode & 0o022:
-                raise OSError('untrusted activation directory')
-
-        for unit in ('pxe-tools.target', 'pxe-tools-admin.target'):
-            try:
-                info = os.stat(unit, dir_fd=parent, follow_symlinks=False)
-                if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
-                    continue
-                target = os.readlink(unit, dir_fd=parent)
-                for base in ('/usr/lib/systemd/system', '/lib/systemd/system'):
-                    destination = f'{base}/{unit}'
-                    if target in (destination, '../../../..' + destination):
-                        if not os.path.lexists(root / destination.lstrip('/')):
-                            os.unlink(unit, dir_fd=parent)
-                        break
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                print(f'PXE Tools: cannot clean {directory}/{unit}: {error}', file=sys.stderr)
-except FileNotFoundError:
-    pass
-except OSError as error:
-    print(f'PXE Tools: cannot inspect {directory}: {error}', file=sys.stderr)
-PXE_ACTIVATION_LINKS
+        prune_activation_links "$legacy_monitor" "$monitor" pxe-tools.target pxe-tools-admin.target
     else
-        echo 'PXE Tools: Python is unavailable. Check the PXE activation links in /etc/systemd/system/multi-user.target.wants.' >&2
+        echo 'PXE Tools: Python is unavailable. Check the PXE activation links in /etc/systemd/system.' >&2
     fi
 fi
 if [ "${DPKG_ROOT:-/}" = / ] && [ -d /run/systemd/system ]; then
