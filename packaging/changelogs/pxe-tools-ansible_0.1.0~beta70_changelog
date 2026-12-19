@@ -1,0 +1,8 @@
+pxe-tools-ansible (0.1.0~beta70) stable; urgency=medium
+
+  * Distribuer avec le socle 0.1.0~beta70 le module facultatif utilisé pour
+    provisionner Windows Server par SSH après le premier démarrage.
+  * Vérifier les jalons d’exécution des playbooks et exiger un premier
+    démarrage confirmé avant de relancer le provisionnement Windows.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 19 Dec 2026 13:36:06 +0100
