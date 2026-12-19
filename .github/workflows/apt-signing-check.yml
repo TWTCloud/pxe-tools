@@ -44,10 +44,14 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_highlight_release.py' -v
       - name: Verify CI signer with disposable keys
         run: PXE_CI_SIGNING_FIXTURE=1 PXE_STATIC_WRANGLER=1 bash tests/integration/test_ci_signing_candidate.sh
+      - name: Verify signed Test renewal and preserve exact Stable bytes
+        run: PXE_APT_CHANNEL_SIGN_FIXTURE=1 python3 tests/integration/test_apt_channel_snapshot.py -v
 
   verify-production-signature:
     needs: verify
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: >-
+      github.repository == 'TWTCloud/pxe-tools' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
     environment: prod
     runs-on: ubuntu-24.04
     timeout-minutes: 20
