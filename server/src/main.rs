@@ -2,6 +2,7 @@
 
 mod alpine;
 mod apt_updates;
+mod bios;
 mod boot_networks;
 mod catalog;
 mod discovery;
@@ -42,6 +43,7 @@ const MONITORING: &str = "/api/monitoring/installs";
 const BOOT_SELECTED: &str = "/api/boot-selected";
 const PRESEED: &str = "/pxe/preseed.cfg";
 const GRUB_CONFIG: &str = "/pxe/grub.cfg";
+const BIOS_CONFIG: &str = "/pxe/bios.cfg";
 // Already deployed firmware and menus can contain these paths.
 const LEGACY_PRESEED: &str = "/preseed.php";
 const LEGACY_GRUB_CONFIG: &str = "/grub.php";
@@ -679,6 +681,18 @@ fn handle(
                 ip,
                 param(&args, "mac"),
                 param(&args, "arch"),
+                request.network,
+            )
+        }
+        (Method::Get, BIOS_CONFIG) => {
+            let args = parse_query(query.as_bytes());
+            let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            bios::serve(
+                &mut db,
+                ip,
+                param(&args, "mac"),
+                param(&args, "boot_id"),
+                param(&args, "token"),
                 request.network,
             )
         }

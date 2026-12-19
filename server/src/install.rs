@@ -493,14 +493,18 @@ pub(crate) fn force_complete(db: &Connection, id: i64) -> rusqlite::Result<bool>
 }
 
 fn close_action(db: &Connection, id: i64, pending_only: bool) -> rusqlite::Result<bool> {
-    if db.execute(
-        "UPDATE actions SET status='cancelled',ended_at=CURRENT_TIMESTAMP WHERE id=?1
-         AND (status='pending' OR (NOT ?2 AND status NOT IN ('success','failed','cancelled')))",
-        params![id, pending_only],
-    )? == 0
-    {
+    let kind: Option<String> = db
+        .query_row(
+            "UPDATE actions SET status='cancelled',ended_at=CURRENT_TIMESTAMP WHERE id=?1
+             AND (status='pending' OR (NOT ?2 AND status NOT IN ('success','failed','cancelled')))
+             RETURNING type",
+            params![id, pending_only],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(kind) = kind else {
         return Ok(false);
-    }
+    };
     for (table, column, states) in [
         ("wipes", "wipe_status", "'pending','running'"),
         (
@@ -531,6 +535,9 @@ fn close_action(db: &Connection, id: i64, pending_only: bool) -> rusqlite::Resul
          AND job_type IN ('action:reboot:'||?1,'action:ansible_retry:'||?1,'action:render_postboot:'||?1)",
         [id],
     )?;
+    if installation_action(&kind) {
+        enqueue_menus(db)?;
+    }
     Ok(true)
 }
 
@@ -861,6 +868,40 @@ mod tests {
             |row| row.get(0),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn cancelling_an_installation_refreshes_bios_even_when_status_stays_configured() {
+        let mut db = database();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(
+            r#"UPDATE actions SET status='pending' WHERE id=7;
+             UPDATE machines SET status='configured',
+                 install_config_json='{"_pending_action_id":7,"_previous":{"status":"configured"}}'
+             WHERE id=1;
+             INSERT INTO init_jobs(job_type,status) VALUES('bootstrap:render_templates','running');"#,
+        )
+        .unwrap();
+        assert!(boot_action_available(&tx, 1, 7).unwrap());
+        assert!(cancel_scheduled(&tx, 7).unwrap());
+        assert!(!boot_action_available(&tx, 1, 7).unwrap());
+        assert!(!cancel_scheduled(&tx, 7).unwrap());
+        let status: String = tx
+            .query_row("SELECT status FROM machines WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "configured");
+        tx.commit().unwrap();
+
+        let pending: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM init_jobs WHERE job_type='bootstrap:render_templates' AND status='pending'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 1);
     }
 
     #[test]
