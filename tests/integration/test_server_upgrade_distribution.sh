@@ -216,6 +216,7 @@ else
     docker exec "$name" bash -ec '
         test -z "$(find /etc/pxe-tools /var/lib/pxe-tools /var/lib/pxe-tools-tls /srv/http /srv/tftp \
             \( -name "*pxe-tools-rust*" -o -name "*rust-guided*" -o -name "*rust-monitor*" \) -print -quit)"
+        if grep -rIlE "pxe-tools-rust|rust-monitor|rust-guided" /etc/pxe-tools /var/lib/pxe-tools; then exit 1; fi
     '
 fi
 

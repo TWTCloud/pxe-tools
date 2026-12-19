@@ -290,6 +290,7 @@ if [[ "$variant" == apt ]]; then
 fi
 docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     trap "printf \"Assistant fixture failed near line %s\\n\" \$LINENO >&2" ERR
+    umask 022
     capture_page() {
         if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
             mkdir -p /var/tmp/pxe-onboarding-pages
