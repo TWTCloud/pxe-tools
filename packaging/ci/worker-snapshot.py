@@ -56,7 +56,7 @@ def validate_recovered(root: Path, *, key: str = 'old') -> None:
     verifier.validate(root, Path('packaging/ci') / keyring, primary, signing, allow_expired=True)
 
 
-def recover(destination: Path, bootstrap: bool, *, key: str = 'old') -> None:
+def recover(destination: Path, bootstrap: bool, *, key: str = 'old', read_only: bool = False) -> None:
     repository = os.environ['GITHUB_REPOSITORY']
     release = subprocess.run(['gh', 'api', f'repos/{repository}/releases/tags/{TAG}'],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -77,7 +77,8 @@ def recover(destination: Path, bootstrap: bool, *, key: str = 'old') -> None:
     if len(all_assets) >= 950:
         raise ValueError('snapshot release is near its asset limit; rotate before publication')
     assets = [a for a in all_assets
-              if re.fullmatch(r'snapshot-[0-9]+-[0-9]+\.tar\.gz', a.get('name', ''))]
+              if re.fullmatch(r'snapshot-[0-9]+-[0-9]+\.tar\.gz', a.get('name', ''))
+              and not (a.get('state') == 'starter' and a.get('size') == 0)]
     # A DNS, TLS or network failure is never evidence that no repository
     # exists: bootstrap requires an explicit HTTP 404 from the HTTPS origin.
     live = live_release()
@@ -91,7 +92,7 @@ def recover(destination: Path, bootstrap: bool, *, key: str = 'old') -> None:
     assets.sort(key=lambda item: tuple(map(int, re.fullmatch(
         r'snapshot-([0-9]+)-([0-9]+)\.tar\.gz', item['name']).groups())), reverse=True)
     current_run = os.environ.get('GITHUB_RUN_ID')
-    if current_run and assets:
+    if current_run and assets and not read_only:
         latest_run = int(re.fullmatch(r'snapshot-([0-9]+)-([0-9]+)\.tar\.gz', assets[0]['name']).group(1))
         if not current_run.isdecimal() or latest_run >= int(current_run):
             raise ValueError('publication run is older than the latest stored snapshot')

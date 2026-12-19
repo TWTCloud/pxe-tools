@@ -18,11 +18,12 @@ carte réseau avant le partitionnement.
 
 ## Proxmox VE
 
-Dans **Images → Ajouter une image → Proxmox VE**, choisissez la version
-et l’architecture de l’appareil, puis cliquez sur **Télécharger et préparer
-l’ISO**. **Actualiser le catalogue** et l’actualisation automatique lisent
-l’index signé de Proxmox. Les ISO VE compatibles avec la préparation PXE
-(depuis 9.2-1) apparaissent et disparaissent au fil des publications. Si
+Dans **Images → Ajouter des images → Proxmox VE**, cochez les versions et
+architectures à préparer, puis cliquez sur **Télécharger la sélection**.
+**Actualiser le catalogue** et l’actualisation automatique lisent l’index
+signé de Proxmox. Les ISO VE de cet index sont regroupées par série. Les
+versions antérieures à 9.2-1 sont visibles quand elles figurent dans l’index.
+Leur assistant ne propose pas la préparation PXE. Si
 l’index est indisponible ou sa signature invalide, les dernières entrées
 vérifiées restent affichées avec un message. Les médias déjà préparés restent
 utilisables.
@@ -44,8 +45,8 @@ DHCP, le format ext4 et les paramètres régionaux France.
 
 PXE Tools fournit le fichier de réponse en HTTPS à l’installateur du client
 sélectionné. L’ISO préparée référence l’empreinte du certificat TLS du serveur.
-Relancez **Télécharger et préparer l’ISO** après un changement de certificat, de
-port HTTPS ou d’adresse PXE. Le suivi distingue la fin de l’installation et
+Sélectionnez de nouveau l’ISO et cliquez sur **Télécharger la sélection**
+après un changement de certificat, de port HTTPS ou d’adresse PXE. Le suivi distingue la fin de l’installation et
 le premier démarrage du système, signalé après le lancement de `pveproxy`
 sur le port 8006.
 

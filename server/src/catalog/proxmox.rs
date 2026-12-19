@@ -16,7 +16,7 @@ const SIGNATURE: &str = "https://download.proxmox.com/iso/SHA256SUMS.asc";
 const KEYRING: &[u8] = include_bytes!("../../../docker/pxe-tools/keyrings/pxe-proxmox-release.gpg");
 const CACHE: &str = "proxmox_iso_catalog";
 const LIMIT: usize = 64 * 1024;
-// This only decodes preparation jobs already stored by the original single-version worker.
+// The original preparation request encoded the architecture without a version.
 pub(crate) const LEGACY_VERSION: &str = "9.2-1";
 
 #[derive(Deserialize, Serialize)]
@@ -38,7 +38,7 @@ pub(crate) fn snapshot(db: &Connection) -> rusqlite::Result<Snapshot> {
     Ok(serde_json::from_str(&raw).unwrap_or_default())
 }
 
-pub(crate) fn version(value: &str) -> Option<(u32, u32, u32)> {
+pub(crate) fn release_parts(value: &str) -> Option<(u32, u32, u32)> {
     fn component(value: &str) -> Option<u32> {
         let number = value.parse::<u32>().ok()?;
         (value.len() <= 4 && value == number.to_string()).then_some(number)
@@ -46,9 +46,12 @@ pub(crate) fn version(value: &str) -> Option<(u32, u32, u32)> {
 
     let (release, build) = value.split_once('-')?;
     let (major, minor) = release.split_once('.')?;
-    let parts = (component(major)?, component(minor)?, component(build)?);
+    Some((component(major)?, component(minor)?, component(build)?))
+}
+
+pub(crate) fn version(value: &str) -> Option<(u32, u32, u32)> {
     // Older ISO layouts predate the PXE mode of the Proxmox preparation assistant.
-    (parts >= (9, 2, 1)).then_some(parts)
+    release_parts(value).filter(|parts| *parts >= (9, 2, 1))
 }
 
 fn parse(index: &str) -> Option<Vec<Image>> {
@@ -70,7 +73,7 @@ fn parse(index: &str) -> Option<Vec<Image>> {
         let (version_name, arch) = stem
             .strip_suffix("-arm64")
             .map_or((stem, "amd64"), |version| (version, "arm64"));
-        if version(version_name).is_some() {
+        if release_parts(version_name).is_some() {
             images.push(Image {
                 version: version_name.into(),
                 arch: arch.into(),
@@ -81,7 +84,7 @@ fn parse(index: &str) -> Option<Vec<Image>> {
     if names.is_empty() {
         return None;
     }
-    images.sort_by_key(|image| (Reverse(version(&image.version)), image.arch.clone()));
+    images.sort_by_key(|image| (Reverse(release_parts(&image.version)), image.arch.clone()));
     Some(images)
 }
 
@@ -146,4 +149,40 @@ pub(super) fn refresh(
         params![CACHE, serde_json::to_string(&next)?],
     )?;
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_index_entries_include_older_incompatible_releases() {
+        let checksum = "a".repeat(64);
+        let index = [
+            "proxmox-ve_8.4-1.iso",
+            "proxmox-ve_9.3-1-arm64.iso",
+            "proxmox-ve_9.10-1.iso",
+            "proxmox-ve_9.3-1.iso",
+            "proxmox-backup-server_4.2-1.iso",
+        ]
+        .into_iter()
+        .map(|name| format!("{checksum}  {name}\n"))
+        .collect::<String>();
+        let images = parse(&index).unwrap();
+        let releases: Vec<_> = images
+            .iter()
+            .map(|image| (image.version.as_str(), image.arch.as_str()))
+            .collect();
+        assert_eq!(
+            releases,
+            [
+                ("9.10-1", "amd64"),
+                ("9.3-1", "amd64"),
+                ("9.3-1", "arm64"),
+                ("8.4-1", "amd64"),
+            ],
+        );
+        assert_eq!(version("8.4-1"), None);
+        assert_eq!(version("9.2-1"), Some((9, 2, 1)));
+    }
 }

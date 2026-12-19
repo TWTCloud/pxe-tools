@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import Error, sync_playwright
 
-from seed import inventory
+from seed import PROXMOX_CATALOG_KEY, inventory, seed_proxmox_catalog, seed_proxmox_preparations
 
 
 VIEWPORTS = {1440: 900, 390: 844}
@@ -32,6 +32,7 @@ REFERENCE_PORTS = (39881, 39882)
 SETUP_CODE = "31826574"
 USER = "operateur-audit"
 DEVICE = "/admin/inventaire/1"
+IMAGE_CATALOG = "/settings/images/add"
 SEED = Path(__file__).resolve().with_name("seed.py")
 REPO = SEED.parents[2]
 SCREENS = {
@@ -66,7 +67,7 @@ SCREENS = {
     "46-tache-echec": "/jobs/3",
     "47-images": "/settings/images",
     "48-transferts": "/settings/images?view=transfers",
-    "49-catalogue-images": "/settings/images/add",
+    "49-catalogue-images": IMAGE_CATALOG,
     "50-stockage-iso": "/settings/images/storage",
     "51-import-media": "/settings/images/media",
     "52-import-windows-iso": "/settings/images/media?kind=windows-iso&source=computer",
@@ -607,6 +608,38 @@ def novice_path(series, database, fixture_repo):
         assert [disk["name"] for disk in json.loads(disks)] == ["/dev/sda"]
 
 
+def catalog_shot(series, code, name):
+    # The tab initializes from the fragment on a new document.
+    if urlparse(series.page.url).path == IMAGE_CATALOG:
+        series.page.goto("about:blank")
+    series.visit(f"{IMAGE_CATALOG}#catalog-panel-{code}")
+    assert series.page.locator(f"#catalog-tab-{code}").get_attribute("aria-selected") == "true", code
+    series.shot(name)
+
+
+def catalog_screens(series, database):
+    catalog_shot(series, "rhel9", "99-catalogue-rhel")
+    catalog_shot(series, "windows", "99-catalogue-windows")
+    # Use the disposable console at the end of the series: simulated media and jobs
+    # affect the catalogue captures only.
+    with closing(sqlite3.connect(database)) as db:
+        with db:
+            db.execute("DELETE FROM settings WHERE key=?", (PROXMOX_CATALOG_KEY,))
+        catalog_shot(series, "proxmox", "99-catalogue-proxmox-jamais-actualise")
+        # Older binaries only cached versions supported by the preparation worker.
+        include_incompatible = series.page.locator('[data-catalog-versions="proxmox"]').count() == 1
+        with db:
+            seed_proxmox_catalog(db, checked=False, unavailable=True)
+        catalog_shot(series, "proxmox", "99-catalogue-proxmox-indisponible")
+        with db:
+            seed_proxmox_catalog(db, checked=True, unavailable=False, include_incompatible=include_incompatible)
+            seed_proxmox_preparations(db, database.parent / "http")
+        catalog_shot(series, "proxmox", "99-catalogue-proxmox")
+        with db:
+            seed_proxmox_catalog(db, checked=True, unavailable=True, include_incompatible=include_incompatible)
+        catalog_shot(series, "proxmox", "99-catalogue-proxmox-cache")
+
+
 def run_series(browser, args, manifest, width, theme, empty=False, apt=False):
     with console(args.binary, empty, apt=apt, clock_library=args.clock_library,
                  fixture_repo=args.fixture_repo) as (origin, database):
@@ -630,6 +663,7 @@ def run_series(browser, args, manifest, width, theme, empty=False, apt=False):
             series.capture(SCREENS)
             overlays(series)
             novice_path(series, database, args.fixture_repo)
+            catalog_screens(series, database)
         except (Error, AssertionError) as error:
             path = urlparse(series.page.url).path
             raise RuntimeError(f"{width}px, {theme}, {path}: {error}") from error

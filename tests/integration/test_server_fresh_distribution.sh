@@ -903,7 +903,7 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     [[ "$catalog" == *'Debian 14 · forky<span class="status-badge status-badge--active">Testing</span>'* ]]
     [[ "$catalog" == *'Debian 13 · trixie<span class="status-badge status-badge--success">Stable</span>'* ]]
     [[ "$catalog" == *'Debian 12 · bookworm<span class="status-badge status-badge--neutral">Oldstable</span>'* ]]
-    [[ "$catalog" == *'13.8.0<span class="status-badge status-badge--active">Latest</span>'* ]]
+    [[ "$catalog" == *'13.8.0<span class="status-badge status-badge--active">Dernière version</span>'* ]]
     [[ "$catalog" == *'24.04.10 <small>Archive</small>'*'24.04.7</th>'* ]]
     [[ "$catalog" == *'14-testing</th>'* && "$catalog" != *'14-testing <small>Archive</small>'* ]]
     [[ "$catalog" == *"form=\"catalog-selection\" name=\"image\" value=\"$entry\""* ]]
@@ -911,7 +911,7 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
         [[ "$catalog" == *"role=\"tab\" id=\"catalog-tab-$tab\" aria-controls=\"catalog-panel-$tab\""* ]]
     done
     [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'id="catalog-panel-proxmox"'* ]]
-    [[ "$catalog" == *'id="catalog-panel-proxmox"'*'action="/settings/images/proxmox"'*'value="9.3-1/amd64"'*'value="9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
+    [[ "$catalog" == *'id="catalog-panel-proxmox"'*'data-catalog-versions="proxmox"'*'value="proxmox:9.3-1/amd64"'*'value="proxmox:9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
     [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
     windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
     [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=evaluation"'*'source=computer"'*'source=server"'* &&

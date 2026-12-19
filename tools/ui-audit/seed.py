@@ -23,6 +23,14 @@ MODEL_HASH = "$6$uiaudit$" + "A" * 86
 WINDOWS_ISO = sha256(b"Synthetic Windows Server ISO for the PXE Tools UI audit").hexdigest()
 WINDOWS_EDITION = f"iso:{WINDOWS_ISO}:1"
 DEMO_LAST_SEEN = "2026-12-19 10:37:12"
+PROXMOX_CATALOG_KEY = "proxmox_iso_catalog"
+PROXMOX_IMAGES = (
+    ("9.3-2", "amd64", "ready", 100),
+    ("9.3-2", "arm64", "running", 61),
+    ("9.3-1", "amd64", "pending", 0),
+    ("9.3-1", "arm64", "failed", 17),
+    ("9.2-1", "amd64", None, 0),
+)
 
 MACHINES = (
     (1, "atelier-01", "discovered"),
@@ -404,6 +412,47 @@ def seed_windows_media(http_root):
         if field in ("install", "boot"):
             manifest[f"{field}_sha256"] = sha256(data).hexdigest()
     (directory / "media.json").write_text(encoded(manifest) + "\n", encoding="utf-8")
+
+
+def proxmox_iso(version, arch):
+    digest = sha256(f"ISO Proxmox fictive {version} {arch}".encode()).hexdigest()
+    return {"version": version, "arch": arch, "sha256": digest}
+
+
+def seed_proxmox_catalog(db, *, checked, unavailable, include_incompatible=False):
+    images = [proxmox_iso(version, arch) for version, arch, _, _ in PROXMOX_IMAGES] if checked else []
+    if checked and include_incompatible:
+        images.append(proxmox_iso("8.4-1", "amd64"))
+    snapshot = {"images": images, "checked": checked, "unavailable": unavailable}
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (PROXMOX_CATALOG_KEY, encoded(snapshot)),
+    )
+
+
+def seed_proxmox_preparations(db, http_root):
+    for version, arch, status, progress in PROXMOX_IMAGES:
+        if status is None:
+            continue
+        if status == "ready":
+            directory = http_root / "netboot" / "proxmox" / version / arch
+            directory.mkdir(parents=True)
+            for name in ("linux", "initrd.gz", "source.iso"):
+                (directory / name).write_bytes(b"Non-bootable UI audit fixture.\n")
+            continue
+        job = db.execute(
+            """INSERT INTO init_jobs(job_type,status,progress_percent,message,updated_at)
+               VALUES('media:prepare',?,?,?,CURRENT_TIMESTAMP)""",
+            (status, progress, "Préparation Proxmox VE simulée"),
+        ).lastrowid
+        request = {
+            "kind": "proxmox", "source": arch, "proxmox_version": version, "remote": False,
+            "sha256": proxmox_iso(version, arch)["sha256"], "profile": f"192.0.2.1:8443:{'a' * 64}",
+        }
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES(?,?)",
+            (f"media_import_request_{job}", encoded(request)),
+        )
 
 
 def create_fixture(directory, empty, fixture_repo=REPO):
