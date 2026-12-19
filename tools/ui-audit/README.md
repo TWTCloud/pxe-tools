@@ -2,7 +2,7 @@
 
 # Références visuelles de la console
 
-La [CI visuelle](../../.github/workflows/console-visual-ci.yml) compile la base et la tête exactes d’une PR et capture les deux avec le même banc. `seed.py` crée des bases SQLite jetables, d’abord sans données métier, puis avec la fixture peuplée (appareils, opérations et médias fictifs). Le schéma SQLite et le catalogue des étapes proviennent du SHA capturé. Les parcours qui programment des opérations écrivent dans cette base locale. La console écoute sur la boucle locale et le conteneur de capture est isolé du réseau.
+La [CI visuelle](../../.github/workflows/console-visual-ci.yml) compile la base et la tête exactes d’une PR dans deux répertoires Cargo distincts et capture les deux avec le même banc. `seed.py` crée des bases SQLite jetables, d’abord sans données métier, puis avec la fixture peuplée (appareils, opérations et médias fictifs). Le schéma SQLite et le catalogue des étapes proviennent du SHA capturé. Les parcours qui programment des opérations écrivent dans cette base locale. La console écoute sur la boucle locale et le conteneur de capture est isolé du réseau.
 
 ## Matrice
 
