@@ -737,7 +737,7 @@ fn quick_search(show: impl Fn(ConsoleSection) -> bool) -> (String, String) {
                 .expect("write to String");
         }
     }
-    dialog.push_str(r#"</nav><p class="record-meta" data-search-empty role="status" hidden>Aucune rubrique ne correspond.</p></dialog>"#);
+    dialog.push_str(r#"</nav><p class="record-meta" data-search-empty role="status" hidden></p></dialog>"#);
     (trigger, dialog)
 }
 

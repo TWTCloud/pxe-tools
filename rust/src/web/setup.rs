@@ -843,7 +843,7 @@ fn unavailable() -> Reply {
 }
 
 pub(super) fn not_found() -> Reply {
-    let mut reply = plain(StatusCode::NOT_FOUND, "Not found\n");
+    let mut reply = plain(StatusCode::NOT_FOUND, "Page introuvable\n");
     reply
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));

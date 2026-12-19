@@ -234,7 +234,7 @@ impl DeviceRoute {
                 Section::Ansible(action) => action.run(path, self.id, form),
                 Section::Live | Section::DeployChoice | Section::HardwareContext => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
-                    "Method not allowed\n",
+                    "Méthode non autorisée\n",
                 )),
                 Section::Detail | Section::Status => match super::device_settings::update(
                     path,
@@ -291,7 +291,7 @@ impl DeviceRoute {
             | Section::Diagnostics(_)
             | Section::Advanced(advanced::Route::Review) => Ok(plain(
                 StatusCode::METHOD_NOT_ALLOWED,
-                "Method not allowed\n",
+                "Méthode non autorisée\n",
             )),
         }
     }

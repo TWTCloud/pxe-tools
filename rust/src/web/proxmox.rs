@@ -63,7 +63,7 @@ pub(super) async fn serve(
     }
     let route = path.trim_start_matches(PREFIX);
     let Ok(_permit) = site.requests.try_acquire() else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+        return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
     };
     let payload = match (*method == Method::POST, route) {
         (true, "answer") => {

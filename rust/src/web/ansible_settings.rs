@@ -85,7 +85,7 @@ pub(super) fn serve(
         return if vault {
             Ok(plain(
                 StatusCode::METHOD_NOT_ALLOWED,
-                "Method not allowed\n",
+                "Méthode non autorisée\n",
             ))
         } else {
             render(db, None, None)

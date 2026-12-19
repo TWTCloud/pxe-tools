@@ -606,7 +606,7 @@ async fn dispatch(
     }
     if path == console_port::ROUTE {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let host = admin_authority(&parts.headers, HOST.as_str(), site)
             .filter(|authority| authority.port_u16().unwrap_or(443) == listener.port())
@@ -624,7 +624,7 @@ async fn dispatch(
                 Err(reply) => return reply,
             }
         } else {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
         return site
             .admin
@@ -648,7 +648,7 @@ async fn dispatch(
         .find(|suffix| suffix.is_empty() || suffix.starts_with('/'))
     {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         canonical_path = format!("/admin/inventaire{suffix}");
         if readable {
@@ -664,7 +664,7 @@ async fn dispatch(
     };
     if secure && readable && path.starts_with("/console-assets/") {
         return ui::asset(path, parts.method == Method::HEAD)
-            .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not found\n"));
+            .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Page introuvable\n"));
     }
     if !secure && parts.method == Method::GET && path.starts_with(acme::PREFIX) {
         return site
@@ -676,10 +676,10 @@ async fn dispatch(
     }
     if path.starts_with(api::PREFIX) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let Ok(_permit) = site.requests.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let mut reply = api::serve(parts, body, &site.database)
             .await
@@ -758,7 +758,7 @@ async fn dispatch(
                 return setup::not_found();
             }
             if parts.method != Method::POST {
-                return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+                return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
             }
             if !admin_origin(&parts.headers, peer, site) {
                 return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
@@ -808,17 +808,17 @@ async fn dispatch(
                 )
                 .await;
         }
-        return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
     }
     if matches!(path, "/login" | "/logout") {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if path == "/login" && readable {
             return site.admin.login(&parts, peer, &site.database, None).await;
         }
         if parts.method != Method::POST {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         let valid_origin = if listener.port() == https_port {
             admin_origin(&parts.headers, peer, site)
@@ -851,7 +851,7 @@ async fn dispatch(
     }
     if let Some(route) = oidc::route(path) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         // Linking changes the account, so it is a form; sign-in and its callback are links.
         let method = if matches!(route, oidc::Route::Link(_)) {
@@ -860,7 +860,7 @@ async fn dispatch(
             Method::GET
         };
         if parts.method != method {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         let Some(origin) = public_origin(&parts.headers, peer, site) else {
             return plain(StatusCode::FORBIDDEN, "Invalid host\n");
@@ -891,7 +891,7 @@ async fn dispatch(
         access::USERS | access::TOKENS | access::PERSONAL_TOKENS | profile::ROUTE
     ) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let form = if readable {
             None
@@ -904,7 +904,7 @@ async fn dispatch(
                 Err(reply) => return reply,
             }
         } else {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
         let action = match path {
             access::USERS => admin::Action::Users(form),
@@ -915,11 +915,11 @@ async fn dispatch(
     }
     if matches!(path, notifications::ROUTE | sessions::ROUTE) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let session = path == sessions::ROUTE;
         if !readable && !(session && parts.method == Method::POST) {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         if !readable {
             let valid_origin = if listener.port() == https_port {
@@ -940,7 +940,7 @@ async fn dispatch(
     }
     if matches!(path, "/admin/" | "/admin/inventaire" | fleet::FRAGMENT) && readable {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let action = if path == "/admin/" {
             admin::Action::Home
@@ -951,7 +951,7 @@ async fn dispatch(
     }
     if path == overview::ROUTE && readable {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         return site
             .admin
@@ -969,7 +969,7 @@ async fn dispatch(
     }
     if path == "/presets/pull-github" && parts.method == Method::POST {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if !admin_origin(&parts.headers, peer, site) {
             return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
@@ -981,10 +981,10 @@ async fn dispatch(
     }
     if let Some(route) = presets::Route::for_path(path) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if !route.allows(&parts.method) {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         let form = if readable {
             None
@@ -1015,7 +1015,7 @@ async fn dispatch(
         || (path == "/admin/inventaire" && parts.method == Method::POST)
     {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let form = if readable {
             None
@@ -1035,10 +1035,10 @@ async fn dispatch(
     }
     if let Some(route) = devices::bulk::Route::for_path(path) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if !route.allows(&parts.method) {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         let form = if readable {
             None
@@ -1063,10 +1063,10 @@ async fn dispatch(
     }
     if let Some(view) = jobs::View::for_route(path, parts.uri.query().unwrap_or_default()) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if !view.allows(&parts.method) {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         if !readable && !admin_origin(&parts.headers, peer, site) {
             return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
@@ -1078,7 +1078,7 @@ async fn dispatch(
     }
     if let Some(id) = devices::windows::route(path) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let form = if readable {
             None
@@ -1091,14 +1091,14 @@ async fn dispatch(
                 Err(reply) => return reply,
             }
         } else {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
         let action = admin::Action::WindowsTarget(id, windows_editions(site).await, site.winpe_client, form);
         return site.admin.serve(&parts, peer, &site.database, action).await;
     }
     if let Some(id) = devices::linux::route(path) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let form = if readable {
             None
@@ -1111,7 +1111,7 @@ async fn dispatch(
                 Err(reply) => return reply,
             }
         } else {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
         return site
             .admin
@@ -1130,7 +1130,7 @@ async fn dispatch(
     }
     if let Some(route) = devices::route(path) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let form = if readable {
             None
@@ -1147,7 +1147,7 @@ async fn dispatch(
                 }
             }
         } else {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
         let library = if route.lists_systems() {
             Some(devices::systems::Library {
@@ -1171,10 +1171,10 @@ async fn dispatch(
     }
     if let Some(view) = activity::View::for_route(path) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if !view.allows(&parts.method) {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         if !readable && !admin_origin(&parts.headers, peer, site) {
             return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
@@ -1209,7 +1209,7 @@ async fn dispatch(
     }
     if onboarding_route {
         if !secure || !setup_allowed {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let endpoint = path.to_owned();
         let form = if parts.method == Method::POST {
@@ -1224,7 +1224,7 @@ async fn dispatch(
         } else if readable {
             None
         } else {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
         return site
             .admin
@@ -1238,10 +1238,10 @@ async fn dispatch(
     }
     if path == media_upload::ROUTE {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if parts.method != Method::POST {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         if !admin_origin(&parts.headers, peer, site) {
             return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
@@ -1250,10 +1250,10 @@ async fn dispatch(
     }
     if let Some(route) = images::Route::for_path(path, parts.uri.query().unwrap_or_default()) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if !route.allows(&parts.method) {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         let form = if readable {
             None
@@ -1294,7 +1294,7 @@ async fn dispatch(
         certificates::ROUTE | certificates::ACME_ROUTE | presets::ROUTE | winpe::SETTINGS
     ) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let form = if parts.method == Method::POST {
             if !admin_origin(&parts.headers, peer, site) {
@@ -1314,13 +1314,13 @@ async fn dispatch(
         } else if readable {
             None
         } else {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
         let action = match (path, form) {
             (certificates::ROUTE, form) => admin::Action::Certificates(site.tls.clone(), form),
             (certificates::ACME_ROUTE, Some(form)) => admin::Action::Acme(site.tls.clone(), form),
             (certificates::ACME_ROUTE, None) => {
-                return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n")
+                return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n")
             }
             (presets::ROUTE, form) => admin::Action::Presets(form, site.assets.http_root().to_owned()),
             (winpe::SETTINGS, form) => admin::Action::Windows(windows_editions(site).await, form),
@@ -1333,7 +1333,7 @@ async fn dispatch(
     }
     if let Some(route) = settings::Route::for_path(path) {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let form = if readable {
             None
@@ -1346,7 +1346,7 @@ async fn dispatch(
                 Err(reply) => return reply,
             }
         } else {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
         return site
             .admin
@@ -1360,13 +1360,13 @@ async fn dispatch(
     }
     if path == ansible_webhook::ROUTE {
         if !secure {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if parts.method != Method::POST {
-            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         }
         let Ok(_permit) = site.requests.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let data = match timeout(
             Duration::from_secs(15),
@@ -1406,11 +1406,11 @@ async fn dispatch(
             .filter(|address| local.is_loopback() || local == *address)
     };
     let Some(server) = server else {
-        return plain(StatusCode::NOT_FOUND, "Not found\n");
+        return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
     };
     if readable && path.starts_with(crate::media::RHEL_PREFIX) {
         let Ok(permit) = site.requests.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let site_for_check = site.clone();
         let allowed = task::spawn_blocking(move || -> Option<bool> {
@@ -1430,11 +1430,11 @@ async fn dispatch(
             .assets
             .serve_rhel(path, &parts.headers, parts.method == Method::HEAD)
             .await
-            .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not found\n"));
+            .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Page introuvable\n"));
     }
     if readable && path.starts_with(linux_boot::PREFIX) {
         let Ok(permit) = site.requests.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let site = site.clone();
         let head = parts.method == Method::HEAD;
@@ -1445,7 +1445,7 @@ async fn dispatch(
             } else if let Some(route) = linux_boot::route(&path) {
                 linux_boot::menu(&site, peer, server, route, head)
             } else {
-                Ok(plain(StatusCode::NOT_FOUND, "Not found\n"))
+                Ok(plain(StatusCode::NOT_FOUND, "Page introuvable\n"))
             }
         })
         .await;
@@ -1474,7 +1474,7 @@ async fn dispatch(
     if winpe && parts.method == Method::POST {
         if let Some((key, winpe::READY)) = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/')) {
             if !secure {
-                return plain(StatusCode::NOT_FOUND, "Not found\n");
+                return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
             }
             let Ok(Ok(body)) = timeout(Duration::from_secs(10), Limited::new(body, winpe::READY_LIMIT).collect()).await else {
                 return plain(StatusCode::BAD_REQUEST, "Invalid report\n");
@@ -1487,7 +1487,7 @@ async fn dispatch(
             return if success {
                 plain(StatusCode::NO_CONTENT, "")
             } else {
-                plain(StatusCode::NOT_FOUND, "Not found\n")
+                plain(StatusCode::NOT_FOUND, "Page introuvable\n")
             };
         }
         let report = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| {
@@ -1506,7 +1506,7 @@ async fn dispatch(
             return if success {
                 plain(StatusCode::NO_CONTENT, "")
             } else {
-                plain(StatusCode::NOT_FOUND, "Not found\n")
+                plain(StatusCode::NOT_FOUND, "Page introuvable\n")
             };
         }
     }
@@ -1515,14 +1515,14 @@ async fn dispatch(
             path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
         {
             if !secure || parts.method != Method::GET {
-                return plain(StatusCode::NOT_FOUND, "Not found\n");
+                return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
             }
             let config = site.database.clone();
             let key = key.to_owned();
             let pin = site.tls.pin();
             return match task::spawn_blocking(move || winpe::setup_script(&config, &key, peer, server, (https_port, &pin))).await {
                 Ok(Ok(Some(reply))) => reply,
-                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Not found\n"),
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Page introuvable\n"),
                 _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows SSH script unavailable\n"),
             };
         }
@@ -1530,14 +1530,14 @@ async fn dispatch(
             path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
         {
             if !secure || parts.method != Method::GET {
-                return plain(StatusCode::NOT_FOUND, "Not found\n");
+                return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
             }
             let config = site.database.clone();
             let key = key.to_owned();
             let port = site.http_port;
             return match task::spawn_blocking(move || winpe::secure_answer(&config, &key, peer, server, port)).await {
                 Ok(Ok(Some(reply))) => reply,
-                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Not found\n"),
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Page introuvable\n"),
                 _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows answer file unavailable\n"),
             };
         }
@@ -1552,12 +1552,12 @@ async fn dispatch(
             let authorized = task::spawn_blocking(move || winpe::installer(&config, &root, &key, peer, server, port, (https_port, &pin)))
                 .await.ok().and_then(Result::ok).flatten();
             let Some(installer) = authorized else {
-                return plain(StatusCode::NOT_FOUND, "Not found\n");
+                return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
             };
             return match name {
                 "pxe-start.cmd" => winpe::response(installer.commands),
                 winpe::ANSWER => installer.answer.map_or_else(
-                    || plain(StatusCode::NOT_FOUND, "Not found\n"), winpe::response,
+                    || plain(StatusCode::NOT_FOUND, "Page introuvable\n"), winpe::response,
                 ),
                 "winpeshl.ini" => winpe::response(winpe::startup_settings()),
                 _ => site.assets.windows_helper(&parts.headers, parts.method == Method::HEAD).await,
@@ -1621,11 +1621,11 @@ async fn dispatch(
     ) || path.starts_with("/api/")
         || path.starts_with("/pxe/postboot/");
     if !dynamic {
-        return plain(StatusCode::NOT_FOUND, "Not found\n");
+        return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
     }
 
     let Ok(_permit) = site.requests.try_acquire() else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+        return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
     };
     // Legacy CPL callbacks have smaller limits inside their respective handlers.
     let data = match timeout(

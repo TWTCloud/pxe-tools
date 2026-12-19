@@ -485,7 +485,7 @@ pub(super) struct LaunchFiles {
 
 pub(super) fn stock_script(server: Ipv4Addr, port: u16, edition: &str, key: &str, interactive_answer: bool) -> Reply {
     let Some((media, index)) = crate::deployment_model::windows_iso_edition(edition) else {
-        return plain(StatusCode::NOT_FOUND, "Not found\n");
+        return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
     };
     let origin = origin(server, port);
     let answer = interactive_answer.then_some("initrd --name pxe-unattend.xml ${launcher}pxe-unattend.xml || exit 1\n").unwrap_or("");

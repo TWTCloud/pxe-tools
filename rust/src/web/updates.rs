@@ -42,7 +42,7 @@ pub(super) fn serve(
         if form.is_some() {
             return Ok(plain(
                 StatusCode::METHOD_NOT_ALLOWED,
-                "Method not allowed\n",
+                "Méthode non autorisée\n",
             ));
         }
         let state = State::read(db)?;

@@ -249,6 +249,7 @@ impl Console {
                 .and_then(|(_, value)| sessions::Expiry::parse(&value));
             return sessions::login_page(
                 next,
+                "",
                 expiry.map(sessions::Expiry::message),
                 StatusCode::OK,
                 &self.sign_in,
@@ -274,13 +275,14 @@ impl Console {
         if username.is_empty() || username.len() > 256 || password.is_empty() {
             return sessions::login_page(
                 next,
+                username,
                 Some("Saisissez votre identifiant et votre mot de passe."),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 &self.sign_in,
             );
         }
         let Ok(_permit) = self.jobs.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let Some(window) = self.reserve_attempt(peer) else {
             return rate_limited();
@@ -305,6 +307,7 @@ impl Console {
             let Some((hash, epoch)) = credential.filter(|_| verified) else {
                 return Some(sessions::login_page(
                     &next,
+                    &username,
                     Some("Identifiants incorrects."),
                     StatusCode::UNAUTHORIZED,
                     &sign_in,
@@ -313,6 +316,7 @@ impl Console {
             if super::groups::manages(&db, &username, &sign_in).ok()? {
                 return Some(sessions::login_page(
                     &next,
+                    &username,
                     Some("Ce compte se connecte par son fournisseur d’identité : ses droits viennent de ses groupes."),
                     StatusCode::FORBIDDEN,
                     &sign_in,
@@ -385,7 +389,7 @@ impl Console {
             return sessions::login_required(request, None);
         };
         if !self.sign_in.knows(provider) {
-            return plain(StatusCode::NOT_FOUND, "Not found\n");
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let mut password = None;
         for (key, value) in form_urlencoded::parse(&form) {
@@ -398,7 +402,7 @@ impl Console {
             return rate_limited();
         };
         let Ok(permit) = self.jobs.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
@@ -603,7 +607,7 @@ impl Console {
             _ => return auth_unavailable(),
         };
         let Ok(_permit) = self.jobs.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Busy\n");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let changing_password = matches!(&action, Action::Profile(Some(_)));
         let window = if changing_password || matches!(identity, Identity::Basic(..)) {

@@ -336,7 +336,8 @@ fn create_form(name: &str, login: &str, codename: &str) -> Result<String, ErrorB
 <label>Compte administrateur installé <input name="login" maxlength="32" required value=""#);
     escape(&mut html, login);
     html.push_str(r#""></label>
-<label>Mot de passe <input type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+<label>Mot de passe <input type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required aria-describedby="preset-password-help"></label>
+<small id="preset-password-help">Au moins 12 caractères.</small>
 <label>Confirmation du mot de passe <input type="password" name="confirm" minlength="12" maxlength="128" autocomplete="new-password" required></label>
 <p>Le modèle utilise initialement DHCP et le LVM guidé. Ces réglages restent modifiables.</p>
 <div class="form-actions"><button>Créer le modèle</button><a class="button button--quiet" href="/presets">Annuler</a></div></form>"#);
