@@ -22,6 +22,7 @@ const FILTERS: &[(&str, &str)] = &[
     ("failed", "En échec"),
     ("success", "Réussies"),
     ("pending", "En attente"),
+    ("needs_confirmation", "Confirmation requise"),
 ];
 const STATUS: &str =
     "SELECT id,job_type,status,progress_percent,message,started_at,ended_at,updated_at FROM init_jobs";
@@ -245,7 +246,7 @@ pub(super) fn title(kind: &str) -> &str {
         crate::iso_storage::CREATE_JOB => "Création d’un dossier ISO",
         media::REDHAT_JOB => "Téléchargement et préparation de RHEL",
         kind if kind.starts_with("image:delete:") => "Suppression d’une image",
-        kind if kind.starts_with("preset:push_github:") => "Sauvegarde du modèle sur GitHub",
+        kind if kind.starts_with("preset:push_github:") => "Publication du modèle dans Git",
         kind if kind.starts_with("preset:delete_github:") => "Suppression du modèle sur GitHub",
         kind if kind.starts_with("preset:pull_github") => "Récupération des modèles depuis GitHub",
         kind if kind.starts_with("action:render_postboot:") => "Préparation du premier démarrage",
@@ -807,6 +808,13 @@ fn detail_links(html: &mut String, job: &Job, query: &str, account: &Account) ->
     html.push_str(r#"<nav class="job-detail-links" aria-label="Suivi de la tâche">"#);
     if let Some((path, label)) = back {
         write!(html, r#"<a href="{path}">{label}</a>"#)?;
+    }
+    if job.status == "needs_confirmation" && account.allows(Permission::PresetsEdit) {
+        if let Some(id) = job.job_type.strip_prefix("preset:push_github:")
+            .and_then(|id| id.parse::<i64>().ok())
+        {
+            write!(html, r#"<a href="/presets/{id}">Choisir la version du modèle</a>"#)?;
+        }
     }
     write!(
         html,

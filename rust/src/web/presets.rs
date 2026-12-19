@@ -68,6 +68,7 @@ pub(super) enum Route {
     Detail(i64),
     Snapshot(i64),
     Push(i64),
+    ResolveGit(i64),
     Duplicate(i64),
     Options(i64),
 }
@@ -91,6 +92,9 @@ impl Route {
         if let Some(id) = suffix.strip_suffix("/push-github") {
             return parse(id).map(Self::Push);
         }
+        if let Some(id) = suffix.strip_suffix("/resolve-git") {
+            return parse(id).map(Self::ResolveGit);
+        }
         if let Some(id) = suffix.strip_suffix("/duplicate") {
             return parse(id).map(Self::Duplicate);
         }
@@ -102,10 +106,10 @@ impl Route {
 
     pub(super) fn allows(self, method: &Method) -> bool {
         match (self, method) {
-            (Self::Push(_), &Method::POST) => true,
+            (Self::Push(_) | Self::ResolveGit(_), &Method::POST) => true,
             (Self::Import, &Method::POST) => true,
             (Self::Duplicate(_) | Self::Options(_), &Method::POST) => true,
-            (Self::Push(_), _) => false,
+            (Self::Push(_) | Self::ResolveGit(_), _) => false,
             (_, &Method::GET | &Method::HEAD) => true,
             (Self::Detail(_), &Method::PUT | &Method::POST | &Method::DELETE) => true,
             _ => false,
@@ -154,7 +158,7 @@ pub(super) fn item(
         }
         Route::Duplicate(id) => return duplicate(db, path, id, form),
         Route::Options(id) => return options::serve(db, path, id, form, account.allows(Permission::DevicesRead)),
-        Route::Detail(id) | Route::Snapshot(id) | Route::Push(id) => id,
+        Route::Detail(id) | Route::Snapshot(id) | Route::Push(id) | Route::ResolveGit(id) => id,
     };
     if matches!(route, Route::Snapshot(_)) {
         let snapshot = crate::migrations::snapshot_for_preset(db, id)?;
@@ -423,6 +427,18 @@ fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Res
     );
     escape(&mut html, &name);
     html.push_str("</p>");
+    let repository = repository_configured(db)?;
+    let conflict = if repository { git_conflict(db, id)? } else { None };
+    if let Some(conflict_job) = conflict.as_ref().and_then(|(_, job)| *job) {
+        write!(html, r#"<section class="notice" role="region" aria-label="Conflit de synchronisation Git">
+<p><strong>Le modèle a été modifié dans Git depuis la dernière synchronisation</strong></p>
+<p>Choisissez quelle version conserver. Garder la version Git remplace les modifications locales de ce modèle.</p>
+<form method="post" action="{ROUTE}/{id}/resolve-git" class="form-actions">
+<input type="hidden" name="conflict" value="{conflict_job}">
+<button name="choice" value="overwrite" class="button--danger">Écraser la version Git</button>
+<button name="choice" value="keep" class="button--quiet">Garder la version Git</button>
+</form></section>"#)?;
+    }
     super::images::model_media(db, &mut html, id, account.allows(Permission::ImagesEdit))?;
     if variant == deployment_model::VARIANT {
         html.push_str(&native::form(db, Some(id), &system, winpe_root, &Draft::default(), account.allows(Permission::Ansible))?);
@@ -443,7 +459,7 @@ fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Res
 <a class="button button--quiet" href="{ROUTE}/{id}/duplicate">Dupliquer le modèle</a></div>"#
         )?;
     }
-    if repository_configured(db)? {
+    if repository && conflict.is_none() {
         write!(
             html,
             r#"<form method="post" action="{ROUTE}/{id}/push-github"><button>Publier le modèle dans le dépôt Ansible</button></form>"#
@@ -641,6 +657,31 @@ fn change(
                 )?
             )
         }
+        (Route::ResolveGit(_), Method::POST) if fields.len() == 2 && synchronize => {
+            let Some((document, Some(expected))) = git_conflict(&tx, id)? else {
+                return Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")));
+            };
+            if fields.get("conflict").and_then(|value| value.parse::<i64>().ok()) != Some(expected) {
+                return Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")));
+            }
+            let push = format!("preset:push_github:{id}");
+            let pull = format!("preset:pull_github:{id}");
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type IN (?1,?2)
+                  AND status IN ('pending','running'))", params![push, pull], |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(plain(StatusCode::CONFLICT, "Une synchronisation de ce modèle est déjà en cours\n"));
+            }
+            let (kind, message) = match fields.get("choice").map(|value| value.as_ref()) {
+                Some("overwrite") => (push, "Écrasement de la version Git confirmé"),
+                Some("keep") => (pull, "Récupération de la version Git demandée"),
+                _ => return Ok(invalid()),
+            };
+            let job = enqueue(&tx, &kind, message)?;
+            tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)",
+                params![format!("preset_git_decision:{job}"), document])?;
+            format!("/jobs/{job}")
+        }
         (Route::Detail(_), Method::DELETE) if fields.is_empty() => {
             if tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM machines WHERE preset_id=?1 AND COALESCE(install_config_json,'')='')",
@@ -788,6 +829,14 @@ fn not_found() -> Reply {
 
 fn repository_configured(db: &Connection) -> rusqlite::Result<bool> {
     crate::worker::schedule::git_sync_enabled(db)
+}
+
+fn git_conflict(db: &Connection, id: i64) -> rusqlite::Result<Option<(String, Option<i64>)>> {
+    db.query_row(
+        "SELECT value,json_extract(value,'$.job_id') FROM settings WHERE key=?1",
+        [format!("preset_git_conflict:{id}")],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()
 }
 
 fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {

@@ -31,6 +31,13 @@ struct Request {
     allowed_roles: Option<Vec<String>>,
     #[serde(default)]
     create_only: bool,
+    restore_target: Option<RestoreTarget>,
+}
+
+#[derive(Deserialize)]
+struct RestoreTarget {
+    id: i64,
+    name: String,
 }
 
 pub(crate) fn run(config: &Path) -> Result<(), ErrorBox> {
@@ -70,10 +77,22 @@ pub(crate) fn run(config: &Path) -> Result<(), ErrorBox> {
             return Ok(());
         }
     }
-    let (id, action, name) = ingest(
+    if let Some(target) = &request.restore_target {
+        let eligible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM presets WHERE id=?1 AND name=?2)
+                AND NOT EXISTS(SELECT 1 FROM init_jobs
+                 WHERE job_type='preset:push_github:' || ?1 AND status IN ('pending','running'))",
+            rusqlite::params![target.id, target.name], |row| row.get(0),
+        )?;
+        if !eligible {
+            return Err("Le modèle local a changé depuis la confirmation.".into());
+        }
+    }
+    let (id, action, name) = ingest_target(
         &tx,
         &Value::Object(request.preset),
         request.allowed_roles.as_deref(),
+        request.restore_target.map(|target| target.id),
     )?;
     tx.commit()?;
     println!("{}", json!({"action":action,"id":id,"name":name}));
@@ -85,12 +104,22 @@ pub(crate) fn ingest(
     incoming: &Value,
     roles: Option<&[String]>,
 ) -> Result<(i64, &'static str, String), ErrorBox> {
+    ingest_target(db, incoming, roles, None)
+}
+
+fn ingest_target(
+    db: &Connection,
+    incoming: &Value,
+    roles: Option<&[String]>,
+    target: Option<i64>,
+) -> Result<(i64, &'static str, String), ErrorBox> {
     let name = php_string(&incoming["name"]);
     let name = php_trim(&name);
     let existing: Option<(i64, String, String)> = db
         .query_row(
-            "SELECT id,root_login_mode,variant FROM presets WHERE name=?1",
-            [name],
+            "SELECT id,root_login_mode,variant FROM presets
+             WHERE (?2 IS NULL AND name=?1) OR id=?2",
+            rusqlite::params![name, target],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
