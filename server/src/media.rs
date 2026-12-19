@@ -2,9 +2,12 @@
 
 use crate::{catalog::proxmox, connect, instance_secrets, setting};
 use hyper::Uri;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     error::Error,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -416,7 +419,14 @@ fn request_key(id: i64) -> String {
     format!("media_import_request_{id}")
 }
 
-pub fn enqueue(db: &mut Connection, mut request: Import) -> Result<i64, ErrorBox> {
+pub fn enqueue(db: &mut Connection, request: Import) -> Result<i64, ErrorBox> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = enqueue_in(&tx, request)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+pub(crate) fn enqueue_in(tx: &Transaction<'_>, mut request: Import) -> Result<i64, ErrorBox> {
     let display = WindowsJob::from_request(&request);
     let job = if let Some(token) = &mut request.redhat_token {
         *token = instance_secrets::seal(token.as_bytes())?;
@@ -427,7 +437,6 @@ pub fn enqueue(db: &mut Connection, mut request: Import) -> Result<i64, ErrorBox
         }
         JOB
     };
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT INTO init_jobs(job_type,status,message,log)
          VALUES(?1,'pending','Préparation du média PXE demandée',
@@ -440,10 +449,37 @@ pub fn enqueue(db: &mut Connection, mut request: Import) -> Result<i64, ErrorBox
         params![request_key(id), serde_json::to_string(&request)?],
     )?;
     if let Some(display) = display {
-        display.store(&tx, id)?;
+        display.store(tx, id)?;
     }
-    tx.commit()?;
     Ok(id)
+}
+
+pub(crate) fn proxmox_job_states(
+    db: &Connection,
+) -> rusqlite::Result<HashMap<(String, String), String>> {
+    let mut statement = db.prepare(
+        "WITH media_jobs AS (
+            SELECT j.id, j.status, CASE WHEN json_valid(s.value) THEN s.value END AS request
+            FROM init_jobs j JOIN settings s ON s.key = 'media_import_request_' || j.id
+            WHERE j.job_type = ?1 AND j.status IN ('pending', 'running', 'failed')
+         )
+         SELECT COALESCE(json_extract(request, '$.proxmox_version'), ?2),
+                json_extract(request, '$.source'), status
+         FROM media_jobs
+         WHERE json_extract(request, '$.kind') = 'proxmox'
+           AND json_extract(request, '$.source') IN ('amd64', 'arm64')
+           AND COALESCE(json_type(request, '$.proxmox_version'), 'null') IN ('text', 'null')
+         ORDER BY status IN ('pending', 'running') DESC, id DESC",
+    )?;
+    let mut jobs = statement.query(params![JOB, proxmox::LEGACY_VERSION])?;
+    let mut states = HashMap::new();
+    while let Some(job) = jobs.next()? {
+        let version: String = job.get(0)?;
+        if proxmox::version(&version).is_some() {
+            states.entry((version, job.get(1)?)).or_insert(job.get(2)?);
+        }
+    }
+    Ok(states)
 }
 
 pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
@@ -664,6 +700,52 @@ fn windows_progress(kind: &str, percent: u8) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxmox_jobs_prefer_active_requests_and_decode_legacy_versions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        for (status, request) in [
+            (
+                "running",
+                r#"{"kind":"proxmox","source":"amd64","proxmox_version":"9.3-1"}"#,
+            ),
+            (
+                "failed",
+                r#"{"kind":"proxmox","source":"amd64","proxmox_version":"9.3-1"}"#,
+            ),
+            ("failed", r#"{"kind":"proxmox","source":"arm64"}"#),
+            (
+                "pending",
+                r#"{"kind":"proxmox","source":"arm64","proxmox_version":42}"#,
+            ),
+            ("pending", "{invalid JSON"),
+        ] {
+            let id: i64 = db
+                .query_row(
+                    "INSERT INTO init_jobs(job_type,status) VALUES(?1,?2) RETURNING id",
+                    params![JOB, status],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2)",
+                params![request_key(id), request],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            proxmox_job_states(&db).unwrap(),
+            HashMap::from([
+                (("9.3-1".into(), "amd64".into()), "running".into()),
+                (
+                    (proxmox::LEGACY_VERSION.into(), "arm64".into()),
+                    "failed".into()
+                ),
+            ]),
+        );
+    }
 
     const EVALUATION_LINKS: [&str; 4] = [
         "https://go.microsoft.com/fwlink/?linkid=2345733&clcid=0x40c&culture=fr-fr&country=fr",

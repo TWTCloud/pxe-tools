@@ -5,10 +5,14 @@ use super::{
     admin::escape,
     plain,
     setup::redirect,
-    ui::{icon, page, status_badge, ConsoleSection},
+    ui::{
+        components::{CatalogCell, CatalogSeries, CatalogState, CatalogTable, CatalogVersion},
+        icon, page, status_badge, ConsoleSection,
+    },
     ErrorBox, Reply,
 };
 use crate::{
+    catalog::proxmox,
     connect,
     images::{BlockReason, Change, Changed},
     iso_storage,
@@ -16,16 +20,24 @@ use crate::{
     setting,
 };
 use hyper::{Method, StatusCode};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use std::{fmt::Write, path::Path};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    path::Path,
+};
+
+pub(super) use super::ui::components::architecture;
 
 pub(super) const ROUTE: &str = "/settings/images";
 pub(super) const CATALOG: &str = "/settings/images/add";
 const TRANSFERS: &str = "/settings/images?view=transfers";
 const STORAGE: &str = "/settings/images/storage";
-pub(super) const MAX_CATALOG_FORM: usize = 16 * 1024;
+pub(super) const MAX_CATALOG_FORM: usize = 64 * 1024;
 const PAGE_SIZE: u64 = 100;
 const CATALOG_PER_DISTRIBUTION: usize = 50;
+const MAX_CATALOG_CHOICES: usize = 2 * DISTRIBUTIONS.len() * CATALOG_PER_DISTRIBUTION + 1024;
 const SELECTABLE_CATALOG_IMAGE: &str = "c.arch IN ('amd64','arm64')
     AND ((c.distro='debian' AND (c.extract_method='direct'
           OR (c.extract_method='iso_extract' AND NULLIF(c.iso_url,'') IS NOT NULL)))
@@ -167,13 +179,13 @@ pub(super) fn serve(
         (Route::RedHat, None) if can_edit => redhat_form(None),
         (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
         (Route::RedHat, _) => Ok(plain(StatusCode::FORBIDDEN, "Accès refusé\n")),
-        (Route::Add, None) => catalog_page(db, account),
+        (Route::Add, None) => catalog_page(db, account, proxmox),
         (Route::Status(transfers), None) => managed_images(db, number, account, transfers)
             .map(|html| page(ConsoleSection::Images, "Images PXE", &html)),
         (Route::RefreshStatus, None) => {
             catalog_refresh_status(db).map(|html| page(ConsoleSection::Images, "Catalogue PXE", &html))
         }
-        (_, Some(form)) => update(route, method, path, form, account),
+        (_, Some(form)) => update(route, method, path, form, account, proxmox),
         _ => Ok(plain(
             StatusCode::METHOD_NOT_ALLOWED,
             "Méthode non autorisée\n",
@@ -593,36 +605,100 @@ fn queue_proxmox(
     };
     let choice = match name.as_ref() {
         "image" => value.split_once('/'),
-        "arch" => Some((crate::catalog::proxmox::LEGACY_VERSION, value.as_ref())),
+        "arch" => Some((proxmox::LEGACY_VERSION, value.as_ref())),
         _ => None,
     };
     let Some((version, arch)) = choice else {
         return Ok(invalid());
     };
-    let catalogue = crate::catalog::proxmox::snapshot(db)?;
-    let Some(image) = catalogue.images.into_iter().find(|image| image.version == version && image.arch == arch) else {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Cette ISO ne figure plus dans le catalogue Proxmox VE. Revenez au catalogue pour choisir une image disponible.\n",
-        ));
+    let catalogue = proxmox::snapshot(db)?;
+    let Some(image) = selectable_proxmox(&catalogue, version, arch) else {
+        return Ok(unavailable_proxmox());
     };
     let Some(configuration) = configuration else {
-        return Ok(plain(
-            StatusCode::CONFLICT,
-            "Activez le service PXE avant de préparer le média Proxmox.\n",
-        ));
+        return Ok(proxmox_needs_pxe());
     };
-    let request = media::Import {
+    enqueue_media(path, proxmox_request(image, configuration))
+}
+
+fn selectable_proxmox<'a>(
+    catalogue: &'a proxmox::Snapshot,
+    version: &str,
+    arch: &str,
+) -> Option<&'a proxmox::Image> {
+    if proxmox::version(version).is_none() || !matches!(arch, "amd64" | "arm64") {
+        return None;
+    }
+    catalogue
+        .images
+        .iter()
+        .find(|image| image.version == version && image.arch == arch)
+}
+
+fn unavailable_proxmox() -> Reply {
+    plain(
+        StatusCode::CONFLICT,
+        "Une ISO Proxmox VE de la sélection est indisponible ou incompatible. Revenez au catalogue pour choisir une ISO disponible.\n",
+    )
+}
+
+fn proxmox_needs_pxe() -> Reply {
+    plain(
+        StatusCode::CONFLICT,
+        "Activez le service PXE avant de préparer le média Proxmox.\n",
+    )
+}
+
+fn proxmox_request(image: &proxmox::Image, configuration: &str) -> media::Import {
+    media::Import {
         kind: "proxmox".into(),
-        source: image.arch,
-        sha256: image.sha256,
+        source: image.arch.clone(),
+        sha256: image.sha256.clone(),
         profile: configuration.into(),
         remote: false,
         redhat_token: None,
         uploaded: false,
-        proxmox_version: Some(image.version),
+        proxmox_version: Some(image.version.clone()),
+    }
+}
+
+fn queue_catalog_proxmox(
+    tx: &Transaction<'_>,
+    choices: BTreeSet<String>,
+    configuration: Option<&str>,
+) -> Result<Option<Reply>, ErrorBox> {
+    if choices.is_empty() {
+        return Ok(None);
+    }
+    let Some(configuration) = configuration else {
+        return Ok(Some(proxmox_needs_pxe()));
     };
-    enqueue_media(path, request)
+    let catalogue = proxmox::snapshot(tx)?;
+    let states = media::proxmox_job_states(tx)?;
+    let root = iso_storage::http_root();
+    for choice in choices {
+        let Some(image) = choice
+            .split_once('/')
+            .and_then(|(version, arch)| selectable_proxmox(&catalogue, version, arch))
+        else {
+            return Ok(Some(unavailable_proxmox()));
+        };
+        let state = states
+            .get(&(image.version.clone(), image.arch.clone()))
+            .map(String::as_str);
+        if matches!(state, Some("pending" | "running"))
+            || super::linux_boot::proxmox_catalog_state(&root, image, Some(configuration))?
+                == Some("downloaded")
+        {
+            continue;
+        }
+        let request = proxmox_request(image, configuration);
+        if !request.valid() {
+            return Ok(Some(unavailable_proxmox()));
+        }
+        media::enqueue_in(tx, request)?;
+    }
+    Ok(None)
 }
 
 fn enqueue_media(path: &Path, request: media::Import) -> Result<Reply, ErrorBox> {
@@ -635,7 +711,14 @@ fn enqueue_media(path: &Path, request: media::Import) -> Result<Reply, ErrorBox>
     Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}{origin}")))
 }
 
-fn update(route: Route, method: &Method, path: &Path, form: &[u8], account: &Account) -> Result<Reply, ErrorBox> {
+fn update(
+    route: Route,
+    method: &Method,
+    path: &Path,
+    form: &[u8],
+    account: &Account,
+    proxmox: Option<&str>,
+) -> Result<Reply, ErrorBox> {
     let model_links = account.allows(Permission::PresetsEdit);
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -674,7 +757,7 @@ fn update(route: Route, method: &Method, path: &Path, form: &[u8], account: &Acc
             None
         }
         Route::List(_) | Route::Add => {
-            if let Some(reply) = queue_form(&tx, input, account)? {
+            if let Some(reply) = queue_form(&tx, input, account, proxmox)? {
                 return Ok(reply);
             }
             None
@@ -858,22 +941,30 @@ fn selection_review(db: &Connection, images: &[i64], removals: &[i64], device_co
 }
 
 fn queue_form(
-    db: &Connection,
+    db: &Transaction<'_>,
     fields: form_urlencoded::Parse<'_>,
     account: &Account,
+    configuration: Option<&str>,
 ) -> Result<Option<Reply>, ErrorBox> {
     let model_links = account.allows(Permission::PresetsEdit);
     let mut removals = Vec::new();
     let mut confirm_remove = false;
     let mut images = Vec::new();
+    let mut proxmox_choices = BTreeSet::new();
+    let mut choice_count = 0;
     let mut refresh = false;
     let mut rows = Vec::new();
     for (name, value) in fields {
         match name.as_ref() {
-            "image" if images.len() < 2 * DISTRIBUTIONS.len() * CATALOG_PER_DISTRIBUTION => {
-                match value.parse::<i64>() {
-                    Ok(id) if id > 0 => images.push(id),
-                    _ => return Ok(Some(invalid())),
+            "image" if choice_count < MAX_CATALOG_CHOICES => {
+                choice_count += 1;
+                if let Some(choice) = value.strip_prefix("proxmox:") {
+                    proxmox_choices.insert(choice.to_owned());
+                } else {
+                    match value.parse::<i64>() {
+                        Ok(id) if id > 0 => images.push(id),
+                        _ => return Ok(Some(invalid())),
+                    }
                 }
             }
             "remove" if removals.len() < 100 => match value.parse::<i64>() {
@@ -890,6 +981,11 @@ fn queue_form(
                 )))
             }
         }
+    }
+    if !proxmox_choices.is_empty()
+        && (refresh || !rows.is_empty() || !removals.is_empty() || confirm_remove)
+    {
+        return Ok(Some(invalid()));
     }
     if !removals.is_empty() {
         if refresh || !rows.is_empty() {
@@ -945,7 +1041,7 @@ fn queue_form(
                 "Images indisponibles\n",
             )));
         }
-    } else if !refresh && rows.is_empty() && !images.is_empty() {
+    } else if !refresh && rows.is_empty() && choice_count > 0 {
         for id in images {
             match request_catalog_image(db, id)? {
                 Ok(true) => {}
@@ -954,6 +1050,7 @@ fn queue_form(
                 Err(reason) => return Ok(Some(image_blocked(reason, model_links, false)?)),
             }
         }
+        return queue_catalog_proxmox(db, proxmox_choices, configuration);
     } else {
         return Ok(Some(invalid()));
     }
@@ -1029,9 +1126,13 @@ fn list(
     Ok(page(ConsoleSection::Images, "Images PXE", &html))
 }
 
-fn catalog_page(db: &Connection, account: &Account) -> Result<Reply, ErrorBox> {
+fn catalog_page(
+    db: &Connection,
+    account: &Account,
+    configuration: Option<&str>,
+) -> Result<Reply, ErrorBox> {
     let mut html = String::from(r#"<div class="panel-stack">"#);
-    html.push_str(&catalog(db, account)?);
+    html.push_str(&catalog(db, account, configuration)?);
     if account.allows(Permission::ImagesEdit) {
         html.push_str(&refresh_settings(db)?);
     }
@@ -1695,14 +1796,6 @@ fn service_image(html: &mut String, db: &Connection, can_edit: bool, ready: bool
     Ok(())
 }
 
-pub(super) fn architecture(arch: &str) -> &str {
-    match arch {
-        "amd64" => "Intel / AMD 64 bits",
-        "arm64" => "ARM 64 bits",
-        _ => arch,
-    }
-}
-
 pub(super) fn queue_image(db: &Connection, id: i64, resume: bool) -> rusqlite::Result<Option<i64>> {
     db.execute(
         &format!(
@@ -1795,7 +1888,11 @@ pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit:
     Ok(())
 }
 
-fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
+fn catalog(
+    db: &Connection,
+    account: &Account,
+    configuration: Option<&str>,
+) -> Result<String, ErrorBox> {
     let can_edit = account.allows(Permission::ImagesEdit);
     let mut html = String::from(
         r#"<section id="catalogue" aria-labelledby="catalog-title"><header class="section-heading images-section-heading">
@@ -1870,56 +1967,36 @@ fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
     ))?;
     let mut available = false;
     for (code, title) in tabs {
-        if matches!(code, "windows" | "proxmox" | "rhel9") {
-            catalog_media(&mut html, code, account, db)?;
+        if matches!(code, "windows" | "rhel9") {
+            catalog_media(&mut html, code, account)?;
             continue;
         }
-        let mut rows = query.query(rusqlite::params![code, CATALOG_PER_DISTRIBUTION as i64])?;
-        let mut row = rows.next()?;
         write!(
             html,
             r#"<section id="catalog-panel-{code}" class="catalog-panel" aria-labelledby="catalog-heading-{code}">
-<h3 id="catalog-heading-{code}">{title}</h3>
-<div class="table-region catalog-table"><table class="catalog-versions" data-catalog-versions="{code}" aria-labelledby="catalog-heading-{code}">
-<thead><tr><th scope="col">Version</th><th scope="col">Intel / AMD<br><small>amd64</small></th>
-<th scope="col">ARM<br><small>arm64</small></th></tr></thead>"#,
+<h3 id="catalog-heading-{code}">{title}</h3>"#,
         )?;
-        if row.is_none() {
-            html.push_str(r#"<tbody><tr><td colspan="3"><span class="record-meta">Aucune version disponible</span></td></tr>"#);
+        let series = if code == "proxmox" {
+            let snapshot = proxmox::snapshot(db)?;
+            proxmox_catalog_notice(&mut html, &snapshot)?;
+            proxmox_catalog_series(
+                db,
+                &iso_storage::http_root(),
+                configuration,
+                &snapshot.images,
+            )?
+        } else {
+            distribution_catalog_series(db, &mut query, code)?
+        };
+        available |= CatalogTable {
+            code,
+            title,
+            description_id: (code == "proxmox").then_some("proxmox-requirements"),
+            series: &series,
+            can_edit,
         }
-        let mut series = None;
-        let mut latest_shown = false;
-        while let Some(version) = row {
-            let major: i64 = version.get(6)?;
-            let channel: String = version.get(8)?;
-            if series != Some(major) {
-                if series.is_some() {
-                    html.push_str("</tbody>");
-                }
-                html.push_str("<tbody>");
-                if major > 0 {
-                    let codename: String = version.get(7)?;
-                    let number: String = version.get(0)?;
-                    let series_name = if code == "ubuntu" {
-                        number
-                            .rsplit_once('.')
-                            .filter(|(base, _)| base.contains('.'))
-                            .map_or(number.as_str(), |(base, _)| base)
-                            .to_owned()
-                    } else {
-                        major.to_string()
-                    };
-                    catalog_series(&mut html, title, &series_name, &codename, &channel)?;
-                }
-                series = Some(major);
-            }
-            let archived: bool = version.get(5)?;
-            let latest = channel == "stable" && !archived && !latest_shown;
-            latest_shown |= latest;
-            catalog_version(db, &mut html, title, version, latest, account, &mut available)?;
-            row = rows.next()?;
-        }
-        html.push_str("</tbody></table></div></section>");
+        .render(&mut html);
+        html.push_str("</section>");
     }
     if can_edit {
         let disabled = if available { "" } else { " disabled" };
@@ -1933,10 +2010,9 @@ fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
     Ok(html)
 }
 
-fn catalog_media(html: &mut String, code: &str, account: &Account, db: &Connection) -> Result<(), ErrorBox> {
+fn catalog_media(html: &mut String, code: &str, account: &Account) -> Result<(), ErrorBox> {
     let (name, description) = match code {
         "windows" => ("Windows", "Importez une ISO de Windows 10, 11 ou Windows Server 2025 et 2022 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média."),
-        "proxmox" => ("Proxmox VE", "Téléchargez et préparez l’ISO officielle pour une installation automatisée par le réseau."),
         "rhel9" => ("Red Hat Enterprise Linux 9", "Téléchargez le DVD avec votre compte Red Hat ou importez un média déjà téléchargé."),
         _ => unreachable!(),
     };
@@ -1958,37 +2034,6 @@ fn catalog_media(html: &mut String, code: &str, account: &Account, db: &Connecti
                     ""
                 },
             )?,
-            "proxmox" => {
-                let catalogue = crate::catalog::proxmox::snapshot(db)?;
-                if catalogue.images.is_empty() {
-                    let message = if catalogue.unavailable {
-                        "Impossible de vérifier le catalogue officiel Proxmox VE. Réessayez avec « Actualiser le catalogue »."
-                    } else if catalogue.checked {
-                        "Aucune ISO compatible n’est actuellement publiée par Proxmox VE."
-                    } else {
-                        "Cliquez sur « Actualiser le catalogue » pour rechercher les ISO officielles de Proxmox VE."
-                    };
-                    write!(html, r#"<p role="status">{message}</p><p><a href="https://download.proxmox.com/iso/">ISO officielles Proxmox</a></p>"#)?;
-                } else {
-                    if catalogue.unavailable {
-                        html.push_str(r#"<p role="status">La source Proxmox VE est indisponible. Les dernières images vérifiées sont affichées.</p>"#);
-                    }
-                    write!(html, r#"<p class="record-meta" id="proxmox-requirements">Prévoyez 8 Gio libres sur ce serveur et au moins 6 Gio de RAM sur l’appareil à installer.</p>
-<form method="post" action="{ROUTE}/proxmox" class="catalog-media-form form-actions">
-<label class="field"><span>Version et architecture de l’appareil</span><select name="image" required>"#)?;
-                    for image in catalogue.images {
-                        let label = if image.arch == "amd64" { "Intel / AMD" } else { "ARM64" };
-                        html.push_str(r#"<option value=""#);
-                        escape(html, &format!("{}/{}", image.version, image.arch));
-                        html.push_str(r#"">"#);
-                        escape(html, &format!("{} · {label}", image.version));
-                        html.push_str("</option>");
-                    }
-                    html.push_str(r#"</select></label>
-<button type="submit" aria-describedby="proxmox-requirements">Télécharger et préparer l’ISO</button>
-<a class="button button--quiet" href="https://download.proxmox.com/iso/">ISO officielles Proxmox</a></form>"#);
-                }
-            }
             "rhel9" => write!(
                 html,
                 r#"<div class="form-actions"><a class="button" href="{REDHAT_ROUTE}">Télécharger depuis Red Hat</a>
@@ -1998,29 +2043,6 @@ fn catalog_media(html: &mut String, code: &str, account: &Account, db: &Connecti
         }
     }
     html.push_str("</div></section>");
-    Ok(())
-}
-
-fn catalog_series(
-    html: &mut String,
-    title: &str,
-    series: &str,
-    codename: &str,
-    channel: &str,
-) -> Result<(), ErrorBox> {
-    write!(
-        html,
-        r#"<tr class="catalog-series"><th scope="rowgroup" colspan="3">{title} "#
-    )?;
-    escape(html, series);
-    if !codename.is_empty() {
-        html.push_str(" · ");
-        escape(html, codename);
-    }
-    if let Some((tone, label)) = catalog_channel(channel) {
-        status_badge(html, tone, label);
-    }
-    html.push_str("</th></tr>");
     Ok(())
 }
 
@@ -2034,84 +2056,329 @@ pub(super) fn catalog_channel(channel: &str) -> Option<(&'static str, &'static s
     }
 }
 
-fn catalog_version(
+fn distribution_catalog_series(
     db: &Connection,
-    html: &mut String,
-    title: &str,
+    query: &mut rusqlite::Statement<'_>,
+    code: &str,
+) -> Result<Vec<CatalogSeries>, ErrorBox> {
+    let mut rows = query.query(rusqlite::params![code, CATALOG_PER_DISTRIBUTION as i64])?;
+    let mut series = Vec::new();
+    let mut current_major = None;
+    let mut latest_shown = false;
+    while let Some(row) = rows.next()? {
+        let version: String = row.get(0)?;
+        let major: i64 = row.get(6)?;
+        let channel: String = row.get(8)?;
+        if current_major != Some(major) {
+            let mut name = if code == "ubuntu" {
+                version
+                    .rsplit_once('.')
+                    .filter(|(base, _)| base.contains('.'))
+                    .map_or(version.as_str(), |(base, _)| base)
+                    .to_owned()
+            } else {
+                major.to_string()
+            };
+            let codename: String = row.get(7)?;
+            if !codename.is_empty() {
+                write!(name, " · {codename}")?;
+            }
+            series.push(CatalogSeries {
+                name: (major > 0).then_some(name),
+                badge: catalog_channel(&channel),
+                versions: Vec::new(),
+            });
+            current_major = Some(major);
+        }
+        let archived: bool = row.get(5)?;
+        let latest = channel == "stable" && !archived && !latest_shown;
+        latest_shown |= latest;
+        series
+            .last_mut()
+            .expect("series for each version")
+            .versions
+            .push(CatalogVersion {
+                version,
+                latest,
+                archived,
+                cells: [
+                    distribution_cell(db, row, 1, 10)?,
+                    distribution_cell(db, row, 3, 11)?,
+                ],
+            });
+    }
+    Ok(series)
+}
+
+fn distribution_cell(
+    db: &Connection,
     row: &rusqlite::Row<'_>,
-    latest: bool,
-    account: &Account,
-    available: &mut bool,
-) -> Result<(), ErrorBox> {
-    let can_edit = account.allows(Permission::ImagesEdit);
-    let version: String = row.get(0)?;
-    html.push_str(r#"<tr><th scope="row" class="catalog-version">"#);
-    escape(html, &version);
-    if row.get(5)? {
-        html.push_str(" <small>Archive</small>");
-    }
-    if latest {
-        status_badge(html, "running", "Latest");
-    }
-    html.push_str("</th>");
-    for (arch, column, status_column) in [("amd64", 1, 10), ("arm64", 3, 11)] {
-        let id: Option<i64> = row.get(column)?;
-        let managed: Option<i64> = row.get(column + 1)?;
-        let mut state: Option<String> = row.get(status_column)?;
-        if let Some(image) = managed.filter(|_| state.as_deref() == Some("downloaded")) {
-            if !crate::images::downloaded_assets_ready(db, image)? {
-                state = Some("failed".into());
+    column: usize,
+    status_column: usize,
+) -> Result<Option<CatalogCell>, ErrorBox> {
+    let Some(id) = row.get::<_, Option<i64>>(column)? else {
+        return Ok(None);
+    };
+    let state: Option<String> = row.get(status_column)?;
+    let state = match state.as_deref() {
+        Some("pending") => CatalogState::Pending,
+        Some("downloading") => CatalogState::Downloading,
+        Some("deleting") => CatalogState::Deleting,
+        Some("downloaded") => {
+            let managed = row.get::<_, i64>(column + 1)?;
+            if crate::images::downloaded_assets_ready(db, managed)? {
+                CatalogState::Downloaded
+            } else {
+                CatalogState::Failed
             }
         }
-        let name = format!("{title} {version} · {}", architecture(arch));
-        let cell_state = match state.as_deref() {
-            Some("pending") => "pending",
-            Some("downloading") => "downloading",
-            Some("deleting") => "deleting",
-            Some("downloaded") => "downloaded",
-            Some("failed" | "error") => "failed",
-            _ => "available",
-        };
-        if let Some(id) = id {
-            write!(html, r#"<td data-catalog-entry="{id}" data-catalog-state="{cell_state}">"#)?;
-        } else {
-            html.push_str("<td>");
-        }
-        match (id, managed, state.as_deref()) {
-            (Some(id), _, None | Some("failed" | "error")) if can_edit => {
-                *available = true;
-                if managed.is_some() {
-                    html.push_str(r#"<span class="catalog-cell-note record-meta">À retélécharger</span>"#);
-                }
-                catalog_choice(html, id, &name)?;
-            }
-            (_, Some(_), Some("downloaded")) => {
-                status_badge(html, "downloaded", "Téléchargée");
-            }
-            (_, _, Some("deleting")) => status_badge(html, "running", "Suppression en cours"),
-            (_, _, Some("pending")) => status_badge(html, "pending", "En attente"),
-            (_, _, Some("downloading")) => status_badge(html, "running", "Téléchargement en cours"),
-            (Some(_), _, _) => html.push_str("Disponible"),
-            (None, _, _) => html.push_str(r#"<span class="record-meta">Non proposée</span>"#),
-        }
-        html.push_str("</td>");
-    }
-    html.push_str("</tr>");
+        Some("failed" | "error") => CatalogState::Failed,
+        _ => CatalogState::Available,
+    };
+    Ok(Some(CatalogCell {
+        value: id.to_string(),
+        state,
+    }))
+}
+
+fn proxmox_catalog_notice(html: &mut String, snapshot: &proxmox::Snapshot) -> Result<(), ErrorBox> {
+    let message = match (snapshot.unavailable, snapshot.images.is_empty(), snapshot.checked) {
+        (true, true, _) => "Impossible de vérifier le catalogue officiel Proxmox VE. Réessayez avec « Actualiser le catalogue ».",
+        (true, false, _) => "La source Proxmox VE est indisponible. Les dernières images vérifiées sont affichées.",
+        (false, true, true) => "Aucune ISO Proxmox VE n’est actuellement proposée dans le catalogue officiel.",
+        (false, true, false) => "Cliquez sur « Actualiser le catalogue » pour rechercher les ISO officielles de Proxmox VE.",
+        _ => "",
+    };
+    write!(
+        html,
+        r#"<div class="catalog-source">
+<p class="record-meta" id="proxmox-requirements">Prévoyez 8 Gio libres sur ce serveur et au moins 6 Gio de RAM sur l’appareil à installer. La préparation PXE est disponible à partir de la version 9.2-1. <a href="https://download.proxmox.com/iso/">ISO officielles Proxmox</a></p>
+<span class="record-meta" data-catalog-source-status role="status">"#
+    )?;
+    escape(html, message);
+    html.push_str("</span></div>");
     Ok(())
 }
 
-fn catalog_choice(html: &mut String, id: i64, label: &str) -> std::fmt::Result {
-    write!(html, r#"<label class="catalog-choice"><input type="checkbox" form="catalog-selection" name="image" value="{id}" aria-label=""#)?;
-    escape(html, label);
-    html.push_str(r#""></label>"#);
-    Ok(())
+fn proxmox_catalog_series(
+    db: &Connection,
+    root: &Path,
+    configuration: Option<&str>,
+    images: &[proxmox::Image],
+) -> Result<Vec<CatalogSeries>, ErrorBox> {
+    let jobs = media::proxmox_job_states(db)?;
+    let mut versions = BTreeMap::new();
+    for image in images {
+        let Some(parts) = proxmox::release_parts(&image.version) else {
+            continue;
+        };
+        let column = match image.arch.as_str() {
+            "amd64" => 0,
+            "arm64" => 1,
+            _ => continue,
+        };
+        let supported = proxmox::version(&image.version).is_some();
+        let state = if supported {
+            let job = jobs
+                .get(&(image.version.clone(), image.arch.clone()))
+                .map(String::as_str);
+            match job {
+                Some("pending") => CatalogState::Pending,
+                Some("running") => CatalogState::Preparing,
+                _ => match super::linux_boot::proxmox_catalog_state(root, image, configuration)?
+                    .or(job)
+                {
+                    Some("downloaded") => CatalogState::Downloaded,
+                    Some("failed") => CatalogState::Failed,
+                    _ => CatalogState::Available,
+                },
+            }
+        } else {
+            CatalogState::Unsupported
+        };
+        let row = versions
+            .entry(Reverse(parts))
+            .or_insert_with(|| CatalogVersion {
+                version: image.version.clone(),
+                latest: false,
+                archived: false,
+                cells: [None, None],
+            });
+        row.cells[column] = Some(CatalogCell {
+            value: format!("proxmox:{}/{}", image.version, image.arch),
+            state,
+        });
+    }
+    let mut series = Vec::new();
+    let mut current_major = None;
+    let mut latest_shown = false;
+    for (Reverse((major, _, _)), mut row) in versions {
+        if current_major != Some(major) {
+            series.push(CatalogSeries {
+                name: Some(major.to_string()),
+                badge: None,
+                versions: Vec::new(),
+            });
+            current_major = Some(major);
+        }
+        row.latest = !latest_shown && proxmox::version(&row.version).is_some();
+        latest_shown |= row.latest;
+        series
+            .last_mut()
+            .expect("series for each version")
+            .versions
+            .push(row);
+    }
+    Ok(series)
 }
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::{access, testing};
     use http_body_util::BodyExt;
+
+    const PROXMOX_PROFILE: &str =
+        "192.0.2.1:8443:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn store_proxmox_catalogue(db: &Connection, images: bool, unavailable: bool) {
+        let releases = if images {
+            [("9.3-1", "amd64"), ("9.3-1", "arm64"), ("8.4-1", "amd64")].as_slice()
+        } else {
+            &[]
+        };
+        let cache = proxmox::Snapshot {
+            images: releases
+                .iter()
+                .map(|&(version, arch)| proxmox::Image {
+                    version: version.into(),
+                    arch: arch.into(),
+                    sha256: "b".repeat(64),
+                })
+                .collect(),
+            checked: images,
+            unavailable,
+        };
+        db.execute(
+            "INSERT INTO settings (key,value) VALUES ('proxmox_iso_catalog',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&cache).unwrap()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mixed_catalogue_submission_is_atomic_and_queues_each_proxmox_iso_once() {
+        let database = testing::DatabaseFile::new(
+            "INSERT INTO catalog_entries(id,distro,version_full,major,arch)
+             VALUES(1,'debian','13.99',13,'amd64')",
+        );
+        let db = database.open();
+        store_proxmox_catalogue(&db, true, true);
+        let account = access::account(&db, "fixture", true).unwrap().unwrap();
+        let submit = |form: &[u8], configuration| {
+            serve(
+                Route::for_path(CATALOG, "").unwrap(),
+                &Method::POST,
+                &db,
+                &database.0,
+                1,
+                Some(form),
+                &account,
+                configuration,
+            )
+        };
+        let valid = b"image=1&image=proxmox%3A9.3-1%2Famd64&image=proxmox%3A9.3-1%2Farm64&image=proxmox%3A9.3-1%2Famd64";
+        let stale = [valid.as_slice(), b"&image=proxmox%3A9.99-1%2Famd64"].concat();
+        for reply in [submit(&stale, Some(PROXMOX_PROFILE)), submit(valid, None)] {
+            assert_eq!(reply.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM os_images", [], |row| row
+                    .get::<_, u64>(0))
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM init_jobs", [], |row| row
+                    .get::<_, u64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        for _ in 0..2 {
+            let reply = submit(valid, Some(PROXMOX_PROFILE));
+            assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+            assert_eq!(reply.headers()[hyper::header::LOCATION], TRANSFERS);
+        }
+        let debian: String = db
+            .query_row(
+                "SELECT status FROM os_images WHERE distro='debian' AND version_full='13.99'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(debian, "pending");
+        let mut query = db.prepare(
+            "SELECT s.value FROM init_jobs j JOIN settings s ON s.key='media_import_request_' || j.id
+             WHERE j.job_type=?1 AND j.status='pending' ORDER BY j.id",
+        ).unwrap();
+        let imports = query
+            .query_map([media::JOB], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|raw| serde_json::from_str::<media::Import>(&raw.unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(imports.len(), 2);
+        for (request, arch) in imports.into_iter().zip(["amd64", "arm64"]) {
+            assert_eq!(request.kind, "proxmox");
+            assert_eq!(request.proxmox_version.as_deref(), Some("9.3-1"));
+            assert_eq!(request.source, arch);
+            assert_eq!(request.sha256, "b".repeat(64));
+            assert_eq!(request.profile, PROXMOX_PROFILE);
+        }
+    }
+
+    #[test]
+    fn proxmox_catalogue_keeps_source_messages_and_per_architecture_states() {
+        let mut db = testing::database();
+        let account = access::account(&db, "fixture", true).unwrap().unwrap();
+        let html = catalog(&db, &account, None).unwrap();
+        assert!(html.contains("pour rechercher les ISO officielles de Proxmox VE"));
+        assert!(html.contains(r#"data-catalog-versions="proxmox""#));
+
+        store_proxmox_catalogue(&db, false, true);
+        let html = catalog(&db, &account, None).unwrap();
+        assert!(html.contains("Impossible de vérifier le catalogue officiel Proxmox VE"));
+        assert!(!html.contains(r#"value="proxmox:"#));
+
+        store_proxmox_catalogue(&db, true, true);
+        let snapshot = proxmox::snapshot(&db).unwrap();
+        for (image, status) in snapshot.images.iter().zip(["running", "failed"]) {
+            let id = media::enqueue(&mut db, proxmox_request(image, PROXMOX_PROFILE)).unwrap();
+            db.execute(
+                "UPDATE init_jobs SET status=?1 WHERE id=?2",
+                rusqlite::params![status, id],
+            )
+            .unwrap();
+        }
+        let html = catalog(&db, &account, Some(PROXMOX_PROFILE)).unwrap();
+        assert!(html.contains("Les dernières images vérifiées sont affichées"));
+        assert!(html.contains("8 Gio libres") && html.contains("6 Gio de RAM"));
+        assert!(html.contains(r#"scope="rowgroup" colspan="3">Proxmox VE 8"#));
+        assert!(html.contains(
+            r#"data-catalog-entry="proxmox:8.4-1/amd64" data-catalog-state="unsupported""#
+        ));
+        assert!(html.contains(
+            r#"data-catalog-entry="proxmox:9.3-1/amd64" data-catalog-state="preparing""#
+        ));
+        assert!(html
+            .contains(r#"data-catalog-entry="proxmox:9.3-1/arm64" data-catalog-state="failed""#));
+        assert!(html.contains(
+            r#"value="proxmox:9.3-1/arm64" aria-label="Proxmox VE 9.3-1 · ARM 64 bits""#
+        ));
+        assert!(!html.contains(r#"value="proxmox:8.4-1/amd64""#));
+        assert!(!html.contains(r#"value="proxmox:9.3-1/amd64""#));
+    }
 
     #[tokio::test]
     async fn usage_page_filters_each_dependency_before_rendering() {
