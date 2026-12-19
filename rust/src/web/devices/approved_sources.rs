@@ -116,7 +116,18 @@ pub(super) fn bind(
     let Some(raw) = selected(tx, plan)? else {
         return Ok(());
     };
-    let digest = fingerprint(&raw);
+    Ok(attach(tx, action, machine, &raw, plan)?)
+}
+
+/// Binds a receipt already approved while the operator scheduled the action.
+pub(super) fn attach(
+    tx: &Transaction<'_>,
+    action: i64,
+    machine: i64,
+    raw: &str,
+    plan: &mut Value,
+) -> rusqlite::Result<()> {
+    let digest = fingerprint(raw);
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS ansible_action_sources (
            action_id INTEGER PRIMARY KEY REFERENCES actions(id) ON DELETE CASCADE,

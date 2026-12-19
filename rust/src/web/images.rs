@@ -92,6 +92,7 @@ impl Route {
                         "source" => source = match value.as_ref() {
                             "computer" => Some(WindowsSource::Computer),
                             "microsoft" => Some(WindowsSource::Microsoft),
+                            "evaluation" => Some(WindowsSource::Evaluation),
                             "server" => Some(WindowsSource::Server),
                             _ => None,
                         },
@@ -282,6 +283,7 @@ fn windows_media_form(
 <nav class="windows-source-options" aria-label="Source de l’ISO">"#);
         for (choice, label, detail) in [
             (WindowsSource::Microsoft, "Télécharger depuis Microsoft", "Le serveur PXE télécharge l’ISO."),
+            (WindowsSource::Evaluation, "Windows Server (évaluation)", "Choisissez la version et la langue, sans lien à copier."),
             (WindowsSource::Computer, "Importer depuis cet ordinateur", "Envoyez une ISO que vous avez déjà téléchargée."),
             (WindowsSource::Server, "Utiliser un fichier sur le serveur", "L’ISO est déjà dans le dossier d’import."),
         ] {
@@ -314,6 +316,27 @@ fn windows_media_form(
 <div class="form-actions"><button type="submit" disabled>Envoyer et préparer</button></div>
 <noscript><p>L’envoi depuis cet ordinateur nécessite JavaScript.</p></noscript>
 </form></section>"#, super::media_upload::ROUTE)?;
+    } else if source == Some(WindowsSource::Evaluation) {
+        write!(html, r#"<section class="windows-source-form" aria-labelledby="windows-form-title">
+<h2 id="windows-form-title">Windows Server (évaluation)</h2><form class="form-stack" method="post" action="{ROUTE}/media?kind=windows-iso&amp;source=evaluation">
+<input type="hidden" name="kind" value="windows-iso">"#)?;
+        if let Some(error) = error {
+            html.push_str(r#"<p class="wizard-error" role="alert">"#);
+            escape(&mut html, error);
+            html.push_str("</p>");
+        }
+        html.push_str(r#"<div class="field"><label for="evaluation-version">Version</label>
+<select id="evaluation-version" name="version" required><option value="2025" selected>Windows Server 2025</option><option value="2022">Windows Server 2022</option></select></div>
+<div class="field"><label for="evaluation-language">Langue</label>
+<select id="evaluation-language" name="language" required aria-describedby="evaluation-help">"#);
+        for (code, label) in media::SERVER_EVALUATION_LANGUAGES {
+            let selected = if code == "fr-fr" { " selected" } else { "" };
+            write!(html, r#"<option value="{code}"{selected}>{label}</option>"#)?;
+        }
+        html.push_str(r#"</select>
+<small id="evaluation-help">PXE Tools télécharge l’ISO officielle de l’Evaluation Center (environ 8&nbsp;Go pour 2025, 5&nbsp;Go pour 2022). Microsoft ne publie pas d’empreinte&nbsp;: PXE Tools calcule son empreinte SHA-256 et l’affiche à la fin de la tâche. Les éditions Standard et Datacenter sont proposées en Server Core et avec Expérience de bureau.</small></div>
+<p class="record-meta" id="evaluation-licence">Version d’évaluation de 180&nbsp;jours, hors production&nbsp;: activez-la en ligne dans les 10&nbsp;jours, sinon elle s’arrête. Pour la production, importez votre propre ISO depuis cet ordinateur ou depuis le serveur.</p>
+<div class="form-actions"><button aria-describedby="evaluation-licence">Télécharger et préparer</button></div></form></section>"#);
     } else if let Some(mode) = source {
         let server_file = mode == WindowsSource::Server;
         let (heading, label, placeholder, action, field_type) = if server_file {
@@ -337,15 +360,17 @@ aria-describedby="windows-source-help" autocomplete="off" spellcheck="false" req
             escape(&mut html, &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy());
             html.push_str("</code>.</small>");
         } else {
-            html.push_str(r#"<small id="windows-source-help">Sur le site Microsoft, choisissez la langue puis copiez le lien du bouton x64.</small>
-<a href="https://www.microsoft.com/fr-fr/software-download/windows11" target="_blank" rel="noopener noreferrer" aria-label="Téléchargements Microsoft (nouvel onglet)">Téléchargements Microsoft</a>"#);
+            html.push_str(r#"<small id="windows-source-help">Sur la page Microsoft de <a href="https://www.microsoft.com/fr-fr/software-download/windows11" target="_blank" rel="noopener noreferrer" aria-label="Windows 11 (nouvel onglet)">Windows 11</a>
+ou de <a href="https://www.microsoft.com/fr-fr/software-download/windows10" target="_blank" rel="noopener noreferrer" aria-label="Windows 10 (nouvel onglet)">Windows 10</a>,
+choisissez la langue puis copiez le lien du bouton x64. Ce lien est valable 24&nbsp;heures&nbsp;; s’il a expiré, générez-en un nouveau.
+Pour une version d’évaluation de Windows Server, choisissez la source <a href="/settings/images/media?kind=windows-iso&amp;source=evaluation">Windows Server (évaluation)</a>.</small>"#);
         }
-        let hint = if server_file { "Saisissez l’empreinte SHA-256 du fichier placé sur le serveur." } else {
-            "Copiez l’empreinte publiée par Microsoft pour la langue et la version de votre ISO."
+        let (hint, required) = if server_file { ("Saisissez l’empreinte SHA-256 du fichier placé sur le serveur.", " required") } else {
+            ("Copiez l’empreinte publiée par Microsoft pour la langue et la version de votre ISO. Pour un lien Evaluation Center, laissez vide : PXE Tools la calcule après le téléchargement.", "")
         };
         write!(html, r#"</div><div class="field"><label for="windows-sha">Empreinte SHA-256</label>
 <input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false"
-aria-describedby="windows-sha-help" required><small id="windows-sha-help">{hint}</small></div>
+aria-describedby="windows-sha-help"{required}><small id="windows-sha-help">{hint}</small></div>
 <div class="form-actions"><button>{action}</button></div></form></section>"#)?;
     }
     if iso {
@@ -365,6 +390,14 @@ aria-describedby="windows-sha-help" required><small id="windows-sha-help">{hint}
 fn queue_media(
     db: &Connection, path: &Path, expected_kind: Option<&str>, selected: Option<WindowsSource>, form: &[u8],
 ) -> Result<Reply, ErrorBox> {
+    if expected_kind == Some("windows-iso") && selected == Some(WindowsSource::Evaluation) {
+        return match server_evaluation_request(form) {
+            Some(request) => enqueue_media(path, request),
+            None => windows_media_form(
+                db, "windows-iso", selected, Some("Choisissez une version et une langue de la liste."),
+            ),
+        };
+    }
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
         if !matches!(name.as_ref(), "kind" | "source" | "sha256" | "profile")
@@ -396,15 +429,7 @@ fn queue_media(
         if mode == WindowsSource::Computer {
             return Ok(invalid());
         }
-        let error = if !media::digest(&request.sha256) {
-            Some("L’empreinte SHA-256 doit comporter 64 caractères hexadécimaux.")
-        } else if mode == WindowsSource::Microsoft && (!request.remote || !request.valid()) {
-            Some("Le lien est invalide. Copiez le lien direct d’une ISO Windows x64 depuis Microsoft.")
-        } else if mode == WindowsSource::Server && (request.remote || !request.valid()) {
-            Some("Saisissez le nom exact du fichier situé dans le dossier d’import du serveur.")
-        } else {
-            None
-        };
+        let error = windows_source_error(mode, &request);
         if error.is_some() {
             return windows_media_form(db, "windows-iso", Some(mode), error);
         }
@@ -419,6 +444,53 @@ fn queue_media(
         ));
     }
     enqueue_media(path, request)
+}
+
+fn server_evaluation_request(form: &[u8]) -> Option<media::Import> {
+    let (mut kind, mut version, mut language) = (None, None, None);
+    for (name, value) in form_urlencoded::parse(form) {
+        let field = match name.as_ref() {
+            "kind" => &mut kind,
+            "version" => &mut version,
+            "language" => &mut language,
+            _ => return None,
+        };
+        if field.replace(value).is_some() {
+            return None;
+        }
+    }
+    let link = media::server_evaluation(&version?, &language?).filter(|_| kind.as_deref() == Some("windows-iso"))?;
+    let request = media::Import {
+        kind: "windows-iso".into(),
+        source: link.into(),
+        sha256: String::new(),
+        profile: String::new(),
+        remote: true,
+        uploaded: false,
+        redhat_token: None,
+        proxmox_version: None,
+    };
+    request.valid().then_some(request)
+}
+
+fn windows_source_error(mode: WindowsSource, request: &media::Import) -> Option<&'static str> {
+    const LINK: &str = "Le lien est invalide. Copiez le lien direct d’une ISO Windows x64 ou le lien ISO de l’Evaluation Center.";
+    const SERVER_FILE: &str = "Saisissez le nom exact du fichier situé dans le dossier d’import du serveur.";
+    let microsoft = mode == WindowsSource::Microsoft;
+    let optional_digest = microsoft && request.sha256.is_empty() && media::evaluation_link(&request.source);
+    if microsoft && !(request.remote && media::windows_link(&request.source)) {
+        Some(LINK)
+    } else if !microsoft && request.remote {
+        Some(SERVER_FILE)
+    } else if microsoft && request.sha256.is_empty() && !optional_digest {
+        Some("Copiez l’empreinte SHA-256 publiée par Microsoft. Seul un lien Evaluation Center de Windows Server peut s’en passer.")
+    } else if !optional_digest && !media::digest(&request.sha256) {
+        Some("L’empreinte SHA-256 doit comporter 64 caractères hexadécimaux.")
+    } else if !request.valid() {
+        Some(if microsoft { LINK } else { SERVER_FILE })
+    } else {
+        None
+    }
 }
 
 fn redhat_form(error: Option<&str>) -> Result<Reply, ErrorBox> {
@@ -1547,7 +1619,7 @@ fn preparing_media(db: &Connection, html: &mut String, account: &Account) -> Res
         }
         if let Some(windows) = &windows {
             let phase: i64 = row.get(4)?;
-            if status == "running" && windows.source == WindowsSource::Microsoft && (15..=80).contains(&phase) {
+            if status == "running" && windows.source.remote() && (15..=80).contains(&phase) {
                 super::jobs::transfer_progress(html, windows.transfer)?;
             }
         }
@@ -1863,7 +1935,7 @@ fn catalog(db: &Connection, account: &Account) -> Result<String, ErrorBox> {
 
 fn catalog_media(html: &mut String, code: &str, account: &Account, db: &Connection) -> Result<(), ErrorBox> {
     let (name, description) = match code {
-        "windows" => ("Windows", "Importez une ISO de Windows 10 ou 11 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média."),
+        "windows" => ("Windows", "Importez une ISO de Windows 10, 11 ou Windows Server 2025 et 2022 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média."),
         "proxmox" => ("Proxmox VE", "Téléchargez et préparez l’ISO officielle pour une installation automatisée par le réseau."),
         "rhel9" => ("Red Hat Enterprise Linux 9", "Téléchargez le DVD avec votre compte Red Hat ou importez un média déjà téléchargé."),
         _ => unreachable!(),
@@ -2093,6 +2165,106 @@ mod tests {
                 assert!(!html.contains(hidden), "{name}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn microsoft_source_links_both_download_pages_and_warns_about_expiry() {
+        let db = Connection::open_in_memory().unwrap();
+        let reply = windows_media_form(&db, "windows-iso", Some(WindowsSource::Microsoft), None).unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body = reply.into_body().collect().await.unwrap().to_bytes();
+        let html = std::str::from_utf8(&body).unwrap();
+        let start = html.find(r#"<small id="windows-source-help">"#).unwrap();
+        let help = &html[start..start + html[start..].find("</small>").unwrap()];
+        for version in ["11", "10"] {
+            assert!(help.contains(&format!(
+                r#"<a href="https://www.microsoft.com/fr-fr/software-download/windows{version}" target="_blank" rel="noopener noreferrer" aria-label="Windows {version} (nouvel onglet)">Windows {version}</a>"#
+            )), "{version}");
+        }
+        assert!(help.contains("valable 24&nbsp;heures") && help.contains("générez-en un nouveau"));
+        assert!(html.contains(r#"aria-describedby="windows-source-help" autocomplete="off" spellcheck="false""#));
+    }
+
+    async fn form_html(source: WindowsSource) -> String {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql")).unwrap();
+        let reply = windows_media_form(&db, "windows-iso", Some(source), None).unwrap();
+        let body = reply.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    fn input<'a>(html: &'a str, id: &str) -> &'a str {
+        let start = html.find(&format!(r#"id="{id}""#)).unwrap();
+        &html[start..start + html[start..].find('>').unwrap()]
+    }
+
+    #[tokio::test]
+    async fn server_evaluation_source_offers_version_and_language_without_a_link() {
+        let html = form_html(WindowsSource::Evaluation).await;
+        assert!(html.contains(r#"action="/settings/images/media?kind=windows-iso&amp;source=evaluation""#));
+        assert!(html.contains(r#"<option value="2025" selected>Windows Server 2025</option><option value="2022">Windows Server 2022</option>"#));
+        assert!(html.contains(r#"<option value="fr-fr" selected>Français</option>"#));
+        assert_eq!(html.matches(r#"<option value="#).count(), 2 + media::SERVER_EVALUATION_LANGUAGES.len());
+        for text in ["180&nbsp;jours", "hors production", "10&nbsp;jours", "importez votre propre ISO", "calcule son empreinte"] {
+            assert!(html.contains(text), "{text}");
+        }
+        assert!(!html.contains(r#"name="source""#) && !html.contains(r#"name="sha256""#));
+    }
+
+    #[tokio::test]
+    async fn pasted_links_keep_a_digest_and_point_to_the_server_evaluation_source() {
+        let html = form_html(WindowsSource::Microsoft).await;
+        assert!(html.contains("Lien direct de l’ISO Windows x64"));
+        assert!(html.contains(r#"href="/settings/images/media?kind=windows-iso&amp;source=evaluation""#));
+        assert!(!input(&html, "windows-sha").contains("required"));
+        assert!(input(&html, "windows-sha").contains("windows-sha-help"));
+        assert!(input(&form_html(WindowsSource::Server).await, "windows-sha").contains("required"));
+    }
+
+    #[test]
+    fn server_evaluation_form_maps_to_the_catalogue_link() {
+        let request = server_evaluation_request(b"kind=windows-iso&version=2022&language=de-de").unwrap();
+        assert_eq!(request.source, media::server_evaluation("2022", "de-de").unwrap());
+        assert!(request.remote && request.sha256.is_empty() && request.kind == "windows-iso" && request.valid());
+        for form in [
+            &b"kind=windows-iso&version=2019&language=fr-fr"[..],
+            b"kind=windows-iso&version=2025&language=pt-br",
+            b"kind=windows-iso&version=2025",
+            b"kind=windows-iso&version=2025&language=fr-fr&language=de-de",
+            b"kind=windows-iso&version=2025&language=fr-fr&source=https://example.invalid/x.iso",
+            b"kind=windows-wim&version=2025&language=fr-fr",
+        ] {
+            assert!(server_evaluation_request(form).is_none(), "{}", String::from_utf8_lossy(form));
+        }
+    }
+
+    #[test]
+    fn only_evaluation_center_links_may_omit_the_digest() {
+        let request = |source: &str, sha256: &str| media::Import {
+            kind: "windows-iso".into(),
+            source: source.into(),
+            sha256: sha256.into(),
+            profile: String::new(),
+            remote: source.starts_with("https://"),
+            uploaded: false,
+            redhat_token: None,
+            proxmox_version: None,
+        };
+        let microsoft = WindowsSource::Microsoft;
+        let windows11 = "https://software.download.prss.microsoft.com/dbazure/Win11_25H2_French_x64.iso";
+        for link in [
+            "https://go.microsoft.com/fwlink/?linkid=2345733&clcid=0x40c&culture=fr-fr&country=fr",
+            "https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso",
+        ] {
+            assert_eq!(windows_source_error(microsoft, &request(link, "")), None, "{link}");
+        }
+        assert!(windows_source_error(microsoft, &request(windows11, "")).unwrap().contains("Evaluation Center"));
+        assert_eq!(windows_source_error(microsoft, &request(windows11, &"a".repeat(64))), None);
+        assert!(windows_source_error(microsoft, &request("https://aka.ms/WinServ2025iso-frfr", ""))
+            .unwrap()
+            .starts_with("Le lien est invalide"));
+        assert!(windows_source_error(WindowsSource::Server, &request("Windows.iso", "")).is_some());
+        assert_eq!(windows_source_error(WindowsSource::Server, &request("Windows.iso", &"a".repeat(64))), None);
     }
 
     #[test]

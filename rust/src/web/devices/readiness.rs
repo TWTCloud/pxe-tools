@@ -102,6 +102,14 @@ pub(super) fn architecture(id: i64) -> Blocker {
     )
 }
 
+pub(super) fn uefi(id: i64) -> Blocker {
+    Blocker::new(
+        "L’installation Linux demande un appareil amd64 ou arm64 démarré en UEFI. Si son firmware a changé, refaites l’inventaire.",
+        "Choisir un autre système",
+        format!("/admin/inventaire/{id}/deploy"),
+    )
+}
+
 pub(super) fn disk(id: i64) -> Blocker {
     Blocker::new(
         "Aucun disque de l’inventaire n’est identifiable de façon sûre. Refaites l’inventaire de l’appareil.",

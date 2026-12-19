@@ -18,6 +18,7 @@ mod device_operations;
 mod device_settings;
 mod devices;
 mod fleet;
+mod groups;
 mod hardware_context;
 mod hostnames;
 mod images;
@@ -25,6 +26,7 @@ mod jobs;
 mod linux_boot;
 mod media_upload;
 mod notifications;
+mod oidc;
 mod onboarding;
 mod overview;
 mod preset_ansible;
@@ -847,6 +849,43 @@ async fn dispatch(
             .login(&parts, peer, &site.database, Some(form))
             .await;
     }
+    if let Some(route) = oidc::route(path) {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Not found\n");
+        }
+        // Linking changes the account, so it is a form; sign-in and its callback are links.
+        let method = if matches!(route, oidc::Route::Link(_)) {
+            Method::POST
+        } else {
+            Method::GET
+        };
+        if parts.method != method {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n");
+        }
+        let Some(origin) = public_origin(&parts.headers, peer, site) else {
+            return plain(StatusCode::FORBIDDEN, "Invalid host\n");
+        };
+        return match route {
+            oidc::Route::Start(provider) => {
+                site.admin.oidc_start(&parts, peer, provider, &origin).await
+            }
+            oidc::Route::Callback(provider) => {
+                site.admin.oidc_callback(&parts, &site.database, provider).await
+            }
+            oidc::Route::Link(provider) => {
+                if !admin_origin(&parts.headers, peer, site) {
+                    return plain(StatusCode::FORBIDDEN, "Invalid origin\n");
+                }
+                let form = match read_form(&parts.headers, body, 8192).await {
+                    Ok(form) => form,
+                    Err(reply) => return reply,
+                };
+                site.admin
+                    .oidc_link(&parts, peer, &site.database, provider, &origin, form)
+                    .await
+            }
+        };
+    }
     if matches!(
         path,
         access::USERS | access::TOKENS | access::PERSONAL_TOKENS | profile::ROUTE
@@ -1433,6 +1472,24 @@ async fn dispatch(
         false
     };
     if winpe && parts.method == Method::POST {
+        if let Some((key, winpe::READY)) = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/')) {
+            if !secure {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
+            }
+            let Ok(Ok(body)) = timeout(Duration::from_secs(10), Limited::new(body, winpe::READY_LIMIT).collect()).await else {
+                return plain(StatusCode::BAD_REQUEST, "Invalid report\n");
+            };
+            let body = body.to_bytes();
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let success = task::spawn_blocking(move || winpe::ready(&config, &key, peer, &body))
+                .await.ok().and_then(Result::ok).unwrap_or(false);
+            return if success {
+                plain(StatusCode::NO_CONTENT, "")
+            } else {
+                plain(StatusCode::NOT_FOUND, "Not found\n")
+            };
+        }
         let report = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| {
             let (key, name) = tail.split_once('/')?;
             let stage = match name {
@@ -1454,6 +1511,21 @@ async fn dispatch(
         }
     }
     if winpe && readable {
+        if let Some((key, winpe::SETUP_SCRIPT)) =
+            path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
+        {
+            if !secure || parts.method != Method::GET {
+                return plain(StatusCode::NOT_FOUND, "Not found\n");
+            }
+            let config = site.database.clone();
+            let key = key.to_owned();
+            let pin = site.tls.pin();
+            return match task::spawn_blocking(move || winpe::setup_script(&config, &key, peer, server, (https_port, &pin))).await {
+                Ok(Ok(Some(reply))) => reply,
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Not found\n"),
+                _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows SSH script unavailable\n"),
+            };
+        }
         if let Some((key, winpe::SECURE_ANSWER)) =
             path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/'))
         {
@@ -1677,6 +1749,22 @@ fn admin_origin(headers: &HeaderMap, peer: IpAddr, site: &Site) -> bool {
             Some(site.console_port.active()),
         )
     }
+}
+
+/// The console's address as the browser sees it, for the callback URL registered at an
+/// identity provider.
+fn public_origin(headers: &HeaderMap, peer: IpAddr, site: &Site) -> Option<String> {
+    let host = if site.admin.trusted_proxy(peer) && headers.contains_key("x-forwarded-host") {
+        admin_authority(headers, "x-forwarded-host", site)?
+    } else {
+        admin_authority(headers, HOST.as_str(), site)
+            .filter(|host| host.port_u16().unwrap_or(443) == site.console_port.active())?
+    };
+    let host = match host.port_u16() {
+        None | Some(443) => host.host().to_owned(),
+        Some(_) => host.as_str().to_owned(),
+    };
+    Some(format!("https://{}", host.to_ascii_lowercase()))
 }
 
 fn admin_authority(headers: &HeaderMap, header: &str, site: &Site) -> Option<Authority> {

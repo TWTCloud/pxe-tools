@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS machines (
     rescue_mode     INTEGER NOT NULL DEFAULT 0,    -- 1 = prochain boot servira le menuentry rescue (Debian d-i en récupération)
     auto_deploy     INTEGER NOT NULL DEFAULT 0,    -- autorise un redéploiement Ansible déclenché par le webhook
     next_action     TEXT,                          -- consigne lue par discover.sh en boucle de poll : NULL=wait (rester allumée), 'poweroff', 'reboot'
-    awaiting_action_until DATETIME,                -- timestamp UTC d'expiration de la fenêtre d'attente post-discovery (NOW+1h). NULL = pas en attente.
+    awaiting_action_until DATETIME,                -- timestamp UTC d'expiration de la fenêtre d'attente post-discovery (durée configurée à l’entrée en attente). NULL = pas en attente.
     boot_arch       TEXT,                          -- Spec D.4 : arch détectée au discovery (uname -m → mapping amd64/arm64) — sert /netboot/<distro>/<boot_arch>/
     root_password_hash TEXT,                       -- Spec F.2 : hash root pwd per-machine (override global setting)
     root_password_cipher TEXT,                     -- Crypto::encrypt(clair) via master.key — affichage en clair dans l'aperçu
@@ -81,10 +81,13 @@ CREATE TABLE IF NOT EXISTS machine_events (
     message         TEXT NOT NULL,
     checkpoint      TEXT NULL,    -- code structuré du catalogue ActionCheckpoints (NULL = log libre)
     action_id       INTEGER NULL REFERENCES actions(id),  -- lie l'event à l'action en cours
-    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    request_id      TEXT NULL     -- clé X-PXE-Checkpoint-Id : un renvoi n'enregistre pas deux fois
 );
 CREATE INDEX IF NOT EXISTS idx_machine_events_machine_ts ON machine_events(machine_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_machine_events_action ON machine_events(action_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_machine_events_request ON machine_events(action_id, request_id)
+    WHERE request_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS installations (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -226,6 +229,46 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     revoked_at   INTEGER
 );
 CREATE INDEX IF NOT EXISTS api_tokens_owner ON api_tokens(user_id);
+
+-- Identités OpenID Connect liées à un compte local. Le compte est retrouvé
+-- par l'émetteur et le sujet, jamais par l'adresse e-mail.
+CREATE TABLE IF NOT EXISTS user_identities (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    issuer       TEXT NOT NULL,
+    subject      TEXT NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(issuer, subject)
+);
+CREATE INDEX IF NOT EXISTS user_identities_owner ON user_identities(user_id);
+
+-- Groupes transmis par le fournisseur à la dernière connexion de l'identité, tels
+-- quels. Les droits d'un compte géré par groupes en sont recalculés.
+CREATE TABLE IF NOT EXISTS identity_groups (
+    identity_id  INTEGER NOT NULL REFERENCES user_identities(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    PRIMARY KEY(identity_id, name)
+);
+
+-- Droits accordés aux membres d'un groupe d'un fournisseur. L'émetteur est noté
+-- sans barre oblique finale ; le nom se compare à l'identique.
+CREATE TABLE IF NOT EXISTS group_rights (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    issuer       TEXT NOT NULL,
+    name         TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 512),
+    is_admin     INTEGER NOT NULL DEFAULT 0 CHECK(is_admin IN (0, 1)),
+    permissions  INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(issuer, name)
+);
+
+-- Code remis à une personne refusée : un administrateur le saisit pour lier
+-- cette identité à un compte. Ni nom ni e-mail n'est conservé.
+CREATE TABLE IF NOT EXISTS identity_requests (
+    code_hash    BLOB PRIMARY KEY CHECK(length(code_hash) = 32),
+    issuer       TEXT NOT NULL,
+    subject      TEXT NOT NULL,
+    expires_at   INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS access_events (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -3181,8 +3181,9 @@ def verify_ansible_webhook(client, database, authorization, workdir):
         response = client.request(enable,form={'auto_deploy':'1'},authorization=authorization)
         assert response[0] == 303, response
     assert client.request(f'/admin/inventaire/{optout}/auto-deploy',form={},authorization=authorization)[0] == 303
-    body = json.dumps({'commits':[{'modified':['playbooks/check.yml','playbooks/check.yml']}],
-                       'head_commit':{'id':'ab01234aaaaa'}}).encode()
+    push = {'ref':'refs/heads/release/next','commits':[{'modified':['playbooks/check.yml','playbooks/check.yml']}],
+            'head_commit':{'id':'ab01234aaaaa'}}
+    body = json.dumps(push).encode()
 
     def delivery(event, data=body, signature=None, **kwargs):
         signature = signature if signature is not None else 'sha256='+hmac.digest(secret,data,'sha256').hex()
@@ -3194,6 +3195,9 @@ def verify_ansible_webhook(client, database, authorization, workdir):
     assert delivery('push',data=b'bad json',signature='sha256='+'0'*64)[0] == 401
     assert delivery('push',data=b'bad json')[0] == 400
     assert json.loads(delivery('ping')[2]) == {'pong':True}
+    elsewhere = delivery('push',data=json.dumps({**push,'ref':'refs/heads/main'}).encode())
+    assert elsewhere[0] == 200 and json.loads(elsewhere[2]) == {'ignored':True,'ref':'refs/heads/main'}, elsewhere
+    # The next delivery would report webhook-ready as already_pending if the ignored push had queued a job.
     first = delivery('push')
     assert first[0] == 202, first
     assert json.loads(first[2]) == {

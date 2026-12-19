@@ -592,6 +592,7 @@ fn handle(
                         code: param(&args, "code"),
                         level: param(&args, "level"),
                         acknowledge: param(&args, "ack") == "1",
+                        request_id: request_header(request, "X-PXE-Checkpoint-Id"),
                         ip,
                         proxy_headers_seen,
                         body: &body,

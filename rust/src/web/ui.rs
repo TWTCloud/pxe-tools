@@ -306,7 +306,7 @@ fn wizard_document(
     layout.push_str("</h1>");
     layout.push_str(content);
     layout.push_str("</section></main>");
-    document("wizard", title, &layout, status, script)
+    document("wizard", title, &layout, status, script, "")
 }
 
 pub(super) fn wizard_error(
@@ -653,26 +653,33 @@ fn notification_menu(account: &Account) -> String {
         ""
     };
     let route = super::notifications::ROUTE;
+    let activity = if account.allows(Permission::ActivityRead) {
+        r#"<a class="notification-all" href="/activity">Voir toute l’activité</a>"#
+    } else {
+        ""
+    };
     format!(
         r#"<div class="notification-menu" data-notifications="{route}" data-account="{key}"{check}>
 <button type="button" class="button button--quiet" data-notification-bell aria-label="Notifications" aria-haspopup="dialog" aria-controls="notification-panel" aria-expanded="false" disabled>{}<span data-notification-count aria-hidden="true" hidden></span></button>
 <dialog class="notification-panel" id="notification-panel" aria-labelledby="notifications-heading">
 <header class="notification-heading"><h2 id="notifications-heading">Notifications</h2>
-<form method="dialog"><button type="submit" class="button button--quiet notification-close" aria-label="Fermer les notifications" title="Fermer les notifications" autofocus>{}</button></form></header>
-<div class="notification-actions">
+<button type="button" class="notification-text-action" data-notification-read disabled>Tout marquer comme lu</button></header>
 <div class="notification-filters" role="group" aria-label="Filtrer les notifications">
 <button type="button" class="button button--quiet" data-notification-filter="all" aria-pressed="true">Toutes</button>
 <button type="button" class="button button--quiet" data-notification-filter="unread" aria-pressed="false">Non lues</button></div>
-<button type="button" class="button button--quiet" data-notification-refresh>Actualiser</button>
-<button type="button" class="button button--quiet" data-notification-read disabled>Tout marquer comme lu</button></div>
 <p class="notification-status" data-notification-status role="status">Chargement des notifications…</p>
 <ul class="notification-list" data-notification-list></ul>
+<div class="notification-browser" data-notification-browser hidden><p><strong>Alertes du navigateur</strong> · <span data-notification-browser-state></span></p>
+<button type="button" class="button button--quiet" data-notification-browser-toggle hidden></button></div>
+{activity}
 <template data-notification-mark-icons>{}{}</template>
-</dialog></div><span class="notification-announcement" data-notification-announcement role="status"></span>"#,
+<template data-toast-close-icon>{}</template>
+</dialog></div><span class="notification-announcement" data-notification-announcement role="status"></span>
+<div class="toast-region" data-toast-region role="status" aria-label="Messages récents"></div>"#,
         icon(BELL),
-        icon(CLOSE),
         icon(CHECK),
         icon(ENVELOPE),
+        icon(CLOSE),
     )
 }
 
@@ -868,10 +875,26 @@ fn console(
         &layout,
         StatusCode::OK,
         Some(script),
+        "",
     )
 }
 
 pub(super) fn guest(title: &str, content: &str, status: StatusCode) -> Reply {
+    document("guest", title, &guest_layout(title, content), status, None, "")
+}
+
+/// A guest page that moves on to `target` by itself. A redirection would not do after a
+/// provider's callback: the browser would treat the redirected request as cross-site and withhold
+/// the `SameSite=Strict` session cookie, while a navigation started by this page is same-site.
+pub(super) fn guest_continue(title: &str, content: &str, target: &str) -> Reply {
+    let mut link = String::new();
+    escape(&mut link, target);
+    let content = format!(r#"{content}<p><a class="button" href="{link}">Continuer</a></p>"#);
+    let refresh = format!(r#"<meta http-equiv="refresh" content="0;url={link}">"#);
+    document("guest", title, &guest_layout(title, &content), StatusCode::OK, None, &refresh)
+}
+
+fn guest_layout(title: &str, content: &str) -> String {
     let mut layout = format!(
         r#"<div class="auth-layout">
 <header class="auth-brand">{}</header>
@@ -883,7 +906,7 @@ pub(super) fn guest(title: &str, content: &str, status: StatusCode) -> Reply {
     layout.push_str("</h1>");
     layout.push_str(content);
     layout.push_str("</div></main></div>");
-    document("guest", title, &layout, status, None)
+    layout
 }
 
 fn document(
@@ -892,6 +915,7 @@ fn document(
     layout: &str,
     status: StatusCode,
     script: Option<&PageScript>,
+    head: &str,
 ) -> Reply {
     let mut html = String::from(
         r#"<!doctype html><html lang="fr"><head><meta charset="utf-8">
@@ -909,7 +933,7 @@ fn document(
         .unwrap_or_default();
     write!(
         html,
-        r#" · PXE Tools</title><meta name="color-scheme" content="light dark"><script>{source}</script>
+        r#" · PXE Tools</title>{head}<meta name="color-scheme" content="light dark"><script>{source}</script>
 <link rel="icon" type="image/svg+xml" href="{MARK}">
 <link rel="stylesheet" href="/console-assets/style.css?v={style_version}"></head><body class="{class}"{session}>{layout}"#
     )
@@ -1037,6 +1061,34 @@ mod tests {
             assert!(menu.contains(
                 r#"<span class="profile-name" title="Équipe &quot;PXE&quot; &amp; &lt;ops&gt;">Équipe &quot;PXE&quot; &amp; &lt;ops&gt;</span>"#,
             ));
+        }
+    }
+
+    #[test]
+    fn the_notification_menu_links_to_the_activity_only_for_accounts_allowed_to_read_it() {
+        let db = crate::web::testing::database();
+        for (name, permissions, activity) in [
+            ("inventory", vec![Permission::DevicesRead], false),
+            (
+                "activity",
+                vec![Permission::DevicesRead, Permission::ActivityRead],
+                true,
+            ),
+        ] {
+            let mask = permissions
+                .into_iter()
+                .fold(0_i64, |mask, permission| mask | (1 << permission as u8));
+            db.execute(
+                "INSERT INTO users(username,password_hash,permissions) VALUES(?1,'fixture',?2)",
+                rusqlite::params![name, mask],
+            )
+            .unwrap();
+            let account = super::super::access::account(&db, name, false)
+                .unwrap()
+                .unwrap();
+            let menu = notification_menu(&account);
+            assert_eq!(menu.contains(r#"href="/activity""#), activity, "{name}");
+            assert!(menu.contains("data-toast-region"), "{name}");
         }
     }
 

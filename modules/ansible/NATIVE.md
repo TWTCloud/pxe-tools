@@ -46,6 +46,15 @@ tâches sensibles. Préparez séparément les clés SSH et les identités d’h�
 vérifiées. Le déverrouillage Vault dans l’interface est à usage unique et est
 requis pour chaque exécution dans le parcours actuel.
 
+Une configuration ou un redéploiement ne réussit que si au moins une tâche a
+réussi sur la machine elle-même, nommée dans l’inventaire par son nom d’hôte.
+Un `ansible-playbook` terminé sans erreur échoue donc quand sa ligne `hosts:`
+ne vise pas la machine, ou quand celle-ci n’a exécuté que des tâches ignorées,
+déléguées à un autre hôte, de collecte de faits (`setup`) ou locales (`debug`,
+`assert`, `set_fact`, `ping`…). Le journal en donne la cause. Le worker ajoute
+pour cela son greffon `pxe_provision_receipt` devant les chemins de greffons
+que donne `ansible-config` : ceux de l’`ansible.cfg` du dépôt restent chargés.
+
 Le paquet refuse un compte préexistant dont le groupe principal n’est pas le
 groupe dédié ou qui possède des groupes supplémentaires ; il ne modifie pas
 ce compte. Cette vérification ne détecte pas tous les droits accordés par des

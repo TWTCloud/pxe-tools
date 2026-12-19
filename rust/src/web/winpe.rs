@@ -38,6 +38,8 @@ pub(super) struct Edition {
     label: String,
     image_index: u8,
     installation_image: Option<String>,
+    server: bool,
+    evaluation: bool,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +150,8 @@ impl Editions {
                 label: media.edition_label,
                 image_index: media.image_index,
                 installation_image: media.install_image,
+                server: false,
+                evaluation: false,
             });
         }
         for media in stock::collection(root) {
@@ -157,6 +161,9 @@ impl Editions {
                     label: image.label,
                     image_index: image.index,
                     installation_image: Some(media.install_image.clone()),
+                    // ServerRdsh is the multi-session edition of Windows 10/11 Enterprise.
+                    server: image.id.starts_with("Server") && image.id != "ServerRdsh",
+                    evaluation: image.id.ends_with("Eval"),
                 });
             }
         }
@@ -170,6 +177,14 @@ impl Editions {
     pub(super) fn label(&self, id: &str) -> Option<&str> {
         let Self::Imported(editions) = self else { return None; };
         editions.iter().find(|edition| edition.id == id).map(|edition| edition.label.as_str())
+    }
+
+    pub(super) fn server(&self, id: &str) -> bool {
+        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| edition.id == id && edition.server))
+    }
+
+    pub(super) fn evaluation(&self, id: &str) -> bool {
+        matches!(self, Self::Imported(editions) if editions.iter().any(|edition| edition.id == id && edition.evaluation))
     }
 
     pub(super) fn contains(&self, id: &str) -> bool {
@@ -308,6 +323,12 @@ impl Editions {
             };
             let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let tx = db.transaction()?;
+            if super::devices::windows::provisioning_active(&tx)?.is_some() {
+                return Ok(plain(
+                    StatusCode::CONFLICT,
+                    "Une installation Windows Server attend encore son provisionnement Ansible.\n",
+                ));
+            }
             tx.execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP",
@@ -437,6 +458,9 @@ pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
 pub(super) const HELPER: &str = "pxe-winpe.exe";
 pub(super) const ANSWER: &str = "pxe-unattend.xml";
 pub(super) const SECURE_ANSWER: &str = "unattend-secure.xml";
+pub(super) const SETUP_SCRIPT: &str = "pxe-tools-ssh.ps1";
+pub(super) const READY: &str = "ready";
+pub(super) const READY_LIMIT: usize = 1024;
 
 pub(super) fn esp_label(key: &str) -> String {
     let suffix = key
@@ -498,6 +522,9 @@ pub(super) fn installer(
     let endpoint = plan.unattended.as_ref().map(|_| {
         format!("https://{server}:{tls_port}{LAUNCHER}{key}/{SECURE_ANSWER}")
     });
+    let setup = plan
+        .provisioning
+        .then(|| format!("https://{server}:{tls_port}{LAUNCHER}{key}/{SETUP_SCRIPT}"));
     Ok(stock::installer(
         root,
         &plan.edition,
@@ -506,6 +533,7 @@ pub(super) fn installer(
         plan.first_boot_key.as_deref(),
         &origin(server, port),
         endpoint.as_deref().map(|url| (url, pin)),
+        setup.as_deref(),
     ))
 }
 
@@ -538,7 +566,8 @@ pub(super) fn secure_answer(
         return Ok(None);
     };
     let report_url = format!("{}{LAUNCHER}{report_key}/first-boot", origin(server, http_port));
-    Ok(settings.xml(&report_url)?.map(|answer| {
+    let report_url = (!plan.provisioning).then_some(report_url.as_str());
+    Ok(settings.xml(report_url)?.map(|answer| {
         let mut reply = response(answer);
         reply.headers_mut().insert(
             hyper::header::CONTENT_TYPE,
@@ -546,6 +575,42 @@ pub(super) fn secure_answer(
         );
         reply
     }))
+}
+
+pub(super) fn setup_script(
+    config: &Path,
+    key: &str,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    tls: (u16, &str),
+) -> Result<Option<Reply>, ErrorBox> {
+    let Some(plan) = launch_plan(config, key, peer)? else {
+        return Ok(None);
+    };
+    let (true, Some(report_key)) = (plan.provisioning, plan.first_boot_key) else {
+        return Ok(None);
+    };
+    let Some(database) = configured_database(config) else {
+        return Ok(None);
+    };
+    let connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let Some((account, public_key)) = super::devices::windows::ansible_access(&connection)? else {
+        return Ok(None);
+    };
+    let (tls_port, pin) = tls;
+    let ready = format!("https://{server}:{tls_port}{LAUNCHER}{report_key}/{READY}");
+    Ok(Some(response(stock::setup_script(&account, &public_key, server, &ready, pin))))
+}
+
+pub(super) fn ready(config: &Path, key: &str, peer: IpAddr, body: &[u8]) -> Result<bool, ErrorBox> {
+    if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(false);
+    }
+    let Some(database) = configured_database(config) else {
+        return Ok(false);
+    };
+    let mut connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::devices::windows::ready(&mut connection, key, peer, body)
 }
 
 pub(super) fn report(
@@ -588,4 +653,43 @@ pub(super) fn response(body: String) -> Reply {
                 "Unable to render WinPE boot\n",
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Editions;
+    use std::fs;
+
+    #[test]
+    fn server_editions_are_recognised_from_the_iso_edition_id() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("pxe-tools-winpe-{}", crate::random_hex::<16>().unwrap()));
+        let digest = "5".repeat(64);
+        let folder = root.join("media/windows").join(&digest);
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["wimboot", "boot.wim", "install.wim"] {
+            fs::write(folder.join(name), b"x").unwrap();
+        }
+        let manifest = serde_json::json!({
+            "iso_sha256": digest, "arch": "amd64", "install_image": "install.wim",
+            "install_sha256": "a".repeat(64), "install_size": 1,
+            "boot_sha256": "b".repeat(64), "boot_size": 1, "wimboot_size": 1,
+            "editions": [
+                {"index": 1, "id": "ServerStandard", "label": "Windows Server 2025 Standard"},
+                {"index": 2, "id": "Professional", "label": "Windows 11 Professionnel"},
+                {"index": 3, "id": "ServerRdsh", "label": "Windows 11 Entreprise multisession"},
+            ],
+        });
+        fs::write(folder.join("media.json"), manifest.to_string()).unwrap();
+
+        let editions = Editions::load(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(editions.server(&format!("iso:{digest}:1")));
+        assert!(!editions.server(&format!("iso:{digest}:2")));
+        assert!(!editions.server(&format!("iso:{digest}:3")));
+        assert!(!editions.server("windows11-professional"));
+    }
 }

@@ -224,7 +224,8 @@ static int protect_answer(const wchar_t *path)
 }
 
 static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destination,
-                    const unsigned char *expected, int report, const unsigned char *pin)
+                    const unsigned char *expected, int report, const unsigned char *pin,
+                    const char *body, DWORD body_size)
 {
     HINTERNET session = NULL, connection = NULL, request = NULL;
     BCRYPT_ALG_HANDLE algorithm = NULL;
@@ -277,7 +278,8 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
         if (!WinHttpSetOption(request, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags)))
             goto finish;
     }
-    if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            body ? (LPVOID)body : WINHTTP_NO_REQUEST_DATA, body_size, body_size, 0) ||
         !WinHttpReceiveResponse(request, NULL) ||
         (pin && !matches_certificate(request, pin)) ||
         !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -366,11 +368,30 @@ static int report_first_boot(const wchar_t *url)
     if (status != ERROR_FILE_NOT_FOUND)
         return 1;
     for (unsigned int attempt = 0; attempt < 12; ++attempt) {
-        if (transfer(url, 0, NULL, NULL, 1, NULL) == 0)
+        if (transfer(url, 0, NULL, NULL, 1, NULL, NULL, 0) == 0)
             return 0;
         Sleep(5000);
     }
     return 1;
+}
+
+static int report_ready(const wchar_t *url, const wchar_t *pin_text, const wchar_t *path)
+{
+    unsigned char pin[32];
+    char body[1024], probe;
+    DWORD size = 0, extra = 0;
+    if (!parse_hex(pin_text, pin, sizeof(pin)))
+        return 1;
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return 1;
+    BOOL complete = ReadFile(file, body, sizeof(body), &size, NULL)
+        && ReadFile(file, &probe, 1, &extra, NULL) && extra == 0;
+    CloseHandle(file);
+    if (!complete || size == 0)
+        return 1;
+    return transfer(url, 0, NULL, NULL, 1, pin, body, size);
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -391,16 +412,18 @@ int wmain(int argc, wchar_t **argv)
         return number < 256 ? volume_on_disk(argv[2][0], number) : 1;
     }
     if (argc == 3 && wcscmp(argv[1], L"report") == 0)
-        return transfer(argv[2], 0, NULL, NULL, 1, NULL);
+        return transfer(argv[2], 0, NULL, NULL, 1, NULL, NULL, 0);
     if (argc == 3 && wcscmp(argv[1], L"first-boot") == 0)
         return report_first_boot(argv[2]);
+    if (argc == 5 && wcscmp(argv[1], L"ready") == 0)
+        return report_ready(argv[2], argv[3], argv[4]);
     if (argc == 3 && wcscmp(argv[1], L"protect-answer") == 0)
         return protect_answer(argv[2]);
     if (argc == 5 && wcscmp(argv[1], L"answer") == 0) {
         unsigned char pin[32];
         if (!parse_hex(argv[3], pin, sizeof(pin)))
             return 1;
-        return transfer(argv[2], 0, argv[4], NULL, 0, pin);
+        return transfer(argv[2], 0, argv[4], NULL, 0, pin, NULL, 0);
     }
     if ((argc == 4 && wcscmp(argv[1], L"probe") == 0) ||
         (argc == 6 && wcscmp(argv[1], L"download") == 0)) {
@@ -408,7 +431,8 @@ int wmain(int argc, wchar_t **argv)
         unsigned char digest[32];
         if (!parse_size(argv[3], &size) || (argc == 6 && !parse_hex(argv[5], digest, sizeof(digest))))
             return 1;
-        return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, argc == 6 ? digest : NULL, 0, NULL);
+        return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, argc == 6 ? digest : NULL, 0, NULL,
+                        NULL, 0);
     }
     return 2;
 }

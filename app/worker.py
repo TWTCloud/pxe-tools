@@ -1969,15 +1969,19 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, log="".join(log_buffer), updated_at=now())
 
     try:
-        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
+                target_receipt() as receipt:
             returncode = run_subprocess_streaming(
-                cmd, cwd=WORKDIR, env=ansible_subprocess_env(vault_path),
+                cmd, cwd=WORKDIR,
+                env=target_receipt_env(ansible_subprocess_env(vault_path), hostname, receipt,
+                                       ansible_executable, WORKDIR, ansible_options),
                 timeout_sec=30 * 60,  # 30 min hard cap
                 on_line=_log,
                 on_flush=_flush_log,
                 flush_interval_sec=1.0,
-                process_kwargs={**ansible_options, 'pass_fds': (vault_fd,)},
+                process_kwargs={**ansible_options, 'pass_fds': (vault_fd, receipt)},
             )
+            untouched = target_untouched(hostname, receipt) if returncode == 0 else None
     except VaultLocked:
         update_init_job(job_id, status="pending", updated_at=now())
         return
@@ -1991,7 +1995,14 @@ def run_ansible_redeploy_job(job: dict) -> None:
         return
     _log(f"\n[worker] ansible-playbook exit code = {returncode}\n")
 
-    if returncode == 0:
+    if untouched:
+        _log(f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
+        update_init_job(job_id, status="failed",
+                        message=f"Redéploiement Ansible sans effet ({hostname}/{role}) : {untouched}",
+                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        _log_machine_event(machine_id, None, "warning",
+                           f"Redéploiement Ansible en échec (playbook {role}.yml) : {untouched}")
+    elif returncode == 0:
         update_init_job(job_id, status="success",
                         message=f"Redéploiement Ansible OK ({hostname}/{role})",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
@@ -2369,6 +2380,63 @@ def ansible_subprocess_env(vault_password_file: str) -> dict:
     return env
 
 
+TARGET_RECEIPT_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "callback_plugins")
+
+
+@contextmanager
+def target_receipt():
+    """Anonymous memory where the pxe_provision_receipt callback reports its run."""
+    descriptor = os.memfd_create("pxe-ansible-receipt", flags=os.MFD_CLOEXEC)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def configured_callback_plugins(executable: str, cwd: str, env: dict, options: dict) -> list[str]:
+    """Callback paths of this run, from an ansible.cfg, the environment or Ansible's defaults."""
+    try:
+        dump = subprocess.run(
+            [os.path.join(os.path.dirname(executable), "ansible-config"), "dump", "--format", "json"],
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            check=True, timeout=60, **options,
+        )
+        paths = next(item["value"] for item in json.loads(dump.stdout)
+                     if item["name"] == "DEFAULT_CALLBACK_PLUGIN_PATH")
+        if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
+            return paths
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, subprocess.SubprocessError) as error:
+        logging.warning("ansible-config dump unavailable, keeping only ANSIBLE_CALLBACK_PLUGINS: %s", error)
+    return [path for path in env.get("ANSIBLE_CALLBACK_PLUGINS", "").split(os.pathsep) if path]
+
+
+def target_receipt_env(env: dict, hostname: str, receipt: int, executable: str, cwd: str, options: dict) -> dict:
+    """Load the receipt callback for `hostname`; `receipt` must be in pass_fds.
+
+    ANSIBLE_CALLBACK_PLUGINS replaces the configured paths: they are kept
+    after ours, so an operator's callbacks still load.
+    """
+    plugins = [TARGET_RECEIPT_PLUGINS, *configured_callback_plugins(executable, cwd, env, options)]
+    return {**env, "ANSIBLE_CALLBACK_PLUGINS": os.pathsep.join(plugins),
+            "PXE_PROVISION_TARGET": hostname, "PXE_PROVISION_RECEIPT_FD": str(receipt)}
+
+
+def target_untouched(hostname: str, receipt: int) -> str | None:
+    """Why an ansible-playbook exit code 0 does not prove work on `hostname`."""
+    try:
+        report = json.loads(os.pread(receipt, 4096, 0))
+        reached, effective = report["target_reached"], report["effective_tasks"]
+    except (ValueError, KeyError, TypeError):
+        return "le contrôle d’exécution pxe_provision_receipt n’a rendu aucun compte"
+    if reached is not True:
+        return (f"aucune tâche ne visait {hostname} : vérifier la ligne hosts: du playbook "
+                "et le nom de la machine dans l’inventaire")
+    if not isinstance(effective, int) or effective < 1:
+        return (f"aucune tâche n’a agi sur {hostname} : seules des tâches ignorées, locales "
+                "(debug, assert, set_fact…), de collecte de faits ou déléguées ont été exécutées")
+    return None
+
+
 def publish_ansible_runtime_status() -> None:
     """Publish a time-limited observation; execution always revalidates it."""
     if os.environ.get('PXE_ANSIBLE_MODE', 'volume') == 'volume' and not os.environ.get('PXE_ANSIBLE_RUNTIME', ''):
@@ -2527,7 +2595,11 @@ def trigger_recompute_action(action_id: int) -> bool:
         return False
 
 
-def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None, level: str | None = None) -> bool:
+CHECKPOINT_RETRY_DELAY_S = 2.0
+
+
+def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None, level: str | None = None,
+                    *, confirmed: bool = False) -> bool:
     """Émet un ping checkpoint vers /api/internal/checkpoint (best-effort).
 
     POURQUOI urllib (stdlib) plutôt que requests : la lib `requests` n'est pas
@@ -2538,8 +2610,11 @@ def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None
     `level` optionnel ('error') pour marquer un checkpoint en erreur côté UI.
     Transmis en query string (pxe_subnet filter côté controller accepte).
 
-    Retourne True si HTTP 200 reçu, False sinon. Pas d'exception remontée :
-    le checkpoint est best-effort, ne doit jamais bloquer le flow appelant.
+    Sans `confirmed`, retourne True si HTTP 200 reçu. Avec `confirmed`, la
+    console doit répondre `accepted` : sinon le même envoi part une seconde
+    fois, sous la même clé X-PXE-Checkpoint-Id pour qu'elle ne l'enregistre
+    qu'une fois. `closed` (action déjà terminée) est définitif. Pas
+    d'exception remontée : le checkpoint ne doit jamais bloquer le flow appelant.
     """
     if not token or not mac or not code:
         return False
@@ -2555,14 +2630,38 @@ def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None
     if payload is not None:
         body_bytes = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
+    if confirmed:
+        headers["X-PXE-Checkpoint-Id"] = os.urandom(16).hex()
     req = urllib.request.Request(url, data=body_bytes or b"", method="POST", headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status == 200
-    except Exception as e:
-        # Log discret — le ping checkpoint est best-effort.
-        logging.warning("send_checkpoint failed (code=%s): %s", code, e)
-        return False
+    for attempt in range(2 if confirmed else 1):
+        if attempt:
+            time.sleep(CHECKPOINT_RETRY_DELAY_S)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if not confirmed:
+                    return resp.status == 200
+                reply = resp.read(64)
+            if reply == b"accepted\n":
+                return True
+            logging.warning("send_checkpoint not accepted (code=%s, attempt=%d): %r", code, attempt + 1, reply)
+            if reply == b"closed\n":
+                return False
+        except Exception as e:
+            logging.warning("send_checkpoint failed (code=%s, attempt=%d): %s", code, attempt + 1, e)
+    return False
+
+
+def send_install_checkpoint(job: dict, code: str, payload: dict | None = None, level: str | None = None) -> None:
+    """Jalon confirmé d'une installation ; sa perte définitive est écrite dans son journal Ansible."""
+    token, mac = job.get("action_token"), job.get("mac")
+    if not (job.get("action_id") and token and mac):
+        return
+    if not send_checkpoint(str(token), str(mac), code, payload, level, confirmed=True):
+        append_install_log(
+            job["install_id"],
+            f"[worker] La console n’a pas enregistré le jalon {code} (action déjà close, "
+            "ou aucune confirmation après deux envois) : la liste des étapes peut rester incomplète.\n",
+        )
 
 
 def run_render_postboot_job(job: dict) -> None:
@@ -3071,6 +3170,46 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
         return None
 
 
+_WINDOWS_HOST_KEY = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
+
+
+def windows_host_key(action_id: int) -> tuple[str, str] | None:
+    """Host key and address Windows reported over pinned HTTPS once SSH was open."""
+    with db_connect() as db:
+        row = db.execute(
+            "SELECT message FROM machine_events WHERE action_id = ? AND checkpoint = ? ORDER BY id LIMIT 1",
+            (action_id, _OS_FIRST_BOOT_CP),
+        ).fetchone()
+    prefix = f"checkpoint:{_OS_FIRST_BOOT_CP} "
+    if not row or not str(row[0]).startswith(prefix):
+        return None
+    try:
+        payload = json.loads(str(row[0])[len(prefix):])
+        key, address = payload["ssh_host_key"], payload["_observed_remote_ip"]
+        address = str(ipaddress.ip_address(address)) if isinstance(address, str) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not (address and isinstance(key, str) and _WINDOWS_HOST_KEY.fullmatch(key)):
+        return None
+    return key, address
+
+
+def trust_windows_host_key(hostname: str, address: str, host_key: str, options: dict) -> None:
+    """Replace what the Ansible account knew of this machine with the key Windows reported."""
+    known_hosts = os.path.join(ansible_home(), ".ssh", "known_hosts")
+    # As the Ansible account: root must not write through paths that account controls.
+    subprocess.run(
+        ["/bin/sh", "-euc",
+         'umask 077; mkdir -p "${1%/*}"; touch "$1"; '
+         'for name in "$2" "$3"; do ssh-keygen -q -R "$name" -f "$1" >/dev/null 2>&1; done; '
+         'rm -f "$1.old"; printf "%s,%s %s\\n" "$2" "$3" "$4" >> "$1"',
+         "known-hosts", known_hosts, hostname.lower(), address, host_key],
+        cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": ansible_home()},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        check=True, timeout=15, **options,
+    )
+
+
 def run_playbook(job: dict) -> None:
     install_id = job["install_id"]
     role = (job.get("ansible_role") or "").strip()
@@ -3080,6 +3219,7 @@ def run_playbook(job: dict) -> None:
     mac = job.get("mac")
 
     config = _json_dict(job.get("install_config_json"))
+    windows = config.get("target_os") == "windows"
     if role == "proxmox_ve" or config.get("variant") == "proxmox-ve":
         append_install_log(install_id, "[worker] Cette configuration n'est pas disponible dans cette édition.\n")
         update_install(install_id, ansible_status="failed")
@@ -3157,7 +3297,27 @@ def run_playbook(job: dict) -> None:
     else:
         playbook = approved[0]
 
-    if action_id and action_token and mac:
+    if windows:
+        # The console dispatches this job only once Windows has reported SSH open.
+        reported = windows_host_key(int(action_id)) if action_id else None
+        if reported is None:
+            append_install_log(install_id, "[worker] Clé d’hôte SSH de Windows absente : playbook non lancé.\n")
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
+        host_key, address = reported
+        try:
+            trust_windows_host_key(hostname, address, host_key, ansible_options)
+        except (OSError, subprocess.SubprocessError):
+            append_install_log(install_id, "[worker] Clé d’hôte SSH de Windows non enregistrée pour le compte Ansible.\n")
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
+        append_install_log(install_id, f"[worker] Clé d’hôte SSH reçue de Windows enregistrée pour {hostname} ({address}).\n")
+        # An extra var would also reach localhost tasks; only the inventory scopes it to this host.
+        append_install_log(install_id, "[worker] PowerShell est le shell SSH de Windows : l’inventaire doit déclarer "
+                                       f"ansible_shell_type: powershell pour {hostname}.\n")
+    elif action_id and action_token and mac:
         append_install_log(
             install_id,
             f"[worker] Attente signal os_first_boot (postboot.sh) — timeout {_OS_FIRST_BOOT_TIMEOUT_S}s...\n",
@@ -3215,7 +3375,7 @@ def run_playbook(job: dict) -> None:
     # ce jalon avant les contrôles Proxmox permet de rattacher leur erreur à
     # une tentative démarrée, sans cocher une étape jamais lancée.
     if action_id and action_token and mac:
-        send_checkpoint(action_token, mac, "ansible_started")
+        send_install_checkpoint(job, "ansible_started")
     else:
         logging.warning(
             "Skip checkpoint ansible_started (legacy install_id=%s, action_id=%s)",
@@ -3227,7 +3387,7 @@ def run_playbook(job: dict) -> None:
     # création de l'action (preseed/late_command wget /postboot/{action_id}/).
     # On re-render en best-effort pour couvrir le cas où l'install a été créée
     # avant le déploiement de Worker_CTRL ou si le rendu initial a échoué.
-    if action_id and action_token and mac:
+    if action_id and action_token and mac and not windows:
         pxe_ip_setting = db_setting("pxe_ip", "")
         if pxe_ip_setting:
             render_postboot_for_action(int(action_id), str(action_token), str(mac), pxe_ip_setting)
@@ -3247,7 +3407,8 @@ def run_playbook(job: dict) -> None:
         workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
                      else nullcontext((WORKDIR, playbook)))
         with workspace as (execution_dir, selected_playbook), \
-                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
+                target_receipt() as receipt:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
                 # The inventory is deployment configuration. Do not inherit
@@ -3263,8 +3424,9 @@ def run_playbook(job: dict) -> None:
             proc = subprocess.Popen(
                 cmd,
                 cwd=execution_dir,
-                env=execution_env,
-                pass_fds=(vault_fd,),
+                env=target_receipt_env(execution_env, hostname, receipt,
+                                       ansible_executable, execution_dir, ansible_options),
+                pass_fds=(vault_fd, receipt),
                 **ansible_options,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -3275,6 +3437,7 @@ def run_playbook(job: dict) -> None:
             for line in proc.stdout:
                 append_install_log(install_id, line)
             rc = proc.wait()
+            untouched = target_untouched(hostname, receipt) if rc == 0 else None
     except VaultLocked:
         append_install_log(install_id, "[worker] Mot de passe Vault absent : exécution reportée.\n")
         return
@@ -3284,24 +3447,27 @@ def run_playbook(job: dict) -> None:
         # action.status='failed' → rejet action_terminal côté InternalApiController:128).
         # Cf. Decision_ANSRETRY01 Option A : self-block déterministe sinon, badge phase
         # Post-installation reste pending gris au lieu de failed rouge.
-        if action_id and action_token and mac:
-            send_checkpoint(action_token, mac, "ansible_finished", {"returncode": -1, "error": str(e)}, level="error")
+        send_install_checkpoint(job, "ansible_finished", {"returncode": -1, "error": str(e)}, level="error")
         update_install(install_id, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
-    final = "success" if rc == 0 else "failed"
-    machine_final = "provisioned" if rc == 0 else "failed"
+    succeeded = rc == 0 and untouched is None
+    final = "success" if succeeded else "failed"
+    machine_final = "provisioned" if succeeded else "failed"
     append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
+    if untouched:
+        append_install_log(install_id, f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
 
     # Checkpoint ansible_finished émis AVANT update_install (qui déclenche
     # trigger_recompute_action → action.status='failed' sur rc!=0 → rejet
     # action_terminal côté InternalApiController:128). Cf. Decision_ANSRETRY01
     # Option A : self-block déterministe sinon, badge phase Post-installation
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
-    # succès/échec, level=error si rc!=0.
-    if action_id and action_token and mac:
-        cp_level = "error" if rc != 0 else None
-        send_checkpoint(action_token, mac, "ansible_finished", {"returncode": rc}, level=cp_level)
+    # succès/échec, level=error en cas d'échec.
+    finished = {"returncode": rc}
+    if untouched:
+        finished["error"] = untouched
+    send_install_checkpoint(job, "ansible_finished", finished, level=None if succeeded else "error")
 
     update_install(install_id, ansible_status=final)
     update_machine_status(job["machine_id"], machine_final)

@@ -61,9 +61,11 @@ python3 tests/integration/test_install_callback_authorization.py
 python3 tests/integration/test_install_artifact_phase.py
 python3 tests/integration/test_pxe_agent_callback_authorization.py
 python3 tests/integration/test_discovery_identity_conflict.py
+python3 tests/unit/test_discovery_wait_window.py
 python3 tests/unit/test_grub_sbat_distribution.py
 python3 tests/unit/test_debian_shim_acquisition.py
 python3 tests/unit/test_windows_pxe_evidence.py
+python3 tests/unit/test_windows_netboot.py
 echo '::endgroup::'
 
 echo '::group::Signed Debian netboot freshness and integrity'
@@ -128,4 +130,8 @@ echo '::group::Optional Ansible package and Vault execution'
 python3 tests/unit/test_ansible_runtime_observation.py
 python3 tests/integration/test_ansible_runtime.py
 python3 tests/integration/test_ansible_module_candidate.py
+python3 tests/unit/test_checkpoint_resend.py
+python3 tests/unit/test_checkpoint_catalog.py
+python3 tests/integration/test_ansible_target_receipt.py
+python3 tests/integration/test_windows_ansible_provision.py
 echo '::endgroup::'
