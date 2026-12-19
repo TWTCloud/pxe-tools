@@ -39,7 +39,7 @@ Empreinte attendue
 ```
 
 Après vérification de l’empreinte, ajoutez le dépôt signé et installez le
-paquet. La suite APT s’appelle `stable` et distribue actuellement des bêtas.
+paquet. Stable est le canal par défaut et distribue actuellement des bêtas.
 
 ```sh
 sudo install -m 0644 pxe-tools-archive-keyring.gpg /usr/share/keyrings/pxe-tools-archive-keyring.gpg
@@ -53,6 +53,24 @@ Ouvrez le lien HTTPS affiché par `setup` et saisissez le code de
 configuration. Après l’installation du socle, vous pouvez ajouter le
 [module Ansible facultatif](modules/ansible/NATIVE.md) avec
 `sudo apt install --no-install-recommends pxe-tools-ansible`.
+
+### Canal APT Test
+
+Une fois le canal Test ouvert, sélectionnez-le sur un serveur de validation
+dans **Paramètres → Mises à jour → Canal de mise à jour** si votre version
+de la console propose ce réglage. En ligne de commande, remplacez `stable main` par `test main`
+dans la source PXE Tools existante, ou indiquez `Suites: test` dans un fichier
+`.sources`. Conservez l’URL et le trousseau `signed-by`, puis lancez
+`sudo apt update`. Déclarez une seule suite PXE Tools dans les sources APT
+système. Le retour à Stable dans la console conserve la version installée
+jusqu’à ce qu’une version Stable plus récente soit disponible.
+
+Pour valider un candidat, installez sa version Debian exacte avec
+`sudo apt install "pxe-tools=VERSION"`. Si vous utilisez Ansible, ajoutez
+`"pxe-tools-ansible=VERSION"` à la commande. Après validation, William lance
+**Promote APT version** sur `main` avec ce numéro. Le workflow publie les
+paquets testés dans Stable et crée la release GitHub.
+[Guide d’exploitation](docs/operations.md#canaux-apt-et-promotion)
 
 ### Docker Compose sur Linux
 

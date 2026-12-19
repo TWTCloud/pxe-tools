@@ -30,6 +30,40 @@ certificat créé lors d’une installation neuve inclut les noms locaux détect
 Pour utiliser un nouveau nom avec une instance déjà configurée, vous pouvez
 importer ou émettre un certificat qui le couvre depuis **Certificats TLS**.
 
+### Canaux APT et promotion
+
+Stable est le canal par défaut. Sur une instance de validation qui dispose du
+réglage, sélectionnez **Test** dans **Paramètres → Mises à jour → Canal de mise à
+jour**, puis enregistrez le canal. La console vérifie les offres dans la suite
+sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
+publication d’une version Stable plus récente.
+
+Pour utiliser APT directement, modifiez la source PXE Tools existante sur le
+serveur de validation. Remplacez `stable main` par `test main` dans un fichier
+`.list` ou modifiez le champ `Suites` dans un fichier `.sources`. Gardez
+l’URL `https://packages.pxetools.com/apt/` et le trousseau approuvé.
+Le réglage de la console s’applique à ses propres opérations APT. Utilisez le
+sélecteur pour préserver la preuve de propriété d’une source installée
+par `setup`.
+
+```sh
+sudo apt update
+apt list --all-versions pxe-tools
+sudo apt install "pxe-tools=VERSION"
+```
+
+Remplacez `VERSION` par le numéro exact du candidat. Pour tester le module
+Ansible, ajoutez `"pxe-tools-ansible=VERSION"` à la même commande. Si vous
+utilisez le terminal pour revenir à Stable, rétablissez la suite `stable` dans
+la source et actualisez les index. Une installation d’une version inférieure
+demande une décision explicite et une commande distincte.
+
+L’équipe prépare et fusionne une PR de version. Le numéro exact paraît d’abord
+dans Test. Après l’avoir validé, William lance **Promote APT version** sur
+`main` et saisit ce numéro. Le workflow publie les trois fichiers testés
+dans Stable et met en avant la release GitHub avec les notes du socle.
+[Procédure de publication et de secours](../packaging/ci/README.md#parcours-ordinaire)
+
 ## Installation et configuration avec Docker
 
 Installez l’image et le fichier Compose de la même version en suivant le
