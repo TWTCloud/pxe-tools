@@ -1,0 +1,124 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Effacer un disque · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <a href="index.html">Inventaire</a>
+        <span aria-hidden="true">/</span>
+        <a href="appareil.html" data-current-device data-current-name>atelier-01</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Effacer un disque</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html" aria-current="true"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Effacer un disque</h1>
+          <p>Effacement programmé pour <strong data-current-name>atelier-01</strong> au prochain démarrage réseau.</p>
+        </div>
+      </header>
+      <div class="stack stack--loose form-layout">
+        <aside class="notice notice--error">
+          <h2>Perte de données</h2>
+          <p>Vérifiez le modèle, la capacité et la série du disque. Sauvegardez les données nécessaires avant de continuer.</p>
+        </aside>
+        <div class="notice notice--good" role="status" tabindex="-1" data-wipe-result hidden>
+          <p class="strong">Effacement simulé</p>
+          <p>L’instruction attendrait le prochain démarrage réseau.</p>
+        </div>
+        <form class="panel panel--danger form-layout" data-wipe-form>
+          <h2>Disque et méthode</h2>
+          <fieldset>
+            <legend>Disque à effacer</legend>
+            <div class="choice-list">
+              <label class="choice">
+                <input type="radio" name="disque" value="nvme" required>
+                <span>Atlas NVMe 512 · 476,9 Gio
+                  <small class="metadata help"><code class="identifier">/dev/nvme0n1</code><span>Série <code class="identifier" data-current-serial="nvme">AUDIT-NVME-01</code></span></small>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="disque" value="sata" required>
+                <span>Archive SATA 4 To · 3,6 Tio
+                  <small class="metadata help"><code class="identifier">/dev/sda</code><span>Série <code class="identifier" data-current-serial="sata">AUDIT-SATA-01</code></span></small>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="disque" value="mmc" required>
+                <span>Mémoire eMMC · 59,6 Gio
+                  <small class="metadata help"><code class="identifier">/dev/mmcblk0</code><span>Série <code class="identifier" data-current-serial="mmc">AUDIT-MMC-01</code></span></small>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="field">
+            <label for="mode-effacement">Mode d’effacement</label>
+            <select id="mode-effacement" name="mode" aria-describedby="info-effacement">
+              <option value="partial">Début et fin du disque</option>
+              <option value="full">Tout le disque</option>
+            </select>
+            <small id="info-effacement" class="help">Le premier mode écrase le début et la fin du disque. Le second écrase toute sa surface et prend plus de temps.</small>
+          </div>
+          <div class="field">
+            <label for="apres-effacement">Après l’effacement</label>
+            <select id="apres-effacement" name="apres">
+              <option value="arret">Arrêter l’appareil</option>
+              <option value="demarrage">Redémarrer l’appareil</option>
+            </select>
+          </div>
+          <div class="actions">
+            <button type="submit" class="button button--danger">Vérifier l’effacement</button>
+            <a class="button button--quiet" href="appareil.html#actions" data-current-device>Annuler</a>
+          </div>
+        </form>
+      </div>
+      <dialog aria-labelledby="titre-revue-effacement" data-wipe-dialog>
+        <form class="stack" method="dialog" data-wipe-confirm>
+          <h2 id="titre-revue-effacement">Confirmer l’effacement</h2>
+          <div class="notice notice--error">
+            <p>Les données de <strong data-selected-disk>Atlas NVMe 512 · 476,9 Gio</strong> sur <strong data-current-name>atelier-01</strong> seront détruites.</p>
+          </div>
+          <dl class="key-value">
+            <div><dt>Adresse MAC</dt><dd><code class="identifier" data-current-mac>02:00:00:00:00:01</code></dd></div>
+            <div><dt>Chemin et série</dt><dd data-wipe-serial>/dev/nvme0n1 · AUDIT-NVME-01</dd></div>
+            <div><dt>Mode</dt><dd data-wipe-mode>Début et fin du disque</dd></div>
+            <div><dt>Après</dt><dd data-wipe-after>Arrêter l’appareil</dd></div>
+          </dl>
+          <div class="field">
+            <label for="confirmation">Saisissez EFFACER pour confirmer</label>
+            <input id="confirmation" name="confirmation" pattern="EFFACER" autocomplete="off" required autofocus spellcheck="false">
+          </div>
+          <div class="actions">
+            <button class="button button--confirm" type="submit">Programmer l’effacement</button>
+            <button class="button button--quiet" type="button" data-close-dialog>Annuler</button>
+          </div>
+        </form>
+      </dialog>
+    </main>
+  </div>
+</body>
+</html>

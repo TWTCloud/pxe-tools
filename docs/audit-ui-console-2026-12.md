@@ -3,6 +3,8 @@
 Captures : non versionnées (224 PNG, données fictives uniquement). La méthode du §1 permet de les régénérer ; les noms de fichiers cités en « Preuve » sont ceux de cette série.
 Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).
 
+Le [complément sur la cohérence de la console](audit-ui-coherence-2026-12.md) vérifie de nouveau la fiche et les parcours sur `main` au 19 décembre et donne accès à la maquette.
+
 ## 0. Suivi des constats
 
 État initial au 17/12/2026, complété lors de la vérification des corrections de faible effort.

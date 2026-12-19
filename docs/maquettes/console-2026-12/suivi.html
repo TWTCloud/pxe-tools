@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Suivi de l’installation · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <span aria-current="page">Suivi de l’installation</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html" aria-current="page"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <div class="inline"><h1>Suivi de l’installation</h1><span class="badge badge--wait" data-install-state>En attente</span></div>
+          <p><span data-hostname>atelier-01</span> · Debian 13.7.0 (amd64)</p>
+        </div>
+        <div class="actions"><a class="button" href="appareil.html" data-current-device>Voir la fiche appareil</a></div>
+      </header>
+      <div class="stack stack--loose">
+        <section class="notice notice--wait" data-phase="attente" aria-labelledby="titre-attente">
+          <h2 id="titre-attente">Démarrez l’appareil par le réseau</h2>
+          <p>L’installation est programmée pour <strong data-current-name>atelier-01</strong>. Le premier événement apparaîtra après son démarrage réseau.</p>
+          <div class="actions">
+            <a class="button button--primary" href="suivi.html?phase=encours" data-progress-link data-current-device>Simuler le démarrage réseau</a>
+            <a class="button button--quiet" href="suivi.html?phase=annule" data-progress-link data-current-device>Annuler la programmation</a>
+          </div>
+        </section>
+        <section class="notice" data-phase="encours" aria-labelledby="titre-encours" hidden>
+          <h2 id="titre-encours">Installation de Debian en cours</h2>
+          <p>L’installeur a démarré et prépare le disque cible.</p>
+          <div class="actions">
+            <a class="button button--primary" href="suivi.html?phase=termine" data-progress-link data-current-device>Simuler la fin de l’installation</a>
+            <a class="button button--quiet" href="suivi.html?phase=erreur" data-progress-link data-current-device>Simuler un échec</a>
+          </div>
+        </section>
+        <section class="notice notice--good" data-phase="termine" aria-labelledby="titre-termine" hidden>
+          <h2 id="titre-termine">Debian est installé</h2>
+          <p>L’appareil a démarré sur le disque cible.</p>
+          <div class="actions"><a class="button" href="appareil.html#actions" data-current-device>Revenir aux actions de l’appareil</a></div>
+        </section>
+        <section class="notice notice--error" data-phase="erreur" aria-labelledby="titre-erreur" hidden>
+          <h2 id="titre-erreur">Le téléchargement de l’image a échoué</h2>
+          <p>Vérifiez que l’image est disponible et que l’appareil peut joindre le serveur de démarrage avant de reprogrammer.</p>
+          <div class="actions"><a class="button button--primary" href="installation.html" data-current-device>Reprogrammer l’installation</a></div>
+        </section>
+        <section class="notice" data-phase="annule" aria-labelledby="titre-annulation" hidden>
+          <h2 id="titre-annulation">Programmation annulée</h2>
+          <p>Le prochain démarrage réseau n’exécutera pas cette installation.</p>
+          <div class="actions"><a class="button button--primary" href="installation.html" data-current-device>Programmer une installation</a></div>
+        </section>
+        <div class="split split--main">
+          <section class="panel" aria-labelledby="titre-progression">
+            <h2 id="titre-progression">Étapes</h2>
+            <ol class="steps" data-install-steps>
+              <li data-kind="done"><span class="step-number" aria-hidden="true">✓</span><div><h3>Installation programmée</h3><p class="help" data-step-state>Terminé</p></div></li>
+              <li data-kind="active" aria-current="step"><span class="step-number" aria-hidden="true">2</span><div><h3>Démarrage sur le réseau</h3><p class="help" data-step-state>En attente du démarrage</p></div></li>
+              <li><span class="step-number" aria-hidden="true">3</span><div><h3>Chargement de l’installeur</h3><p class="help" data-step-state>À venir</p></div></li>
+              <li><span class="step-number" aria-hidden="true">4</span><div><h3>Installation du système</h3><p class="help" data-step-state>À venir</p></div></li>
+              <li><span class="step-number" aria-hidden="true">5</span><div><h3>Démarrage sur le disque</h3><p class="help" data-step-state>À venir</p></div></li>
+            </ol>
+          </section>
+          <section class="panel" aria-labelledby="titre-cible-suivi">
+            <h2 id="titre-cible-suivi">Cible programmée</h2>
+            <dl class="key-value">
+              <div><dt>Appareil</dt><dd data-current-name>atelier-01</dd></div>
+              <div><dt>Disque</dt><dd data-selected-disk>Atlas NVMe 512 · 476,9 Gio</dd></div>
+              <div><dt>Modèle</dt><dd>Debian 13 · Standard</dd></div>
+            </dl>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

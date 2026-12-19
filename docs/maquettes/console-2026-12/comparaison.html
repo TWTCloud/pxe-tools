@@ -1,0 +1,101 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fiche avant et après · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <a href="index.html">Inventaire</a>
+        <span aria-hidden="true">/</span>
+        <a href="appareil.html">atelier-01</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Comparaison</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html" aria-current="true"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Fiche appareil, avant et après</h1>
+          <p>Le même appareil fictif, atelier-01, sur <code>main</code> et dans la maquette.</p>
+        </div>
+        <div class="actions"><a class="button button--primary" href="appareil.html">Ouvrir la fiche proposée</a></div>
+      </header>
+      <div class="split comparison">
+        <section class="panel" aria-labelledby="titre-avant">
+          <div class="stack stack--tight">
+            <h2 id="titre-avant">Avant · console actuelle</h2>
+            <p class="help">Ouvrez la capture pour lire le détail dans sa taille originale.</p>
+          </div>
+          <a class="capture-link capture--light" href="avant-fiche-clair.webp" aria-label="Ouvrir la capture de la fiche existante en thème clair">
+            <img src="avant-fiche-clair.webp" alt="Fiche existante d’atelier-01 en thème clair.">
+          </a>
+          <a class="capture-link capture--dark" href="avant-fiche-sombre.webp" aria-label="Ouvrir la capture de la fiche existante en thème sombre">
+            <img src="avant-fiche-sombre.webp" alt="Fiche existante d’atelier-01 en thème sombre.">
+          </a>
+          <details class="reveal">
+            <summary>Voir les opérations et les formulaires</summary>
+            <a class="capture-link capture--light" href="avant-actions-clair.webp" aria-label="Ouvrir la capture des opérations actuelles en thème clair">
+              <img src="avant-actions-clair.webp" alt="Opérations PXE, notes et réglages de démarrage de la fiche actuelle en thème clair.">
+            </a>
+            <a class="capture-link capture--dark" href="avant-actions-sombre.webp" aria-label="Ouvrir la capture des opérations actuelles en thème sombre">
+              <img src="avant-actions-sombre.webp" alt="Opérations PXE, notes et réglages de démarrage de la fiche actuelle en thème sombre.">
+            </a>
+          </details>
+        </section>
+        <section class="panel after" aria-labelledby="titre-apres">
+          <h2 id="titre-apres">Après · fiche proposée</h2>
+          <div class="stack stack--tight">
+            <div class="inline"><h3 class="type-xl">atelier-01</h3><span class="badge">Détecté</span></div>
+            <p class="help inline"><code class="identifier">192.0.2.21</code><span aria-hidden="true">·</span><code class="identifier">02:00:00:00:00:01</code></p>
+          </div>
+          <div class="actions"><a class="button button--primary" href="installation.html">Programmer une installation</a></div>
+          <nav class="device-tabs" aria-label="Rubriques de la fiche proposée">
+            <a href="appareil.html#apercu">Vue d’ensemble</a>
+            <a href="appareil.html#materiel">Matériel</a>
+            <a href="appareil.html#stockage">Stockage</a>
+            <a href="appareil.html#actions">Actions</a>
+          </nav>
+          <section class="panel" aria-labelledby="comparaison-stockage">
+            <div class="panel-header">
+              <h3 id="comparaison-stockage">Atlas NVMe 512 · 476,9 Gio</h3>
+              <span class="badge badge--good">SMART réussi</span>
+            </div>
+            <p class="help"><code class="identifier">/dev/nvme0n1</code> · Série <code class="identifier">AUDIT-NVME-01</code></p>
+            <dl class="key-value">
+              <div><dt>Partitions</dt><dd>3</dd></div>
+            </dl>
+            <p><a href="appareil.html#stockage">Voir le tableau des partitions</a></p>
+          </section>
+          <section class="panel panel--danger" aria-labelledby="comparaison-danger">
+            <h3 id="comparaison-danger">Effacement de disque</h3>
+            <p class="help">Dans l’onglet Actions, l’effacement dispose d’une zone dédiée.</p>
+            <div class="actions"><a class="button button--danger" href="effacement.html">Effacer un disque</a></div>
+          </section>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
