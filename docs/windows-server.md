@@ -6,8 +6,9 @@ installé, par SSH.
 
 ## Sources d'ISO et licences
 
-Dans **Images → Ajouter une image → Windows Server (évaluation)**, choisissez
-la version et la langue. PXE Tools télécharge l'ISO de l'Evaluation Center de
+Dans **Images → Ajouter des images → Windows**, cochez les versions de
+Windows Server, puis cliquez sur **Télécharger la sélection**. Choisissez
+une langue pour les ISO sélectionnées. PXE Tools télécharge l'ISO de l'Evaluation Center de
 Microsoft (environ 8 Go pour 2025, 5 Go pour 2022). Microsoft ne publie pas
 d'empreinte pour ces ISO : PXE Tools calcule l'empreinte SHA-256 et l'affiche à
 la fin de la tâche. Comparez-la, si vous le pouvez, avec celle d'une ISO

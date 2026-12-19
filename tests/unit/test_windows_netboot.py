@@ -278,8 +278,9 @@ class EvaluationImportTest(unittest.TestCase):
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def run_import(self, source, digest='', ready=False):
+    def run_import(self, source, digest='', ready=False, bootable=True):
         published = []
+        verified = []
 
         def download(url, target, hosts, progress=None, *, validate_url=None, final_hosts=None, transfer=None):
             self.assertEqual(final_hosts, NETBOOT.MICROSOFT_FILE_HOSTS)
@@ -290,6 +291,8 @@ class EvaluationImportTest(unittest.TestCase):
             return target
 
         def publish(iso, listing, data, stage, location, *_):
+            if not bootable:
+                return None
             published.append(location)
             return 'Média Windows x64 prêt · WinPE partagé et éditions détectées.'
 
@@ -297,22 +300,34 @@ class EvaluationImportTest(unittest.TestCase):
         with (patch.object(MEDIA, 'directory', side_effect=self.directory),
               patch.object(MEDIA, 'download', side_effect=download),
               patch.object(MEDIA.windows, 'iso_listing', return_value=('-tUdf', UDF_LISTING)),
-              patch.object(MEDIA.windows, 'extract', return_value={'install_image': 'install.wim'}),
+              patch.object(MEDIA.windows, 'extract', return_value={
+                  'install_image': 'install.wim', 'install_sha256': self.digest,
+              }),
               patch.object(MEDIA.windows_netboot, 'prepare', side_effect=publish),
               patch.object(MEDIA.windows_netboot, 'prepare_ipxe'),
               patch.object(MEDIA.windows_netboot, 'ready', return_value=ready)):
-            return MEDIA.prepare(request, self.root, lambda percent: None), published
+            message = MEDIA.prepare(request, self.root, lambda percent: None, record_windows_iso=verified.append)
+        return message, published, verified
 
     def test_evaluation_iso_is_filed_under_the_digest_computed_after_download(self):
-        message, published = self.run_import(EVALUATION_LINKS[0])
+        message, published, verified = self.run_import(EVALUATION_LINKS[0])
         self.assertEqual(published, [self.root / 'media/windows' / self.digest])
+        self.assertEqual(verified, [self.digest])
         self.assertIn(f'SHA-256 calculée par PXE Tools, non publiée par Microsoft : {self.digest}', message)
 
     def test_evaluation_iso_already_prepared_is_not_published_twice(self):
-        message, published = self.run_import(EVALUATION_LINKS[1], ready=True)
+        message, published, verified = self.run_import(EVALUATION_LINKS[1], ready=True)
         self.assertEqual(published, [])
+        self.assertEqual(verified, [self.digest])
         self.assertIn('déjà prêt', message)
         self.assertIn(self.digest, message)
+
+    def test_evaluation_iso_without_winpe_is_not_reported_ready(self):
+        for expected in ('Aucun WinPE', 'déjà en cache'):
+            message, published, verified = self.run_import(EVALUATION_LINKS[0], bootable=False)
+            self.assertEqual(published, [])
+            self.assertEqual(verified, [])
+            self.assertIn(expected, message)
 
     def download_through(self, answers):
         class Response(BytesIO):
@@ -363,8 +378,9 @@ class EvaluationImportTest(unittest.TestCase):
     def test_other_microsoft_links_still_need_the_published_digest(self):
         with self.assertRaisesRegex(MEDIA.MediaError, 'empreinte'):
             self.run_import(WINDOWS11_LINK)
-        message, published = self.run_import(WINDOWS11_LINK, self.digest)
+        message, published, verified = self.run_import(WINDOWS11_LINK, self.digest)
         self.assertEqual(published, [self.root / 'media/windows' / self.digest])
+        self.assertEqual(verified, [self.digest])
         self.assertNotIn('calculée', message)
 
 

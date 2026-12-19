@@ -102,7 +102,25 @@ pub(crate) struct WindowsJob {
     pub(crate) source: WindowsSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) transfer: Option<TransferProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evaluation: Option<ServerEvaluation>,
 }
+
+#[derive(Serialize, Deserialize)]
+struct ServerEvaluation {
+    version: String,
+    language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iso_sha256: Option<String>,
+}
+
+pub(crate) struct ServerEvaluationJob {
+    pub(crate) id: i64,
+    pub(crate) status: String,
+    pub(crate) iso_sha256: Option<String>,
+}
+
+const LEGACY_EVALUATION_REQUEST_LIMIT: usize = 4096;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub(crate) struct TransferProgress {
@@ -203,6 +221,38 @@ pub(crate) fn server_evaluation(version: &str, language: &str) -> Option<&'stati
         .map(|(_, _, link)| *link)
 }
 
+impl ServerEvaluation {
+    fn from_request(request: &Import) -> Option<Self> {
+        if request.kind != "windows-iso" || !request.remote || !request.sha256.is_empty() {
+            return None;
+        }
+        Self::from_link(&request.source)
+    }
+
+    fn from_saved_request(raw: &str) -> Option<Self> {
+        if raw.len() > LEGACY_EVALUATION_REQUEST_LIMIT {
+            return None;
+        }
+        let request: Import = serde_json::from_str(raw).ok()?;
+        if request.kind != "windows-iso" || !request.remote || !request.sha256.is_empty() {
+            return None;
+        }
+        let source = instance_secrets::open(&request.source).ok()?;
+        Self::from_link(std::str::from_utf8(&source).ok()?)
+    }
+
+    fn from_link(source: &str) -> Option<Self> {
+        let (version, language, _) = SERVER_EVALUATIONS
+            .into_iter()
+            .find(|(_, _, link)| *link == source)?;
+        Some(Self {
+            version: version.into(),
+            language: language.into(),
+            iso_sha256: None,
+        })
+    }
+}
+
 impl WindowsJob {
     fn from_request(request: &Import) -> Option<Self> {
         windows_kind(&request.kind).then(|| Self {
@@ -217,7 +267,14 @@ impl WindowsJob {
                 WindowsSource::Server
             },
             transfer: None,
+            evaluation: ServerEvaluation::from_request(request),
         })
+    }
+
+    fn needs_evaluation_identity(&self) -> bool {
+        self.kind == "windows-iso"
+            && self.source == WindowsSource::Evaluation
+            && self.evaluation.is_none()
     }
 
     pub(crate) fn load(db: &Connection, id: i64) -> rusqlite::Result<Option<Self>> {
@@ -544,6 +601,65 @@ pub(crate) fn rhel_job_states(db: &Connection) -> rusqlite::Result<HashMap<Strin
     Ok(states)
 }
 
+pub(crate) fn server_evaluation_jobs(
+    db: &Connection,
+) -> rusqlite::Result<HashMap<(String, String), ServerEvaluationJob>> {
+    let mut statement = db.prepare(
+        "SELECT j.id, j.status, s.value
+         FROM init_jobs j JOIN settings s ON s.key = 'windows_media_job_' || j.id
+         WHERE j.job_type = ?1 AND j.status IN ('pending', 'running', 'failed', 'success')
+         ORDER BY j.status IN ('pending', 'running') DESC, j.id DESC",
+    )?;
+    let mut rows = statement.query([JOB])?;
+    let mut jobs = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        let status: String = row.get(1)?;
+        let display: String = row.get(2)?;
+        let Ok(mut display) = serde_json::from_str::<WindowsJob>(&display) else {
+            continue;
+        };
+        if matches!(status.as_str(), "pending" | "running") && display.needs_evaluation_identity() {
+            // Before catalogue metadata, only the sealed request identified the selected ISO.
+            let raw: Option<String> = db
+                .query_row(
+                    "SELECT value FROM settings WHERE key=?1 AND length(CAST(value AS BLOB))<=?2",
+                    params![request_key(id), LEGACY_EVALUATION_REQUEST_LIMIT as i64],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            display.evaluation = raw
+                .as_deref()
+                .and_then(ServerEvaluation::from_saved_request);
+        }
+        let Some(evaluation) = display.evaluation.filter(|evaluation| {
+            display.kind == "windows-iso"
+                && server_evaluation(&evaluation.version, &evaluation.language).is_some()
+        }) else {
+            continue;
+        };
+        let iso_sha256 = evaluation
+            .iso_sha256
+            .filter(|value| status == "success" && digest(value));
+        let job = jobs
+            .entry((evaluation.version, evaluation.language))
+            .or_insert(ServerEvaluationJob {
+                id,
+                status,
+                iso_sha256: None,
+            });
+        if job.iso_sha256.is_none() {
+            job.iso_sha256 = iso_sha256;
+        }
+    }
+    Ok(jobs)
+}
+
+struct PreparationOutput {
+    summary: String,
+    evaluation: Option<ServerEvaluation>,
+}
+
 pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     if id <= 0 || !database.is_absolute() || !scripts.is_absolute() {
         return Err("Invalid media worker paths".into());
@@ -571,9 +687,16 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
     let request = setting(&tx, &key)?;
     let configured = crate::iso_storage::configured(&tx)?;
     let mut display = if redhat { None } else { WindowsJob::load(&tx, id)? };
-    if let Some(display) = display.as_mut().filter(|display| display.transfer.is_some()) {
-        display.transfer = None;
-        display.store(&tx, id)?;
+    if let Some(display) = display.as_mut() {
+        let recovered = if display.needs_evaluation_identity() {
+            display.evaluation = ServerEvaluation::from_saved_request(&request);
+            display.evaluation.is_some()
+        } else {
+            false
+        };
+        if display.transfer.take().is_some() || recovered {
+            display.store(&tx, id)?;
+        }
     }
     if redhat {
         // Older pending jobs may have no catalogue metadata until the worker claims them.
@@ -615,12 +738,12 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
         ),
         Err(_) => Err("Le répertoire de stockage des ISO est indisponible.".to_owned()),
     };
-    let (state, message) = match result {
-        Ok(summary) => ("success", summary),
-        Err(message) => ("failed", message),
+    let (state, message, evaluation) = match result {
+        Ok(output) => ("success", output.summary, output.evaluation),
+        Err(message) => ("failed", message, None),
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute(
+    let completed = tx.execute(
         "UPDATE init_jobs SET status=?2,message=?3,
          progress_percent=CASE WHEN ?2='failed' THEN progress_percent ELSE 100 END,
          ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,
@@ -629,7 +752,11 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
          WHERE id=?1 AND status='running'",
         params![id, state, message],
     )?;
-    if state == "success" && !redhat {
+    if completed == 1 && state == "success" && !redhat {
+        if let (Some(display), Some(evaluation)) = (display.as_mut(), evaluation) {
+            display.evaluation = Some(evaluation);
+            display.store(&tx, id)?;
+        }
         tx.execute("DELETE FROM settings WHERE key=?1", [&key])?;
     }
     tx.commit()?;
@@ -642,8 +769,8 @@ fn prepare(
     redhat: bool,
     storage: Option<&Path>,
     uploads: &Path,
-    mut progress: impl FnMut(PreparationUpdate<'_>),
-) -> Result<String, String> {
+    progress: impl FnMut(PreparationUpdate<'_>),
+) -> Result<PreparationOutput, String> {
     let invalid = || "Source média indisponible ou non autorisée.".to_owned();
     let mut request: Import = serde_json::from_str(raw).map_err(|_| invalid())?;
     if redhat != request.redhat_token.is_some() {
@@ -689,9 +816,44 @@ fn prepare(
         .take()
         .is_some_and(|mut pipe| pipe.write_all(&encoded).is_ok());
     let reader = BufReader::new(child.stdout.take().expect("piped media output"));
-    let mut summary = None;
+    let output = preparation_output(reader, &request, redhat, progress);
+    let status = child.wait().map_err(|_| failure())?;
+    let summary = output.summary.trim();
+    if !accepted
+        || summary.is_empty()
+        || summary.len() > 512
+        || summary.chars().any(char::is_control)
+    {
+        return Err(failure());
+    }
+    if status.success() {
+        Ok(PreparationOutput {
+            summary: summary.into(),
+            evaluation: output.evaluation,
+        })
+    } else {
+        Err(summary.into())
+    }
+}
+
+fn preparation_output(
+    reader: impl BufRead,
+    request: &Import,
+    redhat: bool,
+    mut progress: impl FnMut(PreparationUpdate<'_>),
+) -> PreparationOutput {
+    let mut summary = String::new();
+    let mut evaluation = ServerEvaluation::from_request(request);
+    let mut prepared_iso = Ok(None);
     for line in reader.lines() {
         let Ok(line) = line else { break };
+        if let Some(value) = line.strip_prefix("windows-iso:") {
+            prepared_iso = match prepared_iso {
+                Ok(None) if evaluation.is_some() && digest(value) => Ok(Some(value.to_owned())),
+                _ => Err(()),
+            };
+            continue;
+        }
         if let Some(transfer) = line.strip_prefix("transfer:") {
             if request.kind == "windows-iso" && request.remote {
                 if let Some(transfer) = TransferProgress::parse(transfer) {
@@ -700,7 +862,10 @@ fn prepare(
             }
             continue;
         }
-        if let Some(pct) = line.strip_prefix("progress:").and_then(|value| value.parse().ok()) {
+        if let Some(pct) = line
+            .strip_prefix("progress:")
+            .and_then(|value| value.parse().ok())
+        {
             let message = match request.kind.as_str() {
                 "proxmox" => proxmox_progress(pct),
                 kind if windows_kind(kind) => windows_progress(kind, pct),
@@ -712,21 +877,14 @@ fn prepare(
                 continue;
             }
         }
-        summary = Some(line);
+        summary = line;
     }
-    let status = child.wait().map_err(|_| failure())?;
-    let summary = summary.as_deref().unwrap_or_default().trim();
-    if !accepted
-        || summary.is_empty()
-        || summary.len() > 512
-        || summary.chars().any(char::is_control)
-    {
-        return Err(failure());
+    if let Some(evaluation) = evaluation.as_mut() {
+        evaluation.iso_sha256 = prepared_iso.ok().flatten();
     }
-    if status.success() {
-        Ok(summary.into())
-    } else {
-        Err(summary.into())
+    PreparationOutput {
+        summary,
+        evaluation,
     }
 }
 
@@ -766,6 +924,67 @@ fn windows_progress(kind: &str, percent: u8) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evaluation_worker_output_associates_only_one_valid_identifier() {
+        let link = server_evaluation("2025", "fr-fr").unwrap();
+        let request = import("windows-iso", link, "");
+        let sha256 = "a".repeat(64);
+        let marker = format!("windows-iso:{sha256}\n");
+        for (identifiers, expected) in [
+            (marker.clone(), Some(sha256.as_str())),
+            (format!("{marker}{marker}"), None),
+            (format!("windows-iso:bad\n{marker}"), None),
+            (String::new(), None),
+        ] {
+            let stdout = format!("progress:98\n{identifiers}Média prêt\n");
+            let output = preparation_output(stdout.as_bytes(), &request, false, |_| {});
+            let evaluation = output.evaluation.unwrap();
+            assert_eq!(output.summary, "Média prêt");
+            assert_eq!(evaluation.version, "2025");
+            assert_eq!(evaluation.language, "fr-fr");
+            assert_eq!(evaluation.iso_sha256.as_deref(), expected);
+        }
+        let arbitrary = import("windows-iso", EVALUATION_LINKS[0], "");
+        let stdout = format!("{marker}Média prêt\n");
+        let output = preparation_output(stdout.as_bytes(), &arbitrary, false, |_| {});
+        assert!(output.evaluation.is_none());
+    }
+
+    #[test]
+    fn evaluation_jobs_keep_active_state_and_ready_digest_per_language() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let sha256 = "b".repeat(64);
+        for (status, language, iso_sha256) in [
+            ("success", "fr-fr", Some(sha256.clone())),
+            ("running", "fr-fr", None),
+            ("failed", "fr-fr", Some("c".repeat(64))),
+            ("failed", "de-de", None),
+        ] {
+            let link = server_evaluation("2025", language).unwrap();
+            let mut display = WindowsJob::from_request(&import("windows-iso", link, "")).unwrap();
+            display.evaluation.as_mut().unwrap().iso_sha256 = iso_sha256;
+            let id = db
+                .query_row(
+                    "INSERT INTO init_jobs(job_type,status) VALUES(?1,?2) RETURNING id",
+                    params![JOB, status],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            display.store(&db, id).unwrap();
+        }
+        let jobs = server_evaluation_jobs(&db).unwrap();
+        assert_eq!(jobs.len(), 2);
+        let french = &jobs[&("2025".into(), "fr-fr".into())];
+        assert_eq!(french.id, 2);
+        assert_eq!(french.status, "running");
+        assert_eq!(french.iso_sha256.as_deref(), Some(sha256.as_str()));
+        let german = &jobs[&("2025".into(), "de-de".into())];
+        assert_eq!(german.status, "failed");
+        assert!(german.iso_sha256.is_none());
+    }
 
     #[test]
     fn rhel_jobs_keep_the_dvd_after_request_removal_and_find_older_jobs() {

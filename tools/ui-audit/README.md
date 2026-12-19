@@ -6,7 +6,7 @@ La [CI visuelle](../../.github/workflows/console-visual-ci.yml) compile la base 
 
 ## Matrice
 
-Le banc produit **498 images par SHA** avec le catalogue RHEL 9, ou **494** avec une base antérieure à ce parcours. Chaque état est capturé à **1440 × 900** et à **390 × 844**, en **clair** et **sombre**, avec une densité de 1 et une locale `fr-FR`. Les états de navigation mobile sont propres à 390 px. Pour les dialogues et menus ouverts, l’image montre la fenêtre visible. L’index `index-captures.json` donne l’identifiant stable, la route, le titre et les dimensions mesurées pour chaque image. Les plages ci-dessous reprennent les préfixes des fichiers générés par [`capture.py`](capture.py).
+Le banc produit **502 images par SHA** avec le catalogue RHEL 9, ou **498** avec une base antérieure à ce parcours. Chaque état est capturé à **1440 × 900** et à **390 × 844**, en **clair** et **sombre**, avec une densité de 1 et une locale `fr-FR`. Les états de navigation mobile sont propres à 390 px. Pour les dialogues et menus ouverts, l’image montre la fenêtre visible. L’index `index-captures.json` donne l’identifiant stable, la route, le titre et les dimensions mesurées pour chaque image. Les plages ci-dessous reprennent les préfixes des fichiers générés par [`capture.py`](capture.py).
 
 | Captures | Pages et états |
 | --- | --- |
@@ -24,7 +24,7 @@ Le banc produit **498 images par SHA** avec le catalogue RHEL 9, ou **494** avec
 | `80`–`83`, `95`–`98` | Confirmations de réinitialisation, notifications, recherche rapide, navigation mobile et apparence du compte. Ajout de compte et de droits OIDC fictifs, création de jeton et écran Linux des mises à jour APT. |
 | `84`–`89` | Ajout refusé, nouvel appareil et premier relevé simulé. Saisie et refus d’installation ou d’effacement, programmation et suivi simulés. |
 | `90`–`93` | Fiche avec installation en cours et historique détaillé des opérations d’installation, d’effacement et de diagnostic. |
-| `99` | Onglets RHEL 9, Windows et Proxmox VE du catalogue. Proxmox VE est capturé avant sa première actualisation, avec la source indisponible sans cache, avec un catalogue actualisé et avec le dernier catalogue vérifié lorsque la source est indisponible. Les médias et les préparations Proxmox VE sont simulés à la fin de chaque série. |
+| `99` | Onglets RHEL 9, Windows et Proxmox VE du catalogue. Le formulaire de langue Windows Server suit la sélection de 2025 et 2022 au clavier. Une base antérieure affiche le formulaire d’évaluation historique. Proxmox VE est capturé avant sa première actualisation, avec la source indisponible sans cache, avec un catalogue actualisé et avec le dernier catalogue vérifié lorsque la source est indisponible. Les médias et les préparations Proxmox VE sont simulés à la fin de chaque série. |
 
 ## Environnement de référence
 
@@ -69,5 +69,7 @@ UI-Scope: /admin/inventaire
 Sans ligne `UI-Scope:`, toute différence échoue. Une route déclarée doit figurer dans au moins un index. Toute capture ajoutée, retirée ou modifiée sur une route hors périmètre fait échouer le contrôle. Une modification du corps de la PR relance le contrôle. Dans la description de la PR, donner la raison des écarts attendus pour chaque route déclarée.
 
 La migration du formulaire de téléchargement RHEL 9 de `/settings/images/rhel` vers `/settings/images/add` déclare les deux routes pour la capture `55-telechargement-rhel`.
+
+La migration du formulaire de langue Windows Server de `/settings/images/media` vers `/settings/images/add` déclare les deux routes pour la capture `99-windows-server-langue`.
 
 Le rapport `report.md` regroupe les écarts par route et relie chaque état modifié à ses PNG avant et après. L’artefact de la CI porte le SHA de la tête et le rapport identifie aussi le SHA de la base. Les références et les résultats restent dans l’artefact de l’exécution.

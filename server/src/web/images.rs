@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 mod rhel;
+mod windows_catalog;
 
 use super::{
     access::{Account, Permission},
@@ -279,6 +280,9 @@ fn media_form(db: &Connection, selected_kind: Option<&str>, source: Option<Windo
 fn windows_media_form(
     db: &Connection, kind: &str, source: Option<WindowsSource>, error: Option<&str>,
 ) -> Result<Reply, ErrorBox> {
+    if kind == "windows-iso" && source == Some(WindowsSource::Evaluation) {
+        return Ok(redirect(StatusCode::SEE_OTHER, windows_catalog::PANEL));
+    }
     let (title, accept) = match kind {
         "windows-iso" => ("Ajouter une ISO Windows", ".iso"),
         "windows-wim" => ("Importer un fichier install.wim", ".wim"),
@@ -296,14 +300,44 @@ fn windows_media_form(
 <h2 id="windows-source-title">Source de l’ISO</h2>
 <nav class="windows-source-options" aria-label="Source de l’ISO">"#);
         for (choice, label, detail) in [
-            (WindowsSource::Microsoft, "Télécharger depuis Microsoft", "Le serveur PXE télécharge l’ISO."),
-            (WindowsSource::Evaluation, "Windows Server (évaluation)", "Choisissez la version et la langue, sans lien à copier."),
-            (WindowsSource::Computer, "Importer depuis cet ordinateur", "Envoyez une ISO que vous avez déjà téléchargée."),
-            (WindowsSource::Server, "Utiliser un fichier sur le serveur", "L’ISO est déjà dans le dossier d’import."),
+            (
+                WindowsSource::Microsoft,
+                "Télécharger depuis Microsoft",
+                "Le serveur PXE télécharge l’ISO.",
+            ),
+            (
+                WindowsSource::Evaluation,
+                "Windows Server (évaluation)",
+                "Choisissez les versions dans le catalogue.",
+            ),
+            (
+                WindowsSource::Computer,
+                "Importer depuis cet ordinateur",
+                "Envoyez une ISO que vous avez déjà téléchargée.",
+            ),
+            (
+                WindowsSource::Server,
+                "Utiliser un fichier sur le serveur",
+                "L’ISO est déjà dans le dossier d’import.",
+            ),
         ] {
-            let code = choice.code();
-            let current = if source == Some(choice) { r#" aria-current="true""# } else { "" };
-            write!(html, r#"<a href="{ROUTE}/media?kind=windows-iso&amp;source={code}"{current}><strong>{label}</strong><span>{detail}</span></a>"#)?;
+            let href = if choice == WindowsSource::Evaluation {
+                windows_catalog::PANEL.to_owned()
+            } else {
+                format!(
+                    "{ROUTE}/media?kind=windows-iso&amp;source={}",
+                    choice.code()
+                )
+            };
+            let current = if source == Some(choice) {
+                r#" aria-current="true""#
+            } else {
+                ""
+            };
+            write!(
+                html,
+                r#"<a href="{href}"{current}><strong>{label}</strong><span>{detail}</span></a>"#
+            )?;
         }
         html.push_str("</nav>");
     }
@@ -330,27 +364,6 @@ fn windows_media_form(
 <div class="form-actions"><button type="submit" disabled>Envoyer et préparer</button></div>
 <noscript><p>L’envoi depuis cet ordinateur nécessite JavaScript.</p></noscript>
 </form></section>"#, super::media_upload::ROUTE)?;
-    } else if source == Some(WindowsSource::Evaluation) {
-        write!(html, r#"<section class="windows-source-form" aria-labelledby="windows-form-title">
-<h2 id="windows-form-title">Windows Server (évaluation)</h2><form class="form-stack" method="post" action="{ROUTE}/media?kind=windows-iso&amp;source=evaluation">
-<input type="hidden" name="kind" value="windows-iso">"#)?;
-        if let Some(error) = error {
-            html.push_str(r#"<p class="wizard-error" role="alert">"#);
-            escape(&mut html, error);
-            html.push_str("</p>");
-        }
-        html.push_str(r#"<div class="field"><label for="evaluation-version">Version</label>
-<select id="evaluation-version" name="version" required><option value="2025" selected>Windows Server 2025</option><option value="2022">Windows Server 2022</option></select></div>
-<div class="field"><label for="evaluation-language">Langue</label>
-<select id="evaluation-language" name="language" required aria-describedby="evaluation-help">"#);
-        for (code, label) in media::SERVER_EVALUATION_LANGUAGES {
-            let selected = if code == "fr-fr" { " selected" } else { "" };
-            write!(html, r#"<option value="{code}"{selected}>{label}</option>"#)?;
-        }
-        html.push_str(r#"</select>
-<small id="evaluation-help">PXE Tools télécharge l’ISO officielle de l’Evaluation Center (environ 8&nbsp;Go pour 2025, 5&nbsp;Go pour 2022). Microsoft ne publie pas d’empreinte&nbsp;: PXE Tools calcule son empreinte SHA-256 et l’affiche à la fin de la tâche. Les éditions Standard et Datacenter sont proposées en Server Core et avec Expérience de bureau.</small></div>
-<p class="record-meta" id="evaluation-licence">Version d’évaluation de 180&nbsp;jours, hors production&nbsp;: activez-la en ligne dans les 10&nbsp;jours, sinon elle s’arrête. Pour la production, importez votre propre ISO depuis cet ordinateur ou depuis le serveur.</p>
-<div class="form-actions"><button aria-describedby="evaluation-licence">Télécharger et préparer</button></div></form></section>"#);
     } else if let Some(mode) = source {
         let server_file = mode == WindowsSource::Server;
         let (heading, label, placeholder, action, field_type) = if server_file {
@@ -377,7 +390,7 @@ aria-describedby="windows-source-help" autocomplete="off" spellcheck="false" req
             html.push_str(r#"<small id="windows-source-help">Sur la page Microsoft de <a href="https://www.microsoft.com/fr-fr/software-download/windows11" target="_blank" rel="noopener noreferrer" aria-label="Windows 11 (nouvel onglet)">Windows 11</a>
 ou de <a href="https://www.microsoft.com/fr-fr/software-download/windows10" target="_blank" rel="noopener noreferrer" aria-label="Windows 10 (nouvel onglet)">Windows 10</a>,
 choisissez la langue puis copiez le lien du bouton x64. Ce lien est valable 24&nbsp;heures&nbsp;; s’il a expiré, générez-en un nouveau.
-Pour une version d’évaluation de Windows Server, choisissez la source <a href="/settings/images/media?kind=windows-iso&amp;source=evaluation">Windows Server (évaluation)</a>.</small>"#);
+Pour une ISO d’évaluation de Windows Server, choisissez les versions dans le <a href="/settings/images/add#catalog-panel-windows">catalogue Windows</a>.</small>"#);
         }
         let (hint, required) = if server_file { ("Saisissez l’empreinte SHA-256 du fichier placé sur le serveur.", " required") } else {
             ("Copiez l’empreinte publiée par Microsoft pour la langue et la version de votre ISO. Pour un lien Evaluation Center, laissez vide : PXE Tools la calcule après le téléchargement.", "")
@@ -405,12 +418,7 @@ fn queue_media(
     db: &Connection, path: &Path, expected_kind: Option<&str>, selected: Option<WindowsSource>, form: &[u8],
 ) -> Result<Reply, ErrorBox> {
     if expected_kind == Some("windows-iso") && selected == Some(WindowsSource::Evaluation) {
-        return match server_evaluation_request(form) {
-            Some(request) => enqueue_media(path, request),
-            None => windows_media_form(
-                db, "windows-iso", selected, Some("Choisissez une version et une langue de la liste."),
-            ),
-        };
+        return windows_catalog::queue(path, form);
     }
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
@@ -458,33 +466,6 @@ fn queue_media(
         ));
     }
     enqueue_media(path, request)
-}
-
-fn server_evaluation_request(form: &[u8]) -> Option<media::Import> {
-    let (mut kind, mut version, mut language) = (None, None, None);
-    for (name, value) in form_urlencoded::parse(form) {
-        let field = match name.as_ref() {
-            "kind" => &mut kind,
-            "version" => &mut version,
-            "language" => &mut language,
-            _ => return None,
-        };
-        if field.replace(value).is_some() {
-            return None;
-        }
-    }
-    let link = media::server_evaluation(&version?, &language?).filter(|_| kind.as_deref() == Some("windows-iso"))?;
-    let request = media::Import {
-        kind: "windows-iso".into(),
-        source: link.into(),
-        sha256: String::new(),
-        profile: String::new(),
-        remote: true,
-        uploaded: false,
-        redhat_token: None,
-        proxmox_version: None,
-    };
-    request.valid().then_some(request)
 }
 
 fn windows_source_error(mode: WindowsSource, request: &media::Import) -> Option<&'static str> {
@@ -880,6 +861,7 @@ fn queue_form(
     let mut images = Vec::new();
     let mut proxmox_choices = BTreeSet::new();
     let mut rhel_choices = BTreeSet::new();
+    let mut windows_choices = BTreeSet::new();
     let mut choice_count = 0;
     let mut refresh = false;
     let mut rows = Vec::new();
@@ -891,6 +873,8 @@ fn queue_form(
                     proxmox_choices.insert(choice.to_owned());
                 } else if let Some(choice) = value.strip_prefix("rhel9:") {
                     rhel_choices.insert(choice.to_owned());
+                } else if let Some(version) = value.strip_prefix("windows-evaluation:") {
+                    windows_choices.insert(version.to_owned());
                 } else {
                     match value.parse::<i64>() {
                         Ok(id) if id > 0 => images.push(id),
@@ -913,16 +897,28 @@ fn queue_form(
             }
         }
     }
-    if !rhel_choices.is_empty() {
+    if !rhel_choices.is_empty() || !windows_choices.is_empty() {
         if refresh || !rows.is_empty() || !removals.is_empty() || confirm_remove {
             return Ok(Some(invalid()));
         }
-        if !images.is_empty() || !proxmox_choices.is_empty() {
+        if !rhel_choices.is_empty() && !windows_choices.is_empty() {
             return Ok(Some(catalog_rejection(
-                "Sélectionnez les DVD RHEL séparément. Ils nécessitent un jeton Red Hat ou le choix d’un fichier à importer.",
+                "Sélectionnez les DVD RHEL et les ISO d’évaluation de Windows Server séparément. Chaque sélection demande des renseignements différents.",
             )));
         }
-        return rhel::review(db, &rhel_choices).map(Some);
+        if !images.is_empty() || !proxmox_choices.is_empty() {
+            let message = if rhel_choices.is_empty() {
+                "Sélectionnez Windows Server séparément pour choisir une langue commune aux ISO d’évaluation."
+            } else {
+                "Sélectionnez les DVD RHEL séparément. Ils nécessitent un jeton Red Hat ou le choix d’un fichier à importer."
+            };
+            return Ok(Some(catalog_rejection(message)));
+        }
+        return if rhel_choices.is_empty() {
+            windows_catalog::review(&windows_choices).map(Some)
+        } else {
+            rhel::review(db, &rhel_choices).map(Some)
+        };
     }
     if !proxmox_choices.is_empty()
         && (refresh || !rows.is_empty() || !removals.is_empty() || confirm_remove)
@@ -1909,14 +1905,10 @@ fn catalog(
     ))?;
     let mut available = false;
     for (code, title) in tabs {
-        if code == "windows" {
-            catalog_windows_import(&mut html, account)?;
-            continue;
-        }
-        let title = if code == "rhel9" {
-            "Red Hat Enterprise Linux"
-        } else {
-            title
+        let title = match code {
+            "rhel9" => "Red Hat Enterprise Linux",
+            "windows" => "Windows Server",
+            _ => title,
         };
         write!(
             html,
@@ -1935,12 +1927,32 @@ fn catalog(
                 )?
             }
             "rhel9" => rhel::series(db)?,
+            "windows" => {
+                write!(
+                    html,
+                    r#"<div class="catalog-source">
+<p class="record-meta" id="windows-catalogue-langue">Choisissez une langue commune aux ISO d’évaluation après la sélection des versions.</p>
+<p class="record-meta">Windows 10 et 11 s’ajoutent depuis un fichier ou un lien direct Microsoft."#
+                )?;
+                if can_edit {
+                    write!(
+                        html,
+                        r#" <a href="{ROUTE}/media?kind=windows-iso">Importer une ISO Windows</a>"#
+                    )?;
+                }
+                html.push_str("</p></div>");
+                windows_catalog::series(db, &iso_storage::http_root())?
+            }
             _ => distribution_catalog_series(db, &mut query, code)?,
         };
         available |= CatalogTable {
             code,
             title,
-            description_id: (code == "proxmox").then_some("proxmox-requirements"),
+            description_id: match code {
+                "proxmox" => Some("proxmox-requirements"),
+                "windows" => Some("windows-catalogue-langue"),
+                _ => None,
+            },
             series: &series,
             can_edit,
         }
@@ -1950,6 +1962,13 @@ fn catalog(
                 html,
                 r#"<p class="record-meta"><a href="{ROUTE}/media?kind=rhel9">Importer un DVD RHEL 9 hors catalogue</a></p>"#
             )?;
+        }
+        if code == "windows"
+            && can_edit
+            && account.allows(Permission::PresetsEdit)
+            && !super::winpe::image_library(&iso_storage::http_root()).is_empty()
+        {
+            html.push_str(r#"<p class="record-meta"><a href="/presets/new/windows">Créer un modèle Windows</a></p>"#);
         }
         html.push_str("</section>");
     }
@@ -1963,28 +1982,6 @@ fn catalog(
     }
     html.push_str("</section>");
     Ok(html)
-}
-
-fn catalog_windows_import(html: &mut String, account: &Account) -> Result<(), ErrorBox> {
-    html.push_str(r#"<section id="catalog-panel-windows" class="catalog-panel catalog-media-panel" aria-labelledby="catalog-heading-windows">
-<div class="panel catalog-media-body"><h3 id="catalog-heading-windows">Windows</h3>
-<p class="record-meta">Importez une ISO de Windows 10, 11 ou Windows Server 2025 et 2022 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média.</p>"#);
-    if account.allows(Permission::ImagesEdit) {
-        write!(
-            html,
-            r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Ajouter une ISO Windows</a>
-<a class="button button--quiet" href="{ROUTE}">Voir les images sur le serveur</a>{}</div>"#,
-            if account.allows(Permission::PresetsEdit)
-                && !super::winpe::image_library(&iso_storage::http_root()).is_empty()
-            {
-                r#"<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a>"#
-            } else {
-                ""
-            },
-        )?;
-    }
-    html.push_str("</div></section>");
-    Ok(())
 }
 
 pub(super) fn catalog_channel(channel: &str) -> Option<(&'static str, &'static str)> {
@@ -2408,44 +2405,26 @@ mod tests {
         &html[start..start + html[start..].find('>').unwrap()]
     }
 
-    #[tokio::test]
-    async fn server_evaluation_source_offers_version_and_language_without_a_link() {
-        let html = form_html(WindowsSource::Evaluation).await;
-        assert!(html.contains(r#"action="/settings/images/media?kind=windows-iso&amp;source=evaluation""#));
-        assert!(html.contains(r#"<option value="2025" selected>Windows Server 2025</option><option value="2022">Windows Server 2022</option>"#));
-        assert!(html.contains(r#"<option value="fr-fr" selected>Français</option>"#));
-        assert_eq!(html.matches(r#"<option value="#).count(), 2 + media::SERVER_EVALUATION_LANGUAGES.len());
-        for text in ["180&nbsp;jours", "hors production", "10&nbsp;jours", "importez votre propre ISO", "calcule son empreinte"] {
-            assert!(html.contains(text), "{text}");
-        }
-        assert!(!html.contains(r#"name="source""#) && !html.contains(r#"name="sha256""#));
+    #[test]
+    fn legacy_windows_evaluation_page_redirects_to_the_catalogue() {
+        let db = testing::database();
+        let reply =
+            windows_media_form(&db, "windows-iso", Some(WindowsSource::Evaluation), None).unwrap();
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            reply.headers()[hyper::header::LOCATION],
+            windows_catalog::PANEL
+        );
     }
 
     #[tokio::test]
     async fn pasted_links_keep_a_digest_and_point_to_the_server_evaluation_source() {
         let html = form_html(WindowsSource::Microsoft).await;
         assert!(html.contains("Lien direct de l’ISO Windows x64"));
-        assert!(html.contains(r#"href="/settings/images/media?kind=windows-iso&amp;source=evaluation""#));
+        assert!(html.contains(r#"href="/settings/images/add#catalog-panel-windows""#));
         assert!(!input(&html, "windows-sha").contains("required"));
         assert!(input(&html, "windows-sha").contains("windows-sha-help"));
         assert!(input(&form_html(WindowsSource::Server).await, "windows-sha").contains("required"));
-    }
-
-    #[test]
-    fn server_evaluation_form_maps_to_the_catalogue_link() {
-        let request = server_evaluation_request(b"kind=windows-iso&version=2022&language=de-de").unwrap();
-        assert_eq!(request.source, media::server_evaluation("2022", "de-de").unwrap());
-        assert!(request.remote && request.sha256.is_empty() && request.kind == "windows-iso" && request.valid());
-        for form in [
-            &b"kind=windows-iso&version=2019&language=fr-fr"[..],
-            b"kind=windows-iso&version=2025&language=pt-br",
-            b"kind=windows-iso&version=2025",
-            b"kind=windows-iso&version=2025&language=fr-fr&language=de-de",
-            b"kind=windows-iso&version=2025&language=fr-fr&source=https://example.invalid/x.iso",
-            b"kind=windows-wim&version=2025&language=fr-fr",
-        ] {
-            assert!(server_evaluation_request(form).is_none(), "{}", String::from_utf8_lossy(form));
-        }
     }
 
     #[test]
