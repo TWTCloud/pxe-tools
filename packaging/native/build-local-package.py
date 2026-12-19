@@ -21,7 +21,7 @@ if _inventory_spec is None or _inventory_spec.loader is None:
     raise RuntimeError('Package source inventory unavailable')
 source_inventory = importlib.util.module_from_spec(_inventory_spec)
 _inventory_spec.loader.exec_module(source_inventory)
-_runtime_spec = importlib.util.spec_from_file_location('pxe_rust_runtime', ROOT/'rust/packaging/stage-runtime.py')
+_runtime_spec = importlib.util.spec_from_file_location('pxe_rust_runtime', ROOT/'server/packaging/stage-runtime.py')
 if _runtime_spec is None or _runtime_spec.loader is None:
     raise RuntimeError('Rust runtime staging unavailable')
 rust_runtime = importlib.util.module_from_spec(_runtime_spec)
@@ -357,9 +357,9 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             if rust_guided and unit.name in ('pxe-tools-php.service', 'pxe-tools-nginx.service'):
                 continue
             shutil.copy2(checked(unit), units/unit.name)
-        rust_assets = ROOT/'rust/packaging'
+        rust_assets = ROOT/'server/packaging'
         if rust_binary is not None:
-            binary = root/'usr/lib/pxe-tools/pxe-tools-rust'
+            binary = root/'usr/lib/pxe-tools/pxe-tools-server'
             shutil.copyfile(rust_binary, binary)
             binary.chmod(0o755)
         if rust_guided:
@@ -370,7 +370,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             command.parent.mkdir(parents=True)
             shutil.copyfile(checked(ROOT/'packaging/native/pxe-tools.py'), command)
             command.chmod(0o755)
-            launcher = root/'usr/lib/pxe-tools/start-rust-guided.sh'
+            launcher = root/'usr/lib/pxe-tools/start-guided.sh'
             shutil.copyfile(checked(rust_assets/'start-guided.sh'), launcher)
             launcher.chmod(0o755)
             configure_guided_units(units)
@@ -382,11 +382,11 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             php_routes = checked(ROOT/'docker/pxe-tools/nginx/pxe-php.conf').read_text()
             (templates/'pxe-routes.conf').write_text(native_php_routes(php_routes))
         if rust_binary is not None and not rust_guided:
-            shutil.copy2(checked(rust_assets/'pxe-tools-rust-monitor.service'), units)
+            shutil.copy2(checked(rust_assets/'pxe-tools-monitor.service'), units)
             drop_in = units/'pxe-tools-pxe-http.service.d'
             drop_in.mkdir()
-            shutil.copy2(checked(rust_assets/'rust-monitor.conf'), drop_in/'50-rust-monitor.conf')
-            routing = templates/'rust-monitor.d'
+            shutil.copy2(checked(rust_assets/'50-monitor.conf'), drop_in/'50-monitor.conf')
+            routing = templates/'monitor.d'
             routing.mkdir()
             (routing/'monitor.conf').write_text(native_php_routes(checked(rust_assets/'monitor.conf').read_text()))
         if not rust_guided:
@@ -441,7 +441,6 @@ if __name__ == '__main__':
     parser.add_argument('--architecture', choices=GRUB_DEPENDENCIES, default='amd64')
     parser.add_argument('--rust-binary', type=Path, required=True, help='path to the native Rust binary')
     parser.add_argument('--windows-helper', type=Path, help='compiled Windows x64 WinPE helper')
-    parser.add_argument('--rust-guided', action='store_true', help=argparse.SUPPRESS)
     args=parser.parse_args()
     build(args.destination, args.version, architecture=args.architecture, rust_binary=args.rust_binary,
           rust_guided=True, windows_helper=args.windows_helper)

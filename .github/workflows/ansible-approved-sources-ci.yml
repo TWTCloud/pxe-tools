@@ -27,8 +27,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git show --no-patch --format='Commit testé %H, parent %P' HEAD
           rustup toolchain install 1.96.0 --profile minimal
-          cargo +1.96.0 build --manifest-path rust/Cargo.toml --locked --bin pxe-tools-rust
-          sha256sum rust/target/debug/pxe-tools-rust
+          cargo +1.96.0 build --manifest-path server/Cargo.toml --locked --bin pxe-tools-server
+          sha256sum server/target/debug/pxe-tools-server
       - name: Build the existing Debian 13 test image
         run: docker build --tag pxe-tools-application-test:local tests/ci
       - name: Run real Ansible with a disposable local inventory
@@ -45,5 +45,5 @@ jobs:
                 --home-dir /var/lib/pxe-tools-ansible/home pxe-tools-ansible
               install -d -m 0755 /var/lib/pxe-tools-ansible
               install -d -m 0700 -o pxe-tools-ansible -g pxe-tools-ansible /var/lib/pxe-tools-ansible/home
-              python3 -B tests/integration/test_approved_ansible_provision.py /source/rust/target/debug/pxe-tools-rust
+              python3 -B tests/integration/test_approved_ansible_provision.py /source/server/target/debug/pxe-tools-server
             '

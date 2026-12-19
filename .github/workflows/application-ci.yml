@@ -103,7 +103,7 @@ jobs:
       - name: Run the Rust unit tests
         run: |
           rustup toolchain install 1.96.0 --profile minimal
-          cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml
+          cargo +1.96.0 test --locked --manifest-path server/Cargo.toml
 
   oidc-keycloak:
     name: OIDC sign-in with Keycloak
@@ -120,7 +120,7 @@ jobs:
       - name: Build the console
         run: |
           rustup toolchain install 1.96.0 --profile minimal
-          cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml
+          cargo +1.96.0 build --locked --manifest-path server/Cargo.toml
       # Keycloak listens on 127.0.0.1 only; the test generates every secret for the run.
       - name: Sign in through a disposable Keycloak
-        run: python3 tests/integration/test_oidc_keycloak.py --binary rust/target/debug/pxe-tools-rust
+        run: python3 tests/integration/test_oidc_keycloak.py --binary server/target/debug/pxe-tools-server

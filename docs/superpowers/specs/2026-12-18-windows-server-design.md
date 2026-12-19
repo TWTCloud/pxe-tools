@@ -10,13 +10,13 @@ provisionnée par Ansible, comme une cible Linux.
 
 ## Ce qui existe
 
-- **Import d'ISO** (`rust/src/web/images.rs`, `docker/worker/scripts/windows-netboot.py`).
+- **Import d'ISO** (`server/src/web/images.rs`, `docker/worker/scripts/windows-netboot.py`).
   Le worker lit les éditions de `install.wim` avec `wimlib-imagex` (index,
   `EDITIONID`, `DISPLAYNAME`), extrait `boot.wim` et publie `media.json`.
   Une ISO Windows Server s'importe déjà par fichier local ou fichier serveur.
   Le lien « Microsoft » n'accepte que `software*.download.prss.microsoft.com/dbazure/<fichier>.iso`
   (`media.rs::allowed_url`, `windows-netboot.py::microsoft_iso_path`) et exige une empreinte SHA-256.
-- **Installation** (`rust/src/web/winpe.rs`, `winpe/stock.rs`, `tools/windows-pxe/start.cmd`).
+- **Installation** (`server/src/web/winpe.rs`, `winpe/stock.rs`, `tools/windows-pxe/start.cmd`).
   wimboot démarre le WinPE de l'ISO. `start.cmd` vérifie le disque par numéro de série
   (64 Go minimum), partitionne en GPT, applique l'index choisi avec `dism /Apply-Image`,
   dépose `Unattend.xml` dans `Panther`, lance `bcdboot`, signale `installed`, redémarre.
@@ -33,7 +33,7 @@ provisionnée par Ansible, comme une cible Linux.
   dépôt Git de l'opérateur ; `ANSIBLE_HOST_KEY_CHECKING=True` est imposé. Les modèles
   `netboot` (dont Windows) ne peuvent pas porter de rôle Ansible.
 - **Limites** : une seule cible Windows à la fois (`winpe_model_target`), UEFI amd64,
-  disque identifié par numéro de série. `test_rust_windows_editions.py` n'est lancé par
+  disque identifié par numéro de série. `test_server_windows_editions.py` n'est lancé par
   aucun workflow.
 
 ## Versions visées
@@ -192,7 +192,7 @@ Une page `docs/windows-server.md` : sources d'ISO et licences, prérequis résea
 - Python : éditions Server avec suffixe Core (`test_windows_netboot.py`), chemins Microsoft
   par saut, commande Ansible Windows (`test_approved_ansible_provision.py`, faux
   `ansible-playbook`).
-- `test_rust_windows_editions.py` étendu à un média Server fictif ; lancé en local, il
+- `test_server_windows_editions.py` étendu à un média Server fictif ; lancé en local, il
   n'est branché sur aucun workflow aujourd'hui.
 
 **Essai réel sur le réseau de William** (décrit dans chaque PR)

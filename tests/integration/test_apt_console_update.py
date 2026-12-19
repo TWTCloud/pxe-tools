@@ -232,7 +232,7 @@ def welcome_install(current):
     assert page('/init/welcome')[0] == 200
     offer = wait_welcome(b'data-startup-install')
     assert target.encode() in offer and b'action="/init/update-install"' in offer
-    setup_code = Path('/run/pxe-tools-rust-guided/setup-code').read_text().strip()
+    setup_code = Path('/run/pxe-tools-guided/setup-code').read_text().strip()
     apply = '/init/update-install'
     valid = {'version': target, 'code': setup_code}
     assert page(apply)[0] == 405

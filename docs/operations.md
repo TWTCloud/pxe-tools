@@ -10,7 +10,7 @@ le [module Ansible natif](../modules/ansible/NATIVE.md) reste facultatif.
 les IPv4 privées actives du serveur. Depuis un autre poste du réseau,
 ouvrez `https://<IPv4-du-serveur>/admin/`. Sur le serveur, `sudo pxe-tools setup`
 affiche le lien HTTPS et le code tant que l’assistant le demande. Avec la
-bêta 14, lisez le code avec `sudo cat /run/pxe-tools-rust-guided/setup-code`.
+bêta 14, lisez le code avec `sudo cat /run/pxe-tools-guided/setup-code`.
 Le proxy DHCP s’active après votre confirmation de la configuration
 réseau dans l’assistant.
 

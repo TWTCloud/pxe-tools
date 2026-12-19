@@ -8,12 +8,12 @@ L’assistant livré est celui de la console **Rust** (`--serve-guided`), depuis
 
 | Rôle | Fichier |
 | --- | --- |
-| Gabarit, stepper, accueil, code, réinitialisation, page d’erreur | `rust/src/web/ui.rs` (`wizard_document`, `wizard_welcome`, `wizard_with_setup_code`, `wizard_error`) |
-| Routage des étapes avant connexion, compte | `rust/src/web/setup.rs` |
-| Réseau, validation, application | `rust/src/web/onboarding.rs` (`network_form`, `done_page`) |
-| Options (stockage des ISO, Ansible, Git) | `rust/src/web/onboarding/options.rs` |
-| Styles | `rust/src/web/ui/style.css`, section `.wizard` (≈ l. 1946-2115) et `:is(.console, .wizard)` |
-| Page de connexion | `rust/src/web/ui.rs`, classes `.auth-layout` |
+| Gabarit, stepper, accueil, code, réinitialisation, page d’erreur | `server/src/web/ui.rs` (`wizard_document`, `wizard_welcome`, `wizard_with_setup_code`, `wizard_error`) |
+| Routage des étapes avant connexion, compte | `server/src/web/setup.rs` |
+| Réseau, validation, application | `server/src/web/onboarding.rs` (`network_form`, `done_page`) |
+| Options (stockage des ISO, Ansible, Git) | `server/src/web/onboarding/options.rs` |
+| Styles | `server/src/web/ui/style.css`, section `.wizard` (≈ l. 1946-2115) et `:is(.console, .wizard)` |
+| Page de connexion | `server/src/web/ui.rs`, classes `.auth-layout` |
 
 Parcours actuel : Accueil → Code → Compte → **connexion obligatoire** → Réseau → Options → Validation → Inventaire vide.
 
@@ -79,11 +79,11 @@ Captures faites le 13/12 sur une instance locale jetable (1440 px, 390 px, thèm
 - **HTML produit en Rust** (`format!`, `push_str`) : échapper toute valeur avec `escape`. Pas de moteur de gabarits, pas de framework JS. Le JavaScript de page passe par `PageScript` (`NETWORK_SCRIPT`, `OPTIONS_SCRIPT`, `CONFIRMATION_SCRIPT`, `SETUP_SCRIPT`).
 - **Le parcours doit fonctionner sans JavaScript** (formulaires `POST`, redirections 303), comme aujourd’hui.
 - **Sécurité inchangée** : code de configuration et jeton de 15 minutes, contrôle d’origine, `409` sur double création de compte, garde-fous réseau. Toute modification de la session après création du compte passe par une revue `security-auditor`.
-- **Ancrages testés** : avant de renommer une classe, un `id` ou un texte, chercher dans `tests/integration/` (`test_rust_initial_setup.py`, `test_rust_windows_editions.py`, `test_wizard_database_support.py`). Exemples : `name="code"`, `data-reset-progress`, `id="wizard-git-private"`, `class="wizard-main"`, « Réinitialisation interrompue ». Mettre à jour le test dans le même commit si l’ancrage doit changer.
+- **Ancrages testés** : avant de renommer une classe, un `id` ou un texte, chercher dans `tests/integration/` (`test_server_initial_setup.py`, `test_server_windows_editions.py`, `test_wizard_database_support.py`). Exemples : `name="code"`, `data-reset-progress`, `id="wizard-git-private"`, `class="wizard-main"`, « Réinitialisation interrompue ». Mettre à jour le test dans le même commit si l’ancrage doit changer.
 - **Jetons existants seulement** : `--space-*`, `--radius`, couleurs de `:root` et du thème sombre. Vérifier chaque écran en clair et en sombre, à 390 px et 1440 px.
 - **Accessibilité** : un seul `h1` par page, `aria-current="step"`, erreurs reliées par `aria-describedby`, focus visible, cibles de 44 px, `prefers-reduced-motion` respecté.
 - **Terminologie** : « Inventaire », « appareils », « Images PXE », comme dans la console.
-- **Vérification** : `cargo test` et `cargo clippy` dans `rust/`, puis le banc `tests/integration/test_rust_initial_setup.py` (Linux, root, `PXE_DISPOSABLE_SETUP_TEST=1`, à lancer sur un poste Linux de test). Joindre des captures avant/après à chaque PR.
+- **Vérification** : `cargo test` et `cargo clippy` dans `server/`, puis le banc `tests/integration/test_server_initial_setup.py` (Linux, root, `PXE_DISPOSABLE_SETUP_TEST=1`, à lancer sur un poste Linux de test). Joindre des captures avant/après à chaque PR.
 
 ## Découpage proposé
 
@@ -92,7 +92,7 @@ Les lots 1 et 2 touchent tous deux `ui.rs` et `style.css` : ils sont séquentiel
 0. **Contexte de conception** — Générer `DESIGN.md` à partir des jetons et composants de la console (`/impeccable document`) et `PRODUCT.md` (`/impeccable init`). Sans eux, chaque agent réinvente une direction.
 1. **Gabarit et stepper** (`ui.rs` : `wizard_document`, `wizard_error`, `wizard_welcome` ; `style.css` section `.wizard`) — colonne d’étapes alignée sur la console, états fait / en cours / à venir, barre d’actions, titres à la taille de la Vue d’ensemble, accueil utile ou fusionné. `/impeccable layout`, puis `/impeccable typeset`.
 2. **Contenu des étapes** (`setup.rs`, `onboarding.rs`, `onboarding/options.rs`) — erreurs en ligne qui gardent la saisie, cartes de mode réseau et schéma, options allégées, « Retour » et liens « Modifier ». `/impeccable clarify`, `/impeccable harden`.
-3. **Continuité après le compte** (`setup.rs`, sessions) — ouvrir la session à la création du compte et rediriger vers `/init/network`. Adapter `test_rust_initial_setup.py`, qui attend aujourd’hui un `401` sur `/admin/inventaire` juste après la création. Revue sécurité obligatoire.
+3. **Continuité après le compte** (`setup.rs`, sessions) — ouvrir la session à la création du compte et rediriger vers `/init/network`. Adapter `test_server_initial_setup.py`, qui attend aujourd’hui un `401` sur `/admin/inventaire` juste après la création. Revue sécurité obligatoire.
 4. **Premiers pas** (`overview.rs`, `onboarding.rs` redirection finale) — bloc d’activation sur la Vue d’ensemble, piloté par l’état réel (images, PXE actif, premier appareil vu). `/impeccable onboard`.
 5. **Finition** — `/impeccable polish` sur l’ensemble, puis `/impeccable critique` pour comparer au score de 21/40.
 

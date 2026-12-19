@@ -69,7 +69,7 @@ docker compose -f compose/docker-compose.yml up -d
 Une fois le conteneur initialisé, lisez son code de configuration.
 
 ```sh
-docker compose -f compose/docker-compose.yml exec pxe-tools cat /run/pxe-tools-rust-guided/setup-code
+docker compose -f compose/docker-compose.yml exec pxe-tools cat /run/pxe-tools-guided/setup-code
 ```
 
 Ouvrez `https://<IPv4-du-serveur>/admin/` et saisissez le code de

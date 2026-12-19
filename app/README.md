@@ -87,7 +87,7 @@ SQLite de 5 secondes. Le répertoire de la base doit permettre la gestion des
 fichiers `-wal` et `-shm` par les services qui accèdent à la base.
 
 Les premiers essais de portage utilisent le même schéma sur des fixtures
-jetables. Voir le [banc Rust](../tests/benchmarks/rust-monitor/README.md).
+jetables. Voir le [banc Rust](../tests/benchmarks/monitor/README.md).
 
 ## États d'une machine
 

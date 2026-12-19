@@ -184,7 +184,7 @@ class TargetReceipt(unittest.TestCase):
         self.assertEqual(seen['checkpoints'][-1], (('ansible_finished', {'returncode': 0}), {'level': None}))
 
     def test_the_callback_ships_with_the_runtime(self):
-        spec = importlib.util.spec_from_file_location('stage_runtime', ROOT / 'rust/packaging/stage-runtime.py')
+        spec = importlib.util.spec_from_file_location('stage_runtime', ROOT / 'server/packaging/stage-runtime.py')
         stage = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(stage)
         with tempfile.TemporaryDirectory() as directory:

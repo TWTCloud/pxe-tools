@@ -9,7 +9,7 @@ on:
       - packaging/ci/release-version.txt
       - packaging/ci/collect-rust-notices.py
       - packaging/changelogs/**
-      - tests/integration/test_rust_*distribution.sh
+      - tests/integration/test_server_*distribution.sh
   workflow_dispatch:
 
 permissions:
@@ -94,8 +94,8 @@ jobs:
           asset_version=${version//\~/-}
           [[ "$asset_version" =~ ^[A-Za-z0-9._-]+$ ]]
           rustup toolchain install 1.96.0 --profile minimal --component rust-docs
-          cargo +1.96.0 build --locked --release --manifest-path rust/Cargo.toml
-          binary=rust/target/release/pxe-tools-rust
+          cargo +1.96.0 build --locked --release --manifest-path server/Cargo.toml
+          binary=server/target/release/pxe-tools-server
           strip "$binary"
           rustup run 1.96.0 python3 packaging/ci/collect-rust-notices.py "$RUNNER_TEMP/rust-notices"
           sudo apt-get update -qq
@@ -110,7 +110,7 @@ jobs:
           [[ "$(dpkg-deb --field "$package" Architecture)" == "$ARCH" ]]
           [[ "$(stat -c %s "$package")" -le 26214400 ]]
           dpkg-deb --contents "$package" > "$RUNNER_TEMP/package-content.txt"
-          awk '$NF == "./usr/lib/pxe-tools/pxe-tools-rust" && $1 == "-rwxr-xr-x" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
+          awk '$NF == "./usr/lib/pxe-tools/pxe-tools-server" && $1 == "-rwxr-xr-x" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
           awk '$NF == "./usr/lib/pxe-tools/static-bin/pxe-winpe.exe" && $1 == "-rw-r--r--" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
           stat -c 'Rust .deb: %s bytes' "$package"
           {
@@ -125,8 +125,8 @@ jobs:
           FROM debian:13-slim
           RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates systemd systemd-sysv && rm -rf /var/lib/apt/lists/*
           DOCKERFILE
-          bash tests/integration/test_rust_fresh_distribution.sh apt
-          bash tests/integration/test_rust_upgrade_distribution.sh apt
+          bash tests/integration/test_server_fresh_distribution.sh apt
+          bash tests/integration/test_server_upgrade_distribution.sh apt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pxe-apt-core-${{ matrix.architecture }}

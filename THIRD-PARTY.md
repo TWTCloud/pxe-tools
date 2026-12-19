@@ -67,7 +67,7 @@ rester accessibles tant que les exécutables correspondants sont distribués.
 Les distributions Rust de la bêta 13 joignent les notices des crates utilisées,
 les notices de la bibliothèque standard et l’inventaire de sources dans
 `/usr/share/doc/pxe-tools/rust/`. L’inventaire indique l’URL de chaque archive
-de crate et l’empreinte issue de `rust/Cargo.lock`. Il figure aussi dans les
+de crate et l’empreinte issue de `server/Cargo.lock`. Il figure aussi dans les
 offres de sources Docker publiées pour les deux architectures.
 
 La connexion OpenID Connect ajoute la bibliothèque `one-auth` 0.2.0 (MIT ou

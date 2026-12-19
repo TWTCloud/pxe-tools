@@ -2,7 +2,7 @@
 set -eu
 
 if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ] && [ -e /etc/pxe-tools/db.conf ]; then
-    binary=/usr/lib/pxe-tools/pxe-tools-rust
+    binary=/usr/lib/pxe-tools/pxe-tools-server
     config=/etc/pxe-tools/db.conf
     if ! address=$(runuser -u www-data -- "$binary" --refresh-pxe-address "$config"); then
         echo '[bootstrap] Impossible de vérifier l’adresse PXE.' >&2

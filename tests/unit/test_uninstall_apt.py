@@ -606,14 +606,14 @@ class PackagedUnitHashTests(unittest.TestCase):
         builder_spec = importlib.util.spec_from_file_location('native_package', SCRIPT.parent / 'build-local-package.py')
         builder = importlib.util.module_from_spec(builder_spec)
         builder_spec.loader.exec_module(builder)
-        with tempfile.TemporaryDirectory(prefix='pxe-rust-unit-fixture-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='pxe-server-unit-fixture-') as temporary:
             root = Path(temporary)
             directory = root / 'usr/lib/systemd/system'
             directory.mkdir(parents=True)
             for name in uninstall.UNITS:
                 shutil.copyfile(SCRIPT.parent / name, directory / name)
             builder.configure_guided_units(directory)
-            rust = SCRIPT.parents[2] / 'rust/packaging'
+            rust = SCRIPT.parents[2] / 'server/packaging'
             http_unit = 'pxe-tools-pxe-http.service'
             shutil.copyfile(rust / http_unit, directory / http_unit)
             update = uninstall.APT_UPDATE_UNIT

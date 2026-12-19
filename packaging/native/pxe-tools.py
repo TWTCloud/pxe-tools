@@ -14,9 +14,9 @@ import sys
 
 
 SERVICE = 'pxe-tools-pxe-http.service'
-BINARY = '/usr/lib/pxe-tools/pxe-tools-rust'
+BINARY = '/usr/lib/pxe-tools/pxe-tools-server'
 DB_CONF = '/etc/pxe-tools/db.conf'
-SETUP_CODE = Path('/run/pxe-tools-rust-guided/setup-code')
+SETUP_CODE = Path('/run/pxe-tools-guided/setup-code')
 SETUP_ROUTES = {'/init/welcome', '/init/admin'}
 
 

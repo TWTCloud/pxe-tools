@@ -137,10 +137,10 @@ def diagnostic_screen(root):
 
 
 def wire_rust(app, root):
-    from test_native_rust_debian_pxe import native_vhost
+    from test_native_server_debian_pxe import native_vhost
 
     docker('exec',app,'systemctl','mask','--now','php8.4-fpm.service','pxe-tools-php.service','nginx.service')
-    docker('cp',str(ROOT/'tests/support/native-rust-pxe/server.py'),app+':/fixture-data/rust-server.py')
+    docker('cp',str(ROOT/'tests/support/native-server-pxe/server.py'),app+':/fixture-data/rust-server.py')
     docker('exec',app,'python3','/fixture-data/rust-server.py','wire','/fixture-data')
     nginx=root/'pxe-rust.conf'
     nginx.write_text(native_vhost('http://unix:/fixture-data/mirror.sock:'))
@@ -150,7 +150,7 @@ def wire_rust(app, root):
 
 def rust_first_boot(app, dhcp, client, root, fixture):
     docker('exec',app,'systemctl','start','pxe-tools-dnsmasq.service')
-    for service in ('pxe-tools-rust-lab.service','pxe-tools-pxe-http.service','pxe-tools-dnsmasq.service'):
+    for service in ('pxe-tools-server-lab.service','pxe-tools-pxe-http.service','pxe-tools-dnsmasq.service'):
         docker('exec',app,'systemctl','is-active','--quiet',service)
     config=docker('exec',app,'cat','/var/lib/pxe-tools-native/rendered/dnsmasq.conf').stdout
     if 'dhcp-range=192.0.2.0,proxy,255.255.255.0' not in config:
@@ -467,8 +467,8 @@ def verify_arm64_signed_loaders(root=None, *, native=False):
 
 
 def verify_packaged_rust_setup(name, boot_tree=None):
-    script=ROOT/'tests/integration/test_rust_initial_setup.py'
-    probe='/fixture-tests/test_rust_initial_setup.py'
+    script=ROOT/'tests/integration/test_server_initial_setup.py'
+    probe='/fixture-tests/test_server_initial_setup.py'
     native=backend=='rust-apt'
     legacy_cli='/usr/lib/pxe-tools/app/cli/delete-image.php' if native else '/app/cli/delete-image.php'
     mount=('--mount',f'type=bind,src={script},dst={probe},readonly',
@@ -550,7 +550,7 @@ def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template,
         (root/'data','/var/lib/pxe-tools'), (root/'conf','/etc/pxe-tools'),
         http_mount, (root/'tftp',tftp_root), (fixture,'/fixture-data'),
         (discovery_template,'/opt/pxe-tools/templates/discovery-preseed.cfg.j2'),
-        (ROOT/'tests/support/native-rust-pxe/server.py','/fixture-data/rust-server.py'),
+        (ROOT/'tests/support/native-server-pxe/server.py','/fixture-data/rust-server.py'),
     ):
         mounts.extend(('--mount',f'type=bind,src={source},dst={target}'))
     legacy_migration = '/usr/lib/pxe-tools/app/db/migrate.php' if native else '/app/db/migrate.php'
@@ -726,7 +726,7 @@ def run_packaged_rust(app, lan, dhcp, client, root, fixture, discovery_template,
         raise RuntimeError('Packaged dnsmasq proxy configuration is missing')
     response=docker('exec',dhcp,'curl','-sS','--max-time','5','-D','-',
                     pxe_url+'/preseed.php?mac=02:00:00:00:00:ff').stdout
-    if not response.startswith('HTTP/1.1 404 ') or 'x-pxe-backend: rust-guided' not in response.lower():
+    if not response.startswith('HTTP/1.1 404 ') or 'x-pxe-backend: guided' not in response.lower():
         raise RuntimeError('Packaged Rust preseed did not reject an unknown machine')
 
     tftp=root/'tftp'
@@ -739,7 +739,7 @@ for proc in Path('/proc').glob('[0-9]*/cmdline'):
         command = proc.read_bytes().split(b'\\0')
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         continue
-    if command[:2] == [b'/usr/lib/pxe-tools/pxe-tools-rust', b'--work-guided']:
+    if command[:2] == [b'/usr/lib/pxe-tools/pxe-tools-server', b'--work-guided']:
         break
 else:
     raise SystemExit('The appliance worker is not running in Rust.')
