@@ -83,7 +83,13 @@
           <section class="panel" aria-labelledby="titre-suivi-appareil" id="suivi-appareil">
             <h2 id="titre-suivi-appareil">Suivi</h2>
             <dl class="key-value">
-              <div><dt>Dernière observation</dt><dd><time datetime="2026-12-19T10:37:12Z">19 déc. 2026 à 10:37:12 UTC</time></dd></div>
+              <div>
+                <dt>Dernière observation</dt>
+                <dd>
+                  <time datetime="2026-12-19T10:37:12Z" data-local-time data-reference-observation>19 déc. 2026 à 10:37:12 UTC</time>
+                  <time datetime="2026-12-19T10:38:00Z" data-local-time data-added-observation hidden>19 déc. 2026 à 10:38:00 UTC</time>
+                </dd>
+              </div>
               <div><dt>Prochaine instruction</dt><dd data-next-instruction>Aucune instruction programmée</dd></div>
               <div data-last-installation hidden><dt>Dernière installation</dt><dd><a href="suivi.html?phase=termine" data-current-device data-progress-link>Debian 13 · terminée</a></dd></div>
             </dl>
@@ -382,12 +388,7 @@
           </div>
         </div>
         <div class="device-tab-panel stack stack--loose" id="ansible" role="tabpanel" aria-labelledby="onglet-ansible">
-          <section class="panel" data-ansible-disabled hidden aria-labelledby="titre-ansible-inactif">
-            <h2 id="titre-ansible-inactif">Automatisation Ansible</h2>
-            <p class="help">Les commandes et le redéploiement automatique sont disponibles lorsque le module Ansible est activé.</p>
-            <p><a href="appareil.html#ansible" data-current-device>Voir l’exemple avec le module activé</a></p>
-          </section>
-          <div class="split" data-ansible-enabled>
+          <div class="split">
             <section class="panel" aria-labelledby="titre-ansible">
               <div class="panel-header">
                 <h2 id="titre-ansible">Automatisation Ansible</h2>
@@ -421,7 +422,7 @@
           <section class="panel" id="demarrages-reseau" aria-labelledby="titre-demarrages">
             <h2 id="titre-demarrages">Démarrages réseau</h2>
             <dl class="key-value">
-              <div><dt>Dernier menu GRUB servi</dt><dd><time datetime="2026-12-19T10:37:00Z">19 déc. 2026 à 10:37 UTC</time></dd></div>
+              <div><dt>Dernier menu GRUB servi</dt><dd><time datetime="2026-12-19T10:37:00Z" data-local-time>19 déc. 2026 à 10:37:00 UTC</time></dd></div>
               <div><dt>Menu par défaut</dt><dd>Inventaire du matériel</dd></div>
               <div><dt>Entrée lancée</dt><dd>Inventaire du matériel</dd></div>
             </dl>
@@ -433,8 +434,16 @@
                   <caption class="sr-only">Menus envoyés à l’appareil et entrées signalées</caption>
                   <thead><tr><th scope="col">Menu servi (UTC)</th><th scope="col">Adresse observée</th><th scope="col">Par défaut</th><th scope="col">Entrée lancée</th><th scope="col">Entrée signalée (UTC)</th></tr></thead>
                   <tbody>
-                    <tr><th scope="row">19 déc. · 10:37:00</th><td><code class="identifier" data-current-ip>192.0.2.21</code></td><td>Inventaire</td><td>Inventaire du matériel</td><td>19 déc. · 10:37:08</td></tr>
-                    <tr><th scope="row">19 déc. · 10:22:00</th><td><code class="identifier" data-current-ip>192.0.2.21</code></td><td>Inventaire</td><td>Démarrage local</td><td>19 déc. · 10:22:06</td></tr>
+                    <tr>
+                      <th scope="row"><time datetime="2026-12-19T10:37:00Z">19 déc. 2026 à 10:37:00 UTC</time></th>
+                      <td><code class="identifier" data-current-ip>192.0.2.21</code></td><td>Inventaire</td><td>Inventaire du matériel</td>
+                      <td><time datetime="2026-12-19T10:37:08Z">19 déc. 2026 à 10:37:08 UTC</time></td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><time datetime="2026-12-19T10:22:00Z">19 déc. 2026 à 10:22:00 UTC</time></th>
+                      <td><code class="identifier" data-current-ip>192.0.2.21</code></td><td>Inventaire</td><td>Démarrage local</td>
+                      <td><time datetime="2026-12-19T10:22:06Z">19 déc. 2026 à 10:22:06 UTC</time></td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -446,10 +455,10 @@
               <a class="button button--quiet" href="activite.html" data-current-device>Voir l’activité</a>
             </div>
             <ul class="event-list" data-device-events>
-              <li><span>Inventaire matériel reçu</span><time datetime="2026-12-19T10:37:12Z">19 déc. · 10:37:12 UTC</time></li>
-              <li><span>Entrée d’inventaire sélectionnée</span><time datetime="2026-12-19T10:37:08Z">19 déc. · 10:37:08 UTC</time></li>
-              <li><span>Menu GRUB servi</span><time datetime="2026-12-19T10:37:00Z">19 déc. · 10:37:00 UTC</time></li>
-              <li><span>Démarrage local sélectionné</span><time datetime="2026-12-19T10:22:06Z">19 déc. · 10:22:06 UTC</time></li>
+              <li><span>Inventaire matériel reçu</span><time datetime="2026-12-19T10:37:12Z" data-local-time>19 déc. 2026 à 10:37:12 UTC</time></li>
+              <li><span>Entrée d’inventaire sélectionnée</span><time datetime="2026-12-19T10:37:08Z" data-local-time>19 déc. 2026 à 10:37:08 UTC</time></li>
+              <li><span>Menu GRUB servi</span><time datetime="2026-12-19T10:37:00Z" data-local-time>19 déc. 2026 à 10:37:00 UTC</time></li>
+              <li><span>Démarrage local sélectionné</span><time datetime="2026-12-19T10:22:06Z" data-local-time>19 déc. 2026 à 10:22:06 UTC</time></li>
             </ul>
           </section>
         </div>

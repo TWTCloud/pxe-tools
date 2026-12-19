@@ -62,6 +62,30 @@
     return new FormData(form).get(field);
   }
 
+  function showLocalTimes() {
+    const times = document.querySelectorAll("time[data-local-time]");
+    if (!times.length) return;
+    let formatter;
+    try {
+      formatter = new Intl.DateTimeFormat("fr-FR", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        timeZoneName: "shortOffset",
+      });
+    } catch {
+      // The HTML includes the date and time in UTC.
+      return;
+    }
+    for (const time of times) {
+      const instant = new Date(time.dateTime);
+      if (Number.isFinite(instant.getTime())) time.textContent = formatter.format(instant);
+    }
+  }
+
   function setupTheme() {
     const toggle = document.querySelector("[data-theme-toggle]");
     const links = [...document.querySelectorAll("a[href]")].map(link => [link, link.getAttribute("href")]);
@@ -103,7 +127,8 @@
         status.classList.remove("badge--wait");
         status.textContent = "Détecté";
         row.querySelector("[data-add-ip]").textContent = "192.0.2.40";
-        row.querySelector("[data-add-last]").textContent = "À l’instant";
+        row.querySelector("[data-add-last]").hidden = false;
+        row.querySelector("[data-add-no-contact]").hidden = true;
       }
       fleet.prepend(row);
       if (installed === "ajoute") installedRow = row;
@@ -193,6 +218,11 @@
     if (usingAdded) {
       showText("[data-current-ip]", discovered ? "192.0.2.40" : "IP inconnue");
       showText("[data-device-notes]", "");
+      const initialObservation = document.querySelector("[data-reference-observation]");
+      if (initialObservation && discovered) {
+        initialObservation.hidden = true;
+        document.querySelector("[data-added-observation]").hidden = false;
+      }
     }
     if (usingAdded && !discovered) {
       for (const ready of document.querySelectorAll("[data-ready]")) ready.hidden = true;
@@ -210,6 +240,10 @@
 
     const tablist = document.querySelector("[data-tabs]");
     if (!tablist) return;
+    if (query.get("ansible") === "desactive") {
+      document.querySelector("#onglet-ansible").remove();
+      document.querySelector("#ansible").remove();
+    }
     const tabs = [...tablist.querySelectorAll("[role=tab]")];
 
     function selectTab() {
@@ -327,7 +361,8 @@
       boot.demarrageLocal.add(new Option("Activé après installation PXE", "pxe", true, true));
     }
     if (saved.local) boot.demarrageLocal.value = saved.local;
-    forms["ansible-auto"].elements.automatique.checked = saved.auto === true;
+    const automaticDeployment = forms["ansible-auto"]?.elements.automatique;
+    if (automaticDeployment) automaticDeployment.checked = saved.auto === true;
     corrections.value = saved.status || (installed === deviceKey ? "installed" : "discovered");
     const json = { boot_mac: device.mac, discovery_ip: usingAdded ? "192.0.2.40" : "192.0.2.21", cpu_cores: 8, memory_kb: 33554432 };
     showText("[data-inventory-json]", JSON.stringify(json, null, 2));
@@ -461,15 +496,17 @@
         return "Suivi corrigé · " + corrections.selectedOptions[0].textContent;
       },
       "ansible-auto": () => {
-        saved.auto = forms["ansible-auto"].elements.automatique.checked;
+        saved.auto = automaticDeployment.checked;
         return saved.auto ? "Redéploiement automatique activé" : "Redéploiement automatique désactivé";
       },
     };
     for (const [name, change] of Object.entries(changes)) {
-      forms[name].addEventListener("submit", event => {
+      const form = forms[name];
+      if (!form) continue;
+      form.addEventListener("submit", event => {
         event.preventDefault();
         const message = change();
-        announce(forms[name].querySelector("[data-feedback]"), message + " · simulation");
+        announce(form.querySelector("[data-feedback]"), message + " · simulation");
         record(message);
         render();
       });
@@ -487,9 +524,6 @@
       show("[data-diagnostic-completed]", true);
       show("[data-diagnostic-unrecorded]", false);
     }
-    const ansibleEnabled = query.get("ansible") !== "desactive";
-    show("[data-ansible-enabled]", ansibleEnabled);
-    show("[data-ansible-disabled]", !ansibleEnabled);
     render();
   }
 
@@ -674,5 +708,6 @@
     setupSettings();
     setupActivity();
     setupDiagnostics();
+    showLocalTimes();
   });
 })();

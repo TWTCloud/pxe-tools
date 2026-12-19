@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Vérifie les liens, le rendu et les commandes de la fiche en file:// avec Chromium."""
+"""Vérifie les liens, les dates et les commandes de la maquette en file:// avec Chromium."""
 
 import argparse
 from collections import deque
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
 from urllib.request import url2pathname
 
@@ -16,6 +18,10 @@ ROOT = Path(__file__).resolve().parents[2] / "docs/maquettes/console-2026-12"
 VIEWPORTS = ((1440, 900), (390, 844))
 THEMES = {"light": "dark", "dark": "light"}
 LINKS = "a[href], area[href]"
+CLOCK_ZONE = "Pacific/Pago_Pago"
+CLOCK_OFFSET = timezone(timedelta(hours=-11))
+LAST_OBSERVATION = "2026-12-19T10:37:12Z"
+LAST_GRUB_MENU = "2026-12-19T10:37:00Z"
 COMPARISON_LINKS = {
     "fiche": {
         "appareil.html#apercu", "appareil.html?installation=programmee#suivi-appareil",
@@ -36,7 +42,7 @@ COMPARISON_LINKS = {
         "appareil.html?reservation=active#reservation-dhcp", "appareil.html#corriger-suivi",
         "appareil.html#supprimer-appareil",
     },
-    "ansible": {"appareil.html#ansible", "appareil.html?ansible=desactive#ansible"},
+    "ansible": {"appareil.html#ansible", "appareil.html?ansible=desactive#actions"},
     "historique": {
         "appareil.html#demarrages-reseau", "appareil.html#menus-grub",
         "appareil.html#evenements", "activite.html",
@@ -286,6 +292,26 @@ def check_device_commands(page):
     visible(deletion, "button", "Supprimer l’appareil")
 
 
+def check_wipe_review(page):
+    actions = visible(page, "tabpanel", "Actions")
+    danger = visible(actions, "region", "Zone de danger")
+    open_link(page, danger, "Effacer un disque", "effacement.html")
+    disks = visible(page, "group", "Disque à effacer")
+    expect(disks.get_by_role("radio")).to_have_count(3)
+    expect(disks.get_by_role("radio", checked=True)).to_have_count(0)
+    review = visible(page, "button", "Vérifier l’effacement")
+    dialog = page.get_by_role("dialog", name="Confirmer l’effacement", exact=True)
+    review.click()
+    expect(dialog).to_be_hidden()
+    disks.locator('input[value="sata"]').check()
+    review.click()
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text("Archive SATA 4 To")
+    visible(dialog, "button", "Annuler").click()
+    expect(dialog).to_be_hidden()
+    page.go_back()
+
+
 def check_diagnostic(page):
     storage = select_tab(page, "Stockage")
     reliability = visible(storage, "region", "Fiabilité et historique des disques")
@@ -385,9 +411,16 @@ def check_conditional_device_controls(page, root, theme):
 
     show(page, comparison)
     open_link(page, after, "Voir le module désactivé", "appareil.html", ansible="desactive")
+    tabs = visible(page, "tablist", "Fiche appareil")
+    expect(tabs.get_by_role("tab")).to_have_count(6)
+    expect(page.locator("#onglet-ansible, #ansible")).to_have_count(0)
+    visible(page, "tabpanel", "Actions")
+
+    page.go_back()
+    open_link(page, after, "Ouvrir l’automatisation Ansible", "appareil.html")
+    tabs = visible(page, "tablist", "Fiche appareil")
+    expect(tabs.get_by_role("tab")).to_have_count(7)
     ansible = visible(page, "tabpanel", "Ansible")
-    expect(ansible.get_by_role("button", name="Synchroniser le dépôt", exact=True)).to_have_count(0)
-    open_link(page, ansible, "Voir l’exemple avec le module activé", "appareil.html")
     visible(ansible, "button", "Synchroniser le dépôt")
 
 
@@ -407,9 +440,103 @@ def check_device_detail(page, root, theme):
     check_boot_settings(page)
     check_ansible(page)
     check_device_commands(page)
+    check_wipe_review(page)
     check_diagnostic(page)
     check_history(page)
     check_conditional_device_controls(page, root, theme)
+
+
+def check_unnamed_device(page, root, theme):
+    show(page, f"{(root / 'index.html').as_uri()}?theme={theme}")
+    main = page.get_by_role("main")
+    open_link(page, main, "Ajouter un appareil", "ajout.html")
+    address = visible(main, "textbox", "Adresse MAC")
+    visible(main, "textbox", "Nom d’hôte (facultatif)").fill("")
+    submit = visible(main, "button", "Ajouter l’appareil")
+
+    address.fill("02:00:00:00:00:01")
+    submit.click()
+    expect(main.get_by_role("alert")).to_contain_text("Cette adresse MAC est déjà enregistrée")
+    expect(address).to_have_attribute("aria-invalid", "true")
+
+    mac = "02:00:00:00:00:20"
+    address.fill(mac)
+    submit.click()
+    page.wait_for_url(lambda url: urlsplit(url).path.endswith("/appareil.html"))
+    visible(main, "heading", "Appareil sans nom")
+    identity = main.get_by_text(mac, exact=True)
+    expect(identity).to_have_count(1)
+    expect(identity).to_be_visible()
+
+
+def check_clock_value(scope, stamp, local):
+    # La sélection impose l’instant UTC d’origine. La date de décembre traverse minuit en UTC−11.
+    rendered = scope.locator(f'time[data-local-time][datetime="{stamp}"]')
+    utc = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    shown = utc.astimezone(CLOCK_OFFSET) if local else utc
+    expect(rendered).to_be_visible()
+    expect(rendered).to_contain_text(f"{shown.day} déc.")
+    expect(rendered).to_contain_text(shown.strftime("%H:%M:%S"))
+    zone = r"(?:UTC|GMT)[−-]11\s*$" if local else r"\bUTC\s*$"
+    expect(rendered).to_contain_text(re.compile(zone))
+
+
+def check_clock_views(page, root, local):
+    show(page, (root / "index.html").as_uri())
+    row = page.get_by_role("row").filter(has=page.get_by_role("link", name="atelier-01", exact=True))
+    check_clock_value(row, LAST_OBSERVATION, local)
+    open_link(page, row, "atelier-01", "appareil.html")
+    summary = visible(page, "region", "Suivi")
+    check_clock_value(summary, LAST_OBSERVATION, local)
+
+    history = select_tab(page, "Historique") if local else visible(page, "tabpanel", "Historique")
+    boot = visible(history, "region", "Démarrages réseau")
+    check_clock_value(boot.locator("dl"), LAST_GRUB_MENU, local)
+    menus = reveal(boot, "Historique des menus GRUB")
+    table = menus.get_by_role("table")
+    visible(table, "columnheader", "Menu servi (UTC)")
+    visible(table, "columnheader", "Entrée signalée (UTC)")
+    times = table.locator("tbody time")
+    expect(times).to_have_count(4)
+    expect(table.locator("time[data-local-time]")).to_have_count(0)
+    stamps = (
+        LAST_GRUB_MENU, "2026-12-19T10:37:08Z",
+        "2026-12-19T10:22:00Z", "2026-12-19T10:22:06Z",
+    )
+    for time, stamp in zip(times.all(), stamps, strict=True):
+        expect(time).to_have_attribute("datetime", stamp)
+        expect(time).to_contain_text(stamp[11:19])
+
+    events = visible(history, "region", "Derniers événements")
+    check_clock_value(events, LAST_OBSERVATION, local)
+    open_link(page, events, "Voir l’activité", "activite.html")
+    check_clock_value(page.get_by_role("main"), LAST_OBSERVATION, local)
+
+    show(page, (root / "comparaison.html").as_uri())
+    after = page.locator("[data-comparison-after]")
+    check_clock_value(after.locator("#apres-fiche").locator(".."), LAST_OBSERVATION, local)
+    check_clock_value(after.locator("#apres-historique").locator(".."), LAST_GRUB_MENU, local)
+
+
+def check_browser_clock(browser, root):
+    for javascript in (True, False):
+        context = browser.new_context(
+            offline=True, locale="fr-FR", timezone_id=CLOCK_ZONE, java_script_enabled=javascript,
+        )
+        errors = []
+        context.route("**/*", lambda route: restrict_request(root, route, errors))
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        try:
+            check_clock_views(page, root, javascript)
+            if errors:
+                raise ValueError("\n".join(errors))
+        except (Error, AssertionError, ValueError) as error:
+            mode = "actif" if javascript else "désactivé"
+            raise SystemExit(f"Dates, JavaScript {mode}, {page.url}\n{error}") from error
+        finally:
+            context.close()
+    print("Dates — heure et fuseau locaux, datetime UTC, journal GRUB et repli UTC vérifiés")
 
 
 def check_variant(browser, root, pages, width, height, theme, decoded):
@@ -433,6 +560,7 @@ def check_variant(browser, root, pages, width, height, theme, decoded):
         destinations, links = check_targets(page, root, pages, theme, decoded)
         check_toggle(page, root, theme, decoded)
         check_device_detail(page, root, theme)
+        check_unnamed_device(page, root, theme)
         if errors:
             raise ValueError("Erreurs du navigateur")
     except (Error, AssertionError, ValueError) as error:
@@ -455,6 +583,7 @@ def main():
     decoded = set()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chromium")
+        check_browser_clock(browser, root)
         for width, height in VIEWPORTS:
             for theme in THEMES:
                 check_variant(browser, root, pages, width, height, theme, decoded)
