@@ -253,6 +253,20 @@ car ils n’ont ni ligne ni empreinte dans la liste des versions proposées.
 La console signale les sélections mêlant RHEL et un autre système pour que
 la demande de jeton ou de fichier porte uniquement sur les DVD concernés.
 
+Windows Server 2025 et 2022 en évaluation utilisent le même tableau. Le
+catalogue Microsoft intégré fournit des ISO x64. La colonne ARM indique
+« Non proposée ». Une langue commune est choisie après les versions. Ce
+parcours demande une sélection dédiée pour appliquer cette langue aux seules
+ISO d’évaluation. Une version prête dans une langue reste sélectionnable
+pour préparer les autres langues. Le tableau associe les ISO préparées à
+leur version et à leur langue via les tâches issues du catalogue. Les autres
+ISO sont accessibles depuis la bibliothèque.
+
+Windows 10 et 11 utilisent l’import par fichier ou lien direct Microsoft.
+Les liens du site grand public sont générés après le choix de la langue et
+expirent après 24 heures. Ce parcours n’a pas de liste stable d’ISO que le
+catalogue puisse proposer dans le tableau.
+
 ## Plan de migration après validation
 
 | Lot | Effort et risque | Livrable et garde-fou de sortie |

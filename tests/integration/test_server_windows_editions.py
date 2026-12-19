@@ -186,19 +186,16 @@ def check_catalog_selection(database, tls, auth, form_headers):
     status, _, page = request(catalogue, tls=tls, headers=auth)
     assert status == 200 and 'Télécharger la sélection'.encode() in page
     assert b'role="tablist" aria-label="Distributions"' in page
-    for distro in ('debian', 'ubuntu', 'proxmox', 'rhel9', 'centos', 'fedora', 'almalinux', 'rocky'):
+    for distro in ('debian', 'ubuntu', 'windows', 'proxmox', 'rhel9', 'centos', 'fedora', 'almalinux', 'rocky'):
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
         assert f'<section id="catalog-panel-{distro}"'.encode() in page
-        assert f'<table class="catalog-versions" data-catalog-versions="{distro}" aria-labelledby="catalog-heading-{distro}">'.encode() in page
+        assert f'<table class="catalog-versions" data-catalog-versions="{distro}" aria-labelledby="catalog-heading-{distro}"'.encode() in page
     assert b'data-tab-scroll="-1"' in page and b'data-tab-scroll="1"' in page
     assert b'<th scope="col">Version</th>' in page
     assert b'Intel / AMD<br><small>amd64</small>' in page
     assert b'ARM<br><small>arm64</small>' in page
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
-    assert b'role="tab" id="catalog-tab-windows" aria-controls="catalog-panel-windows"' in page
-    windows = page.split(b'<section id="catalog-panel-windows"', 1)[1].split(b'</section>', 1)[0]
-    assert b'href="/settings/images/media?kind=windows-iso"' in windows and b'href="/settings/images"' in windows
     windows_logo = '/console-assets/windows-11.png'
     assert windows_logo.encode() in page
     response = request(windows_logo, tls=tls, response_header='Content-Type')
@@ -233,6 +230,75 @@ def check_catalog_selection(database, tls, auth, form_headers):
         assert row and row[0].count('En attente'.encode()) == count
     for identifier in ids:
         assert f'type="checkbox" form="catalog-selection" name="image" value="{identifier}"'.encode() not in page
+
+
+def check_windows_evaluation_catalogue(database, tls, auth, headers):
+    catalogue = '/settings/images/add'
+    evaluation = MEDIA + '?kind=windows-iso&source=evaluation'
+    status, _, page = request(catalogue, tls=tls, headers=auth)
+    assert status == 200
+    panel = page.split(b'<section id="catalog-panel-windows"', 1)[1].split(b'</section>', 1)[0]
+    assert b'data-catalog-versions="windows"' in panel
+    assert panel.count('Non proposée'.encode()) == 2
+    assert b'Windows 10' in panel and b'11' in panel and b'fichier' in panel and b'lien' in panel
+    assert b'href="/settings/images/media?kind=windows-iso"' in panel
+    assert b'name="language"' not in panel
+    versions = ('2025', '2022')
+    for version in versions:
+        choice = f'value="windows-evaluation:{version}" aria-label="Windows Server {version} · Intel / AMD 64 bits"'
+        assert choice.encode() in panel
+    status, location, _ = request(evaluation, tls=tls, headers=auth)
+    assert status in (302, 303) and location == catalogue + '#catalog-panel-windows'
+
+    with sqlite3.connect(database) as db:
+        previous, = db.execute('SELECT COALESCE(MAX(id),0) FROM init_jobs').fetchone()
+    selection = [('image', f'windows-evaluation:{version}') for version in versions]
+    status, _, review = request(catalogue, tls=tls, form=selection, headers=headers)
+    assert status == 200 and 'Préparer Windows Server'.encode() in review
+    assert all(f'type="hidden" name="version" value="{version}"'.encode() in review for version in versions)
+    assert review.count(b'name="language"') == 1 and b'<option value="fr-fr"' in review
+    assert b'name="source"' not in review and b'name="sha256"' not in review
+    assert b'go.microsoft.com/fwlink' not in review
+    assert b'action="/settings/images/media?kind=windows-iso&amp;source=evaluation"' in review
+    with sqlite3.connect(database) as db:
+        assert db.execute('SELECT id FROM init_jobs WHERE id>?', (previous,)).fetchall() == []
+
+    fields = [('kind', 'windows-iso'), ('language', 'fr-fr')]
+    fields.extend(('version', version) for version in versions)
+    assert request(evaluation, tls=tls, form=fields, headers=headers)[:2] == (
+        303, '/settings/images?view=transfers',
+    )
+    with sqlite3.connect(database) as db:
+        queued = db.execute(
+            """SELECT j.id,j.status,s.value FROM init_jobs j
+               JOIN settings s ON s.key='media_import_request_' || j.id
+               WHERE j.job_type='media:prepare' AND j.id>?""", (previous,),
+        ).fetchall()
+    assert len(queued) == len(versions)
+    for _, status, raw in queued:
+        saved = json.loads(raw)
+        assert status == 'pending' and saved['kind'] == 'windows-iso'
+        assert saved['remote'] is True and saved['sha256'] == ''
+        assert saved['source'] and 'https://' not in saved['source']
+    pending = request(catalogue, tls=tls, headers=auth)[2]
+    for version in versions:
+        assert f'data-catalog-entry="windows-evaluation:{version}" data-catalog-state="pending"'.encode() in pending
+
+    # Older console job records had a source type and sealed request but no catalogue identity.
+    with sqlite3.connect(database) as db:
+        db.executemany("UPDATE settings SET value=json_remove(value,'$.evaluation') WHERE key=?",
+                       [(f'windows_media_job_{job}',) for job, _, _ in queued])
+        db.execute("UPDATE init_jobs SET status='running' WHERE id=?", (queued[0][0],))
+    assert request(evaluation, tls=tls, form=fields, headers=headers)[:2] == (
+        303, '/settings/images?view=transfers',
+    )
+    with sqlite3.connect(database) as db:
+        assert db.execute('SELECT COUNT(*) FROM init_jobs WHERE id>?', (previous,)).fetchone() == (len(versions),)
+
+    status, location, _ = request(evaluation, tls=tls, headers=headers, form={
+        'kind': 'windows-iso', 'version': '2022', 'language': 'en-us',
+    })
+    assert status == 303 and re.fullmatch(r'/jobs/\d+\?from=images', location)
 
 
 def check_model_systems(database, tls, auth, form_headers):
@@ -1957,6 +2023,7 @@ def main(binary):
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)
                 check_automatic_linux(database, tls, auth, form_headers, rhel_sha)
                 check_proxmox(binary, root, public, database, tls, auth, form_headers, env)
+                check_windows_evaluation_catalogue(database, tls, auth, form_headers)
             finally:
                 service.terminate()
         check_scheduled_windows(binary, config, env, database, tls, auth, form_headers)

@@ -410,7 +410,7 @@ def publish_winpe(archive, stage, cache, destination, bundle_sha):
     return f"Édition Windows {destination.name} prête dans la console."
 
 
-def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=None):
+def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=None, record_windows_iso=None):
     kind, sha, profile = request["kind"], request["sha256"], request["profile"]
     # Microsoft publishes no digest for Evaluation Center ISOs: HTTPS to its hosts
     # authenticates the source and the digest is computed after the download.
@@ -458,6 +458,11 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
         def done(message):
             return f"{message} · SHA-256 calculée par PXE Tools, non publiée par Microsoft : {sha}" if computed else message
 
+        def windows_iso_done(message):
+            if record_windows_iso is not None:
+                record_windows_iso(sha)
+            return done(message)
+
         def prepared_windows_iso():
             if windows_netboot.ready(windows_stock, sha):
                 progress(98)
@@ -465,7 +470,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
                     windows_netboot.prepare_ipxe(
                         directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
                     )
-                return done("Média Windows x64 déjà prêt · WinPE partagé et éditions détectées.")
+                return windows_iso_done("Média Windows x64 déjà prêt · WinPE partagé et éditions détectées.")
             if no_winpe.is_file():
                 data = windows.extract(None, sha, cache)
                 return done(f"Image Windows déjà en cache · {data['install_image']} · SHA-256 {data['install_sha256']}")
@@ -550,7 +555,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
                     prepare_loader,
                 )
             if result is not None:
-                return done(result)
+                return windows_iso_done(result)
             no_winpe.touch()
             return done(f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']} · Aucun WinPE dans l’ISO.")
         assert name is not None
@@ -572,6 +577,7 @@ if __name__ == "__main__":
             Path(iso_storage) if iso_storage else None,
             Path(uploads) if uploads else None,
             lambda received, total: print(f"transfer:{received}:{total or ''}", flush=True),
+            lambda digest: print(f"windows-iso:{digest}", flush=True),
         ))
     except MediaError as error:
         print(error)

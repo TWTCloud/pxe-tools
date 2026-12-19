@@ -616,6 +616,15 @@ def catalog_shot(series, code, name):
     series.shot(name)
 
 
+def submit_catalog_selection(page, count):
+    submit = page.get_by_role("button", name=f"Télécharger la sélection ({count})", exact=True)
+    with page.expect_response(
+        lambda response: urlparse(response.url).path == IMAGE_CATALOG and response.request.method == "POST"
+    ) as review:
+        submit.press("Enter")
+    assert review.value.status == 200
+
+
 def rhel_catalog_screens(series):
     catalog_shot(series, "rhel9", "99-catalogue-rhel")
     page = series.page
@@ -644,12 +653,7 @@ def rhel_catalog_screens(series):
     page.keyboard.press("Space")
     expect(checkbox).to_be_checked()
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
-    submit = page.get_by_role("button", name="Télécharger la sélection (1)", exact=True)
-    with page.expect_response(
-        lambda response: urlparse(response.url).path == IMAGE_CATALOG and response.request.method == "POST"
-    ) as review:
-        submit.press("Enter")
-    assert review.value.status == 200
+    submit_catalog_selection(page, 1)
     expect(page.get_by_role("heading", name="Préparer les DVD RHEL", exact=True)).to_be_visible()
     expect(token).to_be_visible()
     expect(token).to_have_value("")
@@ -664,9 +668,45 @@ def rhel_catalog_screens(series):
     series.shot("55-import-dvd-rhel-selectionne")
 
 
+def windows_catalog_screens(series):
+    catalog_shot(series, "windows", "99-catalogue-windows")
+    page = series.page
+    table = page.locator('[data-catalog-versions="windows"]')
+    if not table.count():
+        series.visit("/settings/images/media?kind=windows-iso&source=evaluation")
+        series.shot("99-windows-server-langue")
+        return
+
+    panel = page.locator("#catalog-panel-windows")
+    expect(panel.get_by_text(
+        "Windows 10 et 11 s’ajoutent depuis un fichier ou un lien direct Microsoft.", exact=False,
+    )).to_be_visible()
+    expect(panel.locator('a[href="/settings/images/media?kind=windows-iso"]')).to_be_visible()
+    expect(table.get_by_text("Non proposée", exact=True)).to_have_count(2)
+    expect(page.locator('select[name="language"]')).to_have_count(0)
+    versions = ("2025", "2022")
+    for version in versions:
+        checkbox = table.get_by_role("checkbox", name=f"Windows Server {version} · Intel / AMD 64 bits", exact=True)
+        checkbox.press("Space")
+        expect(checkbox).to_be_checked()
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+    submit_catalog_selection(page, len(versions))
+
+    expect(page.get_by_role("heading", name="Préparer Windows Server", exact=True)).to_be_visible()
+    language = page.locator('select[name="language"]')
+    expect(language).to_have_count(1)
+    expect(language).to_be_visible()
+    expect(language).to_have_value("fr-fr")
+    selected = page.locator('input[type="hidden"][name="version"]')
+    assert sorted(selected.evaluate_all("inputs => inputs.map(input => input.value)")) == sorted(versions)
+    expect(page.locator('select[name="version"], input[type="url"], input[name="source"]')).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+    series.shot("99-windows-server-langue")
+
+
 def catalog_screens(series, database):
     rhel_catalog_screens(series)
-    catalog_shot(series, "windows", "99-catalogue-windows")
+    windows_catalog_screens(series)
     # Use the disposable console at the end of the series: simulated media and jobs
     # affect the catalogue captures only.
     with closing(sqlite3.connect(database)) as db:

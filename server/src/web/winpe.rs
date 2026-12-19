@@ -64,6 +64,10 @@ pub(super) enum Editions {
     Invalid,
 }
 
+pub(super) fn windows_iso_ready(root: &Path, digest: &str) -> bool {
+    stock::Media::read(root, digest).is_some()
+}
+
 pub(super) fn image_library(root: &Path) -> Vec<(&'static str, Vec<String>)> {
     let Ok(Editions::Imported(editions)) = Editions::load(root) else { return Vec::new() };
     let mut groups = std::collections::BTreeMap::new();
@@ -657,8 +661,20 @@ pub(super) fn response(body: String) -> Reply {
 
 #[cfg(test)]
 mod tests {
-    use super::Editions;
+    use super::{windows_iso_ready, Editions};
+    use crate::web::testing::WindowsMedia;
     use std::fs;
+
+    #[test]
+    fn stock_iso_readiness_requires_payload_files() {
+        let media = WindowsMedia::new(&[(1, "ServerStandardEval", "Windows Server 2025")]);
+        assert!(windows_iso_ready(&media.root, &media.digest));
+        let boot = media
+            .root
+            .join(format!("media/windows/{}/boot.wim", media.digest));
+        fs::remove_file(boot).unwrap();
+        assert!(!windows_iso_ready(&media.root, &media.digest));
+    }
 
     #[test]
     fn server_editions_are_recognised_from_the_iso_edition_id() {

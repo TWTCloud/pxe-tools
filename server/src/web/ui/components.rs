@@ -212,6 +212,7 @@ pub(in crate::web) enum CatalogState {
     Downloading,
     Preparing,
     Downloaded,
+    OtherLanguages,
     Deleting,
     Failed,
     Unsupported,
@@ -225,6 +226,7 @@ impl CatalogState {
             Self::Downloading => "downloading",
             Self::Preparing => "preparing",
             Self::Downloaded => "downloaded",
+            Self::OtherLanguages => "downloaded-other-languages",
             Self::Deleting => "deleting",
             Self::Failed => "failed",
             Self::Unsupported => "unsupported",
@@ -232,7 +234,7 @@ impl CatalogState {
     }
 
     fn selectable(self) -> bool {
-        matches!(self, Self::Available | Self::Failed)
+        matches!(self, Self::Available | Self::Failed | Self::OtherLanguages)
     }
 }
 
@@ -331,6 +333,10 @@ impl CatalogCell {
             Downloading => legacy_badge(output, "running", "Téléchargement en cours"),
             Preparing => legacy_badge(output, "running", "Préparation en cours"),
             Downloaded => legacy_badge(output, "downloaded", "Téléchargée"),
+            OtherLanguages => {
+                legacy_badge(output, "downloaded", "Téléchargée");
+                output.push_str(r#"<span class="record-meta">Autres langues</span>"#);
+            }
             Deleting => legacy_badge(output, "running", "Suppression en cours"),
             Failed => legacy_badge(output, "failed", "Échec"),
             Unsupported => output

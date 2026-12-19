@@ -910,7 +910,12 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     for tab in windows proxmox rhel9; do
         [[ "$catalog" == *"role=\"tab\" id=\"catalog-tab-$tab\" aria-controls=\"catalog-panel-$tab\""* ]]
     done
-    [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'id="catalog-panel-proxmox"'* ]]
+    windows_catalog=${catalog#*'id="catalog-panel-windows"'}
+    windows_catalog=${windows_catalog%%'</section>'*}
+    [[ "$windows_catalog" == *'data-catalog-versions="windows"'* && "$windows_catalog" == *'Non proposée'* ]]
+    [[ "$windows_catalog" == *'value="windows-evaluation:2025"'* && "$windows_catalog" == *'value="windows-evaluation:2022"'* ]]
+    [[ "$windows_catalog" == *'Windows 10'*'11'* && "$windows_catalog" == *'href="/settings/images/media?kind=windows-iso"'* ]]
+    [[ "$windows_catalog" != *'name="language"'* ]]
     [[ "$catalog" == *'id="catalog-panel-proxmox"'*'data-catalog-versions="proxmox"'*'value="proxmox:9.3-1/amd64"'*'value="proxmox:9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
     rhel_catalog=${catalog#*'id="catalog-panel-rhel9"'}
     rhel_catalog=${rhel_catalog%%'</section>'*}
@@ -919,7 +924,7 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     [[ "$rhel_catalog" == *'data-catalog-entry="rhel9:9.9-arm64"'*'12,98 Go'*'value="rhel9:9.9-arm64"'* ]]
     [[ "$catalog" != *'id="rhel-token"'* ]]
     windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
-    [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=evaluation"'*'source=computer"'*'source=server"'* &&
+    [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=computer"'*'source=server"'* &&
        "$windows_sources" != *'<input id="upload-file"'* ]]
     capture_page windows-source "$windows_sources"
     windows_form=$("${client[@]}" "$route/media?kind=windows-iso&source=computer")
@@ -927,8 +932,12 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     microsoft_form=$("${client[@]}" "$route/media?kind=windows-iso&source=microsoft")
     [[ "$microsoft_form" == *'Lien direct de l’ISO Windows x64'*'type="url"'* &&
        "$microsoft_form" != *'<input id="upload-file"'* ]]
-    evaluation_form=$("${client[@]}" "$route/media?kind=windows-iso&source=evaluation")
-    [[ "$evaluation_form" == *'name="version"'*'name="language"'*'180&nbsp;jours'* &&
+    evaluation_form=$("${client[@]}" -H "Origin: $origin" \
+        --data 'image=windows-evaluation:2025&image=windows-evaluation:2022' "$route/add")
+    [[ "$evaluation_form" == *'Préparer Windows Server'* && "$evaluation_form" == *'name="version" value="2025"'* &&
+       "$evaluation_form" == *'name="version" value="2022"'* && "$evaluation_form" == *'name="language"'* &&
+       "$evaluation_form" == *'180&nbsp;jours'* &&
+       "$evaluation_form" != *'name="language"'*'name="language"'* &&
        "$evaluation_form" != *'name="source"'* && "$evaluation_form" != *'name="sha256"'* ]]
     winpe_form=$("${client[@]}" "$route/media?kind=winpe")
     [[ "$winpe_form" == *'type="file" accept=".zip"'* && "$winpe_form" != *'name="source"'* ]]
