@@ -221,7 +221,7 @@ def _installer_source_bytes_valid(data):
     import re
     pattern = (rb'Types: deb\nURIs: https://[A-Za-z0-9][A-Za-z0-9.-]*'
                rb'(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\n'
-               rb'Suites: stable\nComponents: main\nArchitectures: amd64\n'
+               rb'Suites: (?:stable|test)\nComponents: main\nArchitectures: amd64\n'
                rb'Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring\.gpg\n')
     return isinstance(data, bytes) and b'..' not in data and re.fullmatch(pattern, data) is not None
 
@@ -290,10 +290,11 @@ def apt_cleanup_plan(root, *, owner=0, apt_config=None, allow_reviewed=False):
         source_anchors = list(source.parent.glob('.pxe-tools-sources.*.created'))
         if source_exists or source_anchors:
             if allow_reviewed and not source_anchors and source_exists:
-                canonical = (b'Types: deb\nURIs: https://packages.pxetools.com/apt\nSuites: stable\n'
+                canonical = (b'Types: deb\nURIs: https://packages.pxetools.com/apt\nSuites: %s\n'
                              b'Components: main\nArchitectures: amd64\n'
                              b'Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring.gpg\n')
-                if not safe_file(source) or source.stat().st_size != len(canonical) or source.read_bytes() != canonical:
+                if (not safe_file(source) or source.stat().st_size > len(canonical % b'stable')
+                        or source.read_bytes() not in (canonical % b'stable', canonical % b'test')):
                     return False, False
             else:
                 if len(source_anchors) != 1:

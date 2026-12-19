@@ -1285,6 +1285,29 @@ class AptSourceTests(unittest.TestCase):
     def prove_created_key(self):
         os.link(self.key, self.anchor)
 
+    def test_reviewed_test_suite_is_supported_but_mixing_suites_is_refused(self):
+        stable = self.source.read_bytes()
+        self.source_anchor.unlink()
+        self.source.write_bytes(stable.replace(b'Suites: stable', b'Suites: test'))
+        self.assertEqual(uninstall.apt_cleanup_plan(self.root, owner=None, apt_config=self.standard,
+                                                   allow_reviewed=True), (True, True))
+        self.source.write_bytes(stable.replace(b'Suites: stable', b'Suites: stable test'))
+        self.assertEqual(uninstall.apt_cleanup_plan(self.root, owner=None, apt_config=self.standard,
+                                                   allow_reviewed=True), (False, False))
+
+    def test_test_suite_with_installer_proof_requires_the_original_bytes(self):
+        from hashlib import sha256
+
+        self.source_anchor.unlink()
+        self.source.write_bytes(self.source.read_bytes().replace(b'Suites: stable', b'Suites: test'))
+        digest = sha256(self.source.read_bytes()).hexdigest()
+        os.link(self.source, self.source.parent / f'.pxe-tools-sources.{digest}.created')
+        self.assertEqual(uninstall.apt_cleanup_plan(self.root, owner=None, apt_config=self.standard),
+                         (True, False))
+        self.source.write_bytes(self.source.read_bytes().replace(b'Suites: test', b'Suites: stable'))
+        self.assertEqual(uninstall.apt_cleanup_plan(self.root, owner=None, apt_config=self.standard),
+                         (False, False))
+
     def test_effective_config_query_uses_clean_environment_and_does_not_eval_shell(self):
         from types import SimpleNamespace
         lines = "SOURCE='/etc/apt/sources.list'\nPARTS='/etc/apt/sources.list.d/'\nTRUSTEDPARTS='/etc/apt/trusted.gpg.d/'\n"

@@ -2,7 +2,7 @@
 
 use super::{admin::escape, jobs::json_reply, plain, setup::redirect, ui, ErrorBox, Reply};
 use crate::{
-    apt_updates::{self, Phase, State, Step, SystemUpdates},
+    apt_updates::{self, Channel, Phase, State, Step, SystemUpdates},
     connect,
 };
 use hyper::{body::Bytes, StatusCode};
@@ -75,13 +75,42 @@ pub(super) fn serve(
                 return status(StatusCode::OK, db, &state);
             }
         }
+        [(key, action), (channel_key, channel)]
+            if key == "action" && action == "set-channel" && channel_key == "channel" =>
+        {
+            let channel = match channel.as_ref() {
+                "stable" => Channel::Stable,
+                "test" => Channel::Test,
+                _ => return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, "Canal invalide\n")),
+            };
+            if state.phase.pending() {
+                return if wants_json {
+                    status(StatusCode::CONFLICT, db, &state)
+                } else {
+                    Ok(plain(
+                        StatusCode::CONFLICT,
+                        "Attendez la fin de la mise à jour avant de changer de canal.\n",
+                    ))
+                };
+            }
+            if state.channel != channel {
+                state.channel = channel;
+                state.candidates.clear();
+                state.checked_at = 0;
+                queue_check(&tx, &mut state)?;
+            }
+            tx.commit()?;
+            if wants_json {
+                return status(StatusCode::OK, db, &state);
+            }
+        }
         [(key, action), (plan_key, plan)]
             if key == "action" && action == "install" && plan_key == "plan" =>
         {
             if state.phase.pending()
                 || state.install_module
                 || state.candidates.is_empty()
-                || plan.as_ref() != serde_json::to_string(&state.candidates)?
+                || plan.as_ref() != install_plan(&state)?
             {
                 if wants_json {
                     return status(StatusCode::CONFLICT, db, &state);
@@ -196,12 +225,20 @@ fn installed_versions(state: &State) -> BTreeMap<String, String> {
     versions
 }
 
+fn install_plan(state: &State) -> serde_json::Result<String> {
+    serde_json::to_string(&(state.channel, &state.candidates))
+}
+
 fn release_notes(state: &State, installed: &BTreeMap<String, String>) -> String {
+    if state.channel == Channel::Test {
+        return RELEASES.to_owned();
+    }
     state
         .candidates
         .get("pxe-tools")
         .or_else(|| state.candidates.get("pxe-tools-ansible"))
         .or_else(|| installed.get("pxe-tools"))
+        .filter(|version| !version.contains("+git."))
         .map(|version| format!("{RELEASES}/tag/v{}", version.replace('~', "-")))
         .unwrap_or_else(|| RELEASES.to_owned())
 }
@@ -401,7 +438,8 @@ fn status(code: StatusCode, db: &Connection, state: &State) -> Result<Reply, Err
             "install_module": state.install_module,
             "system": state.system,
             "candidates": state.candidates,
-            "plan": serde_json::to_string(&state.candidates)?,
+            "plan": install_plan(state)?,
+            "channel": state.channel,
         }),
     )
 }
@@ -562,6 +600,16 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
 <input type="hidden" name="action" value="check"><button class="button--quiet"{disabled}>Vérifier les mises à jour</button></form>
 <a class="button" href="#update-review" data-update-review-open{review_hidden}>Voir la mise à jour</a>
 {preferences}</footer>
+<form class="update-channel" method="post" action="{ROUTE}" data-update-channel>
+<input type="hidden" name="action" value="set-channel">
+<label class="field">Canal de mise à jour
+<select name="channel"{disabled}>
+<option value="stable"{stable_selected}>Stable</option>
+<option value="test"{test_selected}>Test</option>
+</select></label>
+<button class="button--quiet"{disabled}>Enregistrer le canal</button>
+<p>Le retour à Stable conserve la version installée jusqu’à une mise à jour plus récente.</p>
+</form>
 <div class="update-diagnostic" data-update-diagnostic{}>
 <details><summary>Consulter le journal sur le serveur</summary>
 <pre><code>sudo journalctl -u pxe-tools-apt-update.service -n 60 --no-pager</code></pre></details></div>"##,
@@ -572,6 +620,8 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
         },
         review_hidden = if available { "" } else { " hidden" },
         preferences = update_preferences(automatic),
+        stable_selected = if state.channel == Channel::Stable { " selected" } else { "" },
+        test_selected = if state.channel == Channel::Test { " selected" } else { "" },
     )?;
     write!(
         html,
@@ -667,7 +717,7 @@ fn review(
         update_preferences(automatic),
         if available { "" } else { " hidden" },
     )?;
-    escape(html, &serde_json::to_string(&state.candidates)?);
+    escape(html, &install_plan(state)?);
     write!(html, r#""><button{disabled}>Installer la mise à jour</button></form></footer></dialog>"#)?;
     Ok(())
 }

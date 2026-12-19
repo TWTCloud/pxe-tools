@@ -24,10 +24,11 @@ SOURCE = Path('/etc/apt/sources.list.d/pxe-tools.sources')
 KEYRING = Path('/etc/apt/keyrings/pxe-tools-archive-keyring.gpg')
 LEGACY_SOURCE = Path('/etc/apt/sources.list.d/pxe-tools.list')
 LEGACY_KEYRING = Path('/usr/share/keyrings/pxe-tools-archive-keyring.gpg')
-LISTS = Path('/run/pxe-tools-apt-update/lists')
+RUNTIME = Path('/run/pxe-tools-apt-update')
 REBOOT_REQUIRED = Path('/run/reboot-required')
 BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 REPOSITORY = 'https://packages.pxetools.com/apt'
+CHANNELS = ('stable', 'test')
 VERSION = re.compile(r'[0-9][A-Za-z0-9.+:~\-]{0,127}')
 ENVIRONMENT = {
     **os.environ, 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C',
@@ -35,6 +36,7 @@ ENVIRONMENT = {
 }
 APT_SECURITY = [
     '-o', 'APT::Get::AllowUnauthenticated=false',
+    '-o', 'APT::Get::allow-downgrades=false',
     '-o', 'Acquire::AllowInsecureRepositories=false',
     '-o', 'Acquire::AllowDowngradeToInsecureRepositories=false',
     '-o', 'Acquire::https::Verify-Peer=true', '-o', 'Acquire::https::Verify-Host=true',
@@ -47,27 +49,31 @@ def trusted_file(path):
     return stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
 
 
-def official_source():
+def official_architectures():
     try:
         if not (trusted_file(SOURCE) and trusted_file(KEYRING)):
-            return False
+            return None
         text = SOURCE.read_text()
     except FileNotFoundError:
-        return False
+        return None
     fields = {}
     for line in text.splitlines():
         if not line or line.startswith('#'):
             continue
         match = re.fullmatch(r'([A-Za-z-]+):[ \t]+([^\s].*)', line)
         if not match or match[1].lower() in fields:
-            return False
+            return None
         fields[match[1].lower()] = match[2].strip()
     uri = fields.pop('uris', '').rstrip('/')
     enabled = fields.pop('enabled', 'yes').lower()
     arches = set(fields.pop('architectures', '').split())
-    return arches <= {'amd64', 'arm64'} and uri == REPOSITORY and enabled == 'yes' and fields == {
-        'types': 'deb', 'suites': 'stable', 'components': 'main', 'signed-by': str(KEYRING),
-    }
+    suite = fields.pop('suites', '')
+    if (arches <= {'amd64', 'arm64'} and uri == REPOSITORY and enabled == 'yes'
+            and suite in CHANNELS and fields == {
+                'types': 'deb', 'components': 'main', 'signed-by': str(KEYRING),
+            }):
+        return tuple(sorted(arches))
+    return None
 
 
 def legacy_source():
@@ -79,7 +85,26 @@ def legacy_source():
         return False
     entries = [line for line in lines if line and not line.startswith('#')]
     prefix = f'deb [signed-by={LEGACY_KEYRING}] {REPOSITORY}'
-    return entries in ([f'{prefix} stable main'], [f'{prefix}/ stable main'])
+    return any(entries in ([f'{prefix} {suite} main'], [f'{prefix}/ {suite} main']) for suite in CHANNELS)
+
+
+def configured_apt(channel, work, *, standalone=False):
+    if channel not in CHANNELS:
+        raise ValueError('Unknown PXE Tools APT channel')
+    architectures = official_architectures()
+    if architectures is not None:
+        keyring = KEYRING
+    elif legacy_source():
+        keyring = LEGACY_KEYRING
+    else:
+        return None
+    # Keep the system file (including any installer ownership proof) intact.
+    # The per-operation lists directory cannot contain entries from another suite.
+    source = work / 'pxe-tools.sources'
+    architecture_field = f"Architectures: {' '.join(architectures)}\n" if architectures else ''
+    source.write_text(f'Types: deb\nURIs: {REPOSITORY}\nSuites: {channel}\n'
+                      f'Components: main\n{architecture_field}Signed-By: {keyring}\n', encoding='ascii')
+    return Apt(source, work / 'lists', standalone=standalone)
 
 
 
@@ -343,7 +368,7 @@ def reboot(db, state, blockers):
     set_state(db, state, phase=phase, blockers=active)
 
 
-def process(db, apt, blockers, *, recover=False):
+def process(db, select_apt, blockers, *, recover=False):
     db.execute('BEGIN IMMEDIATE')
     state = get_state(db)
     phase = state.get('phase')
@@ -351,7 +376,7 @@ def process(db, apt, blockers, *, recover=False):
         reboot(db, state, blockers)
         return
     if phase in ('checking', 'installing'):
-        installed = apt.installed() if apt else Apt.installed()
+        installed = Apt.installed()
         candidates = state.get('candidates', {})
         finished = phase == 'installing' and candidates and all(
             installed.get(package) == version for package, version in candidates.items()
@@ -369,18 +394,25 @@ def process(db, apt, blockers, *, recover=False):
     initial_setup = state.get('initial_setup') is True
     install_module = installing and state.get('install_module') is True
     approved = state.get('candidates', {})
+    channel = state.get('channel', 'stable')
     set_state(db, state, phase='installing' if installing else 'checking',
               step='verify', progress=None, blockers=[])
     try:
+        if channel not in CHANNELS:
+            raise ValueError('Unknown PXE Tools APT channel')
         if initial_setup:
             flags = dict(db.execute(
                 "SELECT key,value FROM settings WHERE key IN "
                 "('rust_setup_pending','admin_created','wizard_completed','pxe_enabled')"))
-            if (not installing or install_module or set(approved) != {CORE}
+            if (not installing or install_module or channel != 'stable' or set(approved) != {CORE}
                     or flags != {'rust_setup_pending': '1', 'admin_created': '0',
                                  'wizard_completed': '0', 'pxe_enabled': 'off'}
                     or db.execute('SELECT EXISTS(SELECT 1 FROM users)').fetchone()[0]):
                 raise RuntimeError('The initial setup package operation is no longer authorized')
+        if installing and not install_module and state.get('candidate_channel', 'stable') != channel:
+            set_state(db, state, phase='changed', candidates={}, progress=None)
+            return
+        apt = select_apt(channel)
         if not installing:
             set_state(db, state, system=system_updates())
         installed = apt.installed() if apt else Apt.installed()
@@ -401,7 +433,8 @@ def process(db, apt, blockers, *, recover=False):
             candidates = {MODULE: version}
         else:
             candidates = apt.candidates({CORE: installed[CORE]} if initial_setup else installed)
-        set_state(db, state, installed=installed, candidates=candidates, checked_at=int(time.time()))
+        set_state(db, state, installed=installed, candidates=candidates, candidate_channel=channel,
+                  checked_at=int(time.time()))
         if not installing:
             set_state(db, state, phase='available' if candidates else 'up_to_date')
             return
@@ -438,18 +471,19 @@ def process(db, apt, blockers, *, recover=False):
                 env=ENVIRONMENT, check=True,
             )
         installation_complete(db, state, installed)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f'PXE Tools APT update: {error}', file=sys.stderr)
         set_state(db, state, phase='failed', checked_at=int(time.time()))
 
 
 def probe_available():
-    source = SOURCE if official_source() else LEGACY_SOURCE if legacy_source() else None
     installed = Apt.installed().get(CORE)
-    if source is None or installed is None:
+    if installed is None:
         raise ValueError('Source APT officielle indisponible')
     with tempfile.TemporaryDirectory(prefix='pxe-apt-startup-') as work:
-        apt = Apt(source, Path(work) / 'lists', standalone=True)
+        apt = configured_apt('stable', Path(work), standalone=True)
+        if apt is None:
+            raise ValueError('Source APT officielle indisponible')
         candidate = apt.candidates({CORE: installed}, timeout=18).get(CORE)
     print(json.dumps({'installed': installed, 'candidate': candidate}))
 
@@ -470,14 +504,13 @@ def main():
         return
     with closing(sqlite3.connect(database.as_uri() + '?mode=rw', timeout=5, uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
-        source = None
-        if not arguments:
-            if official_source():
-                source = SOURCE
-            elif legacy_source():
-                source = LEGACY_SOURCE
-        apt = Apt(source, LISTS) if source else None
-        process(db, apt, lifecycle_class.blockers, recover=bool(arguments))
+        if arguments:
+            process(db, None, lifecycle_class.blockers, recover=True)
+        else:
+            with tempfile.TemporaryDirectory(prefix='operation-', dir=RUNTIME) as directory:
+                work = Path(directory)
+                work.chmod(0o755)  # Allow APT's sandboxed downloader to traverse this directory.
+                process(db, lambda channel: configured_apt(channel, work), lifecycle_class.blockers)
 
 
 if __name__ == '__main__':
