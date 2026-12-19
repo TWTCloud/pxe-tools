@@ -52,14 +52,19 @@ report() {
     [ -n "$PING" ] || return 0
     "${PXE_GUARD_WGET:-/usr/bin/wget}" -q --timeout=5 -O /dev/null "$PING&phase=disk-guard&status=$1&message=$(printf '%s' "$2" | tr ' /' '+_')" 2>/dev/null || true
 }
+reject() {
+    if ! debconf-set partman-auto/disk /dev/pxe-disque-introuvable; then
+        logger -t pxe-disk-guard "cible-partman-non-invalidee"
+    fi
+    logger -t pxe-disk-guard "$1"
+    report failed "$1"
+    exit 1
+}
 if [ -n "$EXPECTED_BOOT_MODE" ]; then
     actual_boot_mode=bios
     [ -d "$SYSROOT/firmware/efi" ] && actual_boot_mode=uefi
     if [ "$actual_boot_mode" != "$EXPECTED_BOOT_MODE" ]; then
-        debconf-set partman-auto/disk /dev/pxe-disque-introuvable
-        logger -t pxe-disk-guard "firmware-refuse-attendu-$EXPECTED_BOOT_MODE-observe-$actual_boot_mode"
-        report failed "firmware-refuse-attendu-$EXPECTED_BOOT_MODE-observe-$actual_boot_mode"
-        exit 1
+        reject "firmware-refuse-attendu-$EXPECTED_BOOT_MODE-observe-$actual_boot_mode"
     fi
 fi
 final_list=""; new_boot="$BOOTDEV"; bad=""; changes=""; target_count=0; diagnostic=""
@@ -101,20 +106,17 @@ for spec in "$@"; do
     fi
 done
 if [ -n "$bad" ]; then
-    debconf-set partman-auto/disk /dev/pxe-disque-introuvable
-    logger -t pxe-disk-guard "identite-refusee-$diagnostic:$bad"
-    report failed "identite-refusee-$diagnostic:$bad"
-    exit 1
+    reject "identite-refusee-$diagnostic:$bad"
 elif [ "$target_count" -eq 0 ]; then
-    debconf-set partman-auto/disk /dev/pxe-disque-introuvable
-    logger -t pxe-disk-guard "aucun-disque-cible-avec-identite"
-    report failed "aucun-disque-cible-avec-identite"
-    exit 1
-else
-    debconf-set partman-auto/disk "${final_list# }"
-    [ "$new_boot" != "$BOOTDEV" ] && debconf-set grub-installer/bootdev "$new_boot"
-    if [ "$BOOTDEV" = default ] && [ "$target_count" -eq 1 ]; then debconf-set grub-installer/bootdev "${final_list# }"; fi
-    logger -t pxe-disk-guard "identite confirmee :$final_list remappes:$changes"
-    report success "identite confirmee:$final_list remappes:$changes"
+    reject "aucun-disque-cible-avec-identite"
 fi
+debconf-set partman-auto/disk "${final_list# }" || reject "debconf-refuse-partman-auto/disk"
+if [ "$BOOTDEV" = default ] && [ "$target_count" -eq 1 ]; then
+    new_boot="${final_list# }"
+fi
+if [ "$new_boot" != "$BOOTDEV" ]; then
+    debconf-set grub-installer/bootdev "$new_boot" || reject "debconf-refuse-grub-installer/bootdev"
+fi
+logger -t pxe-disk-guard "identite confirmee :$final_list remappes:$changes"
+report success "identite confirmee:$final_list remappes:$changes"
 exit 0
