@@ -1600,36 +1600,6 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .fleet-selection-count { font-size: .875rem; font-weight: 650; color: var(--accent-ink); }
 .fleet-actions { gap: var(--space-2); }
 .fleet-pagination { margin-block: var(--space-4); }
-.fleet-table { margin-block-start: 0; }
-.fleet-table td time { font-variant-numeric: tabular-nums; }
-.fleet-table :is(th, .fleet-select) { vertical-align: middle; }
-.fleet-table .fleet-select { width: 3.25rem; padding-inline: var(--space-2); text-align: center; }
-.fleet-checkbox {
-  display: inline-flex;
-  align-items: center;
-  min-block-size: var(--space-6);
-  gap: var(--space-2);
-  padding-inline: var(--space-2);
-  vertical-align: middle;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-.fleet-checkbox[hidden] { display: none; }
-.fleet-checkbox > input[type="checkbox"] { margin: 0; cursor: inherit; }
-.fleet-table :is(.inventory-host, .fleet-ip) code { white-space: nowrap; }
-.fleet-table .inventory-row:has(.fleet-checkbox input:checked) {
-  background: color-mix(in srgb, var(--blue-pale), var(--surface));
-}
-@media (width > 820px) {
-  .fleet-checkbox > span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-}
 @media (max-width: 34rem) {
   .fleet-toolbar { display: grid; }
 }
@@ -1670,6 +1640,125 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .status-badge--success { background: var(--success-bg); color: var(--success-ink); }
 .status-badge--error { background: var(--danger-bg); color: var(--danger); }
 .status-badge--warning { background: var(--warning-bg); color: var(--warning-ink); }
+
+/* Shared component spacing and typography roles. */
+:root {
+  --component-caption-gap: .25rem;
+  --component-control-gap: .5rem;
+  --component-cell-inset: .75rem;
+  --component-panel-inset: 1rem;
+  --component-section-gap: 1.5rem;
+  --component-region-gap: 2rem;
+  --component-wide-inset: 3rem;
+  --component-meta-text: .75rem;
+  --component-label-text: .875rem;
+  --component-body-text: 1rem;
+  --component-section-title: 1.25rem;
+  --component-compact-title: 1.5rem;
+  --component-page-title: 2rem;
+}
+
+.component-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--component-cell-inset) var(--component-section-gap);
+  margin-block-end: var(--component-section-gap);
+}
+.component-page-header h1 { margin: 0; font-size: var(--component-page-title); }
+.component-page-header p {
+  margin: var(--component-caption-gap) 0 0;
+  color: var(--muted);
+  font-size: var(--component-body-text);
+}
+.component-page-header > .button, .component-empty > .button {
+  padding: var(--component-control-gap) var(--component-panel-inset);
+  font-size: var(--component-label-text);
+}
+
+.status-badge[data-status-kind] {
+  padding: var(--component-caption-gap) var(--component-control-gap);
+  font-size: var(--component-meta-text);
+}
+
+.component-table {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.component-table:focus-visible { outline-offset: -3px; }
+.component-table table { min-inline-size: min-content; }
+.component-table :is(th, td) {
+  padding: var(--component-cell-inset) var(--component-panel-inset);
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
+}
+.component-table thead th { font-size: var(--component-label-text); vertical-align: middle; }
+.component-table tbody :is(th, td) { font-size: var(--component-body-text); }
+.component-table tbody th { background: none; font-weight: inherit; }
+.component-table tbody tr:last-child > * { border-block-end: 0; }
+.component-table .fleet-select {
+  width: 1%;
+  padding-inline: var(--component-control-gap);
+  vertical-align: middle;
+  text-align: center;
+}
+.component-table .fleet-checkbox {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--component-region-gap);
+  padding-inline: var(--component-control-gap);
+  vertical-align: middle;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.component-table .fleet-checkbox[hidden] { display: none; }
+.component-table .fleet-checkbox > input[type="checkbox"] { margin: 0; cursor: inherit; }
+.component-table-checkbox-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.component-table .inventory-row:has(.fleet-checkbox input:checked) {
+  background: color-mix(in srgb, var(--blue-pale), var(--surface));
+}
+.component-table .inventory-host > a { font-weight: 650; }
+.component-table .fleet-operation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--component-caption-gap) var(--component-control-gap);
+  margin-block-start: var(--component-caption-gap);
+}
+.component-identifier { white-space: nowrap; }
+.component-date, .component-table .record-meta { font-size: var(--component-label-text); }
+.component-date { font-variant-numeric: tabular-nums; }
+
+.component-empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--component-control-gap);
+  padding: var(--component-region-gap) var(--component-wide-inset);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.component-empty h2 { margin: 0; font-size: var(--component-section-title); }
+.component-empty p { margin: 0; color: var(--muted); font-size: var(--component-body-text); }
+
+@media (max-width: 40rem) {
+  .component-page-header h1 { font-size: var(--component-compact-title); }
+  .component-empty { padding: var(--component-panel-inset); }
+}
+
 .activity-refresh { margin: calc(-1 * var(--space-3)) 0 var(--space-4); }
 .activity-refresh:empty { display: none; }
 .activity-list {
@@ -2685,51 +2774,9 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
   .table-region > table:has(.table-empty) thead { display: none; }
   th, td { padding: .65rem .75rem; }
   .table-empty { padding: 1.65rem .85rem; }
-  .device-inventory > table { min-width: 0; }
-  .device-inventory table:has(.inventory-row) thead:not(:has(.fleet-checkbox:not([hidden]))),
-  .fleet-table thead th:not(.fleet-select) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .device-inventory :is(table, tbody):has(.inventory-row) { display: block; }
-  .fleet-table thead, .fleet-table thead tr { display: block; }
-  .fleet-table thead .fleet-select {
-    display: block;
-    width: auto;
-    padding: var(--space-1) var(--space-4);
-    text-align: start;
-  }
-  .inventory-row {
-    position: relative;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: .2rem var(--space-2);
-    padding: var(--space-3) var(--space-4);
-    border-bottom: 1px solid var(--line);
-  }
-  .inventory-row:last-child { border-bottom: 0; }
-  .inventory-row td { display: block; padding: 0; border: 0; }
-  .inventory-host { grid-column: 1; font-weight: 650; }
-  .inventory-host a::after { content: ""; position: absolute; inset: 0; }
-  .inventory-row:has(.inventory-host a:focus-visible) { outline: 3px solid var(--focus); outline-offset: -3px; }
-  .inventory-row .table-mac { grid-column: 1; color: var(--muted); font-size: .8rem; white-space: normal; }
   .inventory-filters.fleet-filters, .fleet-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .fleet-table .inventory-row { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
-  .fleet-table .inventory-row:has(.fleet-select) { grid-template-columns: auto minmax(0, 1fr) minmax(0, auto); }
-  .fleet-table .inventory-row > .fleet-select { width: auto; padding-inline: 0; grid-column: 1; grid-row: 1 / span 3; z-index: 1; }
-  .fleet-table :is(.inventory-host, .fleet-ip, .fleet-observed) { grid-column: 1; }
-  .fleet-table .inventory-row:has(.fleet-select) :is(.inventory-host, .fleet-ip, .fleet-observed) { grid-column: 2; }
-  .fleet-table .inventory-state { grid-column: -2; grid-row: 1 / span 3; max-width: 9rem; }
-  .fleet-table .inventory-state a { position: relative; z-index: 1; }
-  .fleet-table :is(.fleet-ip, .fleet-observed) { color: var(--muted); font-size: .8rem; }
   .activity-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
   .activity-date { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; text-align: start; }
-  .inventory-state { grid-column: 2; grid-row: 1 / span 2; max-width: 7rem; text-align: right; }
 }
 
 @media (max-width: 1130px) {
@@ -2751,8 +2798,6 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
   .auth-content h1 { font-size: clamp(2rem, 9vw, 2.7rem); }
   .auth-brand { padding-top: max(1.22rem, env(safe-area-inset-top)); }
   .device-actions { align-items: flex-start; }
-  .console-main > .inventory-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
-  .inventory-actions .button:first-child { grid-column: 1 / -1; }
   .panel-grid, .filter-form:not(.inventory-filters), .inventory-filters { grid-template-columns: minmax(0, 1fr); }
   .filter-form .form-actions > :is(button, .button) { flex: 1 1 auto; }
   .activity-row { grid-template-columns: minmax(0, 1fr); padding-inline: var(--space-4); }

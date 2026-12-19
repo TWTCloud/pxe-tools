@@ -55,6 +55,8 @@ sha=$(git rev-parse HEAD)
 python3 tools/ui-audit/compare.py "$audit_dir/captures" --base-sha "$sha" --head-sha "$sha"
 ```
 
+Les [tests navigateur de l’Inventaire](test_inventory.py) tournent sur le binaire de tête dans le même job. Pour les rejouer, garder les montages `/source` et `/binaries` et lancer dans le même conteneur `python tools/ui-audit/test_inventory.py --binary /binaries/pxe-tools-server --fixture-repo /source --clock-library /binaries/ui-audit-clock.so`.
+
 ## Déclarer les routes modifiées
 
 Ajouter dans le corps de la PR une ligne par route dont le rendu change. Utiliser le chemin exact de l’index, sans les paramètres de recherche ni l’ancre. Le chemin `/admin/inventaire` couvre aussi les menus et dialogues photographiés sur ce fond. Une fiche ou un formulaire à une autre route se déclare séparément.

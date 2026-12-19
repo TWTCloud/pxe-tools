@@ -94,3 +94,12 @@ jobs:
         run: |
           printf '[Captures avant/après et rapport](%s)\n\nBase `%s`, tête `%s`.\n' \
             "$ARTIFACT_URL" "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise Inventory in the browser
+        run: |
+          docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges \
+            --shm-size=1g --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/head,dst=/source,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/visual-binaries,dst=/binaries,readonly" \
+            --workdir /source pxe-ui-audit:local \
+            python tools/ui-audit/test_inventory.py --binary /binaries/head \
+              --fixture-repo /source --clock-library /binaries/ui-audit-clock.so
