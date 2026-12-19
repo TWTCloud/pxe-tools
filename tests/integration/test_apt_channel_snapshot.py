@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-only
+"""Exercise APT snapshot retention and suite isolation with synthetic packages."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+NATIVE = Path(__file__).resolve().parents[2] / 'packaging/native'
+SPEC = importlib.util.spec_from_file_location('apt_test_snapshot', NATIVE / 'apt-test-snapshot.py')
+snapshot = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(snapshot)
+SIGN_FIXTURE = os.getenv('PXE_APT_CHANNEL_SIGN_FIXTURE') == '1'
+
+
+def run(*arguments, **kwargs):
+    result = subprocess.run(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode(errors='replace'))
+    return result.stdout
+
+
+def build_packages(destination, version, sequence):
+    destination.mkdir()
+    assets = {}
+    with tempfile.TemporaryDirectory() as temporary:
+        for arch, name in snapshot.PACKAGES.items():
+            directory = Path(temporary) / arch
+            (directory / 'DEBIAN').mkdir(parents=True)
+            control = (f'Package: {name}\nVersion: {version}\nArchitecture: {arch}\n'
+                       'Maintainer: Fixture <fixture@example.invalid>\nDescription: Synthetic APT data\n')
+            if arch == 'all':
+                control += 'Depends: pxe-tools (>= 0.1.0~beta1), pxe-tools (<< 0.2~), ansible-core\n'
+            (directory / 'DEBIAN/control').write_text(control)
+            asset = destination / f'{name}_{version.replace("~", "-")}_{arch}.deb'
+            run('dpkg-deb', '--build', '--root-owner-group', directory, asset)
+            assets[arch] = {'asset': asset.name, 'sha256': snapshot.static.digest(asset), 'size': asset.stat().st_size}
+    return {'schema': 1, 'repository': 'example/fixture', 'source_commit': f'{sequence:040x}',
+            'sequence': sequence, 'application_run_id': sequence + 10, 'build_run_id': sequence + 20,
+            'version': version, 'stable_version': '0.1.0~beta1', 'numbered': '+git.' not in version,
+            'packages': assets}
+
+
+def stable_arguments(manifest, test_root, manifest_path):
+    assets = manifest['packages']
+    packages = [test_root / snapshot.POOL / f'pxe-tools-{assets[arch]["sha256"]}.deb'
+                for arch in ('amd64', 'arm64', 'all')]
+    return packages[0], (
+        '--arm64-package', packages[1], '--ansible-package', packages[2],
+        '--source-commit', manifest['source_commit'], '--build-run-id', str(manifest['build_run_id']),
+        '--approved-package-sha256', assets['amd64']['sha256'],
+        '--approved-arm64-sha256', assets['arm64']['sha256'],
+        '--approved-ansible-sha256', assets['all']['sha256'], '--channel-manifest', manifest_path,
+    )
+
+
+class TestSnapshot(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='pxe-test-channel-fixture-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def candidate(self, sequence, version, previous=None):
+        packages = self.root / f'packages-{sequence}'
+        manifest = build_packages(packages, version, sequence)
+        proof = self.root / f'{sequence}.json'
+        proof.write_text(json.dumps(manifest))
+        notes = None
+        if manifest['numbered']:
+            notes = self.root / 'notes'
+            notes.mkdir(exist_ok=True)
+            for name in set(snapshot.PACKAGES.values()):
+                (notes / f'{name}_{version}_changelog').write_text(
+                    f'{name} ({version}) stable; urgency=medium\n\n  * Synthetic note.\n')
+        output = self.root / f'snapshot-{sequence}'
+        snapshot.stage_snapshot(output, previous, proof, packages, notes)
+        return output, manifest, proof
+
+    def test_retention_uses_commit_order_and_keeps_referenced_previous_index(self):
+        previous = None
+        for number in [1, 2, 4, 3, 5, 6, 7, 8, 9]:
+            output, _, _ = self.candidate(number, f'0.1.0~beta1+git.{number}.aca', previous)
+            if number == 2:
+                index = snapshot.DIST / 'main/binary-amd64/Packages.gz'
+                checksum = snapshot.static.digest(previous / index, 'sha512')
+                self.assertEqual((output / index.parent / 'by-hash/SHA512' / checksum).read_bytes(),
+                                 (previous / index).read_bytes())
+            previous = output
+        proof = json.loads((output / snapshot.MANIFEST).read_bytes())
+        self.assertEqual([entry['sequence'] for entry in proof], list(range(9, 1, -1)))
+        self.assertEqual(len(list((output / snapshot.POOL).glob('*.deb'))), 24)
+        for arch in ('amd64', 'arm64'):
+            index = output / snapshot.DIST / 'main' / f'binary-{arch}'
+            stanzas = list(snapshot.paragraphs((index / 'Packages').read_bytes()))
+            self.assertEqual(len(stanzas), 16)
+            self.assertEqual({fields['Architecture'] for _, fields in stanzas}, {arch, 'all'})
+            for algorithm in ('SHA256', 'SHA512'):
+                self.assertLessEqual(len(list((index / 'by-hash' / algorithm).iterdir())), snapshot.KEEP_HASHES)
+        renewed = self.root / 'renewed'
+        snapshot.stage_snapshot(renewed, previous=output)
+        self.assertEqual((renewed / snapshot.MANIFEST).read_bytes(), (output / snapshot.MANIFEST).read_bytes())
+        self.assertEqual({path.name for path in (renewed / snapshot.POOL).glob('*.deb')},
+                         {path.name for path in (output / snapshot.POOL).glob('*.deb')})
+
+    def test_version_cannot_change_provenance(self):
+        version = '0.1.0~beta2'
+        previous, _, _ = self.candidate(1, version)
+        with self.assertRaisesRegex(ValueError, 'different provenance'):
+            self.candidate(2, version, previous)
+        (previous / snapshot.MANIFEST).write_text('[]')
+        with self.assertRaisesRegex(ValueError, 'snapshot object manifest'):
+            snapshot.stage_snapshot(self.root / 'bad-renewal', previous=previous)
+
+    def test_unsigned_stable_promotion_and_renewal_use_same_packages(self):
+        # A tracked version exercises replacement of just that changelog in the local history.
+        test, manifest, proof = self.candidate(1, '0.1.0~beta71')
+        amd64, stable = stable_arguments(manifest, test, proof)
+        notes = self.root / 'notes'
+        for previous, name in ((None, 'stable'), ('stable', 'renewed')):
+            output = self.root / name
+            args = ('--previous', self.root / previous) if previous else ()
+            run('python3', NATIVE / 'build-apt-release-candidate.py', amd64, output,
+                '--unsigned', *stable, '--channel-changelogs', notes, *args)
+            files = snapshot.static.inventory(output, 'stable')
+            snapshot.static.validate_release(output, files, 'stable')
+            self.assertEqual((output / 'stable-provenance.json').read_bytes(), proof.read_bytes())
+            self.assertNotIn('dists/stable/InRelease', files)
+            self.assertNotIn(b'X-PXE-Previous-InRelease-SHA256:', (output / 'dists/stable/Release').read_bytes())
+            for architecture, asset in manifest['packages'].items():
+                filename = f'pxe-tools-{asset["sha256"]}.deb'
+                stable_deb = output / 'pool/main/p/pxe-tools' / filename
+                self.assertEqual(stable_deb.read_bytes(), (test / snapshot.POOL / filename).read_bytes())
+                package = snapshot.PACKAGES[architecture]
+                note = f'{package}_{manifest["version"]}_changelog'
+                self.assertEqual((output / 'changelogs/main/p' / package / note).read_bytes(),
+                                 (notes / note).read_bytes())
+                self.assertEqual(stable_deb.with_suffix('.changelog').read_bytes(), (notes / note).read_bytes())
+            other = 'pxe-tools_0.1.0~beta70_changelog'
+            self.assertEqual((output / 'changelogs/main/p/pxe-tools' / other).read_bytes(),
+                             (NATIVE.parent / 'changelogs' / other).read_bytes())
+
+        rejected = self.root / 'rejected'
+        (notes / 'pxe-tools_0.1.0~beta71_changelog').write_text('Wrong version')
+        with self.assertRaisesRegex(RuntimeError, 'invalid verified Test changelog'):
+            run('python3', NATIVE / 'build-apt-release-candidate.py', amd64, rejected,
+                '--unsigned', *stable, '--channel-changelogs', notes)
+        self.assertFalse(rejected.exists())
+
+    @unittest.skipUnless(os.getenv('PXE_APT_DRY_BUILD') and os.getenv('PXE_APT_DRY_ASSETS'),
+                         'requires the PR build bundle and Worker output')
+    def test_stage_the_exact_pr_build_as_unsigned_worker_assets(self):
+        packages = Path(os.environ['PXE_APT_DRY_BUILD'])
+        proof = packages / 'manifest.json'
+        manifest = json.loads(proof.read_bytes())
+        test = self.root / 'pr-test'
+        notes = NATIVE.parent / 'changelogs' if manifest['numbered'] else None
+        snapshot.stage_snapshot(test, manifest=proof, packages=packages, changelogs=notes)
+
+        stable_test, stable_manifest, stable_proof = self.candidate(1, '0.1.0~beta2')
+        amd64, stable = stable_arguments(stable_manifest, stable_test, stable_proof)
+        stable_root = self.root / 'stable'
+        run('python3', NATIVE / 'build-apt-release-candidate.py', amd64, stable_root, '--unsigned', *stable)
+        output = Path(os.environ['PXE_APT_DRY_ASSETS'])
+        run('python3', NATIVE / 'prepare-static-apt.py', stable_root, output, '--test-snapshot', test,
+            '--keyring', NATIVE.parent / 'ci/pxe-tools-next-public.gpg',
+            '--primary-fingerprint', '17410C3B457E574257281551CFC35C536A61C3CF',
+            '--signing-fingerprint', 'A807812C7D83085301C630CD1DC963B9AF9C6908', '--unsigned')
+        self.assertFalse(any(output.glob('apt/dists/*/InRelease')))
+        for path in stable_root.rglob('*'):
+            if path.is_file():
+                self.assertEqual(path.read_bytes(), (output / 'apt' / path.relative_to(stable_root)).read_bytes())
+        for asset in manifest['packages'].values():
+            path = output / 'apt' / snapshot.POOL / f'pxe-tools-{asset["sha256"]}.deb'
+            self.assertEqual(snapshot.static.digest(path), asset['sha256'])
+
+    @unittest.skipUnless(SIGN_FIXTURE, 'enable the independent disposable signing fixture')
+    def test_signed_test_assembly_preserves_all_stable_assets(self):
+        test, manifest, proof = self.candidate(1, '0.1.0~beta2')
+        home = self.root / 'gnupg'
+        home.mkdir(mode=0o700)
+        self.addCleanup(subprocess.run, ['gpgconf', '--homedir', home, '--kill', 'gpg-agent'],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        gpg = ('gpg', '--homedir', home, '--batch', '--pinentry-mode', 'loopback', '--passphrase', 'fixture')
+        run(*gpg, '--quick-generate-key', 'Fixture <fixture@example.invalid>', 'ed25519', 'cert', '1d')
+
+        def fingerprints():
+            return [line.split(':')[9] for line in run(*gpg, '--with-colons', '--list-secret-keys').decode().splitlines()
+                    if line.startswith('fpr:')]
+
+        primary = fingerprints()[0]
+        run(*gpg, '--quick-add-key', primary, 'ed25519', 'sign', '1d')
+        sub = fingerprints()[1]
+        secret = run(*gpg, '--armor', '--export-secret-subkeys', sub + '!').decode('ascii')
+        keyring = self.root / 'public.gpg'
+        keyring.write_bytes(run(*gpg, '--export', primary))
+        signer = ('python3', NATIVE / 'ci-sign-apt-candidate.py',
+                  '--primary-fingerprint', primary, '--signing-fingerprint', sub)
+        env = dict(os.environ, APT_SIGNING_KEY=secret, APT_SIGNING_PASSPHRASE='fixture')
+        run(*signer, '--test-snapshot', test, env=env)
+        amd64, stable = stable_arguments(manifest, test, proof)
+        stable_root = self.root / 'stable'
+        run(*signer, amd64, stable_root, *stable, '--channel-changelogs', self.root / 'notes', env=env)
+        renewed = self.root / 'stable-renewed'
+        run(*signer, amd64, renewed, *stable, '--channel-changelogs', self.root / 'notes',
+            '--previous', stable_root, env=env)
+        digest = snapshot.static.digest(stable_root / 'dists/stable/InRelease')
+        cleartext = self.root / 'stable-renewed-cleartext'
+        run('gpgv', '--keyring', keyring, '--output', cleartext, renewed / 'dists/stable/InRelease')
+        self.assertIn(f'X-PXE-Previous-InRelease-SHA256: {digest}\n', cleartext.read_text())
+
+        prepare = ('python3', NATIVE / 'prepare-static-apt.py', stable_root,
+                   '--keyring', keyring, '--primary-fingerprint', primary, '--signing-fingerprint', sub)
+        stable_only = self.root / 'stable-only'
+        combined = self.root / 'combined'
+        run(*prepare, stable_only)
+        run(*prepare, combined, '--test-snapshot', test)
+        for path in (stable_only / 'apt').rglob('*'):
+            if path.is_file():
+                self.assertEqual(path.read_bytes(), (combined / path.relative_to(stable_only)).read_bytes())
+        self.assertEqual((stable_only / 'pxe-tools-archive-keyring.gpg').read_bytes(),
+                         (combined / 'pxe-tools-archive-keyring.gpg').read_bytes())
+        self.assertEqual((test / snapshot.DIST / 'InRelease').read_bytes(),
+                         (combined / 'apt' / snapshot.DIST / 'InRelease').read_bytes())
+
+        sources = self.root / 'apt.list'
+        sources.write_text(f'deb [signed-by={keyring}] file:{combined}/apt test main\n')
+        (self.root / 'lists/partial').mkdir(parents=True)
+        status = self.root / 'status'
+        status.touch()
+        apt_settings = [argument for option in (
+            'APT::Sandbox::User=root', f'Dir::Etc::sourcelist={sources}', 'Dir::Etc::sourceparts=-',
+            f'Dir::State::lists={self.root}/lists', f'Dir::State::status={status}',
+            'Dir::Cache::pkgcache=', 'Dir::Cache::srcpkgcache=') for argument in ('-o', option)]
+        run('apt-get', *apt_settings, 'update')
+        policy = run('apt-cache', *apt_settings, 'policy', 'pxe-tools')
+        self.assertIn(f'Candidate: {manifest["version"]}'.encode('ascii'), policy)
+
+
+if __name__ == '__main__':
+    unittest.main()

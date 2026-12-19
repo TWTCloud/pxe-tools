@@ -17,8 +17,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('package', type=Path, help='absolute path to a reviewed pxe-tools .deb')
     parser.add_argument('destination', type=Path, help='new absolute local snapshot directory')
-    parser.add_argument('--gnupg-home', type=Path, required=True, help='explicit GnuPG home')
-    parser.add_argument('--fingerprint', required=True, help='full fingerprint of the chosen signing key')
+    parser.add_argument('--gnupg-home', type=Path, help='explicit GnuPG home')
+    parser.add_argument('--fingerprint', help='full fingerprint of the chosen signing key')
+    parser.add_argument('--unsigned', action='store_true', help='stage test metadata without signing')
     parser.add_argument('--passphrase-file', type=Path, help='private file containing the signing passphrase')
     parser.add_argument('--previous', type=Path, help='previous signed snapshot whose immutable objects must be retained')
     parser.add_argument('--previous-keyring', type=Path, help='public keyring for the previous snapshot')
@@ -32,6 +33,8 @@ def main() -> None:
     parser.add_argument('--approved-arm64-sha256', help='approved arm64 core SHA256')
     parser.add_argument('--ansible-package', type=Path, help='approved optional Ansible module')
     parser.add_argument('--approved-ansible-sha256', help='approved optional module SHA256')
+    parser.add_argument('--channel-manifest', type=Path, help='verified promoted Test channel manifest')
+    parser.add_argument('--channel-changelogs', type=Path, help='two verified changelogs for the numbered version')
     args = parser.parse_args()
     path = Path(__file__).with_name('build-local-apt-repository.py')
     spec = importlib.util.spec_from_file_location('pxe_apt_builder', path)
@@ -47,8 +50,10 @@ def main() -> None:
                   approved_ansible_sha256=args.approved_ansible_sha256,
                   previous_keyring=args.previous_keyring,
                   previous_primary_fingerprint=args.previous_primary_fingerprint,
-                  previous_signing_fingerprint=args.previous_signing_fingerprint)
-    print('Built locally signed APT release candidate:', args.destination)
+                  previous_signing_fingerprint=args.previous_signing_fingerprint,
+                  channel_manifest=args.channel_manifest, channel_changelogs=args.channel_changelogs,
+                  unsigned=args.unsigned)
+    print('Built local APT release candidate:', args.destination)
 
 
 if __name__ == '__main__':

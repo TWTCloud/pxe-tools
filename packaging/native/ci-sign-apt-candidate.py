@@ -9,6 +9,7 @@ key must not be present in the supplied key material.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -23,10 +24,61 @@ def run(args: list[str], *, data: bytes | None = None) -> bytes:
     return result.stdout
 
 
+def sign_test(snapshot: Path, home: Path, signing: str, password_file: Path) -> Path:
+    module_spec = importlib.util.spec_from_file_location('apt_test_snapshot',
+                                                         Path(__file__).with_name('apt-test-snapshot.py'))
+    if module_spec is None or module_spec.loader is None:
+        raise RuntimeError('Test snapshot builder unavailable')
+    builder = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(builder)
+    files = builder.static.inventory(snapshot, 'test')
+    release_dir = snapshot / builder.DIST
+    if any((release_dir / name).exists() for name in ('InRelease', 'Release.gpg')):
+        raise ValueError('Test signer requires an unsigned snapshot')
+    builder.static.validate_release(snapshot, files, 'test')
+    builder.builder.sign_release(release_dir, home, signing, password_file)
+    return release_dir / 'InRelease'
+
+
+def sign_stable(args, home: Path, signing: str, password_file: Path) -> Path:
+    builder = Path(__file__).with_name('build-apt-release-candidate.py')
+    build_args = ['python3', str(builder), str(args.package), str(args.destination),
+                  '--gnupg-home', str(home), '--fingerprint', signing,
+                  '--valid-days', str(args.valid_days), '--passphrase-file', str(password_file)]
+    for option, value in (
+            ('--previous', args.previous),
+            ('--previous-keyring', args.previous_keyring),
+            ('--previous-primary-fingerprint', args.previous_primary_fingerprint),
+            ('--previous-signing-fingerprint', args.previous_signing_fingerprint),
+            ('--channel-manifest', args.channel_manifest),
+            ('--channel-changelogs', args.channel_changelogs)):
+        if value is not None:
+            build_args += [option, str(value)]
+    if (args.ansible_package is None) != (args.approved_ansible_sha256 is None):
+        raise ValueError('the module and its approved SHA256 must be supplied together')
+    if args.ansible_package is not None:
+        build_args += ['--ansible-package', str(args.ansible_package),
+                       '--approved-ansible-sha256', args.approved_ansible_sha256]
+    if (args.arm64_package is None) != (args.approved_arm64_sha256 is None):
+        raise ValueError('the arm64 package and its approved SHA256 must be supplied together')
+    if args.arm64_package is not None:
+        build_args += ['--arm64-package', str(args.arm64_package),
+                       '--approved-arm64-sha256', args.approved_arm64_sha256]
+    provenance = (args.source_commit, args.build_run_id, args.approved_package_sha256)
+    if any(value is not None for value in provenance):
+        if not all(value is not None for value in provenance):
+            raise ValueError('complete build provenance is required')
+        build_args += ['--source-commit', args.source_commit, '--build-run-id', args.build_run_id,
+                       '--approved-package-sha256', args.approved_package_sha256]
+    run(build_args)
+    return args.destination / 'dists/stable/InRelease'
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('package', type=Path)
-    parser.add_argument('destination', type=Path)
+    parser.add_argument('package', type=Path, nargs='?')
+    parser.add_argument('destination', type=Path, nargs='?')
+    parser.add_argument('--test-snapshot', type=Path)
     parser.add_argument('--primary-fingerprint', required=True)
     parser.add_argument('--signing-fingerprint', required=True)
     parser.add_argument('--valid-days', type=int, default=7)
@@ -42,7 +94,19 @@ def main() -> None:
     parser.add_argument('--approved-arm64-sha256')
     parser.add_argument('--ansible-package', type=Path)
     parser.add_argument('--approved-ansible-sha256')
+    parser.add_argument('--channel-manifest', type=Path)
+    parser.add_argument('--channel-changelogs', type=Path)
     args = parser.parse_args()
+    if args.test_snapshot is None:
+        if args.package is None or args.destination is None:
+            parser.error('Stable signing requires a package and a destination')
+    elif any(value is not None for value in (
+            args.package, args.destination, args.previous, args.previous_keyring,
+            args.previous_primary_fingerprint, args.previous_signing_fingerprint,
+            args.source_commit, args.build_run_id, args.approved_package_sha256,
+            args.arm64_package, args.approved_arm64_sha256, args.ansible_package,
+            args.approved_ansible_sha256, args.channel_manifest, args.channel_changelogs)):
+        parser.error('Test signing takes an unsigned Test snapshot instead of Stable arguments')
     primary = args.primary_fingerprint.upper()
     signing = args.signing_fingerprint.upper()
     if not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', x) for x in (primary, signing)):
@@ -89,36 +153,10 @@ def main() -> None:
             all_public = records('--list-keys')
             if len([x for x in all_public if x[0] == 'pub']) != 1:
                 raise ValueError('CI keyring must contain exactly one primary key')
-            builder = Path(__file__).with_name('build-apt-release-candidate.py')
-            build_args = ['python3', str(builder), str(args.package), str(args.destination),
-                          '--gnupg-home', str(home), '--fingerprint', signing,
-                          '--valid-days', str(args.valid_days), '--passphrase-file', str(password_file)]
-            if args.previous is not None:
-                build_args += ['--previous', str(args.previous)]
-            for option, value in (
-                    ('--previous-keyring', args.previous_keyring),
-                    ('--previous-primary-fingerprint', args.previous_primary_fingerprint),
-                    ('--previous-signing-fingerprint', args.previous_signing_fingerprint)):
-                if value is not None:
-                    build_args += [option, str(value)]
-            if (args.ansible_package is None) != (args.approved_ansible_sha256 is None):
-                raise ValueError('the module and its approved SHA256 must be supplied together')
-            if args.ansible_package is not None:
-                build_args += ['--ansible-package', str(args.ansible_package),
-                               '--approved-ansible-sha256', args.approved_ansible_sha256]
-            if (args.arm64_package is None) != (args.approved_arm64_sha256 is None):
-                raise ValueError('the arm64 package and its approved SHA256 must be supplied together')
-            if args.arm64_package is not None:
-                build_args += ['--arm64-package', str(args.arm64_package),
-                               '--approved-arm64-sha256', args.approved_arm64_sha256]
-            provenance = (args.source_commit, args.build_run_id, args.approved_package_sha256)
-            if any(value is not None for value in provenance):
-                if not all(value is not None for value in provenance):
-                    raise ValueError('complete build provenance is required')
-                build_args += ['--source-commit', args.source_commit, '--build-run-id', args.build_run_id,
-                               '--approved-package-sha256', args.approved_package_sha256]
-            run(build_args)
-            release = args.destination / 'dists/stable/InRelease'
+            if args.test_snapshot is None:
+                release = sign_stable(args, home, signing, password_file)
+            else:
+                release = sign_test(args.test_snapshot, home, signing, password_file)
             status = run(common + ['--status-fd', '1', '--verify', str(release)]).decode('utf-8')
             signatures = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] VALIDSIG ')]
             if len(signatures) != 1 or signatures[0][2] != signing or signatures[0][-1] != primary:
