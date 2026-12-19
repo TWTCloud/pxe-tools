@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LGPL-3.0-only
-# Exercise the previous approved release in a disposable Docker namespace.
+# Exercise released APT and Docker installations in disposable namespaces.
 set -euo pipefail
 
 variant="${1:?apt or docker}"
-manifest=packaging/ci/release-manifest.json
-tag=$(jq -er .release_tag "$manifest")
-previous=$(jq -er .version "$manifest")
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta[0-9]+$ ]]
-[[ "$tag" == "v${previous//\~/-}" ]]
-release="https://github.com/TWTCloud/pxe-tools/releases/download/$tag"
 name="pxe-server-upgrade-$variant-$$"
 server_name=pxe-upgrade-fixture
 search_domain=lan.example.test
@@ -19,7 +13,7 @@ volumes=()
 cleanup() {
     if docker inspect "$name" >/dev/null 2>&1; then
         if [ "$variant" = apt ]; then
-            docker exec "$name" journalctl -u pxe-tools-init.service -u pxe-tools-pxe-http.service \
+            docker exec "$name" journalctl -u pxe-tools-init.service -u pxe-tools-pxe-http.service -u pxe-tools-monitor.service \
                 -u pxe-tools-worker.service -u pxe-tools-apt-update.service -n 45 --no-pager || true
         else
             docker logs --tail 45 "$name" || true
@@ -47,24 +41,26 @@ wait_https() {
 
 download() {
     [[ "$1" =~ ^pxe-tools(-ansible)?_[A-Za-z0-9._-]+_(amd64|arm64|all)\.deb$ && "$2" =~ ^[0-9a-f]{64}$ ]]
-    curl -fsSL --retry 3 --max-time 90 "$release/$1" -o "$work/$1"
-    printf '%s  %s\n' "$2" "$work/$1" | sha256sum --check
+    curl -fsSL --retry 3 --max-time 90 "https://packages.pxetools.com/apt/pool/main/p/pxe-tools/pxe-tools-$2.deb" -o "$work/$1"
+    printf '%s  %s\n' "$2" "$work/$1" | sha256sum -c -
 }
 
 case "$variant" in
     apt)
+        # Pin the last release before the rename even when the release manifest advances.
+        previous=0.1.0~beta70
         arch=$(dpkg-deb -f "${PXE_GUIDED_DEB:?}" Architecture)
         case "$arch" in
-            amd64) prefix=package ;;
-            arm64) prefix=arm64_package ;;
+            amd64) digest=f4ab11c7c9fab23b86c4bef46025f6d3fc230445f51ca344c6e1f24af316efd6 ;;
+            arm64) digest=f01cc9ab903dcdd63aa164b4740f21eedff8a2c9795de6afe72129c8c7beb425 ;;
             *) exit 2 ;;
         esac
-        old_core=$(jq -er ".${prefix}_asset" "$manifest")
-        old_module=$(jq -er .ansible_package_asset "$manifest")
-        download "$old_core" "$(jq -er ".${prefix}_sha256" "$manifest")"
-        download "$old_module" "$(jq -er .ansible_package_sha256 "$manifest")"
-        cp -- "$PXE_GUIDED_DEB" "$work/rust.deb"
-        cp -- "${PXE_GUIDED_ANSIBLE_DEB:?}" "$work/rust-ansible.deb"
+        old_core="pxe-tools_${previous//\~/-}_$arch.deb"
+        old_module="pxe-tools-ansible_${previous//\~/-}_all.deb"
+        download "$old_core" "$digest"
+        download "$old_module" 3b23ebbf0c39bb0ed30a4f1ad60445e2efd495b78e41ed44e214fb5ac86ca28e
+        cp -- "$PXE_GUIDED_DEB" "$work/server.deb"
+        cp -- "${PXE_GUIDED_ANSIBLE_DEB:?}" "$work/server-ansible.deb"
         chmod 0755 "$work"
         docker run -d --name "$name" --privileged --cgroupns private "${hostname_args[@]}" \
             --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
@@ -79,6 +75,15 @@ case "$variant" in
             apt-get install -y --no-install-recommends "/mnt/pxe-fixture/$1" "/mnt/pxe-fixture/$2"
             test "$(dpkg-query -W -f='${Version}' pxe-tools)" = "$3"
             systemctl stop pxe-tools-worker.service
+            # The direct HTTP release did not ship this unit. Simulate an active
+            # monitor and a surviving activation link from an earlier install.
+            legacy=pxe-tools-rust-monitor.service
+            systemd-run --quiet --unit="$legacy" --property=RuntimeDirectory=pxe-tools-rust-monitor /bin/sleep infinity
+            wants=/etc/systemd/system/multi-user.target.wants
+            mkdir -p "$wants"
+            ln -s "/usr/lib/systemd/system/$legacy" "$wants/$legacy"
+            systemctl is-active --quiet "$legacy"
+            test -L "$wants/$legacy"
             # Reproduce the failed unit left by a legacy watcher even when the
             # current published baseline has already removed its PHP files.
             unit=pxe-tools-php.service
@@ -169,14 +174,28 @@ if [ "$variant" = apt ]; then
         set -o pipefail
         # Pull requests can build the same version string as the released package.
         # Reinstall so this fixture always runs the candidate binary.
-        apt-get install -y --reinstall --no-install-recommends /mnt/pxe-fixture/rust.deb /mnt/pxe-fixture/rust-ansible.deb
+        apt-get install -y --reinstall --no-install-recommends /mnt/pxe-fixture/server.deb /mnt/pxe-fixture/server-ansible.deb
         for package in pxe-tools pxe-tools-ansible; do
             test "$(dpkg-query -W -f='${Version}' "$package")" = "$1"
         done
-        candidate_sha=$(dpkg-deb --fsys-tarfile /mnt/pxe-fixture/rust.deb \
+        candidate_sha=$(dpkg-deb --fsys-tarfile /mnt/pxe-fixture/server.deb \
             | tar -xOf - ./usr/lib/pxe-tools/pxe-tools-server | sha256sum)
         installed_sha=$(sha256sum /usr/lib/pxe-tools/pxe-tools-server)
         test "${candidate_sha%% *}" = "${installed_sha%% *}"
+        legacy=pxe-tools-rust-monitor.service
+        if systemctl is-active --quiet "$legacy" || systemctl is-enabled --quiet "$legacy"; then exit 1; fi
+        systemctl is-enabled --quiet pxe-tools-monitor.service
+        systemctl is-active --quiet pxe-tools-monitor.service
+        test "$(readlink /usr/lib/pxe-tools/pxe-tools-rust)" = pxe-tools-server
+        test -z "$(find /etc/systemd /var/lib/pxe-tools-native /run -name "$legacy" -o -name 50-rust-monitor.conf)"
+        test ! -e /run/pxe-tools-rust-monitor
+        test ! -e /run/pxe-tools-rust-guided
+        if grep -rIlE --exclude-dir=upgrade 'pxe-tools-rust|rust-monitor|rust-guided' \
+            /etc/pxe-tools /var/lib/pxe-tools-native; then exit 1; fi
+        socket=/run/pxe-tools-monitor/http.sock
+        curl --retry 10 --retry-connrefused --retry-delay 1 --max-time 20 -fsS --unix-socket "$socket" \
+            -H 'X-Pxe-Client-Ip: 127.0.0.1' http://localhost/api/monitoring/installs >/dev/null
+        printf 'APT beta70: previous monitor inactive and disabled. Replacement enabled, socket responsive, compatibility symlink present.\n'
         systemctl start pxe-tools-admin.target
         systemctl is-active --quiet pxe-tools-worker.service
         for unit in pxe-tools-php.service pxe-tools-nginx.service pxe-tools-dnsmasq.service; do
@@ -193,6 +212,11 @@ else
     docker rm -fv "$name" >/dev/null
     docker run -d --name "$name" --network "$name" "${hostname_args[@]}" \
         "${mounts[@]}" "${PXE_RUST_GUIDED_DOCKER_IMAGE:?}" >/dev/null
+    docker exec "$name" test -x /usr/lib/pxe-tools/pxe-tools-server
+    docker exec "$name" bash -ec '
+        test -z "$(find /etc/pxe-tools /var/lib/pxe-tools /var/lib/pxe-tools-tls /srv/http /srv/tftp \
+            \( -name "*pxe-tools-rust*" -o -name "*rust-guided*" -o -name "*rust-monitor*" \) -print -quit)"
+    '
 fi
 
 wait_https 443
@@ -281,6 +305,12 @@ if [[ "$variant" == apt ]]; then
             test ! -e "$path"
         done
         test ! -L /etc/systemd/system/pxe-tools-apt-update.service
+        for path in /usr/lib/pxe-tools/pxe-tools-server /usr/lib/pxe-tools/pxe-tools-rust \
+                    /run/pxe-tools-monitor /run/pxe-tools-rust-monitor /run/pxe-tools-guided /run/pxe-tools-rust-guided \
+                    "/usr/lib/systemd/system/pxe-tools-monitor.service" "/usr/lib/systemd/system/pxe-tools-rust-monitor.service" \
+                    "/etc/systemd/system/pxe-tools-pxe-http.service.wants/pxe-tools-monitor.service"; do
+            test ! -e "$path" && test ! -L "$path"
+        done
         for unit in pxe-tools.target pxe-tools-admin.target; do
             test ! -L "$wants/$unit"
         done

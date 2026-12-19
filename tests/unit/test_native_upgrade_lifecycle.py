@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('native_upgrade', ROOT / 'packaging/native/upgrade-lifecycle.py')
 lifecycle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lifecycle)
+INSTALLED_UNITS = set(lifecycle.UNITS) - {lifecycle.LEGACY_MONITOR_UNIT}
 
 
 @contextmanager
@@ -36,7 +37,7 @@ class Systemd:
         self.enabled = {unit: 'enabled' if unit.endswith('.target') else 'static' for unit in lifecycle.UNITS}
         self.calls = []
         self.fail_start = set()
-        self.missing = set()
+        self.missing = set(lifecycle.UNITS) - INSTALLED_UNITS
         self.fail_stop = False
         self.on_freeze = None
         self.on_start = None
@@ -141,6 +142,9 @@ class Systemd:
                 self.active.add(unit)
                 if self.on_start:
                     self.on_start(unit)
+        elif action == 'enable' and args[1] == '--now':
+            self.enabled[unit] = 'enabled'
+            self.active.add(unit)
         else:
             raise AssertionError(args)
         return subprocess.CompletedProcess(argv, status, stdout=output + '\n', stderr='')
@@ -173,7 +177,7 @@ class NativeUpgrade(unittest.TestCase):
             connection.execute("INSERT INTO settings(key,value) VALUES('fixture','unchanged')")
         (self.root / 'etc/pxe-tools/db.conf').write_text(json.dumps({'driver': 'sqlite', 'path': '/var/lib/pxe-tools/pxe-tools.sqlite'}))
         (self.root / 'etc/pxe-tools/master.key').write_bytes(b'k' * 32)
-        self.systemd = Systemd(self.root, lifecycle.UNITS)
+        self.systemd = Systemd(self.root, INSTALLED_UNITS)
         self.subject = lifecycle.Lifecycle(self.root, runner=self.systemd, owner=os.geteuid(), signaler=self.systemd.signal)
         self.subject.private_home()
 
@@ -239,7 +243,8 @@ class NativeUpgrade(unittest.TestCase):
         self.systemd.fail_start.update({'pxe-tools-php.service', 'pxe-tools-nginx.service'})
         self.subject.configure()
         self.assertEqual(self.systemd.active, {'pxe-tools-init.service', 'pxe-tools-admin.target',
-                                              'pxe-tools-pxe-http.service', 'pxe-tools-worker.service'})
+                                              'pxe-tools-pxe-http.service', 'pxe-tools-worker.service',
+                                              lifecycle.MONITOR_UNIT})
         self.assertEqual((self.root/'etc/pxe-tools/master.key').read_bytes(), b'k'*32)
         self.assertTrue((snapshot/'result.json').exists())
         self.assertIsNone(self.subject.load())
@@ -252,7 +257,7 @@ class NativeUpgrade(unittest.TestCase):
         self.systemd.missing.update(lifecycle.LEGACY_WEB_UNITS)
         self.systemd.calls.clear()
         self.subject.configure()
-        self.assertEqual(self.systemd.active, set(lifecycle.UNITS) - lifecycle.LEGACY_WEB_UNITS)
+        self.assertEqual(self.systemd.active, INSTALLED_UNITS - lifecycle.LEGACY_WEB_UNITS)
         self.assertFalse(any(lifecycle.LEGACY_WEB_UNITS.intersection(call)
                              for call in self.systemd.calls if call[0] in ('stop', 'start')))
         self.subject.prepare('1.2.4')
@@ -260,6 +265,19 @@ class NativeUpgrade(unittest.TestCase):
             self.assertEqual(self.subject.load()['units'][unit], {'active': False, 'enabled': 'not-found'})
         self.subject.configure()
         self.assertIsNone(self.subject.load())
+
+    def test_monitor_rename_enables_the_replacement_and_retires_the_previous_unit(self):
+        previous, current = lifecycle.LEGACY_MONITOR_UNIT, lifecycle.MONITOR_UNIT
+        self.systemd.missing = {current}
+        self.systemd.active.discard(current)
+        self.systemd.active.add(previous)
+        self.subject.prepare('1.2.3')
+        self.assertNotIn(previous, self.systemd.active)
+        self.systemd.missing = {previous}
+        self.subject.configure()
+        self.assertNotIn(previous, self.systemd.active)
+        self.assertIn(current, self.systemd.active)
+        self.assertEqual(self.systemd.enabled[current], 'enabled')
 
     def test_guided_upgrade_dhcp_failure_leaves_the_rust_frontend_active(self):
         self.subject.prepare('1.2.3')
@@ -274,7 +292,7 @@ class NativeUpgrade(unittest.TestCase):
         self.assertTrue(self.subject.state_file.exists())
         self.systemd.fail_start.clear()
         self.subject.configure()
-        self.assertEqual(self.systemd.active,set(lifecycle.UNITS) -
+        self.assertEqual(self.systemd.active, INSTALLED_UNITS -
                          {'pxe-tools-php.service','pxe-tools-nginx.service'})
 
     def test_db_write_barrier_is_held_before_worker_freeze(self):
@@ -317,7 +335,7 @@ class NativeUpgrade(unittest.TestCase):
         self.subject.prepare('1')
         self.systemd.beta5_php = False  # Incoming beta 7 carries the newer unit.
         self.subject.configure()
-        self.assertEqual(self.systemd.active, set(lifecycle.UNITS))
+        self.assertEqual(self.systemd.active, INSTALLED_UNITS)
 
     def test_untracked_worker_child_refuses_and_thaws_without_stopping(self):
         subgroup = self.systemd.group / 'child'
@@ -366,7 +384,7 @@ class NativeUpgrade(unittest.TestCase):
         self.assertTrue(self.subject.state_file.exists())
         self.systemd.fail_start.clear()
         self.subject.configure()
-        self.assertEqual(self.systemd.active, set(lifecycle.UNITS))
+        self.assertEqual(self.systemd.active, INSTALLED_UNITS)
         self.assertTrue((snapshot / 'result.json').exists())
 
     def test_repeated_preinst_after_unpack_failure_preserves_snapshot(self):
@@ -376,7 +394,7 @@ class NativeUpgrade(unittest.TestCase):
         self.assertEqual(self.subject.load()['id'], original['id'])
         self.assertEqual(self.subject.load()['units'], original['units'])
         self.subject.configure()
-        self.assertEqual(self.systemd.active, set(lifecycle.UNITS))
+        self.assertEqual(self.systemd.active, INSTALLED_UNITS)
 
     def test_retry_preinst_busy_does_not_leave_previous_worker_frozen(self):
         self.subject.prepare('1')
@@ -407,7 +425,7 @@ class NativeUpgrade(unittest.TestCase):
         self.assertEqual((self.systemd.group / 'cgroup.events').read_text(), 'frozen 0\n')
         self.subject.prepare('1')
         self.subject.configure()
-        self.assertEqual(self.systemd.active, set(lifecycle.UNITS))
+        self.assertEqual(self.systemd.active, INSTALLED_UNITS)
 
     def test_ambiguous_running_job_without_worker_still_refuses(self):
         self.systemd.active.clear()
@@ -488,7 +506,7 @@ class NativeUpgrade(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'stop failed'):
             self.subject.prepare('1')
         self.assertEqual(self.systemd.signals, [(123, signal.SIGSTOP), (123, signal.SIGCONT)])
-        self.assertEqual(self.systemd.active, set(lifecycle.UNITS))
+        self.assertEqual(self.systemd.active, INSTALLED_UNITS)
         self.assertIsNone(self.subject.load())
 
     def test_compensation_does_not_signal_a_reused_pid(self):
