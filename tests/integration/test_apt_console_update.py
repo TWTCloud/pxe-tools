@@ -24,7 +24,7 @@ MODULE_DEB = Path('/var/tmp/pxe-tools-ansible.deb')
 MODULE_ACTION = {'action': 'install-ansible'}
 ACTIVATE_MODULE = {'ansible_enabled': 'on'}
 NOTIFICATIONS = '/admin/notifications'
-RELEASES = 'https://github.com/TWTCloud/pxe-tools/releases/tag/v'
+RELEASES = 'https://github.com/TWTCloud/pxe-tools/releases'
 WORK = Path('/var/tmp/apt-update-fixture')
 UPDATER = '/usr/lib/pxe-tools/native/apt-console-update.py'
 AUTH = 'Basic ' + base64.b64encode(b'setup-fixture:fixture-only-password').decode()
@@ -319,7 +319,8 @@ def main():
     assert b'role="switch" aria-checked="true"' in page
     assert 'Canal de mise à jour'.encode() in page
     assert b'<option value="stable" selected>' in page
-    assert (RELEASES + current.replace('~', '-')).encode() in page
+    expected_notes = RELEASES if '+git.' in current else f"{RELEASES}/tag/v{current.replace('~', '-')}"
+    assert f'href="{expected_notes}"'.encode() in page
     assert page.count(b'<details class="profile-menu">') == 1
     assert b'data-notifications="/admin/notifications"' in page
     assert b'data-check-updates' in page and b'data-update-notice' not in page
@@ -443,7 +444,7 @@ probe()
     status = json.loads(body)
     assert success == 200 and status['installed']['pxe-tools'] == current
     assert status['channel'] == 'test' and status['candidates'] == {'pxe-tools': target}
-    assert status['release_notes'] == RELEASES.removesuffix('/tag/v')
+    assert status['release_notes'] == RELEASES
     assert status['release_notes'].encode() in page
     code, body = request(NOTIFICATIONS)
     assert code == 200
