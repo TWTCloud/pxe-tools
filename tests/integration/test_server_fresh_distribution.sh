@@ -854,6 +854,7 @@ docker exec -i "$container" bash -c 'cat > /tmp/pxe-catalog-gpgv' < tests/integr
 docker exec -i "$container" bash -c 'cat > /tmp/pxe-proxmox-release.gpg' < docker/pxe-tools/keyrings/pxe-proxmox-release.gpg
 docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es -- "$variant" <<'CATALOG_GUEST'
     set -euo pipefail
+    umask 022
     trap 'printf "Images PXE fixture failed near line %s\n" "$LINENO" >&2' ERR
     capture_page() {
         if [[ "$PXE_CAPTURE_ONBOARDING" == 1 ]]; then
