@@ -13,6 +13,7 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlencode
 
@@ -168,7 +169,8 @@ def signed_fixture(current, target, *, stable_target=None):
     key = WORK / 'archive.gpg'
     key.write_bytes(command(*gpg, '--export', capture_output=True).stdout)
     source = WORK / 'fixture.sources'
-    source.write_text(f'Types: deb\nURIs: file:{repo}\nSuites: stable\nComponents: main\nSigned-By: {key}\n')
+    source.write_text(f'Types: deb\nURIs: file:{repo}\nSuites: stable\nComponents: main\n'
+                      f'Architectures: {arch}\nSigned-By: {key}\n')
 
     module = runpy.run_path(UPDATER)
     official = module['SOURCE']
@@ -177,14 +179,20 @@ def signed_fixture(current, target, *, stable_target=None):
     keyring.write_bytes(key.read_bytes())
     standard = (f'Types: deb\nURIs: {module["REPOSITORY"]}\nSuites: stable\nComponents: main\n'
                 f'Architectures: {arch}\nSigned-By: {keyring}\n')
-    official.write_text(standard)
-    assert module['official_source']()
-    official.write_text(standard.replace('Suites: stable', 'Suites: test'))
-    assert module['official_source']()
-    official.write_text(standard.replace('Suites: stable', 'Suites: stable test'))
-    assert not module['official_source']()
-    official.write_text(standard + 'Trusted: yes\n')
-    assert not module['official_source']()
+    with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+        work = Path(temporary)
+        configure = module['configured_apt']
+        official.write_text(standard)
+        assert configure('test', work) is not None
+        assert (work / 'pxe-tools.sources').read_text() == standard.replace('Suites: stable', 'Suites: test')
+        assert official.read_text() == standard
+        official.write_text(standard.replace('Suites: stable', 'Suites: test'))
+        assert configure('stable', work) is not None
+        assert (work / 'pxe-tools.sources').read_text() == standard
+        official.write_text(standard.replace('Suites: stable', 'Suites: stable test'))
+        assert configure('stable', work) is None
+        official.write_text(standard + 'Trusted: yes\n')
+        assert configure('stable', work) is None
     official.unlink()
     keyring.unlink()
     legacy_source = module['LEGACY_SOURCE']
