@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Activité · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <a href="index.html">Inventaire</a>
+        <span aria-hidden="true">/</span>
+        <a href="appareil.html" data-current-device data-current-name>atelier-01</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Activité</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html" aria-current="true"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Activité</h1>
+          <p>Opérations et événements pour <strong data-current-name>atelier-01</strong>.</p>
+        </div>
+        <div class="actions"><a class="button" href="appareil.html#historique" data-current-device>Revenir à l’historique de l’appareil</a></div>
+      </header>
+      <div class="split split--main">
+        <section class="panel" aria-labelledby="titre-journal">
+          <h2 id="titre-journal">Journal de l’appareil</h2>
+          <ul class="event-list" data-activity-events>
+            <li><span>Inventaire matériel reçu</span><time datetime="2026-12-19T10:37:12Z" data-local-time>19 déc. 2026 à 10:37:12 UTC</time></li>
+            <li><span>Entrée d’inventaire sélectionnée</span><time datetime="2026-12-19T10:37:08Z" data-local-time>19 déc. 2026 à 10:37:08 UTC</time></li>
+            <li><span>Menu GRUB servi</span><time datetime="2026-12-19T10:37:00Z" data-local-time>19 déc. 2026 à 10:37:00 UTC</time></li>
+            <li><span>Démarrage local sélectionné</span><time datetime="2026-12-19T10:22:06Z" data-local-time>19 déc. 2026 à 10:22:06 UTC</time></li>
+          </ul>
+        </section>
+        <section class="panel" aria-labelledby="titre-operations">
+          <h2 id="titre-operations">Suivis associés</h2>
+          <ul class="event-list">
+            <li><a href="suivi.html" data-current-device>Suivi de l’installation Debian</a><span class="badge badge--wait">En attente</span></li>
+            <li><a href="appareil.html#historique-diagnostics" data-current-device>Historique des diagnostics</a></li>
+          </ul>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

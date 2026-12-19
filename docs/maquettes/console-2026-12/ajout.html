@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ajouter un appareil · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <a href="index.html">Inventaire</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Ajouter un appareil</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html" aria-current="true"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Ajouter un appareil</h1>
+          <p>Enregistrez son adresse MAC avant son premier démarrage réseau.</p>
+        </div>
+      </header>
+      <div class="split split--main form-layout">
+        <form class="panel stack" data-add-form action="appareil.html">
+          <h2>Identification</h2>
+          <div class="field">
+            <label for="mac">Adresse MAC</label>
+            <input id="mac" name="mac" value="02:00:00:00:00:20" required
+              pattern="02:00:00:00:00:[0-9A-Fa-f]{2}" autocomplete="off" autocapitalize="off" spellcheck="false"
+              aria-describedby="mac-aide mac-conflit">
+            <small id="mac-aide" class="help">Utilisez une adresse fictive, par exemple <code class="identifier">02:00:00:00:00:20</code>.</small>
+            <p class="error-text" id="mac-conflit" role="alert" hidden>Cette adresse MAC est déjà enregistrée. Choisissez une adresse libre.</p>
+          </div>
+          <div class="field">
+            <label for="nom">Nom d’hôte (facultatif)</label>
+            <input id="nom" name="machine" value="atelier-neuf" maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false">
+          </div>
+          <div class="actions">
+            <button class="button button--primary" type="submit">Ajouter l’appareil</button>
+            <a class="button button--quiet" href="index.html">Annuler</a>
+          </div>
+        </form>
+        <aside class="panel stack stack--tight">
+          <h2>Après l’ajout</h2>
+          <p class="help">Démarrez l’appareil par le réseau. La console reconnaît son adresse MAC et reçoit la liste de ses disques et de sa mémoire.</p>
+        </aside>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

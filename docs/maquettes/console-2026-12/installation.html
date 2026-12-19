@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Programmer une installation · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <a href="index.html">Inventaire</a>
+        <span aria-hidden="true">/</span>
+        <a href="appareil.html" data-current-device data-current-name>atelier-01</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Programmer</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html" aria-current="true"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Programmer une installation</h1>
+          <p>Déploiement sur <strong data-current-name>atelier-01</strong> au prochain démarrage réseau.</p>
+        </div>
+      </header>
+      <div class="stack stack--loose form-layout">
+        <div class="notice notice--good">
+          <p class="strong">Prêt à programmer</p>
+          <p>Le démarrage réseau est activé et l’image Debian est disponible.</p>
+        </div>
+        <div class="split split--main">
+          <form class="stack stack--loose" action="suivi.html" data-install-form>
+            <section class="panel" aria-labelledby="titre-configuration">
+              <h2 id="titre-configuration">Configuration</h2>
+              <div class="field">
+                <label for="modele">Modèle</label>
+                <select id="modele" name="modele" aria-describedby="info-modele">
+                  <option value="debian">Debian 13 · Standard</option>
+                </select>
+                <small id="info-modele" class="help">Installe Debian 13.7.0 (amd64) avec la configuration standard.</small>
+              </div>
+              <div class="field">
+                <label for="nom-hote">Nom d’hôte</label>
+                <input id="nom-hote" name="hote" value="atelier-01" pattern="[a-z0-9][a-z0-9\-]{0,62}"
+                  maxlength="63" required spellcheck="false" autocapitalize="off" aria-describedby="info-hote">
+                <small id="info-hote" class="help">Utilisez des minuscules, des chiffres et des tirets. Commencez par une lettre ou un chiffre.</small>
+              </div>
+              <fieldset>
+                <legend>Disque cible</legend>
+                <div class="choice-list">
+                  <label class="choice">
+                    <input type="radio" name="disque" value="nvme" required>
+                    <span>Atlas NVMe 512 · 476,9 Gio
+                      <small class="metadata help"><code class="identifier">/dev/nvme0n1</code><span>Série <code class="identifier" data-current-serial="nvme">AUDIT-NVME-01</code></span></small>
+                      <small class="help">Proposé pour le système</small>
+                    </span>
+                  </label>
+                  <label class="choice">
+                    <input type="radio" name="disque" value="sata" required>
+                    <span>Archive SATA 4 To · 3,6 Tio
+                      <small class="metadata help"><code class="identifier">/dev/sda</code><span>Série <code class="identifier" data-current-serial="sata">AUDIT-SATA-01</code></span></small>
+                    </span>
+                  </label>
+                  <label class="choice">
+                    <input type="radio" name="disque" value="mmc" required>
+                    <span>Mémoire eMMC · 59,6 Gio
+                      <small class="metadata help"><code class="identifier">/dev/mmcblk0</code><span>Série <code class="identifier" data-current-serial="mmc">AUDIT-MMC-01</code></span></small>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+            </section>
+            <section class="panel panel--danger" aria-labelledby="titre-confirmation-installation">
+              <h2 id="titre-confirmation-installation">Vérifier le disque avant de confirmer</h2>
+              <div class="notice notice--error" aria-live="polite">
+                <p data-no-disk>Toutes les données du disque que vous choisirez seront effacées lors de l’installation.</p>
+                <p data-disk-picked hidden>Toutes les données du disque <strong data-selected-disk></strong> sur <strong data-current-name>atelier-01</strong> seront effacées lors de l’installation.</p>
+              </div>
+              <label class="check"><input type="checkbox" name="confirme" required disabled><span>J’ai vérifié le disque cible et sauvegardé son contenu.</span></label>
+              <div class="actions">
+                <button class="button button--confirm" type="submit">Programmer l’installation</button>
+                <a class="button button--quiet" href="appareil.html" data-current-device>Annuler</a>
+              </div>
+            </section>
+          </form>
+          <aside class="panel" aria-labelledby="titre-resume-installation">
+            <h2 id="titre-resume-installation">Appareil cible</h2>
+            <dl class="key-value">
+              <div><dt>Appareil</dt><dd data-current-name>atelier-01</dd></div>
+              <div><dt>Adresse MAC</dt><dd><code class="identifier" data-current-mac>02:00:00:00:00:01</code></dd></div>
+              <div><dt>Adresse IP observée</dt><dd><code class="identifier" data-current-ip>192.0.2.21</code></dd></div>
+            </dl>
+          </aside>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

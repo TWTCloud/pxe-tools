@@ -1,0 +1,180 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inventaire · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <span aria-current="page">Inventaire</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html" aria-current="page"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Inventaire</h1>
+          <p>Appareils détectés sur le réseau de démarrage ou ajoutés par adresse MAC.</p>
+        </div>
+        <div class="actions"><a class="button button--primary" href="ajout.html"><span aria-hidden="true">+</span> Ajouter un appareil</a></div>
+      </header>
+      <div class="stack stack--loose">
+        <p class="notice notice--good" role="status" data-deleted-feedback hidden>Suppression simulée. La fiche a été retirée de cet inventaire.</p>
+        <dl class="overview" aria-label="Résumé de l’inventaire">
+          <div><dt>Appareils</dt><dd data-device-count>13</dd></div>
+          <div><dt>Installés ou provisionnés</dt><dd data-installed-count>2</dd></div>
+          <div><dt>Opérations en cours</dt><dd>4</dd></div>
+          <div class="stat-error"><dt>En échec</dt><dd>1</dd></div>
+        </dl>
+        <section class="panel inventory" aria-labelledby="titre-liste">
+          <div class="panel-header">
+            <h2 id="titre-liste">Appareils</h2>
+            <div class="filters">
+              <div class="field">
+                <label for="recherche">Recherche</label>
+                <input type="search" id="recherche" placeholder="Nom, IP ou MAC" data-filter-search>
+              </div>
+              <div class="field">
+                <label for="filtre-etat">État</label>
+                <select id="filtre-etat" data-filter-state>
+                  <option value="">Tous les états</option>
+                  <option value="attente">À préparer</option>
+                  <option value="actif">Opérations en cours</option>
+                  <option value="installe">Installés ou provisionnés</option>
+                  <option value="echec">En échec</option>
+                  <option value="termines">Diagnostic ou effacement terminé</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <table class="fleet-table" role="table">
+            <caption class="sr-only">Appareils, états et adresses réseau. La fiche de démonstration est disponible pour atelier-01.</caption>
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader" scope="col">Appareil</th><th role="columnheader" scope="col">État</th>
+                <th role="columnheader" scope="col">Adresses IP et MAC</th><th role="columnheader" scope="col">Dernier contact</th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup" data-fleet>
+            <tr role="row" data-group="attente" data-demo>
+              <th scope="row" role="rowheader"><a href="appareil.html">atelier-01</a></th>
+              <td class="status-cell" role="cell"><span class="badge badge--neutral">Détecté</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.21</code><code class="identifier help">02:00:00:00:00:01</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:37:12Z" data-local-time>19 déc. 2026 à 10:37:12 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="actif">
+              <th scope="row" role="rowheader">atelier-02</th>
+              <td class="status-cell" role="cell"><span class="badge badge--active">Inventaire en cours</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.22</code><code class="identifier help">02:00:00:00:00:02</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:36:00Z" data-local-time>19 déc. 2026 à 10:36:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="attente">
+              <th scope="row" role="rowheader">Appareil sans nom</th>
+              <td class="status-cell" role="cell"><span class="badge badge--neutral">Détecté</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.23</code><code class="identifier help">02:00:00:00:00:03</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:35:00Z" data-local-time>19 déc. 2026 à 10:35:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="attente">
+              <th scope="row" role="rowheader">atelier-04</th>
+              <td class="status-cell" role="cell"><span class="badge badge--neutral">Configuré</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.24</code><code class="identifier help">02:00:00:00:00:04</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:34:00Z" data-local-time>19 déc. 2026 à 10:34:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="actif">
+              <th scope="row" role="rowheader">atelier-05</th>
+              <td class="status-cell" role="cell"><span class="badge badge--active">Installation en cours</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.25</code><code class="identifier help">02:00:00:00:00:05</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:33:00Z" data-local-time>19 déc. 2026 à 10:33:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="installe">
+              <th scope="row" role="rowheader">atelier-06</th>
+              <td class="status-cell" role="cell"><span class="badge badge--good">Installé</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.26</code><code class="identifier help">02:00:00:00:00:06</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:32:00Z" data-local-time>19 déc. 2026 à 10:32:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="installe">
+              <th scope="row" role="rowheader">atelier-07</th>
+              <td class="status-cell" role="cell"><span class="badge badge--good">Provisionné</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.27</code><code class="identifier help">02:00:00:00:00:07</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:31:00Z" data-local-time>19 déc. 2026 à 10:31:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="echec">
+              <th scope="row" role="rowheader">atelier-08</th>
+              <td class="status-cell" role="cell"><span class="badge badge--error">Échec</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.28</code><code class="identifier help">02:00:00:00:00:08</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:30:00Z" data-local-time>19 déc. 2026 à 10:30:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="actif">
+              <th scope="row" role="rowheader">atelier-09</th>
+              <td class="status-cell" role="cell"><span class="badge badge--active">Effacement en cours</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.29</code><code class="identifier help">02:00:00:00:00:09</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:29:00Z" data-local-time>19 déc. 2026 à 10:29:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="termines">
+              <th scope="row" role="rowheader">atelier-10</th>
+              <td class="status-cell" role="cell"><span class="badge badge--neutral">Effacé</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.30</code><code class="identifier help">02:00:00:00:00:0a</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:28:00Z" data-local-time>19 déc. 2026 à 10:28:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="actif">
+              <th scope="row" role="rowheader">atelier-11</th>
+              <td class="status-cell" role="cell"><span class="badge badge--active">Diagnostic en cours</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.31</code><code class="identifier help">02:00:00:00:00:0b</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:27:00Z" data-local-time>19 déc. 2026 à 10:27:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="termines">
+              <th scope="row" role="rowheader">atelier-12</th>
+              <td class="status-cell" role="cell"><span class="badge badge--good">Diagnostic terminé</span></td>
+              <td role="cell"><div class="network"><code class="identifier">192.0.2.32</code><code class="identifier help">02:00:00:00:00:0c</code></div></td>
+              <td class="last-seen" role="cell"><time datetime="2026-12-19T10:26:00Z" data-local-time>19 déc. 2026 à 10:26:00 UTC</time></td>
+            </tr>
+            <tr role="row" data-group="attente">
+              <th scope="row" role="rowheader">Appareil sans nom</th>
+              <td class="status-cell" role="cell"><span class="badge badge--wait">Inconnu</span></td>
+              <td role="cell"><div class="network"><span class="help">IP inconnue</span><code class="identifier help">02:00:00:00:00:0d</code></div></td>
+              <td class="last-seen" role="cell">Aucun contact</td>
+            </tr>
+            </tbody>
+          </table>
+          <div class="empty stack stack--tight" data-filter-empty hidden>
+            <h3>Aucun appareil trouvé</h3>
+            <p class="help">Vérifiez l’adresse ou modifiez le filtre d’état.</p>
+          </div>
+          <p class="sr-only" role="status" data-filter-result></p>
+        </section>
+      </div>
+      <template id="appareil-ajoute">
+        <tr role="row" data-group="attente" data-demo>
+          <th scope="row" role="rowheader"><a href="appareil.html?appareil=ajoute" data-add-name>Appareil ajouté</a></th>
+          <td class="status-cell" role="cell"><span class="badge badge--wait" data-add-state>Inventaire attendu</span></td>
+          <td role="cell"><div class="network"><code class="identifier" data-add-ip>IP inconnue</code><code class="identifier help" data-add-mac></code></div></td>
+          <td class="last-seen" role="cell">
+            <span data-add-no-contact>Aucun contact</span>
+            <time datetime="2026-12-19T10:38:00Z" data-local-time data-add-last hidden>19 déc. 2026 à 10:38:00 UTC</time>
+          </td>
+        </tr>
+      </template>
+    </main>
+  </div>
+</body>
+</html>

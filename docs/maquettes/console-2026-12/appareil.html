@@ -1,0 +1,480 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fiche appareil · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <a href="index.html">Inventaire</a>
+        <span aria-hidden="true">/</span>
+        <span data-current-name aria-current="page">atelier-01</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html" aria-current="true"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <div class="inline"><h1 data-current-name>atelier-01</h1><span class="badge" data-current-state>Détecté</span></div>
+          <p class="inline"><code class="identifier" data-current-ip>192.0.2.21</code><span aria-hidden="true">·</span><code class="identifier" data-current-mac>02:00:00:00:00:01</code></p>
+        </div>
+        <div class="actions" data-ready>
+          <a class="button button--primary" href="installation.html" data-current-device>Programmer une installation</a>
+          <a class="button button--quiet" href="activite.html" data-current-device>Activité</a>
+        </div>
+      </header>
+      <section class="panel form-layout" data-pending hidden aria-labelledby="titre-inventaire-attendu">
+        <h2 id="titre-inventaire-attendu">Premier démarrage réseau attendu</h2>
+        <p>Le matériel apparaîtra ici après le premier démarrage réseau de <strong data-current-name>atelier-01</strong>. L’inventaire doit contenir au moins un disque pour préparer une installation.</p>
+        <div class="actions"><a class="button button--primary" href="appareil.html?inventaire=recu" data-current-device>Simuler le démarrage réseau</a></div>
+      </section>
+      <div data-ready>
+        <div class="device-tabs" data-tabs role="tablist" aria-label="Fiche appareil">
+          <a href="#apercu" id="onglet-apercu" role="tab" aria-controls="apercu" aria-selected="true">Vue d’ensemble</a>
+          <a href="#materiel" id="onglet-materiel" role="tab" aria-controls="materiel" aria-selected="false">Matériel</a>
+          <a href="#stockage" id="onglet-stockage" role="tab" aria-controls="stockage" aria-selected="false">Stockage</a>
+          <a href="#actions" id="onglet-actions" role="tab" aria-controls="actions" aria-selected="false">Actions</a>
+          <a href="#demarrage" id="onglet-demarrage" role="tab" aria-controls="demarrage" aria-selected="false">Démarrage</a>
+          <a href="#ansible" id="onglet-ansible" role="tab" aria-controls="ansible" aria-selected="false">Ansible</a>
+          <a href="#historique" id="onglet-historique" role="tab" aria-controls="historique" aria-selected="false">Historique</a>
+        </div>
+        <div class="device-tab-panel stack stack--loose" id="apercu" role="tabpanel" aria-labelledby="onglet-apercu">
+          <div class="split split--main">
+            <section class="panel" aria-labelledby="titre-disponibilite">
+              <div class="panel-header">
+                <h2 id="titre-disponibilite">Installation</h2>
+                <span class="badge badge--good" data-device-install-state>Prêt à programmer</span>
+              </div>
+              <dl class="key-value">
+                <div><dt>Démarrage réseau</dt><dd>Activé</dd></div>
+                <div><dt data-device-image-label>Image disponible</dt><dd>Debian 13.7.0 (amd64)</dd></div>
+                <div><dt>Disque système proposé</dt><dd>Atlas NVMe 512 · 476,9 Gio</dd></div>
+              </dl>
+            </section>
+            <section class="panel" aria-labelledby="titre-materiel-apercu">
+              <h2 id="titre-materiel-apercu">Aperçu matériel</h2>
+              <dl class="key-value">
+                <div><dt>Modèle</dt><dd>Atelier Démo Nœud A200</dd></div>
+                <div><dt>Processeur</dt><dd>8 cœurs</dd></div>
+                <div><dt>Mémoire</dt><dd>32 Gio</dd></div>
+              </dl>
+            </section>
+          </div>
+          <section class="panel" aria-labelledby="titre-suivi-appareil" id="suivi-appareil">
+            <h2 id="titre-suivi-appareil">Suivi</h2>
+            <dl class="key-value">
+              <div>
+                <dt>Dernière observation</dt>
+                <dd>
+                  <time datetime="2026-12-19T10:37:12Z" data-local-time data-reference-observation>19 déc. 2026 à 10:37:12 UTC</time>
+                  <time datetime="2026-12-19T10:38:00Z" data-local-time data-added-observation hidden>19 déc. 2026 à 10:38:00 UTC</time>
+                </dd>
+              </div>
+              <div><dt>Prochaine instruction</dt><dd data-next-instruction>Aucune instruction programmée</dd></div>
+              <div data-last-installation hidden><dt>Dernière installation</dt><dd><a href="suivi.html?phase=termine" data-current-device data-progress-link>Debian 13 · terminée</a></dd></div>
+            </dl>
+            <p class="help">Cette date correspond au dernier inventaire réseau. Vérifiez la disponibilité de l’appareil si vous devez lancer une opération.</p>
+            <div class="actions" data-installation-scheduled hidden>
+              <a class="button" href="suivi.html?phase=attente" data-current-device>Voir le suivi</a>
+              <button type="button" class="button button--quiet" data-device-action="cancel-install">Annuler l’installation programmée</button>
+            </div>
+            <div class="actions" data-power-scheduled hidden>
+              <button type="button" class="button button--quiet" data-device-action="cancel-power">Annuler l’instruction</button>
+            </div>
+            <p class="notice notice--good" role="status" data-followup-feedback hidden></p>
+            <details class="reveal" id="corriger-suivi">
+              <summary>Corriger le suivi</summary>
+              <form class="stack" data-device-form="status">
+                <p class="help">Cette correction clôture le suivi des opérations actives. Vérifiez séparément que l’appareil a arrêté les opérations lancées.</p>
+                <div class="field">
+                  <label for="etat-suivi">État</label>
+                  <select id="etat-suivi" name="statut">
+                    <option value="unknown">Inconnu</option>
+                    <option value="inventorying">Inventaire en cours</option>
+                    <option value="discovered" selected>Détecté</option>
+                    <option value="configured">Configuré</option>
+                    <option value="installing">Installation en cours</option>
+                    <option value="installed">Installé</option>
+                    <option value="provisioned">Provisionné</option>
+                    <option value="failed">Échec</option>
+                    <option value="wiping">Effacement en cours</option>
+                    <option value="wiped">Effacé</option>
+                    <option value="testing">Diagnostic en cours</option>
+                    <option value="tested">Diagnostic terminé</option>
+                  </select>
+                </div>
+                <div class="actions"><button type="submit" class="button">Corriger le suivi</button></div>
+                <p class="notice notice--good" role="status" data-feedback hidden></p>
+              </form>
+            </details>
+          </section>
+          <section class="panel" aria-labelledby="titre-notes">
+            <form class="stack" data-device-form="notes">
+              <h2 id="titre-notes"><label for="notes-appareil">Notes</label></h2>
+              <textarea id="notes-appareil" name="notes" maxlength="800" aria-describedby="notes-aide" data-device-notes>Poste de démonstration. Le disque SATA sert aux exercices de stockage.</textarea>
+              <p class="help" id="notes-aide">Utilisez un commentaire fictif pour cet essai.</p>
+              <div class="actions"><button type="submit" class="button">Enregistrer les notes</button></div>
+              <p class="notice notice--good" role="status" data-feedback hidden></p>
+            </form>
+          </section>
+        </div>
+        <div class="device-tab-panel stack stack--loose" id="materiel" role="tabpanel" aria-labelledby="onglet-materiel">
+          <div class="split">
+            <section class="panel" aria-labelledby="titre-identification">
+              <h2 id="titre-identification">Identification du matériel</h2>
+              <dl class="key-value">
+                <div><dt>Fabricant</dt><dd>Atelier Démo</dd></div>
+                <div><dt>Modèle</dt><dd>Nœud A200</dd></div>
+                <div><dt>Numéro de série du boîtier</dt><dd><code class="identifier" data-current-serial="system">AUDIT-SYSTEM-01</code></dd></div>
+                <div><dt>Carte mère</dt><dd>Non renseignée</dd></div>
+                <div><dt>Processeur</dt><dd>8 cœurs</dd></div>
+              </dl>
+            </section>
+            <section class="panel" aria-labelledby="titre-memoire">
+              <h2 id="titre-memoire">Mémoire · 32 Gio</h2>
+              <dl class="key-value">
+                <div><dt><code>DIMM_A1</code></dt><dd>16 Gio DDR4</dd></div>
+                <div><dt><code>DIMM_B1</code></dt><dd>16 Gio DDR4</dd></div>
+              </dl>
+              <details class="reveal">
+                <summary>Barrettes de mémoire</summary>
+                <dl class="key-value">
+                  <div><dt>Fabricant</dt><dd>Démo Memory</dd></div>
+                  <div><dt>Référence</dt><dd><code>AUDIT-DDR4-16</code></dd></div>
+                  <div><dt>Vitesse nominale</dt><dd>3 200 MT/s</dd></div>
+                  <div><dt>Vitesse réglée</dt><dd>2 933 MT/s</dd></div>
+                </dl>
+              </details>
+            </section>
+          </div>
+          <div class="split">
+            <section class="panel" aria-labelledby="titre-micrologiciel">
+              <h2 id="titre-micrologiciel">Micrologiciel et processeur</h2>
+              <dl class="key-value">
+                <div><dt>Mode</dt><dd>UEFI</dd></div>
+                <div><dt>Version</dt><dd>Atelier Démo 2.03</dd></div>
+                <div><dt>Démarrage sécurisé</dt><dd>Désactivé</dd></div>
+                <div><dt>TPM</dt><dd>2.0</dd></div>
+                <div><dt>Processeur</dt><dd>Atelier Démo 8-Core · x86-64</dd></div>
+              </dl>
+              <details class="reveal">
+                <summary>Détails du processeur</summary>
+                <dl class="key-value">
+                  <div><dt>Sockets</dt><dd>1</dd></div>
+                  <div><dt>Fréquence relevée</dt><dd>2 300 MHz</dd></div>
+                  <div><dt>Fréquence maximale</dt><dd>3 600 MHz</dd></div>
+                  <div><dt>Virtualisation</dt><dd>Disponible</dd></div>
+                  <div><dt>Noyau de l’environnement PXE</dt><dd><code>6.12.0-demo</code></dd></div>
+                </dl>
+              </details>
+            </section>
+            <section class="panel" aria-labelledby="titre-peripheriques">
+              <h2 id="titre-peripheriques">Interfaces et périphériques</h2>
+              <dl class="key-value">
+                <div><dt>Ethernet</dt><dd><code>eth0</code> · 1 Gbit/s</dd></div>
+                <div><dt>Vidéo</dt><dd>Affichage intégré · HDMI-A-1 · 1920 × 1080</dd></div>
+                <div><dt>USB</dt><dd>Lecteur de service · 480 Mbit/s</dd></div>
+              </dl>
+              <details class="reveal">
+                <summary>Détails des interfaces</summary>
+                <dl class="key-value">
+                  <div><dt>Ethernet</dt><dd>Pilote <code>igb</code> · MTU 1500</dd></div>
+                  <div><dt>Vidéo</dt><dd>4 modes disponibles · EDID de 128 octets</dd></div>
+                  <div><dt>USB</dt><dd>Stockage de masse · série fictive <code data-current-serial="usb">AUDIT-USB-01</code></dd></div>
+                </dl>
+              </details>
+              <details class="reveal technical" id="inventaire-brut">
+                <summary>Inventaire JSON brut</summary>
+                <pre tabindex="0" aria-label="Extrait d’inventaire synthétique" data-inventory-json>{
+  "boot_mac": "02:00:00:00:00:01",
+  "discovery_ip": "192.0.2.21",
+  "cpu_cores": 8,
+  "memory_kb": 33554432
+}</pre>
+              </details>
+            </section>
+          </div>
+        </div>
+        <div class="device-tab-panel stack stack--loose" id="stockage" role="tabpanel" aria-labelledby="onglet-stockage">
+          <section class="panel" id="diagnostics" aria-labelledby="titre-diagnostics">
+            <div class="panel-header">
+              <div class="stack stack--tight">
+                <h2 id="titre-diagnostics">Fiabilité et historique des disques</h2>
+                <p class="help">Choisissez un test à partir de la capacité, du chemin et du numéro de série du disque.</p>
+              </div>
+              <div class="actions">
+                <a class="button" href="diagnostic.html" data-current-device data-diagnostic-start>Programmer un diagnostic de disque</a>
+                <button type="button" class="button button--quiet" data-device-action="cancel-diagnostic" hidden>Annuler le diagnostic</button>
+              </div>
+            </div>
+            <p class="notice" role="status" data-diagnostic-feedback hidden></p>
+            <details class="reveal" id="historique-diagnostics">
+              <summary>Historique des diagnostics</summary>
+              <ul class="event-list">
+                <li data-diagnostic-unrecorded><div><strong>Atlas NVMe 512</strong><p class="help">Aucun test enregistré pour ce numéro de série.</p></div></li>
+                <li data-diagnostic-completed hidden><div><strong>Test SMART court · Atlas NVMe 512</strong><p class="help">Exemple de résultat · aucun secteur réalloué ni en attente dans le relevé.</p></div><span class="badge badge--good">Réussi</span></li>
+                <li><div><strong>Archive SATA 4 To</strong><p class="help">Aucun test enregistré pour ce numéro de série.</p></div></li>
+                <li><div><strong>Mémoire eMMC</strong><p class="help">Aucun test enregistré pour ce numéro de série.</p></div></li>
+              </ul>
+            </details>
+          </section>
+          <section class="panel" aria-labelledby="titre-nvme">
+            <div class="panel-header">
+              <div class="stack stack--tight">
+                <h2 id="titre-nvme">Atlas NVMe 512 · 476,9 Gio</h2>
+                <p class="help"><code class="identifier">/dev/nvme0n1</code> · Série <code class="identifier" data-current-serial="nvme">AUDIT-NVME-01</code></p>
+              </div>
+              <span class="badge badge--good">SMART réussi</span>
+            </div>
+            <h3>Partitions</h3>
+            <p class="scroll-hint help" id="aide-partitions">Faites défiler le tableau pour voir toutes les colonnes.</p>
+            <div class="table-region" tabindex="0" role="region" aria-label="Partitions du disque Atlas NVMe 512">
+              <table>
+                <caption class="sr-only">Partitions de /dev/nvme0n1</caption>
+                <thead><tr><th scope="col">Partition</th><th scope="col">Capacité</th><th scope="col">Système de fichiers</th><th scope="col">Nom</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row"><code class="identifier">/dev/nvme0n1p1</code></th><td class="identifier">512 Mio</td><td>FAT</td><td>Démarrage EFI</td></tr>
+                  <tr><th scope="row"><code class="identifier">/dev/nvme0n1p2</code></th><td class="identifier">64 Gio</td><td>ext4</td><td>Système Debian</td></tr>
+                  <tr><th scope="row"><code class="identifier">/dev/nvme0n1p3</code></th><td class="identifier">400 Gio</td><td>ext4</td><td>Données de démonstration</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <details class="reveal">
+              <summary>Détails du support et du relevé SMART</summary>
+              <dl class="key-value">
+                <div><dt>Micrologiciel</dt><dd>D1.02</dd></div>
+                <div><dt>Heures de fonctionnement</dt><dd>820 h</dd></div>
+                <div><dt>Température</dt><dd>31 °C</dd></div>
+                <div><dt>Secteurs réalloués ou en attente</dt><dd>0</dd></div>
+                <div><dt>Erreurs CRC</dt><dd>0</dd></div>
+              </dl>
+            </details>
+          </section>
+          <div class="split">
+            <section class="panel" aria-labelledby="titre-sata">
+              <h2 id="titre-sata">Archive SATA 4 To · 3,6 Tio</h2>
+              <p class="help"><code class="identifier">/dev/sda</code> · Série <code class="identifier" data-current-serial="sata">AUDIT-SATA-01</code></p>
+              <dl class="key-value">
+                <div><dt>Partition</dt><dd><code class="identifier">/dev/sda1</code></dd></div>
+                <div><dt>Capacité de la partition</dt><dd>3,5 Tio</dd></div>
+                <div><dt>Format</dt><dd>ext4</dd></div>
+                <div><dt>Nom</dt><dd>Sauvegardes</dd></div>
+              </dl>
+              <details class="reveal">
+                <summary>Détails du support et du relevé SMART</summary>
+                <dl class="key-value">
+                  <div><dt>Micrologiciel</dt><dd>D2.00</dd></div>
+                  <div><dt>État SMART</dt><dd>Réussi</dd></div>
+                  <div><dt>Heures de fonctionnement</dt><dd>4 200 h</dd></div>
+                  <div><dt>Température</dt><dd>29 °C</dd></div>
+                  <div><dt>Secteurs réalloués ou en attente</dt><dd>0</dd></div>
+                </dl>
+              </details>
+            </section>
+            <section class="panel" aria-labelledby="titre-mmc">
+              <h2 id="titre-mmc">Mémoire eMMC · 59,6 Gio</h2>
+              <p class="help"><code class="identifier">/dev/mmcblk0</code> · Série <code class="identifier" data-current-serial="mmc">AUDIT-MMC-01</code></p>
+              <dl class="key-value">
+                <div><dt>Partition</dt><dd><code class="identifier">/dev/mmcblk0p1</code></dd></div>
+                <div><dt>Capacité de la partition</dt><dd>16 Gio</dd></div>
+                <div><dt>Format</dt><dd>ext4</dd></div>
+                <div><dt>Nom</dt><dd>Secours local</dd></div>
+              </dl>
+              <div class="notice"><p>Aucun relevé SMART disponible pour ce support eMMC.</p></div>
+              <details class="reveal technical">
+                <summary>Détails techniques eMMC</summary>
+                <dl class="key-value">
+                  <div><dt>Identifiant de la carte (CID)</dt><dd><code>954326deee5e55eaa03888909c539196</code></dd></div>
+                  <div><dt>Registre de configuration (CSD)</dt><dd><code>a96330843d1557369552d9bd426f3c57</code></dd></div>
+                </dl>
+              </details>
+            </section>
+          </div>
+        </div>
+        <div class="device-tab-panel stack stack--loose" id="actions" role="tabpanel" aria-labelledby="onglet-actions">
+          <section class="panel" aria-labelledby="titre-commandes">
+            <h2 id="titre-commandes">Commandes de l’appareil</h2>
+            <p class="help">Les commandes de redémarrage et d’arrêt interrompent les services sur l’appareil.</p>
+            <div class="actions">
+              <button class="button" type="button" data-device-command="restart" aria-haspopup="dialog">Redémarrer</button>
+              <button class="button" type="button" data-device-command="shutdown" aria-haspopup="dialog">Arrêter</button>
+            </div>
+            <div class="stack stack--tight">
+              <h3>Maintenance au démarrage</h3>
+              <p class="help">Le relevé d’inventaire actualise le matériel. L’environnement de récupération sert aux interventions et reste actif jusqu’à sa désactivation.</p>
+              <div class="actions">
+                <button class="button" type="button" data-device-command="rediscover" aria-haspopup="dialog">Redémarrer pour refaire l’inventaire</button>
+                <button class="button" type="button" data-device-command="rescue-enter" aria-haspopup="dialog">Redémarrer en mode récupération</button>
+                <button class="button" type="button" data-device-command="rescue-exit" aria-haspopup="dialog" hidden>Quitter le mode récupération</button>
+              </div>
+            </div>
+            <p class="notice notice--good" role="status" data-command-feedback hidden></p>
+          </section>
+          <section class="panel panel--danger" aria-labelledby="titre-effacement">
+            <h2 id="titre-effacement">Zone de danger</h2>
+            <h3>Effacement de disque</h3>
+            <p>Les données du disque choisi seront détruites. Vous pourrez vérifier le disque et le mode d’effacement avant de confirmer.</p>
+            <div class="actions"><a class="button button--danger" href="effacement.html" data-current-device>Effacer un disque</a></div>
+            <details class="reveal" id="supprimer-appareil">
+              <summary>Supprimer cet appareil</summary>
+              <form class="stack" data-device-form="delete">
+                <p>La suppression efface la fiche et ses historiques. Une opération déjà lancée peut continuer sur l’appareil.</p>
+                <div class="field">
+                  <label for="confirmation-suppression">Saisissez SUPPRIMER pour confirmer</label>
+                  <input id="confirmation-suppression" name="confirmation" pattern="SUPPRIMER" required autocomplete="off" spellcheck="false">
+                </div>
+                <div class="actions"><button type="submit" class="button button--confirm">Supprimer l’appareil</button></div>
+              </form>
+            </details>
+          </section>
+        </div>
+        <div class="device-tab-panel stack stack--loose" id="demarrage" role="tabpanel" aria-labelledby="onglet-demarrage">
+          <div class="split">
+            <section class="panel" aria-labelledby="titre-mode-demarrage">
+              <h2 id="titre-mode-demarrage">Réglages de démarrage</h2>
+              <form class="stack" data-device-form="boot">
+                <div class="field">
+                  <label for="protocole">Protocole</label>
+                  <select id="protocole" name="protocole" aria-describedby="protocole-aide">
+                    <option value="http">HTTP</option>
+                    <option value="tftp">TFTP</option>
+                  </select>
+                  <small class="help" id="protocole-aide">Protocole de transfert des fichiers au démarrage réseau.</small>
+                </div>
+                <div class="field">
+                  <label for="demarrage-local">Démarrage local</label>
+                  <select id="demarrage-local" name="demarrageLocal" aria-describedby="demarrage-local-aide">
+                    <option value="none">Désactivé</option>
+                    <option value="manual">Activé manuellement</option>
+                  </select>
+                  <small class="help" id="demarrage-local-aide">Laissez le menu de démarrage proposer le système installé sur le disque.</small>
+                </div>
+                <div class="actions"><button type="submit" class="button button--primary">Enregistrer le démarrage</button></div>
+                <p class="notice notice--good" role="status" data-feedback hidden></p>
+              </form>
+            </section>
+            <section class="panel" id="reservation-dhcp" aria-labelledby="titre-reservation-dhcp">
+              <h2 id="titre-reservation-dhcp">Réservation DHCP</h2>
+              <div class="stack stack--tight" data-reservation-active hidden>
+                <dl class="key-value">
+                  <div><dt>Adresse réservée</dt><dd><code class="identifier" data-current-ip>192.0.2.21</code></dd></div>
+                  <div><dt>Réseau</dt><dd><code class="identifier">192.0.2.0/24</code></dd></div>
+                </dl>
+                <div class="actions"><button type="button" class="button" data-device-action="remove-reservation">Retirer la réservation</button></div>
+              </div>
+              <p class="help" data-reservation-empty>Aucune réservation pour cet appareil. Le serveur DHCP de votre réseau choisit son adresse.</p>
+              <p class="notice notice--good" role="status" data-reservation-feedback hidden></p>
+            </section>
+          </div>
+        </div>
+        <div class="device-tab-panel stack stack--loose" id="ansible" role="tabpanel" aria-labelledby="onglet-ansible">
+          <div class="split">
+            <section class="panel" aria-labelledby="titre-ansible">
+              <div class="panel-header">
+                <h2 id="titre-ansible">Automatisation Ansible</h2>
+                <span class="badge badge--good">Module activé</span>
+              </div>
+              <dl class="key-value">
+                <div><dt>Rôle de démonstration</dt><dd>Socle Linux</dd></div>
+                <div><dt>Dernière exécution simulée</dt><dd data-ansible-last>Échec</dd></div>
+              </dl>
+              <div class="actions">
+                <button type="button" class="button" data-device-action="ansible-pull">Synchroniser le dépôt</button>
+                <button type="button" class="button" data-device-action="ansible-redeploy">Redéployer le rôle</button>
+                <button type="button" class="button" data-device-action="ansible-retry">Réessayer une exécution en échec</button>
+              </div>
+              <p class="notice notice--good" role="status" data-ansible-feedback hidden></p>
+            </section>
+            <section class="panel" aria-labelledby="titre-auto">
+              <h2 id="titre-auto">Redéploiement automatique</h2>
+              <form class="stack" data-device-form="ansible-auto">
+                <label class="check" for="redeploiement-automatique">
+                  <input id="redeploiement-automatique" type="checkbox" name="automatique">
+                  <span>Redéployer après les changements GitHub qui concernent cet appareil</span>
+                </label>
+                <div class="actions"><button type="submit" class="button">Enregistrer le redéploiement automatique</button></div>
+                <p class="notice notice--good" role="status" data-feedback hidden></p>
+              </form>
+            </section>
+          </div>
+        </div>
+        <div class="device-tab-panel stack stack--loose" id="historique" role="tabpanel" aria-labelledby="onglet-historique">
+          <section class="panel" id="demarrages-reseau" aria-labelledby="titre-demarrages">
+            <h2 id="titre-demarrages">Démarrages réseau</h2>
+            <dl class="key-value">
+              <div><dt>Dernier menu GRUB servi</dt><dd><time datetime="2026-12-19T10:37:00Z" data-local-time>19 déc. 2026 à 10:37:00 UTC</time></dd></div>
+              <div><dt>Menu par défaut</dt><dd>Inventaire du matériel</dd></div>
+              <div><dt>Entrée lancée</dt><dd>Inventaire du matériel</dd></div>
+            </dl>
+            <details class="reveal" id="menus-grub">
+              <summary>Historique des menus GRUB</summary>
+              <p class="scroll-hint help">Faites défiler le tableau pour voir toutes les colonnes.</p>
+              <div class="table-region" tabindex="0" role="region" aria-label="Historique des menus GRUB">
+                <table>
+                  <caption class="sr-only">Menus envoyés à l’appareil et entrées signalées</caption>
+                  <thead><tr><th scope="col">Menu servi (UTC)</th><th scope="col">Adresse observée</th><th scope="col">Par défaut</th><th scope="col">Entrée lancée</th><th scope="col">Entrée signalée (UTC)</th></tr></thead>
+                  <tbody>
+                    <tr>
+                      <th scope="row"><time datetime="2026-12-19T10:37:00Z">19 déc. 2026 à 10:37:00 UTC</time></th>
+                      <td><code class="identifier" data-current-ip>192.0.2.21</code></td><td>Inventaire</td><td>Inventaire du matériel</td>
+                      <td><time datetime="2026-12-19T10:37:08Z">19 déc. 2026 à 10:37:08 UTC</time></td>
+                    </tr>
+                    <tr>
+                      <th scope="row"><time datetime="2026-12-19T10:22:00Z">19 déc. 2026 à 10:22:00 UTC</time></th>
+                      <td><code class="identifier" data-current-ip>192.0.2.21</code></td><td>Inventaire</td><td>Démarrage local</td>
+                      <td><time datetime="2026-12-19T10:22:06Z">19 déc. 2026 à 10:22:06 UTC</time></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+          <section class="panel" id="evenements" aria-labelledby="titre-evenements">
+            <div class="panel-header">
+              <h2 id="titre-evenements">Derniers événements</h2>
+              <a class="button button--quiet" href="activite.html" data-current-device>Voir l’activité</a>
+            </div>
+            <ul class="event-list" data-device-events>
+              <li><span>Inventaire matériel reçu</span><time datetime="2026-12-19T10:37:12Z" data-local-time>19 déc. 2026 à 10:37:12 UTC</time></li>
+              <li><span>Entrée d’inventaire sélectionnée</span><time datetime="2026-12-19T10:37:08Z" data-local-time>19 déc. 2026 à 10:37:08 UTC</time></li>
+              <li><span>Menu GRUB servi</span><time datetime="2026-12-19T10:37:00Z" data-local-time>19 déc. 2026 à 10:37:00 UTC</time></li>
+              <li><span>Démarrage local sélectionné</span><time datetime="2026-12-19T10:22:06Z" data-local-time>19 déc. 2026 à 10:22:06 UTC</time></li>
+            </ul>
+          </section>
+        </div>
+      </div>
+      <div class="actions"><a class="button button--quiet" href="comparaison.html">Comparer la fiche avant / après</a></div>
+      <dialog id="confirmation-commande" aria-labelledby="titre-confirmation-commande">
+        <form class="stack" method="dialog" data-device-command-form>
+          <h2 id="titre-confirmation-commande" data-command-title>Confirmer la commande</h2>
+          <p><strong data-current-name>atelier-01</strong> <span data-command-effect></span></p>
+          <div class="actions">
+            <button type="button" class="button button--quiet" data-dismiss-command autofocus>Annuler</button>
+            <button type="submit" class="button button--confirm" data-command-submit>Confirmer</button>
+          </div>
+        </form>
+      </dialog>
+    </main>
+  </div>
+</body>
+</html>
