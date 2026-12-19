@@ -4,6 +4,7 @@ use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
     configured_database, connect, install,
     linux_install::{self, Plan, Source},
+    media::RhelDvd,
     pxe::log_event,
     setting,
 };
@@ -13,7 +14,9 @@ use serde::Deserialize;
 use std::{
     fmt::Write,
     fs,
+    io::{self, Read},
     net::{IpAddr, Ipv4Addr},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -408,6 +411,58 @@ struct RhelMedia {
     version: String,
 }
 
+const RHEL_DVD_FILES: &[&str] = &[
+    ".treeinfo",
+    "images/install.img",
+    "images/pxeboot/vmlinuz",
+    "images/pxeboot/initrd.img",
+    "BaseOS/repodata/repomd.xml",
+    "AppStream/repodata/repomd.xml",
+];
+
+fn read_rhel_manifest(folder: &Path) -> io::Result<Option<RhelMedia>> {
+    const LIMIT: u64 = 512;
+    let marker = folder.join(".pxe-media.json");
+    if !fs::symlink_metadata(&marker).is_ok_and(|info| info.is_file() && info.len() <= LIMIT) {
+        return Ok(None);
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(marker)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut raw = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > LIMIT {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice::<RhelMedia>(&raw)
+        .ok()
+        .filter(|media| {
+            media.version.starts_with("9.")
+                && media.version.split('.').all(|part| {
+                    !part.is_empty() && part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())
+                })
+        }))
+}
+
+pub(super) fn rhel_catalog_ready(root: &Path, dvd: &RhelDvd) -> bool {
+    if !crate::media::digest(dvd.sha256) {
+        return false;
+    }
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    let folder = root.join("media/rhel9").join(dvd.sha256);
+    folder.canonicalize().is_ok_and(|path| path == folder)
+        && read_rhel_manifest(&folder).is_ok_and(|media| {
+            media.is_some_and(|media| media.version == dvd.version && media.arch == dvd.arch)
+        })
+        && ready(&folder, &folder, RHEL_DVD_FILES)
+}
+
 fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>, ErrorBox> {
     let path = root.join("media/rhel9");
     let files = match fs::read_dir(&path) {
@@ -423,21 +478,13 @@ fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>,
         let Some(digest) = name.to_str().filter(|value| crate::media::digest(value)) else {
             continue;
         };
-        let marker = item.path().join(".pxe-media.json");
-        if !item.file_type()?.is_dir()
-            || !fs::symlink_metadata(&marker).is_ok_and(|info| info.is_file() && info.len() <= 512)
-        {
+        if !item.file_type()?.is_dir() {
             continue;
         }
-        let Ok(media) = serde_json::from_slice::<RhelMedia>(&fs::read(marker)?) else {
+        let Some(media) = read_rhel_manifest(&item.path())? else {
             continue;
         };
-        if media.arch != arch
-            || !media.version.starts_with("9.")
-            || !media.version.split('.').all(|part| {
-                !part.is_empty() && part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())
-            })
-        {
+        if media.arch != arch {
             continue;
         }
         let base = format!("{}{digest}", crate::media::RHEL_PREFIX);
@@ -685,4 +732,38 @@ fn render(
         }
     }
     script
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rhel_catalog_checks_the_exact_dvd_and_boot_files() {
+        struct TestRoot(std::path::PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = TestRoot(std::env::temp_dir().join(format!(
+            "pxe-rhel-test-{}",
+            crate::random_hex::<16>().unwrap()
+        )));
+        let dvd = crate::media::rhel_dvd("9.9-arm64").unwrap();
+        let folder = root.0.join("media/rhel9").join(dvd.sha256);
+        for path in RHEL_DVD_FILES {
+            let file = folder.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"fixture").unwrap();
+        }
+        let marker = folder.join(".pxe-media.json");
+        fs::write(&marker, br#"{"version":"9.9","arch":"amd64"}"#).unwrap();
+        assert!(!rhel_catalog_ready(&root.0, dvd));
+        fs::write(&marker, br#"{"version":"9.9","arch":"arm64"}"#).unwrap();
+        assert!(rhel_catalog_ready(&root.0, dvd));
+        fs::remove_file(folder.join("images/install.img")).unwrap();
+        assert!(!rhel_catalog_ready(&root.0, dvd));
+    }
 }

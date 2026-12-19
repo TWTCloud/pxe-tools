@@ -6,7 +6,7 @@ La [CI visuelle](../../.github/workflows/console-visual-ci.yml) compile la base 
 
 ## Matrice
 
-Le banc produit **494 images par SHA**. Chaque état est capturé à **1440 × 900** et à **390 × 844**, en **clair** et **sombre**, avec une densité de 1 et une locale `fr-FR`. Les états de navigation mobile sont propres à 390 px. Pour les dialogues et menus ouverts, l’image montre la fenêtre visible. L’index `index-captures.json` donne l’identifiant stable, la route, le titre et les dimensions mesurées pour chaque image. Les plages ci-dessous reprennent les préfixes des fichiers générés par [`capture.py`](capture.py).
+Le banc produit **498 images par SHA** avec le catalogue RHEL 9, ou **494** avec une base antérieure à ce parcours. Chaque état est capturé à **1440 × 900** et à **390 × 844**, en **clair** et **sombre**, avec une densité de 1 et une locale `fr-FR`. Les états de navigation mobile sont propres à 390 px. Pour les dialogues et menus ouverts, l’image montre la fenêtre visible. L’index `index-captures.json` donne l’identifiant stable, la route, le titre et les dimensions mesurées pour chaque image. Les plages ci-dessous reprennent les préfixes des fichiers générés par [`capture.py`](capture.py).
 
 | Captures | Pages et états |
 | --- | --- |
@@ -17,7 +17,7 @@ Le banc produit **494 images par SHA**. Chaque état est capturé à **1440 × 9
 | `26`–`32` | Choix de système, Debian guidé bloqué, Debian avancé et sa revue, Ubuntu, Windows sans relevé et mode automatisé. Formulaires d’effacement et de diagnostic. |
 | `34`–`35` | Déploiement groupé et sa revue, confirmation de suppression groupée. |
 | `36`–`46` | Activité globale et par appareil, installations. Suivi en attente, en cours, terminé, en échec, d’effacement et de diagnostic. Tâches du serveur et détails réussi ou échoué. |
-| `47`–`55` | Bibliothèque, transferts, catalogue et stockage des ISO. Imports de médias, de Windows ISO, de WinPE et de RHEL, et téléchargement RHEL. |
+| `47`–`55` | Bibliothèque, transferts, catalogue et stockage des ISO. Imports de médias, de Windows ISO, de WinPE et de RHEL. Le parcours RHEL 9 sélectionne un DVD au clavier et capture le formulaire de téléchargement puis le panneau d’import du DVD ouvert. Une base antérieure affiche le formulaire historique. |
 | `56`–`63`, `94` | Liste des modèles, nouveau modèle, réglages Debian et Windows, import, détail, duplication et options. |
 | `64`–`75` | Paramètres généraux, réseau, iPXE, Ansible, console, certificats, WinPE. Comptes, jetons, profil et route introuvable. |
 | `77`–`79`, `avant-*` | Premier écran et opérations de la fiche, matériel et partitions ouverts, confirmations d’alimentation. Six cadrages de la fiche et de ses sections. |
@@ -67,5 +67,7 @@ UI-Scope: /admin/inventaire
 ```
 
 Sans ligne `UI-Scope:`, toute différence échoue. Une route déclarée doit figurer dans au moins un index. Toute capture ajoutée, retirée ou modifiée sur une route hors périmètre fait échouer le contrôle. Une modification du corps de la PR relance le contrôle. Dans la description de la PR, donner la raison des écarts attendus pour chaque route déclarée.
+
+La migration du formulaire de téléchargement RHEL 9 de `/settings/images/rhel` vers `/settings/images/add` déclare les deux routes pour la capture `55-telechargement-rhel`.
 
 Le rapport `report.md` regroupe les écarts par route et relie chaque état modifié à ses PNG avant et après. L’artefact de la CI porte le SHA de la tête et le rapport identifie aussi le SHA de la base. Les références et les résultats restent dans l’artefact de l’exécution.

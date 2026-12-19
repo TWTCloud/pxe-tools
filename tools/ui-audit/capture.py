@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.parse import urlparse
 
-from playwright.sync_api import Error, sync_playwright
+from playwright.sync_api import Error, expect, sync_playwright
 
 from seed import PROXMOX_CATALOG_KEY, inventory, seed_proxmox_catalog, seed_proxmox_preparations
 
@@ -73,7 +73,6 @@ SCREENS = {
     "52-import-windows-iso": "/settings/images/media?kind=windows-iso&source=computer",
     "53-import-winpe": "/settings/images/media?kind=winpe",
     "54-import-rhel": "/settings/images/media?kind=rhel9",
-    "55-telechargement-rhel": "/settings/images/rhel",
     "56-modeles": "/presets",
     "57-nouveau-modele": "/presets/new",
     "58-nouveau-modele-debian": "/presets/new/debian",
@@ -617,8 +616,56 @@ def catalog_shot(series, code, name):
     series.shot(name)
 
 
-def catalog_screens(series, database):
+def rhel_catalog_screens(series):
     catalog_shot(series, "rhel9", "99-catalogue-rhel")
+    page = series.page
+    table = page.locator('[data-catalog-versions="rhel9"]')
+    if not table.count():
+        series.visit("/settings/images/rhel")
+        series.shot("55-telechargement-rhel")
+        return
+
+    token = page.locator('input[name="token"]')
+    expect(token).to_have_count(0)
+    tab = page.locator("#catalog-tab-rhel9")
+    tab.focus()
+    tab.press("ArrowRight")
+    expect(tab).to_have_attribute("aria-selected", "false")
+    page.keyboard.press("ArrowLeft")
+    expect(tab).to_be_focused()
+    expect(tab).to_have_attribute("aria-selected", "true")
+    checkbox = table.get_by_role(
+        "checkbox", name="Red Hat Enterprise Linux 9.9 · Intel / AMD 64 bits · 15,1 Go", exact=True,
+    )
+    expect(table.get_by_role(
+        "checkbox", name="Red Hat Enterprise Linux 9.9 · ARM 64 bits · 12,98 Go", exact=True,
+    )).to_be_visible()
+    checkbox.focus()
+    page.keyboard.press("Space")
+    expect(checkbox).to_be_checked()
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+    submit = page.get_by_role("button", name="Télécharger la sélection (1)", exact=True)
+    with page.expect_response(
+        lambda response: urlparse(response.url).path == IMAGE_CATALOG and response.request.method == "POST"
+    ) as review:
+        submit.press("Enter")
+    assert review.value.status == 200
+    expect(page.get_by_role("heading", name="Préparer les DVD RHEL", exact=True)).to_be_visible()
+    expect(token).to_be_visible()
+    expect(token).to_have_value("")
+    series.shot("55-telechargement-rhel")
+
+    details = page.locator('details[data-rhel-import="9.9-amd64"]')
+    source = details.locator('input[name="source"]')
+    expect(source).to_be_hidden()
+    details.locator(":scope > summary").press("Enter")
+    expect(source).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
+    series.shot("55-import-dvd-rhel-selectionne")
+
+
+def catalog_screens(series, database):
+    rhel_catalog_screens(series)
     catalog_shot(series, "windows", "99-catalogue-windows")
     # Use the disposable console at the end of the series: simulated media and jobs
     # affect the catalogue captures only.

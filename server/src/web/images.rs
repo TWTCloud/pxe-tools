@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod rhel;
+
 use super::{
     access::{Account, Permission},
     admin::escape,
@@ -176,8 +178,8 @@ pub(super) fn serve(
         (Route::Media(kind, source), None) => media_form(db, kind, source),
         (Route::Media(kind, source), Some(form)) => queue_media(db, path, kind, source, form),
         (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(db, path, form, proxmox),
-        (Route::RedHat, None) if can_edit => redhat_form(None),
-        (Route::RedHat, Some(form)) if can_edit => queue_redhat(path, form),
+        (Route::RedHat, None) if can_edit => Ok(redirect(StatusCode::SEE_OTHER, rhel::PANEL)),
+        (Route::RedHat, Some(form)) if can_edit => rhel::queue(path, form),
         (Route::RedHat, _) => Ok(plain(StatusCode::FORBIDDEN, "Accès refusé\n")),
         (Route::Add, None) => catalog_page(db, account, proxmox),
         (Route::Status(transfers), None) => managed_images(db, number, account, transfers)
@@ -505,94 +507,6 @@ fn windows_source_error(mode: WindowsSource, request: &media::Import) -> Option<
     }
 }
 
-fn redhat_form(error: Option<&str>) -> Result<Reply, ErrorBox> {
-    let mut html = format!(
-        r#"<nav class="page-links" aria-label="Images PXE"><a href="{ROUTE}/add">Ajouter une image</a></nav>
-<form class="panel panel--form form-stack" method="post" action="{REDHAT_ROUTE}">
-<p>PXE Tools télécharge le DVD depuis Red Hat, vérifie son empreinte et prépare les fichiers pour le démarrage réseau.</p>
-<details><summary>Où obtenir le jeton Red Hat&nbsp;?</summary>
-<ol>
-<li>Connectez-vous au <a href="https://access.redhat.com/downloads/content/rhel/">portail Red Hat</a> avec un compte autorisé à télécharger RHEL.</li>
-<li>Ouvrez la <a href="https://access.redhat.com/management/api">page des jetons API Red Hat</a> et sélectionnez <strong>Generate Token</strong>.</li>
-<li>Copiez le jeton généré dans le champ ci-dessous. Le jeton reste chiffré sur le serveur jusqu’au démarrage de la tâche.</li>
-</ol>
-<p>Si le portail ne permet pas de générer le jeton, demandez à votre administrateur Red Hat l’autorisation de consulter et renouveler les abonnements.</p>
-</details>"#,
-    );
-    if let Some(error) = error {
-        html.push_str(r#"<p class="wizard-error" role="alert">"#);
-        escape(&mut html, error);
-        html.push_str("</p>");
-    }
-    html.push_str(
-        r#"<div class="field"><label for="rhel-dvd">DVD à télécharger</label>
-<select name="image" id="rhel-dvd" required aria-describedby="rhel-dvd-help">"#,
-    );
-    for (version, arch, size, _) in media::RHEL_DVDS {
-        let label = if arch == "amd64" {
-            "Intel/AMD"
-        } else {
-            "ARM64"
-        };
-        write!(
-            html,
-            r#"<option value="{version}-{arch}">RHEL {version} · {label} · {size}</option>"#
-        )?;
-    }
-    write!(
-        html,
-        r#"</select>
-<small id="rhel-dvd-help">Choisissez l’architecture de l’appareil à installer. Prévoyez de l’espace pour le DVD et les fichiers extraits.</small></div>
-<div class="field"><label for="rhel-token">Jeton API Red Hat</label>
-<input type="password" id="rhel-token" name="token" maxlength="{}" autocomplete="off" spellcheck="false" required></div>
-<div class="form-actions"><button>Télécharger et préparer le DVD</button>
-<a class="button button--quiet" href="{ROUTE}/media?kind=rhel9">Importer un DVD déjà téléchargé</a></div></form>"#,
-        media::REDHAT_TOKEN_LIMIT,
-    )?;
-    let mut reply = page(ConsoleSection::Images, "Télécharger RHEL", &html);
-    if error.is_some() {
-        *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-    }
-    Ok(reply)
-}
-
-fn queue_redhat(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
-    let mut image = None;
-    let mut token = None;
-    for (name, value) in form_urlencoded::parse(form) {
-        match name.as_ref() {
-            "image" if image.is_none() => image = Some(value),
-            "token" if token.is_none() => token = Some(value),
-            _ => return Ok(invalid()),
-        }
-    }
-    let Some((version, arch)) = image.as_deref().and_then(|input| input.split_once('-')) else {
-        return redhat_form(Some("Choisissez le DVD RHEL à télécharger."));
-    };
-    let Some((_, _, _, sha256)) = media::RHEL_DVDS
-        .into_iter()
-        .find(|(offered, cpu, _, _)| *offered == version && *cpu == arch)
-    else {
-        return redhat_form(Some("Ce DVD RHEL ne figure pas dans le catalogue."));
-    };
-    let request = media::Import {
-        kind: "rhel9".into(),
-        source: String::new(),
-        sha256: sha256.into(),
-        profile: String::new(),
-        remote: false,
-        redhat_token: token.map(|token| token.trim().to_owned()),
-        uploaded: false,
-        proxmox_version: None,
-    };
-    if !request.valid() {
-        return redhat_form(Some(
-            "Collez le jeton complet généré dans le portail Red Hat.",
-        ));
-    }
-    enqueue_media(path, request)
-}
-
 fn queue_proxmox(
     db: &Connection,
     path: &Path,
@@ -788,6 +702,20 @@ fn invalid() -> Reply {
     plain(StatusCode::UNPROCESSABLE_ENTITY, "Formulaire invalide\n")
 }
 
+fn catalog_rejection(message: &str) -> Reply {
+    let mut html = String::from(r#"<div class="panel panel--form"><p role="alert">"#);
+    escape(&mut html, message);
+    html.push_str("</p></div>");
+    let mut reply = super::ui::page_with_back(
+        ConsoleSection::Images,
+        "Sélection à modifier",
+        &html,
+        (CATALOG, "Catalogue des systèmes"),
+    );
+    *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    reply
+}
+
 fn can_read_models(account: &Account) -> bool {
     account.allows(Permission::PresetsRead) || account.allows(Permission::PresetsEdit)
 }
@@ -951,6 +879,7 @@ fn queue_form(
     let mut confirm_remove = false;
     let mut images = Vec::new();
     let mut proxmox_choices = BTreeSet::new();
+    let mut rhel_choices = BTreeSet::new();
     let mut choice_count = 0;
     let mut refresh = false;
     let mut rows = Vec::new();
@@ -960,6 +889,8 @@ fn queue_form(
                 choice_count += 1;
                 if let Some(choice) = value.strip_prefix("proxmox:") {
                     proxmox_choices.insert(choice.to_owned());
+                } else if let Some(choice) = value.strip_prefix("rhel9:") {
+                    rhel_choices.insert(choice.to_owned());
                 } else {
                     match value.parse::<i64>() {
                         Ok(id) if id > 0 => images.push(id),
@@ -981,6 +912,17 @@ fn queue_form(
                 )))
             }
         }
+    }
+    if !rhel_choices.is_empty() {
+        if refresh || !rows.is_empty() || !removals.is_empty() || confirm_remove {
+            return Ok(Some(invalid()));
+        }
+        if !images.is_empty() || !proxmox_choices.is_empty() {
+            return Ok(Some(catalog_rejection(
+                "Sélectionnez les DVD RHEL séparément. Ils nécessitent un jeton Red Hat ou le choix d’un fichier à importer.",
+            )));
+        }
+        return rhel::review(db, &rhel_choices).map(Some);
     }
     if !proxmox_choices.is_empty()
         && (refresh || !rows.is_empty() || !removals.is_empty() || confirm_remove)
@@ -1967,26 +1909,33 @@ fn catalog(
     ))?;
     let mut available = false;
     for (code, title) in tabs {
-        if matches!(code, "windows" | "rhel9") {
-            catalog_media(&mut html, code, account)?;
+        if code == "windows" {
+            catalog_windows_import(&mut html, account)?;
             continue;
         }
+        let title = if code == "rhel9" {
+            "Red Hat Enterprise Linux"
+        } else {
+            title
+        };
         write!(
             html,
             r#"<section id="catalog-panel-{code}" class="catalog-panel" aria-labelledby="catalog-heading-{code}">
 <h3 id="catalog-heading-{code}">{title}</h3>"#,
         )?;
-        let series = if code == "proxmox" {
-            let snapshot = proxmox::snapshot(db)?;
-            proxmox_catalog_notice(&mut html, &snapshot)?;
-            proxmox_catalog_series(
-                db,
-                &iso_storage::http_root(),
-                configuration,
-                &snapshot.images,
-            )?
-        } else {
-            distribution_catalog_series(db, &mut query, code)?
+        let series = match code {
+            "proxmox" => {
+                let snapshot = proxmox::snapshot(db)?;
+                proxmox_catalog_notice(&mut html, &snapshot)?;
+                proxmox_catalog_series(
+                    db,
+                    &iso_storage::http_root(),
+                    configuration,
+                    &snapshot.images,
+                )?
+            }
+            "rhel9" => rhel::series(db)?,
+            _ => distribution_catalog_series(db, &mut query, code)?,
         };
         available |= CatalogTable {
             code,
@@ -1996,6 +1945,12 @@ fn catalog(
             can_edit,
         }
         .render(&mut html);
+        if code == "rhel9" && can_edit {
+            write!(
+                html,
+                r#"<p class="record-meta"><a href="{ROUTE}/media?kind=rhel9">Importer un DVD RHEL 9 hors catalogue</a></p>"#
+            )?;
+        }
         html.push_str("</section>");
     }
     if can_edit {
@@ -2010,37 +1965,23 @@ fn catalog(
     Ok(html)
 }
 
-fn catalog_media(html: &mut String, code: &str, account: &Account) -> Result<(), ErrorBox> {
-    let (name, description) = match code {
-        "windows" => ("Windows", "Importez une ISO de Windows 10, 11 ou Windows Server 2025 et 2022 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média."),
-        "rhel9" => ("Red Hat Enterprise Linux 9", "Téléchargez le DVD avec votre compte Red Hat ou importez un média déjà téléchargé."),
-        _ => unreachable!(),
-    };
-    write!(
-        html,
-        r#"<section id="catalog-panel-{code}" class="catalog-panel catalog-media-panel" aria-labelledby="catalog-heading-{code}">
-<div class="panel catalog-media-body"><h3 id="catalog-heading-{code}">{name}</h3>
-<p class="record-meta">{description}</p>"#,
-    )?;
+fn catalog_windows_import(html: &mut String, account: &Account) -> Result<(), ErrorBox> {
+    html.push_str(r#"<section id="catalog-panel-windows" class="catalog-panel catalog-media-panel" aria-labelledby="catalog-heading-windows">
+<div class="panel catalog-media-body"><h3 id="catalog-heading-windows">Windows</h3>
+<p class="record-meta">Importez une ISO de Windows 10, 11 ou Windows Server 2025 et 2022 depuis un fichier local ou un lien Microsoft. Les éditions disponibles sont lues dans le média.</p>"#);
     if account.allows(Permission::ImagesEdit) {
-        match code {
-            "windows" => write!(
-                html,
-                r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Ajouter une ISO Windows</a>
+        write!(
+            html,
+            r#"<div class="form-actions"><a class="button" href="{ROUTE}/media?kind=windows-iso">Ajouter une ISO Windows</a>
 <a class="button button--quiet" href="{ROUTE}">Voir les images sur le serveur</a>{}</div>"#,
-                if account.allows(Permission::PresetsEdit) && !super::winpe::image_library(&iso_storage::http_root()).is_empty() {
-                    r#"<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a>"#
-                } else {
-                    ""
-                },
-            )?,
-            "rhel9" => write!(
-                html,
-                r#"<div class="form-actions"><a class="button" href="{REDHAT_ROUTE}">Télécharger depuis Red Hat</a>
-<a class="button button--quiet" href="{ROUTE}/media?kind=rhel9">Importer le DVD</a></div>"#,
-            )?,
-            _ => unreachable!(),
-        }
+            if account.allows(Permission::PresetsEdit)
+                && !super::winpe::image_library(&iso_storage::http_root()).is_empty()
+            {
+                r#"<a class="button button--quiet" href="/presets/new/windows">Créer un modèle Windows</a>"#
+            } else {
+                ""
+            },
+        )?;
     }
     html.push_str("</div></section>");
     Ok(())
@@ -2138,6 +2079,7 @@ fn distribution_cell(
     Ok(Some(CatalogCell {
         value: id.to_string(),
         state,
+        detail: None,
     }))
 }
 
@@ -2207,6 +2149,7 @@ fn proxmox_catalog_series(
         row.cells[column] = Some(CatalogCell {
             value: format!("proxmox:{}/{}", image.version, image.arch),
             state,
+            detail: None,
         });
     }
     let mut series = Vec::new();

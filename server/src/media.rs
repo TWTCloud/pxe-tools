@@ -19,33 +19,54 @@ pub const REDHAT_JOB: &str = "media:prepare:rhel";
 pub const REDHAT_ROUTE: &str = "/settings/images/rhel";
 pub const REDHAT_TOKEN_LIMIT: usize = 4096;
 
+pub(crate) struct RhelDvd {
+    pub version: &'static str,
+    pub arch: &'static str,
+    pub size: &'static str,
+    pub sha256: &'static str,
+}
+
+impl RhelDvd {
+    pub(crate) fn key(&self) -> String {
+        format!("{}-{}", self.version, self.arch)
+    }
+}
+
 // DVD checksums and advertised sizes from the Red Hat Developer release catalogue.
-pub const RHEL_DVDS: [(&str, &str, &str, &str); 4] = [
-    (
-        "9.9",
-        "amd64",
-        "15,1 Go",
-        "9833bfb1888a307228cc2487912c0529d5253ffe96c79ef1a5219011e4ab067e",
-    ),
-    (
-        "9.9",
-        "arm64",
-        "12,98 Go",
-        "54ee36b11b18e0b419856af603cff66880e500b4b804645c74cee62ac7cf66ed",
-    ),
-    (
-        "9.8",
-        "amd64",
-        "14,47 Go",
-        "c0dd53b73406b85b40d6168d1748e605d71361b2992d282c408b7d7d2e1d2c80",
-    ),
-    (
-        "9.8",
-        "arm64",
-        "12,39 Go",
-        "1da7c7f9b30f2587d44f8ef6b34b2a27f2f0571bf09da6046195a74df275fa92",
-    ),
+pub(crate) static RHEL_DVDS: [RhelDvd; 4] = [
+    RhelDvd {
+        version: "9.9",
+        arch: "amd64",
+        size: "15,1 Go",
+        sha256: "9833bfb1888a307228cc2487912c0529d5253ffe96c79ef1a5219011e4ab067e",
+    },
+    RhelDvd {
+        version: "9.9",
+        arch: "arm64",
+        size: "12,98 Go",
+        sha256: "54ee36b11b18e0b419856af603cff66880e500b4b804645c74cee62ac7cf66ed",
+    },
+    RhelDvd {
+        version: "9.8",
+        arch: "amd64",
+        size: "14,47 Go",
+        sha256: "c0dd53b73406b85b40d6168d1748e605d71361b2992d282c408b7d7d2e1d2c80",
+    },
+    RhelDvd {
+        version: "9.8",
+        arch: "arm64",
+        size: "12,39 Go",
+        sha256: "1da7c7f9b30f2587d44f8ef6b34b2a27f2f0571bf09da6046195a74df275fa92",
+    },
 ];
+
+pub(crate) fn rhel_dvd(key: &str) -> Option<&'static RhelDvd> {
+    let (version, arch) = key.split_once('-')?;
+    RHEL_DVDS
+        .iter()
+        .find(|dvd| dvd.version == version && dvd.arch == arch)
+}
+
 pub const RHEL_PREFIX: &str = "/pxe/rhel9/";
 const WINDOWS_ISO_HOSTS: &[&str] = &[
     "software.download.prss.microsoft.com",
@@ -419,6 +440,20 @@ fn request_key(id: i64) -> String {
     format!("media_import_request_{id}")
 }
 
+fn rhel_dvd_job_key(id: i64) -> String {
+    format!("rhel_dvd_job_{id}")
+}
+
+fn store_rhel_dvd_job(db: &Connection, id: i64, request: &Import) -> rusqlite::Result<()> {
+    if request.kind == "rhel9" && RHEL_DVDS.iter().any(|dvd| dvd.sha256 == request.sha256) {
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO NOTHING",
+            params![rhel_dvd_job_key(id), request.sha256],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn enqueue(db: &mut Connection, request: Import) -> Result<i64, ErrorBox> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let id = enqueue_in(&tx, request)?;
@@ -448,6 +483,7 @@ pub(crate) fn enqueue_in(tx: &Transaction<'_>, mut request: Import) -> Result<i6
         "INSERT INTO settings(key,value) VALUES(?1,?2)",
         params![request_key(id), serde_json::to_string(&request)?],
     )?;
+    store_rhel_dvd_job(tx, id, &request)?;
     if let Some(display) = display {
         display.store(tx, id)?;
     }
@@ -477,6 +513,32 @@ pub(crate) fn proxmox_job_states(
         let version: String = job.get(0)?;
         if proxmox::version(&version).is_some() {
             states.entry((version, job.get(1)?)).or_insert(job.get(2)?);
+        }
+    }
+    Ok(states)
+}
+
+pub(crate) fn rhel_job_states(db: &Connection) -> rusqlite::Result<HashMap<String, (i64, String)>> {
+    let mut statement = db.prepare(
+        "WITH media_jobs AS (
+            SELECT j.id, j.status, dvd.value AS sha256,
+                   CASE WHEN json_valid(r.value) THEN r.value END AS request
+            FROM init_jobs j
+            LEFT JOIN settings dvd ON dvd.key = 'rhel_dvd_job_' || j.id
+            LEFT JOIN settings r ON r.key = 'media_import_request_' || j.id
+            WHERE j.job_type IN (?1, ?2) AND j.status IN ('pending', 'running', 'failed', 'success')
+         )
+         SELECT id, status, COALESCE(sha256, CASE WHEN json_extract(request, '$.kind') = 'rhel9'
+           AND json_type(request, '$.sha256') = 'text' THEN json_extract(request, '$.sha256') END)
+         FROM media_jobs
+         ORDER BY status IN ('pending', 'running') DESC, id DESC",
+    )?;
+    let mut rows = statement.query(params![REDHAT_JOB, JOB])?;
+    let mut states = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let sha256: Option<String> = row.get(2)?;
+        if let Some(sha256) = sha256.filter(|sha| RHEL_DVDS.iter().any(|dvd| dvd.sha256 == *sha)) {
+            states.entry(sha256).or_insert((row.get(0)?, row.get(1)?));
         }
     }
     Ok(states)
@@ -514,6 +576,10 @@ pub fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
         display.store(&tx, id)?;
     }
     if redhat {
+        // Older pending jobs may have no catalogue metadata until the worker claims them.
+        if let Ok(saved_request) = serde_json::from_str::<Import>(&request) {
+            store_rhel_dvd_job(&tx, id, &saved_request)?;
+        }
         // A new request is required if the job fails or the worker is interrupted.
         tx.execute("DELETE FROM settings WHERE key=?1", [&key])?;
     }
@@ -700,6 +766,53 @@ fn windows_progress(kind: &str, percent: u8) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rhel_jobs_keep_the_dvd_after_request_removal_and_find_older_jobs() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let dvd = rhel_dvd("9.9-amd64").unwrap();
+        let mut request = import("rhel9", "rhel-dvd.iso", dvd.sha256);
+        request.remote = false;
+        let active = enqueue(&mut db, request).unwrap();
+        assert_eq!(setting(&db, &rhel_dvd_job_key(active)).unwrap(), dvd.sha256);
+        db.execute("DELETE FROM settings WHERE key=?1", [request_key(active)])
+            .unwrap();
+        db.execute(
+            "UPDATE init_jobs SET status='running' WHERE id=?1",
+            [active],
+        )
+        .unwrap();
+
+        let other = rhel_dvd("9.9-arm64").unwrap();
+        let legacy_job = |status, request: String| {
+            db.execute(
+                "INSERT INTO init_jobs(job_type,status) VALUES(?1,?2)",
+                params![REDHAT_JOB, status],
+            )
+            .unwrap();
+            let id = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2)",
+                params![request_key(id), request],
+            )
+            .unwrap();
+            id
+        };
+        let legacy_request =
+            |sha256| serde_json::json!({"kind":"rhel9", "sha256":sha256}).to_string();
+        legacy_job("failed", legacy_request(dvd.sha256));
+        let queued = legacy_job("pending", legacy_request(other.sha256));
+        legacy_job("failed", "{invalid JSON".into());
+        assert_eq!(
+            rhel_job_states(&db).unwrap(),
+            HashMap::from([
+                (dvd.sha256.into(), (active, "running".into())),
+                (other.sha256.into(), (queued, "pending".into())),
+            ]),
+        );
+    }
 
     #[test]
     fn proxmox_jobs_prefer_active_requests_and_decode_legacy_versions() {
