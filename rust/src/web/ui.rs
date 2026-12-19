@@ -336,7 +336,7 @@ pub(super) fn status_badge(output: &mut String, status: &str, label: &str) {
         "success" | "downloaded" => "success",
         "running" | "downloading" => "active",
         "failed" | "error" => "error",
-        "warning" => "warning",
+        "warning" | "needs_confirmation" => "warning",
         _ => "neutral",
     };
     write!(

@@ -37,6 +37,7 @@ const STATUSES: &[(&str, &str)] = &[
     ("failed", "Échec"),
     ("cancelled", "Annulée"),
     ("skipped", "Ignorée"),
+    ("needs_confirmation", "Confirmation requise"),
     ("aborted", "Interrompue"),
 ];
 

@@ -51,6 +51,7 @@ PXE_WIZARD_DB_TEST=1 python3 tests/integration/test_wizard_database_support.py
 python3 tests/unit/test_worker_database_selection.py
 PXE_WORKER_DB_TEST=1 python3 tests/integration/test_worker_database_process.py
 python3 tests/integration/test_preset_git_name_collision.py
+python3 tests/integration/test_preset_git_confirmation.py
 echo '::endgroup::'
 
 echo '::group::Debian preseed, signed bootloaders and disk guards'
