@@ -202,6 +202,7 @@ pub(in crate::web) struct CatalogVersion {
 pub(in crate::web) struct CatalogCell {
     pub value: String,
     pub state: CatalogState,
+    pub detail: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -317,6 +318,11 @@ impl CatalogCell {
             self.state.attribute()
         )
         .expect("write to String");
+        if let Some(detail) = self.detail {
+            output.push_str(r#"<span class="record-meta">"#);
+            admin::escape(output, detail);
+            output.push_str("</span>");
+        }
         let selectable = can_edit && self.state.selectable();
         match self.state {
             Available if !selectable => output.push_str("Disponible"),
@@ -335,6 +341,10 @@ impl CatalogCell {
             admin::escape(output, &self.value);
             output.push_str(r#"" aria-label=""#);
             admin::escape(output, name);
+            if let Some(detail) = self.detail {
+                output.push_str(" · ");
+                admin::escape(output, detail);
+            }
             output.push_str(r#""></label>"#);
         }
         output.push_str("</td>");

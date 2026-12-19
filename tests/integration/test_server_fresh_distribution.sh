@@ -912,7 +912,12 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     done
     [[ "$catalog" == *'id="catalog-panel-windows"'*'href="/settings/images/media?kind=windows-iso"'*'id="catalog-panel-proxmox"'* ]]
     [[ "$catalog" == *'id="catalog-panel-proxmox"'*'data-catalog-versions="proxmox"'*'value="proxmox:9.3-1/amd64"'*'value="proxmox:9.3-1/arm64"'*'id="catalog-panel-rhel9"'* ]]
-    [[ "$catalog" == *'id="catalog-panel-rhel9"'*'href="/settings/images/rhel"'*'href="/settings/images/media?kind=rhel9"'*'id="catalog-panel-centos"'* ]]
+    rhel_catalog=${catalog#*'id="catalog-panel-rhel9"'}
+    rhel_catalog=${rhel_catalog%%'</section>'*}
+    [[ "$rhel_catalog" == *'data-catalog-versions="rhel9"'* ]]
+    [[ "$rhel_catalog" == *'data-catalog-entry="rhel9:9.9-amd64"'*'15,1 Go'*'value="rhel9:9.9-amd64"'* ]]
+    [[ "$rhel_catalog" == *'data-catalog-entry="rhel9:9.9-arm64"'*'12,98 Go'*'value="rhel9:9.9-arm64"'* ]]
+    [[ "$catalog" != *'id="rhel-token"'* ]]
     windows_sources=$("${client[@]}" "$route/media?kind=windows-iso")
     [[ "$windows_sources" == *'class="panel panel--form windows-source-panel"'*'source=microsoft"'*'source=evaluation"'*'source=computer"'*'source=server"'* &&
        "$windows_sources" != *'<input id="upload-file"'* ]]

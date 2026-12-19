@@ -246,6 +246,13 @@ figurent dans l’index officiel. L’assistant de ces versions ne sait pas
 préparer d’ISO en mode PXE. Les cellules correspondantes expliquent cette
 limite et n’offrent pas de sélection.
 
+Le tableau RHEL 9 indique la taille publiée pour chaque DVD. La sélection
+ouvre le formulaire qui demande un jeton Red Hat commun ou la source du DVD
+à importer. Les DVD hors catalogue gardent un accès à l’import générique,
+car ils n’ont ni ligne ni empreinte dans la liste des versions proposées.
+La console signale les sélections mêlant RHEL et un autre système pour que
+la demande de jeton ou de fichier porte uniquement sur les DVD concernés.
+
 ## Plan de migration après validation
 
 | Lot | Effort et risque | Livrable et garde-fou de sortie |

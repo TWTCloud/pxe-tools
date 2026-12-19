@@ -186,7 +186,7 @@ def check_catalog_selection(database, tls, auth, form_headers):
     status, _, page = request(catalogue, tls=tls, headers=auth)
     assert status == 200 and 'Télécharger la sélection'.encode() in page
     assert b'role="tablist" aria-label="Distributions"' in page
-    for distro in ('debian', 'ubuntu', 'proxmox', 'centos', 'fedora', 'almalinux', 'rocky'):
+    for distro in ('debian', 'ubuntu', 'proxmox', 'rhel9', 'centos', 'fedora', 'almalinux', 'rocky'):
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
         assert f'<section id="catalog-panel-{distro}"'.encode() in page
         assert f'<table class="catalog-versions" data-catalog-versions="{distro}" aria-labelledby="catalog-heading-{distro}">'.encode() in page
@@ -196,13 +196,9 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert b'ARM<br><small>arm64</small>' in page
     assert 'Debian 13.99 · ARM 64 bits'.encode() in page
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
-    for distro, actions in {
-        'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/settings/images"'),
-        'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
-    }.items():
-        assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
-        panel = page.split(f'<section id="catalog-panel-{distro}"'.encode(), 1)[1].split(b'</section>', 1)[0]
-        assert all(action in panel for action in actions), distro
+    assert b'role="tab" id="catalog-tab-windows" aria-controls="catalog-panel-windows"' in page
+    windows = page.split(b'<section id="catalog-panel-windows"', 1)[1].split(b'</section>', 1)[0]
+    assert b'href="/settings/images/media?kind=windows-iso"' in windows and b'href="/settings/images"' in windows
     windows_logo = '/console-assets/windows-11.png'
     assert windows_logo.encode() in page
     response = request(windows_logo, tls=tls, response_header='Content-Type')
@@ -219,6 +215,9 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert request(catalogue, tls=tls, form=selection, headers=auth)[0] == 403
     assert request(catalogue, tls=tls, form=[*selection, ('image', '9999')],
                    headers=form_headers)[0] == 422
+    status, _, doc = request(catalogue, tls=tls, form=[*selection, ('image', 'rhel9:9.9-amd64')],
+                             headers=form_headers)
+    assert status == 422 and 'Sélectionnez les DVD RHEL séparément'.encode() in doc
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT COUNT(*) FROM os_images WHERE version_full='13.99'").fetchone() == (0,)
     assert request(catalogue, tls=tls, form=selection, headers=form_headers)[:2] == (
@@ -839,12 +838,24 @@ def create_iso(path, tree, files):
 
 def check_redhat_download(binary, root, public, database, tls, auth, headers, env, fixture_iso, digest):
     route = '/settings/images/rhel'
-    assert route.encode() in request('/settings/images/add', tls=tls, headers=auth)[2]
-    assert request(route, tls=tls)[0] == 401
-    status, _, doc = request(route, tls=tls, headers=auth)
-    assert status == 200 and b'Generate Token' in doc and b'type="password"' in doc
-    assert all(f'value="{version}-{arch}"'.encode() in doc
+    catalogue = '/settings/images/add'
+    status, _, page = request(catalogue, tls=tls, headers=auth)
+    assert status == 200
+    panel = page.split(b'<section id="catalog-panel-rhel9"', 1)[1].split(b'</section>', 1)[0]
+    assert b'data-catalog-versions="rhel9"' in panel and b'id="rhel-token"' not in page
+    assert all(f'value="rhel9:{version}-{arch}"'.encode() in panel
                for version in ('9.9', '9.8') for arch in ('amd64', 'arm64'))
+    assert request(route, tls=tls)[0] == 401
+    assert request(route, tls=tls, headers=auth)[:2] == (303, catalogue + '#catalog-panel-rhel9')
+    with sqlite3.connect(database) as db:
+        jobs, = db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type='media:prepare:rhel'").fetchone()
+    status, _, doc = request(catalogue, tls=tls, form={'image': 'rhel9:9.9-amd64'}, headers=headers)
+    assert status == 200 and b'Generate Token' in doc and b'type="password"' in doc
+    assert b'<input type="hidden" name="image" value="9.9-amd64">' in doc
+    assert b'data-rhel-import="9.9-amd64"' in doc and b'id="rhel-source-9.9-amd64" name="source"' in doc
+    assert b'value="9.9-arm64"' not in doc and b'action="/settings/images/rhel"' in doc
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type='media:prepare:rhel'").fetchone() == (jobs,)
     form = {'image': '9.9-amd64', 'token': 'fixture.redhat.token'}
     assert request(route, tls=tls, form=form, headers=auth)[0] == 403
     for patch in ({'image': '10.3-amd64'}, {'token': 'invalid/opaque-proof'}, {'sha256': 'a'*64}):
@@ -926,6 +937,7 @@ except media.MediaError as error:
     sys.exit(1)
 print(summary)
 """, encoding='utf-8')
+    official_digest = '9833bfb1888a307228cc2487912c0529d5253ffe96c79ef1a5219011e4ab067e'
     for case, expected_state, expected_progress, expected_message in [
         ('refused', 'failed', 10, 'Jeton API Red Hat refusé'),
         ('redirect', 'failed', 15, 'hôte HTTPS'),
@@ -941,7 +953,7 @@ print(summary)
             saved, = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
             assert form['token'] not in saved
             data = json.loads(saved)
-            assert data['sha256'] == '9833bfb1888a307228cc2487912c0529d5253ffe96c79ef1a5219011e4ab067e'
+            assert data['sha256'] == official_digest
             # Substitute the synthetic ISO's content digest once catalogue selection is verified.
             if case == 'success':
                 data['sha256'] = digest
@@ -952,6 +964,8 @@ print(summary)
         subprocess.run([binary, '--run-media-import', database, job, fixture_scripts], check=True, env=env)
         with sqlite3.connect(database) as db:
             assert db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone() is None
+            assert db.execute('SELECT value FROM settings WHERE key=?',
+                              (f'rhel_dvd_job_{job}',)).fetchone() == (official_digest,)
             state, percent, message = db.execute(
                 'SELECT status,progress_percent,message FROM init_jobs WHERE id=?', (job,)).fetchone()
             assert (state, percent) == (expected_state, expected_progress), (case, state, percent, message)
@@ -1133,7 +1147,9 @@ def verify_access(secure, private, admin, database):
         b'media-editor:fixture-media-editor-password').decode()}
     redhat = '/settings/images/rhel'
     assert request(redhat, **secure, headers=observer)[0] == 403
-    assert request(redhat, **secure, headers=media_editor)[0] == 200
+    assert request(redhat, **secure, headers=media_editor)[:2] == (
+        303, '/settings/images/add#catalog-panel-rhel9',
+    )
     with sqlite3.connect(database) as db:
         redhat_job, other_job = [
             db.execute("INSERT INTO init_jobs(job_type,status) VALUES(?,'success') RETURNING id", (kind,)).fetchone()[0]
