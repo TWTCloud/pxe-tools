@@ -13,9 +13,9 @@ mêmes sources. Sur une machine de construction Debian arm64 avec Rust, prépare
 le paquet expérimental.
 
 ```sh
-cargo build --locked --release --manifest-path rust/Cargo.toml
+cargo build --locked --release --manifest-path server/Cargo.toml
 python3 packaging/native/build-local-package.py "$PWD/pxe-tools-arm64.deb" \
-  --architecture arm64 --rust-guided --rust-binary rust/target/release/pxe-tools-rust
+  --architecture arm64 --rust-binary server/target/release/pxe-tools-server
 ```
 
 Le script `packaging/native/build-local-apt-repository.py` peut indexer ce
@@ -52,6 +52,12 @@ Le serveur Rust gère la console et le trafic HTTP PXE. Le paquet retire les
 anciennes unités web propres à PXE Tools à la mise à niveau. Si un autre
 service occupe déjà le port HTTP demandé, résolvez le conflit sur l’hôte
 avant d’activer le démarrage réseau.
+
+Le binaire s’appelle désormais `pxe-tools-server`. Le paquet APT conserve
+temporairement le lien `/usr/lib/pxe-tools/pxe-tools-rust` pour les appels
+existants. Ce lien disparaîtra dans une version ultérieure. Le suivi local
+utilise `pxe-tools-monitor.service` et le socket
+`/run/pxe-tools-monitor/http.sock`.
 
 Le désinstallateur sait lire les reçus de propriété émis par les anciens
 paquets. Il vérifie notamment le journal

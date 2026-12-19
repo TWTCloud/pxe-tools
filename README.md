@@ -67,7 +67,7 @@ docker compose -f compose/docker-compose.yml up -d
 Once the container has initialized, read its setup code.
 
 ```sh
-docker compose -f compose/docker-compose.yml exec pxe-tools cat /run/pxe-tools-rust-guided/setup-code
+docker compose -f compose/docker-compose.yml exec pxe-tools cat /run/pxe-tools-guided/setup-code
 ```
 
 Open `https://<server-ipv4>/admin/` and enter the setup code. Store backups

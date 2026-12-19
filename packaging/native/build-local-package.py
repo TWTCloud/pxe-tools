@@ -21,7 +21,7 @@ if _inventory_spec is None or _inventory_spec.loader is None:
     raise RuntimeError('Package source inventory unavailable')
 source_inventory = importlib.util.module_from_spec(_inventory_spec)
 _inventory_spec.loader.exec_module(source_inventory)
-_runtime_spec = importlib.util.spec_from_file_location('pxe_rust_runtime', ROOT/'rust/packaging/stage-runtime.py')
+_runtime_spec = importlib.util.spec_from_file_location('pxe_rust_runtime', ROOT/'server/packaging/stage-runtime.py')
 if _runtime_spec is None or _runtime_spec.loader is None:
     raise RuntimeError('Rust runtime staging unavailable')
 rust_runtime = importlib.util.module_from_spec(_runtime_spec)
@@ -70,20 +70,112 @@ if [ "$1" = upgrade ] && [ -d /run/systemd/system ]; then
 PXE_UPGRADE_LIFECYCLE
 fi
 '''
+MONITOR_MAINTENANCE = '''legacy_monitor=pxe-tools-rust-monitor.service
+monitor=pxe-tools-monitor.service
+
+disable_monitor() {
+    # Offline unit-file operations also remove dangling activation links after unpack.
+    if ! systemctl --root="${DPKG_ROOT:-/}" --quiet disable "$1" 2>/dev/null; then
+        echo "PXE Tools: could not disable $1 or remove its activation links." >&2
+        return 1
+    fi
+}
+
+prune_activation_links() {
+    # systemctl disable can skip dangling links while an uninstaller mask exists.
+    python3 - "${DPKG_ROOT:-/}" "$@" <<'PXE_ACTIVATION_LINKS'
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import posixpath
+import stat
+import sys
+
+root = Path(sys.argv[1])
+units = sys.argv[2:]
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def trusted_directory(parent, name, opened):
+    directory = os.open(name, flags, dir_fd=parent)
+    opened.callback(os.close, directory)
+    info = os.fstat(directory)
+    if info.st_uid != 0 or info.st_mode & 0o022:
+        raise OSError('untrusted activation directory: ' + name)
+    return directory
+
+
+for scope in ('etc', 'run'):
+    prefix = f'/{scope}/systemd/system'
+    try:
+        with ExitStack() as opened:
+            parent = trusted_directory(None, root, opened)
+            for part in (scope, 'systemd', 'system'):
+                parent = trusted_directory(parent, part, opened)
+            for name in sorted(os.listdir(parent)):
+                if not name.endswith(('.wants', '.requires', '.upholds')):
+                    continue
+                try:
+                    with ExitStack() as dependency:
+                        directory = trusted_directory(parent, name, dependency)
+                        for unit in units:
+                            try:
+                                info = os.stat(unit, dir_fd=directory, follow_symlinks=False)
+                                if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
+                                    continue
+                                target = os.readlink(unit, dir_fd=directory)
+                                destination = posixpath.normpath(posixpath.join(prefix, name, target))
+                                if destination in (f'/usr/lib/systemd/system/{unit}', f'/lib/systemd/system/{unit}'):
+                                    if not os.path.lexists(root / destination.lstrip('/')):
+                                        os.unlink(unit, dir_fd=directory)
+                            except FileNotFoundError:
+                                pass
+                except OSError as error:
+                    print(f'PXE Tools: cannot check activation directory {prefix}/{name}: {error}', file=sys.stderr)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        print(f'PXE Tools: cannot check activation directory {prefix}: {error}', file=sys.stderr)
+PXE_ACTIVATION_LINKS
+}
+
+prune_runtime() {
+    directory="/run/$1"
+    shift
+    if [ -d "$directory" ] && [ ! -L "$directory" ]; then
+        for file in "$@"; do rm -f -- "$directory/$file"; done
+        rmdir -- "$directory" 2>/dev/null || true
+    fi
+}
+'''
 PRERM = '''#!/bin/sh
 set -eu
+''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     systemctl stop pxe-tools.target pxe-tools-admin.target
-    for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
+    for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service "$monitor" "$legacy_monitor" pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
         if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
     done
 fi
 '''
 POSTINST = '''#!/bin/sh
 set -eu
+''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = configure ]; then
     # An interrupted removal must be resolved before nginx or services change.
     python3 /usr/lib/pxe-tools/native/upgrade-lifecycle.py check-removal
+fi
+if [ "$1" = configure ] && [ -n "${2:-}" ]; then
+    if [ -d /run/systemd/system ]; then
+        if systemctl is-active --quiet "$legacy_monitor"; then systemctl stop "$legacy_monitor"; fi
+        if systemctl is-failed --quiet "$legacy_monitor"; then systemctl reset-failed "$legacy_monitor"; fi
+    fi
+    disable_monitor "$legacy_monitor"
+    prune_activation_links "$legacy_monitor"
+    if [ "${DPKG_ROOT:-/}" = / ]; then
+        prune_runtime "${legacy_monitor%.service}" http.sock
+        prune_runtime pxe-tools-rust-guided cert.pem key.pem setup-code
+    fi
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reload
@@ -130,55 +222,22 @@ fi
 '''
 POSTRM = '''#!/bin/sh
 set -eu
+''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = remove ] || [ "$1" = purge ]; then
-    # The unit files are already gone. Remove the exact activation links even
-    # when there is no running systemd or the uninstaller has masked the units.
+    if command -v systemctl >/dev/null 2>&1; then
+        disable_monitor "$legacy_monitor"
+        disable_monitor "$monitor"
+    fi
+    if [ "${DPKG_ROOT:-/}" = / ]; then
+        prune_runtime "${legacy_monitor%.service}" http.sock
+        prune_runtime "${monitor%.service}" http.sock
+        prune_runtime pxe-tools-rust-guided cert.pem key.pem setup-code
+        prune_runtime pxe-tools-guided cert.pem key.pem setup-code
+    fi
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "${DPKG_ROOT:-/}" <<'PXE_ACTIVATION_LINKS'
-from contextlib import ExitStack
-import os
-from pathlib import Path
-import stat
-import sys
-
-root = Path(sys.argv[1])
-parts = ('etc', 'systemd', 'system', 'multi-user.target.wants')
-directory = '/' + '/'.join(parts)
-flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-try:
-    with ExitStack() as opened:
-        parent = os.open(root, flags)
-        opened.callback(os.close, parent)
-        for part in parts:
-            parent = os.open(part, flags, dir_fd=parent)
-            opened.callback(os.close, parent)
-            info = os.fstat(parent)
-            if info.st_uid != 0 or info.st_mode & 0o022:
-                raise OSError('untrusted activation directory')
-
-        for unit in ('pxe-tools.target', 'pxe-tools-admin.target'):
-            try:
-                info = os.stat(unit, dir_fd=parent, follow_symlinks=False)
-                if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0:
-                    continue
-                target = os.readlink(unit, dir_fd=parent)
-                for base in ('/usr/lib/systemd/system', '/lib/systemd/system'):
-                    destination = f'{base}/{unit}'
-                    if target in (destination, '../../../..' + destination):
-                        if not os.path.lexists(root / destination.lstrip('/')):
-                            os.unlink(unit, dir_fd=parent)
-                        break
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                print(f'PXE Tools: cannot clean {directory}/{unit}: {error}', file=sys.stderr)
-except FileNotFoundError:
-    pass
-except OSError as error:
-    print(f'PXE Tools: cannot inspect {directory}: {error}', file=sys.stderr)
-PXE_ACTIVATION_LINKS
+        prune_activation_links "$legacy_monitor" "$monitor" pxe-tools.target pxe-tools-admin.target
     else
-        echo 'PXE Tools: Python is unavailable. Check the PXE activation links in /etc/systemd/system/multi-user.target.wants.' >&2
+        echo 'PXE Tools: Python is unavailable. Check the PXE activation links in /etc/systemd/system.' >&2
     fi
 fi
 if [ "${DPKG_ROOT:-/}" = / ] && [ -d /run/systemd/system ]; then
@@ -357,9 +416,9 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             if rust_guided and unit.name in ('pxe-tools-php.service', 'pxe-tools-nginx.service'):
                 continue
             shutil.copy2(checked(unit), units/unit.name)
-        rust_assets = ROOT/'rust/packaging'
+        rust_assets = ROOT/'server/packaging'
         if rust_binary is not None:
-            binary = root/'usr/lib/pxe-tools/pxe-tools-rust'
+            binary = root/'usr/lib/pxe-tools/pxe-tools-server'
             shutil.copyfile(rust_binary, binary)
             binary.chmod(0o755)
         if rust_guided:
@@ -370,7 +429,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             command.parent.mkdir(parents=True)
             shutil.copyfile(checked(ROOT/'packaging/native/pxe-tools.py'), command)
             command.chmod(0o755)
-            launcher = root/'usr/lib/pxe-tools/start-rust-guided.sh'
+            launcher = root/'usr/lib/pxe-tools/start-guided.sh'
             shutil.copyfile(checked(rust_assets/'start-guided.sh'), launcher)
             launcher.chmod(0o755)
             configure_guided_units(units)
@@ -381,12 +440,13 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             templates=root/'opt/pxe-tools/nginx'; templates.mkdir(parents=True)
             php_routes = checked(ROOT/'docker/pxe-tools/nginx/pxe-php.conf').read_text()
             (templates/'pxe-routes.conf').write_text(native_php_routes(php_routes))
-        if rust_binary is not None and not rust_guided:
-            shutil.copy2(checked(rust_assets/'pxe-tools-rust-monitor.service'), units)
+        if rust_binary is not None:
+            shutil.copy2(checked(rust_assets/'pxe-tools-monitor.service'), units)
             drop_in = units/'pxe-tools-pxe-http.service.d'
             drop_in.mkdir()
-            shutil.copy2(checked(rust_assets/'rust-monitor.conf'), drop_in/'50-rust-monitor.conf')
-            routing = templates/'rust-monitor.d'
+            shutil.copy2(checked(rust_assets/'50-monitor.conf'), drop_in/'50-monitor.conf')
+        if rust_binary is not None and not rust_guided:
+            routing = templates/'monitor.d'
             routing.mkdir()
             (routing/'monitor.conf').write_text(native_php_routes(checked(rust_assets/'monitor.conf').read_text()))
         if not rust_guided:
@@ -427,6 +487,9 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
                 raise ValueError('Unsupported staged package item')
             mode = stat.S_IMODE(path.stat().st_mode)
             path.chmod(0o755 if path.is_dir() or mode & 0o111 else 0o644)
+        if rust_binary is not None:
+            # The only intentional symlink in the payload. Keep it relative for dpkg roots.
+            binary.with_name('pxe-tools-rust').symlink_to(binary.name)
         archive=Path(temporary)/'package.deb'
         subprocess.run(['dpkg-deb','--build','--root-owner-group',str(root),str(archive)],check=True,stdout=subprocess.DEVNULL)
         # Exclusive open prevents destroying a previously produced artifact.
@@ -441,7 +504,6 @@ if __name__ == '__main__':
     parser.add_argument('--architecture', choices=GRUB_DEPENDENCIES, default='amd64')
     parser.add_argument('--rust-binary', type=Path, required=True, help='path to the native Rust binary')
     parser.add_argument('--windows-helper', type=Path, help='compiled Windows x64 WinPE helper')
-    parser.add_argument('--rust-guided', action='store_true', help=argparse.SUPPRESS)
     args=parser.parse_args()
     build(args.destination, args.version, architecture=args.architecture, rust_binary=args.rust_binary,
           rust_guided=True, windows_helper=args.windows_helper)

@@ -17,11 +17,11 @@ def collect(destination):
     )
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", host,
-        "--manifest-path", "rust/Cargo.toml",
+        "--manifest-path", "server/Cargo.toml",
     ], text=True))
     checksums = {
         (entry["name"], entry["version"]): entry["checksum"]
-        for entry in tomllib.loads(Path("rust/Cargo.lock").read_text())["package"]
+        for entry in tomllib.loads(Path("server/Cargo.lock").read_text())["package"]
         if entry.get("source") == "registry+https://github.com/rust-lang/crates.io-index"
     }
     used = {node["id"] for node in metadata["resolve"]["nodes"]}

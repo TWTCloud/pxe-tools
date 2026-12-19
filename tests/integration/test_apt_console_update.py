@@ -6,6 +6,7 @@ import base64
 from hashlib import sha256
 from http.client import HTTPSConnection
 import json
+import os
 from pathlib import Path
 import runpy
 import sqlite3
@@ -232,7 +233,7 @@ def welcome_install(current):
     assert page('/init/welcome')[0] == 200
     offer = wait_welcome(b'data-startup-install')
     assert target.encode() in offer and b'action="/init/update-install"' in offer
-    setup_code = Path('/run/pxe-tools-rust-guided/setup-code').read_text().strip()
+    setup_code = Path('/run/pxe-tools-guided/setup-code').read_text().strip()
     apply = '/init/update-install'
     valid = {'version': target, 'code': setup_code}
     assert page(apply)[0] == 405
@@ -507,6 +508,7 @@ probe()
 
 
 if __name__ == '__main__':
+    os.umask(0o022)
     if sys.argv[2:] == ['--welcome']:
         welcome_install(sys.argv[1])
     else:

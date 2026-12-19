@@ -35,7 +35,7 @@ def sent_codes(source):
 
 class WorkerCheckpointCatalog(unittest.TestCase):
     def test_the_console_records_every_installation_checkpoint_of_the_worker(self):
-        catalog = json.loads((ROOT / 'rust/src/checkpoints.json').read_text(encoding='utf-8'))
+        catalog = json.loads((ROOT / 'server/src/checkpoints.json').read_text(encoding='utf-8'))
         sent = sent_codes((ROOT / 'app/worker.py').read_text(encoding='utf-8'))
         self.assertIn('os_first_boot_assumed', sent)
         for kind in ('install_only', 'reinstall'):

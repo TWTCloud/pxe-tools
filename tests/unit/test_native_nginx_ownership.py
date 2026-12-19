@@ -40,6 +40,9 @@ class FixtureRunner:
         state['calls'].append(argv)
         output, status = '', 0
         if command == 'systemctl':
+            if args[0].startswith('--root=') and args[1:3] == ['--quiet', 'disable']:
+                assert args[0] == '--root=' + str(self.root)
+                args = args[2:]
             action = args[0]
             unit = next((arg for arg in reversed(args) if arg.endswith(('.service', '.target'))), '')
             service = state['units'].setdefault(unit, {'active': False, 'enabled': 'static'})
@@ -67,6 +70,8 @@ class FixtureRunner:
             elif action == 'is-active':
                 status = 0 if service['active'] else 3
                 output = 'active' if service['active'] else 'inactive'
+            elif action == 'is-failed':
+                status = 1
             elif action == 'is-enabled':
                 output = service['enabled']
                 status = 0 if output in ('enabled', 'enabled-runtime', 'static') else 1
@@ -238,6 +243,7 @@ class PackageFixture:
         systemctl.chmod(0o755)
         python = bin_dir / 'python3'
         python.write_text(entry +
+            'if sys.argv[1] == "-":\n os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n'
             'if Path(sys.argv[1]).name == "reconcile-stock.py":\n'
             ' spec=importlib.util.spec_from_file_location("fixture_reconciler", '
             + repr(str(ROOT / 'tests/support/legacy-appliance/reconcile-stock.py')) + ')\n'
@@ -266,7 +272,7 @@ class PackageFixture:
         python.chmod(0o755)
         env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get('PATH', ''),
                    NGINX_FIXTURE_ROOT=str(self.root), PYTHONDONTWRITEBYTECODE='1',
-                   DPKG_MAINTSCRIPT_PACKAGE='pxe-tools', DPKG_MAINTSCRIPT_NAME='postinst')
+                   DPKG_ROOT=str(self.root), DPKG_MAINTSCRIPT_PACKAGE='pxe-tools', DPKG_MAINTSCRIPT_NAME='postinst')
         return subprocess.run(['/bin/sh', '-s', 'configure', old_version], input=script,
                               env=env, text=True, capture_output=True, check=True)
 

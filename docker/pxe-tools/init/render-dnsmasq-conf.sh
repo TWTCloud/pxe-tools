@@ -93,7 +93,7 @@ if [ -n "$dhcp_server" ]; then
     if [ "${PXE_RUST_DIRECT_HTTP:-}" != 1 ] || [ ! -e /etc/pxe-tools/db.conf ]; then
         fail_config "serveur DHCP disponible uniquement avec la console PXE Tools actuelle"
     fi
-    config=$(/usr/lib/pxe-tools/pxe-tools-rust --dhcp-server-config /etc/pxe-tools/db.conf) ||
+    config=$(/usr/lib/pxe-tools/pxe-tools-server --dhcp-server-config /etc/pxe-tools/db.conf) ||
         fail_config "plage, interface ou IPv4 fixe du serveur DHCP invalide"
     : "${TFTP_ROOT:=/srv/tftp}"
     : "${PXE_DNSMASQ_LOG:=/var/log/dnsmasq/dnsmasq.log}"
@@ -111,7 +111,7 @@ fi
 
 # Multi-interface mode uses the same ready addresses as the Rust listener.
 if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ] && [ -e /etc/pxe-tools/db.conf ]; then
-    networks=$(/usr/lib/pxe-tools/pxe-tools-rust --active-pxe-networks /etc/pxe-tools/db.conf) ||
+    networks=$(/usr/lib/pxe-tools/pxe-tools-server --active-pxe-networks /etc/pxe-tools/db.conf) ||
         fail_config "impossible de vérifier les réseaux PXE"
     if [ "$networks" != null ]; then
         proxy=$(get_setting 'dhcp_proxy_enabled' off) || read_error
@@ -133,7 +133,7 @@ fi
 PXE_INTERFACE=$(get_setting 'pxe_interface' "${PXE_INTERFACE:-}") || read_error
 PXE_IP=$(get_setting 'pxe_ip' "${PXE_IP:-${ORCHESTRATOR_IP:-}}") || read_error
 if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ] && [ -e /etc/pxe-tools/db.conf ]; then
-    active_ip=$(/usr/lib/pxe-tools/pxe-tools-rust --active-pxe-address /etc/pxe-tools/db.conf) ||
+    active_ip=$(/usr/lib/pxe-tools/pxe-tools-server --active-pxe-address /etc/pxe-tools/db.conf) ||
         fail_config "impossible de vérifier l’adresse PXE"
     if [ -z "$active_ip" ] || [ "$active_ip" != "$PXE_IP" ]; then
         fail_config "adresse PXE indisponible ou fichiers de démarrage en attente"

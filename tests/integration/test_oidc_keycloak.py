@@ -419,7 +419,7 @@ def run(binary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path,
-                        default=Path(__file__).resolve().parents[2]/'rust/target/debug/pxe-tools-rust')
+                        default=Path(__file__).resolve().parents[2]/'server/target/debug/pxe-tools-server')
     run(parser.parse_args().binary.resolve())
     print('OIDC sign-in through Keycloak verified', flush=True)
     return 0

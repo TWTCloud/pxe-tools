@@ -126,7 +126,7 @@ class PartialSeed(unittest.TestCase):
                             for table in ("machines","actions","machine_events","installations","boot_sessions")]
 
                 def local_only(cmd, *args, **kwargs):
-                    if cmd == ["/usr/lib/pxe-tools/pxe-tools-rust","--import-preset","/etc/pxe-tools/db.conf"]:
+                    if cmd == ["/usr/lib/pxe-tools/pxe-tools-server","--import-preset","/etc/pxe-tools/db.conf"]:
                         cmd = [BINARY,"--import-preset",config]
                     elif cmd[0] != "php" and (cmd[0] != "git" or "push" in cmd):
                         raise AssertionError(f"Unexpected process: {cmd[0]}")

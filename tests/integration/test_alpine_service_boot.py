@@ -25,7 +25,7 @@ BOOTIF = '01-02-00-00-48-01-01'
 SCRIPTS = Path('/opt/pxe-tools/scripts')
 HTTP_ROOT = Path('/var/lib/pxe-tools-http')
 SCHEMA = Path('/usr/lib/pxe-tools/app/db/schema.sqlite.sql')
-BINARY = '/usr/lib/pxe-tools/pxe-tools-rust'
+BINARY = '/usr/lib/pxe-tools/pxe-tools-server'
 
 
 class FixtureAPI(HTTPConnection):

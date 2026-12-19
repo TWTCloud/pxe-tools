@@ -601,21 +601,23 @@ class PackagedUnitHashTests(unittest.TestCase):
                          hashlib.sha256((SCRIPT.parent / 'ansible-worker.conf').read_bytes()).hexdigest())
 
 
-    def test_packaged_rust_units_and_optional_update_service(self):
+    def test_packaged_server_units_and_optional_services(self):
         import shutil
         builder_spec = importlib.util.spec_from_file_location('native_package', SCRIPT.parent / 'build-local-package.py')
         builder = importlib.util.module_from_spec(builder_spec)
         builder_spec.loader.exec_module(builder)
-        with tempfile.TemporaryDirectory(prefix='pxe-rust-unit-fixture-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='pxe-server-unit-fixture-') as temporary:
             root = Path(temporary)
             directory = root / 'usr/lib/systemd/system'
             directory.mkdir(parents=True)
             for name in uninstall.UNITS:
                 shutil.copyfile(SCRIPT.parent / name, directory / name)
             builder.configure_guided_units(directory)
-            rust = SCRIPT.parents[2] / 'rust/packaging'
+            rust = SCRIPT.parents[2] / 'server/packaging'
             http_unit = 'pxe-tools-pxe-http.service'
             shutil.copyfile(rust / http_unit, directory / http_unit)
+            monitor = uninstall.MONITOR_UNIT
+            drop_in = directory / (http_unit + '.d') / '50-monitor.conf'
             update = uninstall.APT_UPDATE_UNIT
             active = 'inactive'
             missing = set()
@@ -628,7 +630,8 @@ class PackagedUnitHashTests(unittest.TestCase):
                 elif prop == '--property=LoadState' and name in missing:
                     result = 'not-found'
                 elif prop == '--property=DropInPaths':
-                    result = ''
+                    result = ('/usr/lib/systemd/system/' + str(drop_in.relative_to(directory))
+                              if name == http_unit and drop_in.is_file() else '')
                 elif prop == '--property=ActiveState' and (name == update or name in missing):
                     result = active if name == update else 'inactive'
                 else:
@@ -640,7 +643,11 @@ class PackagedUnitHashTests(unittest.TestCase):
 
             self.assertEqual(validate(), uninstall.UNITS)
             shutil.copyfile(rust / update, directory / update)
-            self.assertEqual(validate(), uninstall.PRODUCT_UNITS)
+            shutil.copyfile(rust / monitor, directory / monitor)
+            drop_in.parent.mkdir()
+            shutil.copyfile(rust / drop_in.name, drop_in)
+            installed = tuple(name for name in uninstall.PRODUCT_UNITS if name != uninstall.LEGACY_MONITOR_UNIT)
+            self.assertEqual(validate(), installed)
             active = 'activating'
             with self.assertRaisesRegex(RuntimeError, 'update is still active'):
                 validate()
@@ -653,7 +660,7 @@ class PackagedUnitHashTests(unittest.TestCase):
             missing.update(uninstall.LEGACY_WEB_UNITS)
             for name in missing:
                 (directory / name).unlink()
-            self.assertEqual(validate(), tuple(name for name in uninstall.PRODUCT_UNITS if name not in missing))
+            self.assertEqual(validate(), tuple(name for name in installed if name not in missing))
             legacy_dropin = root / 'etc/systemd/system/pxe-tools-php.service.d'
             legacy_dropin.mkdir()
             with self.assertRaisesRegex(ValueError, 'local unit drop-in; preserved: pxe-tools-php.service'):

@@ -101,10 +101,10 @@ else
     # and SQLite database. Skip the image entrypoint and disable networking.
     docker run --rm --network none --entrypoint python3 \
         --env PXE_TEST_APP_DIR=/app \
-        --env PXE_TEST_RUST_BINARY=/usr/lib/pxe-tools/pxe-tools-rust \
+        --env PXE_TEST_RUST_BINARY=/usr/lib/pxe-tools/pxe-tools-server \
         --mount "type=bind,src=$PWD/tests/integration/test_partial_model_seed.py,dst=/tmp/test_partial_model_seed.py,readonly" \
         "$image" -B /tmp/test_partial_model_seed.py -v
-    PXE_RUST_GUIDED_DOCKER_IMAGE="$image" bash tests/integration/test_rust_fresh_distribution.sh docker
+    PXE_RUST_GUIDED_DOCKER_IMAGE="$image" bash tests/integration/test_server_fresh_distribution.sh docker
     docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Size}} bytes {{.Id}}' "$image"
     docker run -d --name "$name" "$image" >/dev/null
     docker exec "$name" dpkg-query -W -f='Debian source: ${source:Package} ${source:Version}\n' | sort -u

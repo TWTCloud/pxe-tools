@@ -95,7 +95,7 @@ class Instance:
         real_run = subprocess.run
 
         def run_command(command, **kwargs):
-            if command[:2] == ['/usr/lib/pxe-tools/pxe-tools-rust', '--import-preset']:
+            if command[:2] == ['/usr/lib/pxe-tools/pxe-tools-server', '--import-preset']:
                 assert command[2:] == ['/etc/pxe-tools/db.conf']
                 command = [str(self.rust_binary), '--import-preset', str(self.config)]
             return real_run(command, **kwargs)

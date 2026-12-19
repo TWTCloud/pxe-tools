@@ -56,7 +56,7 @@ if [[ "$activation" == off ]]; then
         if [[ "$manager" == systemd ]]; then
             systemctl start pxe-tools-pxe-http.service
         else
-            s6-svc -u /run/service/rust-guided
+            s6-svc -u /run/service/guided
         fi
         console="http://127.0.0.1:${PXE_HTTP_PORT:-80}/healthz"
         for _ in {1..12}; do

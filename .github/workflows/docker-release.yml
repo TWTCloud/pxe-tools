@@ -10,7 +10,7 @@ on:
       - packaging/ci/docker-source-offer.py
       - packaging/ci/verify_candidate.py
       - tests/integration/test_server_architecture.sh
-      - tests/integration/test_rust_*distribution.sh
+      - tests/integration/test_server_*distribution.sh
   workflow_dispatch:
     inputs:
       tag:
@@ -132,11 +132,11 @@ jobs:
           out="$RUNNER_TEMP/docker-candidate"
           mkdir -p "$out"
           export PXE_DOCKER_TEST_IMAGE="$REGISTRY_IMAGE:$TAG-$ARCH"
-          export PXE_DOCKER_BUILD_TARGET=rust-guided
+          export PXE_DOCKER_BUILD_TARGET=guided
           export PXE_DOCKER_SOURCE_OFFER="$out/docker-sources-$ARCH.json"
           export PXE_DOCKER_DOCUMENTATION="https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
           bash tests/integration/test_server_architecture.sh docker "$ARCH"
-          PXE_RUST_GUIDED_DOCKER_IMAGE="$PXE_DOCKER_TEST_IMAGE" bash tests/integration/test_rust_upgrade_distribution.sh docker
+          PXE_RUST_GUIDED_DOCKER_IMAGE="$PXE_DOCKER_TEST_IMAGE" bash tests/integration/test_server_upgrade_distribution.sh docker
           test "$(jq -r .architecture "$PXE_DOCKER_SOURCE_OFFER")" = "$ARCH"
           test "$(jq -r .pxe_tools_source "$PXE_DOCKER_SOURCE_OFFER")" = "$SOURCE"
           docker image save "$PXE_DOCKER_TEST_IMAGE" | gzip -3 > "$out/image-$ARCH.tar.gz"
