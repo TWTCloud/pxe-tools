@@ -308,6 +308,47 @@ fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
     Ok(entries)
 }
 
+pub(super) fn proxmox_catalog_state(
+    root: &Path,
+    image: &crate::catalog::proxmox::Image,
+    configuration: Option<&str>,
+) -> Result<Option<&'static str>, ErrorBox> {
+    if crate::catalog::proxmox::release_parts(&image.version).is_none()
+        || !matches!(image.arch.as_str(), "amd64" | "arm64")
+    {
+        return Ok(None);
+    }
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let path = root.join("netboot/proxmox");
+    let Ok(canonical) = path.canonicalize() else {
+        return Ok(None);
+    };
+    if !canonical.starts_with(&root) {
+        return Ok(None);
+    }
+    let version = path.join(&image.version);
+    let folder = version.join(&image.arch);
+    if ![&version, &folder]
+        .into_iter()
+        .all(|path| fs::symlink_metadata(path).is_ok_and(|info| info.is_dir()))
+    {
+        return Ok(None);
+    }
+    let complete = ready(&canonical, &folder, &["linux", "initrd.gz"])
+        && iso_ready(&root, &canonical, &folder);
+    let marker = folder.join(".managed-answer");
+    if !fs::symlink_metadata(&marker).is_ok_and(|info| info.is_file()) {
+        return Ok(complete.then_some("downloaded"));
+    }
+    let current =
+        complete && super::proxmox::catalog_media_matches(&marker, configuration, &image.sha256);
+    Ok(Some(if current { "downloaded" } else { "failed" }))
+}
+
 pub(super) fn available(
     db: &Connection,
     root: &Path,

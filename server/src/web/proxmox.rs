@@ -25,6 +25,16 @@ pub(super) const PREFIX: &str = "/pxe/proxmox/";
 struct MediaBinding {
     authority: String,
     pin: String,
+    source_sha256: Option<Value>,
+}
+
+fn media_binding(marker: &Path) -> Option<MediaBinding> {
+    let metadata = fs::symlink_metadata(marker).ok()?;
+    if !metadata.is_file() || metadata.len() >= 512 {
+        return None;
+    }
+    let data = fs::read(marker).ok()?;
+    serde_json::from_slice(&data).ok()
 }
 
 pub(super) fn media_matches(
@@ -35,11 +45,28 @@ pub(super) fn media_matches(
     pin: &str,
 ) -> bool {
     let marker = root.join(format!("netboot/proxmox/{version}/{arch}/.managed-answer"));
-    fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file() && meta.len() < 512)
-        && fs::read(&marker)
-            .ok()
-            .and_then(|data| serde_json::from_slice::<MediaBinding>(&data).ok())
-            .is_some_and(|binding| binding.authority == authority && binding.pin == pin)
+    media_binding(&marker)
+        .is_some_and(|binding| binding.authority == authority && binding.pin == pin)
+}
+
+pub(super) fn catalog_media_matches(
+    marker: &Path,
+    configuration: Option<&str>,
+    sha256: &str,
+) -> bool {
+    media_binding(marker).is_some_and(|binding| {
+        binding
+            .source_sha256
+            .as_ref()
+            .is_none_or(|digest| digest.as_str() == Some(sha256))
+            && configuration.is_none_or(|configuration| {
+                configuration
+                    .rsplit_once(':')
+                    .is_some_and(|(authority, pin)| {
+                        binding.authority == authority && binding.pin == pin
+                    })
+            })
+    })
 }
 
 fn missing() -> Reply {

@@ -234,6 +234,18 @@ Commencer sur `index.html`, à 1440 px, puis refaire le parcours à 390 px avec 
 | Dates et précision du suivi | Afficher l’heure locale du navigateur avec le fuseau indiqué. Garder les journaux techniques en UTC. Donner le prochain geste et l’état de mise en file en premier. Afficher l’étape courante lorsque les données la justifient. |
 | Sélection et confirmation d’effacement | Laisser la sélection des disques vide au chargement. La revue rappelle l’appareil, la cible et le mode d’effacement. Saisir `EFFACER` après cette revue pour confirmer. La maquette illustre une cible par revue. |
 
+## Sélection des versions dans « Ajouter des images »
+
+Le tableau commun présente les versions par série, avec une colonne Intel /
+AMD et une colonne ARM. Une case à cocher nomme le système, la version et
+l’architecture. La sélection Debian et Proxmox VE est envoyée ensemble. Le
+serveur valide les choix et ajoute les préparations à la même transaction.
+
+Les séries Proxmox VE antérieures à 9.2-1 restent visibles lorsqu’elles
+figurent dans l’index officiel. L’assistant de ces versions ne sait pas
+préparer d’ISO en mode PXE. Les cellules correspondantes expliquent cette
+limite et n’offrent pas de sélection.
+
 ## Plan de migration après validation
 
 | Lot | Effort et risque | Livrable et garde-fou de sortie |

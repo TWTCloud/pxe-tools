@@ -178,6 +178,170 @@ impl Table<'_> {
     }
 }
 
+pub(in crate::web) struct CatalogTable<'a> {
+    pub code: &'static str,
+    pub title: &'a str,
+    pub description_id: Option<&'static str>,
+    pub series: &'a [CatalogSeries],
+    pub can_edit: bool,
+}
+
+pub(in crate::web) struct CatalogSeries {
+    pub name: Option<String>,
+    pub badge: Option<(&'static str, &'static str)>,
+    pub versions: Vec<CatalogVersion>,
+}
+
+pub(in crate::web) struct CatalogVersion {
+    pub version: String,
+    pub latest: bool,
+    pub archived: bool,
+    pub cells: [Option<CatalogCell>; 2],
+}
+
+pub(in crate::web) struct CatalogCell {
+    pub value: String,
+    pub state: CatalogState,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::web) enum CatalogState {
+    Available,
+    Pending,
+    Downloading,
+    Preparing,
+    Downloaded,
+    Deleting,
+    Failed,
+    Unsupported,
+}
+
+impl CatalogState {
+    fn attribute(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Pending => "pending",
+            Self::Downloading => "downloading",
+            Self::Preparing => "preparing",
+            Self::Downloaded => "downloaded",
+            Self::Deleting => "deleting",
+            Self::Failed => "failed",
+            Self::Unsupported => "unsupported",
+        }
+    }
+
+    fn selectable(self) -> bool {
+        matches!(self, Self::Available | Self::Failed)
+    }
+}
+
+impl CatalogTable<'_> {
+    pub(in crate::web) fn render(&self, output: &mut String) -> bool {
+        let code = self.code;
+        write!(
+            output,
+            r#"<div class="table-region catalog-table" role="region" aria-labelledby="catalog-heading-{code}" tabindex="0"><table class="catalog-versions" data-catalog-versions="{code}" aria-labelledby="catalog-heading-{code}""#
+        )
+        .expect("write to String");
+        if let Some(id) = self.description_id {
+            write!(output, r#" aria-describedby="{id}""#).expect("write to String");
+        }
+        output.push_str(
+            r#">
+<thead><tr><th scope="col">Version</th><th scope="col">Intel / AMD<br><small>amd64</small></th>
+<th scope="col">ARM<br><small>arm64</small></th></tr></thead>"#,
+        );
+
+        if self.series.is_empty() {
+            output.push_str(r#"<tbody><tr><td colspan="3"><span class="record-meta">Aucune version disponible</span></td></tr></tbody>"#);
+        }
+        let mut selectable = false;
+        for series in self.series {
+            output.push_str("<tbody>");
+            if let Some(name) = &series.name {
+                output.push_str(r#"<tr class="catalog-series"><th scope="rowgroup" colspan="3">"#);
+                admin::escape(output, self.title);
+                output.push(' ');
+                admin::escape(output, name);
+                if let Some((tone, label)) = series.badge {
+                    legacy_badge(output, tone, label);
+                }
+                output.push_str("</th></tr>");
+            }
+            for row in &series.versions {
+                output.push_str(r#"<tr><th scope="row" class="catalog-version">"#);
+                admin::escape(output, &row.version);
+                if row.archived {
+                    output.push_str(" <small>Archive</small>");
+                }
+                if row.latest {
+                    legacy_badge(output, "running", "Dernière version");
+                }
+                output.push_str("</th>");
+                for (cell, arch) in row.cells.iter().zip(["amd64", "arm64"]) {
+                    let Some(cell) = cell else {
+                        output
+                            .push_str(r#"<td><span class="record-meta">Non proposée</span></td>"#);
+                        continue;
+                    };
+                    let architecture = architecture(arch);
+                    let name = format!("{} {} · {architecture}", self.title, row.version);
+                    selectable |= cell.render(output, self.can_edit, &name);
+                }
+                output.push_str("</tr>");
+            }
+            output.push_str("</tbody>");
+        }
+        output.push_str("</table></div>");
+        selectable
+    }
+}
+
+pub(in crate::web) fn architecture(arch: &str) -> &str {
+    match arch {
+        "amd64" => "Intel / AMD 64 bits",
+        "arm64" => "ARM 64 bits",
+        _ => arch,
+    }
+}
+
+impl CatalogCell {
+    fn render(&self, output: &mut String, can_edit: bool, name: &str) -> bool {
+        use CatalogState::*;
+
+        output.push_str(r#"<td data-catalog-entry=""#);
+        admin::escape(output, &self.value);
+        write!(
+            output,
+            r#"" data-catalog-state="{}">"#,
+            self.state.attribute()
+        )
+        .expect("write to String");
+        let selectable = can_edit && self.state.selectable();
+        match self.state {
+            Available if !selectable => output.push_str("Disponible"),
+            Available => {}
+            Pending => legacy_badge(output, "pending", "En attente"),
+            Downloading => legacy_badge(output, "running", "Téléchargement en cours"),
+            Preparing => legacy_badge(output, "running", "Préparation en cours"),
+            Downloaded => legacy_badge(output, "downloaded", "Téléchargée"),
+            Deleting => legacy_badge(output, "running", "Suppression en cours"),
+            Failed => legacy_badge(output, "failed", "Échec"),
+            Unsupported => output
+                .push_str(r#"<span class="record-meta">Préparation non prise en charge</span>"#),
+        }
+        if selectable {
+            output.push_str(r#"<label class="catalog-choice"><input type="checkbox" form="catalog-selection" name="image" value=""#);
+            admin::escape(output, &self.value);
+            output.push_str(r#"" aria-label=""#);
+            admin::escape(output, name);
+            output.push_str(r#""></label>"#);
+        }
+        output.push_str("</td>");
+        selectable
+    }
+}
+
 pub(in crate::web) struct Identifier<'a>(pub &'a str);
 
 impl Identifier<'_> {
