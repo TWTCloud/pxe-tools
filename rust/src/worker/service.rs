@@ -366,7 +366,7 @@ impl Worker<'_> {
                 )?;
                 return Err(error);
             }
-        } else if matches!(kind, "preset:pull_github" | "preset:pull_github:autoseed")
+        } else if kind == "preset:pull_github" || kind.starts_with("preset:pull_github:")
             || kind.starts_with("preset:push_github:") || kind.starts_with("preset:delete_github:")
         {
             if git_enabled {

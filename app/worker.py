@@ -438,7 +438,7 @@ def run_bootstrap_job(job: dict) -> None:
     if job_type.startswith("preset:delete_github:"):
         run_preset_delete_github(job)
         return
-    if job_type == "preset:pull_github" or job_type == "preset:pull_github:autoseed":
+    if job_type == "preset:pull_github" or job_type.startswith("preset:pull_github:"):
         run_preset_pull_github(job)
         return
     if job_type == "bootstrap:cleanup_per_mac_files":
@@ -804,7 +804,7 @@ def _check_preset_file_name(relative: str, actual: str | None, accepted: set[str
         )
 
 
-def _check_preset_git_names(directory: str, relative: str, names: set[str], env: dict) -> None:
+def _check_preset_git_names(directory: str, relative: str, names: set[str], env: dict) -> bytes | None:
     """Protect the fetched tree even if a failed publication left HEAD ahead."""
     def git(*args: str) -> bytes:
         return subprocess.run(
@@ -816,8 +816,10 @@ def _check_preset_git_names(directory: str, relative: str, names: set[str], env:
         return _preset_file_name(git("cat-file", "blob", f"{revision}:{path}"))
 
     fetched = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+    remote = None
     if git("ls-tree", "-z", fetched, "--", relative):
-        _check_preset_file_name(relative, read_name(fetched, relative), names)
+        remote = git("cat-file", "blob", f"{fetched}:{relative}")
+        _check_preset_file_name(relative, _preset_file_name(remote), names)
 
     # A retry publishes the whole local HEAD, including earlier commits.
     modified = git("diff", "--name-only", "--no-renames", "--diff-filter=MT", "-z",
@@ -825,6 +827,7 @@ def _check_preset_git_names(directory: str, relative: str, names: set[str], env:
     for path in os.fsdecode(modified).split("\0"):
         if path != relative and path.endswith(".json") and os.path.dirname(path) == directory:
             _check_preset_file_name(path, read_name(fetched, path), {read_name("HEAD", path)})
+    return remote
 
 
 @contextmanager
@@ -873,14 +876,42 @@ def _preset_sync_hash(payload: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _remember_preset_sync(db, preset_id: int, payload: dict) -> None:
+def _remember_preset_sync(db, preset_id: int, payload: dict, relative: str, document: bytes) -> None:
     for key, value in ((f"preset_sync_hash:{preset_id}", _preset_sync_hash(payload)),
-                       (f"preset_sync_name:{preset_id}", payload["name"])):
+                       (f"preset_sync_name:{preset_id}", payload["name"]),
+                       (f"preset_git_parent:{preset_id}:{relative}", hashlib.sha256(document).hexdigest())):
         db.execute(
             "INSERT INTO settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, value),
         )
+    db.execute("DELETE FROM settings WHERE key=?", (f"preset_git_conflict:{preset_id}",))
+
+
+def _preset_git_document(relative: str, branch: str, remote: bytes | None) -> dict:
+    return {
+        "relative": relative,
+        "branch": branch,
+        "repository": db_setting("ansible_repo_url", "").strip(),
+        "fingerprint": hashlib.sha256(remote).hexdigest() if remote is not None else None,
+    }
+
+
+def _preset_git_matches(db, preset_id: int, document: dict, remote: bytes | None) -> bool:
+    if remote is None:
+        return True
+    parent = db.execute(
+        "SELECT value FROM settings WHERE key=?",
+        (f"preset_git_parent:{preset_id}:{document['relative']}",),
+    ).fetchone()
+    if parent is not None:
+        return document["fingerprint"] == parent["value"]
+    legacy = db.execute(
+        "SELECT value FROM settings WHERE key=?", (f"preset_sync_hash:{preset_id}",)
+    ).fetchone()
+    if legacy is None:
+        return True  # A first publication has no previous snapshot.
+    return _preset_sync_hash(json.loads(remote)) == legacy["value"]
 
 
 def _preset_has_unpublished_changes(db, row) -> bool:
@@ -1006,7 +1037,7 @@ def run_preset_push_github(job: dict) -> None:
         env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()}
 
         _pull_preset_repository(log_lines)
-        _verify_repository_remote(push=True)
+        branch = _verify_repository_remote(push=True)
         update_init_job(job_id, progress_percent=30, updated_at=now())
         flush_log()
 
@@ -1019,11 +1050,36 @@ def run_preset_push_github(job: dict) -> None:
                 "SELECT value FROM settings WHERE key = ?", (f"preset_sync_name:{preset_id}",)
             ).fetchone()
         owner_names = {name, previous["value"]} if previous else {name}
-        _check_preset_git_names(preset_directory, rel_path, owner_names, env)
+        remote = _check_preset_git_names(preset_directory, rel_path, owner_names, env)
+        outgoing = json.dumps(preset, indent=2, sort_keys=True, default=str).encode()
+        document = _preset_git_document(rel_path, branch, remote)
+        with db_connect() as db:
+            confirmation = db.execute(
+                "DELETE FROM settings WHERE key=? RETURNING value", (f"preset_git_decision:{job_id}",)
+            ).fetchone()
+            if confirmation is not None:
+                # A decision is valid for one attempt and one version of the file.
+                confirmed = json.loads(confirmation["value"])
+                confirmed.pop("job_id")
+                matches = confirmed == document
+            else:
+                matches = outgoing == remote or _preset_git_matches(db, preset_id, document, remote)
+            if not matches:
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES (?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (f"preset_git_conflict:{preset_id}", json.dumps({**document, "job_id": job_id})),
+                )
+                db.execute(
+                    "UPDATE init_jobs SET status='needs_confirmation',message=?,ended_at=?,updated_at=? WHERE id=?",
+                    ("Le modèle a été modifié dans Git depuis la dernière synchronisation", now(), now(), job_id),
+                )
+        if not matches:
+            return
         with _preset_file_change(rel_path, env, log_lines, expected_names=owner_names) as target:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "w") as f:
-                json.dump(preset, f, indent=2, sort_keys=True, default=str)
+            with open(target, "wb") as f:
+                f.write(outgoing)
             log_lines.append(f"[worker] wrote {rel_path} ({os.path.getsize(target)} bytes)\n")
             update_init_job(job_id, progress_percent=50, updated_at=now())
 
@@ -1050,7 +1106,7 @@ def run_preset_push_github(job: dict) -> None:
         _push_preset_repository(env, log_lines)
 
         with db_connect() as db:
-            _remember_preset_sync(db, preset_id, preset)
+            _remember_preset_sync(db, preset_id, preset, rel_path, outgoing)
         log_lines.append(f"[worker] preset {slug!r} sauvegardé sur GitHub avec succès\n")
         flush_log()
         update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
@@ -1122,6 +1178,7 @@ def run_preset_pull_github(job: dict) -> None:
     job_id = job["id"]
     job_type = job["job_type"]
     is_autoseed = job_type.endswith(":autoseed")
+    target_id = None
 
     update_init_job(job_id, status="running", started_at=now(), updated_at=now(),
                     progress_percent=5)
@@ -1137,9 +1194,27 @@ def run_preset_pull_github(job: dict) -> None:
         return _run_git(cmd, WORKDIR, env, log_lines)
 
     try:
+        if job_type not in ("preset:pull_github", "preset:pull_github:autoseed"):
+            target_id = int(job_type.removeprefix("preset:pull_github:"))
         # Une actualisation périodique peut arriver avant le prochain
         # amorçage. Tant que le marqueur est en attente, elle doit créer seule.
         with db_connect() as db:
+            if target_id is not None:
+                decision = db.execute(
+                    "DELETE FROM settings WHERE key=? RETURNING value", (f"preset_git_decision:{job_id}",)
+                ).fetchone()
+                conflict = db.execute(
+                    "SELECT value FROM settings WHERE key=?", (f"preset_git_conflict:{target_id}",)
+                ).fetchone()
+                local = db.execute("SELECT name FROM presets WHERE id=?", (target_id,)).fetchone()
+                if not decision or not conflict or decision["value"] != conflict["value"] or not local:
+                    raise RuntimeError("Le choix de la version Git doit être confirmé de nouveau sur la fiche du modèle")
+                document = json.loads(decision["value"])
+                target_name = local["name"]
+                previous = db.execute(
+                    "SELECT value FROM settings WHERE key=?", (f"preset_sync_name:{target_id}",)
+                ).fetchone()
+                target_names = {target_name, previous["value"]} if previous else {target_name}
             seeded = db.execute("SELECT value FROM settings WHERE key='presets_seeded'").fetchone()
             pending = seeded is not None and seeded["value"] == "pending"
             skip_seed = is_autoseed and not pending and (
@@ -1152,7 +1227,7 @@ def run_preset_pull_github(job: dict) -> None:
             update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
                             progress_percent=100, message="Amorçage ignoré : base peuplée ou amorçage terminé")
             return
-        is_autoseed = is_autoseed or pending
+        is_autoseed = is_autoseed or (pending and target_id is None)
 
         repo_url = db_setting("ansible_repo_url", "")
         if not repo_url:
@@ -1172,7 +1247,18 @@ def run_preset_pull_github(job: dict) -> None:
         profile = _repository_profile(profile_path)
         preset_directory = profile["presets_path"] if profile else "host_vars"
         host_vars_dir = os.path.join(WORKDIR, preset_directory)
-        if not os.path.isdir(host_vars_dir):
+        if target_id is not None:
+            slug = re.sub(r"[^a-z0-9-]+", "-", target_name.lower()).strip("-") or f"preset-{target_id}"
+            relative = f"{preset_directory}/{slug}.json"
+            branch = _verify_repository_remote()
+            remote = _check_preset_git_names(preset_directory, relative, target_names, env)
+            current = _preset_git_document(relative, branch, remote)
+            if any(document[key] != current[key] for key in ("relative", "branch", "repository")):
+                raise RuntimeError("Le chemin du modèle ou le dépôt Git a changé")
+            if remote is None:
+                raise RuntimeError("Le modèle est introuvable dans Git")
+            files = [f"{slug}.json"]
+        elif not os.path.isdir(host_vars_dir):
             if pending:
                 raise RuntimeError("Amorçage incomplet : dossier des modèles absent")
             log_lines.append(f"[worker] aucun dossier {preset_directory}/ dans le repo, rien à importer\n")
@@ -1182,7 +1268,7 @@ def run_preset_pull_github(job: dict) -> None:
                             message=f"Aucun {preset_directory}/ dans le repo")
             return
 
-        if db_setting("ansible_repo_profile", "").strip():
+        elif profile_path:
             tracked = subprocess.run(["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", preset_directory],
                                      cwd=WORKDIR, env=env, capture_output=True, text=True)
             if tracked.returncode != 0:
@@ -1239,6 +1325,8 @@ def run_preset_pull_github(job: dict) -> None:
                     (f"preset:delete_github:{slug}",),
                 ).fetchone()
             if deleting:
+                if target_id is not None:
+                    raise RuntimeError("Une suppression du modèle est en attente")
                 deferred += 1
                 log_lines.append(f"[worker]   {fname} → import différé (suppression locale à publier)\n")
                 continue
@@ -1246,9 +1334,18 @@ def run_preset_pull_github(job: dict) -> None:
             # propre push. Ne pas l'écraser avec une version GitHub plus vieille.
             payload = None
             try:
-                with open(path, encoding="utf-8") as source:
-                    payload = json.load(source)
-                if not is_autoseed and isinstance(payload, dict):
+                if target_id is not None:
+                    source_bytes = remote
+                else:
+                    # Read the fetched document so an unpublished local commit
+                    # never becomes the recorded parent of an import.
+                    source_bytes = subprocess.run(
+                        ["git", "-c", "safe.directory=*", "cat-file", "blob",
+                         f"FETCH_HEAD:{preset_directory}/{fname}"],
+                        cwd=WORKDIR, env=env, capture_output=True, check=True,
+                    ).stdout
+                payload = json.loads(source_bytes)
+                if target_id is None and not is_autoseed and isinstance(payload, dict):
                     imported_name = payload.get("name")
                     if isinstance(imported_name, str):
                         # Match the PHP and Rust importers before looking for a local edit.
@@ -1263,16 +1360,23 @@ def run_preset_pull_github(job: dict) -> None:
                             (f"preset:push_github:{local['id']}",),
                         ).fetchone()
                         unpublished = local and _preset_has_unpublished_changes(db, local)
+                        awaiting_confirmation = local and db.execute(
+                            "SELECT 1 FROM settings WHERE key=?", (f"preset_git_conflict:{local['id']}",)
+                        ).fetchone()
                     if pending_push:
                         log_lines.append(f"[worker]   {fname} → import différé (modification locale à publier)\n")
                         continue
-                    if unpublished:
+                    if unpublished or awaiting_confirmation:
                         skipped += 1
                         log_lines.append(
                             f"[worker]   {fname} → import ignoré : le modèle a été modifié localement "
                             "sans être publié sur GitHub (l'enregistrer dans l'interface le publie)\n")
                         continue
-            except (OSError, ValueError, AttributeError):
+            except subprocess.CalledProcessError:
+                skipped += 1
+                log_lines.append(f"[worker]   {fname} → absent du dépôt distant\n")
+                continue
+            except (ValueError, AttributeError):
                 pass  # Le CLI d'import remontera l'erreur du fichier invalide.
             if rust_guided:
                 command = ["/usr/lib/pxe-tools/pxe-tools-rust", "--import-preset", "/etc/pxe-tools/db.conf"]
@@ -1284,11 +1388,21 @@ def run_preset_pull_github(job: dict) -> None:
                     }
                     if is_autoseed:
                         request["create_only"] = True
+                    if target_id is not None:
+                        request["restore_target"] = {"id": target_id, "name": target_name}
                     r = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True, timeout=30)
                 else:
                     r = subprocess.CompletedProcess(command, 2, stderr="Modèle JSON invalide.")
-            else:
+            elif target_id is None:
+                # The legacy importer takes a file path; only import when it
+                # still has the same contents as the fetched document.
+                with open(path, "rb") as source:
+                    if source.read() != source_bytes:
+                        skipped += 1
+                        continue
                 r = import_preset(path, create_only=True) if is_autoseed else import_preset(path)
+            else:
+                raise RuntimeError("Le choix de la version Git nécessite la console Rust")
             if r.returncode == 0:
                 try:
                     out = json.loads(r.stdout.strip())
@@ -1311,7 +1425,8 @@ def run_preset_pull_github(job: dict) -> None:
                     with db_connect() as db:
                         synced = db.execute("SELECT * FROM presets WHERE name = ?", (name,)).fetchone()
                         if synced:
-                            _remember_preset_sync(db, synced["id"], _preset_sync_payload(synced))
+                            _remember_preset_sync(db, synced["id"], _preset_sync_payload(synced),
+                                                  f"{preset_directory}/{fname}", source_bytes)
                 except Exception as parse_err:
                     failed += 1
                     log_lines.append(f"[worker]   {fname} → success mais stdout illisible : {parse_err}\n")

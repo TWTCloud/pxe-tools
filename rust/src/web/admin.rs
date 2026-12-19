@@ -124,6 +124,7 @@ impl Action {
                 | Preset::Detail(_)
                 | Preset::Snapshot(_)
                 | Preset::Push(_)
+                | Preset::ResolveGit(_)
                 | Preset::Duplicate(_)
                 | Preset::Options(_),
                 _,
