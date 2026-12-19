@@ -4,12 +4,13 @@
 
 import argparse
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 import json
 from math import ceil, floor
 import os
 from pathlib import Path
 import secrets
-from shutil import which
+from shutil import rmtree, which
 import socket
 import sqlite3
 import subprocess
@@ -25,10 +26,14 @@ from seed import inventory
 
 VIEWPORTS = {1440: 900, 390: 844}
 THEMES = {"light": "clair", "dark": "sombre"}
+FIXED_TIME = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+REFERENCE_ROOT = Path("/tmp/pxe-ui-audit-reference")
+REFERENCE_PORTS = (39881, 39882)
 SETUP_CODE = "31826574"
 USER = "operateur-audit"
 DEVICE = "/admin/inventaire/1"
-SEED = Path(__file__).with_name("seed.py")
+SEED = Path(__file__).resolve().with_name("seed.py")
+REPO = SEED.parents[2]
 SCREENS = {
     "20-vue-ensemble": "/overview",
     "21-inventaire": "/admin/inventaire",
@@ -106,20 +111,42 @@ EMPTY_SCREENS = {
 }
 
 
-def ports():
+def ports(preferred=(0, 0)):
     with socket.socket() as http, socket.socket() as https:
-        http.bind(("127.0.0.1", 0))
-        https.bind(("127.0.0.1", 0))
+        for listener in (http, https):
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        http.bind(("127.0.0.1", preferred[0]))
+        https.bind(("127.0.0.1", preferred[1]))
         return http.getsockname()[1], https.getsockname()[1]
 
 
 @contextmanager
-def console(binary, empty, apt=False):
-    with TemporaryDirectory(prefix="pxe-ui-audit-", dir="/tmp") as temp:
-        root = Path(temp).resolve()
+def audit_root(reference):
+    if reference:
+        # Reference captures run in isolated containers. Some screens display resolved
+        # directories, so use the same path for each series and refuse existing paths.
+        REFERENCE_ROOT.mkdir(mode=0o700)
+        try:
+            yield REFERENCE_ROOT
+        finally:
+            rmtree(REFERENCE_ROOT)
+    else:
+        with TemporaryDirectory(prefix="pxe-ui-audit-", dir="/tmp") as temp:
+            yield Path(temp).resolve()
+
+
+@contextmanager
+def console(binary, empty, apt=False, clock_library=None, fixture_repo=REPO):
+    reference = clock_library is not None
+    with audit_root(reference) as root:
         fixture = root / "fixture"
-        command = [sys.executable, str(SEED), str(fixture)]
-        subprocess.run(command + (["--empty"] if empty else []), check=True)
+        fixture_env = os.environ.copy()
+        clock_env = {}
+        if clock_library is not None:
+            clock_env = {"LD_PRELOAD": str(clock_library), "PXE_UI_AUDIT_EPOCH": str(int(FIXED_TIME.timestamp()))}
+            fixture_env.update(clock_env)
+        command = [sys.executable, str(SEED), str(fixture), "--fixture-repo", str(fixture_repo)]
+        subprocess.run(command + (["--empty"] if empty else []), env=fixture_env, check=True)
         database = fixture / "pxe-tools.sqlite"
         for directory in ("credentials", "sessions", "tftp", "playbooks", "tls-import", "vault"):
             (root / directory).mkdir(mode=0o700)
@@ -132,10 +159,11 @@ def console(binary, empty, apt=False):
             "openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
             "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
             "-keyout", str(credentials / "key.pem"), "-out", str(credentials / "cert.pem"),
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        http, https = ports()
+        ], check=True, env=fixture_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        http, https = ports(REFERENCE_PORTS) if reference else ports()
         env = {
             "PATH": os.defpath,
+            "TZ": "UTC",
             "AUTH_MODE": "local",
             "CREDENTIALS_DIRECTORY": str(credentials),
             "HTTP_ROOT": str(fixture / "http"),
@@ -151,11 +179,13 @@ def console(binary, empty, apt=False):
             "PXE_MASTER_KEY_PATH": str(master),
             "PXE_VAULT_UNLOCK_DIR": str(root / "vault"),
             "ANSIBLE_WORKDIR": str(root / "playbooks"),
+            **clock_env,
         }
         if apt:
-            # Keep the APT-only setup from queuing an Ansible module installation.
+            # Keep the APT reference idle and leave Ansible installation unqueued.
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute("UPDATE settings SET value='off' WHERE key='ansible_enabled'")
+                db.execute("INSERT INTO settings(key,value) VALUES('apt_console_auto_check','off')")
             env.update(PXE_APT_CONSOLE_UPDATES="1", PXE_SERVICE_MANAGER="systemd")
         elif not empty:
             secret = credentials / "demo-oidc"
@@ -201,20 +231,27 @@ def console(binary, empty, apt=False):
 
 
 class Series:
-    def __init__(self, browser, output, origin, width, theme, manifest):
+    def __init__(self, browser, output, origin, width, theme, manifest, fixed_time=None):
         self.output = output
         self.origin = origin
         self.theme = theme
         self.width = width
         self.manifest = manifest
+        self.fixed_time = fixed_time
         self.context = browser.new_context(
             viewport={"width": width, "height": VIEWPORTS[width]},
+            device_scale_factor=1,
             color_scheme=theme, reduced_motion="reduce", locale="fr-FR", timezone_id="UTC",
             ignore_https_errors=True, service_workers="block", has_touch=width == 390,
         )
         self.context.route("**/*", self.local_only)
         self.page = self.context.new_page()
         self.page.set_default_timeout(6000)
+        if fixed_time is not None:
+            self.page.clock.set_fixed_time(fixed_time)
+
+    def timestamp(self):
+        return (self.fixed_time or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M:%S")
 
     def local_only(self, route):
         if route.request.url.startswith(self.origin + "/"):
@@ -228,14 +265,23 @@ class Series:
         assert urlparse(self.page.url).path == urlparse(path).path, (path, self.page.url)
 
     def shot(self, name, *, full_page=True, crop=None):
-        self.page.evaluate("document.fonts.ready")
+        # Keep the initial asynchronous notification update from racing the screenshot.
+        self.page.wait_for_function(
+            """() => document.querySelector('[data-notification-status]')?.textContent
+                        !== 'Chargement des notifications…'"""
+        )
+        self.page.mouse.move(0, 0)
+        self.page.evaluate("""async () => {
+            window.scrollTo({top: 0, left: 0, behavior: 'instant'});
+            await document.fonts.ready;
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }""")
         theme = self.page.locator("html").get_attribute("data-theme")
         if theme is not None:
             assert theme == self.theme, (name, theme, self.theme)
         filename = f"{name}-{self.width}-{THEMES[self.theme]}.png"
         clip = None
         if crop is not None:
-            self.page.evaluate("window.scrollTo(0, 0)")
             main = self.page.locator("main").bounding_box()
             first, last = (locator.bounding_box() for locator in crop)
             top = max(0, floor(first["y"]) - 12)
@@ -345,7 +391,8 @@ def login(series, password):
 def reset_states(series, database):
     with closing(sqlite3.connect(database)) as db:
         with db:
-            db.execute("INSERT INTO init_jobs(job_type) VALUES('system:factory_reset_wipe')")
+            db.execute("INSERT INTO init_jobs(job_type,created_at) VALUES('system:factory_reset_wipe',?)",
+                       (series.timestamp(),))
         series.visit("/init")
         series.shot("10-reinitialisation-en-cours")
         with db:
@@ -401,9 +448,7 @@ def device_details(series):
     boot_log.click()
     series.shot("avant-historique", crop=(page.locator("#demarrages"), page.locator("#evenements")))
     boot_log.click()
-    page.locator("#operations").evaluate("node => node.scrollIntoView()")
-    series.shot("77-fiche-actions", full_page=False)
-    page.evaluate("window.scrollTo(0, 0)")
+    series.shot("77-fiche-actions", crop=(page.locator("#diagnostics"), operations))
     page.locator('#materiel details > summary', has_text="Barrettes de mémoire").click()
     page.locator('#materiel details > summary', has_text="Interfaces réseau").click()
     page.locator('#stockage details > summary', has_text="nvme0n1").click()
@@ -413,7 +458,7 @@ def device_details(series):
     series.shot("avant-materiel", crop=(page.locator("#materiel"), page.locator("#diagnostics")))
     for action in ("reboot", "shutdown", "rescue", "rediscover"):
         page.locator(f'a[href="#confirm-{action}"]').click()
-        series.shot(f"79-dialogue-{action}")
+        series.shot(f"79-dialogue-{action}", full_page=False)
         page.keyboard.press("Escape")
 
 
@@ -422,38 +467,38 @@ def overlays(series):
     series.visit("/settings")
     for target in ("reset-inventory-dialog", "factory-reset-dialog"):
         page.locator(f'a[href="#{target}"]').click()
-        series.shot(f"80-{target}")
+        series.shot(f"80-{target}", full_page=False)
         page.keyboard.press("Escape")
     series.visit("/admin/inventaire")
     page.locator("[data-notification-bell]").click()
     page.locator("[data-notification-status]").wait_for(state="hidden")
-    series.shot("81-notifications")
+    series.shot("81-notifications", full_page=False)
     page.keyboard.press("Escape")
     page.keyboard.press("Control+k")
     page.locator("#quick-search-query").fill("atelier")
-    series.shot("82-recherche-rapide")
+    series.shot("82-recherche-rapide", full_page=False)
     page.keyboard.press("Escape")
     if series.width == 390:
         page.locator(".mobile-toggle").click()
-        series.shot("83-navigation-mobile")
+        series.shot("83-navigation-mobile", full_page=False)
         account = page.locator(".drawer-account")
     else:
         account = page.locator(".profile-menu")
     account.locator(":scope > summary").click()
     account.locator(".profile-appearance > summary").click()
-    series.shot("95-menu-compte")
+    series.shot("95-menu-compte", full_page=False)
     series.visit("/admin/access/users")
     page.locator('a[href="#add-account"]').click()
-    series.shot("96-ajout-compte")
+    series.shot("96-ajout-compte", full_page=False)
     series.visit("/admin/access/users")
     page.locator('a[href="#add-group"]').click()
-    series.shot("96-droits-groupe-oidc")
+    series.shot("96-droits-groupe-oidc", full_page=False)
     series.visit("/admin/profile/tokens")
     page.locator('a[href="#create-api-token"]').click()
-    series.shot("97-creation-jeton")
+    series.shot("97-creation-jeton", full_page=False)
 
 
-def novice_path(series, database):
+def novice_path(series, database, fixture_repo):
     page = series.page
     series.visit("/admin/inventaire/new")
     page.locator("#device-mac").fill("02:00:00:00:00")
@@ -475,8 +520,8 @@ def novice_path(series, database):
         db.execute("UPDATE settings SET value='on' WHERE key='pxe_enabled'")
         # Stand in for the first inventory report of the device just registered in the browser.
         db.execute(
-            "UPDATE machines SET boot_arch='amd64', last_seen_at=CURRENT_TIMESTAMP, inventory_json=? WHERE id=?",
-            (json.dumps(inventory(0x20)), machine),
+            "UPDATE machines SET boot_arch='amd64', last_seen_at=?, inventory_json=? WHERE id=?",
+            (series.timestamp(), json.dumps(inventory(0x20)), machine),
         )
     series.visit(new_device)
     series.shot("84-fiche-premier-inventaire")
@@ -521,24 +566,26 @@ def novice_path(series, database):
     series.shot("87-fiche-installation-programmee")
 
     # Advance only the disposable database, with the same checkpoints a real run would report.
-    steps = json.loads((SEED.parents[2] / "server/src/checkpoints.json").read_text())["install_only"]
+    steps = json.loads((fixture_repo / "server/src/checkpoints.json").read_text(encoding="utf-8"))["install_only"]
     with closing(sqlite3.connect(database)) as db:
         assert db.execute("SELECT status FROM actions WHERE id=?", (action,)).fetchone() == ("pending",)
         with db:
             db.execute("UPDATE actions SET status='running' WHERE id=?", (action,))
             db.execute("UPDATE machines SET status='installing' WHERE id=?", (machine,))
             db.executemany(
-                "INSERT INTO machine_events(machine_id,action_id,level,message,checkpoint) VALUES(?,?,'info',?,?)",
-                [(machine, action, step["label"], step["code"]) for step in steps[:4]],
+                """INSERT INTO machine_events(machine_id,action_id,level,message,checkpoint,created_at)
+                   VALUES(?,?,'info',?,?,?)""",
+                [(machine, action, step["label"], step["code"], series.timestamp()) for step in steps[:4]],
             )
         series.visit(task_path)
         series.shot("87-installation-simulee-en-cours")
         with db:
-            db.execute("UPDATE actions SET status='success', ended_at=CURRENT_TIMESTAMP WHERE id=?", (action,))
+            db.execute("UPDATE actions SET status='success', ended_at=? WHERE id=?", (series.timestamp(), action))
             db.execute("UPDATE machines SET status='installed' WHERE id=?", (machine,))
             db.executemany(
-                "INSERT INTO machine_events(machine_id,action_id,level,message,checkpoint) VALUES(?,?,'info',?,?)",
-                [(machine, action, step["label"], step["code"]) for step in steps[4:]],
+                """INSERT INTO machine_events(machine_id,action_id,level,message,checkpoint,created_at)
+                   VALUES(?,?,'info',?,?,?)""",
+                [(machine, action, step["label"], step["code"], series.timestamp()) for step in steps[4:]],
             )
         series.visit(task_path)
         series.shot("87-installation-simulee-terminee")
@@ -560,10 +607,16 @@ def novice_path(series, database):
         assert [disk["name"] for disk in json.loads(disks)] == ["/dev/sda"]
 
 
-def run_series(browser, args, manifest, width, theme, empty):
-    with console(args.binary, empty) as (origin, database):
-        series = Series(browser, args.output, origin, width, theme, manifest)
+def run_series(browser, args, manifest, width, theme, empty=False, apt=False):
+    with console(args.binary, empty, apt=apt, clock_library=args.clock_library,
+                 fixture_repo=args.fixture_repo) as (origin, database):
+        fixed_time = FIXED_TIME if args.clock_library is not None else None
+        series = Series(browser, args.output, origin, width, theme, manifest, fixed_time=fixed_time)
         try:
+            if apt:
+                setup(series, capture=False)
+                series.capture({"98-mises-a-jour-apt": "/settings/updates"})
+                return
             if empty:
                 reset_states(series, database)
             password = setup(series, capture=empty)
@@ -576,7 +629,7 @@ def run_series(browser, args, manifest, width, theme, empty):
             device_details(series)
             series.capture(SCREENS)
             overlays(series)
-            novice_path(series, database)
+            novice_path(series, database, args.fixture_repo)
         except (Error, AssertionError) as error:
             path = urlparse(series.page.url).path
             raise RuntimeError(f"{width}px, {theme}, {path}: {error}") from error
@@ -590,26 +643,40 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new folder for local PNGs")
     parser.add_argument("--width", type=int, choices=VIEWPORTS, action="append")
     parser.add_argument("--theme", choices=THEMES, action="append")
-    parser.add_argument("--linux-apt", action="store_true", help="capture the APT settings in isolated Linux")
+    parser.add_argument("--fixture-repo", type=Path, default=REPO,
+                        help="source tree matching the binary, for the SQLite schema and checkpoints")
+    apt = parser.add_mutually_exclusive_group()
+    apt.add_argument("--linux-apt", action="store_true", help="capture only the APT settings in isolated Linux")
+    apt.add_argument("--include-linux-apt", action="store_true", help="include APT settings in the full matrix")
+    parser.add_argument("--clock-library", type=Path, help="compiled fixed-clock.c for deterministic Linux captures")
     args = parser.parse_args()
-    if args.linux_apt and sys.platform != "linux":
-        parser.error("--linux-apt requires Linux")
+    if (args.linux_apt or args.include_linux_apt or args.clock_library is not None) and sys.platform != "linux":
+        parser.error("APT captures and the fixed clock library require Linux")
+    if args.clock_library is not None:
+        args.clock_library = args.clock_library.resolve(strict=True)
+        if not which("lsof"):
+            parser.error("reference captures require lsof to verify loopback listeners")
     args.binary = args.binary.resolve(strict=True)
+    args.fixture_repo = args.fixture_repo.resolve(strict=True)
     args.output.mkdir()
     manifest = {}
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="chromium")
+        browser = playwright.chromium.launch(channel="chromium", args=[
+            "--disable-gpu",
+            "--disable-lcd-text",
+            "--disable-partial-raster",
+            "--disable-skia-runtime-opts",
+            "--disable-threaded-animation",
+            "--disable-threaded-scrolling",
+            "--run-all-compositor-stages-before-draw",
+        ])
         for width in args.width or VIEWPORTS:
             for theme in args.theme or THEMES:
-                if args.linux_apt:
-                    with console(args.binary, empty=False, apt=True) as (origin, _):
-                        series = Series(browser, args.output, origin, width, theme, manifest)
-                        setup(series, capture=False)
-                        series.capture({"98-mises-a-jour-apt": "/settings/updates"})
-                        series.context.close()
-                else:
+                if not args.linux_apt:
                     for empty in (True, False):
-                        run_series(browser, args, manifest, width, theme, empty)
+                        run_series(browser, args, manifest, width, theme, empty=empty)
+                if args.linux_apt or args.include_linux_apt:
+                    run_series(browser, args, manifest, width, theme, apt=True)
     print(f"{len(manifest)} PNGs in {args.output}")
 
 

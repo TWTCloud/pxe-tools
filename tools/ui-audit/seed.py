@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
@@ -220,7 +221,7 @@ def seed_models_and_machines(db, at):
                   WHERE id=2""", (encoded(plan),))
 
 
-def seed_operations(db, at):
+def seed_operations(db, at, fixture_repo):
     actions = (
         (2, 2, "discovery", "running", 0), (3, 3, "discovery", "success", 0),
         (4, 4, "install_only", "pending", 0), (5, 5, "install_only", "running", 4),
@@ -230,7 +231,7 @@ def seed_operations(db, at):
         (12, 12, "disktest", "success", 5), (13, 3, "disktest", "success", 5),
         (14, 1, "install_only", "cancelled", 0),
     )
-    catalog = json.loads((REPO / "server/src/checkpoints.json").read_text(encoding="utf-8"))
+    catalog = json.loads((fixture_repo / "server/src/checkpoints.json").read_text(encoding="utf-8"))
     for action_id, device_id, kind, status, step_count in actions:
         ended = at(-7) if status in ("success", "failed", "cancelled") else None
         db.execute(
@@ -405,7 +406,7 @@ def seed_windows_media(http_root):
     (directory / "media.json").write_text(encoded(manifest) + "\n", encoding="utf-8")
 
 
-def create_fixture(directory, empty):
+def create_fixture(directory, empty, fixture_repo=REPO):
     # mkdir sans exist_ok refuse chaque chemin existant, y compris les liens symboliques.
     # La connexion SQLite ne peut ouvrir qu’un fichier à l’intérieur de ce nouveau dossier privé.
     directory.mkdir(mode=0o700)
@@ -420,7 +421,12 @@ def create_fixture(directory, empty):
 
     with closing(sqlite3.connect(database)) as db, db:
         database.chmod(0o600)
-        db.executescript((REPO / "app/db/schema.sqlite.sql").read_text(encoding="utf-8"))
+        epoch = os.environ.get("PXE_UI_AUDIT_EPOCH")
+        if epoch is not None:
+            sqlite_epoch, = db.execute("SELECT unixepoch('now')").fetchone()
+            if sqlite_epoch != int(epoch) or int(anchor.timestamp()) != int(epoch):
+                raise RuntimeError("L’horloge de la fixture n’est pas à l’instant demandé.")
+        db.executescript((fixture_repo / "app/db/schema.sqlite.sql").read_text(encoding="utf-8"))
         db.execute("PRAGMA journal_mode = WAL")
         db.executemany(
             "INSERT INTO settings(key,value) VALUES(?,?)",
@@ -435,7 +441,7 @@ def create_fixture(directory, empty):
                  ("ansible_runtime_status", encoded({"state": "ready", "checked_at": int(anchor.timestamp())}))],
             )
             seed_models_and_machines(db, at)
-            seed_operations(db, at)
+            seed_operations(db, at, fixture_repo)
             seed_images_and_jobs(db, http_root, at)
             seed_windows_media(http_root)
         if db.execute("PRAGMA foreign_key_check").fetchone():
@@ -450,9 +456,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="nouveau dossier, à créer dans un parent existant")
     parser.add_argument("--empty", action="store_true", help="créer le schéma sans appareils, images ni opérations")
+    parser.add_argument("--fixture-repo", type=Path, default=REPO,
+                        help="arbre source du binaire pour le schéma SQLite et les jalons")
     args = parser.parse_args()
     try:
-        config = create_fixture(args.directory, args.empty)
+        config = create_fixture(args.directory, args.empty, args.fixture_repo.resolve(strict=True))
     except FileExistsError:
         parser.exit(1, f"Le chemin existe déjà : {args.directory}\n")
     print(config)
