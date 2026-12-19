@@ -124,6 +124,19 @@ class VersionAndBuild(unittest.TestCase):
 
 
 class SnapshotRecovery(unittest.TestCase):
+    def test_stable_readiness_requires_a_signed_digest_and_bounded_latest_archive(self):
+        digest = hashlib.sha256(b'fixture').hexdigest()
+        release = f'X-PXE-Snapshot-SHA256: {digest}\n'
+        oldest = {'name': 'snapshot-125-1.tar.gz', 'state': 'uploaded',
+                  'size': 25, 'digest': f'sha256:{digest}'}
+        latest = dict(oldest, name='snapshot-126-1.tar.gz')
+        with patch.object(channel, 'public_release', return_value=release), \
+                patch.object(publication, 'archive_assets', return_value=[latest, oldest]):
+            publication.check_renewal()
+            latest['size'] = publication.ARCHIVE_LIMIT + 1
+            with self.assertRaisesRegex(ValueError, 'exceeds its budget'):
+                publication.check_renewal()
+
     def test_only_empty_starter_assets_are_skipped(self):
         digest = hashlib.sha256(b'prepared index').hexdigest()
         names = [f'test-snapshot-{number}-1-initial-{digest}-build-124.tar.gz'
