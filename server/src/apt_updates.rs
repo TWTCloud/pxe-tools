@@ -14,6 +14,8 @@ type ErrorBox = Box<dyn Error + Send + Sync>;
 #[serde(default)]
 pub(crate) struct State {
     pub phase: Phase,
+    pub channel: Channel,
+    pub candidate_channel: Channel,
     pub installed: BTreeMap<String, String>,
     pub candidates: BTreeMap<String, String>,
     pub checked_at: i64,
@@ -47,6 +49,14 @@ pub(crate) struct SystemPackage {
 pub(crate) struct BlockerRef {
     pub source: String,
     pub id: i64,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Channel {
+    #[default]
+    Stable,
+    Test,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -116,6 +126,9 @@ impl State {
             return Ok(Self::default());
         }
         let mut state: Self = serde_json::from_str(&stored)?;
+        if state.channel != state.candidate_channel {
+            state.candidates.clear();
+        }
         if matches!(
             state.phase,
             Phase::RebootQueued | Phase::Rebooting | Phase::RebootBusy | Phase::RebootFailed

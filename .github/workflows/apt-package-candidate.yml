@@ -9,6 +9,11 @@ on:
       - packaging/ci/release-version.txt
       - packaging/ci/collect-rust-notices.py
       - packaging/changelogs/**
+      - packaging/native/apt-console-update.py
+      - packaging/native/uninstall-apt.py
+      - server/src/apt_updates.rs
+      - server/src/web/updates.rs
+      - tests/integration/test_apt_console_update.py
       - tests/integration/test_server_*distribution.sh
   workflow_dispatch:
   workflow_call:
