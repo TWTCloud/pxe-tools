@@ -309,7 +309,7 @@ impl ChallengeResponse {
                 .body(bytes(challenge.answer.clone()))
                 .expect("valid ACME response");
         }
-        plain(StatusCode::NOT_FOUND, "Not found\n")
+        plain(StatusCode::NOT_FOUND, "Page introuvable\n")
     }
 }
 

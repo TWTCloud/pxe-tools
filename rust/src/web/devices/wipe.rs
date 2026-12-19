@@ -117,7 +117,7 @@ fn render(
             write!(
                 html,
                 r#"</span></label><div class="field"><label for="wipe-mode-{index}">Mode d’effacement</label>
-<select id="wipe-mode-{index}" name="mode["#
+<select id="wipe-mode-{index}" aria-describedby="wipe-mode-help-{index}" name="mode["#
             )?;
             escape(&mut html, &path);
             let full = if selection
@@ -131,7 +131,8 @@ fn render(
             };
             write!(
                 html,
-                r#"]"><option value="partial">Partiel</option><option value="full"{full}>Complet</option></select></div></div>"#
+                r#"]"><option value="partial">Partiel</option><option value="full"{full}>Complet</option></select>
+<small id="wipe-mode-help-{index}">Le mode partiel écrase le début et la fin du disque. Le mode complet écrase tout le disque et prend plus de temps.</small></div></div>"#
             )?;
         }
         let reboot = if selection.after() == "reboot" {

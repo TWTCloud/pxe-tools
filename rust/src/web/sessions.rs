@@ -445,6 +445,7 @@ fn login_target(next: Option<&str>, expiry: Option<Expiry>) -> String {
 
 pub(super) fn login_page(
     next: &str,
+    username: &str,
     warning: Option<&str>,
     status: StatusCode,
     sign_in: &SignIn,
@@ -453,7 +454,7 @@ pub(super) fn login_page(
     let mut form = String::from(if providers {
         "<p>Connectez-vous avec votre fournisseur d’identité.</p>"
     } else {
-        "<p>Utilisez votre compte d’administration.</p>"
+        "<p>Utilisez votre compte PXE Tools.</p>"
     });
     if let Some(warning) = warning {
         form.push_str(if status == StatusCode::OK {
@@ -481,7 +482,9 @@ pub(super) fn login_page(
     );
     super::admin::escape(&mut form, next);
     form.push_str(r#"">
-<div class="field"><label for="login-username">Identifiant</label><input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+<div class="field"><label for="login-username">Identifiant</label><input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required value=""#);
+    super::admin::escape(&mut form, &username.chars().take(256).collect::<String>());
+    form.push_str(r#""></div>
 <div class="field"><label for="login-password">Mot de passe</label><input id="login-password" type="password" name="password" autocomplete="current-password" required></div>
 <button type="submit">Se connecter</button></form>"#);
     if break_glass_only {

@@ -38,6 +38,7 @@ if (location.hash === '#suppression-modele') {
   function filter() {
     const terms = normalize(input.value).trim().split(/\s+/);
     entries.forEach((link, index) => { link.hidden = !terms.every(term => labels[index].includes(term)); });
+    empty.textContent = `Appuyez sur Entrée pour chercher « ${input.value.trim()} » dans l’inventaire.`;
     empty.hidden = entries.some(link => !link.hidden);
   }
 
@@ -1442,7 +1443,7 @@ document.addEventListener('click', event => {
   function render(state, message, value = null) {
     status.dataset.catalogRefresh = state;
     if (label.textContent !== message) label.textContent = message;
-    meter.hidden = state !== 'requesting' && !pending(state);
+    meter.hidden = state !== 'running';
     if (value === null) progress.removeAttribute('value');
     else if (progress.getAttribute('value') !== value) progress.setAttribute('value', value);
     percent.textContent = value === null ? '' : value + ' %';

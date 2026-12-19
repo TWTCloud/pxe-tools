@@ -47,7 +47,7 @@ impl Assets {
         self.serve_file(
             &self.root.join("static-bin"), Path::new(super::winpe::HELPER),
             "application/octet-stream", headers, head,
-        ).await.unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Not found\n"))
+        ).await.unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Page introuvable\n"))
     }
 
     pub(super) async fn serve_rhel(
@@ -230,7 +230,7 @@ impl Assets {
             open(&self.root, base, path).await
         };
         let Some((mut file, size)) = result else {
-            return Some(plain(StatusCode::NOT_FOUND, "Not found\n"));
+            return Some(plain(StatusCode::NOT_FOUND, "Page introuvable\n"));
         };
         let requested = single(headers, RANGE.as_str()).filter(|_| !headers.contains_key(IF_RANGE));
         let bounds = requested.map(|range| byte_range(range, size));

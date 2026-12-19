@@ -131,6 +131,48 @@ select:disabled { opacity: .85; }
 }
 textarea { min-height: 6rem; resize: vertical; }
 input[type="checkbox"], input[type="radio"] { width: 1.125rem; height: 1.125rem; min-height: 0; margin: 0; accent-color: var(--blue); }
+@media (forced-colors: none) {
+  :root[data-theme="dark"] input:is([type="checkbox"], [type="radio"]) {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    padding: 0;
+    border: 1px solid var(--control-border);
+    border-radius: .2rem;
+    background: var(--canvas);
+    color: var(--canvas);
+  }
+  :root[data-theme="dark"] input[type="radio"] { border-radius: 50%; }
+  :root[data-theme="dark"] input:is([type="checkbox"], [type="radio"]):checked,
+  :root[data-theme="dark"] input[type="checkbox"]:indeterminate {
+    border-color: var(--focus);
+    background: var(--focus);
+  }
+  :root[data-theme="dark"] input[type="checkbox"]:checked::before {
+    content: "";
+    width: .3rem;
+    height: .6rem;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+  :root[data-theme="dark"] input[type="checkbox"]:indeterminate::before {
+    content: "";
+    width: .6rem;
+    height: 2px;
+    border: 0;
+    background: currentColor;
+    transform: none;
+  }
+  :root[data-theme="dark"] input[type="radio"]:checked::before {
+    content: "";
+    width: .45rem;
+    height: .45rem;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  :root[data-theme="dark"] input:is([type="checkbox"], [type="radio"]):disabled { opacity: .5; }
+}
 input[type="file"] { padding: .32rem; }
 .media-upload-progress { width: 100%; accent-color: var(--blue); }
 [data-media-upload-status]:empty { display: none; }
@@ -383,7 +425,7 @@ tbody tr:hover { background: var(--hover-surface); }
   border-radius: 999px;
   background: var(--blue);
   color: white;
-  font-size: .69rem;
+  font-size: .75rem;
   font-variant-numeric: tabular-nums;
   line-height: 1.22rem;
   text-align: center;
@@ -1206,6 +1248,11 @@ a.job-item[aria-current] { background: var(--blue-pale); }
 .job-detail-pane .job-journal { border-top: 1px solid var(--line); }
 .job-summary > .form-actions { margin-block-start: var(--space-4); }
 .job-detail-links { padding-block: 0 var(--space-4); }
+:is(.job-detail-links, .device-sections, .overview-heading) a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
 .job-list-back { display: none; }
 
 @container (max-width: 54rem) {
@@ -1569,6 +1616,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 }
 .fleet-checkbox[hidden] { display: none; }
 .fleet-checkbox > input[type="checkbox"] { margin: 0; cursor: inherit; }
+.fleet-table :is(.inventory-host, .fleet-ip) code { white-space: nowrap; }
 .fleet-table .inventory-row:has(.fleet-checkbox input:checked) {
   background: color-mix(in srgb, var(--blue-pale), var(--surface));
 }
@@ -1879,7 +1927,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .image-card > [data-image-actions]:empty { display: none; }
 .image-card[data-image-group="downloads"] > [data-image-actions] { margin-block-start: var(--space-3); }
 .image-row-options { position: relative; padding: 0; margin: 0; border: 0; }
-.image-row-options > summary { display: inline-flex; width: var(--control-height); padding: 0; justify-content: center; list-style: none; }
+.image-row-options > summary { display: inline-grid; place-items: center; width: var(--control-height); height: var(--control-height); padding: 0; list-style: none; }
 .image-row-options > summary::before, .image-row-options > summary::-webkit-details-marker { display: none; }
 .image-row-options .image-actions {
   position: absolute; z-index: 3; inset: calc(100% + var(--space-2)) 0 auto auto;

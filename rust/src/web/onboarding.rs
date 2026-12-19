@@ -525,7 +525,7 @@ fn view(db: &Connection, endpoint: &str) -> Result<Reply, ErrorBox> {
         },
         _ => Ok(plain(
             StatusCode::METHOD_NOT_ALLOWED,
-            "Method not allowed\n",
+            "Méthode non autorisée\n",
         )),
     }
 }
@@ -629,7 +629,7 @@ fn change(
     if endpoint != "/init/complete" {
         return Ok(plain(
             StatusCode::METHOD_NOT_ALLOWED,
-            "Method not allowed\n",
+            "Méthode non autorisée\n",
         ));
     }
     if field(fields, "confirmation") != "yes" {

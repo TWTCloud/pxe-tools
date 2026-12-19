@@ -114,7 +114,7 @@ impl Route {
         };
         if let Some((tracking, url)) = task_feed {
             if form.is_some() {
-                return Ok(plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed\n"));
+                return Ok(plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n"));
             }
             let mut html = String::new();
             add_jobs(&mut html, db, tracking, url, can_logs)?;
@@ -137,15 +137,14 @@ impl Route {
                 Self::Ipxe => self.ipxe(db, can_logs),
                 _ => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
-                    "Method not allowed\n",
+                    "Méthode non autorisée\n",
                 )),
             };
         };
         let input: Vec<_> = form_urlencoded::parse(&form).collect();
         if matches!(self, Self::ResetDevices | Self::FactoryReset) {
             let factory = matches!(self, Self::FactoryReset);
-            let expected = if factory { "REINITIALISER" } else { "RESET" };
-            if !matches!(input.as_slice(), [(name, value)] if name == "confirm" && value == expected)
+            if !matches!(input.as_slice(), [(name, value)] if name == "confirm" && value == "REINITIALISER")
             {
                 return Ok(invalid());
             }
@@ -525,8 +524,8 @@ const RESET_CONTROLS: &str = r##"
 <header class="account-dialog-header"><h2 id="reset-inventory-title" tabindex="-1" autofocus>Effacer l’inventaire</h2></header>
 <div class="account-dialog-body form-stack">
 <p>Les fiches et l’historique des découvertes, des installations et des opérations seront supprimés. PXE Tools demandera ensuite le nettoyage des menus propres à chaque appareil.</p>
-<div class="field"><label for="reset-devices">Saisissez <code>RESET</code> pour confirmer</label>
-<input id="reset-devices" name="confirm" pattern="RESET" required autocomplete="off" spellcheck="false"></div></div>
+<div class="field"><label for="reset-devices">Saisissez <code>REINITIALISER</code> pour confirmer</label>
+<input id="reset-devices" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div></div>
 <footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
 <button class="button--danger" type="submit">Effacer définitivement</button></footer></form></dialog>
 

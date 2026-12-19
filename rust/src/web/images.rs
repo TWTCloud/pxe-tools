@@ -176,7 +176,7 @@ pub(super) fn serve(
         (_, Some(form)) => update(route, method, path, form, account),
         _ => Ok(plain(
             StatusCode::METHOD_NOT_ALLOWED,
-            "Method not allowed\n",
+            "Méthode non autorisée\n",
         )),
     };
     result.unwrap_or_else(|error| {
@@ -1255,13 +1255,13 @@ fn catalog_refresh_status(db: &Connection) -> Result<String, ErrorBox> {
         .unwrap_or_else(|| ("idle".into(), 0));
     let (state, label) = match status.as_str() {
         "idle" => ("idle", "Aucune actualisation lancée"),
-        "pending" => ("pending", "Dans la file des tâches"),
+        "pending" => ("pending", "Actualisation du catalogue en attente"),
         "running" => ("running", "Actualisation en cours"),
         "success" => ("success", "Catalogue à jour"),
         "failed" => ("failed", "Échec de l’actualisation"),
         _ => ("neutral", super::activity::status_label(&status)),
     };
-    let hidden = if matches!(state, "pending" | "running") { "" } else { " hidden" };
+    let hidden = if state == "running" { "" } else { " hidden" };
     let (value, percent_label) = if state == "running" {
         let percent = percent.clamp(0, 100);
         (format!(r#" value="{percent}""#), format!("{percent} %"))

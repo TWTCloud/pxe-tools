@@ -156,8 +156,9 @@ pub(super) fn form(
         write!(
             html,
             r#"<div class="field"><label for="preset-password">Mot de passe du compte installé</label><input id="preset-password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password"{required}{}>"#,
-            draft.attributes("password", "")
+            draft.attributes("password", "preset-password-help")
         )?;
+        html.push_str(r#"<small id="preset-password-help">Au moins 12 caractères.</small>"#);
         draft.problem(&mut html, "password");
         write!(
             html,

@@ -171,7 +171,9 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     credentials = {'username': username, 'password': password, 'next': inventory_page}
     assert client.request('/login', form=credentials, origin='https://other.example')[0] == 403
     assert client.request('/login', form={**credentials, 'password': 'wrong'})[0] == 401
-    assert client.request('/login', form={**credentials, 'username':'not-a-pxe-account'})[0] == 401
+    refused = client.request('/login', form={**credentials, 'username':'<fixture>&', 'password':'wrong-password'})
+    assert refused[0] == 401
+    assert b'value="&lt;fixture&gt;&amp;"' in refused[2] and b'wrong-password' not in refused[2]
 
     def sign_in(form, expected, current=None):
         headers = {}
@@ -574,7 +576,8 @@ def verify_device_removal(client, database, authorization, tftp):
     shared_menu = menus/'fixture-shared-menu'
     shared_menu.write_bytes(b'Owners can preserve shared menus.')
     assert client.request('/settings/reset', form={'confirm':'autre'}, authorization=authorization)[0] == 422
-    status, location, _ = client.request('/settings/reset', form={'confirm':'RESET'}, authorization=authorization)
+    assert client.request('/settings/reset', form={'confirm':'RESET'}, authorization=authorization)[0] == 422
+    status, location, _ = client.request('/settings/reset', form={'confirm':'REINITIALISER'}, authorization=authorization)
     assert status == 303 and location.startswith('/jobs/'), (status, location)
     with closing(sqlite3.connect(database)) as db:
         assert db.execute('SELECT COUNT(*) FROM machines').fetchone() == (0,)
