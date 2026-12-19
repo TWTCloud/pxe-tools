@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 import gzip
 import hashlib
+import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -24,9 +26,11 @@ import tempfile
 CHANGELOG_URI = 'https://packages.pxetools.com/apt/changelogs/@CHANGEPATH@_changelog'
 CHANGELOG_SOURCE = Path(__file__).resolve().parents[1] / 'changelogs'
 PACKAGE_POOL = 'pool/main/p/pxe-tools'
+CHANNEL_METADATA_LIMIT = 1024 * 1024
 
 
-def stage_changelogs(stage: Path, package_versions: dict[Path, tuple[str, str]]) -> None:
+def stage_changelogs(stage: Path, package_versions: dict[Path, tuple[str, str]], *,
+                     channel_changelogs: Path | None = None, channel_version: str | None = None) -> None:
     # Include the tracked history so clients with cached indexes can still
     # look up versions after the next snapshot replaces Packages.
     published = {}
@@ -35,6 +39,8 @@ def stage_changelogs(stage: Path, package_versions: dict[Path, tuple[str, str]])
         if match is None or source.is_symlink() or not source.is_file():
             raise ValueError(f'invalid APT changelog file: {source.name}')
         name, version = match.groups()
+        if channel_changelogs is not None and version == channel_version:
+            continue
         data = source.read_text(encoding='utf-8')
         if not data.startswith(f'{name} ({version}) '):
             raise ValueError(f'APT changelog header does not match {source.name}')
@@ -42,6 +48,20 @@ def stage_changelogs(stage: Path, package_versions: dict[Path, tuple[str, str]])
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(data, encoding='utf-8')
         published[name, version] = target
+    if channel_changelogs is not None:
+        for name in ('pxe-tools', 'pxe-tools-ansible'):
+            source = channel_changelogs / f'{name}_{channel_version}_changelog'
+            if source.is_symlink() or not source.is_file():
+                raise ValueError(f'missing verified Test changelog: {source.name}')
+            with source.open('rb') as stream:
+                data = stream.read(CHANNEL_METADATA_LIMIT + 1)
+            if (len(data) > CHANNEL_METADATA_LIMIT
+                    or not data.decode('utf-8').startswith(f'{name} ({channel_version}) ')):
+                raise ValueError(f'invalid verified Test changelog: {source.name}')
+            target = stage / 'changelogs/main/p' / name / source.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            published[name, channel_version] = target
     # Ubuntu Update Manager derives a third-party changelog URL from the .deb URL.
     for package, identity in package_versions.items():
         if identity in published:
@@ -66,7 +86,62 @@ def write_index(index: Path, packages: bytes) -> None:
             (by_hash / hashlib.new(algorithm, data).hexdigest()).write_bytes(data)
 
 
-def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
+def sign_release(release_dir: Path, gnupg_home: Path, fingerprint: str, passphrase_file: Path | None) -> None:
+    common = ['gpg', '--homedir', str(gnupg_home), '--batch', '--no-tty',
+              '--local-user', fingerprint.upper() + '!', '--digest-algo', 'SHA256']
+
+    def sign(*options: str) -> None:
+        if passphrase_file is None:
+            command(*common, *options)
+            return
+        fd = os.open(passphrase_file, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+                raise ValueError('passphrase file must be regular and inaccessible to group and others')
+            command(*common, '--pinentry-mode', 'loopback', '--passphrase-fd', str(fd),
+                    *options, pass_fds=(fd,))
+        finally:
+            os.close(fd)
+
+    sign('--output', str(release_dir / 'InRelease'), '--clearsign', str(release_dir / 'Release'))
+    sign('--armor', '--output', str(release_dir / 'Release.gpg'), '--detach-sign',
+         str(release_dir / 'Release'))
+    command('gpg', '--homedir', str(gnupg_home), '--batch', '--verify', str(release_dir / 'InRelease'))
+    command('gpg', '--homedir', str(gnupg_home), '--batch', '--verify', str(release_dir / 'Release.gpg'),
+            str(release_dir / 'Release'))
+
+
+def stage_channel_manifest(stage: Path, manifest: Path, version: str, source: str,
+                           run_id: str, checksums: dict[str, str]) -> None:
+    if not manifest.is_file() or manifest.is_symlink() or manifest.stat().st_size > 64 * 1024:
+        raise ValueError('invalid Stable channel manifest file')
+    raw = manifest.read_bytes()
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or data.get('numbered') is not True
+            or data.get('version') != version or data.get('source_commit') != source
+            or str(data.get('build_run_id')) != run_id or not isinstance(data.get('packages'), dict)):
+        raise ValueError('Stable channel manifest does not describe the selected candidate')
+    packages = data['packages']
+    if set(packages) != set(checksums) or any(
+            not isinstance(packages[arch], dict) or packages[arch].get('sha256') != checksum
+            for arch, checksum in checksums.items()):
+        raise ValueError('Stable channel manifest package checksums differ')
+    (stage / 'stable-provenance.json').write_bytes(raw)
+
+
+def verify_unsigned_previous(previous: Path) -> str:
+    spec = importlib.util.spec_from_file_location('apt_static', Path(__file__).with_name('prepare-static-apt.py'))
+    if spec is None or spec.loader is None:
+        raise RuntimeError('APT static snapshot verification unavailable')
+    static = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(static)
+    files = static.inventory(previous, 'stable')
+    static.validate_release(previous, files, 'stable', allow_expired=True)
+    return (previous / 'dists/stable/Release').read_text(encoding='utf-8')
+
+
+def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint: str | None,
           valid_days: int = 7, ansible_package: Path | None = None, *,
           arm64_package: Path | None = None,
           release_candidate: bool = False, passphrase_file: Path | None = None,
@@ -75,12 +150,20 @@ def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
           approved_arm64_sha256: str | None = None,
           approved_ansible_sha256: str | None = None, previous_keyring: Path | None = None,
           previous_primary_fingerprint: str | None = None,
-          previous_signing_fingerprint: str | None = None) -> None:
+          previous_signing_fingerprint: str | None = None,
+          channel_manifest: Path | None = None, channel_changelogs: Path | None = None,
+          unsigned: bool = False) -> None:
     if release_candidate and ((ansible_package is None) != (approved_ansible_sha256 is None)):
         raise ValueError('the production module and its approved SHA256 must be supplied together')
     if approved_ansible_sha256 is not None and (not release_candidate or not re.fullmatch(r'[a-f0-9]{64}', approved_ansible_sha256)):
         raise ValueError('invalid approved module SHA256')
     provenance = (source_commit, build_run_id, approved_package_sha256)
+    if channel_manifest is not None and not (
+            release_candidate and arm64_package and ansible_package and all(provenance)):
+        raise ValueError('Stable channel manifest requires provenance for three production packages')
+    if channel_changelogs is not None and (channel_manifest is None or channel_changelogs.is_symlink()
+                                           or not channel_changelogs.is_dir()):
+        raise ValueError('Stable channel changelogs require a manifest and a regular directory')
     if release_candidate and (arm64_package is None) != (approved_arm64_sha256 is None):
         raise ValueError('the arm64 package and its approved SHA256 must be supplied together')
     if approved_arm64_sha256 is not None and (not release_candidate or not all(provenance)
@@ -103,10 +186,16 @@ def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
         raise ValueError('destination must be an absolute path in an existing directory')
     if destination.exists() or destination.is_symlink():
         raise FileExistsError('destination already exists')
-    if not gnupg_home.is_absolute() or gnupg_home.is_symlink() or not gnupg_home.is_dir():
-        raise ValueError('an explicit GnuPG home is required')
-    if not re.fullmatch(r'(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})', fingerprint):
-        raise ValueError('a complete signing-key fingerprint is required')
+    if unsigned:
+        if not release_candidate or any(value is not None for value in (gnupg_home, fingerprint, passphrase_file,
+                previous_keyring, previous_primary_fingerprint, previous_signing_fingerprint)):
+            raise ValueError('unsigned release fixtures cannot take signing options')
+    else:
+        if (gnupg_home is None or not gnupg_home.is_absolute()
+                or gnupg_home.is_symlink() or not gnupg_home.is_dir()):
+            raise ValueError('an explicit GnuPG home is required')
+        if not re.fullmatch(r'(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})', fingerprint or ''):
+            raise ValueError('a complete signing-key fingerprint is required')
     if passphrase_file is not None and (not passphrase_file.is_absolute() or passphrase_file.is_symlink()
                                         or not passphrase_file.is_file()):
         raise ValueError('passphrase file must be an absolute regular file')
@@ -122,7 +211,9 @@ def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
             raise ValueError('transition requires a previous snapshot, public keyring and full signer fingerprints')
     if not 1 <= valid_days <= 31:
         raise ValueError('validity must be between 1 and 31 days')
-    required_tools = ['apt-ftparchive', 'dpkg-deb', 'dpkg', 'gpg']
+    required_tools = ['apt-ftparchive', 'dpkg-deb', 'dpkg']
+    if not unsigned:
+        required_tools.append('gpg')
     if previous_keyring is not None:
         required_tools.append('gpgv')
     for binary in required_tools:
@@ -247,23 +338,6 @@ def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
                                       f'X-PXE-Ansible-Version: {versions["pxe-tools-ansible"]}\n')
         release = (f'Valid-Until: {expires}\n' + provenance_fields).encode('ascii') + release
         (release_dir / 'Release').write_bytes(release)
-        common = ['gpg', '--homedir', str(gnupg_home), '--batch', '--no-tty',
-                  '--local-user', fingerprint.upper() + '!', '--digest-algo', 'SHA256']
-
-        def sign(*options: str) -> None:
-            if passphrase_file is None:
-                command(*common, *options)
-                return
-            fd = os.open(passphrase_file, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
-                    raise ValueError('passphrase file must be regular and inaccessible to group and others')
-                command(*common, '--pinentry-mode', 'loopback', '--passphrase-fd', str(fd),
-                        *options, pass_fds=(fd,))
-            finally:
-                os.close(fd)
-
         if previous is not None:
             def previous_path(relative: str) -> Path:
                 result = previous
@@ -273,10 +347,12 @@ def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
                         raise ValueError('previous snapshot contains a symlink')
                 return result
 
-            old_release = previous_path('dists/stable/InRelease')
+            old_release = previous_path('dists/stable/Release' if unsigned else 'dists/stable/InRelease')
             if old_release.is_symlink() or not old_release.is_file():
                 raise ValueError('previous signed release is missing')
-            if previous_keyring is not None:
+            if unsigned:
+                cleartext = verify_unsigned_previous(previous)
+            elif previous_keyring is not None:
                 verified = Path(temporary) / 'previous-release'
                 status = command('gpgv', '--homedir', temporary, '--keyring', str(previous_keyring),
                                  '--status-fd', '1', '--output', str(verified), str(old_release)).decode()
@@ -293,6 +369,17 @@ def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
                     raise ValueError('previous snapshot was not signed by the selected key')
                 cleartext = command('gpg', '--homedir', str(gnupg_home), '--batch', '--decrypt',
                                     str(old_release)).decode('utf-8')
+            if channel_manifest is not None:
+                predecessor = previous_path('dists/stable/InRelease')
+                if predecessor.exists() or not unsigned:
+                    if not predecessor.is_file():
+                        raise ValueError('previous InRelease is not a regular file')
+                    with predecessor.open('rb') as stream:
+                        signed_bytes = stream.read(CHANNEL_METADATA_LIMIT + 1)
+                    if not 1 <= len(signed_bytes) <= CHANNEL_METADATA_LIMIT:
+                        raise ValueError('previous InRelease size is invalid')
+                    checksum = hashlib.sha256(signed_bytes).hexdigest()
+                    release = f'X-PXE-Previous-InRelease-SHA256: {checksum}\n'.encode('ascii') + release
             if '\nAcquire-By-Hash: yes\n' not in '\n' + cleartext:
                 raise ValueError('previous release does not support by-hash')
             sha_section = re.search(r'(?ms)^SHA256:\s*\n((?: [^\n]+\n)+)', cleartext)
@@ -387,7 +474,17 @@ def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
         # Cover retained objects as well as the current APT index. The manifest
         # is embedded in signed Release and calculated from canonical paths.
         if release_candidate:
-            stage_changelogs(stage, package_versions)
+            if channel_manifest is not None:
+                if versions['pxe-tools'] != versions['pxe-tools-ansible']:
+                    raise ValueError('all promoted packages must use the same Debian version')
+                stage_channel_manifest(stage, channel_manifest, versions['pxe-tools'],
+                                       source_commit, build_run_id, {
+                                           'amd64': approved_package_sha256,
+                                           'arm64': approved_arm64_sha256,
+                                           'all': approved_ansible_sha256,
+                                       })
+            stage_changelogs(stage, package_versions, channel_changelogs=channel_changelogs,
+                             channel_version=versions['pxe-tools'] if channel_changelogs else None)
             rows = []
             for path in sorted(stage.rglob('*'), key=Path.as_posix):
                 if path.is_file() and path.parent != release_dir:
@@ -397,12 +494,8 @@ def build(package: Path, destination: Path, gnupg_home: Path, fingerprint: str,
             manifest_hash = hashlib.sha256(''.join(rows).encode('utf-8')).hexdigest()
             release = f'X-PXE-Snapshot-SHA256: {manifest_hash}\n'.encode('ascii') + release
             (release_dir / 'Release').write_bytes(release)
-        sign('--output', str(release_dir / 'InRelease'), '--clearsign', str(release_dir / 'Release'))
-        sign('--armor', '--output', str(release_dir / 'Release.gpg'), '--detach-sign',
-             str(release_dir / 'Release'))
-        command('gpg', '--homedir', str(gnupg_home), '--batch', '--verify', str(release_dir / 'InRelease'))
-        command('gpg', '--homedir', str(gnupg_home), '--batch', '--verify', str(release_dir / 'Release.gpg'),
-                str(release_dir / 'Release'))
+        if not unsigned:
+            sign_release(release_dir, gnupg_home, fingerprint, passphrase_file)
         # Reserve the output name exclusively; do not replace an existing tree.
         destination.mkdir(mode=0o700)
         try:

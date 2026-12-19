@@ -1,0 +1,129 @@
+name: Build APT channel
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/application-ci.yml'
+      - '.github/workflows/apt-*.yml'
+      - 'packaging/ci/**'
+      - 'packaging/native/**'
+      - 'packaging/cloudflare/**'
+      - 'packaging/changelogs/**'
+      - 'tests/**/test_apt_*'
+      - 'tests/test_worker_*'
+      - 'tests/integration/test_server_*distribution.sh'
+      - 'server/src/web/updates.rs'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  plan:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.repository == 'TWTCloud/pxe-tools' && github.event_name == 'push' &&
+       github.ref == 'refs/heads/main' && github.ref_protected &&
+       github.run_attempt == 1 && vars.APT_TEST_CHANNEL == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      source: ${{ steps.plan.outputs.source }}
+      version: ${{ steps.plan.outputs.version }}
+      manifest: ${{ steps.plan.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan from the exact push that passed Application behavior
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--pr-base "$PR_BASE"); fi
+          python3 packaging/ci/apt_channel.py plan "$SOURCE" "$RUNNER_TEMP/plan.json" "${args[@]}"
+          {
+            printf 'source=%s\n' "$SOURCE"
+            printf 'version=%s\n' "$(jq -er .version "$RUNNER_TEMP/plan.json")"
+            printf 'manifest=%s\n' "$(jq -c . "$RUNNER_TEMP/plan.json")"
+          } >> "$GITHUB_OUTPUT"
+
+  packages:
+    needs: plan
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/apt-package-candidate.yml
+    with:
+      channel_source: ${{ needs.plan.outputs.source }}
+      channel_version: ${{ needs.plan.outputs.version }}
+
+  bundle:
+    needs: [plan, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.source }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: pxe-apt-*
+          path: ${{ runner.temp }}/channel-packages
+          merge-multiple: true
+      - name: Bind package checksums and metadata to their build
+        env:
+          PLAN: ${{ needs.plan.outputs.manifest }}
+        run: |
+          printf '%s\n' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          python3 packaging/ci/apt_channel.py manifest "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/channel-packages"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pxe-apt-channel-build
+          path: ${{ runner.temp }}/channel-packages/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 90 || 3 }}
+
+  dry-run:
+    if: github.event_name == 'pull_request'
+    needs: [plan, bundle]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.source }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pxe-apt-channel-build
+          path: ${{ runner.temp }}/channel-build
+      - name: Install local index tools
+        run: sudo apt-get update && sudo apt-get install -y apt-utils dpkg-dev gnupg
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26.15.0'
+      - name: Exercise APT channel staging on fictitious data
+        env:
+          PXE_APT_DRY_BUILD: ${{ runner.temp }}/channel-build
+          PXE_APT_DRY_ASSETS: ${{ runner.temp }}/dry-apt-assets
+        run: |
+          python3 tests/test_apt_channel.py -v
+          python3 tests/integration/test_apt_channel_snapshot.py -v
+      - name: Validate the unsigned Worker bundle locally
+        run: |
+          npm ci --prefix packaging/cloudflare
+          packaging/cloudflare/node_modules/.bin/wrangler versions upload --config packaging/cloudflare/wrangler.jsonc \
+            --assets "$RUNNER_TEMP/dry-apt-assets" --dry-run

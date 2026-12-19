@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-only
+"""Stage, archive and verify a Test publication without rebuilding packages."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tarfile
+import tempfile
+import time
+
+import apt_channel as channel
+
+
+TAG_FILE = Path('packaging/ci/snapshot-release-tag.txt')
+TEST_ARCHIVE = re.compile(
+    r'test-snapshot-(?P<run>[1-9][0-9]*)-(?P<attempt>[1-9][0-9]*)-'
+    r'(?P<previous>[0-9a-f]{64}|initial)-(?P<signed>[0-9a-f]{64})-'
+    r'(?P<operation>build-[1-9][0-9]*|renew)\.tar\.gz'
+)
+ARCHIVE_LIMIT = 1024**3
+MAX_FILES = 20_000
+NATIVE = Path('packaging/native')
+
+
+def snapshot_tag():
+    tag = TAG_FILE.read_text().strip()
+    if not re.fullmatch(r'apt-snapshots(?:-[a-z0-9]+)*', tag):
+        raise ValueError('invalid persistent snapshot release tag')
+    return tag
+
+
+def archive_assets():
+    release = channel.api(f'releases/tags/{snapshot_tag()}')
+    if (release.get('tag_name') != snapshot_tag() or release.get('draft') is not False
+            or not channel.integer(release.get('id'))):
+        raise ValueError('persistent APT snapshot release is unavailable')
+    pages = json.loads(channel.command('gh', 'api', '--paginate', '--slurp',
+                      f'repos/{channel.REPOSITORY}/releases/{release["id"]}/assets?per_page=100'))
+    assets = [asset for page in pages for asset in page]
+    return assets
+
+
+def live(suite):
+    if suite not in ('stable', 'test'):
+        raise ValueError('invalid APT suite')
+    return channel.fetch(f'dists/{suite}/InRelease', channel.METADATA_LIMIT)
+
+
+def signature_path(root, suite):
+    return root / f'dists/{suite}/InRelease'
+
+
+def validate_tree(root, suite, *, allow_expired=False):
+    if suite not in ('stable', 'test'):
+        raise ValueError('invalid APT suite')
+    validator = runpy.run_path(str(NATIVE / 'prepare-static-apt.py'))['validate']
+    validator(root, channel.KEYRING, channel.PRIMARY, channel.SIGNING,
+              suite=suite, allow_expired=allow_expired)
+
+
+def unpack_snapshot(archive, destination):
+    with tarfile.open(archive, 'r:gz') as bundle:
+        members, names, size = [], set(), 0
+        for member in bundle:
+            path = Path(member.name)
+            if (path.is_absolute() or '..' in path.parts or path.parts[:1] != ('snapshot',)
+                    or not (member.isdir() or member.isfile()) or path in names
+                    or member.size < 0):
+                raise ValueError('unsafe APT snapshot archive')
+            names.add(path)
+            members.append(member)
+            size += member.size
+            if len(members) > MAX_FILES or size > ARCHIVE_LIMIT:
+                raise ValueError('APT snapshot archive exceeds the staging budget')
+        destination.mkdir()
+        bundle.extractall(destination, members=members, filter='data')
+    return destination / 'snapshot'
+
+
+def download_snapshot(asset, destination):
+    if (not channel.integer(asset.get('id')) or asset.get('state') != 'uploaded'
+            or not channel.integer(asset.get('size')) or asset['size'] > ARCHIVE_LIMIT
+            or not channel.matches('sha256:' + channel.DIGEST, asset.get('digest'))):
+        raise ValueError('invalid GitHub snapshot archive metadata')
+    with tempfile.TemporaryDirectory(prefix='pxe-test-archive-') as temporary:
+        archive = Path(temporary) / 'snapshot.tar.gz'
+        with archive.open('xb') as output:
+            subprocess.run(['gh', 'api', '-H', 'Accept: application/octet-stream',
+                            f'repos/{channel.REPOSITORY}/releases/assets/{asset["id"]}'],
+                           stdout=output, check=True, timeout=300)
+        if (archive.stat().st_size != asset['size']
+                or f'sha256:{channel.file_hash(archive)}' != asset['digest']):
+            raise ValueError('snapshot archive differs from its stored digest')
+        return unpack_snapshot(archive, destination)
+
+
+def test_archives():
+    return sorted((entry for entry in archive_assets() if TEST_ARCHIVE.fullmatch(entry['name'])),
+                  key=lambda entry: entry['id'], reverse=True)
+
+
+def recover_test(destination, operation=None):
+    archives = test_archives()
+    served = live('test')
+    if not archives:
+        if served is not None:
+            raise ValueError('public Test exists without its persistent snapshot')
+        return None, False
+    latest = archives[0]
+    snapshot = download_snapshot(latest, destination)
+    validate_tree(snapshot, 'test', allow_expired=True)
+    receipt = TEST_ARCHIVE.fullmatch(latest['name'])
+    signed = signature_path(snapshot, 'test').read_bytes()
+    if hashlib.sha256(signed).hexdigest() != receipt['signed']:
+        raise ValueError('archived Test signature differs from its receipt')
+    if signed == served:
+        return snapshot, False
+    previous = 'initial' if served is None else hashlib.sha256(served).hexdigest()
+    if operation is not None and receipt['operation'] == operation and receipt['previous'] == previous:
+        # Resume the same signed candidate. Never reconstruct from an older
+        # archive or make a different publication over an uncertain deployment.
+        validate_tree(snapshot, 'test')
+        return snapshot, True
+    raise ValueError('most recent Test snapshot does not match public InRelease')
+
+
+def stable_snapshot(destination):
+    recovery = runpy.run_path(str(Path(__file__).with_name('worker-snapshot.py')))
+    recovery['recover'](destination, False, key='new', read_only=True)
+    return destination / 'snapshot'
+
+
+def test_plan(work, protected_tip, run_id, source):
+    operation = f'build-{run_id}' if run_id is not None else 'renew'
+    stable = stable_snapshot(work / 'stable')
+    previous, pending = recover_test(work / 'previous-test', operation)
+    if pending:
+        return 'resume', stable, previous
+    if run_id is None and previous is None:
+        return 'noop', stable, None
+    snapshot = work / 'next-test'
+    args = ['python3', str(NATIVE / 'apt-test-snapshot.py'), str(snapshot)]
+    if previous is not None:
+        args += ['--previous', str(previous)]
+    if run_id is not None:
+        packages = work / 'build'
+        manifest = channel.download_build(run_id, packages, protected_tip, expected_source=source)
+        if previous is not None:
+            existing = json.loads((previous / 'test/provenance.json').read_text())
+            for entry in existing:
+                channel.validate_manifest(entry)
+                if entry['version'] == manifest['version']:
+                    if entry != manifest:
+                        raise ValueError('Test version already has different provenance')
+                    return 'noop', stable, previous
+            if len(existing) == 8 and manifest['sequence'] < min(entry['sequence'] for entry in existing):
+                return 'noop', stable, previous
+        args += ['--manifest', str(packages / 'manifest.json'), '--packages', str(packages)]
+        if manifest['numbered']:
+            notes = work / 'changelogs'
+            notes.mkdir()
+            for name, data in channel.release_notes(source, manifest['version']).items():
+                (notes / name).write_bytes(data)
+            args += ['--changelogs', str(notes)]
+    subprocess.run(args, check=True)
+    return 'sign', stable, snapshot
+
+
+def stage_assets(stable, test, output):
+    args = ['python3', str(NATIVE / 'prepare-static-apt.py'), str(stable), str(output),
+            '--keyring', str(channel.KEYRING), '--primary-fingerprint', channel.PRIMARY,
+            '--signing-fingerprint', channel.SIGNING]
+    if test is not None:
+        args += ['--test-snapshot', str(test)]
+    subprocess.run(args, check=True)
+
+
+def archive_test(snapshot, previous, operation):
+    if not re.fullmatch(r'build-[1-9][0-9]*|renew', operation):
+        raise ValueError('invalid Test operation')
+    served = live('test')
+    if served != (signature_path(previous, 'test').read_bytes() if previous is not None else None):
+        raise ValueError('Test changed between recovery and archive')
+    predecessor = 'initial' if served is None else hashlib.sha256(served).hexdigest()
+    run, attempt = (int(os.environ[name]) for name in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'))
+    signed = channel.file_hash(signature_path(snapshot, 'test'))
+    name = f'test-snapshot-{run}-{attempt}-{predecessor}-{signed}-{operation}.tar.gz'
+    if not TEST_ARCHIVE.fullmatch(name) or len(archive_assets()) >= 950:
+        raise ValueError('invalid or exhausted snapshot archive destination')
+    validate_tree(snapshot, 'test')
+    with tempfile.TemporaryDirectory(prefix='pxe-test-persist-') as temporary:
+        archive = Path(temporary) / name
+        with tarfile.open(archive, 'w:gz') as bundle:
+            bundle.add(snapshot, 'snapshot')
+        if archive.stat().st_size > ARCHIVE_LIMIT:
+            raise ValueError('compressed Test snapshot exceeds its budget')
+        subprocess.run(['gh', 'release', 'upload', snapshot_tag(), str(archive),
+                        '--repo', channel.REPOSITORY], check=True)
+
+
+def confirm_live(stable, test, *, attempts=12, delay=10):
+    expected_stable = signature_path(stable, 'stable').read_bytes()
+    expected_test = None if test is None else signature_path(test, 'test').read_bytes()
+    for attempt in range(attempts):
+        try:
+            if live('stable') == expected_stable and live('test') == expected_test:
+                return
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    raise ValueError('both expected public APT suites were not visible before the deadline')
+
+
+def prune_test(snapshot):
+    if live('test') != signature_path(snapshot, 'test').read_bytes():
+        raise ValueError('Test must be public before retiring older Test archives')
+    archives = test_archives()
+    signed = channel.file_hash(signature_path(snapshot, 'test'))
+    if not archives or TEST_ARCHIVE.fullmatch(archives[0]['name'])['signed'] != signed:
+        raise ValueError('the latest Test archive must be public before retiring older archives')
+    for asset in archives[3:]:
+        if not channel.integer(asset.get('id')):
+            raise ValueError('invalid archived Test asset ID')
+        subprocess.run(['gh', 'api', '--method', 'DELETE',
+                        f'repos/{channel.REPOSITORY}/releases/assets/{asset["id"]}'], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='operation', required=True)
+    recover = commands.add_parser('recover-test')
+    recover.add_argument('destination', type=Path)
+    plan = commands.add_parser('plan-test')
+    plan.add_argument('work', type=Path)
+    plan.add_argument('protected_tip')
+    plan.add_argument('--run-id', type=int)
+    plan.add_argument('--source')
+    stage = commands.add_parser('stage')
+    stage.add_argument('stable', type=Path)
+    stage.add_argument('output', type=Path)
+    stage.add_argument('--test', type=Path)
+    archive = commands.add_parser('archive-test')
+    archive.add_argument('test', type=Path)
+    archive.add_argument('intent')
+    archive.add_argument('--previous', type=Path)
+    check = commands.add_parser('check-stable')
+    check.add_argument('stable', type=Path)
+    confirm = commands.add_parser('confirm')
+    confirm.add_argument('stable', type=Path)
+    confirm.add_argument('--test', type=Path)
+    confirm.add_argument('--prune-test', action='store_true')
+    args = parser.parse_args()
+    if args.operation == 'recover-test':
+        recover_test(args.destination)
+    elif args.operation == 'plan-test':
+        if (args.run_id is None) != (args.source is None):
+            parser.error('the build run and its exact source are required together')
+        status, stable, test = test_plan(args.work, args.protected_tip, args.run_id, args.source)
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+            output.write(f'status={status}\nstable={stable}\ntest={test or ""}\n')
+    elif args.operation == 'stage':
+        stage_assets(args.stable, args.test, args.output)
+    elif args.operation == 'archive-test':
+        archive_test(args.test, args.previous, args.intent)
+    elif args.operation == 'check-stable':
+        if live('stable') != signature_path(args.stable, 'stable').read_bytes():
+            raise ValueError('Stable changed after recovery')
+    else:
+        confirm_live(args.stable, args.test)
+        if args.prune_test:
+            prune_test(args.test)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error))
