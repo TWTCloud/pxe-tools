@@ -120,6 +120,24 @@ pub fn prior_install_actions(db: &Connection, machine: i64) -> rusqlite::Result<
     )
 }
 
+pub(crate) fn boot_action_available(
+    db: &Connection,
+    machine: i64,
+    action: i64,
+) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM actions a JOIN machines m ON m.id=a.machine_id
+         WHERE a.id=?2 AND m.id=?1 AND m.status='configured' AND m.rescue_mode=0
+         AND a.type IN ('install_only','reinstall') AND a.status IN ('pending','running')
+         AND CASE WHEN json_valid(m.install_config_json)
+             THEN json_extract(m.install_config_json,'$._pending_action_id')=a.id ELSE 0 END
+         AND NOT EXISTS(SELECT 1 FROM boot_sessions b WHERE b.action_id=a.id AND b.selected_menu='install')
+         AND NOT EXISTS(SELECT 1 FROM installations i WHERE i.action_id=a.id))",
+        params![machine, action],
+        |row| row.get(0),
+    )
+}
+
 pub fn installation_closed(
     db: &Connection,
     machine: i64,
