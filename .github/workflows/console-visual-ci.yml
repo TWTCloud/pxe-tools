@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: LGPL-3.0-only
+name: Console visual comparison
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - 'server/src/web/**'
+      - 'server/src/web.rs'
+      - 'server/src/checkpoints.json'
+      - 'app/db/schema.sqlite.sql'
+      - 'app/public/favicon.svg'
+      - 'app/public/fonts/mona-sans-latin-wght-normal.woff2'
+      - 'app/public/img/distros/**'
+      - 'tools/ui-audit/**'
+      - '.github/workflows/console-visual-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: console-visual-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Console visual comparison (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the base
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Check out the head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - name: Build both versions with a shared dependency directory
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/visual-target
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          mkdir "$RUNNER_TEMP/visual-binaries"
+          for side in base head; do
+            cargo +1.96.0 build --locked --manifest-path "$side/server/Cargo.toml"
+            cp "$CARGO_TARGET_DIR/debug/pxe-tools-server" "$RUNNER_TEMP/visual-binaries/$side"
+          done
+          cc -O2 -Wall -Wextra -Werror -fPIC -shared head/tools/ui-audit/fixed-clock.c \
+            -o "$RUNNER_TEMP/visual-binaries/ui-audit-clock.so" -ldl
+      - name: Build the pinned browser environment
+        run: docker build --tag pxe-ui-audit:local head/tools/ui-audit
+      - name: Capture the base and head with the same fixture
+        run: |
+          mkdir "$RUNNER_TEMP/console-captures"
+          for pair in base:before head:after; do
+            docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges \
+              --shm-size=1g --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/head,dst=/source,readonly" \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/${pair%:*},dst=/fixture-source,readonly" \
+              --mount "type=bind,src=$RUNNER_TEMP/visual-binaries,dst=/binaries,readonly" \
+              --mount "type=bind,src=$RUNNER_TEMP/console-captures,dst=/captures" \
+              --workdir /source pxe-ui-audit:local \
+              python tools/ui-audit/capture.py --binary "/binaries/${pair%:*}" --output "/captures/${pair#*:}" \
+                --fixture-repo /fixture-source --clock-library /binaries/ui-audit-clock.so --include-linux-apt
+          done
+      - name: Compare exact captures and enforce the declared scope
+        run: |
+          python3 head/tools/ui-audit/compare.py "$RUNNER_TEMP/console-captures" \
+            --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --pr-event "$GITHUB_EVENT_PATH"
+      - name: Upload the images and per-page report
+        id: captures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: console-captures-${{ github.event.pull_request.head.sha }}-r${{ github.run_attempt }}
+          path: ${{ runner.temp }}/console-captures
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 30
+      - name: Link the artifact from the run summary
+        if: ${{ !cancelled() && steps.captures.outputs.artifact-url != '' }}
+        env:
+          ARTIFACT_URL: ${{ steps.captures.outputs.artifact-url }}
+        run: |
+          printf '[Captures avant/après et rapport](%s)\n\nBase `%s`, tête `%s`.\n' \
+            "$ARTIFACT_URL" "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
