@@ -57,6 +57,24 @@ class MenuSafety(unittest.TestCase):
         return subprocess.run(['/bin/sh', str(SCRIPTS/'render-per-mac-pxelinux.sh')],
                               env=self.env, capture_output=True, text=True)
 
+    def test_two_targets_do_not_offer_install_to_the_unarmed_machine(self):
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.executescript('''
+                CREATE TABLE actions(id INTEGER PRIMARY KEY, machine_id INTEGER, type TEXT, status TEXT);
+                INSERT INTO actions VALUES(1,2,'install_only','pending');
+                UPDATE machines SET mac='02:00:00:00:00:0a', local_boot_source='pxe' WHERE id=1;
+                UPDATE machines SET mac='02:00:00:00:00:0b', status='configured', rescue_mode=0,
+                    install_config_json='{"_pending_action_id":1}' WHERE id=2;
+            ''')
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        menu = self.tftp/'pxelinux.cfg'
+        unarmed = (menu/'01-02-00-00-00-00-0a').read_text()
+        armed = (menu/'01-02-00-00-00-00-0b').read_text()
+        self.assertNotIn('LABEL install', unarmed)
+        self.assertNotIn('LABEL reinstall', unarmed)
+        self.assertNotEqual(unarmed, armed)
+
     def test_real_renderer_preserves_target_and_existing_menus_on_bad_data(self):
         menu = self.tftp/'pxelinux.cfg'; menu.mkdir()
         with closing(sqlite3.connect(self.database)) as db, db:
