@@ -186,7 +186,7 @@ def check_catalog_selection(database, tls, auth, form_headers):
     status, _, page = request(catalogue, tls=tls, headers=auth)
     assert status == 200 and 'Télécharger la sélection'.encode() in page
     assert b'role="tablist" aria-label="Distributions"' in page
-    for distro in ('debian', 'ubuntu', 'centos', 'fedora', 'almalinux', 'rocky'):
+    for distro in ('debian', 'ubuntu', 'proxmox', 'centos', 'fedora', 'almalinux', 'rocky'):
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
         assert f'<section id="catalog-panel-{distro}"'.encode() in page
         assert f'<table class="catalog-versions" data-catalog-versions="{distro}" aria-labelledby="catalog-heading-{distro}">'.encode() in page
@@ -198,8 +198,6 @@ def check_catalog_selection(database, tls, auth, form_headers):
     assert 'Fedora Server 45 · Intel / AMD 64 bits'.encode() in page
     for distro, actions in {
         'windows': (b'href="/settings/images/media?kind=windows-iso"', b'href="/settings/images"'),
-        'proxmox': (b'<form method="post" action="/settings/images/proxmox"',
-                    b'href="https://download.proxmox.com/iso/"'),
         'rhel9': (b'href="/settings/images/rhel"', b'href="/settings/images/media?kind=rhel9"'),
     }.items():
         assert f'role="tab" id="catalog-tab-{distro}" aria-controls="catalog-panel-{distro}"'.encode() in page
@@ -223,7 +221,9 @@ def check_catalog_selection(database, tls, auth, form_headers):
                    headers=form_headers)[0] == 422
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT COUNT(*) FROM os_images WHERE version_full='13.99'").fetchone() == (0,)
-    assert request(catalogue, tls=tls, form=selection, headers=form_headers)[:2] == (303, '/settings/images')
+    assert request(catalogue, tls=tls, form=selection, headers=form_headers)[:2] == (
+        303, '/settings/images?view=transfers',
+    )
     with sqlite3.connect(database) as db:
         assert db.execute("""SELECT distro,version_full,arch FROM os_images WHERE status='pending'
                              AND version_full IN ('13.99','45') ORDER BY distro,arch""").fetchall() == choices
@@ -595,7 +595,17 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
     print('Ubuntu Autoinstall and RPM Kickstart console actions, private seeds and first-boot callbacks verified.')
 
 
-def check_proxmox_catalogue(binary, root, database, env):
+def proxmox_panel(tls, auth):
+    status, _, page = request('/settings/images/add', tls=tls, headers=auth)
+    assert status == 200
+    return page.split(b'<section id="catalog-panel-proxmox"', 1)[1].split(b'</section>', 1)[0]
+
+
+def check_proxmox_catalogue(binary, root, database, tls, auth, env):
+    never_refreshed = proxmox_panel(tls, auth)
+    assert '« Actualiser le catalogue »'.encode() in never_refreshed
+    assert b'data-catalog-entry=' not in never_refreshed
+
     fixture = root/'proxmox-catalogue'
     fixture.mkdir()
     for tool in ('curl', 'gpgv'):
@@ -627,18 +637,25 @@ def check_proxmox_catalogue(binary, root, database, env):
         return data, json.loads(data)
 
     available = [('a', 'proxmox-ve_9.2-1-arm64.iso'), ('c', 'proxmox-ve_9.3-1.iso'),
-                 ('d', 'proxmox-ve_9.3-1-arm64.iso'), ('9', 'proxmox-ve_9.1-1.iso')]
+                 ('d', 'proxmox-ve_9.3-1-arm64.iso'), ('9', 'proxmox-ve_9.1-1.iso'),
+                 ('8', 'proxmox-ve_8.4-1.iso')]
     other = [('b', 'proxmox-backup-server_4.2-1.iso')]
     _, first = refresh(available + other + [('e', 'proxmox-ve_9.10-1.iso')])
-    assert [image['version'] for image in first['images']] == ['9.10-1', '9.3-1', '9.3-1', '9.2-1'], first
+    assert [image['version'] for image in first['images']] == [
+        '9.10-1', '9.3-1', '9.3-1', '9.2-1', '9.1-1', '8.4-1',
+    ], first
     _, untrusted = refresh(other, valid=False)
     assert untrusted['unavailable'] and untrusted['images'] == first['images']
     _, ambiguous = refresh(available + [('f', 'proxmox-ve_9.3-1.iso')])
     assert ambiguous['unavailable'] and ambiguous['images'] == first['images']
     _, empty = refresh(other)
     assert empty['checked'] and not empty['unavailable'] and empty['images'] == []
-    data, refreshed = refresh(available + other)
-    assert [image['version'] for image in refreshed['images']] == ['9.3-1', '9.3-1', '9.2-1']
+    _, refreshed = refresh(available + other)
+    assert [image['version'] for image in refreshed['images']] == [
+        '9.3-1', '9.3-1', '9.2-1', '9.1-1', '8.4-1',
+    ]
+    data, offline = refresh(other, valid=False)
+    assert offline['unavailable'] and offline['images'] == refreshed['images']
     with sqlite3.connect(database) as db:
         db.execute("INSERT INTO settings(key,value) VALUES('proxmox_iso_catalog',?)", (data,))
     print('Proxmox signed catalogue refresh, numeric sorting, removal and cache preservation verified with fixtures.')
@@ -650,13 +667,32 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     media = public/'netboot/proxmox/9.2-1/amd64'
     (media/'.managed-answer').write_text(json.dumps({'authority': address, 'pin': pin}))
     endpoint = '/settings/images/proxmox'
-    page = request('/settings/images/add', tls=tls, headers=auth)[2]
-    page = page.split(b'<section id="catalog-panel-proxmox"', 1)[1].split(b'</section>', 1)[0]
-    assert endpoint.encode() in page
-    options = page.split(b'<select name="image" required>', 1)[1].split(b'</select>', 1)[0]
-    assert options.index(b'value="9.3-1/amd64"') < options.index(b'value="9.2-1/arm64"')
-    assert b'value="9.2-1/amd64"' not in options and b'9.10-1' not in options
-    for unavailable in ('9.1-1/amd64', '9.10-1/amd64', '9.2-1/amd64'):
+    catalogue = '/settings/images/add'
+    panel = proxmox_panel(tls, auth)
+    assert b'data-catalog-versions="proxmox"' in panel
+    assert b'<select name="image"' not in panel and b'9.10-1' not in panel
+    assert 'La source Proxmox VE est indisponible'.encode() in panel
+    assert b'8 Gio' in panel and b'6 Gio' in panel
+    assert b'href="https://download.proxmox.com/iso/"' in panel
+    for series in (b'9', b'8'):
+        assert b'<th scope="rowgroup" colspan="3">Proxmox VE ' + series in panel
+    assert (panel.index(b'class="catalog-version">9.3-1') < panel.index(b'class="catalog-version">9.2-1')
+            < panel.index(b'class="catalog-version">8.4-1'))
+    assert 'Dernière version'.encode() in panel
+    assert b'data-catalog-entry="proxmox:8.4-1/amd64" data-catalog-state="unsupported"' in panel
+    assert b'value="proxmox:8.4-1/amd64"' not in panel
+    assert b'value="proxmox:9.2-1/amd64"' not in panel
+
+    def cell(arch):
+        body = proxmox_panel(tls, auth)
+        return body.split(f'data-catalog-entry="proxmox:9.3-1/{arch}"'.encode(), 1)[1].split(b'</td>', 1)[0]
+
+    for arch, name in (('amd64', 'Intel / AMD 64 bits'), ('arm64', 'ARM 64 bits')):
+        choice = cell(arch)
+        assert f'type="checkbox" form="catalog-selection" name="image" value="proxmox:9.3-1/{arch}"'.encode() in choice
+        assert f'aria-label="Proxmox VE 9.3-1 · {name}"'.encode() in choice
+
+    for unavailable in ('8.4-1/amd64', '9.1-1/amd64', '9.10-1/amd64', '9.2-1/amd64'):
         assert request(endpoint, tls=tls, form={'image': unavailable}, headers=headers)[0] == 409
     assert request(endpoint, tls=tls, form=[('image','9.3-1/amd64'), ('image','9.2-1/arm64')],
                    headers=headers)[0] == 422
@@ -670,16 +706,43 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
                          ('media_import_request_'+job.rsplit('/', 1)[1],)).fetchone()
         queued = json.loads(row[0])
         assert queued['source'] == 'arm64' and queued['profile'] == f'{address}:{pin}'
-        assert queued['proxmox_version'] == '9.2-1'
+        assert queued['proxmox_version'] == '9.2-1' and queued['sha256'] == 'a' * 64
 
-    status, location, _ = request(endpoint, tls=tls, form={'image':'9.3-1/amd64'}, headers=headers)
-    assert status == 303 and location.startswith('/jobs/')
-    job = location.rsplit('/',1)[1]
     with sqlite3.connect(database) as db:
-        saved, = db.execute('SELECT value FROM settings WHERE key=?', ('media_import_request_'+job,)).fetchone()
-    queued = json.loads(saved)
-    assert queued['source'] == 'amd64' and queued['proxmox_version'] == '9.3-1'
-    assert queued['sha256'] == 'c' * 64
+        debian = db.execute(
+            "INSERT INTO catalog_entries(distro,version_full,arch) VALUES ('debian','13.98','amd64')",
+        ).lastrowid
+    selection = [('image', str(debian)), ('image', 'proxmox:9.3-1/amd64'),
+                 ('image', 'proxmox:9.3-1/arm64')]
+
+    def queued_proxmox(db):
+        requests = ((key.removeprefix('media_import_request_'), json.loads(value))
+                    for key, value in db.execute(
+                        "SELECT key,value FROM settings WHERE key GLOB 'media_import_request_*'",
+                    ))
+        return {entry['source']: (job, entry) for job, entry in requests
+                if entry['kind'] == 'proxmox' and entry.get('proxmox_version') == '9.3-1'}
+
+    assert request(catalogue, tls=tls, form=[*selection, ('image', 'proxmox:9.10-1/amd64')],
+                   headers=headers)[0] == 409
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT id FROM os_images WHERE version_full='13.98'").fetchone() is None
+        assert queued_proxmox(db) == {}
+    assert request(catalogue, tls=tls, form=selection, headers=headers)[:2] == (
+        303, '/settings/images?view=transfers',
+    )
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT status FROM os_images WHERE version_full='13.98'").fetchone() == ('pending',)
+        queued = queued_proxmox(db)
+        assert queued.keys() == {'amd64', 'arm64'}
+        for arch, digest in (('amd64', 'c'), ('arm64', 'd')):
+            job, entry = queued[arch]
+            assert db.execute("SELECT status FROM init_jobs WHERE id=?", (job,)).fetchone() == ('pending',)
+            assert entry['sha256'] == digest * 64 and entry['profile'] == f'{address}:{pin}'
+    assert b'data-catalog-state="pending"' in cell('amd64')
+    assert b'data-catalog-state="pending"' in cell('arm64')
+    job = queued['amd64'][0]
+    location = f'/jobs/{job}'
     fixture = root/'proxmox-scripts'
     fixture.mkdir()
     shutil.copyfile(ROOT/'tests/integration/fixtures/proxmox_media_worker.py', fixture/'prepare-pxe-media.py')
@@ -702,6 +765,12 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     assert json.loads((prepared/'.managed-answer').read_text()) == {
         'authority': address, 'pin': pin, 'source_sha256': 'c' * 64,
     }
+    assert b'data-catalog-state="downloaded"' in cell('amd64')
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE init_jobs SET status='failed' WHERE id=?", (queued['arm64'][0],))
+    failed = cell('arm64')
+    assert b'data-catalog-state="failed"' in failed
+    assert b'value="proxmox:9.3-1/arm64"' in failed
     with sqlite3.connect(database) as db:
         mac = '02:00:00:00:73:01'
         inventory = {'boot_mac': mac, 'discovery_ip': WINDOWS_CLIENT,
@@ -1867,7 +1936,7 @@ def main(binary):
                 check_windows_model(database, tls, auth, form_headers)
                 check_windows_iso_models(public, database, tls, auth, form_headers)
                 check_linux(tls, auth, form_headers, root)
-                check_proxmox_catalogue(binary, root, database, env)
+                check_proxmox_catalogue(binary, root, database, tls, auth, env)
                 check_catalog_selection(database, tls, auth, form_headers)
                 rhel_sha = check_media(binary, root, public, database, tls, auth, form_headers, env)
                 check_automatic_linux(database, tls, auth, form_headers, rhel_sha)

@@ -6,7 +6,7 @@ La [CI visuelle](../../.github/workflows/console-visual-ci.yml) compile la base 
 
 ## Matrice
 
-Le banc produit **470 images par SHA**. Chaque état est capturé à **1440 × 900** et à **390 × 844**, en **clair** et **sombre**, avec une densité de 1 et une locale `fr-FR`. Les états de navigation mobile sont propres à 390 px. Pour les dialogues et menus ouverts, l’image montre la fenêtre visible. L’index `index-captures.json` donne l’identifiant stable, la route, le titre et les dimensions mesurées pour chaque image. Les plages ci-dessous reprennent les préfixes des fichiers générés par [`capture.py`](capture.py).
+Le banc produit **494 images par SHA**. Chaque état est capturé à **1440 × 900** et à **390 × 844**, en **clair** et **sombre**, avec une densité de 1 et une locale `fr-FR`. Les états de navigation mobile sont propres à 390 px. Pour les dialogues et menus ouverts, l’image montre la fenêtre visible. L’index `index-captures.json` donne l’identifiant stable, la route, le titre et les dimensions mesurées pour chaque image. Les plages ci-dessous reprennent les préfixes des fichiers générés par [`capture.py`](capture.py).
 
 | Captures | Pages et états |
 | --- | --- |
@@ -24,6 +24,7 @@ Le banc produit **470 images par SHA**. Chaque état est capturé à **1440 × 9
 | `80`–`83`, `95`–`98` | Confirmations de réinitialisation, notifications, recherche rapide, navigation mobile et apparence du compte. Ajout de compte et de droits OIDC fictifs, création de jeton et écran Linux des mises à jour APT. |
 | `84`–`89` | Ajout refusé, nouvel appareil et premier relevé simulé. Saisie et refus d’installation ou d’effacement, programmation et suivi simulés. |
 | `90`–`93` | Fiche avec installation en cours et historique détaillé des opérations d’installation, d’effacement et de diagnostic. |
+| `99` | Onglets RHEL 9, Windows et Proxmox VE du catalogue. Proxmox VE est capturé avant sa première actualisation, avec la source indisponible sans cache, avec un catalogue actualisé et avec le dernier catalogue vérifié lorsque la source est indisponible. Les médias et les préparations Proxmox VE sont simulés à la fin de chaque série. |
 
 ## Environnement de référence
 

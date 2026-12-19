@@ -1911,6 +1911,13 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
   border-start-start-radius: 0;
   border-start-end-radius: 0;
 }
+.catalog-source {
+  border-inline: 1px solid var(--line);
+  border-block-end: 1px solid var(--line);
+  padding: var(--space-2) var(--space-3);
+}
+.catalog-source p { margin: 0; }
+.catalog-source [data-catalog-source-status]:not(:empty) { margin-block-start: var(--space-1); }
 .catalog-table :is(th, td) { vertical-align: middle; }
 .catalog-table tbody th { background: transparent; }
 .catalog-table tbody:not(:last-child) tr:last-child td { border-bottom: 1px solid var(--line); }
@@ -1939,7 +1946,6 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .catalog-choice > input[type="checkbox"] { margin: 0; }
 .catalog-choice:hover { color: var(--ink); }
 .catalog-choice:has(input:checked) { color: var(--accent-ink); }
-.catalog-cell-note { display: block; font-size: .82rem; }
 .deploy-media-notice[hidden], [data-deploy-replace][hidden] { display: none; }
 .deploy-media-notice {
   display: grid;
@@ -1984,16 +1990,12 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .catalog-media-body h3 { margin: 0 0 var(--space-2); }
 .catalog-media-body > p { max-width: 66ch; }
 .catalog-media-body > .form-actions { margin-block-start: var(--space-4); }
-.catalog-media-form { align-items: end; }
-.catalog-media-form > .field { margin: 0; }
 @media (max-width: 560px) {
   .catalog-table :is(th, td) { padding-inline: var(--space-2); }
   .catalog-versions .record-meta, .catalog-version { font-size: .8rem; }
   .catalog-tab { gap: var(--space-1); padding-inline: var(--space-2); }
   .catalog-tab .distro-icon { width: 1.125rem; height: 1.125rem; }
   .catalog-submit button { width: 100%; }
-  .catalog-media-form > .field { flex-basis: 100%; }
-  .catalog-media-form > :is(button, .button) { flex: 1 1 auto; }
 }
 .image-card { min-width: 0; padding: var(--space-3) var(--space-4); }
 .image-card > header {

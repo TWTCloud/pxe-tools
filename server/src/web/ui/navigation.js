@@ -1291,7 +1291,7 @@ document.addEventListener('click', event => {
 
 (() => {
   const catalog = document.getElementById('catalogue');
-  const active = '[data-catalog-state="pending"], [data-catalog-state="downloading"], [data-catalog-state="deleting"]';
+  const active = '[data-catalog-state="pending"], [data-catalog-state="downloading"], [data-catalog-state="preparing"], [data-catalog-state="deleting"]';
   if (!catalog?.querySelector(active)) return;
 
   async function poll() {
@@ -1502,6 +1502,11 @@ document.addEventListener('click', event => {
         input.checked = selection.has(label);
         if (label === focused) input.focus({ preventScroll: true });
       }
+    }
+    const source = catalog.querySelector('[data-catalog-source-status]');
+    const nextSource = page.querySelector('[data-catalog-source-status]');
+    if (source && nextSource && source.textContent !== nextSource.textContent) {
+      source.textContent = nextSource.textContent;
     }
     catalog.dispatchEvent(new Event('change'));
     return true;
