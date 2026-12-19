@@ -2,9 +2,8 @@
 
 Le comparatif de l’appliance historique et du moniteur via socket se reproduit
 depuis le [commit précédent la suppression des cibles historiques](https://github.com/TWTCloud/pxe-tools/tree/c315c02adbad696e93277216ac8d8bbb2e04b367).
-Les commandes qui ciblent `php-appliance` ou `rust-experimental` et le script
-`test_server_monitor_distribution.sh` utilisent ce checkout de référence.
-
+Les cibles historiques et leur test de distribution sont documentés dans
+[le banc de ce commit](https://github.com/TWTCloud/pxe-tools/blob/c315c02adbad696e93277216ac8d8bbb2e04b367/tests/benchmarks/rust-monitor/README.md).
 
 Le binaire expérimental dans [server/](../../../server/) s'exécute avec nginx
 et une base SQLite jetable. Il écoute sur un socket Unix privé. Le nginx
@@ -51,32 +50,9 @@ fichier de configuration ou SQLite est indisponible, nginx confie cette
 lecture à PHP. Un refus réseau reste un refus. Une réponse de Rust
 contient l'en-tête `X-PXE-Monitor-Backend: rust`.
 
-Depuis Debian 13, construire le paquet de test ou l'image expérimentale.
-
-```sh
-cargo build --locked --release --manifest-path server/Cargo.toml
-strip server/target/release/pxe-tools-server
-python3 packaging/native/build-local-package.py /tmp/pxe-tools-server-test.deb \
-  --architecture "$(dpkg --print-architecture)" \
-  --rust-binary server/target/release/pxe-tools-server
-docker build --target rust-experimental -f docker/pxe-tools/Dockerfile -t pxe-tools:rust-lab .
-```
-
-Le paquet de test lance le service expérimental avec le service HTTP de
-démarrage. Après une mise à niveau qui reprend un service HTTP déjà actif,
-`systemctl start pxe-tools-monitor.service` active le suivi Rust.
-Pour vérifier le retour à PHP, arrêter ce service ou, dans le conteneur,
-utiliser `/command/s6-svc -d /run/service/monitor`.
-
-L'interface d'administration, le preseed, les retours d'installation et
-les autres routes de ces variantes passent par PHP. Le parcours Rust
-complet utilise le banc dédié ci-dessous. Le script de distribution
-exerce les deux variantes sur un hôte Linux jetable, avec une ancienne
-base SQLite, une clé maître et une donnée chiffrée synthétiques.
-
-```sh
-bash tests/integration/test_server_monitor_distribution.sh "$(dpkg --print-architecture)"
-```
+Pour construire les variantes qui utilisent PHP et le monitor sur socket,
+reprendre les commandes du banc historique ci-dessus. Il vérifie le repli
+vers PHP et la reprise d’une ancienne base SQLite dans un environnement jetable.
 
 ## Essayer le parcours Debian guidé sans PHP-FPM
 
@@ -481,8 +457,7 @@ module Ansible ont conservé la clé maître, la base SQLite, le compte
 administrateur, les données chiffrées et les fichiers témoins. Le test
 vérifie le processus Rust et l’accès HTTPS après remplacement des services
 PHP et Nginx de PXE Tools. Le module Ansible conserve son identité et son
-runtime. [Socle](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45318129101/job/138189845916) ·
-[Module Ansible et proxy DHCP](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45318129101/job/138189846255)
+runtime.
 
 Pour une reprise Docker depuis la bêta 12, conserver les volumes de la
 configuration et des données, puis ajouter le volume privé monté dans
@@ -496,8 +471,6 @@ Les deux livrables amd64 sur `69fbe8a` vérifient aussi que l’arrêt du
 PXE ferme l’écoute sur l’interface de test et garde la console HTTPS
 sur la boucle locale. Un client distinct installe ensuite Debian sur un
 second banc et remet le retour de premier démarrage `os_first_boot`.
-[APT](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45317928052/job/138189193598) ·
-[Docker](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45317928052/job/138189194848)
 
 ### Installateurs Ubuntu Server et RHEL
 
@@ -601,22 +574,18 @@ lancent un invité AArch64 avec AAVMF sur le runner GitHub ARM64. Sur
 `14b5188`, les deux ont vérifié Secure Boot dans l’inventaire et au premier
 démarrage du disque. Le serveur a accepté `os_first_boot` avec PHP-FPM
 arrêté. Le test sur un appareil physique reste à mener.
-[APT ARM64](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45306043139/job/138150020539) ·
-[Docker ARM64](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45306043139/job/138150020332) ·
+
 [GRUB signé ARM64 de Debian](https://packages.debian.org/trixie/arm64/grub-efi-arm64-signed/filelist)
 
 Sur `b64f5cd`, APT a confirmé le résultat. Le client Docker a atteint
 l’installateur signé et le garde-fou disque, puis a affiché un échec de
 l’installation de GRUB. Le banc ARM64 recueille désormais les messages de
 l’installateur liés au chargeur dans le segment isolé.
-[APT](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45306396700/job/138151182095) ·
-[Échec Docker](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45306396700/job/138151181785) ·
+
 [Journal distant dans l’installateur Debian](https://www.debian.org/releases/trixie/arm64/ch05s03.en.html)
 
 Sur `4634f8d`, la matrice ARM64 a repassé les deux parcours Secure Boot,
 jusqu’à l’écran de connexion et au checkpoint accepté sans PHP-FPM.
-[APT ARM64](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45315004920/job/138179622076) ·
-[Docker ARM64](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45315004920/job/138179621919)
 
 Le banc Windows utilise Windows 11 Enterprise Evaluation amd64. L’instance de
 test doit disposer d’un firmware UEFI, de Secure Boot actif, d’un TPM
@@ -788,13 +757,11 @@ vérifié les médias réels obtenus auprès de Microsoft. Sur `7e6071e`, le
 client iPXE signé a atteint le script Rust et demandé les quatre fichiers.
 Rust a répondu en HTTP 200, dont une réponse de 502 104 147 octets pour le
 WIM. Le banc KVM s’est arrêté sans preuve série WinPE.
-[Journal Windows KVM](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45316153541/job/138183384980)
 
 Sur `a1a0f5f`, QEMU TCG exécute le WinPE personnalisé après amorçage
 PXE. La sonde atteint l’écriture de sa preuve après les contrôles du
 firmware, du TPM et du disque vierge. Elle échoue parce que WinPE ne
 voit pas COM1, avant l’application de l’image Windows au disque.
-[Journal Windows TCG](https://github.com/williamboglietti/pxe-tools-server-lab-20261123/actions/runs/45320450489/job/138197444715)
 
 ### Contrôles des deux distributions
 
