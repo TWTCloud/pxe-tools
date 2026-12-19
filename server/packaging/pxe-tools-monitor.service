@@ -1,5 +1,5 @@
 [Unit]
-Description=PXE Tools experimental Rust monitoring
+Description=PXE Tools monitor
 After=pxe-tools-init.service
 PartOf=pxe-tools-pxe-http.service
 
@@ -12,3 +12,6 @@ ExecStart=/usr/lib/pxe-tools/pxe-tools-server --monitor-only /etc/pxe-tools/db.c
 Restart=on-failure
 RestartSec=2s
 NoNewPrivileges=true
+
+[Install]
+WantedBy=pxe-tools-pxe-http.service
