@@ -1,0 +1,18 @@
+pxe-tools (0.1.0~beta71) stable; urgency=medium
+
+  * Renommer le serveur en pxe-tools-server et basculer automatiquement le
+    service de surveillance lors de la mise à niveau, sans couper les appels
+    existants.
+  * Sur les machines qui démarrent en BIOS, ne proposer l’installation que
+    pour une action programmée, consommer la sélection une seule fois et
+    démarrer sur le disque lorsqu’aucune action n’est prévue.
+  * Demander un accord avant de remplacer dans Git un modèle modifié depuis
+    la dernière synchronisation.
+  * Unifier l’en-tête, les états, le tableau, l’état vide et les dates de
+    l’inventaire avec des composants communs.
+  * Corriger plusieurs écrans de la console : adresses sur une ligne,
+    messages d’erreur en français, aide de la recherche rapide, identifiant
+    conservé après un échec de connexion et cases plus lisibles en thème
+    sombre.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 19 Dec 2026 22:03:02 +0100
