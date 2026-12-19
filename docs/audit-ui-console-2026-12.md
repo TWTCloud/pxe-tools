@@ -5,12 +5,12 @@ Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).
 
 ## 0. Suivi des constats
 
-État au 17/12/2026. Chaque constat ouvert a une issue dans ce dépôt qui reprend son texte.
+État initial au 17/12/2026, complété lors de la vérification des corrections de faible effort.
 
 | Constat | Statut |
 | --- | --- |
 | UI-03, UI-05 | Traités par la PR #299 (brouillon au 17/12/2026) |
-| UI-04 | Confirmations traitées par la PR #299 ; bandeau de retour après la commande non traité |
+| UI-04 | Confirmations dans la PR #299 et bandeau après la commande dans la PR #327. Arrêt, redémarrage et récupération vérifiés pour la PR #350 |
 | UI-01 | Issue #304 |
 | UI-02 | Issue #302 |
 | UI-06 | Issue #303 |
@@ -23,7 +23,19 @@ Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).
 | UI-15 | Issue #308 |
 | UI-17 | Issue #312 |
 | UI-19 | Issue #306 |
-| UI-12, UI-14, UI-16, UI-18, UI-20 à UI-31 | Pas encore planifiés (voir §6 et §7) |
+| UI-12 | Adresses IP et MAC sur une ligne (PR #350) |
+| UI-14 | Minimum du mot de passe annoncé sous le champ (PR #350) |
+| UI-16 | Aide sous le mode d’effacement (PR #350) |
+| UI-18 | Réponses introuvable, serveur occupé et méthode non autorisée traduites (PR #350) |
+| UI-20 à UI-23 | Pas encore planifiés (voir §6 et §7) |
+| UI-24 | Confirmation de l’effacement de l’inventaire par `REINITIALISER` (PR #350) |
+| UI-25 | La recherche rapide indique comment chercher dans l’inventaire (PR #350) |
+| UI-26 | Identifiant conservé après un échec de connexion (PR #350) |
+| UI-27 | Apostrophes typographiques dans les étapes du suivi (PR #350) |
+| UI-28 | Bouton ⋯ centré, liens d’en-tête d’au moins 24 px et compteur agrandi (PR #350) |
+| UI-29 | Cases à cocher et boutons radio non sélectionnés lisibles en thème sombre (PR #350) |
+| UI-30 | Message d’attente explicite et barre visible pendant l’actualisation (PR #350) |
+| UI-31 | Pas encore planifié (voir §3) |
 
 ## 1. Périmètre et méthode
 
