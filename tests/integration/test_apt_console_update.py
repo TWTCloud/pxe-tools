@@ -6,6 +6,7 @@ import base64
 from hashlib import sha256
 from http.client import HTTPSConnection
 import json
+import os
 from pathlib import Path
 import runpy
 import sqlite3
@@ -507,6 +508,7 @@ probe()
 
 
 if __name__ == '__main__':
+    os.umask(0o022)
     if sys.argv[2:] == ['--welcome']:
         welcome_install(sys.argv[1])
     else:

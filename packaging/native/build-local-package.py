@@ -150,7 +150,7 @@ prune_runtime() {
 '''
 PRERM = '''#!/bin/sh
 set -eu
-@@PXE_MONITOR_MAINTENANCE@@
+''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     systemctl stop pxe-tools.target pxe-tools-admin.target
     for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service "$monitor" "$legacy_monitor" pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
@@ -160,7 +160,7 @@ fi
 '''
 POSTINST = '''#!/bin/sh
 set -eu
-@@PXE_MONITOR_MAINTENANCE@@
+''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = configure ]; then
     # An interrupted removal must be resolved before nginx or services change.
     python3 /usr/lib/pxe-tools/native/upgrade-lifecycle.py check-removal
@@ -222,7 +222,7 @@ fi
 '''
 POSTRM = '''#!/bin/sh
 set -eu
-@@PXE_MONITOR_MAINTENANCE@@
+''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = remove ] || [ "$1" = purge ]; then
     if command -v systemctl >/dev/null 2>&1; then
         disable_monitor "$legacy_monitor"
@@ -359,8 +359,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         if rust_guided:
             postinst = replace_exact(postinst, '    python3 /usr/lib/pxe-tools/native/reconcile-stock.py --configure\n', '')
         for name, text in [('preinst',preinst),('postinst',postinst),('prerm',PRERM),('postrm',POSTRM)]:
-            text = (text.replace('@@PXE_UPGRADE_LIFECYCLE@@', lifecycle).replace('@@PXE_PACKAGE_VERSION@@', version)
-                    .replace('@@PXE_MONITOR_MAINTENANCE@@', MONITOR_MAINTENANCE))
+            text = text.replace('@@PXE_UPGRADE_LIFECYCLE@@', lifecycle).replace('@@PXE_PACKAGE_VERSION@@', version)
             p=control/name; p.write_text(text.replace('pxe-tools-local-test', package_name)); p.chmod(0o755)
         app = root/'usr/lib/pxe-tools/app'
         runtime = root/'opt/pxe-tools'
