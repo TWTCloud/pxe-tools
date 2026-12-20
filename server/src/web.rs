@@ -604,6 +604,61 @@ async fn dispatch(
             return setup::redirect(StatusCode::SEE_OTHER, console_port::ROUTE);
         }
     }
+    let setup_network = peer.is_loopback()
+        || (local.is_private() && matches!(peer, IpAddr::V4(address) if address.is_private()));
+    let pxe_active = site.pxe_ip.is_some();
+    let setup_allowed = setup_network && !pxe_active;
+    let setup_on_console = setup_allowed && listener.port() == https_port;
+    let setup_route = matches!(
+        path,
+        "/init"
+            | "/init/welcome"
+            | "/init/code"
+            | "/init/db"
+            | "/init/admin"
+            | setup::RESET_STATUS
+            | startup_updates::STATUS
+            | startup_updates::RETRY
+            | startup_updates::INSTALL
+    );
+    let onboarding_route = onboarding::is_route(path);
+    let setup_entry = matches!(path, "/admin/" | "/login");
+    if secure
+        && readable
+        && setup_on_console
+        && (setup_entry
+            || (!setup_route && !onboarding_route && setup_navigation(path, &parts.headers)))
+    {
+        if let Some(reply) = site
+            .setup
+            .landing(&site.database, StatusCode::FOUND)
+            .await
+            .filter(|reply| setup_entry || reply.status().is_redirection())
+        {
+            return reply;
+        }
+    }
+    if readable && (path == "/" || (!secure && http_console_path(path))) {
+        let target = if path == "/" {
+            "/admin/"
+        } else {
+            parts
+                .uri
+                .path_and_query()
+                .map_or(path, |value| value.as_str())
+        };
+        let location = if secure {
+            target.to_owned()
+        } else {
+            let origin = console_https_origin(&parts.headers, local, https_port, site);
+            format!("{origin}{target}")
+        };
+        return Response::builder()
+            .status(StatusCode::FOUND)
+            .header(LOCATION, location)
+            .body(bytes(""))
+            .expect("valid redirect");
+    }
     if path == console_port::ROUTE {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
@@ -693,58 +748,10 @@ async fn dispatch(
         );
         return reply;
     }
-    if path == "/" && readable {
-        let location = if secure {
-            "/admin/".to_owned()
-        } else {
-            let requested_host = single(&parts.headers, HOST.as_str())
-                .filter(|value| !value.contains('@'))
-                .and_then(|value| value.parse::<Authority>().ok());
-            let issued_host = site.tls.issued_host();
-            let public_host = issued_host.as_deref().or(site.public_host.as_deref());
-            let host = site
-                .is_pxe_address(local)
-                .then_some(())
-                .and(public_host)
-                .or_else(|| {
-                    requested_host.as_ref().map(Authority::host).filter(|name| {
-                        (local.is_loopback() && name.eq_ignore_ascii_case("localhost"))
-                            || public_host.is_some_and(|host| host.eq_ignore_ascii_case(name))
-                            || (!name.trim_end_matches('.').eq_ignore_ascii_case("localhost")
-                                && known_dns_name(site, name))
-                    })
-                })
-                .map_or_else(|| local.to_string(), str::to_owned);
-            let port = if https_port == 443 {
-                String::new()
-            } else {
-                format!(":{https_port}")
-            };
-            format!("https://{host}{port}/admin/")
-        };
-        return Response::builder()
-            .status(StatusCode::FOUND)
-            .header(LOCATION, location)
-            .body(bytes(""))
-            .expect("valid redirect");
-    }
     if path.starts_with(proxmox::PREFIX) {
         return proxmox::serve(site, path, &parts.method, body, peer, local, secure).await;
     }
-    let setup_network = peer.is_loopback()
-        || (local.is_private() && matches!(peer, IpAddr::V4(address) if address.is_private()));
-    let pxe_active = site.pxe_ip.is_some();
-    let setup_allowed = setup_network && !pxe_active;
-    let setup_on_console = setup_allowed && listener.port() == https_port;
-    if secure && readable && setup_on_console && matches!(path, "/admin/" | "/login") {
-        if let Some(reply) = site.setup.landing(&site.database, StatusCode::FOUND).await {
-            return reply;
-        }
-    }
-    if matches!(
-        path,
-        "/init" | "/init/welcome" | "/init/code" | "/init/db" | "/init/admin" | setup::RESET_STATUS | startup_updates::STATUS | startup_updates::RETRY | startup_updates::INSTALL
-    ) {
+    if setup_route {
         // The old listener can still be active while the reset worker stops PXE.
         let reset_view = readable && matches!(path, "/init" | setup::RESET_STATUS);
         if !secure || !setup_network || (pxe_active && !reset_view) {
@@ -1189,7 +1196,6 @@ async fn dispatch(
             )
             .await;
     }
-    let onboarding_route = onboarding::is_route(path);
     if secure && readable && setup_allowed && onboarding_route {
         if let Some(reply) = site
             .setup
@@ -1611,17 +1617,7 @@ async fn dispatch(
             return reply;
         }
     }
-    let dynamic = matches!(
-        path,
-        crate::PRESEED
-            | crate::LEGACY_PRESEED
-            | crate::GRUB_CONFIG
-            | crate::LEGACY_GRUB_CONFIG
-            | crate::BIOS_CONFIG
-            | "/wipe.sh"
-    ) || path.starts_with("/api/")
-        || path.starts_with("/pxe/postboot/");
-    if !dynamic {
+    if !pxe_dynamic_path(path) {
         return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
     }
 
@@ -1712,6 +1708,75 @@ async fn dispatch(
         );
     }
     reply.body(bytes(body)).expect("valid application response")
+}
+
+fn setup_navigation(path: &str, headers: &HeaderMap) -> bool {
+    (single(headers, "sec-fetch-mode") == Some("navigate") || sessions::accepts_html(headers))
+        && path != "/healthz"
+        && !pxe_dynamic_path(path)
+        && ![
+            "/console-assets/",
+            acme::PREFIX,
+            linux_boot::PREFIX,
+            crate::media::RHEL_PREFIX,
+            proxmox::PREFIX,
+        ]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+        && !assets::is_boot_path(path)
+}
+
+fn pxe_dynamic_path(path: &str) -> bool {
+    matches!(
+        path,
+        crate::PRESEED
+            | crate::LEGACY_PRESEED
+            | crate::GRUB_CONFIG
+            | crate::LEGACY_GRUB_CONFIG
+            | crate::BIOS_CONFIG
+            | "/wipe.sh"
+    ) || path.starts_with("/api/")
+        || path.starts_with("/pxe/postboot/")
+}
+
+fn http_console_path(path: &str) -> bool {
+    matches!(path, "/login" | "/logout")
+        || path.starts_with(oidc::LOGIN_PREFIX)
+        || ["/admin", "/init", "/settings", "/machines"]
+            .iter()
+            .filter_map(|prefix| path.strip_prefix(prefix))
+            .any(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+}
+
+fn console_https_origin(
+    headers: &HeaderMap,
+    local: Ipv4Addr,
+    https_port: u16,
+    site: &Site,
+) -> String {
+    let requested_host = single(headers, HOST.as_str())
+        .filter(|value| !value.contains('@'))
+        .and_then(|value| value.parse::<Authority>().ok());
+    let issued_host = site.tls.issued_host();
+    let public_host = issued_host.as_deref().or(site.public_host.as_deref());
+    let host = site
+        .is_pxe_address(local)
+        .then_some(())
+        .and(public_host)
+        .or_else(|| {
+            requested_host.as_ref().map(Authority::host).filter(|name| {
+                (local.is_loopback() && name.eq_ignore_ascii_case("localhost"))
+                    || public_host.is_some_and(|host| host.eq_ignore_ascii_case(name))
+                    || (!name.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+                        && known_dns_name(site, name))
+            })
+        })
+        .map_or_else(|| local.to_string(), str::to_owned);
+    if https_port == 443 {
+        format!("https://{host}")
+    } else {
+        format!("https://{host}:{https_port}")
+    }
 }
 
 async fn read_form(headers: &HeaderMap, body: Incoming, max: usize) -> Result<Bytes, Reply> {

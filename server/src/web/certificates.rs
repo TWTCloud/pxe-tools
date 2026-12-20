@@ -137,6 +137,32 @@ pub(super) struct Certificates {
 }
 
 impl Certificates {
+    #[cfg(test)]
+    pub(super) fn for_routing_test(directory: PathBuf) -> Self {
+        let resolver = tokio_rustls::rustls::server::ResolvesServerCertUsingSni::new();
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(resolver));
+        let default = Endpoint {
+            acceptor: TlsAcceptor::from(Arc::new(config)),
+            pin: String::new(),
+            dns_names: Vec::new(),
+        };
+        Self {
+            directory,
+            active: RwLock::new(Active {
+                endpoint: default.clone(),
+                external: false,
+                renewal: None,
+            }),
+            default,
+            public_host: None,
+            acme_from_env: false,
+            acme_progress: RwLock::new(AcmeProgress::default()),
+            acme: watch::Sender::new(None),
+        }
+    }
+
     pub(super) fn new(default: Endpoint, public_host: Option<String>) -> Result<Self, ErrorBox> {
         let directory = env::var_os("PXE_TLS_IMPORT_DIR")
             .map(PathBuf::from)

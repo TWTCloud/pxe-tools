@@ -25,6 +25,33 @@ pub(super) struct Assets {
     root: PathBuf,
 }
 
+fn script_mime(name: &str) -> Option<&'static str> {
+    match name {
+        "discovery-preseed.cfg" | "disktest-preseed.cfg" | "wipe-preseed.cfg" | "boot.ipxe" => {
+            Some("text/plain; charset=utf-8")
+        }
+        "discover.sh" | "disktest.sh" => Some("text/x-shellscript"),
+        _ => None,
+    }
+}
+
+pub(super) fn is_boot_path(path: &str) -> bool {
+    // Assets::serve recognizes percent-encoded names as well as literal ones.
+    let Some(path) = path.strip_prefix('/') else {
+        return false;
+    };
+    let mut segments = path.split('/');
+    let first = segments.next().unwrap_or_default();
+    match percent_decode_str(first).decode_utf8().as_deref() {
+        Ok("netboot" | "static-bin") => true,
+        Ok("pxe") => segments
+            .next()
+            .is_some_and(|part| percent_decode_str(part).decode_utf8().as_deref() == Ok("windows")),
+        Ok(name) => segments.next().is_none() && (name == "MOK.der" || script_mime(name).is_some()),
+        Err(_) => false,
+    }
+}
+
 impl Assets {
     pub(super) fn new(root: PathBuf) -> Result<Self, ErrorBox> {
         if !root.is_absolute() || !root.is_dir() {
@@ -187,22 +214,15 @@ impl Assets {
                     "application/octet-stream",
                 )
             }
-            [name @ ("discovery-preseed.cfg"
-            | "disktest-preseed.cfg"
-            | "wipe-preseed.cfg"
-            | "boot.ipxe")] => (
-                script_root(),
-                PathBuf::from(name),
-                "text/plain; charset=utf-8",
-            ),
-            [name @ ("discover.sh" | "disktest.sh")] => {
-                (script_root(), PathBuf::from(name), "text/x-shellscript")
-            }
             ["MOK.der"] => (
                 self.root.clone(),
                 PathBuf::from("MOK.der"),
                 "application/octet-stream",
             ),
+            [name] => {
+                let mime = script_mime(name)?;
+                (script_root(), PathBuf::from(name), mime)
+            }
             _ => return None,
         };
         self.serve_file(&base, &path, mime, headers, head).await

@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::Reply;
+use super::{
+    acme, admin, assets, certificates, connection, console_port, linux_boot, setup, Reply, Site,
+};
 use futures_util::FutureExt;
 use http_body_util::BodyExt;
 use rusqlite::Connection;
-use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::OnceLock};
+use std::{
+    fs::{self, OpenOptions},
+    net::{Ipv4Addr, SocketAddrV4},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, Semaphore},
+};
 
 const SCHEMA: &str = include_str!("../../../app/db/schema.sqlite.sql");
 
@@ -89,10 +101,10 @@ pub(super) struct WindowsMedia {
 impl WindowsMedia {
     pub(super) fn new(editions: &[(u32, &str, &str)]) -> Self {
         let digest = "6".repeat(64);
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("pxe-tools-windows-{}", crate::random_hex::<16>().unwrap()));
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "pxe-tools-windows-{}",
+            crate::random_hex::<16>().unwrap()
+        ));
         let folder = root.join("media/windows").join(&digest);
         std::fs::create_dir_all(&folder).unwrap();
         for name in ["wimboot", "boot.wim", "install.wim"] {
@@ -120,5 +132,307 @@ impl WindowsMedia {
 impl Drop for WindowsMedia {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const HTTP_PORT: u16 = 8080;
+const HTTPS_PORT: u16 = 8443;
+const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
+
+struct RoutingFixture(PathBuf);
+
+impl RoutingFixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "pxe-tools-routing-{}",
+            crate::random_hex::<16>().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+
+    fn site(&self, pxe_ip: Option<Ipv4Addr>) -> Arc<Site> {
+        let (errors, _) = mpsc::unbounded_channel();
+        Arc::new(Site {
+            database: self.0.join("database.json"),
+            assets: assets::Assets::new(self.0.clone()).unwrap(),
+            catalog: Arc::new(serde_json::from_str(include_str!("../checkpoints.json")).unwrap()),
+            pxe_ip,
+            boot_networks: None,
+            local_names: Vec::new(),
+            console_port: console_port::ConsolePort::new(HTTP_PORT, HTTPS_PORT, errors),
+            http_port: HTTP_PORT,
+            winpe_client: None,
+            rhel_repositories: linux_boot::RhelRepositories::default(),
+            public_host: Some("example.test".into()),
+            requests: Semaphore::new(8),
+            connections: Arc::new(Semaphore::new(64)),
+            admin: admin::Console::new(),
+            setup: setup::Wizard::new(),
+            tls: Arc::new(certificates::Certificates::for_routing_test(self.0.clone())),
+            acme_challenge: Arc::new(acme::ChallengeResponse::default()),
+        })
+    }
+
+    fn finish_setup(config: &Path) -> DatabaseFile {
+        let db = DatabaseFile::new(
+            "INSERT INTO settings (key, value) VALUES ('wizard_completed', '1');",
+        );
+        fs::write(
+            config,
+            serde_json::json!({"driver": "sqlite", "path": db.0}).to_string(),
+        )
+        .unwrap();
+        db
+    }
+}
+
+impl Drop for RoutingFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct RoutingReply {
+    status: u16,
+    location: Option<String>,
+    body: String,
+}
+
+async fn request_route(
+    site: &Arc<Site>,
+    secure: bool,
+    (local, peer): (Ipv4Addr, Ipv4Addr),
+    method: &str,
+    path: &str,
+    headers: &str,
+) -> RoutingReply {
+    let port = if secure { HTTPS_PORT } else { HTTP_PORT };
+    // The listener has already performed TLS negotiation when it calls connection().
+    let (mut client, stream) = tokio::io::duplex(8192);
+    let server = tokio::spawn(connection(
+        stream,
+        SocketAddrV4::new(peer, 50000).into(),
+        SocketAddrV4::new(local, port),
+        secure,
+        Arc::clone(site),
+    ));
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: example.test:{port}\r\nConnection: close\r\n{headers}\r\n"
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).await.unwrap();
+    server.await.unwrap();
+    let (header, body) = response.split_once("\r\n\r\n").unwrap();
+    let mut lines = header.lines();
+    let status = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let location = lines.find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("location")
+            .then(|| value.trim().to_owned())
+    });
+    RoutingReply {
+        status,
+        location,
+        body: body.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn console_navigation_matrix() {
+    let fixture = RoutingFixture::new();
+    let site = fixture.site(None);
+    let home = (302, Some("/admin/"));
+    let welcome = (302, Some("/init/welcome"));
+    let missing = (404, None);
+    let unauthorized = (401, None);
+    let ok = (200, None);
+    // Each HTTPS group contains the response without and with browser navigation headers.
+    // Each HTTP response is independent of the setup stage and navigation headers.
+    let cases = [
+        (
+            "/",
+            [home, welcome],
+            [home; 2],
+            (302, Some("https://example.test:8443/admin/")),
+        ),
+        (
+            "/admin/",
+            [welcome; 2],
+            [unauthorized, (302, Some("/login?next=%2Fadmin%2F"))],
+            (302, Some("https://example.test:8443/admin/")),
+        ),
+        (
+            "/admin/inventaire",
+            [unauthorized, welcome],
+            [
+                unauthorized,
+                (302, Some("/login?next=%2Fadmin%2Finventaire")),
+            ],
+            (302, Some("https://example.test:8443/admin/inventaire")),
+        ),
+        (
+            "/admin/devices",
+            [(302, Some("/admin/inventaire")), welcome],
+            [(302, Some("/admin/inventaire")); 2],
+            (302, Some("https://example.test:8443/admin/devices")),
+        ),
+        (
+            "/login",
+            [welcome; 2],
+            [ok; 2],
+            (302, Some("https://example.test:8443/login")),
+        ),
+        ("/nimporte-quoi", [missing, welcome], [missing; 2], missing),
+        ("/healthz", [ok; 2], [ok; 2], ok),
+        (
+            "/api/v1/devices",
+            [unauthorized; 2],
+            [unauthorized; 2],
+            missing,
+        ),
+    ];
+    let missing_paths = [
+        "/api/nimporte-quoi",
+        "/boot.ipxe",
+        "/netboot/debian/amd64/linux",
+        "/%6eetboot/debian/amd64/linux",
+        "/pxe/windows/boot.ipxe",
+        "/pxe/linux/amd64/boot.ipxe",
+        "/pxe/linux/auto/nimporte-quoi",
+        "/pxe/rhel9/nimporte-quoi",
+        "/pxe/proxmox/nimporte-quoi",
+        "/pxe/preseed.cfg",
+        "/pxe/postboot/nimporte-quoi",
+        "/static-bin/dmidecode",
+        "/wipe.sh",
+        "/console-assets/nimporte-quoi",
+        "/.well-known/acme-challenge/nimporte-quoi",
+    ];
+    let cases = cases.into_iter().chain(
+        missing_paths
+            .into_iter()
+            .map(|path| (path, [missing; 2], [missing; 2], missing)),
+    );
+
+    for configured in [false, true] {
+        let _completed_database = configured.then(|| RoutingFixture::finish_setup(&site.database));
+        for secure in [false, true] {
+            for method in ["GET", "HEAD"] {
+                for (browser, headers) in [
+                    (false, ""),
+                    (true, "Sec-Fetch-Mode: navigate\r\n"),
+                    (true, "Accept: text/html,application/xhtml+xml;q=0.9\r\n"),
+                ] {
+                    for (path, pending_https, configured_https, http) in cases.clone() {
+                        let reply = request_route(
+                            &site,
+                            secure,
+                            (LOOPBACK, LOOPBACK),
+                            method,
+                            path,
+                            headers,
+                        )
+                        .await;
+                        let expected = if !secure {
+                            http
+                        } else {
+                            let https = if configured {
+                                configured_https
+                            } else {
+                                pending_https
+                            };
+                            https[usize::from(browser)]
+                        };
+                        let context = format!("{method} {path} HTTPS={secure}, configuré={configured}, en-têtes={headers:?}");
+                        assert_eq!(
+                            (reply.status, reply.location.as_deref()),
+                            expected,
+                            "{context}"
+                        );
+                        if method == "HEAD" {
+                            assert!(reply.body.is_empty(), "{context}");
+                        } else if path == "/healthz" {
+                            assert_eq!(reply.body, "ok\n", "{context}");
+                        } else if expected == unauthorized && !path.starts_with("/api/") {
+                            assert_eq!(reply.body, "Authentication required\n", "{context}");
+                        } else if expected == missing
+                            && (path == "/nimporte-quoi" || path == "/boot.ipxe")
+                        {
+                            assert_eq!(reply.body, "Page introuvable\n", "{context}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn console_http_upgrade_keeps_path_and_query() {
+    let fixture = RoutingFixture::new();
+    let site = fixture.site(None);
+    let paths = [
+        "/logout",
+        "/init",
+        "/init/welcome",
+        "/settings/network",
+        "/machines/42?redirect=%2F",
+        "/login?next=%2Fadmin%2F",
+    ];
+    for configured in [false, true] {
+        let _completed_database = configured.then(|| RoutingFixture::finish_setup(&site.database));
+        for path in paths {
+            let location = format!("https://example.test:8443{path}");
+            let reply = request_route(&site, false, (LOOPBACK, LOOPBACK), "GET", path, "").await;
+            assert_eq!(
+                (reply.status, reply.location.as_deref()),
+                (302, Some(location.as_str())),
+                "{path}, configuré={configured}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn unavailable_setup_preserves_unknown_pages() {
+    let fixture = RoutingFixture::new();
+    let site = fixture.site(None);
+    fs::write(&site.database, "invalid database configuration").unwrap();
+    let headers = "Accept: text/html\r\n";
+    for (path, status) in [("/nimporte-quoi", 404), ("/admin/", 503), ("/login", 503)] {
+        let reply = request_route(&site, true, (LOOPBACK, LOOPBACK), "GET", path, headers).await;
+        assert_eq!((reply.status, reply.location), (status, None), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn console_navigation_respects_setup_network() {
+    let fixture = RoutingFixture::new();
+    let site = fixture.site(None);
+    let private = (Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2));
+    let public = (Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(192, 0, 2, 2));
+    let headers = "Sec-Fetch-Mode: navigate\r\n";
+    let allowed = request_route(&site, true, private, "GET", "/nimporte-quoi", headers).await;
+    assert_eq!(
+        (allowed.status, allowed.location.as_deref()),
+        (302, Some("/init/welcome"))
+    );
+    for path in ["/nimporte-quoi", "/init/welcome"] {
+        let denied = request_route(&site, true, public, "GET", path, headers).await;
+        assert_eq!((denied.status, denied.location), (404, None), "{path}");
+    }
+    let active = fixture.site(Some(private.0));
+    for path in ["/nimporte-quoi", "/init/welcome"] {
+        let denied = request_route(&active, true, private, "GET", path, headers).await;
+        assert_eq!((denied.status, denied.location), (404, None), "{path}");
     }
 }
