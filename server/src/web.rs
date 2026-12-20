@@ -622,13 +622,19 @@ async fn dispatch(
             | startup_updates::INSTALL
     );
     let onboarding_route = onboarding::is_route(path);
+    let setup_entry = matches!(path, "/admin/" | "/login");
     if secure
         && readable
         && setup_on_console
-        && (matches!(path, "/admin/" | "/login")
+        && (setup_entry
             || (!setup_route && !onboarding_route && setup_navigation(path, &parts.headers)))
     {
-        if let Some(reply) = site.setup.landing(&site.database, StatusCode::FOUND).await {
+        if let Some(reply) = site
+            .setup
+            .landing(&site.database, StatusCode::FOUND)
+            .await
+            .filter(|reply| setup_entry || reply.status().is_redirection())
+        {
             return reply;
         }
     }

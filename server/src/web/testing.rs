@@ -403,6 +403,18 @@ async fn console_http_upgrade_keeps_path_and_query() {
 }
 
 #[tokio::test]
+async fn unavailable_setup_preserves_unknown_pages() {
+    let fixture = RoutingFixture::new();
+    let site = fixture.site(None);
+    fs::write(&site.database, "invalid database configuration").unwrap();
+    let headers = "Accept: text/html\r\n";
+    for (path, status) in [("/nimporte-quoi", 404), ("/admin/", 503), ("/login", 503)] {
+        let reply = request_route(&site, true, (LOOPBACK, LOOPBACK), "GET", path, headers).await;
+        assert_eq!((reply.status, reply.location), (status, None), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn console_navigation_respects_setup_network() {
     let fixture = RoutingFixture::new();
     let site = fixture.site(None);
