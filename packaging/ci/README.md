@@ -17,9 +17,10 @@
    dans Stable, crée le tag et met en avant la release GitHub avec les notes
    du socle et les trois fichiers.
 
-William active `APT_TEST_CHANNEL=true` avant la première fusion à publier
-dans Test. La variable est absente par défaut. Faire le premier passage et
-la première promotion avec William. La publication utilise le Worker et
+`APT_TEST_CHANNEL=true` est activée depuis le 20 décembre 2026 : chaque
+fusion sur `main` publie dans Test. Supprimer la variable suspend Test,
+tandis que Stable continue de se renouveler. Faire la première promotion avec
+William. La publication utilise le Worker et
 l’environnement `prod` déjà en place.
 
 ## Contrôles communs
