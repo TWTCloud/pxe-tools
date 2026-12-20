@@ -44,7 +44,7 @@ an explicit decision and a separate command.
    publishes them to Stable, and creates the tag and featured GitHub release
    with the core changelog.
 
-William enables `APT_TEST_CHANNEL=true` before the first merge to publish
-to Test. The first Test publication and the first promotion are done with
-William.
+`APT_TEST_CHANNEL=true` has been enabled since 20 December 2026: every merge
+on `main` publishes to Test. Removing the variable pauses Test while Stable
+keeps renewing. The first promotion is done with William.
 [Publication and recovery runbook](../packaging/ci/README.md#parcours-ordinaire)
