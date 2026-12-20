@@ -374,6 +374,19 @@ pub(super) fn user_navigation(headers: &HeaderMap) -> bool {
         && single(headers, "sec-fetch-user") == Some("?1")
 }
 
+pub(super) fn accepts_html(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|mime| {
+            mime.split(';')
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
+        })
+}
+
 pub(super) fn login_required(
     request: &hyper::http::request::Parts,
     expiry: Option<Expiry>,
@@ -403,17 +416,7 @@ pub(super) fn login_required(
     if readable
         && (navigation
             || (!headers.contains_key(AUTHORIZATION)
-                && (super::onboarding::is_route(request.uri.path())
-                    || headers
-                        .get_all(ACCEPT)
-                        .iter()
-                        .filter_map(|value| value.to_str().ok())
-                        .flat_map(|value| value.split(','))
-                        .any(|mime| {
-                            mime.split(';')
-                                .next()
-                                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
-                        }))))
+                && (super::onboarding::is_route(request.uri.path()) || accepts_html(headers))))
     {
         let next = local_next(
             request

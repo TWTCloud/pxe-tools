@@ -79,7 +79,7 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
     assert client.request('/login?next=%2Fadmin%2Finventaire')[:2] == (302, '/init/welcome')
     assert client.request('/login', form=stale_login)[:2] == (303, '/init/welcome')
     assert client.request('/login', form=stale_login, origin='https://outside.example')[0] == 403
-    assert client.request('/init/db', secure=False)[0] == 404
+    assert client.request('/init/db', secure=False)[:2] == (302, client.origin+'/init/db')
     for route in ('/pxe/preseed.cfg', '/pxe/grub.cfg', '/preseed.php', '/grub.php'):
         assert client.request(route, secure=False)[0] == 404
     assert client.request('/init/db')[:2] == (302, '/init/admin')
@@ -109,7 +109,7 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
         assert client.request('/login')[:2] == (302, '/init')
         assert client.request('/login', form=stale_login)[:2] == (303, '/init')
         assert b'data-reset-progress' in client.request('/init')[2]
-        assert client.request('/init/reset-status', secure=False)[0] == 404
+        assert client.request('/init/reset-status', secure=False)[:2] == (302, client.origin+'/init/reset-status')
         assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending'}
         assert create('reset-race')[0] == 409
         with closing(sqlite3.connect(database)) as db, db:
@@ -152,7 +152,7 @@ def verify_browser_login(client, database, authorization, *, first_run=False):
     assert result[:2] == (302, '/login?' + urlencode({'next': inventory_page})), result
     form = client.request(result[1], extra_headers=browser)
     assert form[0] == 200 and b'name="password"' in form[2]
-    assert client.request('/login', secure=False)[0] == 404
+    assert client.request('/login', secure=False)[:2] == (302, client.origin+'/login')
     assert client.request('/logout')[0] == 405
     notifications = '/admin/notifications'
     headers = {}
@@ -250,7 +250,7 @@ def verify_session_idle(client, database, authorization, directory):
     active, stored = sign_in()
     try:
         assert json.loads(stored.read_text())['idle_minutes'] == 1
-        assert client.request(endpoint, secure=False, extra_headers=active)[0] == 404
+        assert client.request(endpoint, secure=False, extra_headers=active)[:2] == (302, client.origin+endpoint)
         assert client.request(endpoint, authorization=authorization)[0] == 403
         age(stored, 35)
         stamp = stored.stat().st_mtime_ns
@@ -310,7 +310,7 @@ def verify_configuration(client, database, authorization, packaged, boot_fixture
         return client.request(path, authorization=authorization, **kwargs)
 
     assert client.request('/init/network')[:2] == (302, '/login?next=%2Finit%2Fnetwork')
-    assert client.request('/init/network', secure=False)[0] == 404
+    assert client.request('/init/network', secure=False)[:2] == (302, client.origin+'/init/network')
     assert request('/init/network')[0] == 200
     assert request('/init/done')[:2] == (302, '/init/network')
 
@@ -800,7 +800,7 @@ def verify_image_console(client, database, authorization, http_root):
         db.execute("INSERT INTO os_images(distro,version,arch,status) VALUES('legacy','<trixie>','amd64','downloaded')")
         db.execute("INSERT INTO init_jobs(job_type,status) VALUES('bootstrap:refresh_catalog','running')")
     assert client.request(endpoint)[0] == 401
-    assert client.request(endpoint, secure=False)[0] == 404
+    assert client.request(endpoint, secure=False)[:2] == (302, client.origin+endpoint)
     assert action('/refresh', form={}, origin='https://other.example')[0] == 403
     assert action('/refresh', form={})[:2] == (303, endpoint+'/add')
     with closing(sqlite3.connect(database)) as db, db:
@@ -1209,7 +1209,7 @@ def verify_appliance_settings(client, database, authorization):
         return client.request(path, authorization=authorization, **kwargs)
 
     assert client.request('/settings')[0] == 401
-    assert request('/settings', secure=False)[0] == 404
+    assert request('/settings', secure=False)[:2] == (302, client.origin+'/settings')
     assert request('/settings/https')[:2] == (302, '/admin/certificates')
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ui_device_term','ordinateur')")
@@ -1282,7 +1282,7 @@ def verify_device_settings(client, database, authorization):
     assert client.request('/machines/1/install', authorization=authorization)[:2] == (
         302, '/admin/inventaire/1/install',
     )
-    assert client.request('/machines', secure=False)[0] == 404
+    assert client.request('/machines', secure=False)[:2] == (302, client.origin+'/machines')
     assert client.request('/machines', form={'mac':'invalid'}, authorization=authorization)[0] == 422
     assert client.request('/admin/inventaire/new')[0]==401
     assert client.request('/admin/inventaire/new',authorization=authorization)[0]==200
@@ -1470,7 +1470,7 @@ def verify_hardware_context(client, database, authorization):
                             [json.dumps(inventory)]).lastrowid
     route = f'/admin/inventaire/{device}/hardware-context.json'
     assert client.request(route)[0] == 401
-    assert client.request(route,authorization=authorization,secure=False)[0] == 404
+    assert client.request(route, authorization=authorization, secure=False)[:2] == (302, client.origin+route)
     response = request(route)
     assert response[0] == 200
     fields = json.loads(response[2])
@@ -3078,7 +3078,7 @@ def verify_ansible_settings(client, database, authorization, key, vault, workdir
         return client.request(path, authorization=authorization, **kwargs)
 
     assert client.request('/settings/ansible')[0] == 401
-    assert request(secure=False)[0] == 404
+    assert request(secure=False)[:2] == (302, client.origin+'/settings/ansible')
     assert request('/settings/ansible/vault-unlock')[0] == 405
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("DELETE FROM settings WHERE key='ansible_runtime_status'")
