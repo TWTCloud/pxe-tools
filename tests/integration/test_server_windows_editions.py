@@ -1578,7 +1578,7 @@ def check_startup_update(binary, root, tls, env):
             status, _, page = request('/init/code', **secure)
             assert status == 200 and b'name="code"' in page and b'v0.1.0-beta57' not in page
             assert request(endpoint, host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
-            assert request(endpoint, host=LAN, source=LAN_CLIENT)[0] == 404
+            assert request(endpoint, host=LAN, source=LAN_CLIENT)[:2] == (302, f'https://{LAN}:{HTTPS}{endpoint}')
             assert request(endpoint, **secure, form={'action': 'install'})[0] == 405
             assert not config.exists()
         finally:
@@ -1624,7 +1624,7 @@ def check_lan(binary, root, tls, env):
                 assert request(path, **secure, headers=stale)[:2] == (302, '/init/welcome')
             assert request('/init/network', **secure, method='HEAD')[:2] == (302, '/init/welcome')
             assert request('/init/network', host=LAN, source=OUTSIDE_CLIENT, tls=tls)[0] == 404
-            assert request('/init/network', **private)[0] == 404
+            assert request('/init/network', **private)[:2] == (302, origin+'/init/network')
             assert request('/admin/inventaire', **secure)[0] == 401
 
             def wizard_page(path, phase, *, headers=None, form=None, expected=200):
@@ -1814,7 +1814,7 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     windows_media = request('/settings/images/media?kind=windows-iso&source=computer', **secure, headers=admin)[2]
     assert b'<input name="kind" type="hidden" value="windows-iso">' in windows_media
     assert b'type="file" accept=".iso"' in windows_media and b'DVD RHEL' not in windows_media
-    assert request(network, **private)[0] == 404
+    assert request(network, **private)[:2] == (302, f'https://{LAN}:{HTTPS}{network}')
     assert request(network, **secure)[0] == 401
     assert request('/init/network?from=settings', **secure, headers=admin)[:2] == (302, network)
     assert request('/admin/', **secure, headers=admin)[:2] == (302, '/overview')
