@@ -12,9 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      # Application candidate of PR #246 under test on the Hyper-V bench; see
-      # tests/integration/fixtures/rust-partman-debconf/README.md.
-      PXE_SOURCE: 870d61a28420bc2d6fa4067d22613a1d624f67ee
+      # Exact application candidate of PR #246 for the Hyper-V bench.
+      PXE_SOURCE: 596697931857752946bb9c0f9b5196f5c72f1349
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -26,7 +25,7 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD)" = "$PXE_SOURCE"
           rustup toolchain install 1.96.0 --profile minimal
-          # The pinned fixture predates the source rename. Read its own manifest.
+          # Read the manifest from the checked-out application candidate.
           manifest=$(git ls-files '*/Cargo.toml')
           test -f "$manifest"
           binary=$(cargo +1.96.0 metadata --locked --no-deps --format-version 1 --manifest-path "$manifest" |
