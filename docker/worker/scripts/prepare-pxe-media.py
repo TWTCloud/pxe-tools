@@ -113,14 +113,14 @@ def copy_bounded(source, destination, limit, report=None):
     return written
 
 
-def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_path=None, transfer=None):
+def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url=None, final_hosts=None, transfer=None):
     for _ in range(6):
         parsed = urlsplit(url)
         if (len(url) > 4096 or parsed.scheme != "https" or not parsed.hostname
                 or parsed.hostname not in hosts or not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname)
                 or parsed.username is not None or parsed.password is not None
                 or parsed.port not in (None, 443) or parsed.fragment or "\\" in url
-                or validate_path is not None and not validate_path(parsed.path)):
+                or validate_url is not None and not validate_url(parsed)):
             raise MediaError("L’hôte HTTPS de la source ou de sa redirection est refusé.")
         resource = parsed.path or "/"
         if parsed.query:
@@ -131,6 +131,9 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_pat
             if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
                 url = urljoin(url, response.getheader("Location"))
                 continue
+            # Redirectors may lead to the file but never serve it themselves.
+            if final_hosts is not None and parsed.hostname not in final_hosts:
+                raise MediaError("L’hôte HTTPS de la source ou de sa redirection est refusé.")
             if response.status != 200:
                 raise MediaError("La source HTTPS ne fournit pas le média demandé.")
             length = response.getheader("Content-Length")
@@ -407,8 +410,12 @@ def publish_winpe(archive, stage, cache, destination, bundle_sha):
     return f"Édition Windows {destination.name} prête dans la console."
 
 
-def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=None):
+def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=None, record_windows_iso=None):
     kind, sha, profile = request["kind"], request["sha256"], request["profile"]
+    # Microsoft publishes no digest for Evaluation Center ISOs: HTTPS to its hosts
+    # authenticates the source and the digest is computed after the download.
+    computed = (sha == "" and kind == "windows-iso" and request["remote"] is True
+                and windows_netboot.evaluation_center_link(request["source"]))
     if kind == "proxmox":
         media = directory(root, "media")
         with (media / ".import-lock").open("a+b") as lock:
@@ -417,7 +424,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
                 request, root, download, windows.fingerprint, directory, MediaError, progress, iso_storage,
             )
     if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
-            or not SHA256.fullmatch(sha)
+            or not (computed or SHA256.fullmatch(sha))
             or (not re.fullmatch(r"[a-z0-9-]{1,40}", profile) if kind == "winpe" else profile != "")):
         raise MediaError("Le type, l’identifiant ou l’empreinte du média est invalide.")
     offline_token = request.get("redhat_token")
@@ -447,19 +454,32 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
         rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" else None
         if rhel is not None and (rhel / ".pxe-media.json").is_file():
             return "DVD RHEL déjà préparé dans le cache PXE."
-        windows_stock = directory(root, "media/windows") / sha if kind == "windows-iso" else None
-        no_winpe = cache / f"iso-{sha}.no-winpe"
-        if windows_stock is not None:
+
+        def done(message):
+            return f"{message} · SHA-256 calculée par PXE Tools, non publiée par Microsoft : {sha}" if computed else message
+
+        def windows_iso_done(message):
+            if record_windows_iso is not None:
+                record_windows_iso(sha)
+            return done(message)
+
+        def prepared_windows_iso():
             if windows_netboot.ready(windows_stock, sha):
                 progress(98)
                 with windows_step("Chargeur réseau Windows", "impossible de récupérer ou de préparer les fichiers iPXE."):
                     windows_netboot.prepare_ipxe(
                         directory(root, "media/windows-loader"), stage, download, windows.fingerprint, MediaError,
                     )
-                return "Média Windows x64 déjà prêt · WinPE partagé et éditions détectées."
+                return windows_iso_done("Média Windows x64 déjà prêt · WinPE partagé et éditions détectées.")
             if no_winpe.is_file():
                 data = windows.extract(None, sha, cache)
-                return f"Image Windows déjà en cache · {data['install_image']} · SHA-256 {data['install_sha256']}"
+                return done(f"Image Windows déjà en cache · {data['install_image']} · SHA-256 {data['install_sha256']}")
+            return None
+
+        windows_stock = directory(root, "media/windows") / sha if kind == "windows-iso" and not computed else None
+        no_winpe = cache / f"iso-{sha}.no-winpe"
+        if windows_stock is not None and (message := prepared_windows_iso()) is not None:
+            return message
         name = {"windows-wim": "install.wim", "windows-esd": "install.esd"}.get(kind)
         if name and (cache / sha / name).is_file() and windows.fingerprint(cache / sha / name) == sha:
             return f"Image Windows déjà en cache · {name} · SHA-256 {sha}"
@@ -484,12 +504,13 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             hosts = {host.strip().lower() for host in os.environ.get("PXE_MEDIA_DOWNLOAD_HOSTS", "").split(",")}
             url = request["source"]
             official = kind == "windows-iso" and urlsplit(url).hostname in windows_netboot.MICROSOFT_ISO_HOSTS
-            if windows_stock is not None:
+            if kind == "windows-iso":
                 progress(15)
                 with windows_step("Téléchargement de l’ISO Windows", "connexion interrompue ; vérifiez le lien et réessayez."):
                     source = download(
                         url, download_stage / "download", windows_netboot.MICROSOFT_ISO_HOSTS if official else hosts,
-                        progress, validate_path=windows_netboot.microsoft_iso_path if official else None,
+                        progress, validate_url=windows_netboot.microsoft_iso_url if official else None,
+                        final_hosts=windows_netboot.MICROSOFT_FILE_HOSTS if official else None,
                         transfer=transfer,
                     )
             else:
@@ -498,7 +519,13 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             source = local_file(inbox, request["source"])
         if kind != "rhel9" and not uploaded:
             progress(85)
-        if not uploaded and windows.fingerprint(source) != sha:
+        if computed:
+            sha = windows.fingerprint(source)
+            windows_stock = directory(root, "media/windows") / sha
+            no_winpe = cache / f"iso-{sha}.no-winpe"
+            if (message := prepared_windows_iso()) is not None:
+                return message
+        elif not uploaded and windows.fingerprint(source) != sha:
             raise MediaError("L’empreinte SHA-256 ne correspond pas au média fourni.")
         if rhel is not None:
             if offline_token is not None:
@@ -528,9 +555,9 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
                     prepare_loader,
                 )
             if result is not None:
-                return result
+                return windows_iso_done(result)
             no_winpe.touch()
-            return f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']} · Aucun WinPE dans l’ISO."
+            return done(f"Image Windows préparée · {data['install_image']} · SHA-256 {data['install_sha256']} · Aucun WinPE dans l’ISO.")
         assert name is not None
         progress(90)
         with windows_step("Image d’installation Windows", "impossible d’enregistrer le fichier WIM ou ESD."):
@@ -550,6 +577,7 @@ if __name__ == "__main__":
             Path(iso_storage) if iso_storage else None,
             Path(uploads) if uploads else None,
             lambda received, total: print(f"transfer:{received}:{total or ''}", flush=True),
+            lambda digest: print(f"windows-iso:{digest}", flush=True),
         ))
     except MediaError as error:
         print(error)

@@ -27,9 +27,7 @@ LABEL discovery
   # firmware.cpio.gz volontairement omis : il pèse ~474 MB et sature les
   # machines à RAM faible (ex: Atom N570 956 MB → tmpfs full → segfault
   # initramfs). Discovery utilise juste l'ethernet (drivers in-tree kernel)
-  # pour POST /api/discovery puis poweroff. Le firmware non-free reste chargé
-  # pour les menuentry Installation auto/manuelle qui ont vraiment besoin
-  # des drivers wifi/Realtek/Broadcom.
+  # pour POST /api/discovery puis poweroff.
   # Menu STATIQUE (machine inconnue) : on ne connaît pas la MAC au rendu, donc
   # on ne peut pas figer `interface=<MAC>` comme dans les configs per-MAC. Repli
   # `interface=auto` (évite le prompt netcfg ; OK en mono-NIC, le cas courant).
@@ -40,19 +38,6 @@ LABEL discovery
   IPAPPEND 2
 {% endif %}
 
-{# Layout v2 : 1 menu par couple (codename, version_full) → path /netboot/<distro>/<version_full>/<arch>/ #}
-{% for v in pxe_debian_versions_full %}
-LABEL debian-{{ v.codename }}-{{ v.version_full }}-auto
-  MENU LABEL Installation automatique - Debian {{ v.codename }} {{ v.version_full }}
-  KERNEL http://{{ pxe_ip }}/netboot/{{ v.distro }}/{{ v.version_full }}/{{ pxe_default_arch }}/linux
-  APPEND vga=788 initrd=http://{{ pxe_ip }}/netboot/{{ v.distro }}/{{ v.version_full }}/{{ pxe_default_arch }}/initrd.gz,http://{{ pxe_ip }}/netboot/{{ v.distro }}/{{ v.version_full }}/{{ pxe_default_arch }}/firmware.cpio.gz {{ pxe_kernel_opts }} auto=true priority=critical url=http://{{ pxe_ip }}{{ pxe_preseed_route }}?distro={{ v.codename }} interface=auto netcfg/dhcp_timeout=30 hostname=unassigned domain=lan
-
-LABEL debian-{{ v.codename }}-{{ v.version_full }}-manual
-  MENU LABEL Installation manuelle - Debian {{ v.codename }} {{ v.version_full }}
-  KERNEL http://{{ pxe_ip }}/netboot/{{ v.distro }}/{{ v.version_full }}/{{ pxe_default_arch }}/linux
-  APPEND vga=788 initrd=http://{{ pxe_ip }}/netboot/{{ v.distro }}/{{ v.version_full }}/{{ pxe_default_arch }}/initrd.gz,http://{{ pxe_ip }}/netboot/{{ v.distro }}/{{ v.version_full }}/{{ pxe_default_arch }}/firmware.cpio.gz {{ pxe_kernel_opts }}
-
-{% endfor %}
 LABEL rescue
   MENU LABEL Mode rescue (depannage)
 {% if 'amd64' in pxe_alpine %}

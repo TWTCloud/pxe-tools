@@ -1,0 +1,17 @@
+[Unit]
+Description=PXE Tools monitor
+After=pxe-tools-init.service
+PartOf=pxe-tools-pxe-http.service
+
+[Service]
+User=www-data
+Group=www-data
+RuntimeDirectory=pxe-tools-monitor
+RuntimeDirectoryMode=0700
+ExecStart=/usr/lib/pxe-tools/pxe-tools-server --monitor-only /etc/pxe-tools/db.conf /run/pxe-tools-monitor/http.sock
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=pxe-tools-pxe-http.service

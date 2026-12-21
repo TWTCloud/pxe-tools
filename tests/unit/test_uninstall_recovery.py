@@ -445,7 +445,7 @@ def stable_nginx_lock(root=Path('/'), *, owner=0):
     def test_optional_update_mask_is_recovered_and_blocks_if_active(self):
         unit = uninstall.APT_UPDATE_UNIT
         packaged = self.root / 'usr/lib/systemd/system' / unit
-        packaged.write_bytes((ROOT / 'rust/packaging' / unit).read_bytes())
+        packaged.write_bytes((ROOT / 'server/packaging' / unit).read_bytes())
         self.fixture.systemd.active[unit] = 'inactive'
         original_capture = self.fixture.life.capture
 

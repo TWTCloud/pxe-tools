@@ -1,0 +1,235 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fiche avant et après · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <a href="index.html">Inventaire</a>
+        <span aria-hidden="true">/</span>
+        <a href="appareil.html">atelier-01</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Comparaison</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html" aria-current="true"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Fiche appareil, avant et après</h1>
+          <p>Le même appareil fictif, atelier-01, sur <code>main</code> et dans la maquette. Sélectionnez une capture pour la lire en taille réelle.</p>
+        </div>
+        <div class="actions"><a class="button button--primary" href="appareil.html">Ouvrir la fiche proposée</a></div>
+      </header>
+      <nav class="comparison-index" aria-label="Rubriques du comparatif">
+        <a href="#comparaison-fiche">Identité et suivi</a>
+        <a href="#comparaison-materiel">Matériel, stockage et fiabilité</a>
+        <a href="#comparaison-actions">Commandes PXE et disques</a>
+        <a href="#comparaison-reglages">Notes, démarrage et corrections</a>
+        <a href="#comparaison-ansible">Automatisation Ansible</a>
+        <a href="#comparaison-historique">Démarrages et événements</a>
+      </nav>
+      <div class="stack stack--loose">
+        <section class="stack" id="comparaison-fiche" aria-labelledby="titre-comparaison-fiche">
+          <h2 id="titre-comparaison-fiche">Identité et suivi</h2>
+          <div class="split comparison">
+            <section class="panel" aria-labelledby="avant-fiche" data-comparison-before>
+              <h3 id="avant-fiche">Avant · console actuelle</h3>
+              <a class="capture-link capture--light" href="avant-fiche-clair.webp">
+                <img src="avant-fiche-clair.webp" alt="En-tête actuel de l’appareil, liens de la fiche et panneau de suivi. Ouvrir la capture en taille réelle.">
+              </a>
+              <a class="capture-link capture--dark" href="avant-fiche-sombre.webp">
+                <img src="avant-fiche-sombre.webp" alt="En-tête actuel de l’appareil, liens de la fiche et panneau de suivi. Ouvrir la capture en taille réelle.">
+              </a>
+            </section>
+            <section class="panel after" aria-labelledby="apres-fiche" data-comparison-after>
+              <h3 id="apres-fiche">Après · fiche proposée</h3>
+              <div class="inline"><strong class="type-xl">atelier-01</strong><span class="badge">Détecté</span></div>
+              <p class="inline help"><code class="identifier">192.0.2.21</code><span aria-hidden="true">·</span><code class="identifier">02:00:00:00:00:01</code></p>
+              <div class="actions">
+                <a class="button button--primary" href="installation.html">Programmer une installation</a>
+                <a class="button button--quiet" href="activite.html">Activité</a>
+              </div>
+              <dl class="key-value">
+                <div><dt>Prochaine instruction</dt><dd>Aucune instruction programmée</dd></div>
+                <div><dt>Dernière observation</dt><dd><time datetime="2026-12-19T10:37:12Z" data-local-time>19 déc. 2026 à 10:37:12 UTC</time></dd></div>
+              </dl>
+              <ul class="comparison-links">
+                <li><a href="appareil.html#apercu">Ouvrir la vue d’ensemble</a></li>
+                <li><a href="appareil.html?installation=programmee#suivi-appareil">Voir une installation programmée</a></li>
+                <li><a href="appareil.html?installation=atelier-01#suivi-appareil">Voir le suivi après installation</a></li>
+                <li><a href="appareil.html?instruction=arret#suivi-appareil">Voir une instruction d’arrêt en attente</a></li>
+              </ul>
+            </section>
+          </div>
+        </section>
+        <section class="stack" id="comparaison-materiel" aria-labelledby="titre-comparaison-materiel">
+          <h2 id="titre-comparaison-materiel">Matériel, stockage et fiabilité</h2>
+          <div class="split comparison">
+            <section class="panel" aria-labelledby="avant-materiel" data-comparison-before>
+              <h3 id="avant-materiel">Avant · console actuelle</h3>
+              <a class="capture-link capture--light" href="avant-materiel-clair.webp">
+                <img src="avant-materiel-clair.webp" alt="Équipement, mémoire, interfaces, stockage et fiabilité sur la fiche actuelle. Ouvrir la capture en taille réelle.">
+              </a>
+              <a class="capture-link capture--dark" href="avant-materiel-sombre.webp">
+                <img src="avant-materiel-sombre.webp" alt="Équipement, mémoire, interfaces, stockage et fiabilité sur la fiche actuelle. Ouvrir la capture en taille réelle.">
+              </a>
+            </section>
+            <section class="panel after" aria-labelledby="apres-materiel" data-comparison-after>
+              <h3 id="apres-materiel">Après · fiche proposée</h3>
+              <dl class="key-value">
+                <div><dt>Matériel</dt><dd>Atelier Démo Nœud A200 · 32 Gio</dd></div>
+                <div><dt>Disque système</dt><dd>Atlas NVMe 512 · 476,9 Gio</dd></div>
+                <div><dt>Fiabilité</dt><dd>Relevé SMART réussi sur le NVMe</dd></div>
+              </dl>
+              <p class="help">Les partitions conservent leurs colonnes de lecture. L’inventaire JSON et les identifiants eMMC s’ouvrent à la demande.</p>
+              <ul class="comparison-links">
+                <li><a href="appareil.html#materiel">Ouvrir le matériel</a></li>
+                <li><a href="appareil.html#stockage">Ouvrir le stockage et ses partitions</a></li>
+                <li><a href="appareil.html#historique-diagnostics">Voir l’historique des diagnostics</a></li>
+                <li><a href="appareil.html?diagnostic=termine#historique-diagnostics">Voir le résultat d’un diagnostic</a></li>
+                <li><a href="appareil.html#inventaire-brut">Voir l’inventaire JSON brut</a></li>
+              </ul>
+            </section>
+          </div>
+        </section>
+        <section class="stack" id="comparaison-actions" aria-labelledby="titre-comparaison-actions">
+          <h2 id="titre-comparaison-actions">Commandes PXE et disques</h2>
+          <div class="split comparison">
+            <section class="panel" aria-labelledby="avant-actions" data-comparison-before>
+              <h3 id="avant-actions">Avant · console actuelle</h3>
+              <a class="capture-link capture--light" href="avant-actions-clair.webp">
+                <img src="avant-actions-clair.webp" alt="Barre d’opérations actuelle : effacement, diagnostic, redémarrage, arrêt, inventaire et récupération. Ouvrir la capture en taille réelle.">
+              </a>
+              <a class="capture-link capture--dark" href="avant-actions-sombre.webp">
+                <img src="avant-actions-sombre.webp" alt="Barre d’opérations actuelle : effacement, diagnostic, redémarrage, arrêt, inventaire et récupération. Ouvrir la capture en taille réelle.">
+              </a>
+            </section>
+            <section class="panel after" aria-labelledby="apres-actions" data-comparison-after>
+              <h3 id="apres-actions">Après · fiche proposée</h3>
+              <dl class="key-value">
+                <div><dt>Alimentation</dt><dd>Redémarrer ou arrêter avec confirmation</dd></div>
+                <div><dt>Maintenance</dt><dd>Refaire l’inventaire, entrer ou quitter le mode récupération</dd></div>
+                <div><dt>Disques</dt><dd>Diagnostic dans Stockage, effacement en zone de danger</dd></div>
+              </dl>
+              <ul class="comparison-links">
+                <li><a href="appareil.html#actions">Ouvrir les commandes de l’appareil</a></li>
+                <li><a href="appareil.html?recuperation=active#actions">Voir le mode récupération actif</a></li>
+                <li><a href="diagnostic.html">Programmer un diagnostic de disque</a></li>
+                <li><a href="appareil.html?diagnostic=actif#diagnostics">Voir un diagnostic actif</a></li>
+                <li><a href="effacement.html">Voir la confirmation d’effacement</a></li>
+              </ul>
+            </section>
+          </div>
+        </section>
+        <section class="stack" id="comparaison-reglages" aria-labelledby="titre-comparaison-reglages">
+          <h2 id="titre-comparaison-reglages">Notes, démarrage et corrections</h2>
+          <div class="split comparison">
+            <section class="panel" aria-labelledby="avant-reglages" data-comparison-before>
+              <h3 id="avant-reglages">Avant · console actuelle</h3>
+              <a class="capture-link capture--light" href="avant-reglages-clair.webp">
+                <img src="avant-reglages-clair.webp" alt="Formulaires actuels de notes et de démarrage, correction de suivi et suppression de l’appareil. Ouvrir la capture en taille réelle.">
+              </a>
+              <a class="capture-link capture--dark" href="avant-reglages-sombre.webp">
+                <img src="avant-reglages-sombre.webp" alt="Formulaires actuels de notes et de démarrage, correction de suivi et suppression de l’appareil. Ouvrir la capture en taille réelle.">
+              </a>
+            </section>
+            <section class="panel after" aria-labelledby="apres-reglages" data-comparison-after>
+              <h3 id="apres-reglages">Après · fiche proposée</h3>
+              <dl class="key-value">
+                <div><dt>Notes</dt><dd>Champ éditable dans la vue d’ensemble</dd></div>
+                <div><dt>Démarrage</dt><dd>HTTP ou TFTP, démarrage local et réservation DHCP</dd></div>
+                <div><dt>Administration</dt><dd>Correction du suivi et suppression de la fiche</dd></div>
+              </dl>
+              <ul class="comparison-links">
+                <li><a href="appareil.html#notes-appareil">Modifier les notes</a></li>
+                <li><a href="appareil.html#demarrage">Ouvrir les réglages de démarrage</a></li>
+                <li><a href="appareil.html?reservation=active#reservation-dhcp">Voir une réservation DHCP existante</a></li>
+                <li><a href="appareil.html#corriger-suivi">Ouvrir la correction du suivi</a></li>
+                <li><a href="appareil.html#supprimer-appareil">Voir la confirmation de suppression</a></li>
+              </ul>
+            </section>
+          </div>
+        </section>
+        <section class="stack" id="comparaison-ansible" aria-labelledby="titre-comparaison-ansible">
+          <h2 id="titre-comparaison-ansible">Automatisation Ansible</h2>
+          <div class="split comparison">
+            <section class="panel" aria-labelledby="avant-ansible" data-comparison-before>
+              <h3 id="avant-ansible">Avant · console actuelle</h3>
+              <a class="capture-link capture--light" href="avant-ansible-clair.webp">
+                <img src="avant-ansible-clair.webp" alt="Module Ansible actif sur la fiche actuelle : synchronisation, redéploiement, nouvelle tentative et réglage automatique. Ouvrir la capture en taille réelle.">
+              </a>
+              <a class="capture-link capture--dark" href="avant-ansible-sombre.webp">
+                <img src="avant-ansible-sombre.webp" alt="Module Ansible actif sur la fiche actuelle : synchronisation, redéploiement, nouvelle tentative et réglage automatique. Ouvrir la capture en taille réelle.">
+              </a>
+            </section>
+            <section class="panel after" aria-labelledby="apres-ansible" data-comparison-after>
+              <h3 id="apres-ansible">Après · fiche proposée</h3>
+              <p class="help">Le rôle et sa dernière exécution sont affichés près des trois commandes ponctuelles. Le redéploiement automatique possède son propre réglage.</p>
+              <ul class="comparison-links">
+                <li>Synchroniser le dépôt</li>
+                <li>Redéployer le rôle</li>
+                <li>Réessayer une exécution en échec</li>
+                <li>Enregistrer le redéploiement automatique</li>
+              </ul>
+              <ul class="comparison-links">
+                <li><a href="appareil.html#ansible">Ouvrir l’automatisation Ansible</a></li>
+                <li><a href="appareil.html?ansible=desactive#actions">Voir le module désactivé</a></li>
+              </ul>
+            </section>
+          </div>
+        </section>
+        <section class="stack" id="comparaison-historique" aria-labelledby="titre-comparaison-historique">
+          <h2 id="titre-comparaison-historique">Démarrages et événements</h2>
+          <div class="split comparison">
+            <section class="panel" aria-labelledby="avant-historique" data-comparison-before>
+              <h3 id="avant-historique">Avant · console actuelle</h3>
+              <a class="capture-link capture--light" href="avant-historique-clair.webp">
+                <img src="avant-historique-clair.webp" alt="Dernier démarrage, historique des menus GRUB servis et événements de l’appareil dans la console actuelle. Ouvrir la capture en taille réelle.">
+              </a>
+              <a class="capture-link capture--dark" href="avant-historique-sombre.webp">
+                <img src="avant-historique-sombre.webp" alt="Dernier démarrage, historique des menus GRUB servis et événements de l’appareil dans la console actuelle. Ouvrir la capture en taille réelle.">
+              </a>
+            </section>
+            <section class="panel after" aria-labelledby="apres-historique" data-comparison-after>
+              <h3 id="apres-historique">Après · fiche proposée</h3>
+              <dl class="key-value">
+                <div><dt>Dernier menu servi</dt><dd><time datetime="2026-12-19T10:37:00Z" data-local-time>19 déc. 2026 à 10:37:00 UTC</time></dd></div>
+                <div><dt>Entrée lancée</dt><dd>Inventaire du matériel</dd></div>
+                <div><dt>Dernier événement</dt><dd>Inventaire matériel reçu</dd></div>
+              </dl>
+              <ul class="comparison-links">
+                <li><a href="appareil.html#demarrages-reseau">Ouvrir l’historique des démarrages</a></li>
+                <li><a href="appareil.html#menus-grub">Consulter les menus GRUB</a></li>
+                <li><a href="appareil.html#evenements">Consulter les derniers événements</a></li>
+                <li><a href="activite.html">Voir l’activité de l’appareil</a></li>
+              </ul>
+            </section>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

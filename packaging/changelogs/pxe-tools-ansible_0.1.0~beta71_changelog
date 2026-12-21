@@ -1,0 +1,6 @@
+pxe-tools-ansible (0.1.0~beta71) stable; urgency=medium
+
+  * Distribuer avec le socle 0.1.0~beta71 le module facultatif et suivre le
+    service de surveillance renommé lors des mises à niveau.
+
+ -- PXE Tools <security@pxetools.com>  Sat, 19 Dec 2026 22:03:02 +0100

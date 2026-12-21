@@ -1,0 +1,132 @@
+# Windows Server dans PXE Tools
+
+PXE Tools installe Windows Server 2025 et 2022 sur un client UEFI x86-64
+inventorié, sans écran, puis peut lancer un playbook Ansible sur le serveur
+installé, par SSH.
+
+## Sources d'ISO et licences
+
+Dans **Images → Ajouter des images → Windows**, cochez les versions de
+Windows Server, puis cliquez sur **Télécharger la sélection**. Choisissez
+une langue pour les ISO sélectionnées. PXE Tools télécharge l'ISO de l'Evaluation Center de
+Microsoft (environ 8 Go pour 2025, 5 Go pour 2022). Microsoft ne publie pas
+d'empreinte pour ces ISO : PXE Tools calcule l'empreinte SHA-256 et l'affiche à
+la fin de la tâche. Comparez-la, si vous le pouvez, avec celle d'une ISO
+téléchargée par un autre chemin.
+
+L'évaluation dure 180 jours et ne convient pas à la production. Elle doit être
+activée en ligne dans les 10 jours, sinon Windows s'arrête régulièrement. Pour
+la production, importez votre propre ISO (volume ou retail) depuis votre
+ordinateur ou depuis le serveur, avec son empreinte SHA-256.
+
+Chaque ISO propose quatre éditions : Standard et Datacenter, chacune en Server
+Core ou avec l'Expérience de bureau. Créez un modèle Windows par édition voulue.
+
+## Installation sans écran
+
+Sur la fiche d'une machine, ouvrez **Windows**, choisissez le modèle, le disque à
+effacer (par son numéro de série) et **Configurer Windows automatiquement**.
+Renseignez :
+
+- le nom du serveur (15 caractères au plus : lettres, chiffres et tirets) ;
+- le mot de passe du compte Administrator, que la stratégie de Windows Server
+  exige complexe : au moins 8 caractères, trois catégories parmi majuscules,
+  minuscules, chiffres et ponctuation ASCII, sans le nom du compte ;
+- la langue du média ;
+- la clé de produit, facultative. Laissez-la vide pour une évaluation. Une ISO
+  retail sans clé peut s'arrêter sur l'écran de clé.
+
+Le mot de passe et la clé sont chiffrés dans la base et servis à WinPE par HTTPS
+épinglé. Ils sont effacés dès que l'image est appliquée.
+
+## Provisionnement par Ansible
+
+### Ce que fait PXE Tools
+
+Si le modèle porte un playbook, que le module Ansible est activé et qu'il connaît
+la clé publique et le compte technique, WinPE dépose dans l'image un
+`SetupComplete.cmd`. Windows l'exécute une seule fois, en SYSTEM, avant l'écran
+de connexion. Le script :
+
+1. crée le compte technique, membre des Administrateurs, avec un mot de passe
+   aléatoire jamais utilisé ;
+2. écrit la clé publique Ansible dans
+   `C:\ProgramData\ssh\administrators_authorized_keys`, lisible par SYSTEM et
+   les Administrateurs seulement ;
+3. installe le serveur OpenSSH s'il manque, puis fait de PowerShell son shell ;
+4. désactive les autres règles de pare-feu entrantes du port 22 et n'ouvre ce
+   port qu'à l'adresse du serveur PXE Tools ;
+5. démarre `sshd`, puis envoie à PXE Tools sa clé d'hôte Ed25519 par HTTPS
+   épinglé.
+
+Le worker enregistre cette clé dans le `known_hosts` du compte Ansible, pour le
+nom du serveur et son adresse, puis lance le playbook. La vérification stricte
+des clés d'hôte reste active. Si une étape échoue, l'installation passe en
+échec avec cette étape dans son journal, et le playbook n'est pas lancé. Un
+réessai Ansible est alors refusé : réinstallez la machine.
+
+Tant que le provisionnement est en cours, l'affectation Windows ne peut pas
+être remplacée, et une cible qui démarre d'abord sur le réseau est renvoyée
+vers son disque : un playbook peut redémarrer Windows.
+
+Sans playbook sur le modèle, ou avec **Installer sans Ansible**, aucun compte
+n'est créé et SSH reste fermé.
+
+### Prérequis
+
+- Le module Ansible activé, avec la clé publique et le compte technique. Pour
+  Windows, ce nom de compte doit faire 20 caractères au plus.
+- `ansible-core` 2.18 ou plus récent et la collection `ansible.windows` dans le
+  dépôt de playbooks, par exemple dans `collections/requirements.yml`.
+- Un inventaire dont l'hôte porte exactement le nom du serveur saisi dans la
+  console (le worker lance `--limit <nom>`, sensible à la casse).
+  `ansible_host` doit être l'adresse IP du serveur ou son nom court :
+  `known_hosts` ne connaît pas un nom de domaine complet.
+- `ansible_shell_type: powershell` pour cet hôte (variable d'hôte ou de groupe).
+  PXE Tools ne la passe pas en `-e` : elle s'appliquerait aussi aux tâches
+  exécutées sur `localhost`.
+- Pour Windows Server 2022, un accès à Windows Update (ou à un WSUS qui sert les
+  fonctionnalités à la demande) : OpenSSH Server n'y est pas installé
+  d'origine. Sans cet accès, l'installation échoue à l'étape « installation ou
+  démarrage du service OpenSSH ». Windows Server 2025 l'inclut déjà.
+
+### Exemple d'inventaire et de playbook
+
+```ini
+[windows]
+PXE-SRV-01 ansible_host=192.0.2.50
+
+[windows:vars]
+ansible_shell_type=powershell
+```
+
+```yaml
+- hosts: PXE-SRV-01
+  gather_facts: false
+  tasks:
+    - ansible.windows.win_feature:
+        name: Web-Server
+```
+
+PXE Tools n'accepte comme succès qu'un playbook qui a réellement agi sur la
+machine : une tâche limitée à `win_ping` ou à la collecte des faits ne suffit
+pas.
+
+## Essai réel
+
+Sur un hôte Hyper-V relié au réseau PXE :
+
+1. Créez une VM de génération 2, avec 4 Go de mémoire, un disque de 64 Go au
+   moins et Secure Boot actif (modèle « Microsoft Windows »). Inventoriez-la
+   par un démarrage PXE.
+2. Importez Windows Server 2025 (fr-FR) depuis l'Evaluation Center, puis créez
+   un modèle « Datacenter Server Core » avec un playbook qui installe une
+   fonctionnalité.
+3. Programmez l'installation automatique avec un nom de serveur et un mot de
+   passe Administrator, puis redémarrez la VM sur le réseau.
+4. Attendu : aucun écran jusqu'à l'écran de connexion, Administrator
+   utilisable, puis l'installation passe « provisionnée » dans la console avec
+   le journal du playbook. Depuis une autre machine du réseau, le port 22 du
+   serveur reste fermé.
+5. Recommencez avec 2022 Standard (Expérience de bureau). Puis, sur une VM sans
+   accès à Internet, vérifiez que l'échec remonte avec l'étape OpenSSH.

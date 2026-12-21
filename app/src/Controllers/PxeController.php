@@ -46,8 +46,8 @@ final class PxeController
             (string)($_GET['menu'] ?? '')
         );
         if (!$ok) http_response_code(404);
-        // Un commentaire est une configuration GRUB valide sans effet de bord.
-        echo $ok ? "# boot selection recorded\n" : "# boot selection rejected\n";
+        // `source` réussit même sur un 404 : seule la réponse acceptée pose la variable testée par le menu.
+        echo $ok ? "# boot selection recorded\nset pxe_boot_selected=1\n" : "# boot selection rejected\n";
     }
 
     /**

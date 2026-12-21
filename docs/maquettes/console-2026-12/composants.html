@@ -1,0 +1,156 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Composants · PXE Tools</title>
+  <script src="console.js"></script>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <a class="skip sr-only" href="#contenu">Aller au contenu</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand mobile-brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="breadcrumbs" aria-label="Fil d’Ariane">
+        <span aria-current="page">Composants</span>
+      </nav>
+      <div class="topbar-tools">
+        <span class="simulation">Simulation</span>
+        <button type="button" class="button button--compact" data-theme-toggle hidden>Thème sombre</button>
+      </div>
+    </header>
+    <aside class="rail">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span>PXE Tools</a>
+      <nav class="navigation" aria-label="Navigation principale">
+        <a class="nav-link" href="index.html"><span class="nav-icon nav-icon--inventory" aria-hidden="true"></span>Inventaire</a>
+        <a class="nav-link" href="suivi.html"><span class="nav-icon nav-icon--activity" aria-hidden="true"></span>Suivi</a>
+        <a class="nav-link" href="parametres.html"><span class="nav-icon nav-icon--settings" aria-hidden="true"></span>Paramètres</a>
+        <a class="nav-link" href="composants.html" aria-current="page"><span class="nav-icon nav-icon--catalog" aria-hidden="true"></span>Composants</a>
+      </nav>
+    </aside>
+    <main class="content" id="contenu" tabindex="-1">
+      <header class="page-header">
+        <div class="stack stack--tight">
+          <h1>Composants</h1>
+          <p>Règles de présentation pour la console.</p>
+        </div>
+      </header>
+      <div class="stack stack--loose">
+        <section class="panel" aria-labelledby="titre-echelles">
+          <h2 id="titre-echelles">Espacements et texte</h2>
+          <div class="split">
+            <div class="stack stack--tight">
+              <h3>Espacement (px à la taille de texte par défaut)</h3>
+              <div class="token-scale" aria-label="Échelle des espacements">
+                <div><code>4</code><span class="token-bar bar-1" aria-hidden="true"></span><small class="help">Entre un libellé et son aide</small></div>
+                <div><code>8</code><span class="token-bar bar-2" aria-hidden="true"></span><small class="help">Dans un badge ou entre deux éléments associés</small></div>
+                <div><code>12</code><span class="token-bar bar-3" aria-hidden="true"></span><small class="help">Entre les cellules ou les commandes</small></div>
+                <div><code>16</code><span class="token-bar bar-4" aria-hidden="true"></span><small class="help">Entre les champs ou autour d’une section mobile</small></div>
+                <div><code>24</code><span class="token-bar bar-5" aria-hidden="true"></span><small class="help">Entre les sections</small></div>
+                <div><code>32</code><span class="token-bar bar-6" aria-hidden="true"></span><small class="help">Marge de la page sur ordinateur</small></div>
+                <div><code>48</code><span class="token-bar bar-7" aria-hidden="true"></span><small class="help">Fin de page</small></div>
+              </div>
+            </div>
+            <div class="stack stack--tight">
+              <h3>Taille du texte (px à la taille par défaut)</h3>
+              <ul class="stack stack--tight">
+                <li class="type-xs"><code>12</code> Badge</li>
+                <li class="type-sm"><code>14</code> Aide et tableaux</li>
+                <li class="type-base"><code>16</code> Texte courant</li>
+                <li class="type-lg"><code>20</code> Titre de section</li>
+                <li class="type-xl"><code>24</code> Titre de page compact</li>
+                <li class="type-2xl"><code>32</code> Titre de page</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="titre-composant-entete">
+          <h2 id="titre-composant-entete">En-tête de page et barre d’actions</h2>
+          <p class="help">Un titre, le contexte de la page et une action principale par zone. Les liens de retour restent secondaires.</p>
+          <div class="page-header">
+            <div class="stack stack--tight">
+              <h3 class="type-2xl">Inventaire</h3>
+              <p>Consultez l’état et le dernier relevé de chaque appareil.</p>
+            </div>
+            <a class="button button--primary" href="ajout.html">Ajouter un appareil</a>
+          </div>
+        </section>
+        <div class="split">
+          <section class="panel" aria-labelledby="titre-composant-cle-valeur">
+            <h2 id="titre-composant-cle-valeur">Section et liste clé-valeur</h2>
+            <dl class="key-value">
+              <div><dt>Modèle</dt><dd>Atelier Démo Nœud A200</dd></div>
+              <div><dt>Mémoire</dt><dd>32 Gio</dd></div>
+            </dl>
+            <p><a href="appareil.html#materiel">Voir dans Matériel</a></p>
+          </section>
+          <section class="panel" aria-labelledby="titre-composant-badges">
+            <h2 id="titre-composant-badges">Badges</h2>
+            <p class="help">Le libellé indique l’état. Le cycle de vie, l’opération et la joignabilité décrivent des informations distinctes.</p>
+            <dl class="key-value">
+              <div><dt>Cycle de vie</dt><dd class="inline"><span class="badge">Détecté</span><span class="badge badge--good">Installé</span></dd></div>
+              <div><dt>Opération</dt><dd class="inline"><span class="badge badge--active">En cours</span><span class="badge badge--wait">En attente</span><span class="badge badge--error">Échec</span></dd></div>
+              <div><dt>Joignabilité</dt><dd><span class="badge">Joignabilité inconnue</span></dd></div>
+            </dl>
+          </section>
+        </div>
+        <section class="panel" aria-labelledby="titre-composant-tableau">
+          <h2 id="titre-composant-tableau">Tableau</h2>
+          <p class="help">Le tableau garde les identifiants sur une ligne. Pour faire défiler ses colonnes au clavier, placez le focus dans la zone puis utilisez les flèches.</p>
+          <div class="table-region" role="region" aria-label="Tableau défilant des partitions" tabindex="0">
+            <table>
+              <caption class="sr-only">Partitions d’un disque</caption>
+              <thead><tr><th scope="col">Partition</th><th scope="col">Capacité</th><th scope="col">Format</th></tr></thead>
+              <tbody><tr><th scope="row"><code class="identifier">/dev/nvme0n1p1</code></th><td class="identifier">512 Mio</td><td>FAT</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+        <div class="split">
+          <section class="panel" aria-labelledby="titre-composant-formulaire">
+            <h2 id="titre-composant-formulaire">Formulaire</h2>
+            <p class="help">Gardez la saisie et indiquez la correction sous le champ concerné.</p>
+            <div class="field">
+              <label for="exemple-champ">Nom d’hôte</label>
+              <input id="exemple-champ" value="Atelier_01" aria-invalid="true" aria-describedby="exemple-erreur" readonly>
+              <small class="error-text" id="exemple-erreur">Utilisez des minuscules, des chiffres et des tirets. Exemple <code>atelier-01</code>.</small>
+            </div>
+          </section>
+          <section class="panel" aria-labelledby="titre-composant-vide">
+            <h2 id="titre-composant-vide">État vide</h2>
+            <div class="empty stack stack--tight">
+              <h3>Aucun appareil ne correspond aux filtres</h3>
+              <p class="help">Élargissez votre recherche pour retrouver un appareil.</p>
+              <a href="index.html">Voir tout l’inventaire</a>
+            </div>
+          </section>
+        </div>
+        <section class="panel" aria-labelledby="titre-composant-date">
+          <h2 id="titre-composant-date">Date</h2>
+          <p class="help">Le HTML affiche l’instant en UTC. Les dates opérationnelles prennent l’heure et le fuseau du navigateur lorsque le script s’exécute.</p>
+          <dl class="key-value">
+            <div><dt>Dernière observation</dt><dd><time datetime="2026-12-19T10:37:12Z" data-local-time>2026-12-19 10:37:12 UTC</time></dd></div>
+            <div><dt>Journal technique</dt><dd><time datetime="2026-12-19T10:37:08Z">2026-12-19 10:37:08 UTC</time></dd></div>
+          </dl>
+        </section>
+        <div class="split">
+          <section class="panel panel--danger" aria-labelledby="titre-composant-danger">
+            <h2 id="titre-composant-danger">Action dangereuse</h2>
+            <p>Placez l’action dans une section dédiée, avec son effet et une confirmation qui identifie la cible.</p>
+            <div class="actions"><a class="button button--danger" href="effacement.html">Effacer un disque</a></div>
+          </section>
+          <section class="panel" aria-labelledby="titre-composant-technique">
+            <h2 id="titre-composant-technique">Données techniques</h2>
+            <dl class="key-value">
+              <div><dt><code>Default string</code>, <code>n/a</code></dt><dd>Masquez le champ facultatif ou affichez « Non renseigné ».</dd></div>
+              <div><dt>CID, CSD</dt><dd>Exposez ces codes dans les détails techniques du support.</dd></div>
+              <div><dt>SMART vide</dt><dd>Affichez « Aucun relevé SMART reçu » si la capacité du disque est inconnue.</dd></div>
+            </dl>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

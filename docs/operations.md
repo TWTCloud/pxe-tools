@@ -10,7 +10,7 @@ le [module Ansible natif](../modules/ansible/NATIVE.md) reste facultatif.
 les IPv4 privées actives du serveur. Depuis un autre poste du réseau,
 ouvrez `https://<IPv4-du-serveur>/admin/`. Sur le serveur, `sudo pxe-tools setup`
 affiche le lien HTTPS et le code tant que l’assistant le demande. Avec la
-bêta 14, lisez le code avec `sudo cat /run/pxe-tools-rust-guided/setup-code`.
+bêta 14, lisez le code avec `sudo cat /run/pxe-tools-guided/setup-code`.
 Le proxy DHCP s’active après votre confirmation de la configuration
 réseau dans l’assistant.
 
@@ -30,6 +30,40 @@ certificat créé lors d’une installation neuve inclut les noms locaux détect
 Pour utiliser un nouveau nom avec une instance déjà configurée, vous pouvez
 importer ou émettre un certificat qui le couvre depuis **Certificats TLS**.
 
+### Canaux APT et promotion
+
+Stable est le canal par défaut. Sur une instance de validation qui dispose du
+réglage, sélectionnez **Test** dans **Paramètres → Mises à jour → Canal de mise à
+jour**, puis enregistrez le canal. La console vérifie les offres dans la suite
+sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
+publication d’une version Stable plus récente.
+
+Pour utiliser APT directement, modifiez la source PXE Tools existante sur le
+serveur de validation. Remplacez `stable main` par `test main` dans un fichier
+`.list` ou modifiez le champ `Suites` dans un fichier `.sources`. Gardez
+l’URL `https://packages.pxetools.com/apt/` et le trousseau approuvé.
+Le réglage de la console s’applique à ses propres opérations APT. Utilisez le
+sélecteur pour préserver la preuve de propriété d’une source installée
+par `setup`.
+
+```sh
+sudo apt update
+apt list --all-versions pxe-tools
+sudo apt install "pxe-tools=VERSION"
+```
+
+Remplacez `VERSION` par le numéro exact du candidat. Pour tester le module
+Ansible, ajoutez `"pxe-tools-ansible=VERSION"` à la même commande. Si vous
+utilisez le terminal pour revenir à Stable, rétablissez la suite `stable` dans
+la source et actualisez les index. Une installation d’une version inférieure
+demande une décision explicite et une commande distincte.
+
+L’équipe prépare et fusionne une PR de version. Le numéro exact paraît d’abord
+dans Test. Après l’avoir validé, William lance **Promote APT version** sur
+`main` et saisit ce numéro. Le workflow publie les trois fichiers testés
+dans Stable et met en avant la release GitHub avec les notes du socle.
+[Procédure de publication et de secours](../packaging/ci/README.md#parcours-ordinaire)
+
 ## Installation et configuration avec Docker
 
 Installez l’image et le fichier Compose de la même version en suivant le
@@ -39,8 +73,18 @@ sous-réseau de test conformément au [guide réseau](network-onboarding.md).
 
 Le paquet APT et l’image Docker utilisent le serveur HTTP et HTTPS intégré au
 binaire Rust. Les nouvelles configurations PXE utilisent
-`/pxe/grub.cfg` et `/pxe/preseed.cfg`. Le serveur répond aussi aux anciens
+`/pxe/grub.cfg`, `/pxe/bios.cfg` et `/pxe/preseed.cfg`. Le serveur répond aussi aux anciens
 chargeurs qui pointent vers `/grub.php` et `/preseed.php`.
+
+En BIOS, `lpxelinux.0` lit le fichier TFTP par MAC. Pour les machines en état
+`configured` ou `installing`, ce fichier charge `/pxe/bios.cfg` par HTTP.
+Le serveur vérifie l'action et le disque cible. Le chargement de l'entrée
+d'installation consomme ensuite la sélection une seule fois depuis l'adresse
+IP de la session de démarrage, avant le chargement du noyau Debian.
+Sans action éligible, `LOCALBOOT 0` rend la main au firmware si le démarrage
+local est autorisé. Le BIOS doit alors poursuivre sur le disque dans son ordre
+de démarrage. Les autres machines retombent sur la découverte.
+Pour lancer une installation, programmez-la depuis la console.
 
 ## Découverte, secours et opérations disque
 

@@ -21,16 +21,17 @@ permissions:
 
 concurrency:
   group: pxe-apt-publication
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/main' && github.ref_protected
+    if: github.repository == 'TWTCloud/pxe-tools' && github.ref == 'refs/heads/main' && github.ref_protected
     environment: prod
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       ready: ${{ steps.manifest.outputs.ready }}
+      prepared: ${{ steps.recovery.outputs.prepared }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -68,6 +69,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_worker_*.py' -v
           PXE_APT_PROOF_FIXTURE=1 python3 tests/integration/test_apt_provenance.py
       - name: Recover the previously deployed snapshot
+        id: recovery
         if: steps.manifest.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,6 +78,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            python3 packaging/ci/apt_stable_channel.py recover-renewal "$RUNNER_TEMP/previous" \
+              "$RUNNER_TEMP/candidate" "$GITHUB_SHA"
+            exit 0
+          fi
           args=(--key new)
           if [[ "$PRIMARY_TRANSITION" == true ]]; then
             if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$BOOTSTRAP" == true ]]; then
@@ -88,13 +95,20 @@ jobs:
           fi
           python3 packaging/ci/worker-snapshot.py "$RUNNER_TEMP/previous" "${args[@]}"
       - name: Retrieve the approved immutable package
-        if: steps.manifest.outputs.ready == 'true'
+        if: steps.manifest.outputs.ready == 'true' && steps.recovery.outputs.prepared != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PRIMARY_TRANSITION: ${{ inputs.primary_transition }}
         run: |
           set -euo pipefail
+          previous="$RUNNER_TEMP/previous/snapshot"
+          if [[ -f "$previous/stable-provenance.json" ]] &&
+             [[ "$GITHUB_EVENT_NAME" == schedule || "$PRIMARY_TRANSITION" == true ]]; then
+            mkdir -p "$RUNNER_TEMP/candidate"
+            python3 packaging/ci/apt_stable_channel.py renew-inputs "$previous" "$RUNNER_TEMP/channel-renewal"
+            exit 0
+          fi
           manifest=packaging/ci/release-manifest.json
           version=$(jq -er '.version | select(type == "string")' "$manifest")
           tag=$(jq -er '.release_tag | select(type == "string")' "$manifest")
@@ -105,6 +119,13 @@ jobs:
           [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]]
           [[ "$source" =~ ^[0-9a-f]{40}$ && "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
           [[ "$asset" =~ ^pxe-tools_[A-Za-z0-9._-]+_amd64\.deb$ ]]
+          if [[ -f "$previous/stable-provenance.json" ]]; then
+            active=$(jq -er .version "$previous/stable-provenance.json")
+            if ! dpkg --compare-versions "$version" gt "$active"; then
+              echo 'The fallback manifest must advance the active Stable promotion.' >&2
+              exit 1
+            fi
+          fi
           tag_commit=$(git rev-parse "refs/tags/${tag}^{commit}")
           git merge-base --is-ancestor "$source" "$GITHUB_SHA"
           # An upcoming release may already have advanced main's version. The
@@ -182,7 +203,7 @@ jobs:
           fi
           printf '%s\n' "$asset" > "$RUNNER_TEMP/package-asset.txt"
       - name: Sign and verify the approved package
-        if: steps.manifest.outputs.ready == 'true'
+        if: steps.manifest.outputs.ready == 'true' && steps.recovery.outputs.prepared != 'true'
         shell: bash
         env:
           PRIMARY_TRANSITION: ${{ inputs.primary_transition }}
@@ -190,6 +211,13 @@ jobs:
           APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
         run: |
           set -euo pipefail
+          if [[ -d "$RUNNER_TEMP/channel-renewal" ]]; then
+            args=()
+            if [[ "$PRIMARY_TRANSITION" == true ]]; then args=(--primary-transition); fi
+            python3 packaging/ci/apt_stable_channel.py sign "$RUNNER_TEMP/channel-renewal" \
+              "$RUNNER_TEMP/previous/snapshot" "$RUNNER_TEMP/candidate/snapshot" "${args[@]}"
+            exit 0
+          fi
           asset=$(cat "$RUNNER_TEMP/package-asset.txt")
           source=$(jq -er '.source_commit' packaging/ci/release-manifest.json)
           run_id=$(jq -er '.build_run_id' packaging/ci/release-manifest.json)
@@ -251,22 +279,18 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/source-offer"
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/sources-2026-11-12" > "$RUNNER_TEMP/source-release.json"
-          for file in README.md relink-helpers.sh pxe-tools-static-helper-sources.tar pxe-tools-static-helper-relink-materials.tar.gz SHA256SUMS; do
-            gh release download sources-2026-11-12 --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "$RUNNER_TEMP/source-offer"
-          done
-          python3 packaging/ci/verify-source-offer.py "$RUNNER_TEMP/source-offer" "$RUNNER_TEMP/source-release.json"
+        run: bash packaging/ci/verify-apt-source-offer.sh "$RUNNER_TEMP/source-offer"
       - name: Validate Worker assets and public signing key
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 packaging/native/prepare-static-apt.py "$RUNNER_TEMP/candidate/snapshot" "$RUNNER_TEMP/assets" \
-            --keyring packaging/ci/pxe-tools-next-public.gpg \
-            --primary-fingerprint 17410C3B457E574257281551CFC35C536A61C3CF \
-            --signing-fingerprint A807812C7D83085301C630CD1DC963B9AF9C6908
+          python3 packaging/ci/apt_channel_publish.py recover-test "$RUNNER_TEMP/current-test"
+          test_snapshot="$RUNNER_TEMP/current-test/snapshot"
+          args=()
+          if [[ -d "$test_snapshot" ]]; then args=(--test "$test_snapshot"); fi
+          python3 packaging/ci/apt_channel_publish.py stage "$RUNNER_TEMP/candidate/snapshot" "$RUNNER_TEMP/assets" "${args[@]}"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '26.15.0'
@@ -275,6 +299,7 @@ jobs:
           npm ci --prefix packaging/cloudflare
           packaging/cloudflare/node_modules/.bin/wrangler versions upload --config packaging/cloudflare/wrangler.jsonc --assets "$RUNNER_TEMP/assets" --dry-run
       - name: Persist signed snapshot before deploying
+        if: needs.prepare.outputs.prepared != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -294,9 +319,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 packaging/ci/wait-worker-release.py "$RUNNER_TEMP/candidate/snapshot/dists/stable/InRelease"
+          test_snapshot="$RUNNER_TEMP/current-test/snapshot"
+          args=()
+          if [[ -d "$test_snapshot" ]]; then args=(--test "$test_snapshot"); fi
+          python3 packaging/ci/apt_channel_publish.py confirm "$RUNNER_TEMP/candidate/snapshot" "${args[@]}"
       - name: Highlight the approved GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 packaging/ci/highlight-release.py packaging/ci/release-manifest.json
+        run: |
+          if [[ ! -f "$RUNNER_TEMP/candidate/snapshot/stable-provenance.json" ]]; then
+            python3 packaging/ci/highlight-release.py packaging/ci/release-manifest.json
+          fi

@@ -41,7 +41,7 @@ render_pxe_listener() {
 }
 
 # The guided image has only the PXE listener.
-if [ -f "$PXE_NGINX_TEMPLATE_DIR/rust-guided" ]; then
+if [ -f "$PXE_NGINX_TEMPLATE_DIR/guided" ]; then
     render_pxe_listener
     exit
 fi

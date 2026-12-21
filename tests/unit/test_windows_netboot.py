@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,6 +34,19 @@ WIM_XML = b"""<WIM>
 <IMAGE INDEX="6"><DISPLAYNAME>Windows 11 Pro</DISPLAYNAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Professional</EDITIONID></WINDOWS></IMAGE>
 <IMAGE INDEX="7"><NAME>Windows on ARM</NAME><WINDOWS><ARCH>12</ARCH><EDITIONID>Core</EDITIONID></WINDOWS></IMAGE>
 </WIM>"""
+SERVER_XML = b"""<WIM>
+<IMAGE INDEX="1"><DISPLAYNAME>Windows Server 2025 Standard Evaluation</DISPLAYNAME><WINDOWS><ARCH>9</ARCH><EDITIONID>ServerStandardEval</EDITIONID><INSTALLATIONTYPE>Server Core</INSTALLATIONTYPE></WINDOWS></IMAGE>
+<IMAGE INDEX="2"><DISPLAYNAME>Windows Server 2025 Standard Evaluation (Desktop Experience)</DISPLAYNAME><WINDOWS><ARCH>9</ARCH><EDITIONID>ServerStandardEval</EDITIONID><INSTALLATIONTYPE>Server</INSTALLATIONTYPE></WINDOWS></IMAGE>
+</WIM>"""
+EVALUATION_LINKS = (
+    'https://go.microsoft.com/fwlink/?linkid=2345733&clcid=0x40c&culture=fr-fr&country=fr',
+    'https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US',
+    'https://software-static.download.prss.microsoft.com/dbazure/998969d5-f34g-4e03-ac9d-1f9786c66749/'
+    '26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_fr-fr.iso',
+    'https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/'
+    'SERVER_EVAL_x64FRE_en-us.iso',
+)
+WINDOWS11_LINK = 'https://software.download.prss.microsoft.com/dbazure/Win11_25H2_French_x64.iso?t=fixture'
 WIM = b'MSWIM\0\0\0fixture'
 LOADER = b'Pinned wimboot fixture'
 UDF_LISTING = (
@@ -111,11 +125,39 @@ class WindowsNetbootTest(unittest.TestCase):
                 self.prepare(unavailable_loader)
         self.assertFalse(self.location.exists())
 
-    def test_official_microsoft_paths_reject_non_iso_resources(self):
-        self.assertTrue(NETBOOT.microsoft_iso_path('/dbazure/Windows11_Client_x64_fr-fr.iso'))
-        self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/dir/Windows.iso'))
-        self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/Win%20dows.iso'))
-        self.assertFalse(NETBOOT.microsoft_iso_path('/dbazure/Windows.iso.exe'))
+    def test_official_microsoft_links_are_checked_host_by_host(self):
+        for url in (WINDOWS11_LINK, 'https://aka.ms/WinServ2025iso-frfr') + EVALUATION_LINKS:
+            self.assertTrue(NETBOOT.microsoft_iso_url(urlsplit(url)), url)
+        for url in (
+            'https://software.download.prss.microsoft.com/dbazure/dir/sub/Windows.iso',
+            'https://software.download.prss.microsoft.com/dbazure/Win%20dows.iso',
+            'https://software.download.prss.microsoft.com/dbazure/Windows.iso.exe',
+            'https://software-static.download.prss.microsoft.com/fwlink/?linkid=2345733',
+            'https://go.microsoft.com/fwlink/?linkid=2345733&next=https://example.invalid/',
+            'https://go.microsoft.com/fwlink/?linkid=2345733&linkid=1',
+            'https://go.microsoft.com/fwlink/?clcid=0x40c',
+            'https://go.microsoft.com/dbazure/Windows.iso',
+            'https://aka.ms/WinServ2025iso-frfr?next=1',
+            'https://aka.ms/a/b',
+        ):
+            self.assertFalse(NETBOOT.microsoft_iso_url(urlsplit(url)), url)
+
+    def test_only_evaluation_center_links_may_skip_the_published_digest(self):
+        for url in EVALUATION_LINKS:
+            self.assertTrue(NETBOOT.evaluation_center_link(url), url)
+        for url in (WINDOWS11_LINK, 'https://aka.ms/WinServ2025iso-frfr', 'https://example.invalid/fwlink/?linkid=1'):
+            self.assertFalse(NETBOOT.evaluation_center_link(url), url)
+
+    def test_server_core_images_say_so_in_their_label(self):
+        def tool(args, **_):
+            Path(args[-1].split('=', 1)[1]).write_bytes(SERVER_XML)
+
+        with patch.object(NETBOOT.subprocess, 'run', side_effect=tool):
+            found = NETBOOT.editions(Path('install.wim'), self.stage, ValueError)
+        self.assertEqual([entry['label'] for entry in found], [
+            'Windows Server 2025 Standard Evaluation · Server Core',
+            'Windows Server 2025 Standard Evaluation (Desktop Experience)',
+        ])
 
     def test_signed_ipxe_pair_is_verified_before_publication(self):
         archive = self.stage.parent / 'release.tar.gz'
@@ -219,6 +261,127 @@ class WindowsNetbootTest(unittest.TestCase):
                 total = int(announced) if announced else None
                 self.assertEqual(samples, [(0, total), (4, total), (8, total)])
                 self.assertEqual(source.read_bytes(), b"fake ISO")
+
+
+class EvaluationImportTest(unittest.TestCase):
+    ISO = b'Evaluation ISO fixture'
+
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        self.digest = hashlib.sha256(self.ISO).hexdigest()
+
+    @staticmethod
+    def directory(root, relative):
+        path = root / relative
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def run_import(self, source, digest='', ready=False, bootable=True):
+        published = []
+        verified = []
+
+        def download(url, target, hosts, progress=None, *, validate_url=None, final_hosts=None, transfer=None):
+            self.assertEqual(final_hosts, NETBOOT.MICROSOFT_FILE_HOSTS)
+            self.assertEqual(url, source)
+            self.assertTrue(validate_url(urlsplit(url)))
+            self.assertIn('aka.ms', hosts)
+            target.write_bytes(self.ISO)
+            return target
+
+        def publish(iso, listing, data, stage, location, *_):
+            if not bootable:
+                return None
+            published.append(location)
+            return 'Média Windows x64 prêt · WinPE partagé et éditions détectées.'
+
+        request = {'kind': 'windows-iso', 'sha256': digest, 'profile': '', 'source': source, 'remote': True}
+        with (patch.object(MEDIA, 'directory', side_effect=self.directory),
+              patch.object(MEDIA, 'download', side_effect=download),
+              patch.object(MEDIA.windows, 'iso_listing', return_value=('-tUdf', UDF_LISTING)),
+              patch.object(MEDIA.windows, 'extract', return_value={
+                  'install_image': 'install.wim', 'install_sha256': self.digest,
+              }),
+              patch.object(MEDIA.windows_netboot, 'prepare', side_effect=publish),
+              patch.object(MEDIA.windows_netboot, 'prepare_ipxe'),
+              patch.object(MEDIA.windows_netboot, 'ready', return_value=ready)):
+            message = MEDIA.prepare(request, self.root, lambda percent: None, record_windows_iso=verified.append)
+        return message, published, verified
+
+    def test_evaluation_iso_is_filed_under_the_digest_computed_after_download(self):
+        message, published, verified = self.run_import(EVALUATION_LINKS[0])
+        self.assertEqual(published, [self.root / 'media/windows' / self.digest])
+        self.assertEqual(verified, [self.digest])
+        self.assertIn(f'SHA-256 calculée par PXE Tools, non publiée par Microsoft : {self.digest}', message)
+
+    def test_evaluation_iso_already_prepared_is_not_published_twice(self):
+        message, published, verified = self.run_import(EVALUATION_LINKS[1], ready=True)
+        self.assertEqual(published, [])
+        self.assertEqual(verified, [self.digest])
+        self.assertIn('déjà prêt', message)
+        self.assertIn(self.digest, message)
+
+    def test_evaluation_iso_without_winpe_is_not_reported_ready(self):
+        for expected in ('Aucun WinPE', 'déjà en cache'):
+            message, published, verified = self.run_import(EVALUATION_LINKS[0], bootable=False)
+            self.assertEqual(published, [])
+            self.assertEqual(verified, [])
+            self.assertIn(expected, message)
+
+    def download_through(self, answers):
+        class Response(BytesIO):
+            def __init__(self, status, location=None):
+                super().__init__(b'' if location else self_iso)
+                self.status, self.location = status, location
+
+            def getheader(self, name):
+                return self.location if name == 'Location' else None
+
+        class Connection:
+            def __init__(self, host, timeout):
+                self.host = host
+
+            def request(self, method, resource):
+                self.response = Response(*answers[self.host])
+
+            def getresponse(self):
+                return self.response
+
+            def close(self):
+                pass
+
+        self_iso = self.ISO
+        with patch.object(MEDIA, 'PublicHttpsConnection', side_effect=Connection):
+            return MEDIA.download(
+                EVALUATION_LINKS[0], self.root / 'download', NETBOOT.MICROSOFT_ISO_HOSTS,
+                validate_url=NETBOOT.microsoft_iso_url, final_hosts=NETBOOT.MICROSOFT_FILE_HOSTS,
+            )
+
+    def test_redirect_to_a_foreign_host_is_refused(self):
+        for location in ('https://example.invalid/SERVER_EVAL_x64FRE_fr-fr.iso',
+                         'https://learn.microsoft.com/microsoft-365/commerce/no-billing-acount-found'):
+            with self.subTest(location=location), self.assertRaisesRegex(MEDIA.MediaError, 'refusé'):
+                self.download_through({'go.microsoft.com': (302, location)})
+        self.assertFalse((self.root / 'download').exists())
+
+    def test_only_a_microsoft_file_host_may_serve_the_iso(self):
+        with self.assertRaisesRegex(MEDIA.MediaError, 'refusé'):
+            self.download_through({'go.microsoft.com': (302, 'https://aka.ms/WinServ2025iso-frfr'), 'aka.ms': (200,)})
+        source = self.download_through({
+            'go.microsoft.com': (302, 'https://aka.ms/WinServ2025iso-frfr'),
+            'aka.ms': (302, EVALUATION_LINKS[2]),
+            'software-static.download.prss.microsoft.com': (200,),
+        })
+        self.assertEqual(source.read_bytes(), self.ISO)
+
+    def test_other_microsoft_links_still_need_the_published_digest(self):
+        with self.assertRaisesRegex(MEDIA.MediaError, 'empreinte'):
+            self.run_import(WINDOWS11_LINK)
+        message, published, verified = self.run_import(WINDOWS11_LINK, self.digest)
+        self.assertEqual(published, [self.root / 'media/windows' / self.digest])
+        self.assertEqual(verified, [self.digest])
+        self.assertNotIn('calculée', message)
 
 
 if __name__ == '__main__':

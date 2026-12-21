@@ -3,14 +3,16 @@
 Captures : non versionnées (224 PNG, données fictives uniquement). La méthode du §1 permet de les régénérer ; les noms de fichiers cités en « Preuve » sont ceux de cette série.
 Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).
 
+Le [complément sur la cohérence de la console](audit-ui-coherence-2026-12.md) vérifie de nouveau la fiche et les parcours sur `main` au 19 décembre et donne accès à la maquette.
+
 ## 0. Suivi des constats
 
-État au 17/12/2026. Chaque constat ouvert a une issue dans ce dépôt qui reprend son texte.
+État initial au 17/12/2026, complété lors de la vérification des corrections de faible effort.
 
 | Constat | Statut |
 | --- | --- |
 | UI-03, UI-05 | Traités par la PR #299 (brouillon au 17/12/2026) |
-| UI-04 | Confirmations traitées par la PR #299 ; bandeau de retour après la commande non traité |
+| UI-04 | Confirmations dans la PR #299 et bandeau après la commande dans la PR #327. Arrêt, redémarrage et récupération vérifiés pour la PR #350 |
 | UI-01 | Issue #304 |
 | UI-02 | Issue #302 |
 | UI-06 | Issue #303 |
@@ -23,7 +25,19 @@ Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).
 | UI-15 | Issue #308 |
 | UI-17 | Issue #312 |
 | UI-19 | Issue #306 |
-| UI-12, UI-14, UI-16, UI-18, UI-20 à UI-31 | Pas encore planifiés (voir §6 et §7) |
+| UI-12 | Adresses IP et MAC sur une ligne (PR #350) |
+| UI-14 | Minimum du mot de passe annoncé sous le champ (PR #350) |
+| UI-16 | Aide sous le mode d’effacement (PR #350) |
+| UI-18 | Réponses introuvable, serveur occupé et méthode non autorisée traduites (PR #350) |
+| UI-20 à UI-23 | Pas encore planifiés (voir §6 et §7) |
+| UI-24 | Confirmation de l’effacement de l’inventaire par `REINITIALISER` (PR #350) |
+| UI-25 | La recherche rapide indique comment chercher dans l’inventaire (PR #350) |
+| UI-26 | Identifiant conservé après un échec de connexion (PR #350) |
+| UI-27 | Apostrophes typographiques dans les étapes du suivi (PR #350) |
+| UI-28 | Bouton ⋯ centré, liens d’en-tête d’au moins 24 px et compteur agrandi (PR #350) |
+| UI-29 | Cases à cocher et boutons radio non sélectionnés lisibles en thème sombre (PR #350) |
+| UI-30 | Message d’attente explicite et barre visible pendant l’actualisation (PR #350) |
+| UI-31 | Pas encore planifié (voir §3) |
 
 ## 1. Périmètre et méthode
 
@@ -33,10 +47,10 @@ Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).
 
 | Base de code | Statut | Preuve |
 | --- | --- | --- |
-| `rust/src/web` (+ `rust/src/web/ui/` : `style.css`, `navigation.js`, etc.) | **Console actuelle**, servie par `pxe-tools-rust --serve-guided` | `docker/pxe-tools/Dockerfile:249-261` (cible `rust-guided` = `default`), `docs/audit-parite-rust.md` (bascule en bêta 13), `docs/superpowers/specs/2026-12-13-onboarding-ui-brief.md` |
-| `app/` (PHP, 80 vues dans `app/src/Views`, `app/public/*.js`) | **Héritée, non servie**. Reste dans le dépôt | `rust/packaging/stage-runtime.py:17` exclut `*.php`, `public`, `src`. Seuls restent utilisés : `app/public/favicon.svg`, la police, les logos de distributions (inclus par `rust/src/web/ui.rs:935-975`), `app/db/schema.sqlite.sql`, `app/worker.py` |
+| `server/src/web` (+ `server/src/web/ui/` : `style.css`, `navigation.js`, etc.) | **Console actuelle**, servie par `pxe-tools-server --serve-guided` | `docker/pxe-tools/Dockerfile:249-261` (cible `guided` = `default`), `docs/audit-parite-rust.md` (bascule en bêta 13), `docs/superpowers/specs/2026-12-13-onboarding-ui-brief.md` |
+| `app/` (PHP, 80 vues dans `app/src/Views`, `app/public/*.js`) | **Héritée, non servie**. Reste dans le dépôt | `server/packaging/stage-runtime.py:17` exclut `*.php`, `public`, `src`. Seuls restent utilisés : `app/public/favicon.svg`, la police, les logos de distributions (inclus par `server/src/web/ui.rs:935-975`), `app/db/schema.sqlite.sql`, `app/worker.py` |
 | `docker/worker/templates` | Pas une interface : gabarits Jinja de fichiers de démarrage (GRUB, preseed, scripts) | contenu du dossier |
-| `rust/assets/pxe` | Pas une interface : scripts et menus GRUB côté machine cible | contenu du dossier |
+| `server/assets/pxe` | Pas une interface : scripts et menus GRUB côté machine cible | contenu du dossier |
 
 **Ce qui a été exécuté.** Binaire compilé en release (`cargo build --locked`, cache partagé), lancé sur `127.0.0.1:18080` et `127.0.0.1:18443` uniquement (vérifié par `lsof`), SQLite jetable, certificat autosigné, aucun worker, aucun dnsmasq, Docker non démarré. Navigateur : Playwright (Chromium), contexte isolé.
 
@@ -45,7 +59,7 @@ Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).
 - Parcours réellement joués : création d'un modèle (erreur puis succès), installation Debian guidée (erreur de nom d'hôte, PXE désactivé, puis succès), arrêt d'un appareil, dialogues de la zone de danger, notifications, recherche rapide, menu du compte, tiroir mobile, connexion échouée.
 - Contrôles automatiques sur chaque écran : contraste calculé de chaque nœud de texte, cibles < 24 px, champs sans libellé, boutons sans nom, débordement horizontal, `h1`, niveaux de titres, identifiants dupliqués. Ordre de tabulation relevé sur l'inventaire. Zoom 200 % simulé par une fenêtre de 720×450.
 
-**Ce qui a seulement été lu** : `ui.rs`, `style.css` (jetons, media queries, focus), `navigation.js`, `console-request.js`, `devices.rs`, `device_operations.rs`, `activity.rs`, `install.rs`, `admin.rs`, `device_settings.rs`, `tests/integration/test_rust_initial_setup.py`.
+**Ce qui a seulement été lu** : `ui.rs`, `style.css` (jetons, media queries, focus), `navigation.js`, `console-request.js`, `devices.rs`, `device_operations.rs`, `activity.rs`, `install.rs`, `admin.rs`, `device_settings.rs`, `tests/integration/test_server_initial_setup.py`.
 
 **Limites.**
 
@@ -54,7 +68,7 @@ Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).
 - Non rendus : Windows/WinPE, Proxmox, RHEL, téléversement de média, ACME, mises à jour APT (rubrique masquée hors paquet), comptes à droits limités, mode authentik, module Ansible actif, opérations groupées, configurateur Debian avancé avec plan RAID/LVM.
 - Les captures pleine page sont faites avec `prefers-reduced-motion: reduce` : sans cela, la capture pleine page relance le fondu des libellés de la barre latérale (artefact de capture, pas un défaut vu par l'utilisateur : opacité calculée à 1 hors capture). Les captures `13-` à `19-` (états vides) ont été prises avant ce réglage : les libellés de la barre latérale y paraissent estompés, à tort.
 - Pas de lecteur d'écran réel. Le contraste des placeholders et des images de fond n'est pas mesuré.
-- Le dépôt ne contient aucun test de bout en bout dans un navigateur (ni Playwright, ni Selenium). `test_rust_initial_setup.py` (3 365 lignes) vérifie par HTTP les codes de retour, les redirections, l'échappement HTML, la présence d'ancrages (`name="code"`, `data-reset-progress`) et les refus d'origine. Il ne vérifie ni le rendu, ni le focus, ni le contraste, ni le comportement JavaScript, ni la lisibilité des erreurs.
+- Le dépôt ne contient aucun test de bout en bout dans un navigateur (ni Playwright, ni Selenium). `test_server_initial_setup.py` (3 365 lignes) vérifie par HTTP les codes de retour, les redirections, l'échappement HTML, la présence d'ancrages (`name="code"`, `data-reset-progress`) et les refus d'origine. Il ne vérifie ni le rendu, ni le focus, ni le contraste, ni le comportement JavaScript, ni la lisibilité des erreurs.
 
 ## 2. Synthèse
 
@@ -83,7 +97,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 **UI-01 — Les erreurs de formulaire arrivent en page de texte brut, sans console ni formulaire.**
 - Écran : `POST /admin/inventaire/{id}/install`, et la plupart des formulaires de la console.
-- Élément : `rust/src/web.rs:1717` (`plain`), appelé environ 190 fois dans `rust/src/web/`, dont une quarantaine de réponses 400/409/422 de validation. Exemples : `devices.rs:623`, `devices.rs:654`.
+- Élément : `server/src/web.rs:1717` (`plain`), appelé environ 190 fois dans `server/src/web/`, dont une quarantaine de réponses 400/409/422 de validation. Exemples : `devices.rs:623`, `devices.rs:654`.
 - Problème : un nom d'hôte `Srv_Demo 01` renvoie une page blanche avec « Nom ou confirmation invalide ». Pas de navigation, pas de lien retour, pas de champ en cause. Le message ne dit pas que seules les minuscules, chiffres et tirets sont admis (`devices.rs:788`). L'assistant de configuration, lui, réaffiche le formulaire avec l'erreur : le bon modèle existe déjà.
 - Impact : l'administrateur qui programme une installation doit faire « Précédent », deviner la cause, et croit à une panne de l'outil. Sur un formulaire long (réglages Debian), toute la saisie dépend du cache du navigateur.
 - Preuve : `75-installation-guidee-erreur-nom-hote-1440-clair.png`, `76-erreur-texte-brut-pxe-indisponible-1440-clair.png`.
@@ -92,7 +106,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 **UI-02 — Une installation programmée ne peut pas être annulée depuis la fiche, et l'annulation s'appelle « Clôturer le suivi ».**
 - Écran : `/admin/inventaire/{id}` après programmation, `/tasks/{id}`.
-- Élément : `rust/src/web/activity.rs:691`, `rust/src/install.rs:362-406`.
+- Élément : `server/src/web/activity.rs:691`, `server/src/install.rs:362-406`.
 - Problème : la fiche affiche « Prochaine instruction : Installation au prochain démarrage PXE » mais le bouton principal reste « Programmer une installation ». Aucun bouton d'annulation, aucun lien vers le suivi. L'annulation existe (elle passe l'action à `cancelled`) mais elle est repliée sous « Clôturer le suivi », avec le texte « Vérifiez que l'opération est terminée sur l'appareil avant de clôturer son suivi », qui dit l'inverse de ce que cherche quelqu'un qui veut annuler.
 - Impact : après une erreur de cible ou de disque, l'administrateur ne trouve pas comment empêcher l'effacement au prochain démarrage PXE. C'est le moment où une donnée peut être perdue.
 - Preuve : `78-fiche-installation-programmee-1440-clair.png`, `77-apres-programmation-installation-1440-clair.png`.
@@ -101,7 +115,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 **UI-03 — Le disque à effacer se choisit sur son chemin et son numéro de série, sans taille ni modèle.**
 - Écran : `/admin/inventaire/{id}/install`, `/wipe-disks`, `/disktest`.
-- Élément : `rust/src/web/devices.rs:436` (`<select id="install-disk">`), listes de `devices/wipe.rs` et `devices/diagnostics.rs`.
+- Élément : `server/src/web/devices.rs:436` (`<select id="install-disk">`), listes de `devices/wipe.rs` et `devices/diagnostics.rs`.
 - Problème : les options sont `/dev/nvme0n1 · DEMO-01-0` et `/dev/sda · DEMO-01-1`. La fiche connaît pourtant la taille (476,9 Gio et 3,6 Tio) et l'affiche dans Stockage.
 - Impact : sur une machine à deux disques, l'administrateur distingue le disque système du disque de données par la taille. Sans elle, il doit ouvrir la fiche dans un autre onglet ou parier sur le nom du périphérique.
 - Preuve : `74-installation-guidee-remplie-1440-clair.png`, `33-effacer-disques-1440-clair.png`.
@@ -110,7 +124,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 **UI-04 — Redémarrer, Arrêter et Mode récupération partent en un clic, sans confirmation ni retour visible.**
 - Écran : `/admin/inventaire/{id}`, panneau « Opérations PXE ».
-- Élément : `rust/src/web/devices.rs` (formulaires `reboot`, `shutdown`, `rescue`, `rediscover`), `rust/src/web/device_operations.rs:146`.
+- Élément : `server/src/web/devices.rs` (formulaires `reboot`, `shutdown`, `rescue`, `rediscover`), `server/src/web/device_operations.rs:146`.
 - Problème : cliquer « Arrêter » sur un appareil « Provisionné » met la commande en file (`machine:shutdown:7` vérifié en base) puis recharge la page en haut. Aucun message. La seule trace est « Arrêt demandé par l'administrateur » dans « Derniers événements », 3 000 px plus bas. « Prochaine instruction » reste à « Aucune instruction programmée ».
 - Impact : un clic de trop éteint un serveur installé. L'absence de retour pousse à recliquer.
 - Preuve : `70-arret-sans-confirmation-1440-clair.png`.
@@ -119,7 +133,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 **UI-05 — Dans l'inventaire, tous les états ont la même couleur.**
 - Écran : `/admin/inventaire`.
-- Élément : `.device-state`, `rust/src/web/ui/style.css:689` (un seul style, fond `--blue-pale`).
+- Élément : `.device-state`, `server/src/web/ui/style.css:689` (un seul style, fond `--blue-pale`).
 - Problème : « Échec », « Installé », « Inconnu », « Effacement en cours » sont des pastilles bleues identiques. L'Activité, les Tâches et les Images utilisent `status-badge--error/success/active` (`style.css:1472-1475`).
 - Impact : sur 50 appareils, l'administrateur ne repère pas les échecs d'un coup d'œil, alors que c'est la première raison d'ouvrir l'inventaire.
 - Preuve : `21-inventaire-1440-clair.png` contre `35-activite-1440-clair.png`.
@@ -128,7 +142,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 **UI-06 — Le formulaire d'installation s'ouvre même quand l'installation est impossible.**
 - Écran : `/admin/inventaire/{id}/install`.
-- Élément : `rust/src/web/devices.rs:427-490`, erreur `devices.rs:654`.
+- Élément : `server/src/web/devices.rs:427-490`, erreur `devices.rs:654`.
 - Problème : en mode « Tester la console » (PXE désactivé), le formulaire est complet et le bouton actif. L'envoi répond en texte brut : « Appareil ou PXE indisponible, ou le disque sélectionné n'est pas couvert par le diagnostic actif ». Trois causes dans une phrase, aucune action proposée. Sans image prête, les trois listes sont vides et le bouton reste actif.
 - Impact : premier essai après l'assistant (qui propose justement « Tester la console ») : l'utilisateur remplit tout, puis tombe sur une impasse sans savoir laquelle des trois causes s'applique.
 - Preuve : `29-installation-guidee-1440-clair.png`, `76-erreur-texte-brut-pxe-indisponible-1440-clair.png`.
@@ -137,7 +151,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 **UI-07 — Le suivi d'une installation ne montre ni l'étape en cours, ni quoi faire, ni pourquoi ça a échoué.**
 - Écran : `/tasks/{id}`.
-- Élément : `rust/src/web/activity.rs` (fonction `operation`, l. 714 et liste des étapes vers l. 650-670).
+- Élément : `server/src/web/activity.rs` (fonction `operation`, l. 714 et liste des étapes vers l. 650-670).
 - Problème : neuf étapes en liste numérotée de texte uniforme. L'étape reçue porte seulement « · Reçue ». Pas de coche, pas d'étape courante mise en avant, pas de durée. En tête : `srv-demo-01 · install_only · En attente` (identifiant technique). En attente, rien ne dit « démarrez l'appareil sur le réseau ». En échec, aucune étape n'est marquée, et aucune action de reprise n'est proposée. Pas de lien vers la fiche de l'appareil.
 - Impact : pendant les 10 à 30 minutes d'une installation, l'administrateur ne sait pas si elle avance. Après un échec, il doit télécharger le journal pour comprendre.
 - Preuve : `77-apres-programmation-installation-1440-clair.png`, `36-suivi-tache-en-cours-1440-clair.png`, `37-suivi-tache-echec-1440-clair.png`.
@@ -146,7 +160,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 **UI-08 — La confirmation d'installation n'annonce pas la perte de données.**
 - Écran : `/admin/inventaire/{id}/install` (et variantes `advanced.rs:286`, `linux.rs:178`).
-- Élément : `rust/src/web/devices.rs:480`.
+- Élément : `server/src/web/devices.rs:480`.
 - Problème : la case dit « Confirmer le repartitionnement du disque sélectionné au prochain démarrage PXE ». Le mot « effacé » n'apparaît pas. Pas de récapitulatif appareil + disque avant l'envoi. Le bouton « Programmer l'installation » est bleu standard, alors que l'effacement de disques utilise `button--danger` et une saisie « EFFACER ». Le libellé « Disque vérifié » n'explique pas ce qui a été vérifié. Aucun lien « Annuler » ou « Retour à la fiche » sur cet écran.
 - Impact : un administrateur pressé coche sans mesurer que les données du disque seront détruites.
 - Preuve : `73-installation-guidee-prete-1440-clair.png`.
@@ -162,7 +176,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 - Correctif : fondu en bas de la zone quand elle défile, ou réduire l'espacement du sous-menu, ou retirer « Mon compte » (déjà dans le menu du compte).
 
 **UI-10 — Le même état porte deux noms.**
-- Élément : `rust/src/web/admin.rs:30-43` contre `rust/src/web/device_settings.rs:9-22` : « Détecté » / « Inventorié », « Diagnostic en cours » / « Test en cours », « Diagnostic terminé » / « Testé ».
+- Élément : `server/src/web/admin.rs:30-43` contre `server/src/web/device_settings.rs:9-22` : « Détecté » / « Inventorié », « Diagnostic en cours » / « Test en cours », « Diagnostic terminé » / « Testé ».
 - Impact : sur la même fiche, le panneau Suivi dit « Détecté » et « Corriger le suivi » propose « Inventorié ». Effort : S.
 - Correctif : une seule table de libellés.
 
@@ -214,7 +228,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 - Déjà corrigé depuis le brief du 13/12 : erreurs en ligne, session ouverte à la création du compte, bloc « Premiers pas ».
 
 **UI-21 — Console en français uniquement.**
-- Élément : `rust/src/web/ui.rs:895` (`lang="fr"` en dur), aucune lecture de `Accept-Language`. Le README existe en anglais et le dépôt est public. Restes anglais dans l'interface : « Latest », « Stable », « Oldstable », mot de confirmation « RESET ».
+- Élément : `server/src/web/ui.rs:895` (`lang="fr"` en dur), aucune lecture de `Accept-Language`. Le README existe en anglais et le dépôt est public. Restes anglais dans l'interface : « Latest », « Stable », « Oldstable », mot de confirmation « RESET ».
 - Impact : un administrateur non francophone qui suit `README.md` arrive sur une console qu'il ne lit pas. Effort : L (S pour l'écrire dans le README).
 
 **UI-22 — La fiche d'un appareil fait 3 600 px, avec les actions à risque au milieu.**
@@ -240,7 +254,7 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 
 ### Cosmétiques
 
-**UI-27** — Apostrophes droites dans les étapes du suivi (`rust/src/checkpoints.json`, 10 libellés : « Préparation de l'installation ») contre apostrophes typographiques partout ailleurs. Effort : S.
+**UI-27** — Apostrophes droites dans les étapes du suivi (`server/src/checkpoints.json`, 10 libellés : « Préparation de l'installation ») contre apostrophes typographiques partout ailleurs. Effort : S.
 
 **UI-28** — Bouton « ⋯ » des images : points collés en haut d'un carré vide (`43-images-1440-clair.png`). Liens d'en-tête de 22 px de haut (« Voir l'activité », « Paramètres réseau », « Actualiser la tâche », ancres de la fiche) : sous les 24 px de WCAG 2.5.8 hors exception « en ligne ». Compteur de notifications à 11 px. Effort : S.
 

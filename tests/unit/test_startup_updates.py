@@ -5,6 +5,8 @@
 import importlib.util
 from pathlib import Path
 import re
+import sqlite3
+import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -59,21 +61,54 @@ class StartupUpdates(unittest.TestCase):
     def test_apt_probe_reads_only_pxe_candidate_before_database_creation(self):
         fake = apt.Apt
         with (
-            patch.object(apt, "official_source", return_value=True),
+            patch.object(apt, "official_architectures", return_value=("arm64",)),
             patch.object(apt, "Apt", autospec=True) as adapter,
             patch("builtins.print") as output,
         ):
+            sources = []
+            def open_source(source, lists, *, standalone):
+                sources.append(source.read_text())
+                return instance
+
+            instance = adapter.return_value
+            adapter.side_effect = open_source
             adapter.installed.return_value = {"pxe-tools": "0.1.0~beta55"}
-            adapter.return_value.candidates.return_value = {"pxe-tools": "0.1.0~beta56"}
+            instance.candidates.return_value = {"pxe-tools": "0.1.0~beta56"}
             apt.probe_available()
             source, lists = adapter.call_args.args
-            self.assertEqual(source, apt.SOURCE)
+            self.assertEqual(source.parent, lists.parent)
+            self.assertIn("Suites: stable\n", sources[0])
             self.assertTrue(re.fullmatch(r"pxe-apt-startup-.+", lists.parent.name))
             self.assertEqual(adapter.call_args.kwargs, {"standalone": True})
             adapter.return_value.candidates.assert_called_once_with({"pxe-tools": "0.1.0~beta55"}, timeout=18)
             adapter.return_value.install.assert_not_called()
             self.assertIn("0.1.0~beta56", output.call_args.args[0])
         self.assertIs(apt.Apt, fake)
+
+    def test_selected_channel_builds_a_source_from_trusted_constants(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(apt, "official_architectures", return_value=("arm64",)):
+            root = Path(work)
+            with self.assertRaises(ValueError):
+                apt.configured_apt("stable test", root)
+            self.assertFalse((root / "pxe-tools.sources").exists())
+            apt.configured_apt("test", root)
+            self.assertEqual((root / "pxe-tools.sources").read_text(),
+                             f"Types: deb\nURIs: {apt.REPOSITORY}\nSuites: test\n"
+                             f"Components: main\nArchitectures: arm64\nSigned-By: {apt.KEYRING}\n")
+
+    def test_apt_refuses_to_open_a_source_for_an_offer_from_the_other_channel(self):
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE settings(key,value)")
+            db.execute("INSERT INTO settings VALUES(?, ?)", (apt.KEY, """
+                {"phase":"install_queued", "channel":"stable", "candidate_channel":"test",
+                 "candidates":{"pxe-tools":"0.1.0~beta72"}}
+            """))
+            db.commit()
+            with patch.object(apt, "configured_apt") as source:
+                apt.process(db, source, None)
+            source.assert_not_called()
+            self.assertEqual(apt.get_state(db)["phase"], "changed")
+            self.assertEqual(apt.get_state(db)["candidates"], {})
 
 
 if __name__ == "__main__":

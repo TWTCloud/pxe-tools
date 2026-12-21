@@ -221,7 +221,7 @@ def _installer_source_bytes_valid(data):
     import re
     pattern = (rb'Types: deb\nURIs: https://[A-Za-z0-9][A-Za-z0-9.-]*'
                rb'(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\n'
-               rb'Suites: stable\nComponents: main\nArchitectures: amd64\n'
+               rb'Suites: (?:stable|test)\nComponents: main\nArchitectures: amd64\n'
                rb'Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring\.gpg\n')
     return isinstance(data, bytes) and b'..' not in data and re.fullmatch(pattern, data) is not None
 
@@ -290,10 +290,11 @@ def apt_cleanup_plan(root, *, owner=0, apt_config=None, allow_reviewed=False):
         source_anchors = list(source.parent.glob('.pxe-tools-sources.*.created'))
         if source_exists or source_anchors:
             if allow_reviewed and not source_anchors and source_exists:
-                canonical = (b'Types: deb\nURIs: https://packages.pxetools.com/apt\nSuites: stable\n'
+                canonical = (b'Types: deb\nURIs: https://packages.pxetools.com/apt\nSuites: %s\n'
                              b'Components: main\nArchitectures: amd64\n'
                              b'Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring.gpg\n')
-                if not safe_file(source) or source.stat().st_size != len(canonical) or source.read_bytes() != canonical:
+                if (not safe_file(source) or source.stat().st_size > len(canonical % b'stable')
+                        or source.read_bytes() not in (canonical % b'stable', canonical % b'test')):
                     return False, False
             else:
                 if len(source_anchors) != 1:
@@ -759,7 +760,7 @@ class RemovalJournal:
             raise ValueError('invalid removal cleanup steps')
         if value['restore'] not in ('pending', 'intent', 'done'):
             raise ValueError('invalid removal restoration state')
-        if (not isinstance(value['initial_units'], dict) or set(value['initial_units']) - set(UNITS)
+        if (not isinstance(value['initial_units'], dict) or set(value['initial_units']) - set(PRODUCT_UNITS)
                 or any(not isinstance(entry, dict) or set(entry) != {'active', 'enabled'}
                        or type(entry['active']) is not bool or not isinstance(entry['enabled'], str)
                        or len(entry['enabled']) > 80 or any(ord(c) < 32 for c in entry['enabled'])
@@ -2033,7 +2034,7 @@ def legacy_removal_receipt(lifecycle, *, owner=0, required=False):
             if (not isinstance(state, dict) or state.get('format') != 1 or state.get('version') != 'uninstall'
                     or not isinstance(state.get('id'), str) or not re.fullmatch('[0-9a-f]{32}', state['id'])
                     or state.get('phase') not in ('captured', 'stopped', 'prepared')
-                    or not isinstance(state.get('units'), dict) or not set(state['units']) <= set(UNITS)):
+                    or not isinstance(state.get('units'), dict) or not set(state['units']) <= set(PRODUCT_UNITS)):
                 raise ValueError('old removal journal is ambiguous')
             def remove():
                 current = os.stat('uninstall-state.json', dir_fd=directory, follow_symlinks=False)
@@ -2211,7 +2212,7 @@ def resume_uninstall(root, runner, units, mounts_provider, *, owner=0,
             for unit in dict.fromkeys((*units, *state['masks'])):
                 status = runner(['systemctl', 'show', '--property=LoadState', '--value', unit],
                                 check=False, text=True, stdout=-1, stderr=-1, timeout=30)
-                optional_missing = (unit in LEGACY_WEB_UNITS and unit not in state['masks'] and
+                optional_missing = (unit in (LEGACY_WEB_UNITS | set(MONITOR_UNITS)) and unit not in state['masks'] and
                                     state['initial_units'].get(unit) == {'active': False, 'enabled': 'not-found'})
                 load_state = status.stdout.strip()
                 if status.returncode or (load_state != 'masked' and not (optional_missing and load_state == 'not-found')):
@@ -3262,9 +3263,13 @@ def remaining_apt_resources(root, *, source_removed=False, key_removed=False):
 
 
 def remaining_activation_links(root):
-    directory = '/etc/systemd/system/multi-user.target.wants'
-    return tuple(f'{directory}/{unit}' for unit in ('pxe-tools.target', 'pxe-tools-admin.target')
-                 if (Path(root) / directory.lstrip('/') / unit).is_symlink())
+    directory = Path(root) / 'etc/systemd/system'
+    links = [directory / 'multi-user.target.wants' / name
+             for name in ('pxe-tools.target', 'pxe-tools-admin.target')]
+    for folder in sorted(directory.glob('*.wants')) + sorted(directory.glob('*.requires')):
+        if folder.is_dir() and not folder.is_symlink():
+            links.extend(folder / name for name in MONITOR_UNITS)
+    return tuple('/' + str(link.relative_to(root)) for link in links if link.is_symlink())
 
 
 def remaining_package_paths(root):
@@ -3854,7 +3859,10 @@ UNITS = ('pxe-tools.target', 'pxe-tools-admin.target', 'pxe-tools-worker.service
          'pxe-tools-dnsmasq.service', 'pxe-tools-init.service')
 
 APT_UPDATE_UNIT = 'pxe-tools-apt-update.service'
-PRODUCT_UNITS = UNITS + (APT_UPDATE_UNIT,)
+MONITOR_UNIT = 'pxe-tools-monitor.service'
+LEGACY_MONITOR_UNIT = 'pxe-tools-rust-monitor.service'
+MONITOR_UNITS = (MONITOR_UNIT, LEGACY_MONITOR_UNIT)
+PRODUCT_UNITS = UNITS + (APT_UPDATE_UNIT, *MONITOR_UNITS)
 LEGACY_WEB_UNITS = {'pxe-tools-php.service', 'pxe-tools-nginx.service'}
 
 UNIT_HASHES = {'pxe-tools-dnsmasq-tail.service': '86d1b7e600e0b9fc997aff6a9fba96b5c4522e3e6af5b63451a1f05662b245d2', 'pxe-tools-dnsmasq.service': '691030281153890ea1a1433cba22eca55bd0e772ce72254e695a899066e9c609', 'pxe-tools-init.service': '79785fa3530786658bb278d55c6356703517db00da975028963a470450df5187', 'pxe-tools-nginx.service': 'ee3a5893223d469f2021171339e67967387de4dd8f0e18e5075bd47943cc0b3e', 'pxe-tools-php.service': '12d0d54bbd463f424f0ed33850949aa245b4e15d8bec5391219d8745292eb04d', 'pxe-tools-pxe-http.service': '6bfbf1e6463786671154911b68d0c206d08192d792dd14134f6ef530ba9aedba', 'pxe-tools-worker.service': '654a7103bdea22658f79e4dfb9c135204a2584cb38c11658be26718c87fa8f1b', 'pxe-tools-admin.target': '280dd012f0ebe0720ed1f437c41ce9ccd9d5f63eb58c726fe980fb99ad79b2ac', 'pxe-tools.target': '8d3a636b9177d68ddc12cfde6449a13dc4a6acd138129db035ce83c8298af68c'}
@@ -3869,11 +3877,16 @@ RUST_UNIT_HASHES = {
     'pxe-tools-pxe-http.service': (
         'e40bb3b20ebbb4331afa9deaac0eb9f2a830f3af552a964a5f958cb865b1645a',
         '0c02343f128cf9a4d38f24b8b9c9d03b78a575d21e111de6717880338e1cea3b',
+        '3e88d009d80841d43d8f9c1a420a810d49204d2613b9429fdfc28813053b65cf',
     ),
+    MONITOR_UNIT: ('54cffddf92589868e16a54ad049370a8617f47da15cc5b43f74975682edba38d',),
+    LEGACY_MONITOR_UNIT: ('5cf8ffbf1a8533c7b501665ac768df3d77cfa038bbe408b091aef500182b6a19',),
     APT_UPDATE_UNIT: ('c357b5d3a30de1729f86149e04aecbd0e0104646f13f0aac60fcba569f0f24be',),
 }
 
 ANSIBLE_DROPIN_HASH = 'fb7578ae9bc11b1d80d4a4e9d81ae44a455cb6b52d03fffaa343dcea00e63a57'
+MONITOR_DROPIN_HASH = 'e173a172c4071dbd44e044eb2ad683ced6c11ae1b59baeb9400776f12f4137b0'
+LEGACY_MONITOR_DROPIN_HASH = 'c9e4e011c27c8bb1681565ccaee1b78724b97d9252a034d924ccd60ce64401b5'
 
 def validate_product_units(root, runner, units, *, owner=0):
     """Validate package units and return the exact units to mask during removal."""
@@ -3932,13 +3945,15 @@ def validate_product_units(root, runner, units, *, owner=0):
                 opened.append(local)
                 local_dirs.append((parts, local))
         units = tuple(units)
-        if APT_UPDATE_UNIT not in units:
+        for optional in (APT_UPDATE_UNIT, *MONITOR_UNITS):
+            if optional in units:
+                continue
             try:
-                os.stat(APT_UPDATE_UNIT, dir_fd=package_dir, follow_symlinks=False)
+                os.stat(optional, dir_fd=package_dir, follow_symlinks=False)
             except FileNotFoundError:
-                pass  # PHP and the first Rust packages predate console updates.
+                pass  # Earlier packages did not all include console updates or a separate monitor.
             else:
-                units += (APT_UPDATE_UNIT,)
+                units += (optional,)
         omitted = set()
         for unit in units:
             if unit not in PRODUCT_UNITS:
@@ -3990,15 +4005,22 @@ def validate_product_units(root, runner, units, *, owner=0):
             if unit == APT_UPDATE_UNIT and show('ActiveState') not in ('inactive', 'failed'):
                 raise RuntimeError('PXE Tools update is still active; wait before removing PXE Tools')
             dropins = shlex.split(show('DropInPaths'))
-            permitted = {'/usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf',
-                         '/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf'}
-            if dropins and (unit != 'pxe-tools-worker.service' or len(dropins) != 1 or dropins[0] not in permitted):
-                raise ValueError('unsupported unit drop-in; preserved: ' + unit)
+            permitted = {
+                'pxe-tools-worker.service': {'50-ansible.conf': ANSIBLE_DROPIN_HASH},
+                'pxe-tools-pxe-http.service': {
+                    '50-monitor.conf': MONITOR_DROPIN_HASH,
+                    '50-rust-monitor.conf': LEGACY_MONITOR_DROPIN_HASH,
+                },
+            }.get(unit, {})
             if dropins:
-                folder = os.open('pxe-tools-worker.service.d', flags, dir_fd=package_dir)
+                name = Path(dropins[0]).name
+                allowed = {f'{base}/{unit}.d/{name}' for base in ('/usr/lib/systemd/system', '/lib/systemd/system')}
+                if len(dropins) != 1 or name not in permitted or dropins[0] not in allowed:
+                    raise ValueError('unsupported unit drop-in; preserved: ' + unit)
+                folder = os.open(unit + '.d', flags, dir_fd=package_dir)
                 try:
-                    if digest(folder, '50-ansible.conf') != ANSIBLE_DROPIN_HASH:
-                        raise ValueError('Ansible unit drop-in changed; preserved')
+                    if digest(folder, name) != permitted[name]:
+                        raise ValueError('package unit drop-in changed; preserved: ' + unit)
                 finally:
                     os.close(folder)
         return tuple(unit for unit in units if unit not in omitted)

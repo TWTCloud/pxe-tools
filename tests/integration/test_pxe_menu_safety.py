@@ -57,6 +57,36 @@ class MenuSafety(unittest.TestCase):
         return subprocess.run(['/bin/sh', str(SCRIPTS/'render-per-mac-pxelinux.sh')],
                               env=self.env, capture_output=True, text=True)
 
+    def test_two_targets_do_not_offer_install_to_the_unarmed_machine(self):
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.executescript('''
+                CREATE TABLE actions(id INTEGER PRIMARY KEY, machine_id INTEGER, type TEXT, status TEXT);
+                INSERT INTO actions VALUES(1,2,'install_only','pending');
+                UPDATE machines SET mac='02:00:00:00:00:0a', local_boot_source='pxe' WHERE id=1;
+                UPDATE machines SET mac='02:00:00:00:00:0b', status='configured', rescue_mode=0,
+                    install_config_json='{"_pending_action_id":1}' WHERE id=2;
+            ''')
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        menu = self.tftp/'pxelinux.cfg'
+        unarmed = (menu/'01-02-00-00-00-00-0a').read_text()
+        armed = (menu/'01-02-00-00-00-00-0b').read_text()
+        for suffix, bootstrap in [('0a', unarmed), ('0b', armed)]:
+            self.assertNotIn('LABEL install', bootstrap)
+            self.assertNotIn('LABEL reinstall', bootstrap)
+            self.assertIn(f'CONFIG http://192.0.2.1/pxe/bios.cfg?mac=02:00:00:00:00:{suffix}',
+                          bootstrap)
+
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE machines SET status='installed' WHERE id=1")
+            db.execute("UPDATE machines SET status='wiping' WHERE id=2")
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        local = (menu/'01-02-00-00-00-00-0a').read_text()
+        self.assertIn('LOCALBOOT 0', local)
+        self.assertNotIn('LABEL reinstall', local)
+        self.assertIn('DEFAULT wipe', (menu/'01-02-00-00-00-00-0b').read_text())
+
     def test_real_renderer_preserves_target_and_existing_menus_on_bad_data(self):
         menu = self.tftp/'pxelinux.cfg'; menu.mkdir()
         with closing(sqlite3.connect(self.database)) as db, db:
@@ -68,7 +98,7 @@ class MenuSafety(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sentinel.read_text(), 'unchanged')
         self.assertFalse(selected.is_symlink())
-        self.assertIn('LABEL install', selected.read_text())
+        self.assertIn('CONFIG http://192.0.2.1/pxe/bios.cfg?mac=02:00:00:00:00:01', selected.read_text())
         self.assertIn('Bureau | Étage', selected.read_text())
         self.assertIn('LABEL rescue', (menu/'01-02-00-00-00-00-02').read_text())
         self.assertFalse(stale.is_symlink())

@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from test_rust_initial_setup import Client, ConfirmationInputs, debian_boot_fixture, generate_tls_pair, setup
+from test_server_initial_setup import Client, ConfirmationInputs, debian_boot_fixture, generate_tls_pair, setup
 
 PROJECT = Path(__file__).resolve().parents[2]
 FILES = {

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-only
+"""APT versions, immutable artifacts and safe Test recovery with fictitious data."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'packaging/ci'))
+import apt_channel as channel
+import apt_channel_publish as publication
+
+
+SOURCE = '12' * 20
+VERSION = '0.1.0~beta102'
+STABLE = '0.1.0~beta101'
+
+
+def plan():
+    return {
+        'schema': 1, 'repository': channel.REPOSITORY, 'source_commit': SOURCE,
+        'sequence': 319, 'application_run_id': 123, 'build_run_id': 124,
+        'version': VERSION, 'stable_version': STABLE, 'numbered': True,
+    }
+
+
+def run_record(workflow):
+    return {
+        'id': 124, 'path': f'.github/workflows/{workflow}',
+        'repository': {'full_name': channel.REPOSITORY},
+        'head_repository': {'full_name': channel.REPOSITORY},
+        'event': 'push', 'head_branch': 'main', 'head_sha': SOURCE,
+        'run_attempt': 1, 'status': 'completed', 'conclusion': 'success',
+    }
+
+
+def fixture_packages(work, build_plan):
+    directory = work / 'files'
+    directory.mkdir()
+    for arch, name in channel.PACKAGE_NAMES.items():
+        metadata = work / arch / 'DEBIAN'
+        metadata.mkdir(parents=True)
+        (metadata / 'control').write_text(
+            f'Package: {name}\nVersion: {build_plan["version"]}\nArchitecture: {arch}\n'
+            'Maintainer: Fixture <fixture@example.invalid>\nDescription: Fictitious APT package\n'
+        )
+        subprocess.run(['dpkg-deb', '--build', '--root-owner-group', str(metadata.parent),
+                        str(directory / channel.asset_name(build_plan['version'], arch))],
+                       check=True, stdout=subprocess.DEVNULL)
+    return directory, channel.write_manifest(build_plan, directory)
+
+
+class VersionAndBuild(unittest.TestCase):
+    def test_debian_order_and_exact_numbered_release(self):
+        test_9 = channel.test_version(STABLE, 9, SOURCE)
+        test_10 = channel.test_version(STABLE, 10, SOURCE)
+        for earlier, later in ((STABLE, test_9), (test_9, test_10), (test_10, VERSION)):
+            self.assertTrue(channel.compare(earlier, 'lt', later))
+        with patch.object(channel, 'tracked_version', side_effect=[VERSION, STABLE]), \
+                patch.object(channel, 'release_notes') as notes:
+            self.assertEqual(channel.version_for_commit(SOURCE, STABLE, 10), (VERSION, True))
+            notes.assert_called_once_with(SOURCE, VERSION)
+        with patch.object(channel, 'tracked_version', return_value=VERSION):
+            self.assertEqual(channel.version_for_commit(SOURCE, STABLE, 10), (test_10, False))
+        with patch.object(channel, 'tracked_version', side_effect=[STABLE, VERSION]):
+            with self.assertRaisesRegex(ValueError, 'increase'):
+                channel.version_for_commit(SOURCE, STABLE, 10)
+
+    def test_run_must_be_first_attempt_success_on_exact_main_push(self):
+        build = run_record(channel.BUILD)
+        channel.check_run(build, 124, channel.BUILD, SOURCE)
+        for altered in (
+            {'run_attempt': 2}, {'head_sha': '45' * 20}, {'event': 'pull_request'},
+            {'head_repository': {'full_name': 'fixture/fork'}}, {'head_branch': 'staging'},
+            {'path': f'.github/workflows/{channel.APPLICATION}'}, {'conclusion': 'failure'},
+        ):
+            with self.subTest(altered=altered), self.assertRaises(ValueError):
+                channel.check_run(dict(build, **altered), 124, channel.BUILD, SOURCE)
+
+    def test_numbered_and_ordinary_manifests_are_not_interchangeable(self):
+        channel.validate_plan(plan())
+        with self.assertRaisesRegex(ValueError, 'ordinary'):
+            channel.validate_plan(dict(plan(), numbered=False))
+        ordinary = dict(plan(), numbered=False, version=channel.test_version(STABLE, 319, SOURCE))
+        channel.validate_plan(ordinary)
+        with self.assertRaisesRegex(ValueError, 'suffix'):
+            channel.validate_plan(dict(ordinary, numbered=True))
+
+    def test_exact_members_and_bytes_of_immutable_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            packages, manifest = fixture_packages(root, plan())
+            archive = root / 'build.zip'
+            with ZipFile(archive, 'w') as bundle:
+                for path in packages.iterdir():
+                    bundle.write(path, path.name)
+            extracted = root / 'extracted'
+            self.assertEqual(channel.extract_artifact(archive, extracted), manifest)
+            path = extracted / manifest['packages']['arm64']['asset']
+            path.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'arm64 package bytes'):
+                channel.validate_manifest(manifest, extracted)
+            with ZipFile(archive, 'a') as bundle:
+                bundle.writestr('../outside', 'unexpected')
+            with self.assertRaisesRegex(ValueError, 'contents'):
+                channel.extract_artifact(archive, root / 'bad')
+
+    @unittest.skipUnless(os.environ.get('PXE_APT_DRY_BUILD'), 'requires the PR build bundle')
+    def test_pr_build_bundle_contains_exactly_three_checked_packages(self):
+        directory = Path(os.environ['PXE_APT_DRY_BUILD'])
+        manifest = json.loads((directory / 'manifest.json').read_text())
+        channel.validate_manifest(manifest, directory)
+        self.assertEqual({path.name for path in directory.iterdir()},
+                         {'manifest.json'} | {item['asset'] for item in manifest['packages'].values()})
+
+
+class SnapshotRecovery(unittest.TestCase):
+    def test_stable_readiness_requires_a_signed_digest_and_bounded_latest_archive(self):
+        digest = hashlib.sha256(b'fixture').hexdigest()
+        release = f'X-PXE-Snapshot-SHA256: {digest}\n'
+        oldest = {'name': 'snapshot-125-1.tar.gz', 'state': 'uploaded',
+                  'size': 25, 'digest': f'sha256:{digest}'}
+        latest = dict(oldest, name='snapshot-126-1.tar.gz')
+        with patch.object(channel, 'public_release', return_value=release), \
+                patch.object(publication, 'archive_assets', return_value=[latest, oldest]):
+            publication.check_renewal()
+            latest['size'] = publication.ARCHIVE_LIMIT + 1
+            with self.assertRaisesRegex(ValueError, 'exceeds its budget'):
+                publication.check_renewal()
+
+    def test_only_empty_starter_assets_are_skipped(self):
+        digest = hashlib.sha256(b'prepared index').hexdigest()
+        names = [f'test-snapshot-{number}-1-initial-{digest}-build-124.tar.gz'
+                 for number in (125, 126, 127)]
+        assets = [
+            {'name': names[0], 'id': 125, 'state': 'uploaded', 'size': 1},
+            {'name': names[1], 'id': 126, 'state': 'starter', 'size': 0},
+            {'name': names[2], 'id': 127, 'state': 'starter', 'size': 1},
+        ]
+        with patch.object(publication, 'archive_assets', return_value=assets):
+            self.assertEqual(publication.test_archives(), [assets[2], assets[0]])
+
+    def test_first_test_requires_public_absence_and_no_archive(self):
+        with patch.object(publication, 'test_archives', return_value=[]), \
+                patch.object(publication, 'live', return_value=None):
+            self.assertEqual(publication.recover_test(Path('unused')), (None, False))
+        with patch.object(publication, 'test_archives', return_value=[]), \
+                patch.object(publication, 'live', return_value=b'unexpected public index'):
+            with self.assertRaisesRegex(ValueError, 'without its persistent snapshot'):
+                publication.recover_test(Path('unused'))
+
+    def test_resume_only_the_latest_prepared_operation_with_matching_predecessor(self):
+        previous = b'public older InRelease'
+        predecessor = hashlib.sha256(previous).hexdigest()
+        prepared = b'prepared newer InRelease'
+        signed = hashlib.sha256(prepared).hexdigest()
+        latest = {'name': f'test-snapshot-125-1-{predecessor}-{signed}-build-124.tar.gz', 'id': 125}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            signature = publication.signature_path(root, 'test')
+            signature.parent.mkdir(parents=True)
+            signature.write_bytes(prepared)
+            with patch.object(publication, 'test_archives', return_value=[latest]), \
+                    patch.object(publication, 'download_snapshot', return_value=root), \
+                    patch.object(publication, 'validate_tree'), \
+                    patch.object(publication, 'live', return_value=previous) as live:
+                self.assertEqual(publication.recover_test(root, 'build-124'), (root, True))
+                with self.assertRaisesRegex(ValueError, 'does not match'):
+                    publication.recover_test(root, 'build-125')
+                live.return_value = b'different public InRelease'
+                with self.assertRaisesRegex(ValueError, 'does not match'):
+                    publication.recover_test(root, 'build-124')
+                live.return_value = signature.read_bytes()
+                self.assertEqual(publication.recover_test(root, 'build-124'), (root, False))
+
+
+if __name__ == '__main__':
+    unittest.main()

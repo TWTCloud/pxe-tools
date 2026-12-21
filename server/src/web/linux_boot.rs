@@ -1,0 +1,769 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+
+use super::{bytes, plain, ErrorBox, Reply, Site};
+use crate::{
+    configured_database, connect, install,
+    linux_install::{self, Plan, Source},
+    media::RhelDvd,
+    pxe::log_event,
+    setting,
+};
+use hyper::{header, Response, StatusCode, Uri};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::Deserialize;
+use std::{
+    fmt::Write,
+    fs,
+    io::{self, Read},
+    net::{IpAddr, Ipv4Addr},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+
+pub(super) const PREFIX: &str = "/pxe/linux/";
+
+#[derive(Clone, Copy)]
+pub(super) enum Loader {
+    Grub,
+    Ipxe,
+}
+
+pub(super) fn route(path: &str) -> Option<(&'static str, Loader)> {
+    let (architecture, format) = path.strip_prefix(PREFIX)?.split_once('/')?;
+    let arch = match architecture {
+        "amd64" => "amd64",
+        "arm64" => "arm64",
+        _ => return None,
+    };
+    let loader = match format {
+        "grub.cfg" => Loader::Grub,
+        "boot.ipxe" => Loader::Ipxe,
+        _ => return None,
+    };
+    Some((arch, loader))
+}
+
+#[derive(Clone, Default)]
+pub(super) struct RhelRepositories {
+    amd64: Option<Uri>,
+    arm64: Option<Uri>,
+}
+
+impl RhelRepositories {
+    pub(super) fn from_environment() -> Self {
+        fn read(name: &str) -> Option<Uri> {
+            let value = std::env::var(name).ok()?;
+            if value.is_empty() {
+                return None;
+            }
+            let repo = repository(&value);
+            if repo.is_none() {
+                eprintln!("{name} must refer to an HTTP installation tree without credentials or query parameters");
+            }
+            repo
+        }
+        Self {
+            amd64: read("PXE_RHEL9_AMD64_REPO"),
+            arm64: read("PXE_RHEL9_ARM64_REPO"),
+        }
+    }
+
+    fn for_arch(&self, arch: &str) -> Option<&Uri> {
+        match arch {
+            "amd64" => self.amd64.as_ref(),
+            "arm64" => self.arm64.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+fn repository(value: &str) -> Option<Uri> {
+    let uri: Uri = value.parse().ok()?;
+    let authority = uri.authority()?;
+    let host = authority.host();
+    if value.contains('#')
+        || uri.scheme_str() != Some("http")
+        || uri.query().is_some()
+        || authority.as_str().contains('@')
+        || host.is_empty()
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        || (authority.as_str().contains(':') && authority.port_u16().is_none())
+        || !uri.path().trim_matches('/').split('/').all(|part| {
+            !matches!(part, "." | "..")
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        })
+    {
+        return None;
+    }
+    Some(uri)
+}
+
+pub(super) struct Entry {
+    pub(super) title: String,
+    pub(super) source: Source,
+    pub(super) version: String,
+    authority: String,
+    kernel: String,
+    initrd: String,
+    arguments: String,
+}
+
+struct Proxmox {
+    version: String,
+    base: String,
+    external_answer: bool,
+    managed: bool,
+}
+
+fn ready(root: &Path, folder: &Path, names: &[&str]) -> bool {
+    names.iter().all(|name| {
+        let file = folder.join(name);
+        file.canonicalize().is_ok_and(|file| file.starts_with(root))
+            && fs::symlink_metadata(file).is_ok_and(|file| file.is_file() && file.len() > 0)
+    })
+}
+
+fn iso_ready(root: &Path, netboot: &Path, folder: &Path) -> bool {
+    match crate::iso_storage::open_retained(root, folder) {
+        Ok(Some(_)) => true,
+        Ok(None) => ready(netboot, folder, &["source.iso"]),
+        Err(_) => false,
+    }
+}
+
+fn ubuntu(
+    db: &Connection,
+    root: &Path,
+    arch: &str,
+    authority: &str,
+) -> Result<Vec<Entry>, ErrorBox> {
+    let netboot = root.join("netboot");
+    let Ok(canonical) = netboot.canonicalize() else {
+        return Ok(Vec::new());
+    };
+    if !canonical.starts_with(root) {
+        return Ok(Vec::new());
+    }
+    let mut query = db.prepare(
+        "SELECT version_full FROM os_images
+         WHERE distro='ubuntu' AND arch=? AND extract_method='iso_extract'
+         AND enabled=1 AND status='downloaded' AND version_full IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM init_jobs j WHERE j.job_type='image:delete:' || os_images.id
+                        AND j.status IN ('pending','running'))
+         ORDER BY major DESC,version_full DESC LIMIT 32",
+    )?;
+    let versions = query.query_map([arch], |row| row.get::<_, String>(0))?;
+    let mut entries = Vec::new();
+    for result in versions {
+        let version = result?;
+        let components: Vec<_> = version.split('.').collect();
+        if !(2..=3).contains(&components.len())
+            || !components.iter().all(|part| {
+                !part.is_empty()
+                    && part.len() <= 3
+                    && part.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        {
+            continue;
+        }
+        let tag = format!("ubuntu/{version}/{arch}");
+        let folder = netboot.join(&tag);
+        if ready(&canonical, &folder, &["linux", "initrd.gz"])
+            && iso_ready(root, &canonical, &folder)
+        {
+            let base = format!("/netboot/{tag}");
+            entries.push(Entry {
+                title: format!("Ubuntu Server {version}"),
+                version: version.clone(),
+                source: Source::Ubuntu(version),
+                authority: authority.to_owned(),
+                kernel: format!("{base}/linux"),
+                initrd: format!("{base}/initrd.gz"),
+                arguments: format!("root=/dev/ram0 ip=dhcp cloud-config-url=/dev/null url=http://{authority}{base}/source.iso"),
+            });
+        }
+    }
+    Ok(entries)
+}
+
+fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>, ErrorBox> {
+    let Ok(netboot) = root.join("netboot").canonicalize() else {
+        return Ok(Vec::new());
+    };
+    if !netboot.starts_with(root) {
+        return Ok(Vec::new());
+    }
+    let mut query = db.prepare(
+        "SELECT distro,version_full FROM os_images
+         WHERE distro IN ('fedora','centos','almalinux','rocky') AND arch=? AND extract_method='direct'
+         AND enabled=1 AND status='downloaded' AND version_full IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM init_jobs j WHERE j.job_type='image:delete:' || os_images.id
+                        AND j.status IN ('pending','running'))
+         ORDER BY distro,major DESC,version_full DESC LIMIT 32",
+    )?;
+    let rows = query.query_map([arch], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (distro, version) = row?;
+        let Some(repo) = crate::catalog::rpm_repository(&distro, &version, arch) else {
+            continue;
+        };
+        let tag = format!("{distro}/{version}/{arch}");
+        let folder = netboot.join(&tag);
+        let marker = folder.join(".rpm-verified");
+        if !ready(&netboot, &folder, &["linux", "initrd.gz", ".rpm-verified"])
+            || !fs::symlink_metadata(&marker).is_ok_and(|file| file.len() <= 256)
+            || !fs::read_to_string(marker).is_ok_and(|content| content.trim_end() == repo)
+        {
+            continue;
+        }
+        let label = crate::catalog::rpm_label(&distro).expect("known RPM distribution");
+        let base = format!("/netboot/{tag}");
+        entries.push(Entry {
+            title: format!("{label} {version}"),
+            version: version.clone(),
+            source: Source::Rpm { distro, version },
+            authority: authority.to_owned(),
+            kernel: format!("{base}/linux"),
+            initrd: format!("{base}/initrd.gz"),
+            arguments: format!("ip=dhcp inst.repo={repo}"),
+        });
+    }
+    Ok(entries)
+}
+
+pub(super) fn menu(
+    site: &Site,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    route: (&str, Loader),
+    head: bool,
+) -> Result<Reply, ErrorBox> {
+    let Some(database) = configured_database(&site.database) else {
+        return Ok(plain(StatusCode::SERVICE_UNAVAILABLE, "PXE indisponible\n"));
+    };
+    let db = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !site.pxe_peer(&db, server, peer)? {
+        return Ok(plain(
+            StatusCode::FORBIDDEN,
+            "Client hors du sous-réseau PXE\n",
+        ));
+    }
+    let (arch, loader) = route;
+    let authority = linux_install::authority(server, site.http_port);
+    let mut entries = available(
+        &db,
+        site.assets.http_root(),
+        &site.rhel_repositories,
+        arch,
+        &authority,
+    )?;
+    entries.retain(|entry| !matches!(entry.source, Source::Proxmox(_)));
+    let proxmox = proxmox(site.assets.http_root(), arch)?;
+    linux_response(render(&entries, &proxmox, &authority, loader, server), head)
+}
+
+fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
+    let path = root.join("netboot/proxmox");
+    let Ok(canonical) = path.canonicalize() else {
+        return Ok(Vec::new());
+    };
+    if !canonical.starts_with(root) {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for item in fs::read_dir(&canonical)? {
+        let item = item?;
+        let version = item.file_name();
+        let Some(version) = version.to_str().filter(|value| {
+            crate::images::safe_netboot_component(value)
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'-'))
+        }) else {
+            continue;
+        };
+        let folder = path.join(version).join(arch);
+        if !item.file_type()?.is_dir()
+            || !ready(&canonical, &folder, &["linux", "initrd.gz"])
+            || !iso_ready(root, &canonical, &folder)
+        {
+            continue;
+        }
+        entries.push(Proxmox {
+            version: version.to_owned(),
+            base: format!("/netboot/proxmox/{version}/{arch}"),
+            managed: ready(&canonical, &folder, &[".managed-answer"]),
+            external_answer: ready(&canonical, &folder, &[".external-answer"])
+                && fs::symlink_metadata(folder.join(".external-answer"))
+                    .is_ok_and(|info| info.len() <= 16)
+                && fs::read_to_string(folder.join(".external-answer"))
+                    .is_ok_and(|content| content.trim_end() == "http"),
+        });
+    }
+    entries.sort_by(|a, b| b.version.cmp(&a.version));
+    Ok(entries)
+}
+
+pub(super) fn proxmox_catalog_state(
+    root: &Path,
+    image: &crate::catalog::proxmox::Image,
+    configuration: Option<&str>,
+) -> Result<Option<&'static str>, ErrorBox> {
+    if crate::catalog::proxmox::release_parts(&image.version).is_none()
+        || !matches!(image.arch.as_str(), "amd64" | "arm64")
+    {
+        return Ok(None);
+    }
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let path = root.join("netboot/proxmox");
+    let Ok(canonical) = path.canonicalize() else {
+        return Ok(None);
+    };
+    if !canonical.starts_with(&root) {
+        return Ok(None);
+    }
+    let version = path.join(&image.version);
+    let folder = version.join(&image.arch);
+    if ![&version, &folder]
+        .into_iter()
+        .all(|path| fs::symlink_metadata(path).is_ok_and(|info| info.is_dir()))
+    {
+        return Ok(None);
+    }
+    let complete = ready(&canonical, &folder, &["linux", "initrd.gz"])
+        && iso_ready(&root, &canonical, &folder);
+    let marker = folder.join(".managed-answer");
+    if !fs::symlink_metadata(&marker).is_ok_and(|info| info.is_file()) {
+        return Ok(complete.then_some("downloaded"));
+    }
+    let current =
+        complete && super::proxmox::catalog_media_matches(&marker, configuration, &image.sha256);
+    Ok(Some(if current { "downloaded" } else { "failed" }))
+}
+
+pub(super) fn available(
+    db: &Connection,
+    root: &Path,
+    repositories: &RhelRepositories,
+    arch: &str,
+    authority: &str,
+) -> Result<Vec<Entry>, ErrorBox> {
+    let mut entries = ubuntu(db, root, arch, authority)?;
+    entries.extend(rpm(db, root, arch, authority)?);
+    if let Some(repo) = repositories.for_arch(arch) {
+        let base = repo.path().trim_end_matches('/');
+        let host = repo.authority().expect("validated HTTP repository");
+        let url = format!("http://{host}{base}/");
+        entries.push(rhel_entry("9", host.as_str(), base, url));
+    }
+    entries.extend(imported_rhel(root, arch, authority)?);
+    for media in proxmox(root, arch)?
+        .into_iter()
+        .filter(|media| media.managed && crate::catalog::proxmox::version(&media.version).is_some())
+    {
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM os_images i JOIN init_jobs j ON j.job_type='image:delete:' || i.id
+             WHERE i.distro='proxmox' AND i.arch=?1 AND i.version_full=?2 AND j.status IN ('pending','running'))",
+            rusqlite::params![arch, media.version], |row| row.get::<_, bool>(0),
+        )? {
+            continue;
+        }
+        entries.push(Entry {
+            title: format!("Proxmox VE {}", media.version),
+            version: media.version.clone(),
+            source: Source::Proxmox(media.version),
+            authority: authority.into(),
+            kernel: format!("{}/linux", media.base),
+            initrd: format!("{}/initrd.gz", media.base),
+            arguments: "ramdisk_size=16777216 rw quiet splash=silent proxmox-start-auto-installer"
+                .into(),
+        });
+    }
+    Ok(entries)
+}
+
+fn rhel_entry(version: &str, authority: &str, base: &str, url: String) -> Entry {
+    Entry {
+        title: format!("Red Hat Enterprise Linux {version}"),
+        arguments: format!("ip=dhcp inst.repo={url}"),
+        version: version.to_owned(),
+        source: Source::Rhel9(url),
+        authority: authority.to_owned(),
+        kernel: format!("{base}/images/pxeboot/vmlinuz"),
+        initrd: format!("{base}/images/pxeboot/initrd.img"),
+    }
+}
+
+#[derive(Deserialize)]
+struct RhelMedia {
+    arch: String,
+    version: String,
+}
+
+const RHEL_DVD_FILES: &[&str] = &[
+    ".treeinfo",
+    "images/install.img",
+    "images/pxeboot/vmlinuz",
+    "images/pxeboot/initrd.img",
+    "BaseOS/repodata/repomd.xml",
+    "AppStream/repodata/repomd.xml",
+];
+
+fn read_rhel_manifest(folder: &Path) -> io::Result<Option<RhelMedia>> {
+    const LIMIT: u64 = 512;
+    let marker = folder.join(".pxe-media.json");
+    if !fs::symlink_metadata(&marker).is_ok_and(|info| info.is_file() && info.len() <= LIMIT) {
+        return Ok(None);
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(marker)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut raw = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > LIMIT {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice::<RhelMedia>(&raw)
+        .ok()
+        .filter(|media| {
+            media.version.starts_with("9.")
+                && media.version.split('.').all(|part| {
+                    !part.is_empty() && part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())
+                })
+        }))
+}
+
+pub(super) fn rhel_catalog_ready(root: &Path, dvd: &RhelDvd) -> bool {
+    if !crate::media::digest(dvd.sha256) {
+        return false;
+    }
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    let folder = root.join("media/rhel9").join(dvd.sha256);
+    folder.canonicalize().is_ok_and(|path| path == folder)
+        && read_rhel_manifest(&folder).is_ok_and(|media| {
+            media.is_some_and(|media| media.version == dvd.version && media.arch == dvd.arch)
+        })
+        && ready(&folder, &folder, RHEL_DVD_FILES)
+}
+
+fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>, ErrorBox> {
+    let path = root.join("media/rhel9");
+    let files = match fs::read_dir(&path) {
+        Ok(files) if path.canonicalize()?.starts_with(root) => files,
+        Ok(_) => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut entries = Vec::new();
+    for item in files {
+        let item = item?;
+        let name = item.file_name();
+        let Some(digest) = name.to_str().filter(|value| crate::media::digest(value)) else {
+            continue;
+        };
+        if !item.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(media) = read_rhel_manifest(&item.path())? else {
+            continue;
+        };
+        if media.arch != arch {
+            continue;
+        }
+        let base = format!("{}{digest}", crate::media::RHEL_PREFIX);
+        let mut entry = rhel_entry(
+            &media.version,
+            authority,
+            &base,
+            format!("http://{authority}{base}/"),
+        );
+        entry.source = Source::Rhel9(format!("{base}/"));
+        entries.push(entry);
+    }
+    entries.sort_by(|a, b| a.title.cmp(&b.title).then(a.kernel.cmp(&b.kernel)));
+    Ok(entries)
+}
+
+pub(super) fn automatic(
+    site: &Site,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    path: &str,
+    head: bool,
+) -> Result<Reply, ErrorBox> {
+    let missing = || plain(StatusCode::NOT_FOUND, "Installation Linux indisponible\n");
+    let IpAddr::V4(peer) = peer else {
+        return Ok(missing());
+    };
+    let mut segments = path.trim_start_matches(linux_install::PREFIX).split('/');
+    let (Some(boot), Some(key), Some(file), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return Ok(missing());
+    };
+    let Ok(boot) = boot.parse::<i64>() else {
+        return Ok(missing());
+    };
+    if boot <= 0 || key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(missing());
+    }
+    let Some(database) = configured_database(&site.database) else {
+        return Ok(missing());
+    };
+    let mut db = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if setting(&tx, "pxe_enabled")? != "on" || !site.pxe_peer(&tx, server, IpAddr::V4(peer))? {
+        return Ok(missing());
+    }
+    let session = tx.query_row(
+        "SELECT a.id,a.token,b.mac,m.mac,m.boot_arch FROM boot_sessions b
+         JOIN machines m ON m.id=b.machine_id JOIN actions a ON a.id=b.action_id AND a.machine_id=m.id
+         WHERE b.id=?1 AND b.token=?2 AND b.client_ip=?3 AND b.default_menu='install'
+         AND b.selected_menu='install' AND b.served_at>=datetime('now','-90 minutes')
+         AND a.type='install_only' AND a.status IN ('pending','running') AND m.rescue_mode=0",
+        params![boot, key, peer.to_string()],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+                  row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?)),
+    ).optional()?;
+    let Some((action, token, boot_mac, mac, arch)) = session else {
+        return Ok(missing());
+    };
+    let Some(machine) = install::machine(&tx, &mac, false)? else {
+        return Ok(missing());
+    };
+    let snapshot: serde_json::Value =
+        serde_json::from_str(machine.config.as_deref().unwrap_or_default()).unwrap_or_default();
+    let Ok(plan) = serde_json::from_value::<Plan>(snapshot["linux_deployment"].clone()) else {
+        return Ok(missing());
+    };
+    if arch.as_deref() != Some(plan.arch.as_str())
+        || plan.client != peer
+        || plan.boot_mac != boot_mac
+        || !plan.valid()
+        || snapshot["_pending_action_id"].as_i64() != Some(action)
+        || install::latest_action(&tx, machine.id)?.map(|(id, _)| id) != Some(action)
+        || !install::eligible(&tx, &machine, Some(action))?
+        || install::installation_closed(&tx, machine.id, Some(action))?
+        || install::other_active_install(&tx, machine.id, Some(action))?
+    {
+        return Ok(missing());
+    }
+    let authority = linux_install::authority(server, site.http_port);
+    if let Source::Proxmox(version) = &plan.source {
+        if site.boot_networks.is_some()
+            && !super::proxmox::media_matches(
+                site.assets.http_root(),
+                version,
+                &plan.arch,
+                &format!("{server}:{}", site.console_port.active()),
+                &site.tls.pin(),
+            )
+        {
+            return Ok(plain(
+                StatusCode::CONFLICT,
+                "Le média Proxmox automatique n’est pas préparé pour ce réseau PXE.\n",
+            ));
+        }
+    }
+    let Some(mut entry) = available(
+        &tx,
+        site.assets.http_root(),
+        &site.rhel_repositories,
+        &plan.arch,
+        &authority,
+    )?
+    .into_iter()
+    .find(|entry| entry.source == plan.source) else {
+        return Ok(missing());
+    };
+    let seed = format!("http://{authority}{}{boot}/{key}/", linux_install::PREFIX);
+    let body = match (&plan.source, file) {
+        (Source::Ubuntu(_), "meta-data") => format!("instance-id: pxe-tools-{action}\n"),
+        (Source::Ubuntu(_), "vendor-data") => String::new(),
+        (source, "grub.cfg") => {
+            match source {
+                Source::Proxmox(version) => write!(
+                    entry.initrd,
+                    " newc:/proxmox.iso:(http,{authority})/netboot/proxmox/{version}/{}/source.iso",
+                    plan.arch
+                )?,
+                Source::Ubuntu(_) => write!(
+                    entry.arguments,
+                    " autoinstall 'ds=nocloud-net;s={seed}' ---"
+                )?,
+                Source::Rhel9(_) | Source::Rpm { .. } => write!(
+                    entry.arguments,
+                    " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
+                )?,
+            }
+            render_grub_entry(&entry)
+        }
+        (Source::Ubuntu(_), "user-data")
+        | (Source::Rhel9(_) | Source::Rpm { .. }, "kickstart.cfg") => {
+            let Some(configuration) = plan.configuration(&mac, &token, server, site.http_port)
+            else {
+                return Ok(missing());
+            };
+            if !head && machine.status == "configured" {
+                let id = install::start_row(&tx, &machine, Some(action))?;
+                log_event(
+                    &tx,
+                    machine.id,
+                    "info",
+                    "Configuration Linux servie à l’installateur",
+                    Some("preseed_loaded_install"),
+                    Some(action),
+                )?;
+                install::ping_phase(&tx, "install", id, "preseed-loaded", "success", None)?;
+                install::recompute(&tx, action)?;
+            }
+            configuration
+        }
+        _ => return Ok(missing()),
+    };
+    tx.commit()?;
+    linux_response(body, head)
+}
+
+fn linux_response(body: String, head: bool) -> Result<Reply, ErrorBox> {
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CONTENT_LENGTH, body.len())
+        .body(if head { bytes("") } else { bytes(body) })?)
+}
+
+fn render_grub_entry(entry: &Entry) -> String {
+    let address = &entry.authority;
+    format!(
+        "set timeout=0\nset default=0\nmenuentry 'Installer {}' {{\n    linux (http,{address}){} {}\n    initrd (http,{address}){}\n}}\n",
+        entry.title, entry.kernel, entry.arguments, entry.initrd
+    )
+}
+
+fn render(
+    entries: &[Entry],
+    proxmox: &[Proxmox],
+    authority: &str,
+    loader: Loader,
+    server: Ipv4Addr,
+) -> String {
+    let mut script = String::new();
+    let proxmox_entries = proxmox.iter().flat_map(|entry| {
+        [
+            (true, "terminal", "installation guidée", "proxmox-tui-mode"),
+            (
+                entry.external_answer,
+                "auto",
+                "réponse externe",
+                "proxmox-start-auto-installer",
+            ),
+        ]
+        .into_iter()
+        .filter(|(enabled, _, _, _)| *enabled)
+        .map(move |(_, id, label, argument)| (entry, id, label, argument))
+    });
+    match loader {
+        Loader::Grub => {
+            script.push_str("set timeout=-1\n");
+            for entry in entries {
+                let address = &entry.authority;
+                writeln!(script,
+                    "menuentry 'Installer {}' {{\n    linux (http,{address}){} {}\n    initrd (http,{address}){}\n}}",
+                    entry.title, entry.kernel, entry.arguments, entry.initrd,
+                ).expect("write to String");
+            }
+            for (entry, _, label, argument) in proxmox_entries {
+                let (version, base) = (&entry.version, &entry.base);
+                writeln!(script, "menuentry 'Proxmox VE {version} · {label}' {{\n    linux (http,{authority}){base}/linux ramdisk_size=16777216 rw quiet {argument}\n    initrd (http,{authority}){base}/initrd.gz newc:/proxmox.iso:(http,{authority}){base}/source.iso\n}}")
+                    .expect("write to String");
+            }
+            writeln!(script, "menuentry 'Retour au menu PXE' {{\n    configfile (tftp,{server})/grub/grub.cfg\n}}")
+                .expect("write to String");
+        }
+        Loader::Ipxe => {
+            script.push_str("#!ipxe\n:menu\nmenu Installateurs Linux\n");
+            for (id, entry) in entries.iter().enumerate() {
+                writeln!(script, "item linux-{id} Installer {}", entry.title)
+                    .expect("write to String");
+            }
+            for (entry, id, label, _) in proxmox_entries.clone() {
+                let version = &entry.version;
+                writeln!(
+                    script,
+                    "item proxmox-{version}-{id} Proxmox VE {version} · {label}"
+                )
+                .expect("write to String");
+            }
+            script.push_str("item return Retour au menu PXE\nchoose selected || goto return\ngoto \x24{selected}\n");
+            for (id, entry) in entries.iter().enumerate() {
+                let host = &entry.authority;
+                writeln!(script,
+                    ":linux-{id}\nkernel http://{host}{} initrd=initrd.img {} || goto menu\ninitrd --name initrd.img http://{host}{} || goto menu\nboot || goto menu",
+                    entry.kernel, entry.arguments, entry.initrd,
+                ).expect("write to String");
+            }
+            for (entry, id, _, argument) in proxmox_entries {
+                let (version, base) = (&entry.version, &entry.base);
+                writeln!(script, ":proxmox-{version}-{id}\nkernel http://{authority}{base}/linux initrd=initrd.img ramdisk_size=16777216 rw quiet {argument} || goto menu\ninitrd --name initrd.img http://{authority}{base}/initrd.gz || goto menu\ninitrd http://{authority}{base}/source.iso proxmox.iso || goto menu\nboot || goto menu")
+                    .expect("write to String");
+            }
+            script.push_str(":return\nexit\n");
+        }
+    }
+    script
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rhel_catalog_checks_the_exact_dvd_and_boot_files() {
+        struct TestRoot(std::path::PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = TestRoot(std::env::temp_dir().join(format!(
+            "pxe-rhel-test-{}",
+            crate::random_hex::<16>().unwrap()
+        )));
+        let dvd = crate::media::rhel_dvd("9.9-arm64").unwrap();
+        let folder = root.0.join("media/rhel9").join(dvd.sha256);
+        for path in RHEL_DVD_FILES {
+            let file = folder.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"fixture").unwrap();
+        }
+        let marker = folder.join(".pxe-media.json");
+        fs::write(&marker, br#"{"version":"9.9","arch":"amd64"}"#).unwrap();
+        assert!(!rhel_catalog_ready(&root.0, dvd));
+        fs::write(&marker, br#"{"version":"9.9","arch":"arm64"}"#).unwrap();
+        assert!(rhel_catalog_ready(&root.0, dvd));
+        fs::remove_file(folder.join("images/install.img")).unwrap();
+        assert!(!rhel_catalog_ready(&root.0, dvd));
+    }
+}

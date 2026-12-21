@@ -210,8 +210,8 @@ ENTRYPOINT ["/init"]
 
 FROM rust:1.96.0-trixie AS rust-build
 WORKDIR /source
-COPY rust/ rust/
-COPY tools/windows-pxe/start.cmd tools/windows-pxe/winpeshl.ini tools/windows-pxe/unattend.xml tools/windows-pxe/
+COPY server/ server/
+COPY tools/windows-pxe/start.cmd tools/windows-pxe/winpeshl.ini tools/windows-pxe/unattend.xml tools/windows-pxe/pxe-tools-ssh.ps1 tools/windows-pxe/
 COPY app/db/schema.sqlite.sql app/db/schema.sqlite.sql
 COPY app/public/favicon.svg app/public/favicon.svg
 COPY app/public/fonts/mona-sans-latin-wght-normal.woff2 app/public/fonts/
@@ -221,21 +221,21 @@ COPY docker/pxe-tools/keyrings/pxe-proxmox-release.gpg docker/pxe-tools/keyrings
 COPY packaging/ci/collect-rust-notices.py /source/collect-rust-notices.py
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rust-docs
-RUN cargo build --locked --release --manifest-path rust/Cargo.toml \
-    && strip rust/target/release/pxe-tools-rust \
+RUN cargo build --locked --release --manifest-path server/Cargo.toml \
+    && strip server/target/release/pxe-tools-server \
     && python3 /source/collect-rust-notices.py /source/rust-notices
 
 # Only the assembled runtime is copied into the distributable image. The
 # reference implementation never enters a layer of the final image.
-FROM appliance AS rust-runtime-files
+FROM appliance AS server-runtime-files
 WORKDIR /source
 COPY app/ app/
 COPY docker/worker/ docker/worker/
 COPY docker/pxe-tools/init/ docker/pxe-tools/init/
 COPY docker/pxe-tools/s6-rc/ docker/pxe-tools/s6-rc/
-COPY rust/packaging/ rust/packaging/
-COPY rust/assets/pxe/alpine-* rust/assets/pxe/
-RUN python3 rust/packaging/stage-runtime.py /source /runtime \
+COPY server/packaging/ server/packaging/
+COPY server/assets/pxe/alpine-* server/assets/pxe/
+RUN python3 server/packaging/stage-runtime.py /source /runtime \
     && chmod -R go-w /runtime
 
 FROM debian:trixie-slim AS windows-pxe-build
@@ -246,16 +246,16 @@ WORKDIR /source
 COPY tools/windows-pxe/build.sh tools/windows-pxe/pxe-winpe.c tools/windows-pxe/
 RUN bash tools/windows-pxe/build.sh /pxe-winpe.exe
 
-FROM appliance AS rust-guided
+FROM appliance AS guided
 ENV PXE_RUST_GUIDED=1 PXE_RUST_DIRECT_HTTP=1 TLS_DIR=/var/lib/pxe-tools-tls
 COPY packaging/ci/release-version.txt /usr/lib/pxe-tools/release-version.txt
 RUN install -d -o root -g root -m 0700 /var/lib/pxe-tools-tls
 VOLUME ["/var/lib/pxe-tools-tls"]
-COPY --from=rust-build /source/rust/target/release/pxe-tools-rust /usr/lib/pxe-tools/pxe-tools-rust
+COPY --from=rust-build /source/server/target/release/pxe-tools-server /usr/lib/pxe-tools/pxe-tools-server
 COPY --from=windows-pxe-build --chmod=0644 /pxe-winpe.exe /srv/http/static-bin/pxe-winpe.exe
 COPY --from=rust-build /source/rust-notices/ /usr/share/doc/pxe-tools/rust/
-COPY --chmod=0755 rust/packaging/start-guided.sh /usr/lib/pxe-tools/start-rust-guided.sh
-COPY --from=rust-runtime-files /runtime/ /
+COPY --chmod=0755 server/packaging/start-guided.sh /usr/lib/pxe-tools/start-guided.sh
+COPY --from=server-runtime-files /runtime/ /
 EXPOSE 443
 
-FROM rust-guided AS default
+FROM guided AS default

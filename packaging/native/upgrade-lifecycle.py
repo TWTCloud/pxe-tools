@@ -26,17 +26,21 @@ import time
 import uuid
 
 
+MONITOR_UNIT = 'pxe-tools-monitor.service'
+LEGACY_MONITOR_UNIT = 'pxe-tools-rust-monitor.service'
+MONITOR_UNITS = {MONITOR_UNIT, LEGACY_MONITOR_UNIT}
+ABSENT_UNIT = {'active': False, 'enabled': 'not-found'}
 UNITS = (
     'pxe-tools.target', 'pxe-tools-admin.target', 'pxe-tools-worker.service',
     'pxe-tools-dnsmasq-tail.service', 'pxe-tools-nginx.service',
-    'pxe-tools-pxe-http.service', 'pxe-tools-php.service',
+    'pxe-tools-pxe-http.service', MONITOR_UNIT, LEGACY_MONITOR_UNIT, 'pxe-tools-php.service',
     'pxe-tools-dnsmasq.service', 'pxe-tools-init.service',
 )
 LEGACY_WEB_UNITS = {'pxe-tools-php.service', 'pxe-tools-nginx.service'}
 NETWORK = {'pxe-tools.target', 'pxe-tools-dnsmasq-tail.service',
            'pxe-tools-pxe-http.service', 'pxe-tools-dnsmasq.service'}
 START_ORDER = ('pxe-tools-init.service', 'pxe-tools-php.service', 'pxe-tools-nginx.service',
-               'pxe-tools-pxe-http.service', 'pxe-tools-dnsmasq.service',
+               MONITOR_UNIT, LEGACY_MONITOR_UNIT, 'pxe-tools-pxe-http.service', 'pxe-tools-dnsmasq.service',
                'pxe-tools-dnsmasq-tail.service', 'pxe-tools-admin.target',
                'pxe-tools.target', 'pxe-tools-worker.service')
 STOP_ORDER = UNITS[:2] + UNITS[2:]
@@ -126,7 +130,8 @@ class Lifecycle:
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
             raise RuntimeError('untrusted native upgrade journal')
         state = json.loads(self.state_file.read_text())
-        if (state.get('format') != 1 or set(state.get('units', {})) != set(UNITS)
+        recorded = set(state.get('units', {}))
+        if (state.get('format') != 1 or recorded not in (set(UNITS), set(UNITS) - MONITOR_UNITS)
                 or not re.fullmatch(r'[a-f0-9]{32}', state.get('id', ''))):
             raise RuntimeError('invalid native upgrade journal')
         return state
@@ -205,8 +210,8 @@ class Lifecycle:
         self.check_effective_configuration()
         units = {}
         for unit in UNITS:
-            if self.legacy_web_state(unit) == 'not-found':
-                units[unit] = {'active': False, 'enabled': 'not-found'}
+            if self.optional_unit_state(unit) == 'not-found':
+                units[unit] = ABSENT_UNIT
                 continue
             active = self.systemctl('show', '--property=ActiveState', '--value', unit).stdout.strip()
             if active not in ('active', 'inactive', 'failed'):
@@ -219,14 +224,14 @@ class Lifecycle:
         self.save(state)
         return state
 
-    def legacy_web_state(self, unit):
-        if unit in LEGACY_WEB_UNITS:
+    def optional_unit_state(self, unit):
+        if unit in LEGACY_WEB_UNITS or unit in MONITOR_UNITS:
             return self.systemctl('show', '--property=LoadState', '--value', unit).stdout.strip()
         return None
 
     def check_effective_configuration(self):
         for unit in ('pxe-tools-worker.service', 'pxe-tools-php.service', 'pxe-tools-init.service'):
-            if self.legacy_web_state(unit) in ('not-found', 'masked'):
+            if self.optional_unit_state(unit) in ('not-found', 'masked'):
                 continue
             files = self.systemctl('show', '--property=EnvironmentFiles', '--value', unit).stdout.strip()
             expected = ['/usr/lib/pxe-tools/native/default.env']
@@ -415,7 +420,7 @@ class Lifecycle:
         self.systemctl('stop', 'pxe-tools-worker.service')
         self.paused_worker = None
         self.thaw_worker()
-        self.systemctl('stop', *(unit for unit in STOP_ORDER if self.legacy_web_state(unit) != 'not-found'))
+        self.systemctl('stop', *(unit for unit in STOP_ORDER if self.optional_unit_state(unit) != 'not-found'))
         for unit in UNITS:
             if self.systemctl('is-active', '--quiet', unit, check=False).returncode == 0:
                 raise RuntimeError('PXE Tools service remained active after stop')
@@ -507,6 +512,8 @@ class Lifecycle:
         # The guided package serves both HTTP roles through one Rust service.
         # Preserve the previous operator choices when restoring or aborting.
         active = {unit for unit, previous in state['units'].items() if previous['active']}
+        if not old:
+            active.discard(LEGACY_MONITOR_UNIT)
         network = NETWORK
         guided = not old and self.environments().get('PXE_RUST_GUIDED') == '1'
         if guided:
@@ -536,10 +543,15 @@ class Lifecycle:
                     failures.append(unit)
                     break
         for unit in UNITS:
-            if guided and self.legacy_web_state(unit) == 'not-found':
+            previous = state['units'].get(unit, ABSENT_UNIT)
+            if unit == LEGACY_MONITOR_UNIT and not old:
+                continue  # The maintainer script retired this unit.
+            if unit in MONITOR_UNITS and previous == ABSENT_UNIT:
+                continue  # This is the first package with the replacement unit.
+            if guided and self.optional_unit_state(unit) == 'not-found':
                 continue  # dpkg removed these vendor units as part of the Rust upgrade.
             enabled = self.systemctl('is-enabled', unit, check=False).stdout.strip()
-            if enabled != state['units'][unit]['enabled']:
+            if enabled != previous['enabled']:
                 failures.append(unit + ' enablement changed')
             if unit in active and unit not in skipped and unit != 'pxe-tools-worker.service':
                 if self.systemctl('is-active', '--quiet', unit, check=False).returncode:
@@ -674,6 +686,9 @@ class Lifecycle:
             state['network_stayed_stopped'] = skipped
             self.save(state)
             raise RuntimeError('boot network could not resume; administration is available. Correct its interface/IP or service error, then run sudo dpkg --configure pxe-tools')
+        if (state['units'].get(MONITOR_UNIT, ABSENT_UNIT) == ABSENT_UNIT
+                and self.optional_unit_state(MONITOR_UNIT) != 'not-found'):
+            self.systemctl('enable', '--now', MONITOR_UNIT)
         state['phase'] = 'complete'
         state['network_stayed_stopped'] = skipped
         completion = self.home / state['id'] / 'result.json'

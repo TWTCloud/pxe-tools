@@ -1,0 +1,122 @@
+name: Promote APT version
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact numbered version already served by APT Test
+        required: true
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/apt-*.yml'
+      - 'packaging/changelogs/**'
+      - 'packaging/ci/**'
+      - 'packaging/cloudflare/**'
+      - 'packaging/native/**'
+      - 'tests/test_apt_promotion.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'pxe-apt-publication' || format('pxe-apt-promotion-fixture-{0}', github.run_id) }}
+  queue: max
+
+jobs:
+  promotion-fixture:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install local index tools
+        run: sudo apt-get update && sudo apt-get install -y apt-utils dpkg-dev
+      - name: Exercise Stable promotion and renewal on fictitious data
+        run: python3 -m unittest discover -s tests -p 'test_apt_promotion.py' -v
+
+  promote:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'TWTCloud/pxe-tools' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && vars.APT_TEST_CHANNEL == 'true' &&
+      github.actor == 'williamboglietti' && github.triggering_actor == 'williamboglietti'
+    environment: prod
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install local repository tools
+        run: sudo apt-get update && sudo apt-get install -y apt-utils dpkg-dev gnupg gpgv
+      - name: Verify the exact version, Test build and public files
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir "$RUNNER_TEMP/apt-promotion"
+          python3 packaging/ci/apt_stable_channel.py plan "$RUNNER_TEMP/apt-promotion" "$VERSION" "$GITHUB_SHA"
+      - name: Verify the public corresponding-source offer
+        if: steps.plan.outputs.status != 'already'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/ci/verify-apt-source-offer.sh "$RUNNER_TEMP/source-offer"
+      - name: Sign Stable with the immutable Test packages
+        if: steps.plan.outputs.status == 'sign'
+        env:
+          PREVIOUS: ${{ steps.plan.outputs.previous }}
+          STABLE: ${{ steps.plan.outputs.stable }}
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+        run: python3 packaging/ci/apt_stable_channel.py sign "$RUNNER_TEMP/apt-promotion" "$PREVIOUS" "$STABLE"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.plan.outputs.status != 'already'
+        with:
+          node-version: '26.15.0'
+      - name: Verify the Worker bundle with Test preserved
+        if: steps.plan.outputs.status != 'already'
+        env:
+          STABLE: ${{ steps.plan.outputs.stable }}
+          TEST: ${{ steps.plan.outputs.test }}
+        run: |
+          python3 packaging/ci/apt_channel_publish.py stage "$STABLE" "$RUNNER_TEMP/assets" --test "$TEST"
+          npm ci --prefix packaging/cloudflare
+          packaging/cloudflare/node_modules/.bin/wrangler versions upload --config packaging/cloudflare/wrangler.jsonc \
+            --assets "$RUNNER_TEMP/assets" --dry-run
+      - name: Persist the authenticated Stable snapshot before deployment
+        if: steps.plan.outputs.status == 'sign'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.plan.outputs.previous }}
+          STABLE: ${{ steps.plan.outputs.stable }}
+        run: python3 packaging/ci/apt_stable_channel.py archive "$STABLE" "$PREVIOUS"
+      - name: Confirm both suites still match the approved deployment
+        if: steps.plan.outputs.status != 'already'
+        env:
+          STABLE: ${{ steps.plan.outputs.stable }}
+          TEST: ${{ steps.plan.outputs.test }}
+        run: python3 packaging/ci/apt_stable_channel.py check-before-publish "$STABLE" "$TEST"
+      - name: Deploy both suites with the existing Worker configuration
+        if: steps.plan.outputs.status != 'already'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PACKAGES_PXETOOLS_COM }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash packaging/ci/deploy-worker-version.sh packaging/cloudflare/node_modules/.bin/wrangler "$RUNNER_TEMP/assets"
+      - name: Confirm both signed indexes are public
+        env:
+          STABLE: ${{ steps.plan.outputs.stable }}
+          TEST: ${{ steps.plan.outputs.test }}
+        run: python3 packaging/ci/apt_channel_publish.py confirm "$STABLE" --test "$TEST"
+      - name: Complete the tag and highlight the release with the three tested packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/ci/apt_stable_channel.py finish "$RUNNER_TEMP/apt-promotion"

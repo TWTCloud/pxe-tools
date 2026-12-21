@@ -1,5 +1,5 @@
 #!/command/with-contenv sh
 if [ "${PXE_RUST_GUIDED:-0}" = 1 ]; then
-    exec /usr/lib/pxe-tools/pxe-tools-rust --work-guided /etc/pxe-tools/db.conf /app/worker.py
+    exec /usr/lib/pxe-tools/pxe-tools-server --work-guided /etc/pxe-tools/db.conf /app/worker.py
 fi
 exec python3 /app/worker.py

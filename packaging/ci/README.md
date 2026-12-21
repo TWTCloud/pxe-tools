@@ -1,5 +1,30 @@
 # Publication APT par Worker
 
+## Parcours ordinaire
+
+1. Sur `main` avec les tags APT du dépôt de référence à jour, lancer
+   `python3 packaging/ci/prepare-release.py` pour prévisualiser les notes.
+   Lancer avec `--write` pour produire les brouillons locaux, les relire
+   puis ouvrir la PR de version.
+2. Après fusion et succès d’**Application behavior**, attendre la publication
+   du numéro exact dans Test. Sur un serveur de validation abonné à Test,
+   installer `pxe-tools=VERSION` et, si utilisé, `pxe-tools-ansible=VERSION`.
+   [Abonnement et validation](../../docs/operations.md#canaux-apt-et-promotion)
+3. Après validation, William lance **Promote APT version**
+   (`apt-channel-promote.yml`) sur `main` avec ce numéro Debian. Le workflow
+   rapproche les trois `.deb` servis dans Test de l’artefact du run réussi en
+   première tentative sur le SHA exact de `main`. Il publie ces mêmes octets
+   dans Stable, crée le tag et met en avant la release GitHub avec les notes
+   du socle et les trois fichiers.
+
+`APT_TEST_CHANNEL=true` est activée depuis le 20 décembre 2026 : chaque
+fusion sur `main` publie dans Test. Supprimer la variable suspend Test,
+tandis que Stable continue de se renouveler. Faire la première promotion avec
+William. La publication utilise le Worker et
+l’environnement `prod` déjà en place.
+
+## Contrôles communs
+
 Avant chaque publication, ouvrir la console de la version candidate et contrôler
 visuellement les écrans concernés sur ordinateur et sur mobile, en thèmes clair
 et sombre. Vérifier aussi les états qui modifient la mise en page, comme un
@@ -35,6 +60,8 @@ Le dépôt prévu est `https://packages.pxetools.com/apt/`, avec la clé publiqu
 `17410C3B457E574257281551CFC35C536A61C3CF` après la transition). Debian 13 amd64 est la seule
 plateforme dont le parcours a été validé ; MySQL et MariaDB ne sont pas pris en
 charge par le paquet natif.
+
+## Secours avec le manifeste revu dans Git
 
 ### Publication des artefacts qualifiés sur la PR
 
@@ -90,32 +117,47 @@ du même commit et du même run que le paquet amd64. Les index signés
 module facultatif commun, s'il fait partie de la livraison. Un renouvellement
 conserve les objets immuables des deux index et vérifie les deux empreintes.
 
+## Exploitation et reprise du Worker
+
 L'offre des sources des utilitaires doit rester accessible sous les cinq assets
 de la release publique `sources-2026-11-12` ; la CI télécharge et vérifie leurs
 empreintes avant publication. Les deux grosses archives dépassent la limite de
 25 MiB par asset statique de Cloudflare et ne sont donc pas copiées dans le
 Worker. Les notices applicatives pointent directement vers cette release.
 
-Avant la première publication, créer une release GitHub publique persistante
-`apt-snapshots` et configurer dans l'environnement GitHub `prod` les
-secrets `APT_SIGNING_KEY`, `APT_SIGNING_PASSPHRASE`, `PACKAGES_PXETOOLS_COM` et
-la variable `CLOUDFLARE_ACCOUNT_ID`. Le jeton Cloudflare doit être limité au
-Worker de distribution ; l'association du domaine est gérée séparément. La première exécution manuelle
-utilise l'option `bootstrap` seulement après vérification de l'absence de dépôt
-antérieur. Le cron renouvelle ensuite les mêmes octets tous les deux jours.
+Les publications réutilisent la release GitHub publique persistante
+`apt-snapshots`. L’environnement GitHub `prod` porte les secrets
+`APT_SIGNING_KEY`, `APT_SIGNING_PASSPHRASE`, `PACKAGES_PXETOOLS_COM` et la
+variable `CLOUDFLARE_ACCOUNT_ID`. Le jeton Cloudflare est limité au Worker
+de distribution. L’association du domaine est gérée séparément. Un nouvel
+ensemble Worker nécessite cette release technique et cette configuration
+`prod` avant de pouvoir utiliser `bootstrap`.
 
-Chaque publication conserve au préalable un snapshot signé dans la release
-`apt-snapshots`. Au renouvellement, la CI retrouve le snapshot correspondant
-le plus récent et exige sa correspondance exacte avec `InRelease` public ; elle
-valide sa signature, conserve ses paquets et
-index by-hash SHA256 et SHA512 et interdit de réutiliser une version avec des
-octets différents. Ne pas supprimer ces assets : ils sont nécessaires au
-renouvellement et à la conservation des liens clients. Un run concurrent est
-sérialisé ; les déploiements effectués hors CI ne le sont pas et peuvent bloquer
-la reprise. Après un échec entre la sauvegarde et le déploiement, la CI refuse
-de revenir automatiquement à un snapshot plus ancien : vérifier l'état effectif
-du Worker avant toute intervention sur la release. Surveiller les échecs et agir
-avant l'expiration de l'index.
+Chaque publication archive au préalable un snapshot signé. Les exécutions
+APT partagent la même file, et chaque suite renouvelle son index tous les
+deux jours. Les index sont valables sept jours. Si Test est désactivé après
+avoir été servi, Stable continue de se renouveler et recopie les objets Test
+existants, dont l’index expire à la date prévue. Après un push sur `main`,
+le job en lecture seule **stable-renewal-readiness** contrôle la signature,
+la validité de l’index Stable et la disponibilité de son archive.
+
+Test a son propre pool et ses propres notes. Il indexe les huit versions
+les plus récentes d’après l’ordre des commits sur `main`. Trois paquets
+par version et le plafond Cloudflare de 25 Mio par fichier donnent au plus
+600 Mio de paquets pour Test, sous le plafond de 1 Gio par snapshot.
+Le Worker assemblé est limité à 20 000 fichiers. La publication conserve
+les trois archives Test récentes sous `test-snapshot-*` après vérification
+du déploiement. [Limites Cloudflare](https://developers.cloudflare.com/workers/platform/limits/)
+
+Au renouvellement, la CI rapproche le snapshot signé de l’`InRelease`
+public et conserve les paquets et les index immuables by-hash SHA256 et
+SHA512 qui s’appliquent à chaque suite. La preuve signée du snapshot Stable
+suffit pour renouveler une version promue après expiration de son artefact de
+construction. Conserver les archives Stable nécessaires à la reprise.
+Après une interruption, une relance peut terminer la même publication
+quand l’archive signée et l’état public concordent. Vérifier l’état du Worker
+avant d’intervenir sur une release si cette concordance échoue. Surveiller
+les échecs et agir avant l’expiration de l’index.
 
 Le déploiement associe la nouvelle version du Worker à ses assets. La propagation
 mondiale n'est pas instantanée ; l'ancienne et la nouvelle version peuvent
@@ -129,12 +171,12 @@ limité par l'offre Cloudflare.
 La release GitHub accepte au maximum 1 000 assets et chaque snapshot est limité
 à 1 Gio (archive et contenu extrait) par le vérificateur. Le workflow bloque
 à 950 assets. Avant ce seuil, créer une nouvelle release publique nommée
-`apt-snapshots-<identifiant>`, y copier le dernier asset de snapshot **exact**,
-vérifier son SHA-256 et sa correspondance avec `InRelease` public, puis modifier
-`packaging/ci/snapshot-release-tag.txt` par PR revue. Conserver les anciennes
-releases. Ne jamais supprimer un snapshot pour contourner un état de déploiement
-inconnu ; en cas d'échec après archivage, vérifier l'état réel du Worker avant
-intervention.
+`apt-snapshots-<identifiant>`. Copier le dernier asset Stable **exact** et,
+si Test a été publié, son dernier asset `test-snapshot-*` **exact**. Vérifier
+leurs SHA-256 et leur correspondance avec les deux `InRelease` publics, puis
+modifier `packaging/ci/snapshot-release-tag.txt` par PR revue. Conserver les
+anciennes releases. En cas d’échec après archivage, vérifier l’état réel du
+Worker avant de modifier les snapshots.
 
 L'amorçage requiert une réponse HTTPS 404 explicite du domaine, une release de
 snapshots vide et l'option manuelle `bootstrap` ; DNS, TLS, HTTP 503 et panne

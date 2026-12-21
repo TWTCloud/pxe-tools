@@ -51,11 +51,12 @@ PXE_WIZARD_DB_TEST=1 python3 tests/integration/test_wizard_database_support.py
 python3 tests/unit/test_worker_database_selection.py
 PXE_WORKER_DB_TEST=1 python3 tests/integration/test_worker_database_process.py
 python3 tests/integration/test_preset_git_name_collision.py
+python3 tests/integration/test_preset_git_confirmation.py
 echo '::endgroup::'
 
 echo '::group::Debian preseed, signed bootloaders and disk guards'
 python3 tests/unit/test_preseed_install_invariants.py
-python3 -B tests/unit/test_rust_debian_disk_guard.py
+python3 -B tests/unit/test_server_debian_disk_guard.py
 php tests/unit/test_ansible_target_user.php
 python3 tests/unit/test_ansible_target_user.py
 python3 tests/integration/test_install_callback_authorization.py
@@ -66,10 +67,12 @@ python3 tests/unit/test_discovery_wait_window.py
 python3 tests/unit/test_grub_sbat_distribution.py
 python3 tests/unit/test_debian_shim_acquisition.py
 python3 tests/unit/test_windows_pxe_evidence.py
+python3 tests/unit/test_windows_netboot.py
 echo '::endgroup::'
 
 echo '::group::Signed Debian netboot freshness and integrity'
 python3 tests/unit/test_debian_release_freshness.py
+python3 tests/unit/test_prepare_release.py
 PXE_FRESHNESS_ISOLATED=1 python3 tests/integration/test_debian_netboot_freshness.py
 PXE_DOWNLOAD_ISOLATED=1 python3 tests/integration/test_verified_image_publication.py
 python3 tests/unit/test_prototype_debian_netboot_freshness.py
@@ -130,4 +133,8 @@ echo '::group::Optional Ansible package and Vault execution'
 python3 tests/unit/test_ansible_runtime_observation.py
 python3 tests/integration/test_ansible_runtime.py
 python3 tests/integration/test_ansible_module_candidate.py
+python3 tests/unit/test_checkpoint_resend.py
+python3 tests/unit/test_checkpoint_catalog.py
+python3 tests/integration/test_ansible_target_receipt.py
+python3 tests/integration/test_windows_ansible_provision.py
 echo '::endgroup::'

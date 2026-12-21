@@ -354,7 +354,7 @@ def run_image_delete(job: dict) -> None:
             if account.pw_uid == 0 or account.pw_gid == 0:
                 raise ValueError('invalid web account')
             if os.environ.get('PXE_RUST_GUIDED') == '1':
-                command = ['/usr/lib/pxe-tools/pxe-tools-rust', '--reserve-image-deletion']
+                command = ['/usr/lib/pxe-tools/pxe-tools-server', '--reserve-image-deletion']
             else:
                 from worker_legacy import image_deletion_command
 
@@ -438,7 +438,7 @@ def run_bootstrap_job(job: dict) -> None:
     if job_type.startswith("preset:delete_github:"):
         run_preset_delete_github(job)
         return
-    if job_type == "preset:pull_github" or job_type == "preset:pull_github:autoseed":
+    if job_type == "preset:pull_github" or job_type.startswith("preset:pull_github:"):
         run_preset_pull_github(job)
         return
     if job_type == "bootstrap:cleanup_per_mac_files":
@@ -453,7 +453,7 @@ def run_bootstrap_job(job: dict) -> None:
     if (job_type.startswith(("action:reboot:", "machine:reboot:", "machine:shutdown:"))
             and os.environ.get("PXE_RUST_GUIDED") == "1"):
         subprocess.run(
-            ["/usr/lib/pxe-tools/pxe-tools-rust", "--run-power-job", DB_PATH, str(job_id)],
+            ["/usr/lib/pxe-tools/pxe-tools-server", "--run-power-job", DB_PATH, str(job_id)],
             check=True, timeout=20,
         )
         return
@@ -463,7 +463,7 @@ def run_bootstrap_job(job: dict) -> None:
     if job_type.startswith("action:ansible_retry:"):
         if os.environ.get("PXE_RUST_GUIDED") == "1":
             subprocess.run(
-                ["/usr/lib/pxe-tools/pxe-tools-rust", "--run-ansible-retry", DB_PATH, str(job_id)],
+                ["/usr/lib/pxe-tools/pxe-tools-server", "--run-ansible-retry", DB_PATH, str(job_id)],
                 check=True, timeout=15,
             )
             return
@@ -494,7 +494,7 @@ def run_bootstrap_job(job: dict) -> None:
     script_name, env_override = entry
     if os.environ.get("PXE_RUST_GUIDED") == "1" and job_type.startswith("bootstrap:"):
         subprocess.run([
-            "/usr/lib/pxe-tools/pxe-tools-rust", "--run-bootstrap-job",
+            "/usr/lib/pxe-tools/pxe-tools-server", "--run-bootstrap-job",
             DB_PATH, str(job_id), SCRIPTS_DIR,
         ], check=True)
         return
@@ -804,7 +804,7 @@ def _check_preset_file_name(relative: str, actual: str | None, accepted: set[str
         )
 
 
-def _check_preset_git_names(directory: str, relative: str, names: set[str], env: dict) -> None:
+def _check_preset_git_names(directory: str, relative: str, names: set[str], env: dict) -> bytes | None:
     """Protect the fetched tree even if a failed publication left HEAD ahead."""
     def git(*args: str) -> bytes:
         return subprocess.run(
@@ -816,8 +816,10 @@ def _check_preset_git_names(directory: str, relative: str, names: set[str], env:
         return _preset_file_name(git("cat-file", "blob", f"{revision}:{path}"))
 
     fetched = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+    remote = None
     if git("ls-tree", "-z", fetched, "--", relative):
-        _check_preset_file_name(relative, read_name(fetched, relative), names)
+        remote = git("cat-file", "blob", f"{fetched}:{relative}")
+        _check_preset_file_name(relative, _preset_file_name(remote), names)
 
     # A retry publishes the whole local HEAD, including earlier commits.
     modified = git("diff", "--name-only", "--no-renames", "--diff-filter=MT", "-z",
@@ -825,6 +827,7 @@ def _check_preset_git_names(directory: str, relative: str, names: set[str], env:
     for path in os.fsdecode(modified).split("\0"):
         if path != relative and path.endswith(".json") and os.path.dirname(path) == directory:
             _check_preset_file_name(path, read_name(fetched, path), {read_name("HEAD", path)})
+    return remote
 
 
 @contextmanager
@@ -873,14 +876,42 @@ def _preset_sync_hash(payload: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _remember_preset_sync(db, preset_id: int, payload: dict) -> None:
+def _remember_preset_sync(db, preset_id: int, payload: dict, relative: str, document: bytes) -> None:
     for key, value in ((f"preset_sync_hash:{preset_id}", _preset_sync_hash(payload)),
-                       (f"preset_sync_name:{preset_id}", payload["name"])):
+                       (f"preset_sync_name:{preset_id}", payload["name"]),
+                       (f"preset_git_parent:{preset_id}:{relative}", hashlib.sha256(document).hexdigest())):
         db.execute(
             "INSERT INTO settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, value),
         )
+    db.execute("DELETE FROM settings WHERE key=?", (f"preset_git_conflict:{preset_id}",))
+
+
+def _preset_git_document(relative: str, branch: str, remote: bytes | None) -> dict:
+    return {
+        "relative": relative,
+        "branch": branch,
+        "repository": db_setting("ansible_repo_url", "").strip(),
+        "fingerprint": hashlib.sha256(remote).hexdigest() if remote is not None else None,
+    }
+
+
+def _preset_git_matches(db, preset_id: int, document: dict, remote: bytes | None) -> bool:
+    if remote is None:
+        return True
+    parent = db.execute(
+        "SELECT value FROM settings WHERE key=?",
+        (f"preset_git_parent:{preset_id}:{document['relative']}",),
+    ).fetchone()
+    if parent is not None:
+        return document["fingerprint"] == parent["value"]
+    legacy = db.execute(
+        "SELECT value FROM settings WHERE key=?", (f"preset_sync_hash:{preset_id}",)
+    ).fetchone()
+    if legacy is None:
+        return True  # A first publication has no previous snapshot.
+    return _preset_sync_hash(json.loads(remote)) == legacy["value"]
 
 
 def _preset_has_unpublished_changes(db, row) -> bool:
@@ -1006,7 +1037,7 @@ def run_preset_push_github(job: dict) -> None:
         env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()}
 
         _pull_preset_repository(log_lines)
-        _verify_repository_remote(push=True)
+        branch = _verify_repository_remote(push=True)
         update_init_job(job_id, progress_percent=30, updated_at=now())
         flush_log()
 
@@ -1019,11 +1050,36 @@ def run_preset_push_github(job: dict) -> None:
                 "SELECT value FROM settings WHERE key = ?", (f"preset_sync_name:{preset_id}",)
             ).fetchone()
         owner_names = {name, previous["value"]} if previous else {name}
-        _check_preset_git_names(preset_directory, rel_path, owner_names, env)
+        remote = _check_preset_git_names(preset_directory, rel_path, owner_names, env)
+        outgoing = json.dumps(preset, indent=2, sort_keys=True, default=str).encode()
+        document = _preset_git_document(rel_path, branch, remote)
+        with db_connect() as db:
+            confirmation = db.execute(
+                "DELETE FROM settings WHERE key=? RETURNING value", (f"preset_git_decision:{job_id}",)
+            ).fetchone()
+            if confirmation is not None:
+                # A decision is valid for one attempt and one version of the file.
+                confirmed = json.loads(confirmation["value"])
+                confirmed.pop("job_id")
+                matches = confirmed == document
+            else:
+                matches = outgoing == remote or _preset_git_matches(db, preset_id, document, remote)
+            if not matches:
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES (?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (f"preset_git_conflict:{preset_id}", json.dumps({**document, "job_id": job_id})),
+                )
+                db.execute(
+                    "UPDATE init_jobs SET status='needs_confirmation',message=?,ended_at=?,updated_at=? WHERE id=?",
+                    ("Le modèle a été modifié dans Git depuis la dernière synchronisation", now(), now(), job_id),
+                )
+        if not matches:
+            return
         with _preset_file_change(rel_path, env, log_lines, expected_names=owner_names) as target:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "w") as f:
-                json.dump(preset, f, indent=2, sort_keys=True, default=str)
+            with open(target, "wb") as f:
+                f.write(outgoing)
             log_lines.append(f"[worker] wrote {rel_path} ({os.path.getsize(target)} bytes)\n")
             update_init_job(job_id, progress_percent=50, updated_at=now())
 
@@ -1050,7 +1106,7 @@ def run_preset_push_github(job: dict) -> None:
         _push_preset_repository(env, log_lines)
 
         with db_connect() as db:
-            _remember_preset_sync(db, preset_id, preset)
+            _remember_preset_sync(db, preset_id, preset, rel_path, outgoing)
         log_lines.append(f"[worker] preset {slug!r} sauvegardé sur GitHub avec succès\n")
         flush_log()
         update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
@@ -1122,6 +1178,7 @@ def run_preset_pull_github(job: dict) -> None:
     job_id = job["id"]
     job_type = job["job_type"]
     is_autoseed = job_type.endswith(":autoseed")
+    target_id = None
 
     update_init_job(job_id, status="running", started_at=now(), updated_at=now(),
                     progress_percent=5)
@@ -1137,9 +1194,27 @@ def run_preset_pull_github(job: dict) -> None:
         return _run_git(cmd, WORKDIR, env, log_lines)
 
     try:
+        if job_type not in ("preset:pull_github", "preset:pull_github:autoseed"):
+            target_id = int(job_type.removeprefix("preset:pull_github:"))
         # Une actualisation périodique peut arriver avant le prochain
         # amorçage. Tant que le marqueur est en attente, elle doit créer seule.
         with db_connect() as db:
+            if target_id is not None:
+                decision = db.execute(
+                    "DELETE FROM settings WHERE key=? RETURNING value", (f"preset_git_decision:{job_id}",)
+                ).fetchone()
+                conflict = db.execute(
+                    "SELECT value FROM settings WHERE key=?", (f"preset_git_conflict:{target_id}",)
+                ).fetchone()
+                local = db.execute("SELECT name FROM presets WHERE id=?", (target_id,)).fetchone()
+                if not decision or not conflict or decision["value"] != conflict["value"] or not local:
+                    raise RuntimeError("Le choix de la version Git doit être confirmé de nouveau sur la fiche du modèle")
+                document = json.loads(decision["value"])
+                target_name = local["name"]
+                previous = db.execute(
+                    "SELECT value FROM settings WHERE key=?", (f"preset_sync_name:{target_id}",)
+                ).fetchone()
+                target_names = {target_name, previous["value"]} if previous else {target_name}
             seeded = db.execute("SELECT value FROM settings WHERE key='presets_seeded'").fetchone()
             pending = seeded is not None and seeded["value"] == "pending"
             skip_seed = is_autoseed and not pending and (
@@ -1152,7 +1227,7 @@ def run_preset_pull_github(job: dict) -> None:
             update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
                             progress_percent=100, message="Amorçage ignoré : base peuplée ou amorçage terminé")
             return
-        is_autoseed = is_autoseed or pending
+        is_autoseed = is_autoseed or (pending and target_id is None)
 
         repo_url = db_setting("ansible_repo_url", "")
         if not repo_url:
@@ -1172,7 +1247,18 @@ def run_preset_pull_github(job: dict) -> None:
         profile = _repository_profile(profile_path)
         preset_directory = profile["presets_path"] if profile else "host_vars"
         host_vars_dir = os.path.join(WORKDIR, preset_directory)
-        if not os.path.isdir(host_vars_dir):
+        if target_id is not None:
+            slug = re.sub(r"[^a-z0-9-]+", "-", target_name.lower()).strip("-") or f"preset-{target_id}"
+            relative = f"{preset_directory}/{slug}.json"
+            branch = _verify_repository_remote()
+            remote = _check_preset_git_names(preset_directory, relative, target_names, env)
+            current = _preset_git_document(relative, branch, remote)
+            if any(document[key] != current[key] for key in ("relative", "branch", "repository")):
+                raise RuntimeError("Le chemin du modèle ou le dépôt Git a changé")
+            if remote is None:
+                raise RuntimeError("Le modèle est introuvable dans Git")
+            files = [f"{slug}.json"]
+        elif not os.path.isdir(host_vars_dir):
             if pending:
                 raise RuntimeError("Amorçage incomplet : dossier des modèles absent")
             log_lines.append(f"[worker] aucun dossier {preset_directory}/ dans le repo, rien à importer\n")
@@ -1182,7 +1268,7 @@ def run_preset_pull_github(job: dict) -> None:
                             message=f"Aucun {preset_directory}/ dans le repo")
             return
 
-        if db_setting("ansible_repo_profile", "").strip():
+        elif profile_path:
             tracked = subprocess.run(["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", preset_directory],
                                      cwd=WORKDIR, env=env, capture_output=True, text=True)
             if tracked.returncode != 0:
@@ -1239,6 +1325,8 @@ def run_preset_pull_github(job: dict) -> None:
                     (f"preset:delete_github:{slug}",),
                 ).fetchone()
             if deleting:
+                if target_id is not None:
+                    raise RuntimeError("Une suppression du modèle est en attente")
                 deferred += 1
                 log_lines.append(f"[worker]   {fname} → import différé (suppression locale à publier)\n")
                 continue
@@ -1246,9 +1334,18 @@ def run_preset_pull_github(job: dict) -> None:
             # propre push. Ne pas l'écraser avec une version GitHub plus vieille.
             payload = None
             try:
-                with open(path, encoding="utf-8") as source:
-                    payload = json.load(source)
-                if not is_autoseed and isinstance(payload, dict):
+                if target_id is not None:
+                    source_bytes = remote
+                else:
+                    # Read the fetched document so an unpublished local commit
+                    # never becomes the recorded parent of an import.
+                    source_bytes = subprocess.run(
+                        ["git", "-c", "safe.directory=*", "cat-file", "blob",
+                         f"FETCH_HEAD:{preset_directory}/{fname}"],
+                        cwd=WORKDIR, env=env, capture_output=True, check=True,
+                    ).stdout
+                payload = json.loads(source_bytes)
+                if target_id is None and not is_autoseed and isinstance(payload, dict):
                     imported_name = payload.get("name")
                     if isinstance(imported_name, str):
                         # Match the PHP and Rust importers before looking for a local edit.
@@ -1263,19 +1360,26 @@ def run_preset_pull_github(job: dict) -> None:
                             (f"preset:push_github:{local['id']}",),
                         ).fetchone()
                         unpublished = local and _preset_has_unpublished_changes(db, local)
+                        awaiting_confirmation = local and db.execute(
+                            "SELECT 1 FROM settings WHERE key=?", (f"preset_git_conflict:{local['id']}",)
+                        ).fetchone()
                     if pending_push:
                         log_lines.append(f"[worker]   {fname} → import différé (modification locale à publier)\n")
                         continue
-                    if unpublished:
+                    if unpublished or awaiting_confirmation:
                         skipped += 1
                         log_lines.append(
                             f"[worker]   {fname} → import ignoré : le modèle a été modifié localement "
                             "sans être publié sur GitHub (l'enregistrer dans l'interface le publie)\n")
                         continue
-            except (OSError, ValueError, AttributeError):
+            except subprocess.CalledProcessError:
+                skipped += 1
+                log_lines.append(f"[worker]   {fname} → absent du dépôt distant\n")
+                continue
+            except (ValueError, AttributeError):
                 pass  # Le CLI d'import remontera l'erreur du fichier invalide.
             if rust_guided:
-                command = ["/usr/lib/pxe-tools/pxe-tools-rust", "--import-preset", "/etc/pxe-tools/db.conf"]
+                command = ["/usr/lib/pxe-tools/pxe-tools-server", "--import-preset", "/etc/pxe-tools/db.conf"]
                 if isinstance(payload, dict):
                     request = {
                         "preset": payload,
@@ -1284,11 +1388,21 @@ def run_preset_pull_github(job: dict) -> None:
                     }
                     if is_autoseed:
                         request["create_only"] = True
+                    if target_id is not None:
+                        request["restore_target"] = {"id": target_id, "name": target_name}
                     r = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True, timeout=30)
                 else:
                     r = subprocess.CompletedProcess(command, 2, stderr="Modèle JSON invalide.")
-            else:
+            elif target_id is None:
+                # The legacy importer takes a file path; only import when it
+                # still has the same contents as the fetched document.
+                with open(path, "rb") as source:
+                    if source.read() != source_bytes:
+                        skipped += 1
+                        continue
                 r = import_preset(path, create_only=True) if is_autoseed else import_preset(path)
+            else:
+                raise RuntimeError("Le choix de la version Git nécessite la console Rust")
             if r.returncode == 0:
                 try:
                     out = json.loads(r.stdout.strip())
@@ -1311,7 +1425,8 @@ def run_preset_pull_github(job: dict) -> None:
                     with db_connect() as db:
                         synced = db.execute("SELECT * FROM presets WHERE name = ?", (name,)).fetchone()
                         if synced:
-                            _remember_preset_sync(db, synced["id"], _preset_sync_payload(synced))
+                            _remember_preset_sync(db, synced["id"], _preset_sync_payload(synced),
+                                                  f"{preset_directory}/{fname}", source_bytes)
                 except Exception as parse_err:
                     failed += 1
                     log_lines.append(f"[worker]   {fname} → success mais stdout illisible : {parse_err}\n")
@@ -1590,7 +1705,7 @@ def run_image_download(image: dict) -> None:
     image_id = image["id"]
     if os.environ.get("PXE_RUST_GUIDED") == "1":
         subprocess.run([
-            "/usr/lib/pxe-tools/pxe-tools-rust", "--run-image-download",
+            "/usr/lib/pxe-tools/pxe-tools-server", "--run-image-download",
             DB_PATH, str(image_id), SCRIPTS_DIR,
         ], check=True)
         return
@@ -1969,15 +2084,19 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, log="".join(log_buffer), updated_at=now())
 
     try:
-        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
+                target_receipt() as receipt:
             returncode = run_subprocess_streaming(
-                cmd, cwd=WORKDIR, env=ansible_subprocess_env(vault_path),
+                cmd, cwd=WORKDIR,
+                env=target_receipt_env(ansible_subprocess_env(vault_path), hostname, receipt,
+                                       ansible_executable, WORKDIR, ansible_options),
                 timeout_sec=30 * 60,  # 30 min hard cap
                 on_line=_log,
                 on_flush=_flush_log,
                 flush_interval_sec=1.0,
-                process_kwargs={**ansible_options, 'pass_fds': (vault_fd,)},
+                process_kwargs={**ansible_options, 'pass_fds': (vault_fd, receipt)},
             )
+            untouched = target_untouched(hostname, receipt) if returncode == 0 else None
     except VaultLocked:
         update_init_job(job_id, status="pending", updated_at=now())
         return
@@ -1991,7 +2110,14 @@ def run_ansible_redeploy_job(job: dict) -> None:
         return
     _log(f"\n[worker] ansible-playbook exit code = {returncode}\n")
 
-    if returncode == 0:
+    if untouched:
+        _log(f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
+        update_init_job(job_id, status="failed",
+                        message=f"Redéploiement Ansible sans effet ({hostname}/{role}) : {untouched}",
+                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        _log_machine_event(machine_id, None, "warning",
+                           f"Redéploiement Ansible en échec (playbook {role}.yml) : {untouched}")
+    elif returncode == 0:
         update_init_job(job_id, status="success",
                         message=f"Redéploiement Ansible OK ({hostname}/{role})",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
@@ -2369,6 +2495,63 @@ def ansible_subprocess_env(vault_password_file: str) -> dict:
     return env
 
 
+TARGET_RECEIPT_PLUGINS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "callback_plugins")
+
+
+@contextmanager
+def target_receipt():
+    """Anonymous memory where the pxe_provision_receipt callback reports its run."""
+    descriptor = os.memfd_create("pxe-ansible-receipt", flags=os.MFD_CLOEXEC)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def configured_callback_plugins(executable: str, cwd: str, env: dict, options: dict) -> list[str]:
+    """Callback paths of this run, from an ansible.cfg, the environment or Ansible's defaults."""
+    try:
+        dump = subprocess.run(
+            [os.path.join(os.path.dirname(executable), "ansible-config"), "dump", "--format", "json"],
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            check=True, timeout=60, **options,
+        )
+        paths = next(item["value"] for item in json.loads(dump.stdout)
+                     if item["name"] == "DEFAULT_CALLBACK_PLUGIN_PATH")
+        if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
+            return paths
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, subprocess.SubprocessError) as error:
+        logging.warning("ansible-config dump unavailable, keeping only ANSIBLE_CALLBACK_PLUGINS: %s", error)
+    return [path for path in env.get("ANSIBLE_CALLBACK_PLUGINS", "").split(os.pathsep) if path]
+
+
+def target_receipt_env(env: dict, hostname: str, receipt: int, executable: str, cwd: str, options: dict) -> dict:
+    """Load the receipt callback for `hostname`; `receipt` must be in pass_fds.
+
+    ANSIBLE_CALLBACK_PLUGINS replaces the configured paths: they are kept
+    after ours, so an operator's callbacks still load.
+    """
+    plugins = [TARGET_RECEIPT_PLUGINS, *configured_callback_plugins(executable, cwd, env, options)]
+    return {**env, "ANSIBLE_CALLBACK_PLUGINS": os.pathsep.join(plugins),
+            "PXE_PROVISION_TARGET": hostname, "PXE_PROVISION_RECEIPT_FD": str(receipt)}
+
+
+def target_untouched(hostname: str, receipt: int) -> str | None:
+    """Why an ansible-playbook exit code 0 does not prove work on `hostname`."""
+    try:
+        report = json.loads(os.pread(receipt, 4096, 0))
+        reached, effective = report["target_reached"], report["effective_tasks"]
+    except (ValueError, KeyError, TypeError):
+        return "le contrôle d’exécution pxe_provision_receipt n’a rendu aucun compte"
+    if reached is not True:
+        return (f"aucune tâche ne visait {hostname} : vérifier la ligne hosts: du playbook "
+                "et le nom de la machine dans l’inventaire")
+    if not isinstance(effective, int) or effective < 1:
+        return (f"aucune tâche n’a agi sur {hostname} : seules des tâches ignorées, locales "
+                "(debug, assert, set_fact…), de collecte de faits ou déléguées ont été exécutées")
+    return None
+
+
 def publish_ansible_runtime_status() -> None:
     """Publish a time-limited observation; execution always revalidates it."""
     if os.environ.get('PXE_ANSIBLE_MODE', 'volume') == 'volume' and not os.environ.get('PXE_ANSIBLE_RUNTIME', ''):
@@ -2527,7 +2710,11 @@ def trigger_recompute_action(action_id: int) -> bool:
         return False
 
 
-def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None, level: str | None = None) -> bool:
+CHECKPOINT_RETRY_DELAY_S = 2.0
+
+
+def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None, level: str | None = None,
+                    *, confirmed: bool = False) -> bool:
     """Émet un ping checkpoint vers /api/internal/checkpoint (best-effort).
 
     POURQUOI urllib (stdlib) plutôt que requests : la lib `requests` n'est pas
@@ -2538,8 +2725,11 @@ def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None
     `level` optionnel ('error') pour marquer un checkpoint en erreur côté UI.
     Transmis en query string (pxe_subnet filter côté controller accepte).
 
-    Retourne True si HTTP 200 reçu, False sinon. Pas d'exception remontée :
-    le checkpoint est best-effort, ne doit jamais bloquer le flow appelant.
+    Sans `confirmed`, retourne True si HTTP 200 reçu. Avec `confirmed`, la
+    console doit répondre `accepted` : sinon le même envoi part une seconde
+    fois, sous la même clé X-PXE-Checkpoint-Id pour qu'elle ne l'enregistre
+    qu'une fois. `closed` (action déjà terminée) est définitif. Pas
+    d'exception remontée : le checkpoint ne doit jamais bloquer le flow appelant.
     """
     if not token or not mac or not code:
         return False
@@ -2555,14 +2745,38 @@ def send_checkpoint(token: str, mac: str, code: str, payload: dict | None = None
     if payload is not None:
         body_bytes = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
+    if confirmed:
+        headers["X-PXE-Checkpoint-Id"] = os.urandom(16).hex()
     req = urllib.request.Request(url, data=body_bytes or b"", method="POST", headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status == 200
-    except Exception as e:
-        # Log discret — le ping checkpoint est best-effort.
-        logging.warning("send_checkpoint failed (code=%s): %s", code, e)
-        return False
+    for attempt in range(2 if confirmed else 1):
+        if attempt:
+            time.sleep(CHECKPOINT_RETRY_DELAY_S)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if not confirmed:
+                    return resp.status == 200
+                reply = resp.read(64)
+            if reply == b"accepted\n":
+                return True
+            logging.warning("send_checkpoint not accepted (code=%s, attempt=%d): %r", code, attempt + 1, reply)
+            if reply == b"closed\n":
+                return False
+        except Exception as e:
+            logging.warning("send_checkpoint failed (code=%s, attempt=%d): %s", code, attempt + 1, e)
+    return False
+
+
+def send_install_checkpoint(job: dict, code: str, payload: dict | None = None, level: str | None = None) -> None:
+    """Jalon confirmé d'une installation ; sa perte définitive est écrite dans son journal Ansible."""
+    token, mac = job.get("action_token"), job.get("mac")
+    if not (job.get("action_id") and token and mac):
+        return
+    if not send_checkpoint(str(token), str(mac), code, payload, level, confirmed=True):
+        append_install_log(
+            job["install_id"],
+            f"[worker] La console n’a pas enregistré le jalon {code} (action déjà close, "
+            "ou aucune confirmation après deux envois) : la liste des étapes peut rester incomplète.\n",
+        )
 
 
 def run_render_postboot_job(job: dict) -> None:
@@ -2580,7 +2794,7 @@ def run_render_postboot_job(job: dict) -> None:
     job_type = job["job_type"]
     if os.environ.get("PXE_RUST_GUIDED") == "1":
         subprocess.run(
-            ["/usr/lib/pxe-tools/pxe-tools-rust", "--run-postboot-job", DB_PATH, str(job_id),
+            ["/usr/lib/pxe-tools/pxe-tools-server", "--run-postboot-job", DB_PATH, str(job_id),
              os.path.abspath(POSTBOOT_TEMPLATES_DIR), os.path.abspath(POSTBOOT_OUTPUT_DIR)],
             check=True, timeout=15,
         )
@@ -3026,7 +3240,7 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
         ctx = {"pxe_ip": pxe_ip, "token": token, "mac": mac}
         if os.environ.get("PXE_RUST_GUIDED") == "1":
             result = subprocess.run(
-                ["/usr/lib/pxe-tools/pxe-tools-rust", "--render-postboot", POSTBOOT_TEMPLATES_DIR],
+                ["/usr/lib/pxe-tools/pxe-tools-server", "--render-postboot", POSTBOOT_TEMPLATES_DIR],
                 input=json.dumps(ctx), text=True, capture_output=True, timeout=15,
             )
             if result.returncode:
@@ -3071,6 +3285,46 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
         return None
 
 
+_WINDOWS_HOST_KEY = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
+
+
+def windows_host_key(action_id: int) -> tuple[str, str] | None:
+    """Host key and address Windows reported over pinned HTTPS once SSH was open."""
+    with db_connect() as db:
+        row = db.execute(
+            "SELECT message FROM machine_events WHERE action_id = ? AND checkpoint = ? ORDER BY id LIMIT 1",
+            (action_id, _OS_FIRST_BOOT_CP),
+        ).fetchone()
+    prefix = f"checkpoint:{_OS_FIRST_BOOT_CP} "
+    if not row or not str(row[0]).startswith(prefix):
+        return None
+    try:
+        payload = json.loads(str(row[0])[len(prefix):])
+        key, address = payload["ssh_host_key"], payload["_observed_remote_ip"]
+        address = str(ipaddress.ip_address(address)) if isinstance(address, str) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not (address and isinstance(key, str) and _WINDOWS_HOST_KEY.fullmatch(key)):
+        return None
+    return key, address
+
+
+def trust_windows_host_key(hostname: str, address: str, host_key: str, options: dict) -> None:
+    """Replace what the Ansible account knew of this machine with the key Windows reported."""
+    known_hosts = os.path.join(ansible_home(), ".ssh", "known_hosts")
+    # As the Ansible account: root must not write through paths that account controls.
+    subprocess.run(
+        ["/bin/sh", "-euc",
+         'umask 077; mkdir -p "${1%/*}"; touch "$1"; '
+         'for name in "$2" "$3"; do ssh-keygen -q -R "$name" -f "$1" >/dev/null 2>&1; done; '
+         'rm -f "$1.old"; printf "%s,%s %s\\n" "$2" "$3" "$4" >> "$1"',
+         "known-hosts", known_hosts, hostname.lower(), address, host_key],
+        cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": ansible_home()},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        check=True, timeout=15, **options,
+    )
+
+
 def run_playbook(job: dict) -> None:
     install_id = job["install_id"]
     role = (job.get("ansible_role") or "").strip()
@@ -3080,6 +3334,7 @@ def run_playbook(job: dict) -> None:
     mac = job.get("mac")
 
     config = _json_dict(job.get("install_config_json"))
+    windows = config.get("target_os") == "windows"
     if role == "proxmox_ve" or config.get("variant") == "proxmox-ve":
         append_install_log(install_id, "[worker] Cette configuration n'est pas disponible dans cette édition.\n")
         update_install(install_id, ansible_status="failed")
@@ -3157,7 +3412,27 @@ def run_playbook(job: dict) -> None:
     else:
         playbook = approved[0]
 
-    if action_id and action_token and mac:
+    if windows:
+        # The console dispatches this job only once Windows has reported SSH open.
+        reported = windows_host_key(int(action_id)) if action_id else None
+        if reported is None:
+            append_install_log(install_id, "[worker] Clé d’hôte SSH de Windows absente : playbook non lancé.\n")
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
+        host_key, address = reported
+        try:
+            trust_windows_host_key(hostname, address, host_key, ansible_options)
+        except (OSError, subprocess.SubprocessError):
+            append_install_log(install_id, "[worker] Clé d’hôte SSH de Windows non enregistrée pour le compte Ansible.\n")
+            update_install(install_id, ansible_status="failed")
+            update_machine_status(job["machine_id"], "failed")
+            return
+        append_install_log(install_id, f"[worker] Clé d’hôte SSH reçue de Windows enregistrée pour {hostname} ({address}).\n")
+        # An extra var would also reach localhost tasks; only the inventory scopes it to this host.
+        append_install_log(install_id, "[worker] PowerShell est le shell SSH de Windows : l’inventaire doit déclarer "
+                                       f"ansible_shell_type: powershell pour {hostname}.\n")
+    elif action_id and action_token and mac:
         append_install_log(
             install_id,
             f"[worker] Attente signal os_first_boot (postboot.sh) — timeout {_OS_FIRST_BOOT_TIMEOUT_S}s...\n",
@@ -3215,7 +3490,7 @@ def run_playbook(job: dict) -> None:
     # ce jalon avant les contrôles Proxmox permet de rattacher leur erreur à
     # une tentative démarrée, sans cocher une étape jamais lancée.
     if action_id and action_token and mac:
-        send_checkpoint(action_token, mac, "ansible_started")
+        send_install_checkpoint(job, "ansible_started")
     else:
         logging.warning(
             "Skip checkpoint ansible_started (legacy install_id=%s, action_id=%s)",
@@ -3227,7 +3502,7 @@ def run_playbook(job: dict) -> None:
     # création de l'action (preseed/late_command wget /postboot/{action_id}/).
     # On re-render en best-effort pour couvrir le cas où l'install a été créée
     # avant le déploiement de Worker_CTRL ou si le rendu initial a échoué.
-    if action_id and action_token and mac:
+    if action_id and action_token and mac and not windows:
         pxe_ip_setting = db_setting("pxe_ip", "")
         if pxe_ip_setting:
             render_postboot_for_action(int(action_id), str(action_token), str(mac), pxe_ip_setting)
@@ -3247,7 +3522,8 @@ def run_playbook(job: dict) -> None:
         workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
                      else nullcontext((WORKDIR, playbook)))
         with workspace as (execution_dir, selected_playbook), \
-                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd):
+                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
+                target_receipt() as receipt:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
                 # The inventory is deployment configuration. Do not inherit
@@ -3263,8 +3539,9 @@ def run_playbook(job: dict) -> None:
             proc = subprocess.Popen(
                 cmd,
                 cwd=execution_dir,
-                env=execution_env,
-                pass_fds=(vault_fd,),
+                env=target_receipt_env(execution_env, hostname, receipt,
+                                       ansible_executable, execution_dir, ansible_options),
+                pass_fds=(vault_fd, receipt),
                 **ansible_options,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -3275,6 +3552,7 @@ def run_playbook(job: dict) -> None:
             for line in proc.stdout:
                 append_install_log(install_id, line)
             rc = proc.wait()
+            untouched = target_untouched(hostname, receipt) if rc == 0 else None
     except VaultLocked:
         append_install_log(install_id, "[worker] Mot de passe Vault absent : exécution reportée.\n")
         return
@@ -3284,24 +3562,27 @@ def run_playbook(job: dict) -> None:
         # action.status='failed' → rejet action_terminal côté InternalApiController:128).
         # Cf. Decision_ANSRETRY01 Option A : self-block déterministe sinon, badge phase
         # Post-installation reste pending gris au lieu de failed rouge.
-        if action_id and action_token and mac:
-            send_checkpoint(action_token, mac, "ansible_finished", {"returncode": -1, "error": str(e)}, level="error")
+        send_install_checkpoint(job, "ansible_finished", {"returncode": -1, "error": str(e)}, level="error")
         update_install(install_id, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
-    final = "success" if rc == 0 else "failed"
-    machine_final = "provisioned" if rc == 0 else "failed"
+    succeeded = rc == 0 and untouched is None
+    final = "success" if succeeded else "failed"
+    machine_final = "provisioned" if succeeded else "failed"
     append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
+    if untouched:
+        append_install_log(install_id, f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
 
     # Checkpoint ansible_finished émis AVANT update_install (qui déclenche
     # trigger_recompute_action → action.status='failed' sur rc!=0 → rejet
     # action_terminal côté InternalApiController:128). Cf. Decision_ANSRETRY01
     # Option A : self-block déterministe sinon, badge phase Post-installation
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
-    # succès/échec, level=error si rc!=0.
-    if action_id and action_token and mac:
-        cp_level = "error" if rc != 0 else None
-        send_checkpoint(action_token, mac, "ansible_finished", {"returncode": rc}, level=cp_level)
+    # succès/échec, level=error en cas d'échec.
+    finished = {"returncode": rc}
+    if untouched:
+        finished["error"] = untouched
+    send_install_checkpoint(job, "ansible_finished", finished, level=None if succeeded else "error")
 
     update_install(install_id, ansible_status=final)
     update_machine_status(job["machine_id"], machine_final)
@@ -3421,7 +3702,7 @@ def enqueue_auto_catalog_refresh() -> None:
 def schedule_rust_worker_jobs(family: str) -> None:
     try:
         subprocess.run(
-            ["/usr/lib/pxe-tools/pxe-tools-rust", "--schedule-worker-jobs",
+            ["/usr/lib/pxe-tools/pxe-tools-server", "--schedule-worker-jobs",
              DB_PATH, family, os.path.abspath(WORKDIR)],
             check=True, timeout=15,
         )
@@ -3570,7 +3851,7 @@ def main() -> None:
     if os.environ.get("PXE_RUST_GUIDED") == "1":
         try:
             recovered = subprocess.run(
-                ["/usr/lib/pxe-tools/pxe-tools-rust", "--recover-interrupted-jobs", DB_PATH],
+                ["/usr/lib/pxe-tools/pxe-tools-server", "--recover-interrupted-jobs", DB_PATH],
                 text=True, capture_output=True, check=True, timeout=15,
             )
             counts = json.loads(recovered.stdout)

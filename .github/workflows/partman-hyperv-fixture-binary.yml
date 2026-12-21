@@ -26,12 +26,18 @@ jobs:
           test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD)" = "$PXE_SOURCE"
           rustup toolchain install 1.96.0 --profile minimal
-          cargo +1.96.0 build --locked --release --manifest-path rust/Cargo.toml
+          # The pinned fixture predates the source rename. Read its own manifest.
+          manifest=$(git ls-files '*/Cargo.toml')
+          test -f "$manifest"
+          binary=$(cargo +1.96.0 metadata --locked --no-deps --format-version 1 --manifest-path "$manifest" |
+            jq -er '.packages[].targets[] | select(.kind == ["bin"]) | .name')
+          cargo +1.96.0 build --locked --release --manifest-path "$manifest"
+          printf 'FIXTURE_MANIFEST=%s\nFIXTURE_BINARY=%s\n' "$manifest" "$binary" >> "$GITHUB_ENV"
           fixture="$RUNNER_TEMP/pxe-hyperv-fixture"
-          install -D -m 0755 rust/target/release/pxe-tools-rust "$fixture/pxe-tools-rust"
-          strip "$fixture/pxe-tools-rust"
+          install -D -m 0755 "${manifest%/*}/target/release/$binary" "$fixture/$binary"
+          strip "$fixture/$binary"
           cd "$fixture"
-          sha256sum pxe-tools-rust > SHA256SUMS
+          sha256sum "$binary" > SHA256SUMS
           printf '%s\n' "$PXE_SOURCE" > source-commit.txt
       - name: Record the Partman binary provenance
         shell: bash
@@ -43,11 +49,11 @@ jobs:
             printf 'repository=%s\nworkflow_run=%s\nworkflow_sha=%s\nsource_commit=%s\n' \
               "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$PXE_SOURCE"
             printf 'package_version=%s\n' "$(cat packaging/ci/release-version.txt)"
-            sed -n '/^version = /{p;q;}' rust/Cargo.toml
+            sed -n '/^version = /{p;q;}' "$FIXTURE_MANIFEST"
             rustc +1.96.0 --version --verbose
-            sha256sum rust/Cargo.lock
-            LC_ALL=C readelf --file-header "$fixture/pxe-tools-rust"
-            LC_ALL=C readelf --version-info "$fixture/pxe-tools-rust"
+            sha256sum "${FIXTURE_MANIFEST%/*}/Cargo.lock"
+            LC_ALL=C readelf --file-header "$fixture/$FIXTURE_BINARY"
+            LC_ALL=C readelf --version-info "$fixture/$FIXTURE_BINARY"
           } > "$manifest"
           cd "$fixture"
           sha256sum --check SHA256SUMS

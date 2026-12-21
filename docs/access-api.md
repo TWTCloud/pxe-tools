@@ -6,11 +6,13 @@ Les droits s’appliquent à l’instance PXE entière. La consultation et les m
 
 En mode Authentik, un administrateur connecté via le proxy de confiance peut activer la gestion des comptes depuis **Comptes et droits**. Son identité devient le premier administrateur. Ajoutez ensuite chaque identité Authentik autorisée en reprenant exactement son identifiant. L’accès hérité du proxy s’applique jusqu’à cette activation.
 
+Avec un fournisseur OpenID Connect (Keycloak, Authentik, Authelia, Cloudflare Access), chaque personne se connecte à un compte local lié à son identité. Une personne inconnue reçoit un code de liaison qu’un administrateur saisit dans **Comptes et droits** ; un administrateur avec mot de passe et sans identité liée reste toujours disponible comme compte de secours. Voir le [guide de connexion OpenID Connect](connexion-oidc.md).
+
 La désactivation d’un compte local ou la réinitialisation de son mot de passe invalide ses sessions et révoque ses jetons. La désactivation d’un compte Authentik bloque son accès à la console et révoque également ses jetons. Les retraits de droits restreignent immédiatement les jetons déjà délivrés. Pour revenir à une version antérieure de PXE Tools, restaurez d’abord une sauvegarde antérieure à la mise à niveau, y compris la configuration Authentik.
 
 ## Profil
 
-Ouvrez le menu portant votre identifiant, puis **Mon profil**. Un compte local peut modifier son mot de passe avec le mot de passe actuel. Le changement ferme les autres sessions de console et conserve les jetons déjà délivrés. Authentik gère le mot de passe et la session des comptes qui utilisent ce fournisseur.
+Ouvrez le menu portant votre identifiant, puis **Mon profil**. Un compte local peut modifier son mot de passe avec le mot de passe actuel. Le changement ferme les autres sessions de console et conserve les jetons déjà délivrés. Authentik gère le mot de passe et la session des comptes qui utilisent ce fournisseur. Avec un fournisseur OpenID Connect, **Lier mon compte …** associe le compte connecté à son identité chez ce fournisseur.
 
 ## Jetons
 

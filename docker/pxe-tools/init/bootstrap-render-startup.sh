@@ -2,7 +2,7 @@
 set -eu
 
 if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ] && [ -e /etc/pxe-tools/db.conf ]; then
-    binary=/usr/lib/pxe-tools/pxe-tools-rust
+    binary=/usr/lib/pxe-tools/pxe-tools-server
     config=/etc/pxe-tools/db.conf
     if ! address=$(runuser -u www-data -- "$binary" --refresh-pxe-address "$config"); then
         echo '[bootstrap] Impossible de vérifier l’adresse PXE.' >&2
@@ -18,7 +18,11 @@ if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ] && [ -e /etc/pxe-tools/db.conf ]; then
     case "$address" in
         unchanged) ;;
         multiple)
-            python3 /opt/pxe-tools/scripts/boot-network-files.py startup ||
+            # A full startup render must replace old BIOS per-MAC menus even
+            # for profiles whose bootloader is already prepared.
+            mode=menus
+            if [ "${1:-}" = --refresh-only ]; then mode=startup; fi
+            python3 /opt/pxe-tools/scripts/boot-network-files.py "$mode" ||
                 echo '[bootstrap] Certaines interfaces PXE sont indisponibles.' >&2
             exit 0
             ;;
