@@ -11,6 +11,9 @@ __pycache__/
 # Generated only in native package staging, never in Docker images.
 app/src/native-build-version.txt
 server/target/
+console/node_modules/
+console/dist/
+console/dist-demo/
 
 # Git / IDE
 .git

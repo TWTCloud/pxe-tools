@@ -100,7 +100,18 @@ jobs:
         with:
           ref: ${{ inputs.source || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Run the Rust unit tests
+      - name: Set up Node.js for the console interface
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Test and build the console interface
+        run: |
+          npm ci --prefix console
+          npm test --prefix console
+          npm run build --prefix console
+      - name: Run the Rust unit tests with the interface embedded
+        env:
+          PXE_TOOLS_REQUIRE_CONSOLE: '1'
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           cargo +1.96.0 test --locked --manifest-path server/Cargo.toml

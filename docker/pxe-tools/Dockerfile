@@ -208,6 +208,14 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=600s --retries=3 \
 # s6-overlay init system
 ENTRYPOINT ["/init"]
 
+# The built interface is the same for every architecture.
+FROM --platform=$BUILDPLATFORM node:26-trixie-slim AS console-build
+WORKDIR /source
+COPY console/package.json console/package-lock.json ./
+RUN npm ci
+COPY console/ ./
+RUN npm run build
+
 FROM rust:1.96.0-trixie AS rust-build
 WORKDIR /source
 COPY server/ server/
@@ -221,7 +229,8 @@ COPY docker/pxe-tools/keyrings/pxe-proxmox-release.gpg docker/pxe-tools/keyrings
 COPY packaging/ci/collect-rust-notices.py /source/collect-rust-notices.py
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rust-docs
-RUN cargo build --locked --release --manifest-path server/Cargo.toml \
+COPY --from=console-build /source/dist/ console/dist/
+RUN PXE_TOOLS_REQUIRE_CONSOLE=1 cargo build --locked --release --manifest-path server/Cargo.toml \
     && strip server/target/release/pxe-tools-server \
     && python3 /source/collect-rust-notices.py /source/rust-notices
 
