@@ -58,7 +58,7 @@ export interface FamilleSysteme {
 export const FAMILLES: FamilleSysteme[] = [
   { id: "debian", nom: "Debian", logo: debian, usage: "Stable et polyvalent. Un bon premier choix pour un serveur.", editeur: "Projet Debian", uefi: false },
   { id: "ubuntu", nom: "Ubuntu Server", logo: ubuntu, usage: "Très documenté, mis à jour pendant cinq ans.", editeur: "Canonical", uefi: true },
-  { id: "windows", nom: "Windows 11", logo: windows, usage: "Pour un poste de travail. Demande une licence Microsoft.", editeur: "Microsoft", uefi: true },
+  { id: "windows", nom: "Windows", logo: windows, usage: "Pour un poste de travail. Demande une licence Microsoft.", editeur: "Microsoft", uefi: true },
   { id: "proxmox", nom: "Proxmox VE", logo: proxmox, usage: "Pour faire tourner plusieurs machines virtuelles.", editeur: "Proxmox", uefi: true },
   { id: "fedora", nom: "Fedora Server", logo: fedora, usage: "Des logiciels récents, une nouvelle version tous les six mois.", editeur: "Projet Fedora", uefi: true },
   { id: "almalinux", nom: "AlmaLinux", logo: almalinux, usage: "Compatible Red Hat, gratuit, suivi pendant dix ans.", editeur: "AlmaLinux OS Foundation", uefi: true },
@@ -72,7 +72,7 @@ export const LOGO_ALPINE = alpine;
 export const famille = (id: Famille): FamilleSysteme =>
   FAMILLES.find((f) => f.id === id) ?? { id: "alpine", nom: "Alpine Linux", logo: alpine, usage: "", editeur: "Alpine", uefi: false };
 
-export type EtatImage = "prete" | "telechargement" | "echec" | "desactivee";
+export type EtatImage = "attente" | "telechargement" | "prete" | "desactivee" | "suppression" | "manquant" | "echec";
 
 export interface Image {
   id: string;
@@ -91,27 +91,36 @@ export interface Image {
 export const IMAGES: Image[] = [
   { id: "debian-13", famille: "debian", version: "13.8", precision: "Trixie", architecture: "Intel / AMD 64 bits", taille: "820 Mo", etat: "prete", ajoutee: "il y a 3 semaines", utilisations: 14 },
   { id: "ubuntu-26", famille: "ubuntu", version: "26.04.1 LTS", architecture: "Intel / AMD 64 bits", taille: "3,1 Go", etat: "prete", ajoutee: "il y a 5 jours", utilisations: 3 },
-  { id: "windows-11", famille: "windows", version: "25H2", precision: "Professionnel, français", architecture: "Intel / AMD 64 bits", taille: "7,2 Go", etat: "prete", ajoutee: "il y a 2 mois", utilisations: 6 },
+  { id: "windows-11", famille: "windows", version: "11 25H2", precision: "Professionnel, français", architecture: "Intel / AMD 64 bits", taille: "7,2 Go", etat: "prete", ajoutee: "il y a 2 mois", utilisations: 6 },
   { id: "proxmox-9", famille: "proxmox", version: "9.2-1", architecture: "Intel / AMD 64 bits", taille: "1,7 Go", etat: "telechargement", progres: 64, ajoutee: "à l’instant", utilisations: 1 },
 ];
 
+/** La taille n’est connue avant le téléchargement que pour Red Hat. */
+export interface VersionCatalogue {
+  version: string;
+  precision?: string;
+  taille?: string;
+  /** Téléchargée par PXE Tools, même si le reste de la famille demande un fichier. */
+  libre?: boolean;
+}
+
 export interface EntreeCatalogue {
   famille: Famille;
-  recommandee: { version: string; precision?: string; taille: string };
-  autres: { version: string; precision: string; taille: string }[];
+  recommandee: VersionCatalogue;
+  autres: (VersionCatalogue & { precision: string })[];
   /** Ce que la personne doit fournir elle-même avant l'ajout. */
   besoin?: "iso-microsoft" | "compte-redhat";
 }
 
 export const CATALOGUE: EntreeCatalogue[] = [
-  { famille: "debian", recommandee: { version: "13.8", precision: "Trixie", taille: "820 Mo" }, autres: [{ version: "12.15", precision: "Bookworm, version précédente", taille: "690 Mo" }, { version: "14", precision: "Forky, version de test", taille: "870 Mo" }] },
-  { famille: "ubuntu", recommandee: { version: "26.04.1 LTS", taille: "3,1 Go" }, autres: [{ version: "24.04.5 LTS", precision: "Version précédente", taille: "3,1 Go" }, { version: "22.04.5 LTS", precision: "Ancienne version", taille: "2,1 Go" }] },
-  { famille: "windows", recommandee: { version: "25H2", taille: "7,2 Go" }, autres: [], besoin: "iso-microsoft" },
-  { famille: "proxmox", recommandee: { version: "9.2-1", taille: "1,7 Go" }, autres: [] },
-  { famille: "fedora", recommandee: { version: "44", taille: "2,9 Go" }, autres: [{ version: "43", precision: "Version précédente", taille: "2,8 Go" }] },
-  { famille: "almalinux", recommandee: { version: "10.2", taille: "2,4 Go" }, autres: [{ version: "9.8", precision: "Version précédente", taille: "2,2 Go" }] },
-  { famille: "rocky", recommandee: { version: "10.2", taille: "2,5 Go" }, autres: [{ version: "9.8", precision: "Version précédente", taille: "2,3 Go" }] },
-  { famille: "centos", recommandee: { version: "10", taille: "2,6 Go" }, autres: [{ version: "9", precision: "Version précédente", taille: "2,4 Go" }] },
+  { famille: "debian", recommandee: { version: "13.8", precision: "Trixie" }, autres: [{ version: "12.15", precision: "Bookworm, version précédente" }, { version: "14", precision: "Forky, version de test" }] },
+  { famille: "ubuntu", recommandee: { version: "26.04.1 LTS" }, autres: [{ version: "24.04.5 LTS", precision: "Version précédente" }, { version: "22.04.5 LTS", precision: "Ancienne version" }] },
+  { famille: "windows", recommandee: { version: "11 25H2" }, autres: [{ version: "Server 2025", precision: "Évaluation de 180 jours", libre: true }, { version: "Server 2022", precision: "Évaluation de 180 jours", libre: true }], besoin: "iso-microsoft" },
+  { famille: "proxmox", recommandee: { version: "9.2-1" }, autres: [] },
+  { famille: "fedora", recommandee: { version: "44" }, autres: [{ version: "43", precision: "Version précédente" }] },
+  { famille: "almalinux", recommandee: { version: "10" }, autres: [{ version: "9", precision: "Version précédente" }] },
+  { famille: "rocky", recommandee: { version: "10" }, autres: [{ version: "9", precision: "Version précédente" }] },
+  { famille: "centos", recommandee: { version: "10" }, autres: [{ version: "9", precision: "Version précédente" }] },
   { famille: "rhel", recommandee: { version: "9.9", taille: "15,1 Go" }, autres: [{ version: "9.8", precision: "Version précédente", taille: "14,5 Go" }], besoin: "compte-redhat" },
 ];
 
@@ -120,8 +129,9 @@ export const CATALOGUE: EntreeCatalogue[] = [
 export interface Modele {
   id: string;
   nom: string;
-  famille: "debian" | "windows";
+  famille: Famille;
   version: string;
+  /** Vide pour Windows : le compte se crée au moment d’installer. */
   compte: string;
   resume: string;
   modifie: string;
@@ -131,7 +141,7 @@ export interface Modele {
 export const MODELES: Modele[] = [
   { id: "standard", nom: "Serveur standard", famille: "debian", version: "Debian 13", compte: "atelier", resume: "Disque entier, adresse automatique (DHCP), accès SSH.", modifie: "il y a 3 semaines", utilisations: 11 },
   { id: "stockage", nom: "Serveur de fichiers", famille: "debian", version: "Debian 13", compte: "atelier", resume: "Système sur le premier disque, les autres disques restent intacts.", modifie: "il y a 2 mois", utilisations: 3 },
-  { id: "poste", nom: "Poste de bureau", famille: "windows", version: "Windows 11", compte: "utilisateur", resume: "Français, compte local, questions de première ouverture passées.", modifie: "il y a 2 mois", utilisations: 6 },
+  { id: "poste", nom: "Poste de bureau", famille: "windows", version: "Windows 11", compte: "", resume: "Windows 11 Professionnel.", modifie: "il y a 2 mois", utilisations: 6 },
 ];
 
 /* --------------------------------------------------------------- Appareils */
@@ -144,7 +154,10 @@ export type Etat =
   | "installation"
   | "installe"
   | "echec"
-  | "diagnostic";
+  | "effacement"
+  | "diagnostic"
+  | "inconnu"
+  | "aInventorier";
 
 export interface Partition {
   nom: string;
@@ -197,6 +210,7 @@ export interface Appareil {
   modeleId?: string;
   installeLe?: string;
   note?: string;
+  secours?: boolean;
 }
 
 const partitionsLinux = (total: string): Partition[] => [
@@ -339,6 +353,22 @@ export const ETAPES = [
   { titre: "Appareil prêt", aide: "Vous pouvez l’utiliser." },
 ] as const;
 
+/** Windows ne signale que trois points : média servi, image appliquée, premier démarrage. */
+export const ETAPES_WINDOWS = [
+  { titre: "Démarrage par le réseau", aide: "L’appareil reçoit le programme d’installation de Windows." },
+  { titre: "Copie de Windows", aide: "Windows est copié sur le disque, puis l’appareil redémarre." },
+  { titre: "Premier démarrage", aide: "L’appareil démarre depuis son disque." },
+] as const;
+
+/** La série qu’un modèle Debian ou Windows doit partager avec l’image ; les autres familles acceptent toute version. */
+export const serieImage = (i: Pick<Image, "famille" | "version">): string | null =>
+  i.famille === "debian" ? `Debian ${i.version.split(".")[0]}` : i.famille === "windows" ? (i.version.startsWith("Server") ? `Windows ${i.version}` : "Windows 11") : null;
+
+/** L’étape à partir de laquelle le disque est effacé. */
+export const etapeEffacement = (imageId: string | undefined) => (etapesDe(imageId).length > 3 ? 3 : 1);
+
+export const etapesDe = (imageId: string | undefined) => (imageId?.startsWith("windows") ? ETAPES_WINDOWS : ETAPES);
+
 export type Phase = "attente" | "encours" | "reussie" | "echec" | "close";
 
 export interface Installation {
@@ -353,6 +383,9 @@ export interface Installation {
   reseau: string;
   compte: string;
   demandee: string;
+  /** Rendu à l’appareil si on annule avant le démarrage. « Prêt » par défaut. */
+  /** Ce que l’annulation rend à l’appareil. */
+  avant?: { etat: Etat; nom: string | null; image: string | undefined; modeleId: string | undefined };
   dernierSignal?: string;
   signalement?: { message: string; explication: string };
 }
@@ -379,7 +412,7 @@ export const INSTALLATIONS: Record<string, Installation> = {
 /* ----------------------------------------------------------------- Activité */
 
 export type TypeActivite = "Installation" | "Inventaire" | "Effacement" | "Test de disque" | "Image" | "Serveur";
-export type Issue = "attente" | "encours" | "reussie" | "echec" | "annulee";
+export type Issue = "attente" | "encours" | "reussie" | "echec" | "annulee" | "cloturee";
 
 export interface Activite {
   id: string;
@@ -395,7 +428,7 @@ export interface Activite {
 
 export const ACTIVITES: Activite[] = [
   { id: "a1", type: "Installation", titre: "Installation d’Ubuntu Server 26.04.1 LTS", appareil: "atelier-04", issue: "encours", quand: "il y a 11 min", exact: jour("10:03"), detail: "Étape 4 sur 9 : installation du système." },
-  { id: "a2", type: "Image", titre: "Téléchargement de Proxmox VE 9.2-1", issue: "encours", quand: "il y a 6 min", exact: jour("10:08"), detail: "1,1 Go sur 1,7 Go." },
+  { id: "a2", type: "Image", titre: "Téléchargement de Proxmox VE 9.2-1", issue: "encours", quand: "il y a 6 min", exact: jour("10:08"), detail: "64 %." },
   { id: "a3", type: "Inventaire", titre: "Inventaire du matériel", appareil: "labo-01", issue: "encours", quand: "à l’instant", exact: jour("10:13") },
   { id: "a4", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-06", issue: "attente", quand: "il y a 22 min", exact: jour("09:52"), detail: "Commencera au prochain démarrage de l’appareil par le réseau." },
   { id: "a5", type: "Inventaire", titre: "Inventaire du matériel", appareil: "02-00-00-00-00-07", issue: "reussie", quand: "il y a 4 min", exact: jour("10:10"), duree: "2 min" },

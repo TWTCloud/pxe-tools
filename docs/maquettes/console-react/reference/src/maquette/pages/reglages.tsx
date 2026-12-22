@@ -1,5 +1,5 @@
-import { Badge, Banner, Button, Checkbox, Collapsible, DropdownMenu, Input, LayerDialog, Radio, Select, SensitiveInput, Switch, TableOfContents, cn } from "@cloudflare/kumo";
-import { CaretRightIcon, DotsThreeIcon, KeyIcon, PlusIcon, TrashIcon, WarningIcon } from "@phosphor-icons/react";
+import { Badge, Banner, Button, Checkbox, Collapsible, DropdownMenu, Input, InputArea, LayerDialog, Radio, Select, SensitiveInput, Switch, TableOfContents, cn } from "@cloudflare/kumo";
+import { CaretRightIcon, CheckCircleIcon, DotsThreeIcon, KeyIcon, PlusIcon, ProhibitIcon, WarningIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Carte, Confirmation, Details, Copiable } from "../composants.tsx";
 import { annoncer, changerParc, lireEtat, modifier, useMaquette } from "../magasin.ts";
@@ -119,15 +119,19 @@ function Depliable({ titre, children }: { titre: string; children: ReactNode }) 
 const CIDR = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/;
 
 function DemarrageReseau() {
-  const depart = { role: "proxy", interfaces: ["eth0"], acceptes: "192.0.2.0/24", debut: "192.0.2.100", fin: "192.0.2.200" };
+  const depart = { role: "proxy", interfaces: ["eth0"], acceptes: "192.0.2.0/24", annonces: "", debut: "192.0.2.100", fin: "192.0.2.200", passerelle: "192.0.2.1", dns: "192.0.2.1" };
   const [garde, setGarde] = useState(depart);
   const [v, setV] = useState(depart);
   const [confirmer, setConfirmer] = useState(false);
+  const [accord, setAccord] = useState(false);
   const change = JSON.stringify(v) !== JSON.stringify(garde);
   const erreur = CIDR.test(v.acceptes) ? undefined : "Exemple : 192.0.2.0/24";
-  const appliquer = () => { setGarde(v); annoncer("Réglage enregistré", v.role === "desactive" ? "Les appareils ne peuvent plus démarrer par le réseau." : "Il s’applique dès maintenant."); };
+  const erreurAnnonces = v.role !== "proxy" || !v.annonces || CIDR.test(v.annonces) ? undefined : "Exemple : 192.0.2.0/24, ou rien.";
+  const erreurDns = v.dns.split(" ").filter(Boolean).length > 3 ? "Trois serveurs au plus." : undefined;
+  const complet = v.role !== "serveur" || (accord && !erreurDns);
+  const appliquer = () => { setGarde(v); setAccord(false); annoncer("Réglage enregistré", "La console redémarre pour l’appliquer. Rechargez la page dans une minute.", "info"); };
   return (
-    <Section id="demarrage-reseau" commande={<Enregistrer change={change && !erreur && v.interfaces.length > 0} surClic={() => (v.role !== garde.role ? setConfirmer(true) : appliquer())} />}>
+    <Section id="demarrage-reseau" commande={<Enregistrer change={change && !erreur && !erreurAnnonces && complet && v.interfaces.length > 0} surClic={() => setConfirmer(true)} />}>
       <div className="flex flex-col gap-5">
         <Radio.Group legend="Qui donne les adresses sur votre réseau ?" appearance="card" value={v.role} onValueChange={(r) => setV({ ...v, role: String(r) })}>
           <Radio.Item value="proxy" label="Ma box ou mon routeur (conseillé)" description="Il garde ses réglages. PXE Tools indique seulement aux appareils comment démarrer." />
@@ -141,7 +145,10 @@ function DemarrageReseau() {
             <div className="grid gap-4 sm:grid-cols-2">
               <Input label="Première adresse à donner" className="font-mono" value={v.debut} onChange={(e) => setV({ ...v, debut: e.target.value })} />
               <Input label="Dernière adresse à donner" className="font-mono" value={v.fin} onChange={(e) => setV({ ...v, fin: e.target.value })} />
+              <Input label="Passerelle" required={false} className="font-mono" value={v.passerelle} onChange={(e) => setV({ ...v, passerelle: e.target.value.trim() })} />
+              <Input label="Serveurs DNS" required={false} className="font-mono" value={v.dns} onChange={(e) => setV({ ...v, dns: e.target.value })} {...(erreurDns ? { error: erreurDns, "aria-invalid": true } : { description: "Trois au plus, séparés par des espaces." })} />
             </div>
+            <Checkbox label="Je confirme que les autres serveurs DHCP de ce réseau seront désactivés" checked={accord} onCheckedChange={(x) => setAccord(Boolean(x))} />
           </>
         )}
         {v.role === "externe" && (
@@ -156,10 +163,11 @@ function DemarrageReseau() {
         </Checkbox.Group>
         <Depliable titre="Limiter à une partie du réseau">
           <Input label="Adresses acceptées" className="font-mono" value={v.acceptes} onChange={(e) => setV({ ...v, acceptes: e.target.value.trim() })} description="Les appareils en dehors de cette plage sont ignorés." {...(erreur ? { error: erreur, "aria-invalid": true } : {})} />
+          {v.role === "proxy" && <Input label="Sous-réseau des annonces PXE" required={false} className="font-mono" value={v.annonces} onChange={(e) => setV({ ...v, annonces: e.target.value.trim() })} {...(erreurAnnonces ? { error: erreurAnnonces, "aria-invalid": true } : { description: "À remplir seulement s’il diffère des adresses acceptées." })} />}
         </Depliable>
       </div>
       <Confirmation ouvert={confirmer} fermer={() => setConfirmer(false)} titre="Changer le démarrage par le réseau ?" action="Changer"
-        texte={v.role === "desactive" ? "Les appareils ne pourront plus démarrer par le réseau. Une installation déjà commencée peut continuer." : v.role === "serveur" ? "PXE Tools va distribuer les adresses du réseau. Vérifiez qu’aucun autre serveur DHCP n’est actif." : "Le démarrage par le réseau s’interrompt quelques secondes, puis reprend avec ce réglage."} surAction={appliquer} />
+        texte={`${v.role === "desactive" ? "Les appareils ne pourront plus démarrer par le réseau. " : v.role === "serveur" ? "PXE Tools va distribuer les adresses du réseau. " : ""}La console redémarre pour appliquer ce réglage : elle est coupée environ une minute.`} surAction={appliquer} />
     </Section>
   );
 }
@@ -169,17 +177,9 @@ function DemarrageReseau() {
 function MisesAJour() {
   const { traitementArrete } = useMaquette();
   const [canal, setCanal] = useState("stable");
-  const [paquets, setPaquets] = useState(3);
-  const [travail, setTravail] = useState(false);
-  const [fenetre, setFenetre] = useState<"redemarrer" | "paquets" | null>(null);
   const services = [
-    { nom: "Console web", ok: true }, { nom: "Envoi des fichiers de démarrage", ok: true }, { nom: "Réponse aux appareils sur le réseau", ok: true }, { nom: "Traitement des tâches", ok: !traitementArrete },
+    { nom: "Console web", ok: true }, { nom: "Envoi des fichiers de démarrage", ok: true }, { nom: "Traitement des tâches", ok: !traitementArrete },
   ];
-  const redemarrer = () => {
-    setTravail(true);
-    annoncer("Redémarrage du serveur", "La console revient dans une minute.", "info");
-    window.setTimeout(() => { setTravail(false); modifier({ traitementArrete: false }); annoncer("Serveur redémarré", "Tous les services répondent."); }, 2200);
-  };
   return (
     <Section id="mises-a-jour" corps="p-0">
       <Ligne titre="PXE Tools 0.1.0 bêta 49" texte="À jour. Dernière recherche hier à 04:00.">
@@ -188,27 +188,24 @@ function MisesAJour() {
       <Ligne titre="Versions proposées" texte={canal === "stable" ? "Seulement les versions éprouvées." : "Les nouveautés en avance, avec plus de risques de panne."}>
         <Select aria-label="Versions proposées" size="sm" value={canal} onValueChange={(v) => { setCanal(String(v)); annoncer("Réglage enregistré"); }} items={{ stable: "Stables", test: "De test" }} />
       </Ligne>
-      <Ligne titre="Logiciels du serveur" texte={paquets > 0 ? `${paquets} mises à jour de sécurité à installer.` : "À jour."}>
-        {paquets > 0 && <Button size="sm" variant="secondary" onClick={() => setFenetre("paquets")}>Installer…</Button>}
-      </Ligne>
+      <Ligne titre="Logiciels du serveur" texte="3 mises à jour de sécurité disponibles. Elles s’installent avec le gestionnaire de paquets du serveur." />
       <Ligne titre="État des services" texte={
-        <ul className="m-0 mt-1.5 grid list-none gap-x-6 gap-y-1.5 p-0 sm:grid-cols-2">
-          {services.map((s) => (
-            <li key={s.nom} className="flex items-center gap-2"><span className={cn("size-2 shrink-0 rounded-full", s.ok ? "bg-kumo-success" : "bg-kumo-danger")} /><span className={cn(!s.ok && "font-medium text-kumo-danger")}>{s.nom}{s.ok ? "" : " : ne répond pas"}</span></li>
-          ))}
-        </ul>
-      }>
-        <Button size="sm" variant={traitementArrete ? "primary" : "secondary"} loading={travail} onClick={() => setFenetre("redemarrer")}>Redémarrer le serveur…</Button>
-      </Ligne>
-      <Confirmation ouvert={fenetre === "redemarrer"} fermer={() => setFenetre(null)} titre="Redémarrer le serveur PXE Tools ?" texte="La console et le démarrage par le réseau seront coupés environ une minute. Une installation en cours peut échouer : attendez sa fin si possible." action="Redémarrer" surAction={redemarrer} />
-      <Confirmation ouvert={fenetre === "paquets"} fermer={() => setFenetre(null)} titre={`Installer ${paquets} mises à jour ?`} texte="Cela prend quelques minutes. La console reste accessible, sauf si un redémarrage est nécessaire : il vous sera demandé." action="Installer" surAction={() => { setPaquets(0); annoncer("Mises à jour installées", "Aucun redémarrage nécessaire."); }} />
+        <>
+          <ul className="m-0 mt-1.5 grid list-none gap-x-6 gap-y-1.5 p-0 sm:grid-cols-2">
+            {services.map((s) => (
+              <li key={s.nom} className="flex items-center gap-2"><span className={cn("size-2 shrink-0 rounded-full", s.ok ? "bg-kumo-success" : "bg-kumo-danger")} /><span className={cn(!s.ok && "font-medium text-kumo-danger")}>{s.nom}{s.ok ? "" : " : ne répond pas"}</span></li>
+            ))}
+          </ul>
+          {traitementArrete && <p className="mt-2 mb-0">Sur le serveur, relancez le service <span className="donnee">pxe-tools-worker</span>.</p>}
+        </>
+      } />
     </Section>
   );
 }
 
 /* ------------------------------------------------------------------ Comptes et droits */
 
-interface Compte { nom: string; admin: boolean; droits: string[]; vous?: boolean }
+interface Compte { nom: string; admin: boolean; droits: string[]; vous?: boolean; actif?: boolean }
 const DROITS = ["Consulter les appareils", "Programmer les installations", "Redémarrer et arrêter les appareils", "Effacer des disques", "Supprimer des appareils", "Gérer les systèmes et les modèles", "Modifier les réglages"];
 
 function Comptes() {
@@ -216,32 +213,35 @@ function Comptes() {
   const [edition, setEdition] = useState<Compte | "nouveau" | null>(null);
   const [retrait, setRetrait] = useState<Compte | null>(null);
   const [journal, setJournal] = useState(false);
+  const activer = (nom: string, actif: boolean) => setComptes((l) => l.map((x) => (x.nom === nom ? { ...x, actif } : x)));
   return (
     <Section id="comptes" corps="p-0" commande={<Button size="sm" variant="secondary" icon={PlusIcon} onClick={() => setEdition("nouveau")}>Ajouter un compte</Button>}>
       {comptes.map((c) => (
-        <Ligne key={c.nom} titre={<span className="flex items-center gap-2">{c.nom}{c.vous && <Badge variant="outline">Vous</Badge>}</span>} texte={c.admin ? "Administrateur : tous les droits" : c.droits.length ? c.droits.join(", ") : "Aucun droit"}>
+        <Ligne key={c.nom} titre={<span className="flex items-center gap-2">{c.nom}{c.vous && <Badge variant="outline">Vous</Badge>}{c.actif === false && <Badge variant="outline">Désactivé</Badge>}</span>} texte={c.admin ? "Administrateur : tous les droits" : c.droits.length ? c.droits.join(", ") : "Aucun droit"}>
           <DropdownMenu>
             <DropdownMenu.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label={`Actions pour ${c.nom}`}><DotsThreeIcon size={18} weight="bold" /></Button>} />
             <DropdownMenu.Content className="min-w-52">
               <DropdownMenu.Item icon={KeyIcon} onClick={() => (c.vous ? aller("/compte") : setEdition(c))}>{c.vous ? "Gérer mon compte" : "Modifier les droits…"}</DropdownMenu.Item>
-              {!c.vous && <><DropdownMenu.Separator /><DropdownMenu.Item icon={TrashIcon} variant="danger" onClick={() => setRetrait(c)}>Supprimer…</DropdownMenu.Item></>}
+              {!c.vous && <><DropdownMenu.Separator />{c.actif === false
+                ? <DropdownMenu.Item icon={CheckCircleIcon} onClick={() => { activer(c.nom, true); annoncer("Compte réactivé", c.nom); }}>Réactiver</DropdownMenu.Item>
+                : <DropdownMenu.Item icon={ProhibitIcon} variant="danger" onClick={() => setRetrait(c)}>Désactiver…</DropdownMenu.Item>}</>}
             </DropdownMenu.Content>
           </DropdownMenu>
         </Ligne>
       ))}
       <Ligne titre="Connexion d’entreprise" texte="Aucun annuaire relié. La liaison (OpenID Connect) se prépare sur le serveur, dans le fichier de configuration." />
-      <Ligne titre="Journal des accès" texte="Qui s’est connecté, et quand."><Button size="sm" variant="secondary" onClick={() => setJournal(true)}>Consulter</Button></Ligne>
+      <Ligne titre="Journal des accès" texte="Les changements de comptes, de droits et de jetons."><Button size="sm" variant="secondary" onClick={() => setJournal(true)}>Consulter</Button></Ligne>
       <FenetreCompte edition={edition} fermer={() => setEdition(null)} noms={comptes.map((c) => c.nom)} valider={(c) => {
         setComptes((l) => (edition === "nouveau" ? [...l, c] : l.map((x) => (x.nom === c.nom ? { ...x, ...c } : x))));
         annoncer(edition === "nouveau" ? "Compte ajouté" : "Droits enregistrés", c.nom);
       }} />
-      <Confirmation ouvert={retrait !== null} fermer={() => setRetrait(null)} danger titre={`Supprimer le compte « ${retrait?.nom ?? ""} » ?`} texte="Cette personne ne pourra plus se connecter. Ses actions passées restent dans l’activité." action="Supprimer" surAction={() => { setComptes((l) => l.filter((x) => x.nom !== retrait?.nom)); annoncer("Compte supprimé", retrait?.nom); }} />
+      <Confirmation ouvert={retrait !== null} fermer={() => setRetrait(null)} danger titre={`Désactiver le compte « ${retrait?.nom ?? ""} » ?`} texte="Cette personne ne pourra plus se connecter. Ses actions passées restent dans l’activité, et vous pourrez réactiver le compte." action="Désactiver" surAction={() => { if (retrait) activer(retrait.nom, false); annoncer("Compte désactivé", retrait?.nom); }} />
       <LayerDialog.Root open={journal} onOpenChange={setJournal}>
         <LayerDialog.Content closeLabel="Fermer">
           <LayerDialog.Title>Journal des accès</LayerDialog.Title>
           <LayerDialog.Body>
             <ul className="m-0 list-none p-0 text-base">
-              {[["admin", "Connexion réussie", "aujourd’hui"], ["technicien", "Connexion réussie", "hier à 15:42"], ["technicien", "Mot de passe refusé", "hier à 15:41"], ["admin", "Déconnexion après inactivité", "20 décembre"]].map(([qui, quoi, quand], i) => (
+              {[["admin", "Jeton créé : Suivi du parc", "hier à 15:42"], ["admin", "Droits modifiés : technicien", "20 décembre"], ["admin", "Compte créé : technicien", "2 décembre"]].map(([qui, quoi, quand], i) => (
                 <li key={i} className="flex flex-wrap justify-between gap-x-4 border-t border-kumo-hairline py-2.5 first:border-t-0"><span><span className="font-medium">{qui}</span> <span className="text-kumo-subtle">{quoi}</span></span><span className="text-sm text-kumo-subtle">{quand}</span></li>
               ))}
             </ul>
@@ -302,28 +302,50 @@ function FenetreCompte({ edition, fermer, noms, valider }: { edition: Compte | "
 /* ------------------------------------------------------------------ Accès à la console */
 
 function Acces() {
-  const [delai, setDelai] = useState("30");
+  const [delai, setDelai] = useState("480");
+  const [delaiGarde, setDelaiGarde] = useState("480");
   const [port, setPort] = useState("443");
   const [portGarde, setPortGarde] = useState("443");
+  const [essai, setEssai] = useState<string | null>(null);
   const [certificat, setCertificat] = useState("Créé par PXE Tools. Le navigateur affiche un avertissement la première fois.");
   const [fenetre, setFenetre] = useState(false);
   const [source, setSource] = useState("letsencrypt");
   const [domaine, setDomaine] = useState("");
-  const [pem, setPem] = useState("");
-  const portOk = /^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536;
+  const [annuaire, setAnnuaire] = useState("");
+  const [racine, setRacine] = useState("");
+  const [contact, setContact] = useState("");
+  const [conditions, setConditions] = useState(false);
+  const [chaine, setChaine] = useState("");
+  const [cle, setCle] = useState("");
+  // Le port 80 sert au démarrage des appareils : le moteur le refuse.
+  const portOk = /^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536 && Number(port) !== 80;
+  const delaiOk = /^\d+$/.test(delai) && Number(delai) >= 1 && Number(delai) <= 480;
+  const pret = source === "fichier" ? Boolean(chaine && cle) : domaine.includes(".") && conditions && (source !== "prive" || (annuaire.startsWith("https://") && Boolean(racine)));
   return (
     <Section id="acces" corps="p-0">
-      <Ligne titre="Déconnexion automatique" texte="Après ce temps sans activité, et toujours au bout de 8 heures.">
-        <Select aria-label="Délai de déconnexion" size="sm" value={delai} onValueChange={(v) => { setDelai(String(v)); annoncer("Réglage enregistré"); }} items={{ "15": "15 minutes", "30": "30 minutes", "60": "1 heure", "240": "4 heures" }} />
+      <Ligne titre="Déconnexion automatique" texte={delaiOk ? "Minutes sans activité. Une session dure au plus 8 heures. Pris en compte à la prochaine connexion." : "Un nombre de minutes, de 1 à 480."}>
+        <span className="flex items-center gap-2">
+          <Input aria-label="Déconnexion automatique, en minutes" size="sm" className="w-20 font-mono" value={delai} onChange={(e) => setDelai(e.target.value.trim())} inputMode="numeric" {...(delaiOk ? {} : { "aria-invalid": true })} />
+          <Button size="sm" variant="secondary" disabled={!delaiOk || delai === delaiGarde} onClick={() => { setDelaiGarde(delai); annoncer("Réglage enregistré"); }}>Enregistrer</Button>
+        </span>
       </Ligne>
       <Ligne titre="Certificat de sécurité" texte={certificat}>
-        <Button size="sm" variant="secondary" onClick={() => setFenetre(true)}>Remplacer…</Button>
+        <Button size="sm" variant="secondary" onClick={() => { setConditions(false); setCle(""); setFenetre(true); }}>Remplacer…</Button>
       </Ligne>
-      <Ligne titre="Port de la console" texte={portOk ? "443 est le port habituel. En changer modifie l’adresse de la console." : "Un nombre entre 1 et 65535."}>
-        <span className="flex items-center gap-2">
-          <Input aria-label="Port de la console" size="sm" className="w-20 font-mono" value={port} onChange={(e) => setPort(e.target.value.trim())} inputMode="numeric" {...(portOk ? {} : { "aria-invalid": true })} />
-          <Button size="sm" variant="secondary" disabled={!portOk || port === portGarde} onClick={() => { setPortGarde(port); annoncer("Port enregistré", `Nouvelle adresse : https://192.0.2.10:${port}`); }}>Enregistrer</Button>
-        </span>
+      <Ligne titre="Port de la console" texte={essai
+        ? <>Essai du port {essai}. Ouvrez <span className="donnee">https://192.0.2.10:{essai}</span> et confirmez dans les deux minutes. Sinon, le port {portGarde} est conservé.</>
+        : portOk ? "443 est le port habituel. En changer modifie l’adresse de la console." : port === "80" ? "Le port 80 sert déjà au démarrage des appareils." : "Un nombre entre 1 et 65535."}>
+        {essai ? (
+          <span className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="primary" onClick={() => { setPortGarde(essai); setEssai(null); annoncer("Port confirmé", `Nouvelle adresse : https://192.0.2.10:${essai}`); }}>Confirmer le port</Button>
+            <Button size="sm" variant="secondary" onClick={() => { setPort(portGarde); setEssai(null); }}>Annuler l’essai</Button>
+          </span>
+        ) : (
+          <span className="flex items-center gap-2">
+            <Input aria-label="Port de la console" size="sm" className="w-20 font-mono" value={port} onChange={(e) => setPort(e.target.value.trim())} inputMode="numeric" {...(portOk ? {} : { "aria-invalid": true })} />
+            <Button size="sm" variant="secondary" disabled={!portOk || port === portGarde} onClick={() => setEssai(port)}>Essayer</Button>
+          </span>
+        )}
       </Ligne>
       <LayerDialog.Root open={fenetre} onOpenChange={setFenetre}>
         <LayerDialog.Content closeLabel="Fermer">
@@ -337,14 +359,27 @@ function Acces() {
                 <Radio.Item value="fichier" label="J’ai déjà un certificat" />
               </Radio.Group>
               {source === "fichier" ? (
-                <Input label="Certificat et clé (PEM)" placeholder="-----BEGIN CERTIFICATE-----" className="font-mono" value={pem} onChange={(e) => setPem(e.target.value)} description="Collez les deux blocs, le certificat puis la clé." />
+                <>
+                  <InputArea label="Certificat et chaîne (PEM)" placeholder="-----BEGIN CERTIFICATE-----" className="font-mono" rows={4} value={chaine} onChange={(e) => setChaine(e.target.value)} spellCheck={false} />
+                  <InputArea label="Clé privée (PEM)" placeholder="-----BEGIN PRIVATE KEY-----" className="font-mono" rows={4} value={cle} onChange={(e) => setCle(e.target.value)} spellCheck={false} autoComplete="off" />
+                </>
               ) : (
-                <Input label="Nom de la console" placeholder="pxe.exemple.test" value={domaine} onChange={(e) => setDomaine(e.target.value.trim())} spellCheck={false} description={source === "letsencrypt" ? "Ce nom doit être joignable depuis Internet." : "Le nom utilisé pour ouvrir la console."} />
+                <>
+                  <Input label="Nom de la console" placeholder="pxe.exemple.test" value={domaine} onChange={(e) => setDomaine(e.target.value.trim())} spellCheck={false} description="L’autorité doit trouver ce nom et joindre le port 80 du serveur." />
+                  {source === "prive" && (
+                    <>
+                      <Input label="Adresse de l’autorité (répertoire ACME)" placeholder="https://ca.exemple.test/acme/directory" value={annuaire} onChange={(e) => setAnnuaire(e.target.value.trim())} spellCheck={false} />
+                      <InputArea label="Certificat racine (PEM)" placeholder="-----BEGIN CERTIFICATE-----" className="font-mono" rows={4} value={racine} onChange={(e) => setRacine(e.target.value)} spellCheck={false} />
+                    </>
+                  )}
+                  <Input label="Adresse de contact" type="email" required={false} placeholder="admin@exemple.test" value={contact} onChange={(e) => setContact(e.target.value.trim())} />
+                  <Checkbox label="J’accepte les conditions de l’autorité choisie" checked={conditions} onCheckedChange={(v) => setConditions(Boolean(v))} />
+                </>
               )}
             </div>
           </LayerDialog.Body>
           <LayerDialog.Actions dismissLabel="Annuler">
-            <LayerDialog.Action disabled={source === "fichier" ? !pem : !domaine.includes(".")} onClick={() => { setFenetre(false); setCertificat(source === "fichier" ? "Importé. Pensez à le renouveler avant son expiration." : `Délivré pour ${domaine}, renouvelé automatiquement.`); annoncer("Certificat remplacé", "Rechargez la page pour l’utiliser."); }}>Remplacer</LayerDialog.Action>
+            <LayerDialog.Action disabled={!pret} onClick={() => { setFenetre(false); setCertificat(source === "fichier" ? "Importé. Pensez à le renouveler avant son expiration." : `Demandé pour ${domaine}, puis renouvelé automatiquement.`); annoncer(source === "fichier" ? "Certificat remplacé" : "Certificat demandé", "Rechargez la page pour l’utiliser."); }}>Remplacer</LayerDialog.Action>
           </LayerDialog.Actions>
         </LayerDialog.Content>
       </LayerDialog.Root>
@@ -362,7 +397,7 @@ function Decouverte() {
     <Section id="decouverte" commande={<Enregistrer change={JSON.stringify(v) !== JSON.stringify(garde)} surClic={() => { setGarde(v); annoncer("Réglage enregistré"); }} />}>
       <div className="flex flex-col gap-5">
         <Select label="Après l’inventaire, éteindre un appareil inutilisé" className="w-full" value={v.attente} onValueChange={(x) => setV({ ...v, attente: String(x) })} items={{ "60": "Au bout d’une heure", "720": "Au bout de 12 heures", "1440": "Au bout de 24 heures" }} description="L’appareil attend vos instructions pendant ce temps." />
-        <Input label="Serveur DNS donné aux appareils" className="font-mono" value={v.dns} onChange={(e) => setV({ ...v, dns: e.target.value.trim() })} description="Souvent l’adresse de votre routeur. Il traduit les noms de sites en adresses." />
+        <Input label="DNS proposé pour les adresses fixes" className="font-mono" value={v.dns} onChange={(e) => setV({ ...v, dns: e.target.value })} description="Il préremplit le champ DNS quand vous donnez une adresse fixe à une installation." />
         <Depliable titre="Méthode d’envoi des fichiers">
           <Radio.Group legend="Méthode" value={v.methode} onValueChange={(x) => setV({ ...v, methode: String(x) })}>
             <Radio.Item value="http" label="HTTP, rapide (conseillé)" />
@@ -397,7 +432,7 @@ function Ansible() {
       <p className="m-0 text-base text-pretty text-kumo-default">Configure les appareils automatiquement après leur installation, avec vos propres recettes. Module facultatif, utile si vous connaissez déjà Ansible.</p>
       {actif && (
         <div className="mt-5 flex flex-col gap-4 border-t border-kumo-hairline pt-5">
-          <Input label="Dépôt Git des recettes" placeholder="https://git.exemple.test/recettes.git" spellCheck={false} />
+          <Input label="Dépôt Git des recettes" placeholder="https://git.exemple.test/recettes.git" spellCheck={false} description="Le même dépôt peut aussi fournir les modèles d’installation." />
           <SensitiveInput label="Mot de passe du coffre (Vault)" description="Seulement si vos recettes sont chiffrées." />
         </div>
       )}

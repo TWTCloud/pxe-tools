@@ -73,8 +73,8 @@ function NoeudReseau({ a, large }: { a: Appareil; large?: boolean }) {
 }
 
 function NoeudSysteme({ a, large }: { a: Appareil; large?: boolean }) {
-  const image = a.etat === "pret" || a.etat === "attendu" || a.etat === "inventaire" ? undefined : trouverImage(a.image);
-  const roles = { installe: "Installé", programmee: "Prévu", installation: "En cours", echec: "Échec" } as const;
+  const image = ["pret", "attendu", "inventaire", "aInventorier", "effacement"].includes(a.etat) ? undefined : trouverImage(a.image);
+  const roles = { installe: "Installé", programmee: "Prévu", installation: "En cours", echec: "Échec", inconnu: "À vérifier" } as const;
   if (!image)
     return (
       <Noeud large={large ?? false} icone={<StackIcon size={16} />} titre="Aucun système choisi">
@@ -85,7 +85,7 @@ function NoeudSysteme({ a, large }: { a: Appareil; large?: boolean }) {
   return (
     <Noeud large={large ?? false} icone={<LogoFamille id={image.famille} taille={16} />} titre={nomImage(image)} marque={<Etiquette>{roles[a.etat as keyof typeof roles] ?? ""}</Etiquette>}>
       <Paire nom="Architecture">{image.architecture}</Paire>
-      <Paire nom="Taille">{image.taille}</Paire>
+      {image.taille && <Paire nom="Taille">{image.taille}</Paire>}
       {a.installeLe && a.etat === "installe" && <Paire nom="Installé">{a.installeLe}</Paire>}
     </Noeud>
   );

@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.maquette.json --noEmit && vite build"
+    "build": "tsc -p tsconfig.maquette.json --noEmit && vite build",
+    "captures": "node captures/capturer.mjs",
+    "comparer": "node captures/comparer.mjs"
   },
   "dependencies": {
     "@cloudflare/kumo": "^2.22.0",
@@ -18,6 +20,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^6",
+    "playwright-core": "1.66.1",
     "typescript": "~6.0.2",
     "vite": "^8",
     "vite-plugin-singlefile": "^2.3.4"
