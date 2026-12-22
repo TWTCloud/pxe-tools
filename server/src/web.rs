@@ -12,6 +12,7 @@ mod api;
 mod assets;
 mod auth_proxy;
 mod certificates;
+mod console_api;
 mod console_port;
 mod device_ansible;
 mod device_operations;
@@ -747,6 +748,12 @@ async fn dispatch(
             hyper::header::HeaderValue::from_static("nosniff"),
         );
         return reply;
+    }
+    if let Some(route) = path.strip_prefix(console_api::PREFIX) {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        return console_api::serve(site, route, &parts, peer, body).await;
     }
     if path.starts_with(proxmox::PREFIX) {
         return proxmox::serve(site, path, &parts.method, body, peer, local, secure).await;
@@ -1779,15 +1786,14 @@ fn console_https_origin(
     }
 }
 
-async fn read_form(headers: &HeaderMap, body: Incoming, max: usize) -> Result<Bytes, Reply> {
-    let is_form = single(headers, CONTENT_TYPE.as_str())
+fn has_media_type(headers: &HeaderMap, expected: &str) -> bool {
+    single(headers, CONTENT_TYPE.as_str())
         .and_then(|value| value.split(';').next())
-        .is_some_and(|value| {
-            value
-                .trim()
-                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
-        });
-    if !is_form {
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+}
+
+async fn read_form(headers: &HeaderMap, body: Incoming, max: usize) -> Result<Bytes, Reply> {
+    if !has_media_type(headers, "application/x-www-form-urlencoded") {
         return Err(plain(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Expected an HTML form\n",

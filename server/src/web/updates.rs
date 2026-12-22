@@ -225,6 +225,15 @@ fn installed_versions(state: &State) -> BTreeMap<String, String> {
     versions
 }
 
+/// The running PXE Tools version, as the console shows it.
+pub(super) fn console_version(db: &Connection) -> Option<String> {
+    let version = State::read(db)
+        .ok()
+        .and_then(|state| installed_versions(&state).remove(apt_updates::CORE))
+        .or_else(|| env::var("PXE_DOCKER_IMAGE_VERSION").ok())?;
+    Some(version.trim().replace("~beta", " bêta "))
+}
+
 fn install_plan(state: &State) -> serde_json::Result<String> {
     serde_json::to_string(&(state.channel, &state.candidates))
 }

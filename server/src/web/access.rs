@@ -169,6 +169,14 @@ impl Account {
         self.external
     }
 
+    pub(super) fn permission_keys(&self) -> Vec<&'static str> {
+        SCOPES
+            .iter()
+            .filter(|(scope, ..)| self.allows(*scope))
+            .map(|(_, key, ..)| *key)
+            .collect()
+    }
+
     fn token_permissions(&self) -> i64 {
         SCOPES
             .iter()

@@ -89,6 +89,7 @@ pub(super) enum Action {
     Notifications,
     Session,
     MediaUpload,
+    Me,
 }
 
 impl Action {
@@ -169,7 +170,8 @@ impl Action {
             | Self::Tokens(..)
             | Self::Profile(_)
             | Self::Notifications
-            | Self::Session => return None,
+            | Self::Session
+            | Self::Me => return None,
         })
     }
 }
@@ -182,10 +184,14 @@ enum Identity {
 
 type Attempts = Mutex<HashMap<IpAddr, (Instant, u8)>>;
 
+// A browser opens at most six connections to one server, so loading a page fits within this limit.
+const API_READS: usize = 8;
+
 pub(super) struct Console {
     attempts: Attempts,
     starts: Attempts,
     jobs: Semaphore,
+    api_reads: Semaphore,
     proxies: TrustedProxies,
     pub(super) sessions: Sessions,
     sign_in: Arc<SignIn>,
@@ -197,6 +203,7 @@ impl Console {
             attempts: Mutex::new(HashMap::new()),
             starts: Mutex::new(HashMap::new()),
             jobs: Semaphore::new(2),
+            api_reads: Semaphore::new(API_READS),
             proxies: TrustedProxies::from_environment(),
             sessions: Sessions::from_environment(),
             sign_in: Arc::new(SignIn::from_environment()),
@@ -209,6 +216,7 @@ impl Console {
             attempts: Mutex::new(HashMap::new()),
             starts: Mutex::new(HashMap::new()),
             jobs: Semaphore::new(2),
+            api_reads: Semaphore::new(API_READS),
             proxies: TrustedProxies::from_environment(),
             sessions,
             sign_in: Arc::new(sign_in),
@@ -606,7 +614,10 @@ impl Console {
             }
             _ => return auth_unavailable(),
         };
-        let Ok(_permit) = self.jobs.try_acquire() else {
+        let api_read = request.uri.path().starts_with(super::console_api::PREFIX)
+            && matches!(request.method, hyper::Method::GET | hyper::Method::HEAD);
+        let limit = if api_read { &self.api_reads } else { &self.jobs };
+        let Ok(_permit) = limit.try_acquire() else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let changing_password = matches!(&action, Action::Profile(Some(_)));
@@ -718,6 +729,9 @@ impl Console {
                 }
                 if matches!(action, Action::Notifications) {
                     return super::notifications::feed(&db, &account).ok();
+                }
+                if matches!(action, Action::Me) {
+                    return super::console_api::me(&db, &account, &sign_in).ok();
                 }
                 if matches!(action, Action::MediaUpload) {
                     return Some(plain(StatusCode::NO_CONTENT, ""));

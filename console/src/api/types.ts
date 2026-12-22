@@ -1,18 +1,78 @@
 /**
  * Contrat entre l’interface et le moteur : les clés sont celles du JSON (règles au §2 de
- * `docs/maquettes/console-react/API.md`). Seules les formes lues par la coquille sont là ; chaque tranche
- * complète la sienne avec son exemple sous `console/contract/`.
+ * `docs/maquettes/console-react/API.md`). Chaque tranche complète la sienne avec son exemple sous
+ * `console/contract/`.
  */
 
-/** La part de `GET /admin/api/me` (S3) que la coquille affiche. */
-export interface Moi {
+/** Droits de `server/src/web/access.rs`. Un administrateur les reçoit tous. */
+export type Permission =
+  | "devices.read"
+  | "devices.write"
+  | "devices.delete"
+  | "devices.power"
+  | "deployments.write"
+  | "disks.diagnose"
+  | "disks.wipe"
+  | "ansible.run"
+  | "activity.read"
+  | "activity.close"
+  | "jobs.read"
+  | "presets.read"
+  | "presets.write"
+  | "images.read"
+  | "images.write"
+  | "settings.read"
+  | "settings.write"
+  | "logs.read";
+
+/** Rubriques du menu de `server/src/web/ui.rs`. */
+export type Section =
+  | "overview"
+  | "devices"
+  | "activity"
+  | "jobs"
+  | "images"
+  | "presets"
+  | "settings"
+  | "network"
+  | "ipxe"
+  | "ansible"
+  | "console"
+  | "certificates"
+  | "updates"
+  | "accounts"
+  | "profile";
+
+/** `GET /admin/api/me` */
+export interface Me {
+  /** Nul pour un compte Authentik que PXE Tools ne gère pas encore : il n'a pas de jetons. */
+  id: number | null;
   username: string;
   admin: boolean;
-  /** Session gérée par le fournisseur d’identité : la console ne la ferme pas elle-même. */
-  sign_in: { external: boolean };
-  /** Version déjà mise en forme ; nulle quand le serveur ne la connaît pas. */
+  permissions: Permission[];
+  sign_in: {
+    /** Session et mot de passe gérés par Authentik : pas de déconnexion depuis la console. */
+    external: boolean;
+    /** Le profil permet de changer le mot de passe. */
+    password: boolean;
+    break_glass: boolean;
+    /** Libellés des fournisseurs d'identité liés au compte. */
+    providers: string[];
+  };
+  sections: Section[];
+  /** Déjà mise en forme ; nulle quand le serveur ne la connaît pas (construction locale). */
   version: string | null;
 }
+
+/** Corps de toute réponse d'erreur sous `/admin/api/`. */
+export interface ApiErrorBody {
+  error: string;
+  message: string;
+  field?: string;
+}
+
+/** La part de `GET /admin/api/me` que la coquille affiche. */
+export type Moi = Pick<Me, "username" | "admin" | "version"> & { sign_in: Pick<Me["sign_in"], "external"> };
 
 /** `GET /admin/notifications`, tel que le moteur le sert aujourd’hui. */
 export interface Notification {
