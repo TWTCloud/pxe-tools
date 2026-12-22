@@ -85,7 +85,7 @@ export interface Notification {
   at: number | null;
 }
 
-/** L’état affiché, calculé par le serveur (A1). */
+/** L’état affiché, calculé par le serveur. */
 export type EtatAppareil =
   | "attendu"
   | "inventaire"
@@ -99,15 +99,334 @@ export type EtatAppareil =
   | "inconnu"
   | "aInventorier";
 
+/*
+ * Les identifiants sont opaques : le moteur sert un entier en texte, la démonstration un nom.
+ * Les dates sont en ISO 8601, terminées par `Z`.
+ */
+
+/** Ce que la coquille et la recherche affichent d’un appareil. */
 export interface AppareilResume {
   id: string;
   hostname: string | null;
   mac: string;
+  /** Adresse relevée au dernier inventaire. */
   ip: string | null;
+  /** Vide tant que le matériel n’est pas connu. */
   vendor: string;
   model: string;
   serial: string;
   display_state: EtatAppareil;
+}
+
+/**
+ * Ce que PXE Tools sait de la machine en ce moment, à part de son état. Aucun signal ne dit « en ligne ».
+ * `waiting` : allumée dans le petit système de PXE Tools, elle attend une instruction jusqu’à `until`.
+ * `offline` : l’attente est passée, ou elle n’a plus été vue depuis une heure.
+ */
+export type Presence = { kind: "rescue" } | { kind: "waiting"; until: string } | { kind: "offline" };
+
+export interface SystemeAppareil {
+  family: Famille;
+  /** Nulle quand le moteur ne la garde pas (Windows). */
+  version: string | null;
+  /** Fin de l’installation réussie ; nulle tant qu’elle n’a pas eu lieu. */
+  installed_at: string | null;
+}
+
+export interface DerniereOperation {
+  /** Identifiant de l’action, pour son suivi. */
+  id: string;
+  kind: "install" | "wipe" | "disktest" | "inventory" | "other";
+  /** `closed` : suivi clôturé par un administrateur avant la fin, résultat inconnu. */
+  outcome: "pending" | "running" | "success" | "failed" | "cancelled" | "closed";
+  at: string;
+}
+
+/** Une ligne de `GET /admin/api/devices`. */
+export interface AppareilListe extends AppareilResume {
+  presence: Presence | null;
+  /** Dernier passage par le réseau, lu dans les sessions de démarrage. */
+  last_boot_at: string | null;
+  created_at: string;
+  /** Rendu pour un appareil installé seulement. */
+  system: SystemeAppareil | null;
+  /** Nulle sans le droit `activity.read`. */
+  last_operation: DerniereOperation | null;
+}
+
+/**
+ * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série),
+ * `group` (une clé de `counts`), `state` (un `EtatAppareil`), `sort` (`state`, `name`, `recent`),
+ * `page`, `per_page` (25, 50 ou 100). Une valeur inconnue est ignorée.
+ */
+export interface ListeAppareils {
+  devices: AppareilListe[];
+  /** Appareils qui répondent aux filtres. */
+  total: number;
+  /** Ramenée à la dernière page si la demande la dépasse. */
+  page: number;
+  per_page: number;
+  /** Sur tout le parc, quels que soient les filtres. */
+  counts: {
+    all: number;
+    ready: number;
+    /** Échec, résultat inconnu, à inventorier ou installation programmée. */
+    attention: number;
+    /** Installation, inventaire, effacement ou test en cours. */
+    running: number;
+    installed: number;
+    failed: number;
+  };
+}
+
+/** Corps de `POST /admin/api/devices`. */
+export interface NouvelAppareil {
+  mac: string;
+  hostname?: string;
+}
+
+/** Réponse 201 de `POST /admin/api/devices`. */
+export interface AppareilCree {
+  id: string;
+}
+
+export interface ActionAppareil {
+  allowed: boolean;
+  /** Phrase qui dit pourquoi l’action est refusée. */
+  reason: string | null;
+}
+
+/** `null` : le compte n’a pas le droit, l’action n’est pas montrée. */
+export interface ActionsAppareil {
+  install: ActionAppareil | null;
+  cancel_install: ActionAppareil | null;
+  reboot: ActionAppareil | null;
+  shutdown: ActionAppareil | null;
+  rediscover: ActionAppareil | null;
+  rescue: ActionAppareil | null;
+  rescue_exit: ActionAppareil | null;
+  disktest: ActionAppareil | null;
+  cancel_disktest: ActionAppareil | null;
+  wipe: ActionAppareil | null;
+  remove_reservation: ActionAppareil | null;
+  correct_status: ActionAppareil | null;
+  delete: ActionAppareil | null;
+}
+
+/** Une raison pour laquelle aucune installation ne peut être programmée. */
+export interface BlocageInstallation {
+  code:
+    | "pxe_disabled"
+    | "catalog_refreshing"
+    | "rescue"
+    | "busy"
+    | "inventory_incomplete"
+    | "last_operation_failed"
+    | "stale_state"
+    | "unknown_architecture"
+    | "no_disk";
+  message: string;
+}
+
+/** La dernière demande de redémarrage ou d’arrêt, tant qu’elle est récente. */
+export interface DemandeEnAttente {
+  kind: "reboot" | "shutdown" | "rediscover" | "rescue";
+  /** `queued` et `sending` : la tâche du serveur ; `waiting_device` : la consigne attend l’appareil. */
+  phase: "queued" | "sending" | "waiting_device" | "sent" | "failed";
+  /** Tâche du serveur ; nulle sans tâche ou sans le droit `jobs.read`. */
+  job_id: string | null;
+  cancellable: boolean;
+}
+
+export interface Partition {
+  path: string | null;
+  number: number | null;
+  size_bytes: number | null;
+  fstype: string | null;
+  uuid: string | null;
+  partuuid: string | null;
+  label: string | null;
+}
+
+/**
+ * Un disque tel que relevé. La santé, le contenu lisible et le disque « système » ne sont pas fournis :
+ * l’interface les estime d’après `smart` et `partitions`.
+ */
+export interface DisqueAppareil {
+  path: string;
+  vendor: string | null;
+  model: string | null;
+  serial: string | null;
+  firmware: string | null;
+  transport: string | null;
+  rotational: boolean | null;
+  size_bytes: number | null;
+  /** Identité qui permet de viser ce disque sans se tromper. */
+  identity: { kind: "serial" | "wwid"; value: string | null; status: "valid" | "ambiguous" | "missing" };
+  smart: {
+    verdict: "passed" | "failed" | null;
+    power_on_hours: number | null;
+    temperature_c: number | null;
+    reallocated: number | null;
+    pending: number | null;
+    crc_errors: number | null;
+  };
+  /** Lecture des partitions ; `null` : inventaire ancien, à refaire. */
+  filesystem_status: "available" | "unavailable" | "error" | null;
+  /** Système de fichiers posé sur le disque entier. */
+  filesystem: { fstype: string | null; uuid: string | null; partuuid: string | null; label: string | null };
+  partitions: Partition[];
+  /** Détails d’une mémoire eMMC ou d’une carte SD. */
+  mmc: {
+    type: string | null;
+    name: string | null;
+    cid: string | null;
+    csd: string | null;
+    manfid: string | null;
+    oemid: string | null;
+    date: string | null;
+    fwrev: string | null;
+    life_time: string | null;
+    pre_eol_info: string | null;
+    hardware_regions: { path: string | null; parent_path: string | null; size_bytes: number | null; read_only: boolean | null }[];
+  } | null;
+}
+
+/** Le relevé, limité aux champs que la console montre. Le relevé complet : `inventory.json`. */
+export interface Inventaire {
+  received_at: string | null;
+  vendor: string | null;
+  product: string | null;
+  serial: string | null;
+  board_vendor: string | null;
+  board_name: string | null;
+  firmware: {
+    boot_mode: string | null;
+    bios_vendor: string | null;
+    bios_version: string | null;
+    secure_boot: boolean | null;
+    tpm_present: boolean | null;
+    tpm_version: string | null;
+    kernel: string | null;
+  };
+  cpu: {
+    model: string | null;
+    arch: string | null;
+    cores: number | null;
+    sockets: number | null;
+    current_mhz: number | null;
+    max_mhz: number | null;
+    /** `vmx` (Intel) ou `svm` (AMD). */
+    virtualization: string | null;
+  };
+  memory_bytes: number | null;
+  memory_modules: {
+    locator: string | null;
+    size_mb: number | null;
+    type: string | null;
+    speed_mts: number | null;
+    configured_speed_mts: number | null;
+    form_factor: string | null;
+    manufacturer: string | null;
+    part_number: string | null;
+    serial: string | null;
+  }[];
+  interfaces: {
+    name: string | null;
+    type: string | null;
+    mac: string | null;
+    ipv4: string[];
+    ipv6: string[];
+    driver: string | null;
+    pci_vendor_id: string | null;
+    pci_device_id: string | null;
+    speed_mbps: number | null;
+    link: string | null;
+    mtu: number | null;
+  }[];
+  gpus: { slot: string | null; vendor: string | null; model: string | null }[];
+  display_connectors: {
+    connector: string | null;
+    status: string | null;
+    first_mode: string | null;
+    modes_count: number | null;
+    edid_bytes: number | null;
+  }[];
+  usb_devices: {
+    class: string | null;
+    vid: string | null;
+    pid: string | null;
+    vendor_name: string | null;
+    product_name: string | null;
+    serial: string | null;
+    speed_mbps: number | null;
+  }[];
+  disks: DisqueAppareil[];
+}
+
+/** `GET /admin/api/devices/{id}` */
+export interface FicheAppareil extends AppareilListe {
+  domain: string | null;
+  /** `amd64` ou `arm64` ; nulle tant qu’elle n’est pas connue. */
+  architecture: string | null;
+  notes: string | null;
+  /** Envoi des fichiers de démarrage. */
+  boot_mode: "http" | "tftp";
+  /** Démarrage sur son disque quand rien n’est prévu : `pxe` après une installation, `manual` à la main. */
+  local_boot_source: "none" | "pxe" | "manual";
+  /** Système prévu, en cours ou dont le résultat reste à vérifier. */
+  planned_system: SystemeAppareil | null;
+  /** Modèle du système installé ou prévu ; nul sans le droit `presets.read`. */
+  preset: { id: string; name: string; description: string | null } | null;
+  /** Nul tant qu’aucun relevé n’a été reçu. */
+  inventory: Inventaire | null;
+  /** Nulle sans demande récente. */
+  pending_request: DemandeEnAttente | null;
+  actions: ActionsAppareil;
+  blockers: BlocageInstallation[];
+  reservation: { address: string; subnet: string } | null;
+}
+
+/** `GET /admin/api/devices/{id}/history`. `null` : il faut le droit `activity.read`. */
+export interface HistoriqueAppareil {
+  /** Les douze derniers passages par le réseau, du plus récent au plus ancien. */
+  boots:
+    | {
+        served_at: string;
+        client_ip: string | null;
+        default_menu: string;
+        selected_menu: string | null;
+        selected_at: string | null;
+      }[]
+    | null;
+  /** Les vingt-cinq derniers événements. */
+  events: { at: string; level: string; message: string }[] | null;
+  /** Les vingt dernières installations. */
+  installations:
+    | {
+        id: string;
+        action_id: string | null;
+        status: string | null;
+        ansible_status: string | null;
+        started_at: string | null;
+        ended_at: string | null;
+      }[]
+    | null;
+  /** Par disque identifié par son numéro de série ; les vingt derniers tests de chacun. */
+  disk_history: {
+    serial: string;
+    path: string;
+    tests: {
+      id: string;
+      at: string | null;
+      mode: string;
+      /** De A à D ; nulle si le test est incomplet. */
+      grade: "A" | "B" | "C" | "D" | null;
+      reasons: string[];
+      /** Nul quand le test ne lit pas la surface. */
+      slowdowns_measured: boolean | null;
+    }[];
+  }[];
 }
 
 export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "alpine";
