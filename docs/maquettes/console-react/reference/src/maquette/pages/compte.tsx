@@ -39,13 +39,13 @@ function MotDePasse() {
   );
 }
 
-interface Jeton { nom: string; fin: string; vu: string; droits: string[] }
+interface Jeton { nom: string; fin: string; droits: string[] }
 
 const DUREES = { "1": "24 heures", "7": "7 jours", "30": "30 jours (conseillé)", "90": "90 jours", jamais: "Sans expiration" };
-const DROITS = ["Consulter les appareils", "Consulter l’activité", "Programmer les installations", "Redémarrer et arrêter les appareils", "Gérer les systèmes et les modèles", "Modifier les réglages"];
+const DROITS = ["Consulter l’inventaire", "Ajouter ou modifier des appareils", "Commander l’alimentation et le démarrage", "Consulter l’activité et les installations", "Consulter l’état des tâches", "Consulter les images PXE"];
 
 function Jetons() {
-  const [jetons, setJetons] = useState<Jeton[]>([{ nom: "Suivi du parc", fin: "Expire le 22 mars 2027", vu: "Utilisé hier à 22:00", droits: DROITS.slice(0, 2) }]);
+  const [jetons, setJetons] = useState<Jeton[]>([{ nom: "Suivi du parc", fin: "Expire le 22 mars 2027", droits: DROITS.filter((d) => d.startsWith("Consulter l’")) }]);
   const [creation, setCreation] = useState(false);
   const [nom, setNom] = useState("");
   const [duree, setDuree] = useState("30");
@@ -55,7 +55,7 @@ function Jetons() {
   const [renouveler, setRenouveler] = useState<Jeton | null>(null);
   const fermer = () => { setCreation(false); setNom(""); setCree(null); setDroits(DROITS.slice(0, 1)); };
   const creer = () => {
-    setJetons((l) => [...l, { nom: nom.trim(), fin: duree === "jamais" ? "Sans expiration" : `Expire dans ${DUREES[duree as keyof typeof DUREES].replace(" (conseillé)", "")}`, vu: "Jamais utilisé", droits: DROITS.filter((d) => droits.includes(d)) }]);
+    setJetons((l) => [...l, { nom: nom.trim(), fin: duree === "jamais" ? "Sans expiration" : `Expire dans ${DUREES[duree as keyof typeof DUREES].replace(" (conseillé)", "")}`, droits: DROITS.filter((d) => droits.includes(d)) }]);
     setCree(EXEMPLE);
   };
   return (
@@ -66,7 +66,7 @@ function Jetons() {
           <div key={j.nom} className="flex items-center justify-between gap-3 border-t border-kumo-hairline px-4 py-3">
             <div className="min-w-0">
               <div className="text-base font-medium">{j.nom}</div>
-              <div className="text-sm text-pretty text-kumo-subtle">{j.fin}. {j.vu}.</div>
+              <div className="text-sm text-pretty text-kumo-subtle">{j.fin}.</div>
               <div className="text-sm text-pretty text-kumo-subtle">{j.droits.join(", ")}</div>
             </div>
             <DropdownMenu>

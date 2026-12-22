@@ -11,10 +11,20 @@ Le résultat est un fichier autonome, `dist/maquette.html`, à ouvrir dans un na
 
 Elle fixe l'organisation, le style et les parcours. Son code n'est pas encore celui de l'interface.
 
-## À régler avant d'en faire l'interface
+## Captures de référence
 
-- Après « Clôturer le suivi », l'appareil repasse « Prêt à installer » alors que l'installation continue peut-être.
-- Garder les réglages d'origine du menu latéral de Kumo (durée, courbe, largeur, opacité des icônes).
-- Trancher les [questions ouvertes](src/maquette/NOTES.md#questions-à-trancher) et lire ce qui reste à développer dans le moteur.
+[`captures/`](captures/README.md) montre chaque écran à 1440 px et 390 px, en clair et en sombre. Elles servent
+à comparer l'interface en cours de développement avec la maquette.
+
+```bash
+npm ci && npm run build && npm run captures
+```
+
+Le script utilise le Google Chrome installé sur le poste.
+
+## Avant d'en faire l'interface
+
+Le découpage en tâches, l'ordre et les API à créer sont dans [`../PLAN.md`](../PLAN.md). La maquette ne couvre
+pas encore toutes les fonctions de la console actuelle : les écrans manquants sont la première tâche du plan.
 
 Les polices et les logos sont des copies de fichiers déjà publiés dans ce dépôt ; leurs licences sont dans `third_party/licenses/`.
