@@ -199,9 +199,9 @@ serveur local à base fictive (`tools/ui-audit/seed.py`). Ses écrans dessinés 
 #### 2. Actions sur un appareil — captures `51`–`55`
 - **A2** `console_api/device_actions.rs`, d'après `web/device_operations.rs`, `web/device_settings.rs`,
   `web/devices/{diagnostics,wipe,removal}.rs`. Annuler une demande retire aussi la tâche serveur ; la
-  correction d'état n'accepte que « prêt » ou « installé ». Tests : `effacement_exige_le_mot`,
-  `annuler_la_demande_retire_la_tache`, `correction_limitee_a_deux_etats`,
-  `suppression_signale_les_operations_en_cours`.
+  correction d'état n'accepte que « prêt », « installé », « échec » ou « à inventorier » (écrans validés le
+  22 décembre 2026). Tests : `effacement_exige_le_mot`, `annuler_la_demande_retire_la_tache`,
+  `correction_limitee_aux_quatre_etats`, `suppression_signale_les_operations_en_cours`.
 - **U2** `actions.tsx`, onglet Réglages de `fiche.tsx`. Aucun « Annuler » pour un effacement ou un inventaire ;
   les tests qui écrivent sont dans « Effacer un disque » ; on ne promet pas un redémarrage. Tests :
   `n_envoie_qu_une_fois`.
