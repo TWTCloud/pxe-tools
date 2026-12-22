@@ -73,8 +73,11 @@ function NoeudReseau({ a, large }: { a: Appareil; large?: boolean }) {
 }
 
 function NoeudSysteme({ a, large }: { a: Appareil; large?: boolean }) {
+  const operation = useMaquette().operations[a.id];
   const image = ["pret", "attendu", "inventaire", "aInventorier", "effacement"].includes(a.etat) ? undefined : trouverImage(a.image);
   const roles = { installe: "Installé", programmee: "Prévu", installation: "En cours", echec: "Échec", inconnu: "À vérifier" } as const;
+  // Un test ou un effacement raté n’est pas un échec du système : un test n’y touche pas, un effacement le laisse incertain.
+  const role = a.etat === "echec" && operation?.issue === "echec" ? (operation.type === "test" ? "Installé" : "À vérifier") : roles[a.etat as keyof typeof roles] ?? "";
   if (!image)
     return (
       <Noeud large={large ?? false} icone={<StackIcon size={16} />} titre="Aucun système choisi">
@@ -83,7 +86,7 @@ function NoeudSysteme({ a, large }: { a: Appareil; large?: boolean }) {
       </Noeud>
     );
   return (
-    <Noeud large={large ?? false} icone={<LogoFamille id={image.famille} taille={16} />} titre={nomImage(image)} marque={<Etiquette>{roles[a.etat as keyof typeof roles] ?? ""}</Etiquette>}>
+    <Noeud large={large ?? false} icone={<LogoFamille id={image.famille} taille={16} />} titre={nomImage(image)} marque={role && <Etiquette>{role}</Etiquette>}>
       <Paire nom="Architecture">{image.architecture}</Paire>
       {image.taille && <Paire nom="Taille">{image.taille}</Paire>}
       {a.installeLe && a.etat === "installe" && <Paire nom="Installé">{a.installeLe}</Paire>}

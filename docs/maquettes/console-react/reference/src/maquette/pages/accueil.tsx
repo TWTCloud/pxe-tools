@@ -1,4 +1,4 @@
-import { Button, Collapsible, LinkButton, Loader, cn } from "@cloudflare/kumo";
+import { Banner, Button, Collapsible, LinkButton, Loader, cn } from "@cloudflare/kumo";
 import { ArrowRightIcon, CaretRightIcon, CheckIcon, FlaskIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { TouchesMarques } from "../aide.tsx";
@@ -15,14 +15,16 @@ export function Accueil() {
 
 /** Témoin du seul prérequis qui empêche tout le reste. */
 function TemoinReseau() {
-  const { traitementArrete } = useMaquette();
+  const { traitementArrete, montrer } = useMaquette();
+  const partiel = montrer.includes("reseau-partiel");
   return (
     <a
       href={lien(traitementArrete ? "/reglages/mises-a-jour" : "/reglages/demarrage-reseau")}
+      title={partiel ? "En écoute sur 192.0.2.10. Suspendu sur 198.51.100.10 : vérifiez l’interface et son adresse." : "En écoute sur 192.0.2.10"}
       className="inline-flex min-h-7 items-center gap-2 rounded-full bg-kumo-base px-3 text-sm text-kumo-default no-underline ring ring-kumo-line hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
     >
-      <span className={cn("size-2 shrink-0 rounded-full", traitementArrete ? "bg-kumo-danger" : "bg-kumo-success")} />
-      {traitementArrete ? "Le service de traitement est arrêté" : "Démarrage par le réseau actif"}
+      <span className={cn("size-2 shrink-0 rounded-full", traitementArrete ? "bg-kumo-danger" : partiel ? "bg-kumo-warning" : "bg-kumo-success")} />
+      {traitementArrete ? "Le service de traitement est arrêté" : partiel ? "Un réseau sur deux n’écoute pas" : "Démarrage par le réseau actif"}
       <CaretRightIcon size={12} className="text-kumo-subtle" />
     </a>
   );
@@ -58,7 +60,7 @@ function Colonne({ titre, nombre, href, lienTexte, vide, children }: { titre: st
 }
 
 function AccueilRempli() {
-  const { appareils, installations, images, activites, traitementArrete } = useMaquette();
+  const { appareils, installations, images, activites, traitementArrete, montrer } = useMaquette();
   const prets = appareils.filter((a) => a.etat === "pret");
   const recentes = activites.filter((a) => a.issue === "reussie" || a.issue === "echec").slice(0, 4);
   const suivre = appareils.filter((a) => A_SUIVRE.includes(a.etat)).sort((a, b) => ordre(a) - ordre(b));
@@ -99,6 +101,14 @@ function AccueilRempli() {
       </div>
 
       {traitementArrete && <AlerteTraitement />}
+      {!traitementArrete && montrer.includes("tache-lente") && (
+        <Banner className="mt-8" variant="alert" title="Une tâche attend depuis plus de 5 minutes" description="Le service de traitement répond, mais ne l’a pas commencée."
+          action={<LinkButton href={lien("/activite/serveur")} variant="secondary" size="sm">Voir la tâche</LinkButton>} />
+      )}
+      {!traitementArrete && !montrer.includes("tache-lente") && montrer.includes("alpine") && (
+        <Banner className="mt-8" variant="alert" title="Le système de secours n’est pas prêt" description="Sans lui, les appareils ne peuvent pas être inventoriés. Préparez-le depuis les systèmes."
+          action={<LinkButton href={lien("/systemes")} variant="secondary" size="sm">Voir les systèmes</LinkButton>} />
+      )}
 
       <div className="mt-12 grid gap-x-10 gap-y-8 md:grid-cols-2 lg:grid-cols-3">
         <Colonne titre="Prêts à installer" nombre={prets.length} href={lien("/appareils?etat=prets")} lienTexte="Voir les appareils prêts" vide={appareils.some((a) => a.etat === "inventaire") ? "Un appareil arrive. Il sera prêt dès que PXE Tools aura lu son matériel." : "Aucun appareil prêt. Démarrez-en un par le réseau : il apparaîtra ici."}>
@@ -122,7 +132,7 @@ function AccueilRempli() {
         </Colonne>
         <Colonne titre="À suivre" nombre={suivre.length} href={lien("/activite")} lienTexte="Voir toute l’activité" vide="Aucune installation en cours, aucun échec.">
           {suivre.slice(0, 4).map((a) => (
-            <Ligne key={a.id} href={lien(`/appareils/${a.id}${["echec", "installation", "programmee"].includes(a.etat) ? "/suivi" : ""}`)} icone={<Temoin etat={a.etat} />} titre={nomAppareil(a)} texte={situation(a)} />
+            <Ligne key={a.id} href={lien(`/appareils/${a.id}${["echec", "installation", "programmee"].includes(a.etat) ? "/suivi" : ["effacement", "diagnostic"].includes(a.etat) ? "/operation" : ""}`)} icone={<Temoin etat={a.etat} />} titre={nomAppareil(a)} texte={situation(a)} />
           ))}
         </Colonne>
         <Colonne titre="Systèmes disponibles" nombre={images.filter((i) => i.etat === "prete").length} href={lien("/systemes/catalogue")} lienTexte="Télécharger un autre système" vide="Aucun système. Téléchargez-en un depuis le catalogue.">
@@ -132,7 +142,7 @@ function AccueilRempli() {
               href={lien("/systemes")}
               icone={<Cadre><LogoFamille id={i.famille} taille={20} /></Cadre>}
               titre={famille(i.famille).nom}
-              texte={i.etat === "telechargement" ? `Téléchargement : ${i.progres} %` : i.etat === "attente" ? "Téléchargement en attente" : i.version}
+              texte={i.etat === "telechargement" ? `Téléchargement : ${i.progres} %` : i.etat === "attente" ? "Téléchargement en attente" : i.etat === "manquant" ? "Fichiers absents ou illisibles" : i.etat === "echec" ? "Échec du téléchargement" : i.version}
             />
           ))}
         </Colonne>
@@ -210,7 +220,7 @@ function EtapeAccueil({ faite, numero, titre, children, action }: { faite?: bool
 }
 
 function AccueilVide() {
-  const { images } = useMaquette();
+  const { images, montrer } = useMaquette();
   const [aide, setAide] = useState(false);
   const image = images[0];
   return (
@@ -225,8 +235,10 @@ function AccueilVide() {
 
       <div className="double-bordure mt-10">
         <ol className="m-0 list-none overflow-hidden rounded-[10px] bg-kumo-base p-0 ring ring-kumo-line">
-          <EtapeAccueil faite numero={1} titre="Le serveur répond sur le réseau" action={<LinkButton href={lien("/reglages/demarrage-reseau")} variant="ghost" size="sm">Régler</LinkButton>}>
-            Il écoute sur <span className="donnee">192.0.2.10</span>. Votre routeur garde ses réglages.
+          <EtapeAccueil faite={!montrer.includes("reseau-partiel")} numero={1} titre={montrer.includes("reseau-partiel") ? "Le serveur ne répond pas sur tous les réseaux" : "Le serveur répond sur le réseau"} action={<LinkButton href={lien("/reglages/demarrage-reseau")} variant="ghost" size="sm">Régler</LinkButton>}>
+            {montrer.includes("reseau-partiel")
+              ? <>Il écoute sur <span className="donnee">192.0.2.10</span>, mais pas sur <span className="donnee">198.51.100.10</span>. Vérifiez cette interface.</>
+              : <>Il écoute sur <span className="donnee">192.0.2.10</span>. Votre routeur garde ses réglages.</>}
           </EtapeAccueil>
           <EtapeAccueil faite={Boolean(image)} numero={2} titre={image ? "Un système est prêt à installer" : "Téléchargez un système"} action={<LinkButton href={lien("/systemes/catalogue")} variant="ghost" size="sm">En ajouter</LinkButton>}>
             {image ? `${nomImage(image)} est sur ce serveur. Vous pourrez en choisir un autre.` : "Choisissez-en un dans le catalogue."}

@@ -72,7 +72,8 @@ Droit pour toute la partie : deployments.write.
 - [ ] Résultat de l'application réseau et retour aux réglages (`jobs.rs`, administrateur)
 - [ ] Activité : auteur, dernier message, tous les statuts, filtre par appareil, pagination (`activity.rs`,
       activity.read) — partiel
-- [ ] Suivi d'un effacement : avancement par disque, blocs défectueux, fin estimée (`activity.rs`)
+- [ ] Suivi d'un effacement : avancement par disque, à extraire du journal en texte ; le moteur n'a ni blocs
+      défectueux ni fin estimée, réservés aux tests (`activity.rs`)
 - [ ] Suivi d'un test de disque (`activity.rs`)
 - [ ] Journaux : installation et post-installation à télécharger, effacement et test à l'écran (`activity.rs`,
       logs.read) — partiel
@@ -137,6 +138,14 @@ Administrateur sauf mention.
 - [ ] Journal d'accès avec la cible (`access.rs`) — partiel
 - [ ] Mon compte : identité, moyens de connexion, lier un fournisseur (`profile.rs`)
 - [ ] Mot de passe masqué quand le mode de connexion l'interdit (`profile.rs`)
+
+## Abandons validés le 22 décembre 2026
+
+| Candidate | Raison |
+|---|---|
+| Pastille « En ligne » de la fiche | c'est seulement l'état « installé » : aucun signal de l'appareil ne la fonde |
+| Correction forcée vers un état « en cours » ou « configuré » | ne lance rien et affiche une opération qui n'existe pas ; restent Prêt, Installé, Échec, À inventorier |
+| Changer l'action après un test déjà lancé (`disktest-post-action`) | aucun écran ne l'appelle |
 
 ## Proposées à l'abandon, à confirmer
 
