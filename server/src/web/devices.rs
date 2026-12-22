@@ -5,6 +5,8 @@ pub(super) mod approved_sources;
 pub(super) mod bulk;
 #[cfg(test)]
 mod cancel_tests;
+#[cfg(test)]
+mod close_tests;
 mod diagnostics;
 mod command_status;
 mod disk_history;

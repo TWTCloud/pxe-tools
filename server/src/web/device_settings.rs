@@ -262,8 +262,10 @@ fn correct_status(db: &Connection, id: i64, current: &str, target: &str) -> rusq
         [id],
     )?;
     db.execute(
-        "UPDATE machines SET status=?1,next_action=NULL,awaiting_action_until=NULL WHERE id=?2",
-        params![target, id],
+        "UPDATE machines SET status=?1,next_action=NULL,awaiting_action_until=NULL,
+             install_config_json=CASE WHEN json_valid(install_config_json)
+                 THEN json_remove(install_config_json,'$.'||?3) ELSE install_config_json END WHERE id=?2",
+        params![target, id, crate::install::CLOSED],
     )?;
     if matches!(target,"installing"|"wiping"|"wiped") && db.execute(
         "UPDATE machines SET local_boot_source='none' WHERE id=?1 AND local_boot_source<>'none'",[id],

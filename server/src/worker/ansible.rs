@@ -37,7 +37,7 @@ fn pending_installation(db: &Connection, enabled: bool) -> rusqlite::Result<Opti
         .optional()
 }
 
-pub(super) fn dispatch_installation(
+pub(crate) fn dispatch_installation(
     db: &Connection,
     path: &Path,
     enabled: bool,
