@@ -1,0 +1,21 @@
+/// <reference types="vitest/config" />
+import { resolve } from "node:path"
+import tailwindcss from "@tailwindcss/vite"
+import react from "@vitejs/plugin-react"
+import { defineConfig, loadEnv } from "vite"
+
+export default defineConfig(({ mode }) => {
+  // VITE_DEMO=1 remplace la source de données par celle de la maquette. L'alias, et non un test dans le code,
+  // garantit que rien de la démonstration n'entre dans une construction publiée ; elle part dans un autre dossier.
+  const demo = loadEnv(mode, import.meta.dirname, "VITE_").VITE_DEMO === "1"
+  return {
+    base: "/app/",
+    plugins: [react(), tailwindcss()],
+    resolve: {
+      alias: { "@donnees": resolve(import.meta.dirname, demo ? "src/demo/source.tsx" : "src/api/serveur.ts") },
+    },
+    // La politique de contenu du serveur refuse tout ce qui est écrit dans la page : aucune ressource en `data:`.
+    build: { assetsInlineLimit: 0, outDir: demo ? "dist-demo" : "dist" },
+    test: { environment: "node" },
+  }
+})
