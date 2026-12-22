@@ -1,0 +1,256 @@
+{
+  "id": "4",
+  "hostname": "atelier-04",
+  "mac": "02:00:00:00:00:04",
+  "ip": "192.0.2.24",
+  "vendor": "Atelier Démo",
+  "model": "Nœud A200",
+  "serial": "DEMO-0004",
+  "display_state": "programmee",
+  "presence": {
+    "kind": "offline"
+  },
+  "last_boot_at": "2026-12-22T09:14:00Z",
+  "created_at": "2026-11-03T08:00:00Z",
+  "system": null,
+  "last_operation": {
+    "id": "21",
+    "kind": "install",
+    "outcome": "pending",
+    "at": "2026-12-22T09:52:00Z"
+  },
+  "domain": "atelier.invalid",
+  "architecture": "amd64",
+  "notes": "Baie du fond, deuxième étagère.",
+  "boot_mode": "http",
+  "local_boot_source": "none",
+  "planned_system": {
+    "family": "debian",
+    "version": "13.7.0",
+    "installed_at": null
+  },
+  "preset": {
+    "id": "1",
+    "name": "Debian 13 · Standard",
+    "description": "Disque entier, accès SSH."
+  },
+  "inventory": {
+    "received_at": "2026-12-21T16:30:00Z",
+    "vendor": "Atelier Démo",
+    "product": "Nœud A200",
+    "serial": "DEMO-0004",
+    "board_vendor": "Atelier Démo",
+    "board_name": "Carte A2",
+    "firmware": {
+      "boot_mode": "UEFI",
+      "bios_vendor": "Atelier Démo",
+      "bios_version": "2.03",
+      "secure_boot": false,
+      "tpm_present": true,
+      "tpm_version": "2",
+      "kernel": "6.12.0-demo"
+    },
+    "cpu": {
+      "model": "Atelier Demo 8-Core",
+      "arch": "x86_64",
+      "cores": 8,
+      "sockets": 1,
+      "current_mhz": 2300,
+      "max_mhz": 3600,
+      "virtualization": "vmx"
+    },
+    "memory_bytes": 34359738368,
+    "memory_modules": [
+      {
+        "locator": "DIMM_A1",
+        "size_mb": 16384,
+        "type": "DDR4",
+        "speed_mts": 3200,
+        "configured_speed_mts": 2933,
+        "form_factor": "DIMM",
+        "manufacturer": "Démo Memory",
+        "part_number": "DEMO-DDR4-16",
+        "serial": "DEMO-RAM-04"
+      }
+    ],
+    "interfaces": [
+      {
+        "name": "eth0",
+        "type": "ethernet",
+        "mac": "02:00:00:00:00:04",
+        "ipv4": [
+          "192.0.2.24/24"
+        ],
+        "ipv6": [
+          "2001:db8::24/64"
+        ],
+        "driver": "igb",
+        "pci_vendor_id": "0x8086",
+        "pci_device_id": "0x1533",
+        "speed_mbps": 1000,
+        "link": "up",
+        "mtu": 1500
+      }
+    ],
+    "gpus": [
+      {
+        "slot": "0000:03:00.0",
+        "vendor": "Atelier Démo",
+        "model": "Affichage intégré"
+      }
+    ],
+    "display_connectors": [
+      {
+        "connector": "HDMI-A-1",
+        "status": "connected",
+        "first_mode": "1920x1080",
+        "modes_count": 4,
+        "edid_bytes": 128
+      }
+    ],
+    "usb_devices": [
+      {
+        "class": "08",
+        "vid": "ffff",
+        "pid": "f001",
+        "vendor_name": "Atelier Démo",
+        "product_name": "Lecteur de service",
+        "serial": "DEMO-USB-04",
+        "speed_mbps": 480
+      }
+    ],
+    "disks": [
+      {
+        "path": "/dev/mmcblk0",
+        "vendor": "Démo Storage",
+        "model": "EMMC64",
+        "serial": "DEMO-MMC-04",
+        "firmware": "D1.02",
+        "transport": "mmc",
+        "rotational": false,
+        "size_bytes": 64000000000,
+        "identity": {
+          "kind": "serial",
+          "value": "DEMO-MMC-04",
+          "status": "valid"
+        },
+        "smart": {
+          "verdict": "passed",
+          "power_on_hours": 820,
+          "temperature_c": 31,
+          "reallocated": 0,
+          "pending": 0,
+          "crc_errors": 0
+        },
+        "filesystem_status": "available",
+        "filesystem": {
+          "fstype": null,
+          "uuid": null,
+          "partuuid": null,
+          "label": null
+        },
+        "partitions": [
+          {
+            "path": "/dev/mmcblk0p1",
+            "number": 1,
+            "size_bytes": 17179869184,
+            "fstype": "ext4",
+            "uuid": "11111111-2222-3333-4444-555555555555",
+            "partuuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "label": "Système"
+          }
+        ],
+        "mmc": {
+          "type": "MMC",
+          "name": "EMMC64",
+          "cid": "0123456789abcdef0123456789abcdef",
+          "csd": "fedcba9876543210fedcba9876543210",
+          "manfid": "0x15",
+          "oemid": "0x0100",
+          "date": "12/2026",
+          "fwrev": "0x3",
+          "life_time": "0x02 0x03",
+          "pre_eol_info": "0x01",
+          "hardware_regions": [
+            {
+              "path": "/dev/mmcblk0boot0",
+              "parent_path": "/dev/mmcblk0",
+              "size_bytes": 4194304,
+              "read_only": true
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "pending_request": {
+    "kind": "reboot",
+    "phase": "waiting_device",
+    "job_id": null,
+    "cancellable": true
+  },
+  "actions": {
+    "install": {
+      "allowed": false,
+      "reason": "Une opération est déjà programmée ou en cours sur cet appareil."
+    },
+    "cancel_install": {
+      "allowed": true,
+      "reason": null
+    },
+    "reboot": {
+      "allowed": true,
+      "reason": null
+    },
+    "shutdown": {
+      "allowed": true,
+      "reason": null
+    },
+    "rediscover": {
+      "allowed": false,
+      "reason": "Une opération est déjà programmée ou en cours sur cet appareil."
+    },
+    "rescue": {
+      "allowed": false,
+      "reason": "Une opération est déjà programmée ou en cours sur cet appareil."
+    },
+    "rescue_exit": {
+      "allowed": false,
+      "reason": "L’appareil n’est pas en mode récupération."
+    },
+    "disktest": {
+      "allowed": false,
+      "reason": "Une opération est déjà programmée ou en cours sur cet appareil."
+    },
+    "cancel_disktest": {
+      "allowed": false,
+      "reason": "Aucun test n’est prévu ou en cours."
+    },
+    "wipe": {
+      "allowed": false,
+      "reason": "Une opération est déjà programmée ou en cours sur cet appareil."
+    },
+    "remove_reservation": {
+      "allowed": false,
+      "reason": "Attendez la fin de l’opération en cours sur cet appareil."
+    },
+    "correct_status": {
+      "allowed": true,
+      "reason": null
+    },
+    "delete": {
+      "allowed": true,
+      "reason": null
+    }
+  },
+  "blockers": [
+    {
+      "code": "busy",
+      "message": "Une opération est déjà programmée ou en cours sur cet appareil."
+    }
+  ],
+  "reservation": {
+    "address": "192.0.2.24",
+    "subnet": "192.0.2.0/24"
+  }
+}

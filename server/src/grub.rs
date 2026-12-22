@@ -336,7 +336,7 @@ fn architecture(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn codename(raw: &str) -> Option<&'static str> {
+pub(crate) fn codename(raw: &str) -> Option<&'static str> {
     match raw {
         "bullseye" => Some("bullseye"),
         "bookworm" => Some("bookworm"),
