@@ -77,6 +77,9 @@ export function Fiche({ appareil: a }: { appareil: Appareil }) {
 
 /* ---------------------------------------------------------------------- Situation */
 
+// Kumo garde les actions à droite du texte, qui devient une colonne illisible sur un téléphone.
+const EMPILEE = "max-sm:[&>div]:flex-col max-sm:[&>div]:items-start max-sm:[&>div]:gap-3";
+
 /** Ce qui se passe maintenant, et quoi faire. Une seule bannière à la fois. */
 function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) {
   const { installations, demandes } = useMaquette();
@@ -89,25 +92,25 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
   let banniere = null;
   if (a.etat === "echec")
     banniere = (
-      <Banner variant="error" icon={<WarningOctagonIcon size={18} weight="fill" />} title={`L’installation${image ? ` ${de(nomImage(image))}` : ""} a échoué`}
+      <Banner className={EMPILEE} variant="error" icon={<WarningOctagonIcon size={18} weight="fill" />} title={`L’installation${image ? ` ${de(nomImage(image))}` : ""} a échoué`}
         description={`${installation?.signalement?.message ?? "L’appareil a signalé une erreur."} Refaites l’inventaire, puis relancez l’installation.`}
         action={<><LinkButton href={suivi} size="sm" variant="ghost">Comprendre</LinkButton><Button size="sm" variant="secondary" onClick={() => agir("inventaire")}>Refaire l’inventaire</Button></>} />
     );
   else if (a.etat === "inconnu")
     banniere = (
-      <Banner variant="alert" icon={<WarningOctagonIcon size={18} />} title="Comment cette installation s’est-elle terminée ?"
+      <Banner className={EMPILEE} variant="alert" icon={<WarningOctagonIcon size={18} />} title="Comment cette installation s’est-elle terminée ?"
         description="Le suivi a été clôturé avant la fin. Regardez l’écran de l’appareil, puis indiquez ce que vous y voyez. S’il annonce lui-même la fin, elle sera enregistrée."
         action={<ChoixApresCloture a={a} taille="sm" />} />
     );
   else if (a.etat === "programmee")
     banniere = (
-      <Banner variant="alert" icon={<ClockIcon size={18} />} title={`${image ? nomImage(image) : "Un système"} sera installé au prochain démarrage`}
+      <Banner className={EMPILEE} variant="alert" icon={<ClockIcon size={18} />} title={`${image ? nomImage(image) : "Un système"} sera installé au prochain démarrage`}
         description="Démarrez l’appareil par le réseau, ou redémarrez-le. Rien n’est effacé avant."
         action={<><Button size="sm" variant="ghost" onClick={() => setAnnuler(true)}>Annuler l’installation</Button><LinkButton href={suivi} size="sm" variant="secondary">Suivre</LinkButton></>} />
     );
   else if (a.etat === "installation")
     banniere = (
-      <Banner icon={<DownloadSimpleIcon size={18} />} title={`${image ? nomImage(image) : "Le système"} s’installe : étape ${(installation?.etape ?? 0) + 1} sur ${ETAPES.length}`}
+      <Banner className={EMPILEE} icon={<DownloadSimpleIcon size={18} />} title={`${image ? nomImage(image) : "Le système"} s’installe : étape ${(installation?.etape ?? 0) + 1} sur ${ETAPES.length}`}
         description={ETAPES[installation?.etape ?? 0]?.aide} action={<LinkButton href={suivi} size="sm" variant="secondary">Suivre</LinkButton>} />
     );
   else if (a.etat === "inventaire")
@@ -116,7 +119,7 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
     banniere = <Banner title="Cet appareil n’a pas encore démarré par le réseau" description="Allumez-le et choisissez « Network Boot » dans son menu de démarrage. Son matériel s’affichera ici." />;
   else if (demande)
     banniere = (
-      <Banner icon={<ClockIcon size={18} />} title={demande.libelle} description={demande.explication}
+      <Banner className={EMPILEE} icon={<ClockIcon size={18} />} title={demande.libelle} description={demande.explication}
         action={
           <Button size="sm" variant="secondary" onClick={() => { if (demande.libelle === "Mode récupération") agir("quitter-secours"); else { demander(a.id, null); annoncer("Demande annulée", nomAppareil(a), "default"); } }}>
             {demande.libelle === "Mode récupération" ? "Quitter ce mode" : "Annuler la demande"}
