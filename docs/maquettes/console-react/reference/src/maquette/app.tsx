@@ -9,17 +9,19 @@ import { Appareils } from "./pages/appareils.tsx";
 import { Compte } from "./pages/compte.tsx";
 import { Fiche } from "./pages/fiche.tsx";
 import { ChoisirAppareil, Installer } from "./pages/installer.tsx";
+import { Catalogue } from "./pages/catalogue.tsx";
+import { PageModele } from "./pages/modele.tsx";
 import { Modeles } from "./pages/modeles.tsx";
 import { SuiviOperation } from "./pages/operation.tsx";
 import { Reglages } from "./pages/reglages.tsx";
 import { Suivi } from "./pages/suivi.tsx";
-import { Catalogue, Systemes } from "./pages/systemes.tsx";
+import { Systemes } from "./pages/systemes.tsx";
 import { RechercheRapide } from "./recherche.tsx";
 import { lien, useRoute } from "./route.ts";
 
 export function App() {
   const { segments, parametres } = useRoute();
-  const { appareils } = useMaquette();
+  const { appareils, modeles } = useMaquette();
   useTheme();
 
   const parc = parametres.get("parc");
@@ -34,6 +36,8 @@ export function App() {
   const [racine, identifiant, sous] = segments;
   const appareil = racine === "appareils" && identifiant ? appareils.find((a) => a.id === identifiant) : undefined;
 
+  const modele = racine === "systemes" && identifiant === "modeles" && sous ? modeles.find((m) => m.id === sous) : undefined;
+
   if (racine === "installer") return <><ChoisirAppareil /><RechercheRapide /></>;
   if (appareil && sous === "installer") return <><Installer key={appareil.id} appareil={appareil} /><RechercheRapide /></>;
 
@@ -44,7 +48,8 @@ export function App() {
   else if (appareil && sous === "operation") page = <SuiviOperation key={appareil.id} appareil={appareil} />;
   else if (appareil) page = <Fiche key={appareil.id} appareil={appareil} />;
   else if (racine === "activite") page = <Activite />;
-  else if (racine === "systemes") page = identifiant === "catalogue" ? <Catalogue /> : identifiant === "modeles" ? <Modeles /> : <Systemes />;
+  else if (modele) page = <PageModele key={modele.id} m={modele} section={segments[3]} />;
+  else if (racine === "systemes" && !sous) page = identifiant === "catalogue" ? <Catalogue /> : identifiant === "modeles" ? <Modeles /> : <Systemes />;
   else if (racine === "reglages") page = <Reglages />;
   else if (racine === "compte") page = <Compte />;
 
@@ -59,7 +64,7 @@ export function App() {
 function Introuvable() {
   return (
     <Page>
-      <EnTete titre="Cette page n’existe pas" texte="L’appareil a peut-être été supprimé, ou l’adresse est incomplète." actions={<LinkButton href={lien("/")} variant="primary">Revenir à l’accueil</LinkButton>} />
+      <EnTete titre="Cette page n’existe pas" texte="L’appareil ou le modèle a peut-être été supprimé, ou l’adresse est incomplète." actions={<LinkButton href={lien("/")} variant="primary">Revenir à l’accueil</LinkButton>} />
     </Page>
   );
 }

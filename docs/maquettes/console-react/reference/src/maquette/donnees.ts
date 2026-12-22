@@ -12,6 +12,7 @@ import redhat from "./assets/logos/red-hat.svg";
 import rocky from "./assets/logos/rocky.svg";
 import ubuntu from "./assets/logos/ubuntu.svg";
 import windows from "./assets/logos/windows-11.png";
+import type { ReglagesModele } from "./recette.ts";
 
 /* ------------------------------------------------------------------- Heures */
 
@@ -72,7 +73,7 @@ export const LOGO_ALPINE = alpine;
 export const famille = (id: Famille): FamilleSysteme =>
   FAMILLES.find((f) => f.id === id) ?? { id: "alpine", nom: "Alpine Linux", logo: alpine, usage: "", editeur: "Alpine", uefi: false };
 
-export type EtatImage = "attente" | "telechargement" | "prete" | "desactivee" | "suppression" | "manquant" | "echec";
+export type EtatImage = "attente" | "telechargement" | "preparation" | "prete" | "desactivee" | "suppression" | "manquant" | "echec";
 
 export interface Image {
   id: string;
@@ -85,14 +86,19 @@ export interface Image {
   progres?: number;
   ajoutee: string;
   utilisations: number;
+  /** Ce que dit le serveur d’un échec ou d’une préparation. */
   erreur?: string;
+  /** Les éditions trouvées dans un fichier Windows. */
+  editions?: string[];
+  /** La tâche du serveur qui s’en occupe. */
+  tache?: number;
 }
 
 export const IMAGES: Image[] = [
   { id: "debian-13", famille: "debian", version: "13.8", precision: "Trixie", architecture: "Intel / AMD 64 bits", taille: "820 Mo", etat: "prete", ajoutee: "il y a 3 semaines", utilisations: 14 },
   { id: "ubuntu-26", famille: "ubuntu", version: "26.04.1 LTS", architecture: "Intel / AMD 64 bits", taille: "3,1 Go", etat: "prete", ajoutee: "il y a 5 jours", utilisations: 3 },
-  { id: "windows-11", famille: "windows", version: "11 25H2", precision: "Professionnel, français", architecture: "Intel / AMD 64 bits", taille: "7,2 Go", etat: "prete", ajoutee: "il y a 2 mois", utilisations: 6 },
-  { id: "proxmox-9", famille: "proxmox", version: "9.2-1", architecture: "Intel / AMD 64 bits", taille: "1,7 Go", etat: "telechargement", progres: 64, ajoutee: "à l’instant", utilisations: 1 },
+  { id: "windows-11", famille: "windows", version: "11 25H2", precision: "Professionnel, français", architecture: "Intel / AMD 64 bits", taille: "7,2 Go", etat: "prete", ajoutee: "il y a 2 mois", utilisations: 6, editions: ["Windows 11 Famille", "Windows 11 Professionnel", "Windows 11 Éducation"] },
+  { id: "proxmox-9", famille: "proxmox", version: "9.2-1", architecture: "Intel / AMD 64 bits", taille: "1,7 Go", etat: "telechargement", progres: 64, ajoutee: "à l’instant", utilisations: 1, tache: 48 },
 ];
 
 /** La taille n’est connue avant le téléchargement que pour Red Hat. */
@@ -102,6 +108,8 @@ export interface VersionCatalogue {
   taille?: string;
   /** Téléchargée par PXE Tools, même si le reste de la famille demande un fichier. */
   libre?: boolean;
+  /** Retirée des téléchargements courants par son éditeur : rangée à part. */
+  archive?: boolean;
 }
 
 export interface EntreeCatalogue {
@@ -113,8 +121,8 @@ export interface EntreeCatalogue {
 }
 
 export const CATALOGUE: EntreeCatalogue[] = [
-  { famille: "debian", recommandee: { version: "13.8", precision: "Trixie" }, autres: [{ version: "12.15", precision: "Bookworm, version précédente" }, { version: "14", precision: "Forky, version de test" }] },
-  { famille: "ubuntu", recommandee: { version: "26.04.1 LTS" }, autres: [{ version: "24.04.5 LTS", precision: "Version précédente" }, { version: "22.04.5 LTS", precision: "Ancienne version" }] },
+  { famille: "debian", recommandee: { version: "13.8", precision: "Trixie" }, autres: [{ version: "12.15", precision: "Bookworm, version précédente" }, { version: "14", precision: "Forky, version de test" }, { version: "sid", precision: "Version instable, change chaque jour" }, { version: "13.7", precision: "Trixie", archive: true }, { version: "12.14", precision: "Bookworm", archive: true }, { version: "11.11", precision: "Bullseye", archive: true }] },
+  { famille: "ubuntu", recommandee: { version: "26.04.1 LTS" }, autres: [{ version: "24.04.5 LTS", precision: "Version précédente" }, { version: "22.04.5 LTS", precision: "Ancienne version" }, { version: "25.10", precision: "Questing", archive: true }] },
   { famille: "windows", recommandee: { version: "11 25H2" }, autres: [{ version: "Server 2025", precision: "Évaluation de 180 jours", libre: true }, { version: "Server 2022", precision: "Évaluation de 180 jours", libre: true }], besoin: "iso-microsoft" },
   { famille: "proxmox", recommandee: { version: "9.2-1" }, autres: [] },
   { famille: "fedora", recommandee: { version: "44" }, autres: [{ version: "43", precision: "Version précédente" }] },
@@ -141,6 +149,10 @@ export interface Modele {
    * avant d’installer. L’assistant l’affiche, il ne le modifie pas.
    */
   surMesure?: { disques: number; resume: string; preEffacement: boolean; reseau: string[] };
+  /** Une fois modifiés dans la maquette ; sinon ceux d’exemple (`recette.ts`). */
+  reglages?: ReglagesModele;
+  /** Données d’avant migration : lisibles, plus modifiables. */
+  historique?: boolean;
 }
 
 export const MODELES: Modele[] = [

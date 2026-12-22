@@ -131,7 +131,7 @@ const TITRES: Record<string, string> = {
 
 function FilAriane() {
   const { segments } = useRoute();
-  const { appareils } = useMaquette();
+  const { appareils, modeles } = useMaquette();
 
   if (segments.length === 0) return <span className="text-sm font-medium text-kumo-default">Accueil</span>;
 
@@ -170,6 +170,17 @@ function FilAriane() {
       </Breadcrumbs>
     );
   }
+
+  if (segments[1] === "modeles" && segments[2])
+    return (
+      <Breadcrumbs>
+        <span className="contents max-md:hidden">
+          <Breadcrumbs.Link href={lien("/systemes/modeles")}>Modèles d’installation</Breadcrumbs.Link>
+          <Breadcrumbs.Separator />
+        </span>
+        <Breadcrumbs.Current>{modeles.find((m) => m.id === segments[2])?.nom ?? "Introuvable"}</Breadcrumbs.Current>
+      </Breadcrumbs>
+    );
 
   const [racine = "", sous] = segments;
   const feuille = sous && TITRES[sous];

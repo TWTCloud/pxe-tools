@@ -41,6 +41,9 @@ const choisirDansListe = async (page, liste, option) => {
   await page.getByRole("option", { name: option }).click();
 };
 
+// Un clic plus bas fait défiler la page : la capture entière repart du haut.
+const haut = (page) => page.evaluate(() => document.querySelectorAll("*").forEach((e) => (e.scrollTop = 0)));
+
 export const SCENARIOS = [
   /* Accueil */
   { id: "01-accueil", titre: "Accueil", route: "/", entier: true },
@@ -380,11 +383,221 @@ export const SCENARIOS = [
       await entree(page, "Supprimer…");
     },
   },
+  { id: "70a-systemes-transferts", titre: "Systèmes : attente, préparation, échecs et fichiers manquants", route: "/systemes?montrer=transferts", entier: true },
+  { id: "70b-systemes-service-echec", titre: "Systèmes : préparation du système de service échouée", route: "/systemes?montrer=service-echec", entier: true },
+  {
+    id: "71a-systemes-editions", titre: "Éditions d’un fichier Windows", route: "/systemes",
+    gestes: async (page) => {
+      await clic(page, "Actions pour Windows 11 25H2");
+      await entree(page, "Voir les éditions");
+    },
+  },
+  {
+    id: "72a-systemes-dernier-secours", titre: "Dernier Debian de secours : désactivation refusée", route: "/systemes?parc=vide&montrer=alpine",
+    gestes: async (page) => {
+      await clic(page, "Actions pour Debian 13.8");
+      await entree(page, "Désactiver");
+    },
+  },
+  {
+    id: "72b-systemes-dossier-import", titre: "Changer le dossier d’import", route: "/systemes", hauteur: 1000,
+    gestes: async (page) => {
+      await clic(page, "Changer…");
+      await clic(page, "/mnt");
+      await clic(page, "stockage");
+      await clic(page, "Créer un dossier ici");
+      await page.getByLabel("Nom du nouveau dossier").fill("systemes");
+    },
+  },
   { id: "73-catalogue", titre: "Catalogue", route: "/systemes/catalogue", entier: true },
+  {
+    id: "73a-catalogue-versions", titre: "Catalogue : versions archivées et de test", route: "/systemes/catalogue", entier: true,
+    gestes: async (page) => {
+      await clic(page, "Autres versions de Debian");
+      await clic(page, "Afficher les 3 versions archivées");
+    },
+  },
+  {
+    id: "73b-catalogue-selection", titre: "Catalogue : plusieurs systèmes à la fois", route: "/systemes/catalogue", entier: true,
+    gestes: async (page) => {
+      await clic(page, "Choisir plusieurs systèmes");
+      await page.getByRole("checkbox", { name: "Choisir Fedora Server 44" }).click();
+      await page.getByRole("checkbox", { name: "Choisir Rocky Linux 10" }).click();
+    },
+  },
+  { id: "73c-catalogue-proxmox-port", titre: "Catalogue : Proxmox VE à préparer de nouveau", route: "/systemes/catalogue?montrer=proxmox-port", entier: true },
+  {
+    id: "73d-catalogue-arm", titre: "Catalogue pour les appareils ARM", route: "/systemes/catalogue", entier: true,
+    gestes: (page) => choisirDansListe(page, "Processeur des appareils", "ARM 64 bits"),
+  },
   { id: "74-catalogue-windows", titre: "Ajouter Windows", route: "/systemes/catalogue?parc=vide", hauteur: 1100, gestes: (page) => clic(page, "Ajouter Windows 11 25H2") },
+  {
+    id: "74a-catalogue-windows-lien", titre: "Ajouter Windows par un lien de Microsoft", route: "/systemes/catalogue?parc=vide", hauteur: 1100,
+    gestes: async (page) => {
+      await clic(page, "Ajouter Windows 11 25H2");
+      await page.getByRole("radio", { name: "J’ai le lien donné par Microsoft" }).click();
+    },
+  },
+  {
+    id: "74b-catalogue-windows-winpe", titre: "Ajouter une archive WinPE", route: "/systemes/catalogue?parc=vide", hauteur: 1300,
+    gestes: async (page) => {
+      await clic(page, "Ajouter Windows 11 25H2");
+      await clic(page, "Mon fichier n’est pas un ISO");
+      await choisirDansListe(page, "Type de fichier", "Archive WinPE");
+    },
+  },
+  {
+    id: "74c-catalogue-windows-envoi", titre: "Envoi d’un fichier depuis le navigateur", route: "/systemes/catalogue?parc=vide", apres: 2500,
+    gestes: async (page) => {
+      await clic(page, "Ajouter Windows 11 25H2");
+      await page.getByRole("button", { name: "Choisir le fichier" }).click();
+      await clic(page, "Envoyer");
+    },
+  },
+  {
+    id: "74d-catalogue-windows-serveur", titre: "Ajouter Windows Server d’évaluation", route: "/systemes/catalogue", hauteur: 1000,
+    gestes: async (page) => {
+      await clic(page, "Autres versions de Windows");
+      await clic(page, "Ajouter Windows Server 2025");
+    },
+  },
   { id: "75-catalogue-redhat", titre: "Ajouter Red Hat", route: "/systemes/catalogue", hauteur: 1100, gestes: (page) => clic(page, "Ajouter Red Hat Enterprise Linux 9.9") },
+  {
+    id: "75a-catalogue-redhat-lien", titre: "Ajouter un autre DVD Red Hat par un lien", route: "/systemes/catalogue", hauteur: 1100,
+    gestes: async (page) => {
+      await clic(page, "Ajouter Red Hat Enterprise Linux 9.9");
+      await page.getByRole("radio", { name: /derrière un lien/ }).click();
+      await choisirDansListe(page, "DVD", "Un autre DVD de Red Hat 9");
+    },
+  },
   { id: "76-modeles", titre: "Modèles d’installation", route: "/systemes/modeles", entier: true },
+  { id: "76a-modeles-alertes", titre: "Modèles : conflit Git, image absente, sur mesure, ancien format", route: "/systemes/modeles?montrer=git-conflit,modele-ancien,sur-mesure,modele-historique", entier: true },
+  { id: "76b-modeles-pages", titre: "Modèles : plus de 50, en pages", route: "/systemes/modeles?montrer=modeles-nombreux", entier: true, largeurs: [1440] },
+  {
+    id: "76c-modeles-importer", titre: "Importer un modèle", route: "/systemes/modeles", hauteur: 1000,
+    gestes: async (page) => {
+      await clic(page, "Importer");
+      await entree(page, "Depuis un fichier (JSON)…");
+      await page.getByLabel("Contenu du modèle (JSON)").fill('{\n  "name": "Serveur standard",\n  "distro": "debian",\n  "version": "Debian 13",\n  "admin_user_login": "atelier"\n}');
+    },
+  },
+  {
+    id: "76d-modeles-suppression-bloquee", titre: "Suppression refusée d’un modèle d’ancien format", route: "/systemes/modeles?montrer=modele-historique",
+    gestes: async (page) => {
+      await page.getByRole("button", { name: "Actions pour Serveur de 2024" }).click();
+      await entree(page, "Supprimer…");
+    },
+  },
+  { id: "76e-modeles-menu-importer", titre: "Modèles : importer ou synchroniser depuis Git", route: "/systemes/modeles", gestes: (page) => clic(page, "Importer") },
+  { id: "76f-modeles-menu-ligne", titre: "Actions sur un modèle, dont publier dans Git", route: "/systemes/modeles", gestes: (page) => clic(page, "Actions pour Serveur standard") },
+  {
+    id: "76g-modeles-dupliquer", titre: "Dupliquer un modèle sous un autre nom", route: "/systemes/modeles",
+    gestes: async (page) => {
+      await clic(page, "Actions pour Serveur standard");
+      await entree(page, "Dupliquer…");
+    },
+  },
   { id: "77-modeles-creer", titre: "Créer un modèle", route: "/systemes/modeles", hauteur: 1100, gestes: (page) => clic(page, "Créer un modèle") },
+  {
+    id: "77a-modeles-creer-windows", titre: "Créer un modèle Windows : édition importée", route: "/systemes/modeles?creer=windows",
+    gestes: (page) => page.getByRole("combobox", { name: "Édition" }).click(),
+  },
+  {
+    id: "77b-modeles-creer-proxmox", titre: "Créer un modèle Proxmox VE", route: "/systemes/modeles", hauteur: 1100,
+    gestes: async (page) => {
+      await clic(page, "Créer un modèle");
+      await choisirDansListe(page, "Système", "Proxmox VE");
+    },
+  },
+
+  /* Un modèle */
+  { id: "78-modele", titre: "Un modèle : ce qu’il fera", route: "/systemes/modeles/standard", entier: true },
+  { id: "78a-modele-sans-image", titre: "Un modèle sans image prête", route: "/systemes/modeles/ancien?montrer=modele-ancien", entier: true },
+  { id: "78b-modele-conflit-git", titre: "Un modèle changé ici et dans Git", route: "/systemes/modeles/standard?montrer=git-conflit", entier: true },
+  {
+    id: "78c-modele-exporter", titre: "Exporter un modèle, sans secret", route: "/systemes/modeles/standard",
+    gestes: async (page) => {
+      await clic(page, "Actions");
+      await entree(page, "Exporter (JSON)…");
+    },
+  },
+  { id: "78d-modele-general", titre: "Modèle : nom et système", route: "/systemes/modeles/standard/general", entier: true },
+  { id: "78e-modele-compte", titre: "Modèle : compte et accès", route: "/systemes/modeles/standard/compte", entier: true, gestes: async (page) => { await page.getByRole("switch", { name: "Autoriser le compte root" }).click(); await haut(page); } },
+  { id: "78f-modele-langue", titre: "Modèle : langue, clavier et heure", route: "/systemes/modeles/plusieurs-disques/langue?montrer=sur-mesure", entier: true },
+  { id: "78g-modele-logiciels", titre: "Modèle : logiciels, miroir et dépôts", route: "/systemes/modeles/standard/logiciels", entier: true },
+  { id: "78h-modele-demarrage", titre: "Modèle : GRUB et fin d’installation", route: "/systemes/modeles/standard/demarrage", entier: true },
+  { id: "78i-modele-playbook", titre: "Modèle : playbook du dépôt validé", route: "/systemes/modeles/standard/ansible?montrer=ansible", entier: true },
+  { id: "78j-modele-playbook-attente", titre: "Modèle : dépôt des playbooks pas encore validé", route: "/systemes/modeles/standard/ansible?montrer=playbook-attente", entier: true, largeurs: [1440] },
+  { id: "78k-modele-json", titre: "Modèle : données brutes", route: "/systemes/modeles/plusieurs-disques/json?montrer=sur-mesure", entier: true },
+  { id: "78l-modele-ancien-format", titre: "Un modèle d’ancien format, en lecture seule", route: "/systemes/modeles/historique?montrer=modele-historique", entier: true },
+  { id: "78m-modele-windows", titre: "Un modèle Windows : une édition, rien d’autre", route: "/systemes/modeles/poste/general", entier: true },
+  { id: "79-modele-disques", titre: "Modèle : un disque entier", route: "/systemes/modeles/standard/disques", entier: true },
+  { id: "79a-modele-disques-recette", titre: "Modèle : disques sur mesure et volume réuni (LVM)", route: "/systemes/modeles/plusieurs-disques/disques?montrer=sur-mesure", entier: true },
+  {
+    id: "79b-modele-partition", titre: "Régler une partition", route: "/systemes/modeles/plusieurs-disques/disques?montrer=sur-mesure", hauteur: 1150,
+    gestes: async (page) => {
+      await page.getByRole("button", { name: /^Lancement de Debian/ }).click();
+      await clic(page, "Avancé");
+    },
+  },
+  {
+    id: "79c-modele-disque", titre: "Régler un disque, d’après un appareil de référence", route: "/systemes/modeles/standard/disques",
+    gestes: async (page) => {
+      await page.getByRole("radio", { name: /^Sur mesure/ }).click();
+      await choisirDansListe(page, "Appareil de référence (facultatif)", "atelier-03");
+      await clic(page, "Régler le disque /dev/sda");
+    },
+  },
+  {
+    id: "79d-modele-disques-refus", titre: "Disques à corriger avant d’enregistrer", route: "/systemes/modeles/standard/disques", entier: true,
+    gestes: async (page) => {
+      await page.getByRole("radio", { name: /^Sur mesure/ }).click();
+      await page.getByRole("button", { name: /^Lancement de Debian/ }).click();
+      await clic(page, "Avancé");
+      await clic(page, "Retirer cette partition");
+      await clic(page, "Enregistrer");
+      await haut(page);
+    },
+  },
+  {
+    id: "79e-modele-raid", titre: "Réunir deux disques en RAID", route: "/systemes/modeles/plusieurs-disques/disques?montrer=sur-mesure", hauteur: 1100,
+    gestes: async (page) => {
+      for (const rang of [0, 1]) {
+        await page.getByRole("button", { name: /^Part d’un volume réuni/ }).first().click();
+        await choisirDansListe(page, "Usage", "Part d’un groupe RAID");
+        await clic(page, "Appliquer");
+      }
+      await clic(page, "Réunir des disques");
+      await clic(page, "Ajouter un groupe RAID");
+    },
+  },
+  { id: "79f-modele-reseau", titre: "Modèle : réseau carte par carte", route: "/systemes/modeles/plusieurs-disques/reseau?montrer=sur-mesure", entier: true },
+  {
+    id: "79g-modele-reseau-vlan", titre: "Régler une carte : réseau virtuel (VLAN)", route: "/systemes/modeles/plusieurs-disques/reseau?montrer=sur-mesure", hauteur: 1000,
+    gestes: async (page) => {
+      await page.getByRole("button", { name: /^Carte 2/ }).click();
+      await choisirDansListe(page, "Adresse IPv4", "Automatique (DHCP)");
+      await clic(page, "Réseau virtuel et cartes réunies");
+      await page.getByLabel(/VLAN/).fill("120");
+    },
+  },
+  {
+    id: "79h-modele-reseau-agregation", titre: "Réunir des cartes réseau (agrégation)", route: "/systemes/modeles/plusieurs-disques/reseau?montrer=sur-mesure", hauteur: 1200,
+    gestes: async (page) => {
+      await page.getByRole("button", { name: /^Carte 2/ }).click();
+      await clic(page, "Réseau virtuel et cartes réunies");
+      await page.getByLabel(/^Réunir avec/).fill("bond0");
+      await page.getByRole("checkbox", { name: "Cette carte porte l’adresse du groupe" }).click();
+    },
+  },
+  {
+    id: "79i-modele-reseau-fixe", titre: "Modèle : une adresse fixe à compléter", route: "/systemes/modeles/standard/reseau", entier: true,
+    gestes: async (page) => {
+      await page.getByRole("radio", { name: /^Une adresse fixe/ }).click();
+      await page.getByLabel("Adresse", { exact: true }).fill("192.0.2.40");
+      await page.getByLabel("Passerelle").fill("198.51.100.1");
+    },
+  },
 
   /* Réglages et compte */
   { id: "80-reglages", titre: "Réglages", route: "/reglages", entier: true },
