@@ -306,13 +306,7 @@ fn summary(row: &Row<'_>, account: &Account) -> rusqlite::Result<Value> {
     let last_operation = match row.get::<_, Option<i64>>("action")? {
         Some(action) if account.allows(Permission::ActivityRead) => Some(json!({
             "id": action.to_string(),
-            "kind": match row.get::<_, String>("action_type")?.as_str() {
-                "install" | "install_only" | "reinstall" => "install",
-                "wipe" | "wipe_only" => "wipe",
-                "disktest" => "disktest",
-                "discovery" => "inventory",
-                _ => "other",
-            },
+            "kind": operation_kind(&row.get::<_, String>("action_type")?),
             "outcome": match row.get::<_, String>("action_status")?.as_str() {
                 "pending" => "pending",
                 "running" => "running",
@@ -351,6 +345,16 @@ fn summary(row: &Row<'_>, account: &Account) -> rusqlite::Result<Value> {
     }))
 }
 
+fn operation_kind(action_type: &str) -> &'static str {
+    match action_type {
+        "install" | "install_only" | "reinstall" => "install",
+        "wipe" | "wipe_only" => "wipe",
+        "disktest" => "disktest",
+        "discovery" => "inventory",
+        _ => "other",
+    }
+}
+
 fn stored_config(row: &Row<'_>) -> rusqlite::Result<Value> {
     Ok(row
         .get::<_, Option<String>>("config")?
@@ -379,19 +383,27 @@ fn detail(db: &Connection, id: i64, account: &Account) -> Result<Reply, ErrorBox
     let Some(device) = Device::get(db, id)? else {
         return Ok(not_found());
     };
-    let (mut sheet, config, inventoried) = db.query_row(
+    let (mut sheet, config, inventoried, last_action) = db.query_row(
         &format!(
             "{} SELECT {} FROM fleet d {LAST_ACTION} WHERE d.id=?1",
             fleet_sql(),
             summary_columns()
         ),
         [id],
-        |row| Ok((summary(row, account)?, stored_config(row)?, row.get::<_, bool>("inventoried")?)),
+        |row| {
+            Ok((
+                summary(row, account)?,
+                stored_config(row)?,
+                row.get::<_, bool>("inventoried")?,
+                row.get::<_, Option<String>>("action_type")?,
+            ))
+        },
     )?;
     let planned = match sheet["display_state"].as_str().unwrap_or_default() {
-        "programmee" | "installation" | "inconnu" | "echec" => true,
-        // Un simple test ne prévoit rien : la configuration est alors celle du système en place.
+        "programmee" | "installation" | "inconnu" => true,
+        // Un test ou un effacement ne prévoit rien : la configuration est celle du système en place.
         "diagnostic" => install::scheduled(db, id)?.is_some(),
+        "echec" => last_action.is_some_and(|action| operation_kind(&action) == "install"),
         _ => false,
     };
     let shows_preset = (planned || sheet["display_state"] == "installe")

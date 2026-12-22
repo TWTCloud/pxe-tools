@@ -719,6 +719,40 @@ async fn un_test_seul_ne_prevoit_aucun_systeme() {
     assert_eq!(testing["preset"], Value::Null);
 }
 
+/// Après un effacement ou un test raté, la configuration gardée est celle du système en place.
+#[tokio::test]
+async fn un_echec_ne_prevoit_un_systeme_que_s_il_vient_d_une_installation() {
+    let bench = Bench::new();
+    scheduled_device(&bench);
+    account(&bench, "modeles", &[Permission::DevicesRead, Permission::PresetsRead]);
+    let db = bench.database.open();
+    db.execute_batch("UPDATE machines SET status='failed'; UPDATE actions SET status='failed';").unwrap();
+    for (id, action, planned) in [
+        (22, "install", true),
+        (23, "wipe", false),
+        (24, "install_only", true),
+        (25, "disktest", false),
+        (26, "reinstall", true),
+        (27, "wipe_only", false),
+        (28, "discovery", false),
+    ] {
+        db.execute(
+            "INSERT INTO actions(id,machine_id,type,status,token) VALUES(?1,4,?2,'failed',?1)",
+            params![id, action],
+        )
+        .unwrap();
+        // Sans le droit de lire l’activité, la fiche annonce la même chose.
+        for user in [ROOT, "modeles"] {
+            let sheet = device(&bench, user, 4).await;
+            assert_eq!(sheet["display_state"], "echec");
+            assert_eq!(sheet["planned_system"].is_object(), planned, "{user} {action}");
+            assert_eq!(sheet["preset"].is_object(), planned, "{user} {action}");
+        }
+    }
+    db.execute_batch("DELETE FROM actions;").unwrap();
+    assert_eq!(device(&bench, ROOT, 4).await["planned_system"], Value::Null);
+}
+
 #[test]
 fn systeme_lu_dans_la_configuration() {
     for (config, expected) in [
