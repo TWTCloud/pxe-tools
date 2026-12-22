@@ -163,8 +163,8 @@
         "mmc": {
           "type": "MMC",
           "name": "EMMC64",
-          "cid": "0123456789abcdef",
-          "csd": "fedcba9876543210",
+          "cid": "0123456789abcdef0123456789abcdef",
+          "csd": "fedcba9876543210fedcba9876543210",
           "manfid": "0x15",
           "oemid": "0x0100",
           "date": "12/2026",

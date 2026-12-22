@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+pub(super) mod devices;
+
 use super::{
     access::Account,
     admin::Action,
@@ -47,7 +49,9 @@ async fn answer(
     body: Incoming,
 ) -> Result<Reply, Reply> {
     let readable = matches!(parts.method, Method::GET | Method::HEAD);
-    if !readable {
+    let data = if readable {
+        None
+    } else {
         if !admin_origin(&parts.headers, peer, site) {
             return Err(error(
                 StatusCode::FORBIDDEN,
@@ -56,26 +60,12 @@ async fn answer(
                 None,
             ));
         }
-        read_json(parts, body).await?;
-    }
+        Some(read_json(parts, body).await?)
+    };
     let action = match route {
         "me" if readable => Action::Me,
-        "me" => {
-            return Err(error(
-                StatusCode::METHOD_NOT_ALLOWED,
-                "method_not_allowed",
-                "Cette action n’est pas possible ici.",
-                None,
-            ))
-        }
-        _ => {
-            return Err(error(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Cet élément n’existe pas ou n’existe plus.",
-                None,
-            ))
-        }
+        "me" => return Err(method_not_allowed()),
+        _ => Action::ApiDevices(devices::Route::find(route, &parts.method, data)?),
     };
     Ok(authorized(site, parts, peer, action).await)
 }
@@ -151,6 +141,24 @@ fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> 
     json_reply(status, body).expect("valid API error")
 }
 
+fn not_found() -> Reply {
+    error(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "Cet élément n’existe pas ou n’existe plus.",
+        None,
+    )
+}
+
+fn method_not_allowed() -> Reply {
+    error(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        "Cette action n’est pas possible ici.",
+        None,
+    )
+}
+
 pub(super) fn me(
     db: &Connection,
     account: &Account,
@@ -208,20 +216,20 @@ mod tests {
     const HASH: &str = "$2y$12$empreintefictivedupremierhachage";
     const MANAGED_HASH: &str = "$2y$12$empreintefictivedusecondhachage";
     const CLIENT_SECRET: &str = "secret-fictif-du-client-oidc";
-    const ORIGIN: &str = "Origin: https://example.test:8443\r\n";
-    const JSON: &str = "Content-Type: application/json\r\n";
-    const ATELIER: &str = "atelier";
+    pub(super) const ORIGIN: &str = "Origin: https://example.test:8443\r\n";
+    pub(super) const JSON: &str = "Content-Type: application/json\r\n";
+    pub(super) const ATELIER: &str = "atelier";
 
-    struct Bench {
+    pub(super) struct Bench {
         fixture: RoutingFixture,
         site: Arc<Site>,
-        database: DatabaseFile,
+        pub(super) database: DatabaseFile,
     }
 
     impl Bench {
         /// `atelier` has a password, a linked identity and a few rights; `racine` is the
         /// break-glass administrator.
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let fixture = RoutingFixture::new();
             let sessions = fixture.0.join("sessions");
             fs::create_dir(&sessions).unwrap();
@@ -266,12 +274,12 @@ mod tests {
                 .unwrap()
         }
 
-        fn cookie(&self, user: &str) -> String {
+        pub(super) fn cookie(&self, user: &str) -> String {
             let hash = if user == ATELIER { MANAGED_HASH } else { HASH };
             format!("Cookie: __Host-pxe-session={}\r\n", self.session(user, hash))
         }
 
-        async fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> RoutingReply {
+        pub(super) async fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> RoutingReply {
             let request = request(method, path, headers, body);
             send(self.site.clone(), request).await
         }
@@ -292,7 +300,7 @@ mod tests {
         send_request(&site, true, (Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST), &request).await
     }
 
-    fn assert_error(reply: &RoutingReply, status: u16, code: &str) {
+    pub(super) fn assert_error(reply: &RoutingReply, status: u16, code: &str) {
         assert_eq!(reply.status, status, "{}", reply.body);
         let error: Value = serde_json::from_str(&reply.body).expect("JSON error");
         assert_eq!(error["error"], code);
@@ -517,7 +525,7 @@ mod tests {
         }
     }
 
-    fn keys(value: &Value, path: &str, found: &mut BTreeSet<String>) {
+    pub(super) fn keys(value: &Value, path: &str, found: &mut BTreeSet<String>) {
         match value {
             Value::Object(fields) => {
                 for (key, value) in fields {
