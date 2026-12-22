@@ -82,11 +82,11 @@ Première partie de M2, dessinée le 22 décembre 2026. **Écrans validés le m�
 | Correction forcée vers un état « en cours » ou « configuré » | ne lance rien et affiche une opération qui n’existe pas ; restent Prêt, Installé, Échec, À inventorier |
 | Changer l’action après un test déjà lancé (`disktest-post-action`) | aucun écran ne l’appelle |
 
-À reporter dans [`PARITE.md`](../../../PARITE.md), qui ne les liste pas encore.
+Reportés dans [`PARITE.md`](../../../PARITE.md).
 
 ### Écarts constatés avec le moteur
 
-- **Avancement d’un effacement** : le moteur n’en reçoit qu’un journal en texte (`full (/dev/sda) : X / Y MB (Z%)`), sans blocs défectueux ni fin estimée. La maquette montre l’avancement par disque, à extraire de ces lignes ; blocs et fin estimée n’existent que pour les tests. La ligne de `PARITE.md` en dit trop.
+- **Avancement d’un effacement** : le moteur n’en reçoit qu’un journal en texte (`full (/dev/sda) : X / Y MB (Z%)`), sans blocs défectueux ni fin estimée. La maquette montre l’avancement par disque, à extraire de ces lignes ; blocs et fin estimée n’existent que pour les tests.
 - **« Lecture approfondie de la surface »** : proposée par la console actuelle, puis refusée à l’envoi (`server/src/pxe/disk_test.rs`, « invalid mode »). Gardée dans la maquette ; à corriger dans le moteur.
 - **Windows** : le moteur propose par défaut de répondre aux questions de Windows ; la maquette préremplit « Tout préparer ».
 
