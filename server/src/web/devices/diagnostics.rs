@@ -15,6 +15,9 @@ use std::{
     path::Path,
 };
 
+pub(in crate::web) const NO_DISK: &str =
+    "Aucun disque avec un numéro de série unique. Relancez l’inventaire.";
+
 pub(super) enum Route {
     Start,
     Cancel,
@@ -44,17 +47,14 @@ pub(super) fn form(
     destructive: bool,
     draft: &Draft,
 ) -> Result<Reply, ErrorBox> {
-    let mut disks = device
-        .disks()
-        .filter(|(_, _, proof)| proof["kind"] == "serial")
-        .peekable();
+    let mut disks = device.serial_disks().peekable();
     let title = "Diagnostic des disques";
     if disks.peek().is_none() {
         return Ok(page(
             ConsoleSection::Devices,
             title,
             &format!(
-                r#"<p>Aucun disque avec un numéro de série unique. Relancez l’inventaire.</p><p><a href="/admin/inventaire/{id}">Retour à l’appareil</a></p>"#
+                r#"<p>{NO_DISK}</p><p><a href="/admin/inventaire/{id}">Retour à l’appareil</a></p>"#
             ),
         ));
     }
@@ -64,7 +64,7 @@ pub(super) fn form(
         html,
         r#"<form class="panel panel--form form-stack disktest-form" method="post" action="/admin/inventaire/{id}/disktest"><fieldset class="form-stack"><legend>Disques vérifiés</legend><p>Choisissez le test à exécuter sur chaque disque.</p>"#
     )?;
-    for (path, serial, _) in disks {
+    for (path, serial) in disks {
         html.push_str("<label>");
         escape(&mut html, &format!("{path} · {serial}"));
         html.push_str(r#" <select name="mode:"#);

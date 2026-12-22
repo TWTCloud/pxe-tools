@@ -13,6 +13,9 @@ use std::{
     path::Path,
 };
 
+pub(in crate::web) const NO_DISK: &str =
+    "Aucun disque avec un numéro de série vérifié. Relancez la découverte pour mettre à jour l’inventaire.";
+
 #[derive(Default)]
 struct Selection<'a> {
     targets: Vec<Cow<'a, str>>,
@@ -81,10 +84,7 @@ fn render(
         escape(&mut html, message);
         html.push_str("</p>");
     }
-    let mut disks = device
-        .disks()
-        .filter(|(_, _, proof)| proof["kind"] == "serial")
-        .peekable();
+    let mut disks = device.serial_disks().peekable();
     if disks.peek().is_some() {
         html.push_str("<p>L’effacement détruit les données des disques sélectionnés.</p>");
         let described = if problem.is_some() {
@@ -97,7 +97,7 @@ fn render(
             r#"<form class="form-stack" method="post" action="/admin/inventaire/{id}/wipe-disks"{described}>
 <fieldset class="form-stack"><legend>Disques à effacer</legend>"#
         )?;
-        for (index, (path, serial, _)) in disks.enumerate() {
+        for (index, (path, serial)) in disks.enumerate() {
             let target = format!("{path}:{serial}");
             html.push_str(r#"<div class="panel-grid"><label class="check-label"><input type="checkbox" name="targets[]" value=""#);
             escape(&mut html, &target);
@@ -150,7 +150,7 @@ fn render(
 <div class="form-actions"><button type="submit" class="button--danger">Programmer l’effacement</button></div></form>"#
         )?;
     } else {
-        html.push_str("<p>Aucun disque avec un numéro de série vérifié. Relancez la découverte pour mettre à jour l’inventaire.</p>");
+        write!(html, "<p>{NO_DISK}</p>")?;
     }
     html.push_str("</section>");
     let mut response = page(ConsoleSection::Devices, "Effacer les disques", &html);

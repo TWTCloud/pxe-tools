@@ -753,6 +753,43 @@ async fn un_echec_ne_prevoit_un_systeme_que_s_il_vient_d_une_installation() {
     assert_eq!(device(&bench, ROOT, 4).await["planned_system"], Value::Null);
 }
 
+/// Les anciennes pages n’offrent alors aucun formulaire : l’API reprend leur phrase.
+#[tokio::test]
+async fn sans_numero_de_serie_ni_effacement_ni_test() {
+    const NO_WIPE: &str =
+        "Aucun disque avec un numéro de série vérifié. Relancez la découverte pour mettre à jour l’inventaire.";
+    const NO_TEST: &str = "Aucun disque avec un numéro de série unique. Relancez l’inventaire.";
+    let bench = Bench::new();
+    scheduled_device(&bench);
+    let db = bench.database.open();
+    db.execute_batch("DELETE FROM actions; UPDATE machines SET status='discovered',next_action=NULL;").unwrap();
+    let wwid = json!([{
+        "name": "sda", "vendor": "Msft", "model": "Virtual Disk", "size_bytes": 64_000_000_000_i64,
+        "identity": {"kind": "wwid", "value": "naa.00112233445566778899aabbccddeeff", "source": "sysfs-wwid"},
+    }]);
+    for (disks, kinds) in [(wwid, json!(["wwid"])), (json!([]), json!([]))] {
+        let report = json!({"inventory": {"vendor": "Atelier Démo"}, "disks": disks}).to_string();
+        db.execute("UPDATE machines SET inventory_json=?1", [report]).unwrap();
+        let sheet = device(&bench, ROOT, 4).await;
+        let found: Vec<_> = sheet["inventory"]["disks"].as_array().unwrap().iter().map(|disk| &disk["identity"]["kind"]).collect();
+        assert_eq!(json!(found), kinds);
+        for (action, page, reason) in [("wipe", "wipe-disks", NO_WIPE), ("disktest", "disktest", NO_TEST)] {
+            assert_eq!(sheet["actions"][action], json!({"allowed": false, "reason": reason}), "{kinds}");
+            let path = format!("/admin/inventaire/4/{page}");
+            let html = bench.send("GET", &path, &bench.cookie(ROOT), "").await;
+            assert_eq!(html.status, 200, "{}", html.body);
+            assert!(html.body.contains(reason), "{path}: {}", html.body);
+        }
+    }
+    // Le refus du moteur passe avant.
+    db.execute_batch("UPDATE machines SET rescue_mode=1;").unwrap();
+    let sheet = device(&bench, ROOT, 4).await;
+    for action in ["wipe", "disktest"] {
+        let reason = sheet["actions"][action]["reason"].as_str().unwrap();
+        assert!(reason.contains("Quittez ce mode"), "{action}: {reason}");
+    }
+}
+
 #[test]
 fn systeme_lu_dans_la_configuration() {
     for (config, expected) in [

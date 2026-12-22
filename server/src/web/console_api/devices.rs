@@ -516,6 +516,7 @@ fn actions(
     let untested = diagnostics::active(db, id)?
         .is_none()
         .then_some("Aucun test n’est prévu ou en cours.");
+    let no_disk = device.serial_disks().next().is_none();
     let unreserved = (!reserved).then_some("Aucune adresse n’est réservée pour cet appareil.");
     Ok(json!({
         "install": action(Deploy, blockers.first().map(|blocker| blocker.reason)),
@@ -525,9 +526,9 @@ fn actions(
         "rediscover": action(Power, operation(Operation::Rediscover)?),
         "rescue": action(Admin, operation(Operation::Rescue)?),
         "rescue_exit": action(Admin, operation(Operation::ExitRescue)?),
-        "disktest": action(Disks, diagnostics::refusal(db, id, device)?),
+        "disktest": action(Disks, diagnostics::refusal(db, id, device)?.or(no_disk.then_some(diagnostics::NO_DISK))),
         "cancel_disktest": action(Disks, untested),
-        "wipe": action(Wipe, wipe::refusal(db, id, device)?),
+        "wipe": action(Wipe, wipe::refusal(db, id, device)?.or(no_disk.then_some(wipe::NO_DISK))),
         "remove_reservation": action(Deploy, devices::reservation_refusal(db, id)?.or(unreserved)),
         "correct_status": action(DevicesEdit, None),
         "delete": action(DevicesDelete, None),

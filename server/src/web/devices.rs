@@ -357,6 +357,13 @@ impl Device {
             })
     }
 
+    // Seuls disques que les pages d’effacement et de test proposent.
+    pub(super) fn serial_disks(&self) -> impl Iterator<Item = (String, String)> {
+        self.disks()
+            .filter(|(_, _, identity)| identity["kind"] == "serial")
+            .map(|(path, serial, _)| (path, serial))
+    }
+
     // Display label only: the option value stays `path:serial`, which the POST handler matches.
     // The report is skipped when two inventory entries claim the same name.
     fn disk_label(&self, path: &str, serial: &str) -> String {

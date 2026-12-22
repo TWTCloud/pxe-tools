@@ -51,10 +51,7 @@ pub(in crate::web) fn collect(
          ) ORDER BY t.id DESC LIMIT 20",
     )?;
     let mut disks = Vec::new();
-    for (path, serial, _) in device
-        .disks()
-        .filter(|(_, _, identity)| identity["kind"] == "serial")
-    {
+    for (path, serial) in device.serial_disks() {
         let mut rows = query.query([&serial])?;
         let mut tests = Vec::new();
         while let Some(row) = rows.next()? {
