@@ -376,7 +376,8 @@ fn bad(message: &'static str) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::testing::{database, html};
+    use crate::web::testing::{database, html, DatabaseFile};
+    use serde_json::Value;
 
     fn page_for(destructive: bool) -> String {
         let db = database();
@@ -409,5 +410,78 @@ mod tests {
         let page = page_for(false);
         assert!(page.contains("Sans effacement") && !page.contains("Efface le disque"));
         assert!(!page.contains("_rw") && !page.contains("disktest-erase"));
+    }
+
+    // The screen, the engine and the worker script each know the modes: run every
+    // offered test up to its end so that none of them can drift from the others.
+    #[test]
+    fn every_offered_test_runs_to_its_end() {
+        const SCRIPT: &str = include_str!("../../../../docker/worker/templates/disktest.sh.j2");
+        const MAC: &str = "02:00:00:00:00:07";
+        for (mode, _) in TEST_MODES {
+            assert!(SCRIPT.contains(&format!("{mode})")), "{mode}");
+            let file = DatabaseFile::new(
+                r#"INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24'),('pxe_enabled','on');
+                   INSERT INTO machines(id,mac,hostname,status,inventory_json) VALUES(7,'02:00:00:00:00:07','srv-demo','discovered',
+                     '{"disks":[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#,
+            );
+            let form = format!("mode%3A%2Fdev%2Fsda%3ADEMO-01={mode}&confirm=DETRUIRE");
+            let reply =
+                submit(&Route::Start, &file.0, 7, form.as_bytes(), "operator", true).unwrap();
+            assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{mode}");
+
+            let mut db = file.open();
+            let job = agent(&mut db, "/api/disktest-job", &format!("mac={MAC}"), "", "");
+            let token = job["boot_token"].as_str().unwrap();
+            let target = format!("test_id={}&mac={MAC}", job["test_id"]);
+            let report = json!({"disk":job["jobs"][0]["disk"],"mode":mode,"verdict":"passed",
+                                "evidence":clean_proof(mode)});
+            agent(
+                &mut db,
+                "/api/disktest-result",
+                &target,
+                token,
+                &report.to_string(),
+            );
+            let end = agent(&mut db, "/api/disktest-end", &target, token, "");
+            assert_eq!(end["machine_status"], "tested", "{mode}");
+        }
+    }
+
+    fn agent(db: &mut Connection, route: &str, query: &str, token: &str, body: &str) -> Value {
+        let mut reader = body.as_bytes();
+        let mut request = crate::PxeRequest {
+            uri: format!("{route}?{query}"),
+            method: tiny_http::Method::Post,
+            headers: vec![("Authorization".into(), format!("Bearer {token}"))],
+            body: &mut reader,
+            network: None,
+        };
+        let peer = "192.0.2.42".parse().unwrap();
+        let reply =
+            crate::pxe::disk_test::serve(db, Some(peer), route, query, &mut request).unwrap();
+        let status = reply.status_code().0;
+        let answer = String::from_utf8(reply.into_reader().into_inner()).unwrap();
+        assert_eq!(status, 200, "{route} {body} -> {answer}");
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    // What disktest.sh reports after a clean run.
+    fn clean_proof(mode: &str) -> Value {
+        let (passes, patterns): (u64, &[&str]) = match mode {
+            "smart_short" | "smart_long" => {
+                return json!({"schema":1,"tool":"smartctl","type":mode.trim_start_matches("smart_"),
+                              "status":"completed","start_exit_code":0,"new_entry":true,"passed":true})
+            }
+            "badblocks_quick_ro" => (1, &[]),
+            "badblocks_long_ro" => (4, &[]),
+            "badblocks_fixed_rw" => (1, &["0xaa"]),
+            "badblocks_quick_rw" => (1, &["random"]),
+            "badblocks_long_rw" => (1, &["0xaa", "0x55"]),
+            other => panic!("no proof written for {other}"),
+        };
+        json!({"schema":1,"tool":"badblocks","status":"completed","exit_code":0,"pass_completed":true,
+               "passes_completed":passes,"patterns":patterns,"write_phases":patterns.len(),
+               "verify_phases":patterns.len(),"errors":0,"bad_blocks":0,"stalls":null})
     }
 }
