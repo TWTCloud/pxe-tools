@@ -136,6 +136,11 @@ export interface Modele {
   resume: string;
   modifie: string;
   utilisations: number;
+  /**
+   * Un modèle « sur mesure » décide lui-même des disques et des partitions, et peut effacer d’autres disques
+   * avant d’installer. L’assistant l’affiche, il ne le modifie pas.
+   */
+  surMesure?: { disques: number; resume: string; preEffacement: boolean; reseau: string[] };
 }
 
 export const MODELES: Modele[] = [
@@ -211,6 +216,14 @@ export interface Appareil {
   installeLe?: string;
   note?: string;
   secours?: boolean;
+  /** Le petit système de PXE Tools est allumé et attend une instruction : minutes avant qu’il éteigne la machine. */
+  attente?: number;
+  /** L’attente est passée : la machine s’est éteinte. */
+  eteint?: boolean;
+  /** Ce que fait l’appareil quand il passe par le réseau et que rien n’est prévu. */
+  demarrageLocal?: "auto" | "manuel" | "desactive";
+  /** Adresse réservée par PXE Tools, quand c’est lui qui les distribue. */
+  reservation?: string;
 }
 
 const partitionsLinux = (total: string): Partition[] => [
@@ -247,7 +260,7 @@ export const APPAREILS: Appareil[] = [
     micrologiciel: "UEFI", secureBoot: true, tpm: "2.0", processeur: "Intel Core i5-13500", coeurs: "14 cœurs, 20 fils", memoire: "16 Go",
     barrettes: ["8 Go DDR4 3200", "8 Go DDR4 3200"], carteMere: "Dell 0WCD3", serie: "EXEMPLE01", reseau: carte("02:00:00:00:00:01"), graphique: "Intel UHD 770",
     disques: [disque({ id: "nvme0n1", chemin: "/dev/nvme0n1", taille: "512 Go", modele: "Samsung PM9A1", serie: "EX-512-01", contenu: "Debian 13", partitions: partitionsLinux("503 Go"), systeme: true })],
-    image: "debian-13", modeleId: "standard", installeLe: "12 décembre 2026 à 10:42",
+    image: "debian-13", modeleId: "standard", installeLe: "12 décembre 2026 à 10:42", demarrageLocal: "auto",
   },
   {
     id: "atelier-02", nom: "atelier-02", marque: "HP", modele: "EliteDesk 800 G6", mac: "02:00:00:00:00:02", ip: "192.0.2.22",
@@ -301,7 +314,7 @@ export const APPAREILS: Appareil[] = [
   {
     id: "02-00-00-00-00-07", nom: null, marque: "Lenovo", modele: "ThinkCentre M720q", mac: "02:00:00:00:00:07", ip: "192.0.2.27",
     etat: "pret", vu: "il y a 4 min", vuExact: jour("10:10"), ajoute: jour("10:06"),
-    micrologiciel: "UEFI", secureBoot: true, tpm: "2.0", processeur: "Intel Core i5-8400T", coeurs: "6 cœurs, 6 fils", memoire: "16 Go",
+    micrologiciel: "UEFI", secureBoot: true, tpm: "2.0", processeur: "Intel Core i5-8400T", coeurs: "6 cœurs, 6 fils", memoire: "16 Go", attente: 42,
     barrettes: ["8 Go DDR4 2666", "8 Go DDR4 2666"], carteMere: "Lenovo 3136", serie: "EXEMPLE07", reseau: carte("02:00:00:00:00:07"), graphique: "Intel UHD 630",
     disques: [
       disque({ id: "nvme0n1", chemin: "/dev/nvme0n1", taille: "512 Go", modele: "Samsung PM981", serie: "EX-512-07", contenu: "Windows 11", partitions: partitionsWindows("511 Go") }),
@@ -317,7 +330,7 @@ export const APPAREILS: Appareil[] = [
   },
   {
     id: "atelier-09", nom: "atelier-09", marque: "Dell", modele: "Latitude 5420", mac: "02:00:00:00:00:09", ip: "192.0.2.29",
-    etat: "pret", precision: "Disques effacés", vu: "hier à 16:02", vuExact: "hier à 16:02", ajoute: "24 novembre 2026",
+    etat: "pret", precision: "Disques effacés", eteint: true, vu: "hier à 16:02", vuExact: "hier à 16:02", ajoute: "24 novembre 2026",
     micrologiciel: "UEFI", secureBoot: true, tpm: "2.0", processeur: "Intel Core i5-1145G7", coeurs: "4 cœurs, 8 fils", memoire: "16 Go",
     barrettes: ["16 Go DDR4 3200"], carteMere: "Dell 0M5VPF", serie: "EXEMPLE09", reseau: carte("02:00:00:00:00:09"), graphique: "Intel Iris Xe",
     disques: [disque({ id: "nvme0n1", chemin: "/dev/nvme0n1", taille: "256 Go", modele: "Micron 2450", serie: "EX-256-09" })],
@@ -388,6 +401,12 @@ export interface Installation {
   avant?: { etat: Etat; nom: string | null; image: string | undefined; modeleId: string | undefined };
   dernierSignal?: string;
   signalement?: { message: string; explication: string };
+  /** Windows seulement : heure à laquelle l’affectation tombe si l’appareil n’a pas démarré. */
+  expire?: string;
+  /** Étapes qu’aucun message n’est venu confirmer, bien que la suite ait eu lieu. */
+  muettes?: number[];
+  /** Étapes que le serveur suppose terminées (il lance la configuration sans nouvelles de l’appareil). */
+  supposees?: number[];
 }
 
 export const INSTALLATIONS: Record<string, Installation> = {
@@ -423,23 +442,26 @@ export interface Activite {
   quand: string;
   exact: string;
   duree?: string;
+  /** Le dernier message reçu. */
   detail?: string;
+  /** Qui l’a demandée. Absent pour ce que PXE Tools fait de lui-même. */
+  auteur?: string;
 }
 
 export const ACTIVITES: Activite[] = [
-  { id: "a1", type: "Installation", titre: "Installation d’Ubuntu Server 26.04.1 LTS", appareil: "atelier-04", issue: "encours", quand: "il y a 11 min", exact: jour("10:03"), detail: "Étape 4 sur 9 : installation du système." },
+  { id: "a1", type: "Installation", titre: "Installation d’Ubuntu Server 26.04.1 LTS", appareil: "atelier-04", issue: "encours", quand: "il y a 11 min", exact: jour("10:03"), detail: "Étape 4 sur 9 : installation du système.", auteur: "admin" },
   { id: "a2", type: "Image", titre: "Téléchargement de Proxmox VE 9.2-1", issue: "encours", quand: "il y a 6 min", exact: jour("10:08"), detail: "64 %." },
   { id: "a3", type: "Inventaire", titre: "Inventaire du matériel", appareil: "labo-01", issue: "encours", quand: "à l’instant", exact: jour("10:13") },
-  { id: "a4", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-06", issue: "attente", quand: "il y a 22 min", exact: jour("09:52"), detail: "Commencera au prochain démarrage de l’appareil par le réseau." },
+  { id: "a4", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-06", issue: "attente", quand: "il y a 22 min", exact: jour("09:52"), detail: "Commencera au prochain démarrage de l’appareil par le réseau.", auteur: "admin" },
   { id: "a5", type: "Inventaire", titre: "Inventaire du matériel", appareil: "02-00-00-00-00-07", issue: "reussie", quand: "il y a 4 min", exact: jour("10:10"), duree: "2 min" },
-  { id: "a6", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-05", issue: "echec", quand: "il y a 38 min", exact: jour("09:36"), duree: "15 min", detail: "Le miroir de téléchargement n’a pas répondu." },
-  { id: "a7", type: "Effacement", titre: "Effacement complet d’un disque de 256 Go", appareil: "atelier-09", issue: "reussie", quand: "hier à 16:02", exact: "hier à 16:02", duree: "24 min" },
-  { id: "a8", type: "Test de disque", titre: "Test court du disque de 4 To", appareil: "atelier-03", issue: "reussie", quand: "hier à 14:40", exact: "hier à 14:40", duree: "2 min", detail: "12 secteurs défectueux remplacés : disque à surveiller." },
+  { id: "a6", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-05", issue: "echec", quand: "il y a 38 min", exact: jour("09:36"), duree: "15 min", detail: "Le miroir de téléchargement n’a pas répondu.", auteur: "admin" },
+  { id: "a7", type: "Effacement", titre: "Effacement complet d’un disque de 256 Go", appareil: "atelier-09", issue: "reussie", quand: "hier à 16:02", exact: "hier à 16:02", duree: "24 min", auteur: "admin" },
+  { id: "a8", type: "Test de disque", titre: "Test court du disque de 4 To", appareil: "atelier-03", issue: "reussie", quand: "hier à 14:40", exact: "hier à 14:40", duree: "2 min", detail: "12 secteurs défectueux remplacés : disque à surveiller.", auteur: "admin" },
   { id: "a9", type: "Serveur", titre: "Actualisation du catalogue des systèmes", issue: "reussie", quand: "hier à 04:00", exact: "hier à 04:00", duree: "1 min" },
-  { id: "a10", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-01", issue: "reussie", quand: "12 décembre", exact: "12 décembre 2026 à 10:42", duree: "18 min" },
-  { id: "a11", type: "Installation", titre: "Installation de Windows 11", appareil: "atelier-02", issue: "reussie", quand: "4 décembre", exact: "4 décembre 2026 à 15:08", duree: "41 min" },
-  { id: "a12", type: "Installation", titre: "Installation de Fedora Server 44", appareil: "atelier-09", issue: "annulee", quand: "24 novembre", exact: "24 novembre 2026 à 09:12", detail: "Annulée avant le démarrage de l’appareil. Rien n’a été modifié." },
-  { id: "a13", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-03", issue: "reussie", quand: "18 novembre", exact: "18 novembre 2026 à 11:20", duree: "21 min" },
+  { id: "a10", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-01", issue: "reussie", quand: "12 décembre", exact: "12 décembre 2026 à 10:42", duree: "18 min", auteur: "admin" },
+  { id: "a11", type: "Installation", titre: "Installation de Windows 11", appareil: "atelier-02", issue: "reussie", quand: "4 décembre", exact: "4 décembre 2026 à 15:08", duree: "41 min", auteur: "admin" },
+  { id: "a12", type: "Installation", titre: "Installation de Fedora Server 44", appareil: "atelier-09", issue: "annulee", quand: "24 novembre", exact: "24 novembre 2026 à 09:12", detail: "Annulée avant le démarrage de l’appareil. Rien n’a été modifié.", auteur: "admin" },
+  { id: "a13", type: "Installation", titre: "Installation de Debian 13.8", appareil: "atelier-03", issue: "reussie", quand: "18 novembre", exact: "18 novembre 2026 à 11:20", duree: "21 min", auteur: "admin" },
 ];
 
 /* ------------------------------------------------------------ Notifications */

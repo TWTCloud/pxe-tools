@@ -137,7 +137,7 @@ function FilAriane() {
 
   if (segments[0] === "appareils" && segments[1]) {
     const courant = appareils.find((a) => a.id === segments[1]);
-    const suivi = segments[2] === "suivi";
+    const suivi = segments[2] === "suivi" || segments[2] === "operation";
     return (
       <Breadcrumbs>
         <span className="contents max-md:hidden">

@@ -1,15 +1,16 @@
-import { Banner, Button, Collapsible, DropdownMenu, InputArea, LinkButton, Radio, Select, Switch, Table, Tabs, cn } from "@cloudflare/kumo";
+import { Badge, Banner, Button, Collapsible, DropdownMenu, InputArea, LinkButton, Radio, Select, Switch, Table, Tabs, cn } from "@cloudflare/kumo";
 import {
   ArrowClockwiseIcon, CaretDownIcon, CaretRightIcon, ClockIcon, DownloadSimpleIcon, EraserIcon, HeartbeatIcon, LifebuoyIcon, PowerIcon, StopIcon, TrashIcon, WarningIcon,
   WarningOctagonIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
-import { BadgeEtat, BadgeIssue, Carte, Copiable, Details, ETATS, Page, iconeAppareil } from "../composants.tsx";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Aide, BadgeEtat, BadgeIssue, Carte, Copiable, Details, ETATS, Page, iconeAppareil } from "../composants.tsx";
 import { etapesDe, type Appareil, type Disque } from "../donnees.ts";
-import { de, annoncer, annulerInstallation, annulerTest, demander, majAppareil, nomAppareil, nomImage, trouverImage, useMaquette } from "../magasin.ts";
+import { CONSEILS, demarragesDe, detailDisque, detailMateriel, journalDe, testsDe, type Note as NoteDisque } from "../exemples.ts";
+import { PHASES_DEMANDE, de, annoncer, annulerInstallation, annulerTest, demander, majAppareil, nomAppareil, nomImage, presence, trouverImage, useMaquette } from "../magasin.ts";
 import { aller, lien, useRoute } from "../route.ts";
 import { FenetreAction, actionsRefusees, type DemandeAction, type NomAction } from "./actions.tsx";
-import { aUnSuivi, estInstallable } from "./appareils.tsx";
+import { aUnSuivi, estInstallable, operationEnCours } from "./appareils.tsx";
 import { ListeActivites } from "./activite.tsx";
 import { Schema } from "./schema.tsx";
 import { ChoixApresCloture, ConfirmerAnnulation } from "./suivi.tsx";
@@ -28,6 +29,7 @@ export function Fiche({ appareil: a }: { appareil: Appareil }) {
   const [action, setAction] = useState<DemandeAction | null>(null);
   const agir = (nom: NomAction) => setAction({ nom, appareils: [a] });
   const refus = actionsRefusees(a);
+  const operationEchouee = useMaquette().operations[a.id]?.issue === "echec";
   const onglets = useRef<HTMLDivElement>(null);
   // Kumo ne fait défiler ses onglets qu’au clic : sur petit écran, l’onglet de la page ouverte resterait sous la flèche.
   // La position de défilement appartient au DOM, et la liste n’est défilable qu’une fois mesurée par Kumo.
@@ -62,8 +64,10 @@ export function Fiche({ appareil: a }: { appareil: Appareil }) {
               <DropdownMenu.Item icon={EraserIcon} variant="danger" disabled={refus.autres} onClick={() => agir("effacer")}>Effacer des disques…</DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu>
-          {aUnSuivi(a) ? (
+          {aUnSuivi(a) && !(a.etat === "echec" && operationEchouee) ? (
             <LinkButton href={lien(`/appareils/${a.id}/suivi`)} variant="primary">Suivre l’installation</LinkButton>
+          ) : operationEnCours(a) ? (
+            <LinkButton href={lien(`/appareils/${a.id}/operation`)} variant="primary">{a.etat === "effacement" ? "Suivre l’effacement" : "Suivre le test"}</LinkButton>
           ) : estInstallable(a) ? (
             <LinkButton href={lien(`/appareils/${a.id}/installer`)} variant="primary" icon={DownloadSimpleIcon}>Installer un système</LinkButton>
           ) : null}
@@ -91,16 +95,30 @@ const EMPILEE = "max-sm:[&>div]:flex-col max-sm:[&>div]:items-start max-sm:[&>di
 
 /** Ce qui se passe maintenant, et quoi faire. Une seule bannière à la fois. */
 function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) {
-  const { installations, demandes } = useMaquette();
+  const { installations, demandes, operations, traitementArrete } = useMaquette();
   const [annuler, setAnnuler] = useState(false);
   const installation = installations[a.id];
   const image = trouverImage(installation?.imageId);
   const demande = demandes[a.id];
+  const operation = operations[a.id];
   const suivi = lien(`/appareils/${a.id}/suivi`);
+  const suiviOperation = lien(`/appareils/${a.id}/operation`);
   const etapes = etapesDe(installation?.imageId);
 
   let banniere = null;
-  if (a.etat === "echec")
+  if (a.etat === "echec" && operation?.issue === "echec")
+    banniere = (
+      <Banner className={EMPILEE} variant="error" icon={<WarningOctagonIcon size={18} weight="fill" />} title={operation.type === "effacement" ? "L’effacement a échoué" : "Le test des disques a échoué"}
+        description={`${operation.cause ?? "L’appareil a signalé une erreur."} Regardez le journal avant de recommencer.`}
+        action={<><LinkButton href={suiviOperation} size="sm" variant="ghost">Comprendre</LinkButton><Button size="sm" variant="secondary" onClick={() => agir(operation.type === "effacement" ? "effacer" : "tester")}>Recommencer</Button></>} />
+    );
+  else if (a.etat === "inconnu" && operation?.issue === "cloturee")
+    banniere = (
+      <Banner className={EMPILEE} variant="alert" icon={<WarningOctagonIcon size={18} />} title="L’effacement s’est-il terminé ?"
+        description="Le suivi a été clôturé avant la fin. Regardez l’écran de l’appareil, puis corrigez son état."
+        action={<LinkButton href={lien(`/appareils/${a.id}/reglages`)} size="sm" variant="secondary">Corriger son état</LinkButton>} />
+    );
+  else if (a.etat === "echec")
     banniere = (
       <Banner className={EMPILEE} variant="error" icon={<WarningOctagonIcon size={18} weight="fill" />} title={`L’installation${image ? ` ${de(nomImage(image))}` : ""} a échoué`}
         description={`${installation?.signalement?.message ?? "L’appareil a signalé une erreur."} Refaites l’inventaire, puis relancez l’installation.`}
@@ -126,20 +144,34 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
   else if (a.etat === "inventaire")
     banniere = <Banner title="PXE Tools lit le matériel de cet appareil" description="S’il n’a pas redémarré tout seul, redémarrez-le à la main. La lecture prend ensuite une à deux minutes." />;
   else if (a.etat === "effacement")
-    banniere = <Banner variant="alert" title="Effacement des disques en cours" description="Si l’appareil n’a pas redémarré tout seul, redémarrez-le à la main. L’effacement ne s’annule pas." />;
+    banniere = <Banner className={EMPILEE} variant="alert" title={operation?.issue === "attente" ? "Effacement des disques en attente du démarrage" : "Effacement des disques en cours"} description="Si l’appareil n’a pas redémarré tout seul, redémarrez-le à la main. L’effacement ne s’annule pas." />;
   else if (a.etat === "diagnostic")
-    banniere = <Banner className={EMPILEE} title="Test des disques en cours" description="Si l’appareil n’a pas redémarré tout seul, redémarrez-le à la main."
-      action={<Button size="sm" variant="secondary" onClick={() => { annulerTest(a.id); annoncer("Test annulé", nomAppareil(a), "default"); }}>Annuler le test</Button>} />;
+    banniere = <Banner className={EMPILEE} title={operation?.issue === "attente" ? "Test des disques en attente du démarrage" : "Test des disques en cours"} description="Si l’appareil n’a pas redémarré tout seul, redémarrez-le à la main. Vous pouvez déjà préparer l’installation : elle attendra la fin du test."
+      action={<>
+        <Button size="sm" variant="ghost" onClick={() => { annulerTest(a.id); annoncer("Test annulé", nomAppareil(a), "default"); }}>Annuler le test</Button>
+        <LinkButton href={lien(`/appareils/${a.id}/installer`)} size="sm" variant="secondary">Préparer l’installation</LinkButton>
+      </>} />;
   else if (a.etat === "aInventorier")
     banniere = <Banner className={EMPILEE} variant="alert" title="Le matériel de cet appareil n’est pas connu" description="Il a été vu sur le réseau. Refaites l’inventaire avant de l’installer."
       action={<Button size="sm" variant="secondary" onClick={() => agir("inventaire")}>Refaire l’inventaire</Button>} />;
   else if (a.etat === "attendu")
     banniere = <Banner title="Cet appareil n’a pas encore démarré par le réseau" description="Allumez-le et choisissez « Network Boot » dans son menu de démarrage. Son matériel s’affichera ici." />;
-  else if (demande)
+  else if (demande) {
+    const phase = demande.phase ?? "file";
+    const annulable = phase === "file" || phase === "agent";
+    const bloquee = phase === "file" && traitementArrete;
+    const finie = phase === "envoyee" || phase === "echec";
     banniere = (
-      <Banner className={EMPILEE} icon={<ClockIcon size={18} />} title={demande.libelle} description={demande.explication}
-        action={<Button size="sm" variant="secondary" onClick={() => { demander(a.id, null); annoncer("Demande annulée", nomAppareil(a), "default"); }}>Annuler la demande</Button>} />
+      <Banner className={EMPILEE} variant={phase === "echec" ? "error" : bloquee ? "alert" : "default"} icon={<ClockIcon size={18} />} title={demande.libelle}
+        description={bloquee ? "Le service de traitement est arrêté : la commande partira quand il aura repris." : finie ? PHASES_DEMANDE[phase] : `${PHASES_DEMANDE[phase]} ${demande.explication}`}
+        action={annulable
+          ? <Button size="sm" variant="secondary" onClick={() => { demander(a.id, null); annoncer("Demande annulée", nomAppareil(a), "default"); }}>Annuler la demande</Button>
+          : finie ? <>
+              <LinkButton href={lien("/activite/serveur")} size="sm" variant="ghost">Voir la tâche</LinkButton>
+              <Button size="sm" variant="secondary" onClick={() => demander(a.id, null)}>Masquer</Button>
+            </> : undefined} />
     );
+  }
   else if (a.secours)
     banniere = <Banner className={EMPILEE} icon={<LifebuoyIcon size={18} />} title="Mode récupération" description="L’appareil lance le système de secours à chaque démarrage par le réseau."
       action={<Button size="sm" variant="secondary" onClick={() => agir("quitter-secours")}>Quitter ce mode</Button>} />;
@@ -152,6 +184,12 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
         <Icone size={18} className="shrink-0 text-kumo-subtle" />
         <span className="text-base font-medium text-kumo-default">{a.modele ? `${a.marque} ${a.modele}` : "Modèle encore inconnu"}</span>
         <BadgeEtat etat={a.etat} />
+        {presence(a) && (
+          <span className="flex items-center gap-1 text-sm text-kumo-default">
+            {presence(a)}
+            <Aide sujet="présence de l’appareil">{a.secours ? "Au démarrage par le réseau, il lance le système de secours de PXE Tools." : a.attente !== undefined ? "PXE Tools a démarré un petit système qui attend vos instructions. Passé ce délai, il éteint l’appareil." : "Personne ne lui a rien demandé à temps : il s’est éteint. Rallumez-le pour continuer."}</Aide>
+          </span>
+        )}
         {a.ip && <Copiable valeur={a.ip} />}
         <span className="ml-auto text-sm text-kumo-subtle max-sm:ml-0" title={a.vuExact}>
           {a.vu === "jamais" ? "Ajouté " + a.ajoute : `Dernier démarrage par le réseau ${a.vu}`}
@@ -277,11 +315,31 @@ function Materiel({ a }: { a: Appareil }) {
           { libelle: "Secure Boot", valeur: a.secureBoot ? "Activé" : "Désactivé" }, { libelle: "Puce de sécurité (TPM)", valeur: a.tpm },
         ]} />
       </Carte>
+      <ToutLeDetail a={a} />
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-kumo-subtle">
         <span>Relevé {a.vuExact}.</span>
         <Button variant="ghost" size="sm" icon={DownloadSimpleIcon} onClick={() => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info")}>Télécharger le relevé complet (JSON)</Button>
       </div>
     </div>
+  );
+}
+
+/** Ce que le relevé contient en plus : utile à un technicien, replié pour les autres. */
+function ToutLeDetail({ a }: { a: Appareil }) {
+  const [ouvert, setOuvert] = useState(false);
+  return (
+    <Collapsible.Root open={ouvert} onOpenChange={setOuvert}>
+      <Collapsible.Trigger render={<Button variant="ghost" size="sm"><CaretRightIcon size={12} className={cn("transition-transform duration-200", ouvert && "rotate-90")} />Tout le détail du relevé</Button>} />
+      <Collapsible.Panel>
+        <div className="grid items-start gap-5 pt-3 pb-px lg:grid-cols-2">
+          {detailMateriel(a).map((bloc) => (
+            <Carte key={bloc.titre} titre={bloc.titre}>
+              <Details lignes={bloc.lignes.map((l) => ({ libelle: l.libelle, valeur: <span className="break-words">{l.valeur}</span> }))} />
+            </Carte>
+          ))}
+        </div>
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 
@@ -304,9 +362,18 @@ function Disques({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) {
   );
 }
 
+const TON_NOTE: Record<NoteDisque, string> = { A: "bg-kumo-success", B: "bg-kumo-success", C: "bg-kumo-warning", D: "bg-kumo-danger", "?": "bg-kumo-fill" };
+
+/** La note de A à D donnée au dernier test. */
+function Verdict({ note }: { note: NoteDisque }) {
+  return <Badge variant="outline"><span aria-hidden="true" className={cn("size-2 rounded-full", TON_NOTE[note])} />{note === "?" ? "Note incomplète" : `Note ${note}`}</Badge>;
+}
+
 function CarteDisque({ d }: { d: Disque }) {
-  const [ouvert, setOuvert] = useState(false);
   const surveiller = d.sante === "a-surveiller";
+  const tests = testsDe(d.serie);
+  const dernier = tests[0];
+  const detail = detailDisque(d);
   return (
     <Carte titre={<span className="donnee">{d.chemin}</span>} corps="p-0" commande={d.systeme ? <span className="text-sm text-kumo-subtle">Système probable</span> : undefined}>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3 p-4">
@@ -320,7 +387,7 @@ function CarteDisque({ d }: { d: Disque }) {
         </span>
       </div>
       {surveiller && (
-        <p className="m-0 border-t border-kumo-hairline px-4 py-3 text-base text-pretty">Le disque a déjà remplacé {d.secteurs} zones défectueuses. Il fonctionne encore : gardez une copie de vos fichiers et prévoyez son remplacement.</p>
+        <p className="m-0 border-t border-kumo-hairline px-4 py-3 text-base text-pretty">Le disque a déjà remplacé {d.secteurs} zones défectueuses. Il fonctionne encore : gardez une copie de vos fichiers et prévoyez son remplacement.</p>
       )}
       <div className="border-t border-kumo-hairline">
         {d.partitions.length === 0 ? (
@@ -336,16 +403,60 @@ function CarteDisque({ d }: { d: Disque }) {
           </ul>
         )}
       </div>
-      <Collapsible.Root open={ouvert} onOpenChange={setOuvert} className="border-t border-kumo-hairline">
-        <Collapsible.Trigger render={<button type="button" className="flex h-10 w-full cursor-pointer items-center gap-2 px-4 text-left text-sm text-kumo-subtle hover:text-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none focus-visible:ring-inset"><CaretRightIcon size={12} className={cn("transition-transform duration-200", ouvert && "rotate-90")} />Relevé de santé (SMART)</button>} />
-        <Collapsible.Panel>
-          <Details className="px-4 pb-4" lignes={[
-            { libelle: "Numéro de série", valeur: <Copiable valeur={d.serie} /> }, { libelle: "Temps de fonctionnement", valeur: d.heures },
-            { libelle: "Température", valeur: d.temperature }, { libelle: "Zones remplacées", valeur: d.secteurs === 0 ? "Aucune" : String(d.secteurs) },
-          ]} />
-        </Collapsible.Panel>
-      </Collapsible.Root>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-kumo-hairline px-4 py-3">
+        {dernier ? (
+          <>
+            <Verdict note={dernier.note} />
+            <span className="min-w-0 flex-1 basis-56 text-base text-pretty">{CONSEILS[dernier.note]}</span>
+            <span className="text-sm text-kumo-subtle">{dernier.test}, {dernier.quand}</span>
+          </>
+        ) : (
+          <span className="text-base text-kumo-subtle">Pas encore testé. Un test donne une note et un conseil d’emploi.</span>
+        )}
+      </div>
+      {tests.length > 0 && (
+        <Repli titre={`Historique des tests (${tests.length})`}>
+          <ul className="m-0 list-none p-0 pb-2">
+            {tests.map((t) => (
+              <li key={t.quand + t.test} className="flex flex-col gap-1 px-4 py-2 text-sm sm:flex-row sm:gap-4">
+                <span className="w-28 shrink-0 text-kumo-subtle">{t.quand}</span>
+                <span className="min-w-0 flex-1 text-kumo-default">
+                  {t.test}, {t.note === "?" ? "note incomplète" : `note ${t.note}`}
+                  <span className="block text-kumo-subtle">{t.constats.join(". ")}.</span>
+                </span>
+              </li>
+            ))}
+            <li className="px-4 pt-1 pb-2 text-sm text-kumo-subtle">Les ralentissements ne sont pas mesurés.</li>
+          </ul>
+        </Repli>
+      )}
+      <Repli titre="Relevé de santé (SMART) et détails techniques">
+        <Details className="px-4 pb-4" lignes={[
+          { libelle: "Numéro de série", valeur: <Copiable valeur={d.serie} /> }, { libelle: "Identité", valeur: detail.identite },
+          { libelle: "Identifiant WWID", valeur: <Copiable valeur={detail.wwid} /> },
+          { libelle: "Autodiagnostic", valeur: detail.smart }, { libelle: "Temps de fonctionnement", valeur: d.heures },
+          { libelle: "Température", valeur: d.temperature }, { libelle: "Zones remplacées", valeur: d.secteurs === 0 ? "Aucune" : String(d.secteurs) },
+          { libelle: "Secteurs en attente", valeur: detail.secteursEnAttente === 0 ? "Aucun" : String(detail.secteursEnAttente) }, { libelle: "Erreurs de transmission", valeur: detail.erreursCrc === 0 ? "Aucune" : String(detail.erreursCrc) },
+          { libelle: "Branchement", valeur: `${detail.transport}, ${detail.rotatif ? "disque qui tourne" : "mémoire flash"}` }, { libelle: "Microprogramme", valeur: detail.microprogramme },
+        ]} />
+        {detail.partitions.length > 0 && (
+          <ul className="m-0 flex list-none flex-col gap-2 px-4 pb-4 font-mono text-xs text-kumo-default">
+            {detail.partitions.map((p) => <li key={p.nom} className="break-words">{p.nom} · {p.format} · {p.libelle} · {p.uuid}</li>)}
+          </ul>
+        )}
+      </Repli>
     </Carte>
+  );
+}
+
+/** Une zone repliée dans une carte, avec toute la largeur pour cible. */
+function Repli({ titre, children }: { titre: string; children: ReactNode }) {
+  const [ouvert, setOuvert] = useState(false);
+  return (
+    <Collapsible.Root open={ouvert} onOpenChange={setOuvert} className="border-t border-kumo-hairline">
+      <Collapsible.Trigger render={<button type="button" className="flex h-10 w-full cursor-pointer items-center gap-2 px-4 text-left text-sm text-kumo-subtle hover:text-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none focus-visible:ring-inset"><CaretRightIcon size={12} className={cn("transition-transform duration-200", ouvert && "rotate-90")} />{titre}</button>} />
+      <Collapsible.Panel>{children}</Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 
@@ -353,25 +464,71 @@ function CarteDisque({ d }: { d: Disque }) {
 
 function Activites({ a }: { a: Appareil }) {
   const { activites } = useMaquette();
-  return <ListeActivites activites={activites.filter((x) => x.appareil === a.id)} sansAppareil />;
+  return (
+    <div className="flex flex-col gap-5">
+      <ListeActivites activites={activites.filter((x) => x.appareil === a.id)} sansAppareil />
+      {a.etat !== "attendu" && <Demarrages a={a} />}
+    </div>
+  );
+}
+
+/** Ce que l’appareil a fait à ses derniers passages par le réseau. */
+function Demarrages({ a }: { a: Appareil }) {
+  return (
+    <Carte titre="Démarrages par le réseau" corps="p-0">
+      <ul className="m-0 list-none p-0">
+        {demarragesDe(a.id).map((d) => (
+          <li key={d.quand} className="flex flex-col gap-0.5 border-t border-kumo-hairline px-4 py-3 first:border-t-0 sm:flex-row sm:items-baseline sm:gap-4">
+            <span className="w-44 shrink-0 text-sm text-kumo-subtle">{d.quand}</span>
+            <span className="min-w-0 flex-1 text-base text-kumo-default">
+              {d.lancee ?? "L’appareil n’a pas signalé son choix"}
+              {d.lancee !== d.menu && <span className="block text-sm text-kumo-subtle">Menu proposé : {d.menu.toLowerCase()}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <Repli titre="Journal de l’appareil">
+        <ul className="m-0 list-none p-0 pb-2">
+          {journalDe(a.id).map((e) => (
+            <li key={e.quand + e.message} className="flex flex-col gap-0.5 px-4 py-2 text-sm sm:flex-row sm:gap-4">
+              <span className="w-44 shrink-0 text-kumo-subtle">{e.quand}</span>
+              <span className="min-w-0 text-kumo-default">{e.message}</span>
+            </li>
+          ))}
+        </ul>
+      </Repli>
+    </Carte>
+  );
 }
 
 /* ----------------------------------------------------------------------- Réglages */
 
+const DEMARRAGE_LOCAL = {
+  auto: "Activé automatiquement après l’installation.",
+  manuel: "Activé à la main.",
+  desactive: "Désactivé : l’appareil reste dans le menu de PXE Tools.",
+};
+
 function Reglages({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) {
-  const [local, setLocal] = useState(true);
+  const { montrer } = useMaquette();
+  const local = a.demarrageLocal ?? "manuel";
   const [protocole, setProtocole] = useState("http");
   const [etat, setEtat] = useState<string>(a.etat);
   const [avance, setAvance] = useState(false);
   return (
     <div className="mx-auto flex max-w-[792px] flex-col gap-5">
-      <Carte titre="Démarrage sur son disque" commande={<Switch aria-label="Démarrage sur son disque" size="sm" checked={local} onCheckedChange={(v) => { setLocal(v); annoncer("Réglage enregistré", v ? "L’appareil démarre sur son disque quand rien n’est prévu." : "L’appareil restera dans le menu de PXE Tools."); }} />}>
+      <Carte titre="Démarrage sur son disque" commande={<Switch aria-label="Démarrage sur son disque" size="sm" checked={local !== "desactive"} onCheckedChange={(v) => { majAppareil(a.id, { demarrageLocal: v ? "manuel" : "desactive" }); annoncer("Réglage enregistré", v ? "L’appareil démarre sur son disque quand rien n’est prévu." : "L’appareil restera dans le menu de PXE Tools."); }} />}>
         <p className="m-0 text-base text-pretty text-kumo-default">Une fois un système installé, quand l’appareil passe par le réseau et qu’aucune opération n’est prévue, PXE Tools le laisse démarrer normalement.</p>
-        {a.etat !== "installe" && <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">Sans effet pour l’instant : aucun système n’est noté installé sur cet appareil.</p>}
+        <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{DEMARRAGE_LOCAL[local]}{a.etat !== "installe" && " Sans effet pour l’instant\u00a0: aucun système n’est noté installé sur cet appareil."}</p>
       </Carte>
-      <Carte titre="Adresse réservée">
-        <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Elle se réserve au moment d’installer Debian, quand PXE Tools distribue lui-même les adresses du réseau.</p>
+      <Carte titre="Adresse réservée" commande={a.reservation ? <Button size="sm" variant="secondary" disabled={operationEnCours(a) || a.etat === "installation"} onClick={() => { majAppareil(a.id, { reservation: "" }); annoncer("Réservation retirée"); }}>Retirer</Button> : undefined}>
+        {a.reservation ? (
+          <p className="m-0 text-base text-pretty text-kumo-default"><span className="donnee">{a.reservation}</span>, sur le réseau <span className="donnee">192.0.2.0/24</span>. PXE Tools donne toujours cette adresse à l’appareil.</p>
+        ) : (
+          <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Elle se réserve au moment d’installer Debian, quand PXE Tools distribue lui-même les adresses du réseau.</p>
+        )}
       </Carte>
+      {montrer.includes("ansible") && <CarteAnsible />}
       <Collapsible.Root open={avance} onOpenChange={setAvance}>
         <Collapsible.Trigger render={<Button variant="ghost" size="sm"><CaretRightIcon size={12} className={cn("transition-transform duration-200", avance && "rotate-90")} />Réglages avancés</Button>} />
         <Collapsible.Panel>
@@ -383,8 +540,8 @@ function Reglages({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) 
               </Radio.Group>
             </Carte>
             <Carte titre="Corriger l’état affiché" commande={<Button size="sm" variant="secondary" disabled={etat === a.etat} onClick={() => { majAppareil(a.id, { etat: etat as Appareil["etat"] }); annoncer("État corrigé", ETATS[etat as Appareil["etat"]].libelle); }}>Corriger</Button>}>
-              <Select label="État" value={etat} onValueChange={(v) => setEtat(String(v))} className="w-full" items={{ [a.etat]: ETATS[a.etat].libelle, pret: ETATS.pret.libelle, installe: ETATS.installe.libelle }}
-                description="Utile si l’appareil a changé sans passer par PXE Tools. Cela clôture aussi le suivi en cours, sans rien arrêter sur l’appareil." />
+              <Select label="État" value={etat} onValueChange={(v) => setEtat(String(v))} className="w-full" items={{ [a.etat]: ETATS[a.etat].libelle, pret: ETATS.pret.libelle, installe: ETATS.installe.libelle, echec: ETATS.echec.libelle, aInventorier: ETATS.aInventorier.libelle }}
+                description="Utile si l’appareil a changé sans passer par PXE Tools. Cela clôture aussi le suivi en cours, sans rien arrêter sur l’appareil, et ne fait pas quitter le mode récupération." />
             </Carte>
           </div>
         </Collapsible.Panel>
@@ -393,5 +550,24 @@ function Reglages({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) 
         <p className="m-0 text-base text-pretty text-kumo-default">PXE Tools oublie sa fiche et son historique. L’ordinateur n’est pas modifié, et réapparaîtra s’il démarre à nouveau par le réseau.</p>
       </Carte>
     </div>
+  );
+}
+
+/** Affichée seulement quand le module Ansible est activé. */
+function CarteAnsible() {
+  const [automatique, setAutomatique] = useState(false);
+  const lancer = (titre: string) => () => annoncer(titre, "La tâche apparaît dans Activité, sous « Serveur ».", "info");
+  return (
+    <Carte titre="Configuration automatique (Ansible)">
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="secondary" onClick={lancer("Rôle redéployé à la prochaine tâche")}>Redéployer le rôle</Button>
+        <Button size="sm" variant="secondary" onClick={lancer("Exécution en échec relancée")}>Réessayer une exécution en échec</Button>
+        <Button size="sm" variant="ghost" onClick={lancer("Dépôt en cours de synchronisation")}>Synchroniser le dépôt</Button>
+      </div>
+      <div className="mt-4">
+        <Switch label="Redéployer après les changements GitHub qui concernent cet appareil" checked={automatique} onCheckedChange={(v) => { setAutomatique(v); annoncer("Réglage enregistré"); }} />
+      </div>
+      <p className="mt-3 mb-0 text-sm text-kumo-subtle">« Synchroniser le dépôt » agit sur tout le serveur, pas seulement sur cet appareil.</p>
+    </Carte>
   );
 }

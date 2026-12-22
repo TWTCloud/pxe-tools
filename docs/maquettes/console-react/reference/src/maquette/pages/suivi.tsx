@@ -39,7 +39,7 @@ export function Suivi({ appareil: a }: { appareil: Appareil }) {
         titre={<span className="flex items-center gap-3">{image && <LogoFamille id={image.famille} taille={26} />}Installation {de(systeme)}</span>}
         texte={<>Sur <a href={lien(`/appareils/${a.id}`)} className="text-kumo-default underline decoration-kumo-line underline-offset-3 hover:decoration-current">{nomAppareil(a)}</a>, demandée {installation.demandee}.</>}
         actions={
-          installation.phase === "attente" ? <Button variant="secondary" onClick={() => setFenetre("annuler")}>Annuler l’installation…</Button>
+          installation.phase === "attente" ? <Button variant="secondary" onClick={() => setFenetre("annuler")}>{installation.expire ? "Retirer l’affectation…" : "Annuler l’installation…"}</Button>
             : installation.phase === "encours" ? (
               <DropdownMenu>
                 <DropdownMenu.Trigger render={<Button variant="secondary" shape="square" aria-label="Autres actions"><DotsThreeIcon size={18} weight="bold" /></Button>} />
@@ -66,7 +66,7 @@ export function Suivi({ appareil: a }: { appareil: Appareil }) {
                 { libelle: "Système", valeur: systeme },
                 { libelle: "Disque", valeur: disque ? `${disque.taille}, ${disque.type}` : "Inconnu" },
                 { libelle: "Nom", valeur: installation.nom || "À choisir sur l’appareil" },
-                { libelle: "Compte", valeur: installation.compte },
+                { libelle: "Compte", valeur: installation.compte || "À choisir sur l’appareil" },
                 { libelle: "Réseau", valeur: installation.reseau },
               ]}
             />
@@ -111,14 +111,14 @@ function Bloc({ titre, children, actions, ton }: { titre: ReactNode; children: R
 }
 
 function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: string }) {
-  const nom = i.nom || nomAppareil(a);
+  const nom = nomAppareil(a);
   const touche = TOUCHES_MARQUES.find((t) => t.marque === a.marque)?.touche;
 
   if (i.phase === "attente")
     return (
       <Bloc titre={`Démarrez ${nom} pour commencer`}>
         <p className="m-0">Allumez-le, ou redémarrez-le s’il est déjà allumé. L’installation part toute seule dès qu’il passe par le réseau.</p>
-        {i.imageId.startsWith("windows") && <p className="mt-2 mb-0">Le démarrage et la copie doivent tenir dans l’heure : passé ce délai, il faudra la reprogrammer. Programmer un autre Windows annule celle-ci.</p>}
+        {i.imageId.startsWith("windows") && <p className="mt-2 mb-0">{i.expire ? <>Windows lui est réservé jusqu’à <strong className="font-semibold">{i.expire}</strong>.</> : "Le démarrage et la copie doivent tenir dans l’heure."} Passé ce délai, il faudra reprogrammer. Programmer un autre Windows annule celle-ci.</p>}
         <p className="mt-2 mb-0 text-kumo-subtle">
           Il démarre sur son disque ? Redémarrez-le en appuyant plusieurs fois sur {touche ? <><Touche>{touche}</Touche> (appareils {a.marque})</> : "la touche du menu de démarrage"}, puis choisissez « Network Boot ».
         </p>
@@ -134,8 +134,8 @@ function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: 
   if (i.phase === "reussie")
     return (
       <Bloc ton="reussite" titre={<span className="flex items-center gap-2.5"><span className="inline-flex size-6 items-center justify-center rounded-full bg-kumo-success-tint text-kumo-success"><CheckIcon size={14} weight="bold" /></span>{nom} est prêt</span>}
-        actions={<><LinkButton href={lien(`/appareils/${a.id}`)} variant="primary">Voir la fiche</LinkButton><LinkButton href={lien("/installer")} variant="secondary">Installer un autre appareil</LinkButton></>}>
-        <p className="m-0">{systeme} est installé. {i.imageId.startsWith("windows") ? <>Ouvrez une session avec le compte « {i.compte} ».</> : <>Connectez-vous avec le compte « {i.compte} » et le mot de passe {i.modeleId ? "du modèle" : "choisi"}.</>}</p>
+        actions={<><LinkButton href={lien(`/appareils/${a.id}`)} variant="primary">Voir la fiche</LinkButton><LinkButton href={lien("/installer")} variant="secondary">Installer un autre appareil</LinkButton>{!i.imageId.startsWith("windows") && <Button variant="ghost" onClick={() => annoncer("Maquette", "Les journaux d’installation et de configuration seraient téléchargés.", "info")}><DownloadSimpleIcon size={16} />Journaux</Button>}</>}>
+        <p className="m-0">{systeme} est installé. {i.imageId.startsWith("windows") ? (i.compte ? <>Ouvrez une session avec le compte « {i.compte} ».</> : <>Ouvrez une session avec le compte créé sur l’appareil.</>) : <>Connectez-vous avec le compte « {i.compte} » et le mot de passe {i.modeleId ? "du modèle" : "choisi"}.</>}</p>
         {i.imageId.startsWith("debian") && a.ip && (
           <div className="mt-3 max-w-sm">
             <ClipboardText text={`ssh ${i.compte}@${a.ip}`} labels={{ copyAction: "Copier la commande" }} tooltip={{ text: "Copier", copiedText: "Copié" }} />
@@ -184,6 +184,9 @@ function Etapes({ i }: { i: Installation }) {
           const echec = active && i.phase === "echec";
           const encours = active && i.phase === "encours";
           const premiere = i.phase === "attente" && n === 0;
+          const muette = faite && i.muettes?.includes(n);
+          const supposee = faite && i.supposees?.includes(n);
+          const jamais = !faite && !active && (i.phase === "echec" || i.phase === "close");
           return (
             <li key={e.titre} aria-current={active ? "step" : undefined} className="relative flex gap-3.5 pb-4 last:pb-0">
               {n < etapes.length - 1 && <span aria-hidden="true" className={cn("absolute top-6 bottom-0 left-[11px] w-px", faite ? "bg-kumo-success/50" : "bg-kumo-line")} />}
@@ -194,7 +197,7 @@ function Etapes({ i }: { i: Installation }) {
                 <span className={cn("block text-base leading-[23px]", active ? "font-semibold text-kumo-default" : faite ? "text-kumo-default" : "text-kumo-subtle")}>{e.titre}</span>
                 {(active || premiere) && <span className="block text-sm text-pretty text-kumo-subtle">{echec ? "Arrêtée ici. Les étapes suivantes n’ont pas eu lieu." : e.aide}</span>}
               </span>
-              <span className="chiffres shrink-0 text-sm leading-[23px] text-kumo-subtle">{faite ? i.heures[n] : premiere ? "En attente" : encours ? "En cours" : echec ? "Échec" : ""}</span>
+              <span className="chiffres shrink-0 text-right text-sm leading-[23px] text-kumo-subtle">{muette ? "Non signalée" : supposee ? `Supposée à ${i.heures[n]}` : faite ? i.heures[n] : premiere ? "En attente" : encours ? "En cours" : echec ? "Échec" : jamais ? "Non atteinte" : ""}</span>
             </li>
           );
         })}
