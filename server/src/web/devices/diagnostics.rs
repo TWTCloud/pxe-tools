@@ -134,6 +134,38 @@ pub(super) fn writes(data: &[u8]) -> bool {
         .any(|(key, value)| (key == "mode" || key.starts_with("mode:")) && value.ends_with("_rw"))
 }
 
+pub(in crate::web) fn refusal(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+) -> rusqlite::Result<Option<&'static str>> {
+    Ok(if setting(db, "pxe_enabled")? != "on" {
+        Some("Le serveur PXE est désactivé. Activez-le avant de programmer un diagnostic.")
+    } else if device.rescue {
+        Some("L’appareil est en mode récupération. Quittez ce mode avant de programmer un diagnostic.")
+    } else if device_operations::running(&device.status)
+        || device_operations::busy(db, id, false)?
+    {
+        Some("Une opération est déjà programmée ou en cours sur cet appareil. Attendez qu’elle se termine.")
+    } else {
+        None
+    })
+}
+
+// Le test prévu ou en cours : son numéro, si l’agent attendait déjà une consigne, et l’action qui le suit.
+pub(in crate::web) fn active(
+    db: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<(i64, bool, Option<i64>)>> {
+    db.query_row(
+        "SELECT id,in_session,action_id FROM disk_tests WHERE machine_id=?1
+          AND job_status IN ('pending','running') ORDER BY id DESC LIMIT 1",
+        [id],
+        |row| Ok((row.get(0)?, row.get::<_, i64>(1)? == 1, row.get(2)?)),
+    )
+    .optional()
+}
+
 pub(super) fn submit(
     route: &Route,
     path: &Path,
@@ -217,18 +249,7 @@ pub(super) fn submit(
                     "Saisissez DETRUIRE en majuscules pour confirmer l’effacement des disques choisis.",
                 ));
             }
-            let conflict = if setting(&tx, "pxe_enabled")? != "on" {
-                Some("Le serveur PXE est désactivé. Activez-le avant de programmer un diagnostic.")
-            } else if device.rescue {
-                Some("L’appareil est en mode récupération. Quittez ce mode avant de programmer un diagnostic.")
-            } else if device_operations::running(&device.status)
-                || device_operations::busy(&tx, id, false)?
-            {
-                Some("Une opération est déjà programmée ou en cours sur cet appareil. Attendez qu’elle se termine.")
-            } else {
-                None
-            };
-            if let Some(conflict) = conflict {
+            if let Some(conflict) = refusal(&tx, id, &device)? {
                 return refuse(Refusal::conflict("", conflict));
             }
             let mut specs = Vec::new();
@@ -295,21 +316,7 @@ pub(super) fn submit(
             format!("/tasks/{action}")
         }
         Route::Cancel | Route::After => {
-            let test = tx
-                .query_row(
-                    "SELECT id,in_session,action_id FROM disk_tests WHERE machine_id=?1
-                      AND job_status IN ('pending','running') ORDER BY id DESC LIMIT 1",
-                    [id],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)? == 1,
-                            row.get::<_, Option<i64>>(2)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            if let Some((test, in_session, action)) = test {
+            if let Some((test, in_session, action)) = active(&tx, id)? {
                 if matches!(route, Route::After) {
                     if !matches!(after, "wait" | "reboot" | "poweroff")
                         || after == "wait" && !in_session

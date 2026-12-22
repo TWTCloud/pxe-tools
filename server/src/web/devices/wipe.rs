@@ -177,6 +177,23 @@ fn invalid(
     }
 }
 
+pub(in crate::web) fn refusal(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+) -> rusqlite::Result<Option<&'static str>> {
+    Ok(if setting(db, "pxe_enabled")? != "on" {
+        Some("Le serveur PXE est désactivé. Activez-le avant de programmer un effacement.")
+    } else if device.rescue {
+        Some("L’appareil est en mode secours. Quittez ce mode avant de programmer un effacement.")
+    } else if device_operations::running(&device.status) || device_operations::busy(db, id, false)?
+    {
+        Some("Une opération est déjà en cours pour cet appareil. Attendez qu’elle se termine.")
+    } else {
+        None
+    })
+}
+
 pub(super) fn submit(path: &Path, id: i64, data: &[u8], username: &str) -> Result<Reply, ErrorBox> {
     let request = parse(data);
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -206,17 +223,7 @@ pub(super) fn submit(path: &Path, id: i64, data: &[u8], username: &str) -> Resul
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(missing());
     };
-    let conflict = if setting(&tx, "pxe_enabled")? != "on" {
-        Some("Le serveur PXE est désactivé. Activez-le avant de programmer un effacement.")
-    } else if device.rescue {
-        Some("L’appareil est en mode secours. Quittez ce mode avant de programmer un effacement.")
-    } else if device_operations::running(&device.status) || device_operations::busy(&tx, id, false)?
-    {
-        Some("Une opération est déjà en cours pour cet appareil. Attendez qu’elle se termine.")
-    } else {
-        None
-    };
-    if let Some(conflict) = conflict {
+    if let Some(conflict) = refusal(&tx, id, &device)? {
         return render(
             &device,
             id,

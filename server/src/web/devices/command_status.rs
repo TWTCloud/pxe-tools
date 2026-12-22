@@ -7,14 +7,55 @@ use std::fmt::Write;
 
 const RECENT: &str = "-15 minutes";
 
-// Tells what became of the last restart or shutdown requested for the device.
-pub(super) fn banner(
+#[derive(Clone, Copy)]
+pub(in crate::web) enum Kind {
+    Reboot,
+    Shutdown,
+    Rediscover,
+    Rescue,
+}
+
+impl Kind {
+    fn of(shutdown: bool, device: &Device) -> Self {
+        match (shutdown, device.status.as_str()) {
+            (true, _) => Self::Shutdown,
+            _ if device.rescue => Self::Rescue,
+            (_, "inventorying") => Self::Rediscover,
+            _ => Self::Reboot,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Shutdown => "arrêt",
+            Self::Rescue => "redémarrage en mode récupération",
+            Self::Rediscover => "redémarrage pour refaire l’inventaire",
+            Self::Reboot => "redémarrage",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::web) enum Phase {
+    Queued,
+    Sending,
+    WaitingDevice,
+    Sent,
+    Failed,
+}
+
+pub(in crate::web) struct Command {
+    pub(in crate::web) kind: Kind,
+    pub(in crate::web) phase: Phase,
+    pub(in crate::web) job: Option<i64>,
+}
+
+// Ce qu’est devenue la dernière demande de redémarrage ou d’arrêt.
+pub(in crate::web) fn last(
     db: &Connection,
     id: i64,
     device: &Device,
-    job_link: bool,
-    html: &mut String,
-) -> Result<(), ErrorBox> {
+) -> rusqlite::Result<Option<Command>> {
     let job: Option<(i64, bool, String)> = db
         .query_row(
             "SELECT id,job_type='machine:shutdown:'||?1,status FROM init_jobs
@@ -36,55 +77,67 @@ pub(super) fn banner(
         Some("reboot") => Some(false),
         _ => None,
     };
-    let name = |shutdown| match (shutdown, device.status.as_str()) {
-        (true, _) => "arrêt",
-        _ if device.rescue => "redémarrage en mode récupération",
-        (_, "inventorying") => "redémarrage pour refaire l’inventaire",
-        _ => "redémarrage",
-    };
-    let sentence = |shutdown, end: &str| {
-        let name = name(shutdown);
-        let (first, rest) = name.split_at(1);
-        format!("{}{rest} {end}.", first.to_uppercase())
-    };
-    let (title, detail, job, failed) = match (job, waiting) {
-        (Some((job, shutdown, status)), _) if status == "pending" => (
-            sentence(shutdown, "demandé"),
-            "La commande attend le service de traitement.",
-            Some(job),
-            false,
-        ),
-        (Some((job, shutdown, status)), _) if status == "running" => (
-            sentence(shutdown, "en cours d’envoi"),
-            "Le serveur contacte l’appareil.",
-            Some(job),
-            false,
-        ),
+    let (shutdown, phase, job) = match (job, waiting) {
+        (Some((job, shutdown, status)), _) if status == "pending" => {
+            (shutdown, Phase::Queued, Some(job))
+        }
+        (Some((job, shutdown, status)), _) if status == "running" => {
+            (shutdown, Phase::Sending, Some(job))
+        }
         (Some((job, shutdown, status)), waiting)
             if status == "failed" && waiting.is_none_or(|next| next == shutdown) =>
         {
-            (
-                format!("Échec de la commande : {}.", name(shutdown)),
-                "Elle n’a pas pu être transmise à l’appareil.",
-                Some(job),
-                true,
-            )
+            (shutdown, Phase::Failed, Some(job))
         }
-        (_, Some(shutdown)) => (
-            sentence(shutdown, "demandé"),
-            "L’appareil recevra l’instruction à son prochain contact.",
-            None,
-            false,
-        ),
-        (Some((job, shutdown, _)), None) => (
-            format!("Commande envoyée : {}.", name(shutdown)),
-            "La console ne reçoit pas de confirmation de l’appareil.",
-            Some(job),
-            false,
-        ),
-        (None, None) => return Ok(()),
+        (_, Some(shutdown)) => (shutdown, Phase::WaitingDevice, None),
+        (Some((job, shutdown, _)), None) => (shutdown, Phase::Sent, Some(job)),
+        (None, None) => return Ok(None),
     };
-    let class = if failed {
+    Ok(Some(Command {
+        kind: Kind::of(shutdown, device),
+        phase,
+        job,
+    }))
+}
+
+pub(super) fn banner(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+    job_link: bool,
+    html: &mut String,
+) -> Result<(), ErrorBox> {
+    let Some(Command { kind, phase, job }) = last(db, id, device)? else {
+        return Ok(());
+    };
+    let name = kind.name();
+    let sentence = |end: &str| {
+        let (first, rest) = name.split_at(1);
+        format!("{}{rest} {end}.", first.to_uppercase())
+    };
+    let (title, detail) = match phase {
+        Phase::Queued => (
+            sentence("demandé"),
+            "La commande attend le service de traitement.",
+        ),
+        Phase::Sending => (
+            sentence("en cours d’envoi"),
+            "Le serveur contacte l’appareil.",
+        ),
+        Phase::Failed => (
+            format!("Échec de la commande : {name}."),
+            "Elle n’a pas pu être transmise à l’appareil.",
+        ),
+        Phase::WaitingDevice => (
+            sentence("demandé"),
+            "L’appareil recevra l’instruction à son prochain contact.",
+        ),
+        Phase::Sent => (
+            format!("Commande envoyée : {name}."),
+            "La console ne reçoit pas de confirmation de l’appareil.",
+        ),
+    };
+    let class = if matches!(phase, Phase::Failed) {
         "command-status command-status--error"
     } else {
         "command-status"
