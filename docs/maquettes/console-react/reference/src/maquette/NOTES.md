@@ -49,6 +49,9 @@ Absents du moteur, donc non dessinés, mais utiles :
 ## Ce que la maquette ne montre pas
 
 - Aucun appareil d’exemple n’est « À inventorier ».
+- Suppression par lot : le compte rendu du moteur ajoute « N déjà absent(s) » au même message.
+- Stockage, RAID, LVM, VLAN, agrégation : l’assistant prend un modèle sur mesure et montre ce qu’il fera. La recette
+  se règle dans les modèles (partie « Systèmes, catalogue et modèles » de `PARITE.md`), pas encore dessinée ici.
 - Windows : le refus d’une nouvelle installation tant qu’un playbook Ansible attend un Windows Server.
 - Images : le refus de supprimer le dernier Debian de secours quand Alpine n’est pas prêt.
 
