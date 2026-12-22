@@ -3,13 +3,13 @@ import { ArrowClockwiseIcon, CaretRightIcon, CheckIcon, DotsThreeIcon, DownloadS
 import { useState, type ReactNode } from "react";
 import { TOUCHES_MARQUES } from "../aide.tsx";
 import { Carte, Confirmation, Details, EnTete, LogoFamille, Page, Touche } from "../composants.tsx";
-import { ETAPES, type Appareil, type Installation } from "../donnees.ts";
+import { etapeEffacement, etapesDe, type Appareil, type Installation } from "../donnees.ts";
 import { de, annoncer, annulerInstallation, cloturer, demarrerSimulation, echouer, nomAppareil, nomImage, refaireInventaire, trancher, trouverImage, useMaquette } from "../magasin.ts";
 import { aller, lien } from "../route.ts";
 
 export function ConfirmerAnnulation({ ouvert, fermer, surAction }: { ouvert: boolean; fermer: () => void; surAction: () => void }) {
   return (
-    <Confirmation ouvert={ouvert} fermer={fermer} titre="Annuler cette installation ?" texte="Elle n’a pas commencé. L’appareil gardera son disque tel quel et démarrera normalement." action="Annuler l’installation" retour="La garder" danger surAction={surAction} />
+    <Confirmation ouvert={ouvert} fermer={fermer} titre="Annuler cette installation ?" texte="Elle n’a pas commencé. Le disque reste tel quel, et l’appareil retrouve son état précédent." action="Annuler l’installation" retour="La garder" danger surAction={surAction} />
   );
 }
 
@@ -21,7 +21,7 @@ export function Suivi({ appareil: a }: { appareil: Appareil }) {
   if (!installation)
     return (
       <Page>
-        <EnTete titre="Aucune installation à suivre" texte={a.etat === "inventaire" ? "PXE Tools relit le matériel de l’appareil. Il sera prêt à installer dans une à deux minutes." : `Aucune installation n’est prévue sur ${nomAppareil(a)}.`}
+        <EnTete titre="Aucune installation à suivre" texte={a.etat === "inventaire" ? "PXE Tools relit le matériel de l’appareil. Il sera prêt à installer après son redémarrage et une à deux minutes de lecture." : `Aucune installation n’est prévue sur ${nomAppareil(a)}.`}
           actions={<>
             <LinkButton href={lien(`/appareils/${a.id}`)} variant="secondary">Voir la fiche</LinkButton>
             {a.etat === "pret" && <LinkButton href={lien(`/appareils/${a.id}/installer`)} variant="primary">Installer un système</LinkButton>}
@@ -118,6 +118,7 @@ function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: 
     return (
       <Bloc titre={`Démarrez ${nom} pour commencer`}>
         <p className="m-0">Allumez-le, ou redémarrez-le s’il est déjà allumé. L’installation part toute seule dès qu’il passe par le réseau.</p>
+        {i.imageId.startsWith("windows") && <p className="mt-2 mb-0">Le démarrage et la copie doivent tenir dans l’heure : passé ce délai, il faudra la reprogrammer. Programmer un autre Windows annule celle-ci.</p>}
         <p className="mt-2 mb-0 text-kumo-subtle">
           Il démarre sur son disque ? Redémarrez-le en appuyant plusieurs fois sur {touche ? <><Touche>{touche}</Touche> (appareils {a.marque})</> : "la touche du menu de démarrage"}, puis choisissez « Network Boot ».
         </p>
@@ -125,7 +126,7 @@ function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: 
     );
   if (i.phase === "encours")
     return (
-      <Bloc titre={`Étape ${i.etape + 1} sur ${ETAPES.length} : ${ETAPES[i.etape]?.titre.toLowerCase()}`}>
+      <Bloc titre={`Étape ${i.etape + 1} sur ${etapesDe(i.imageId).length} : ${etapesDe(i.imageId)[i.etape]?.titre.toLowerCase()}`}>
         <p className="m-0">Laissez l’appareil allumé et branché. Vous pouvez quitter cette page : l’installation continue.</p>
         <p className="mt-1 mb-0 text-sm text-kumo-subtle">Dernier signal reçu {i.dernierSignal}. Cette page s’actualise seule.</p>
       </Bloc>
@@ -144,11 +145,11 @@ function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: 
       </Bloc>
     );
   if (i.phase === "echec") {
-    const efface = i.etape >= 3;
+    const efface = i.etape >= etapeEffacement(i.imageId);
     return (
       <Bloc ton="echec" titre={<span className="flex items-center gap-2.5"><XCircleIcon size={24} weight="fill" className="shrink-0 text-kumo-danger" />{i.signalement?.message ?? "L’installation s’est arrêtée."}</span>}
         actions={<>
-          <Button variant="primary" onClick={() => { refaireInventaire(a.id); aller(`/appareils/${a.id}`); annoncer("Inventaire demandé", "L’appareil sera prêt à réinstaller dans une à deux minutes.", "info"); }}><ArrowClockwiseIcon size={16} />Refaire l’inventaire</Button>
+          <Button variant="primary" onClick={() => { refaireInventaire(a.id); aller(`/appareils/${a.id}`); annoncer("Inventaire demandé", "Si l’appareil ne redémarre pas, faites-le à la main.", "info"); }}><ArrowClockwiseIcon size={16} />Refaire l’inventaire</Button>
           <Button variant="secondary" onClick={() => annoncer("Maquette", "Le journal serait téléchargé.", "info")}><DownloadSimpleIcon size={16} />Télécharger le journal</Button>
         </>}>
         <p className="m-0">{i.signalement?.explication}</p>
@@ -156,7 +157,7 @@ function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: 
         <h3 className="mt-4 mb-1.5 text-base font-semibold">Que faire ?</h3>
         <ol className="m-0 flex list-decimal flex-col gap-1 pl-5">
           <li>Vérifiez que l’appareil est branché et que votre connexion Internet fonctionne.</li>
-          <li>Refaites l’inventaire : l’appareil redémarre, comptez deux minutes.</li>
+          <li>Refaites l’inventaire. Si l’appareil ne redémarre pas seul, redémarrez-le à la main.</li>
           <li>Relancez l’installation depuis sa fiche.</li>
         </ol>
       </Bloc>
@@ -173,10 +174,11 @@ function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: 
 
 function Etapes({ i }: { i: Installation }) {
   const [journal, setJournal] = useState(false);
+  const etapes = etapesDe(i.imageId);
   return (
     <>
       <ol aria-label="Étapes de l’installation" className="m-0 list-none px-5 py-5 sm:px-6">
-        {ETAPES.map((e, n) => {
+        {etapes.map((e, n) => {
           const faite = n < i.etape || (i.phase === "reussie" && n <= i.etape);
           const active = n === i.etape && !faite;
           const echec = active && i.phase === "echec";
@@ -184,7 +186,7 @@ function Etapes({ i }: { i: Installation }) {
           const premiere = i.phase === "attente" && n === 0;
           return (
             <li key={e.titre} aria-current={active ? "step" : undefined} className="relative flex gap-3.5 pb-4 last:pb-0">
-              {n < ETAPES.length - 1 && <span aria-hidden="true" className={cn("absolute top-6 bottom-0 left-[11px] w-px", faite ? "bg-kumo-success/50" : "bg-kumo-line")} />}
+              {n < etapes.length - 1 && <span aria-hidden="true" className={cn("absolute top-6 bottom-0 left-[11px] w-px", faite ? "bg-kumo-success/50" : "bg-kumo-line")} />}
               <span className={cn("relative inline-flex size-[23px] shrink-0 items-center justify-center rounded-full", faite && "bg-kumo-success-tint text-kumo-success", echec && "bg-kumo-danger text-white", encours && "bg-kumo-base text-kumo-default ring ring-kumo-line", !faite && !active && "bg-kumo-base ring ring-kumo-line")}>
                 {faite ? <CheckIcon size={12} weight="bold" aria-label="Terminée" /> : echec ? <XIcon size={12} weight="bold" aria-label="En échec" /> : encours ? <Loader size={13} aria-label="En cours" /> : <span className={cn("size-1.5 rounded-full", premiere ? "bg-kumo-warning" : "bg-kumo-fill")} />}
               </span>
@@ -203,7 +205,7 @@ function Etapes({ i }: { i: Installation }) {
           <Collapsible.Panel>
             <ul className="m-0 flex list-none flex-col gap-1.5 overflow-x-auto bg-kumo-elevated px-5 py-4 font-mono text-xs text-kumo-default sm:px-6">
               {i.heures.map((h, n) => (
-                <li key={n} className="flex gap-4 whitespace-nowrap"><span className="text-kumo-subtle">{h}</span>{ETAPES[n]?.titre} : terminé</li>
+                <li key={n} className="flex gap-4 whitespace-nowrap"><span className="text-kumo-subtle">{h}</span>{etapes[n]?.titre} : terminé</li>
               ))}
               {i.phase === "echec" && <li className="flex gap-4 whitespace-nowrap text-kumo-danger"><span>{i.dernierSignal}</span>{i.signalement?.message}</li>}
             </ul>

@@ -150,67 +150,107 @@ nouvelle console.
 
 ## 5. Là où la maquette promet plus que le moteur
 
-À corriger dans la maquette (tâche M1) avant d'écrire les écrans. Sauf mention contraire, **le texte s'adapte
-au moteur**.
+Traités par la tâche M1 le 22 décembre 2026. Sauf mention contraire, **le texte s'adapte au moteur**.
+« → M2 » : renvoyé, en tout ou partie, au dessin des écrans manquants.
 
 ### Appareils et actions
 
-1. Redémarrer, refaire l'inventaire, récupération, test : rien ne garantit que l'appareil redémarre (SSH, puis
+1. [x] Redémarrer, refaire l'inventaire, récupération, test : rien ne garantit que l'appareil redémarre (SSH, puis
    réveil réseau, qui ne redémarre pas une machine allumée).
-2. Un effacement redémarre la machine dès qu'il le peut et **n'a pas d'annulation** ; l'inventaire demandé non
+    - Fait. Fiche, fenêtres et suivi : « s’il ne redémarre pas, faites-le à la main ».
+2. [x] Un effacement redémarre la machine dès qu'il le peut et **n'a pas d'annulation** ; l'inventaire demandé non
    plus.
-3. L'effacement vise plusieurs disques, avec un mode par disque et une action finale.
-4. Sept tests de disque, dont trois écrivent (`DETRUIRE`) : ces trois-là vont dans « Effacer un disque ».
-5. Les actions sont aussi refusées pendant un effacement ou un test.
-6. La suppression reste permise pendant une opération : la fenêtre doit le dire.
-7. « Jamais démarré » : l'état `unknown` a en réalité déjà été vu sur le réseau ; il manque un état
+    - Fait. La fenêtre d’effacement et celle d’inventaire le disent.
+3. [x] L'effacement vise plusieurs disques, avec un mode par disque et une action finale.
+    - Fait. Fenêtre « Effacer des disques » : cases par disque, mode par disque, action finale.
+4. [x] Sept tests de disque, dont trois écrivent (`DETRUIRE`) : ces trois-là vont dans « Effacer un disque ».
+    - Fait. « Tester les disques » garde les quatre lectures ; les trois écritures sont dans « Effacer des disques ».
+      Action finale automatique, redémarrage ou arrêt.
+5. [x] Les actions sont aussi refusées pendant un effacement ou un test.
+    - Fait. Menus et boutons grisés pendant une installation, un inventaire, un effacement ou un test.
+6. [x] La suppression reste permise pendant une opération : la fenêtre doit le dire.
+    - Fait. La fenêtre de suppression le dit quand une opération est prévue ou en cours.
+7. [x] « Jamais démarré » : l'état `unknown` a en réalité déjà été vu sur le réseau ; il manque un état
    « effacement en cours ».
-8. « Dernier démarrage par le réseau » : à lire dans les sessions de démarrage, pas dans `last_seen_at`.
-9. Contenu lisible des disques, disque « système », santé « à surveiller » : à déduire des partitions et des
+    - Fait. États « À inventorier » et « Effacement en cours ». Aucun appareil d’exemple n’est « À inventorier ».
+8. [x] « Dernier démarrage par le réseau » : à lire dans les sessions de démarrage, pas dans `last_seen_at`.
+    - Fait. Libellé conservé ; la lecture des sessions de démarrage revient à l’API.
+9. [x] Contenu lisible des disques, disque « système », santé « à surveiller » : à déduire des partitions et des
    compteurs SMART, pas fournis tels quels.
-10. « Démarrage sur son disque » est sans effet sur un appareil prêt, en échec ou pas encore inventorié.
-11. « Redémarrez le serveur PXE Tools » quand le traitement est arrêté : le service est `pxe-tools-worker`.
+    - Fait. Onglet Disques : « estimés d’après le relevé SMART et les partitions ».
+10. [x] « Démarrage sur son disque » est sans effet sur un appareil prêt, en échec ou pas encore inventorié.
+    - Fait. Mention « Sans effet pour l’instant » sur la fiche.
+11. [x] « Redémarrez le serveur PXE Tools » quand le traitement est arrêté : le service est `pxe-tools-worker`.
+    - Fait. Accueil et réglages nomment `pxe-tools-worker`.
 
 ### Installation
 
-12. Debian : image **et** modèle, tous deux requis ; le compte vient du modèle.
-13. Adresse fixe : Debian seulement, avec préfixe (pas masque) et champ DNS ; la réservation DHCP manque.
-14. Autres Linux et Proxmox : UEFI, DHCP seul, numéro de série du disque obligatoire, mot de passe confirmé ;
+12. [x] Debian : image **et** modèle, tous deux requis ; le compte vient du modèle.
+    - Fait. L’assistant exige un modèle Debian et reprend son compte.
+13. [x] Adresse fixe : Debian seulement, avec préfixe (pas masque) et champ DNS ; la réservation DHCP manque.
+    - Fait. Préfixe et DNS. La réservation DHCP est montrée grisée : la maquette ne relie pas l’assistant aux réglages réseau.
+14. [x] Autres Linux et Proxmox : UEFI, DHCP seul, numéro de série du disque obligatoire, mot de passe confirmé ;
     Proxmox demande un nom complet (FQDN) et une adresse électronique.
-15. Windows : langue, clé de produit Server, mot de passe de 8 à 127 caractères, nom de 15 caractères au plus ;
+    - Fait. Confirmation du mot de passe, disque sans numéro de série refusé, adresse automatique seulement. Avec un
+      modèle, le compte, le mot de passe et l’adresse e-mail viennent du modèle.
+15. [x] Windows : langue, clé de produit Server, mot de passe de 8 à 127 caractères, nom de 15 caractères au plus ;
     **une seule affectation à la fois sur tout le serveur**, qui expire au bout d'une heure, sans suivi.
-16. Installation groupée : le redémarrage est **décoché** par défaut ; plusieurs disques sont admis avec un
+    - Fait. Les dix langues du moteur, règles du mot de passe (complexité pour Server) et du nom, délai d’une heure.
+      Un nouveau Windows remplace celui qui était prévu, avec un avertissement. → M2 : clé de produit d’une ISO Server
+      qui n’est pas d’évaluation (le catalogue n’a que des évaluations, qui la refusent).
+16. [x] Installation groupée : le redémarrage est **décoché** par défaut ; plusieurs disques sont admis avec un
     partitionnement personnalisé ; une vérification préalable existe.
-17. Après un échec, seul un nouvel inventaire (ou une correction d'état) débloque l'appareil.
-18. Annuler rend l'état précédent, pas toujours « Prêt à installer ».
+    - Fait. Redémarrage décoché, choisi avant la vérification préalable ; texte du refus à plusieurs disques corrigé.
+17. [x] Après un échec, seul un nouvel inventaire (ou une correction d'état) débloque l'appareil.
+    - Fait. Fiche et assistant ne proposent que le nouvel inventaire ou la correction d’état.
+18. [x] Annuler rend l'état précédent, pas toujours « Prêt à installer ».
+    - Fait. Texte de la fenêtre d’annulation ; état, nom, système et modèle restaurés.
 
 ### Systèmes et modèles
 
-19. Pas de taille avant téléchargement (sauf Red Hat), pas de total occupé, pas d'octets pour les
+19. [x] Pas de taille avant téléchargement (sauf Red Hat), pas de total occupé, pas d'octets pour les
     distributions, pas d'annulation d'un téléchargement.
-20. Versions majeures seulement pour Alma, Rocky, Fedora et CentOS ; Windows proposé : Server d'évaluation
+    - Fait. Tailles seulement pour Red Hat et les images présentes ; bloc « Place occupée » retiré.
+20. [x] Versions majeures seulement pour Alma, Rocky, Fedora et CentOS ; Windows proposé : Server d'évaluation
     2025 et 2022. arm64 existe.
-21. L'actualisation automatique est désactivée par défaut, et une actualisation **peut retélécharger** une image
+    - Fait. Versions majeures, Windows Server 2025 et 2022, choix Intel / AMD ou ARM (Proxmox compris, Windows exclu).
+21. [x] L'actualisation automatique est désactivée par défaut, et une actualisation **peut retélécharger** une image
     Debian modifiée.
-22. Proxmox exige le service PXE actif.
-23. Images : états « en attente », « suppression en cours », « fichiers manquants » ; la suppression est
+    - Fait. Actualisation coupée par défaut, avec l’avertissement Debian.
+22. [x] Proxmox exige le service PXE actif.
+    - Fait. Mention sous Proxmox VE dans le catalogue.
+23. [x] Images : états « en attente », « suppression en cours », « fichiers manquants » ; la suppression est
     asynchrone et aussi refusée pour un modèle, un transfert, le secours ou une opération.
-24. ISO locale : un nom de fichier dans le dossier d'import (`/srv/http/media/inbox`), pas un chemin ;
+    - Fait. Nouveaux états, suppression différée et motifs de refus (modèle, transfert, installation, opération ou
+      récupération pour Debian).
+24. [x] ISO locale : un nom de fichier dans le dossier d'import (`/srv/http/media/inbox`), pas un chemin ;
     empreinte obligatoire pour Windows. Red Hat ne s'envoie pas depuis le navigateur.
-25. Un modèle Windows n'a ni compte ni mot de passe. Les neuf familles ont des modèles, facultatifs hors Debian
+    - Fait. Nom de fichier et dossier d’import, empreinte obligatoire pour Windows, plus d’envoi Red Hat ni
+      d’empreinte à saisir pour son DVD.
+25. [x] Un modèle Windows n'a ni compte ni mot de passe. Les neuf familles ont des modèles, facultatifs hors Debian
     et Windows. Le dépôt Git des modèles est global, pas choisi à l'import.
+    - Fait. Modèles Windows et Windows Server sans compte, neuf familles, « Synchroniser depuis Git » global.
 
 ### Réglages et comptes
 
-26. Réseau : passerelle, DNS et confirmation pour le rôle serveur DHCP ; sous-réseau PXE et annonce proxy sont
+26. [x] Réseau : passerelle, DNS et confirmation pour le rôle serveur DHCP ; sous-réseau PXE et annonce proxy sont
     deux champs ; l'application n'est pas immédiate et redémarre la console.
-27. « DNS » de la découverte : il ne fait que préremplir les adresses fixes.
-28. Mises à jour : installation de PXE Tools à dessiner ; pas d'installation des paquets système ; redémarrage
+    - Fait. Champs ajoutés, confirmation, redémarrage de la console annoncé.
+27. [x] « DNS » de la découverte : il ne fait que préremplir les adresses fixes.
+    - Fait. Champ renommé « DNS proposé pour les adresses fixes ».
+28. [x] Mises à jour : installation de PXE Tools à dessiner ; pas d'installation des paquets système ; redémarrage
     seulement s'il est requis et qu'aucune opération PXE n'est en cours.
-29. Aucune sonde « réponse aux appareils » (TFTP, dnsmasq).
-30. Certificat et clé séparés, ACME complet ; le changement de port est un essai à confirmer.
-31. Pas de suppression de compte (désactivation) ; 18 droits, pas 7 ; droits de jeton limités à ceux de l'API.
-32. Le journal des accès n'enregistre ni connexions ni échecs ; les jetons n'ont pas de « dernière
+    - Fait. Plus de bouton pour les paquets ni de redémarrage permanent. → M2 : installation de PXE Tools et redémarrage quand il est requis.
+29. [x] Aucune sonde « réponse aux appareils » (TFTP, dnsmasq).
+    - Fait. Lignes retirées des services, annonce proxy DHCP comprise.
+30. [x] Certificat et clé séparés, ACME complet ; le changement de port est un essai à confirmer.
+    - Fait. Deux champs PEM, ACME complet, essai du port à confirmer.
+31. [x] Pas de suppression de compte (désactivation) ; 18 droits, pas 7 ; droits de jeton limités à ceux de l'API.
+    - Fait. Désactivation et droits de jeton de l’API. → M2 : les 18 droits, groupés par lots.
+32. [x] Le journal des accès n'enregistre ni connexions ni échecs ; les jetons n'ont pas de « dernière
     utilisation ».
-33. Le délai de déconnexion va de 1 à 480 minutes (480 par défaut).
-34. Menu, recherche et boutons doivent suivre les droits du compte.
+    - Fait. Journal des changements seulement ; plus de « dernière utilisation ».
+33. [x] Le délai de déconnexion va de 1 à 480 minutes (480 par défaut).
+    - Fait. Saisie de 1 à 480 minutes, 480 par défaut.
+34. [x] Menu, recherche et boutons doivent suivre les droits du compte.
+    - → M2 : avec les lots de droits (écart 31).

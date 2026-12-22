@@ -3,12 +3,12 @@ import {
   ArrowClockwiseIcon, CaretDownIcon, CaretRightIcon, ClockIcon, DownloadSimpleIcon, EraserIcon, HeartbeatIcon, LifebuoyIcon, PowerIcon, StopIcon, TrashIcon, WarningIcon,
   WarningOctagonIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BadgeEtat, BadgeIssue, Carte, Copiable, Details, ETATS, Page, iconeAppareil } from "../composants.tsx";
-import { ETAPES, type Appareil, type Disque } from "../donnees.ts";
-import { de, annoncer, annulerInstallation, demander, majAppareil, nomAppareil, nomImage, trouverImage, useMaquette } from "../magasin.ts";
+import { etapesDe, type Appareil, type Disque } from "../donnees.ts";
+import { de, annoncer, annulerInstallation, annulerTest, demander, majAppareil, nomAppareil, nomImage, trouverImage, useMaquette } from "../magasin.ts";
 import { aller, lien, useRoute } from "../route.ts";
-import { FenetreAction, type DemandeAction, type NomAction } from "./actions.tsx";
+import { FenetreAction, actionsRefusees, type DemandeAction, type NomAction } from "./actions.tsx";
 import { aUnSuivi, estInstallable } from "./appareils.tsx";
 import { ListeActivites } from "./activite.tsx";
 import { Schema } from "./schema.tsx";
@@ -27,30 +27,39 @@ export function Fiche({ appareil: a }: { appareil: Appareil }) {
   const onglet = segments[2] ?? "";
   const [action, setAction] = useState<DemandeAction | null>(null);
   const agir = (nom: NomAction) => setAction({ nom, appareils: [a] });
-  const { demandes } = useMaquette();
-  const occupe = ["installation", "inventaire", "attendu", "inconnu"].includes(a.etat);
+  const refus = actionsRefusees(a);
+  const onglets = useRef<HTMLDivElement>(null);
+  // Kumo ne fait défiler ses onglets qu’au clic : sur petit écran, l’onglet de la page ouverte resterait sous la flèche.
+  // La position de défilement appartient au DOM, et la liste n’est défilable qu’une fois mesurée par Kumo.
+  useEffect(() => {
+    const liste = onglets.current?.querySelector("[role=tablist]");
+    if (!liste) return;
+    const observateur = new ResizeObserver(() => liste.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    observateur.observe(liste);
+    return () => observateur.disconnect();
+  }, [onglet]);
 
   return (
     <>
       <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-kumo-hairline bg-kumo-canvas px-4 py-2.5 md:px-8">
-        <div className="-m-1 min-w-0 max-w-full overflow-x-auto p-1 [scrollbar-width:none]" data-debord>
+        <div ref={onglets} className="-m-1 min-w-0 max-w-full overflow-x-auto p-1 [scrollbar-width:none]" data-debord>
           <Tabs tabs={ONGLETS} value={onglet} onValueChange={(v) => aller(`/appareils/${a.id}${v ? `/${v}` : ""}`)} />
         </div>
         <div className="ml-auto flex gap-2 whitespace-nowrap max-sm:w-full max-sm:[&>*]:grow max-sm:[&>*]:justify-center">
           <DropdownMenu>
-            <DropdownMenu.Trigger render={<Button variant="secondary" disabled={occupe}><PowerIcon size={16} />Actions<CaretDownIcon size={12} className="text-kumo-subtle" /></Button>} />
+            <DropdownMenu.Trigger render={<Button variant="secondary" disabled={refus.alimentation}><PowerIcon size={16} />Actions<CaretDownIcon size={12} className="text-kumo-subtle" /></Button>} />
             <DropdownMenu.Content className="min-w-72">
               <DropdownMenu.Item icon={ArrowClockwiseIcon} onClick={() => agir("redemarrer")}>Redémarrer…</DropdownMenu.Item>
               <DropdownMenu.Item icon={StopIcon} onClick={() => agir("arreter")}>Arrêter…</DropdownMenu.Item>
-              <DropdownMenu.Item icon={ArrowClockwiseIcon} onClick={() => agir("inventaire")}>Refaire l’inventaire…</DropdownMenu.Item>
-              {demandes[a.id]?.libelle === "Mode récupération" ? (
+              <DropdownMenu.Item icon={ArrowClockwiseIcon} disabled={refus.autres} onClick={() => agir("inventaire")}>Refaire l’inventaire…</DropdownMenu.Item>
+              {a.secours ? (
                 <DropdownMenu.Item icon={LifebuoyIcon} onClick={() => agir("quitter-secours")}>Quitter le mode récupération…</DropdownMenu.Item>
               ) : (
-                <DropdownMenu.Item icon={LifebuoyIcon} onClick={() => agir("secours")}>Démarrer en mode récupération…</DropdownMenu.Item>
+                <DropdownMenu.Item icon={LifebuoyIcon} disabled={refus.autres} onClick={() => agir("secours")}>Démarrer en mode récupération…</DropdownMenu.Item>
               )}
               <DropdownMenu.Separator />
-              <DropdownMenu.Item icon={HeartbeatIcon} onClick={() => agir("tester")}>Tester les disques…</DropdownMenu.Item>
-              <DropdownMenu.Item icon={EraserIcon} variant="danger" onClick={() => agir("effacer")}>Effacer un disque…</DropdownMenu.Item>
+              <DropdownMenu.Item icon={HeartbeatIcon} disabled={refus.autres} onClick={() => agir("tester")}>Tester les disques…</DropdownMenu.Item>
+              <DropdownMenu.Item icon={EraserIcon} variant="danger" disabled={refus.autres} onClick={() => agir("effacer")}>Effacer des disques…</DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu>
           {aUnSuivi(a) ? (
@@ -88,6 +97,7 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
   const image = trouverImage(installation?.imageId);
   const demande = demandes[a.id];
   const suivi = lien(`/appareils/${a.id}/suivi`);
+  const etapes = etapesDe(installation?.imageId);
 
   let banniere = null;
   if (a.etat === "echec")
@@ -110,22 +120,29 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
     );
   else if (a.etat === "installation")
     banniere = (
-      <Banner className={EMPILEE} icon={<DownloadSimpleIcon size={18} />} title={`${image ? nomImage(image) : "Le système"} s’installe : étape ${(installation?.etape ?? 0) + 1} sur ${ETAPES.length}`}
-        description={ETAPES[installation?.etape ?? 0]?.aide} action={<LinkButton href={suivi} size="sm" variant="secondary">Suivre</LinkButton>} />
+      <Banner className={EMPILEE} icon={<DownloadSimpleIcon size={18} />} title={`${image ? nomImage(image) : "Le système"} s’installe : étape ${(installation?.etape ?? 0) + 1} sur ${etapes.length}`}
+        description={etapes[installation?.etape ?? 0]?.aide} action={<LinkButton href={suivi} size="sm" variant="secondary">Suivre</LinkButton>} />
     );
   else if (a.etat === "inventaire")
-    banniere = <Banner title="PXE Tools lit le matériel de cet appareil" description="Laissez-le allumé et branché. Cela prend une à deux minutes, puis vous pourrez l’installer." />;
+    banniere = <Banner title="PXE Tools lit le matériel de cet appareil" description="S’il n’a pas redémarré tout seul, redémarrez-le à la main. La lecture prend ensuite une à deux minutes." />;
+  else if (a.etat === "effacement")
+    banniere = <Banner variant="alert" title="Effacement des disques en cours" description="Si l’appareil n’a pas redémarré tout seul, redémarrez-le à la main. L’effacement ne s’annule pas." />;
+  else if (a.etat === "diagnostic")
+    banniere = <Banner className={EMPILEE} title="Test des disques en cours" description="Si l’appareil n’a pas redémarré tout seul, redémarrez-le à la main."
+      action={<Button size="sm" variant="secondary" onClick={() => { annulerTest(a.id); annoncer("Test annulé", nomAppareil(a), "default"); }}>Annuler le test</Button>} />;
+  else if (a.etat === "aInventorier")
+    banniere = <Banner className={EMPILEE} variant="alert" title="Le matériel de cet appareil n’est pas connu" description="Il a été vu sur le réseau. Refaites l’inventaire avant de l’installer."
+      action={<Button size="sm" variant="secondary" onClick={() => agir("inventaire")}>Refaire l’inventaire</Button>} />;
   else if (a.etat === "attendu")
     banniere = <Banner title="Cet appareil n’a pas encore démarré par le réseau" description="Allumez-le et choisissez « Network Boot » dans son menu de démarrage. Son matériel s’affichera ici." />;
   else if (demande)
     banniere = (
       <Banner className={EMPILEE} icon={<ClockIcon size={18} />} title={demande.libelle} description={demande.explication}
-        action={
-          <Button size="sm" variant="secondary" onClick={() => { if (demande.libelle === "Mode récupération") agir("quitter-secours"); else { demander(a.id, null); annoncer("Demande annulée", nomAppareil(a), "default"); } }}>
-            {demande.libelle === "Mode récupération" ? "Quitter ce mode" : "Annuler la demande"}
-          </Button>
-        } />
+        action={<Button size="sm" variant="secondary" onClick={() => { demander(a.id, null); annoncer("Demande annulée", nomAppareil(a), "default"); }}>Annuler la demande</Button>} />
     );
+  else if (a.secours)
+    banniere = <Banner className={EMPILEE} icon={<LifebuoyIcon size={18} />} title="Mode récupération" description="L’appareil lance le système de secours à chaque démarrage par le réseau."
+      action={<Button size="sm" variant="secondary" onClick={() => agir("quitter-secours")}>Quitter ce mode</Button>} />;
 
   const Icone = iconeAppareil(a);
   return (
@@ -271,14 +288,15 @@ function Materiel({ a }: { a: Appareil }) {
 /* ------------------------------------------------------------------------ Disques */
 
 function Disques({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) {
+  const refus = actionsRefusees(a);
   if (a.disques.length === 0) return <Inconnu />;
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="m-0 max-w-xl text-base text-pretty text-kumo-subtle">Ce que PXE Tools a lu sur les disques lors du dernier inventaire.</p>
+        <p className="m-0 max-w-xl text-base text-pretty text-kumo-subtle">Lu au dernier inventaire. La santé et le contenu sont estimés d’après le relevé SMART et les partitions.</p>
         <div className="flex gap-2">
-          <Button variant="secondary" size="sm" onClick={() => agir("tester")}>Tester les disques…</Button>
-          <Button variant="secondary-destructive" size="sm" onClick={() => agir("effacer")}>Effacer un disque…</Button>
+          <Button variant="secondary" size="sm" disabled={refus.autres} onClick={() => agir("tester")}>Tester les disques…</Button>
+          <Button variant="secondary-destructive" size="sm" disabled={refus.autres} onClick={() => agir("effacer")}>Effacer des disques…</Button>
         </div>
       </div>
       {a.disques.map((d) => <CarteDisque key={d.id} d={d} />)}
@@ -290,7 +308,7 @@ function CarteDisque({ d }: { d: Disque }) {
   const [ouvert, setOuvert] = useState(false);
   const surveiller = d.sante === "a-surveiller";
   return (
-    <Carte titre={<span className="donnee">{d.chemin}</span>} corps="p-0" commande={d.systeme ? <span className="text-sm text-kumo-subtle">Disque du système</span> : undefined}>
+    <Carte titre={<span className="donnee">{d.chemin}</span>} corps="p-0" commande={d.systeme ? <span className="text-sm text-kumo-subtle">Système probable</span> : undefined}>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3 p-4">
         <span className="min-w-0 flex-1 basis-56">
           <span className="block text-lg font-medium">{d.taille}</span>
@@ -348,10 +366,11 @@ function Reglages({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) 
   return (
     <div className="mx-auto flex max-w-[792px] flex-col gap-5">
       <Carte titre="Démarrage sur son disque" commande={<Switch aria-label="Démarrage sur son disque" size="sm" checked={local} onCheckedChange={(v) => { setLocal(v); annoncer("Réglage enregistré", v ? "L’appareil démarre sur son disque quand rien n’est prévu." : "L’appareil restera dans le menu de PXE Tools."); }} />}>
-        <p className="m-0 text-base text-pretty text-kumo-default">Quand l’appareil passe par le réseau et qu’aucune opération n’est prévue, PXE Tools le laisse démarrer normalement.</p>
+        <p className="m-0 text-base text-pretty text-kumo-default">Une fois un système installé, quand l’appareil passe par le réseau et qu’aucune opération n’est prévue, PXE Tools le laisse démarrer normalement.</p>
+        {a.etat !== "installe" && <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">Sans effet pour l’instant : aucun système n’est noté installé sur cet appareil.</p>}
       </Carte>
       <Carte titre="Adresse réservée">
-        <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Une adresse fixe se réserve pendant l’installation, quand PXE Tools distribue lui-même les adresses du réseau.</p>
+        <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Elle se réserve au moment d’installer Debian, quand PXE Tools distribue lui-même les adresses du réseau.</p>
       </Carte>
       <Collapsible.Root open={avance} onOpenChange={setAvance}>
         <Collapsible.Trigger render={<Button variant="ghost" size="sm"><CaretRightIcon size={12} className={cn("transition-transform duration-200", avance && "rotate-90")} />Réglages avancés</Button>} />
