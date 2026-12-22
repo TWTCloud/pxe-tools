@@ -11,7 +11,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use hyper::{header, Response, StatusCode};
+use hyper::{body::Bytes, header, Response, StatusCode};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, fmt::Write, sync::LazyLock};
@@ -989,6 +989,16 @@ fn document(
     )
     .expect("write to String");
     html.push_str("</body></html>");
+    html_reply(status, &script.policy, html)
+}
+
+/// The page of the React console, whose scripts are all separate files.
+pub(super) fn app(page: &'static [u8]) -> Reply {
+    let policy = format!("{POLICY}; script-src 'self'; connect-src 'self'");
+    html_reply(StatusCode::OK, &policy, page)
+}
+
+fn html_reply(status: StatusCode, policy: &str, html: impl Into<Bytes>) -> Reply {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -997,7 +1007,7 @@ fn document(
         // browser form submissions checked by the console.
         .header(header::REFERRER_POLICY, "same-origin")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header("Content-Security-Policy", &script.policy)
+        .header("Content-Security-Policy", policy)
         .body(bytes(html))
         .expect("valid console page")
 }

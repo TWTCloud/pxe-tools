@@ -172,6 +172,7 @@ impl RoutingFixture {
             requests: Semaphore::new(8),
             connections: Arc::new(Semaphore::new(64)),
             admin,
+            console_app: None,
             setup: setup::Wizard::new(),
             tls: Arc::new(certificates::Certificates::for_routing_test(self.0.clone())),
             acme_challenge: Arc::new(acme::ChallengeResponse::default()),

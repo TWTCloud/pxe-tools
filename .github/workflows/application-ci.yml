@@ -100,33 +100,21 @@ jobs:
         with:
           ref: ${{ inputs.source || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Run the Rust unit tests
-        run: |
-          rustup toolchain install 1.96.0 --profile minimal
-          cargo +1.96.0 test --locked --manifest-path server/Cargo.toml
-
-  console:
-    name: Console
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Check out source
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ inputs.source || github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Set up Node.js
+      - name: Set up Node.js for the console interface
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-      - name: Test and build the console
-        working-directory: console
+      - name: Test and build the console interface
         run: |
-          npm ci
-          npm test
-          npm run build
+          npm ci --prefix console
+          npm test --prefix console
+          npm run build --prefix console
+      - name: Run the Rust unit tests with the interface embedded
+        env:
+          PXE_TOOLS_REQUIRE_CONSOLE: '1'
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 test --locked --manifest-path server/Cargo.toml
 
   oidc-keycloak:
     name: OIDC sign-in with Keycloak
