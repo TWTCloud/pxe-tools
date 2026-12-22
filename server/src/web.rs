@@ -12,6 +12,7 @@ mod api;
 mod assets;
 mod auth_proxy;
 mod certificates;
+mod console;
 mod console_api;
 mod console_port;
 mod device_ansible;
@@ -118,6 +119,7 @@ struct Site {
     requests: Semaphore,
     connections: Arc<Semaphore>,
     admin: admin::Console,
+    console_app: Option<&'static console::App>,
     setup: setup::Wizard,
     tls: Arc<certificates::Certificates>,
     acme_challenge: Arc<acme::ChallengeResponse>,
@@ -224,6 +226,7 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         requests: Semaphore::new(8),
         connections: Arc::new(Semaphore::new(64)),
         admin: admin::Console::new(),
+        console_app: console::from_environment(),
         setup: setup::Wizard::new(),
         tls,
         acme_challenge,
@@ -639,7 +642,8 @@ async fn dispatch(
             return reply;
         }
     }
-    if readable && (path == "/" || (!secure && http_console_path(path))) {
+    let app_page = site.console_app.filter(|_| console::is_page(path));
+    if readable && (path == "/" || (!secure && (http_console_path(path) || app_page.is_some()))) {
         let target = if path == "/" {
             "/admin/"
         } else {
@@ -721,6 +725,17 @@ async fn dispatch(
     if secure && readable && path.starts_with("/console-assets/") {
         return ui::asset(path, parts.method == Method::HEAD)
             .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Page introuvable\n"));
+    }
+    if secure && readable {
+        if let Some(app) = app_page {
+            return app.page(site, &parts, peer).await;
+        }
+        if let Some(file) = site
+            .console_app
+            .and_then(|app| app.asset(path.strip_prefix(console::ASSETS)?))
+        {
+            return file;
+        }
     }
     if !secure && parts.method == Method::GET && path.starts_with(acme::PREFIX) {
         return site
