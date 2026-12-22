@@ -1,0 +1,14 @@
+{
+  "id": 7,
+  "username": "atelier",
+  "admin": false,
+  "permissions": ["devices.read", "devices.write", "devices.power", "activity.read", "images.read"],
+  "sign_in": {
+    "external": false,
+    "password": true,
+    "break_glass": false,
+    "providers": ["Fournisseur de démonstration"]
+  },
+  "sections": ["devices", "activity", "images", "profile"],
+  "version": "0.1.0 bêta 71"
+}

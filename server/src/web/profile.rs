@@ -23,14 +23,20 @@ enum Notice<'a> {
 }
 
 /// How a local account signs in.
-struct Methods {
+pub(super) struct Methods {
     password: bool,
-    break_glass: bool,
+    pub(super) break_glass: bool,
     last_break_glass: bool,
-    issuers: Vec<String>,
+    pub(super) issuers: Vec<String>,
 }
 
-fn methods(db: &Connection, id: i64) -> rusqlite::Result<Methods> {
+impl Methods {
+    pub(super) fn password_usable(&self, sign_in: &SignIn) -> bool {
+        self.password && (sign_in.local_enabled() || self.break_glass)
+    }
+}
+
+pub(super) fn methods(db: &Connection, id: i64) -> rusqlite::Result<Methods> {
     let (password, break_glass) = db.query_row(
         &format!(
             "SELECT COALESCE(u.managed_password_hash,u.password_hash) LIKE '$2%',{} FROM users u WHERE u.id=?1",
@@ -158,8 +164,7 @@ fn render(
                 .iter()
                 .filter(|provider| !methods.issuers.iter().any(|issuer| provider.issued(issuer)))
                 .collect();
-            let password_usable = methods.password && (sign_in.local_enabled() || methods.break_glass);
-            if let Some(first) = unlinked.first().filter(|_| password_usable) {
+            if let Some(first) = unlinked.first().filter(|_| methods.password_usable(sign_in)) {
                 write!(
                     html,
                     r#"<form class="form-stack" method="post" action="{}{}"><p>Confirmez votre mot de passe : la liaison vous renvoie vers le fournisseur, puis ici.</p>

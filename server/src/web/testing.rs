@@ -139,10 +139,10 @@ const HTTP_PORT: u16 = 8080;
 const HTTPS_PORT: u16 = 8443;
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
-struct RoutingFixture(PathBuf);
+pub(super) struct RoutingFixture(pub(super) PathBuf);
 
 impl RoutingFixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "pxe-tools-routing-{}",
             crate::random_hex::<16>().unwrap()
@@ -152,6 +152,10 @@ impl RoutingFixture {
     }
 
     fn site(&self, pxe_ip: Option<Ipv4Addr>) -> Arc<Site> {
+        self.site_with(pxe_ip, admin::Console::new())
+    }
+
+    pub(super) fn site_with(&self, pxe_ip: Option<Ipv4Addr>, admin: admin::Console) -> Arc<Site> {
         let (errors, _) = mpsc::unbounded_channel();
         Arc::new(Site {
             database: self.0.join("database.json"),
@@ -167,14 +171,14 @@ impl RoutingFixture {
             public_host: Some("example.test".into()),
             requests: Semaphore::new(8),
             connections: Arc::new(Semaphore::new(64)),
-            admin: admin::Console::new(),
+            admin,
             setup: setup::Wizard::new(),
             tls: Arc::new(certificates::Certificates::for_routing_test(self.0.clone())),
             acme_challenge: Arc::new(acme::ChallengeResponse::default()),
         })
     }
 
-    fn finish_setup(config: &Path) -> DatabaseFile {
+    pub(super) fn finish_setup(config: &Path) -> DatabaseFile {
         let db = DatabaseFile::new(
             "INSERT INTO settings (key, value) VALUES ('wizard_completed', '1');",
         );
@@ -193,10 +197,11 @@ impl Drop for RoutingFixture {
     }
 }
 
-struct RoutingReply {
-    status: u16,
+pub(super) struct RoutingReply {
+    pub(super) status: u16,
     location: Option<String>,
-    body: String,
+    pub(super) headers: String,
+    pub(super) body: String,
 }
 
 async fn request_route(
@@ -208,6 +213,19 @@ async fn request_route(
     headers: &str,
 ) -> RoutingReply {
     let port = if secure { HTTPS_PORT } else { HTTP_PORT };
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: example.test:{port}\r\nConnection: close\r\n{headers}\r\n"
+    );
+    send_request(site, secure, (local, peer), &request).await
+}
+
+pub(super) async fn send_request(
+    site: &Arc<Site>,
+    secure: bool,
+    (local, peer): (Ipv4Addr, Ipv4Addr),
+    request: &str,
+) -> RoutingReply {
+    let port = if secure { HTTPS_PORT } else { HTTP_PORT };
     // The listener has already performed TLS negotiation when it calls connection().
     let (mut client, stream) = tokio::io::duplex(8192);
     let server = tokio::spawn(connection(
@@ -217,10 +235,8 @@ async fn request_route(
         secure,
         Arc::clone(site),
     ));
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: example.test:{port}\r\nConnection: close\r\n{headers}\r\n"
-    );
-    client.write_all(request.as_bytes()).await.unwrap();
+    // The server may answer and close before it has read an oversized body.
+    let _ = client.write_all(request.as_bytes()).await;
     let mut response = String::new();
     client.read_to_string(&mut response).await.unwrap();
     server.await.unwrap();
@@ -242,6 +258,7 @@ async fn request_route(
     RoutingReply {
         status,
         location,
+        headers: header.to_ascii_lowercase(),
         body: body.to_owned(),
     }
 }

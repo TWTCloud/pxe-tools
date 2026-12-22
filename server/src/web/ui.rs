@@ -12,6 +12,7 @@ use base64::{
     Engine,
 };
 use hyper::{header, Response, StatusCode};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, fmt::Write, sync::LazyLock};
 
@@ -337,7 +338,8 @@ pub(super) fn status_badge(output: &mut String, status: &str, label: &str) {
     components::legacy_badge(output, status, label);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub(super) enum ConsoleSection {
     Devices,
@@ -504,10 +506,14 @@ impl Drop for NavigationGuard {
     }
 }
 
+pub(super) fn visible_sections(account: &Account) -> impl Iterator<Item = ConsoleSection> + '_ {
+    navigation_destinations()
+        .map(|(_, section)| section)
+        .filter(|section| section.visible_to(account))
+}
+
 pub(super) fn navigation_for(account: &Account, session_remaining: Option<i64>) -> NavigationGuard {
-    let mask = navigation_destinations()
-        .filter(|(_, section)| section.visible_to(account))
-        .fold(0, |mask, (_, section)| mask | section.bit());
+    let mask = visible_sections(account).fold(0, |mask, section| mask | section.bit());
     NavigationGuard(NAVIGATION_CONTEXT.replace(Some(Navigation {
         mask,
         account: account.clone(),

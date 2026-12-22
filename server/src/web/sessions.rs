@@ -392,7 +392,7 @@ pub(super) fn login_required(
     expiry: Option<Expiry>,
 ) -> Reply {
     let headers = &request.headers;
-    if browser_fetch(headers) {
+    if browser_fetch(headers) || request.uri.path().starts_with(super::console_api::PREFIX) {
         let mut reply = plain(StatusCode::UNAUTHORIZED, "Authentication required\n");
         reply
             .headers_mut()
