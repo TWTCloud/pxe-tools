@@ -85,11 +85,17 @@ cargo +1.96.0 test --locked --manifest-path server/Cargo.toml
 cd console && npm ci && npm test && npm run build
 ```
 
-Comparer des écrans à la maquette, depuis `docs/maquettes/console-react/reference/`, l'interface tournant en
-mode démo (`VITE_DEMO=1 npm run dev` dans `console/`) :
+Comparer des écrans à la maquette, l'interface tournant en mode démo **construit** : le serveur de
+développement ne transpile pas `light-dark()`, ce qui crée de faux écarts en sombre.
 
 ```bash
-npm run captures -- --base=http://127.0.0.1:5173/ --seulement=1 --sortie=dist/essai
+cd console && VITE_DEMO=1 npm run build && VITE_DEMO=1 npm run preview -- --host 127.0.0.1
+```
+
+Puis, depuis `docs/maquettes/console-react/reference/` :
+
+```bash
+npm run captures -- --base=http://127.0.0.1:4173/app/ --seulement=1 --sortie=dist/essai
 ```
 
 ```bash

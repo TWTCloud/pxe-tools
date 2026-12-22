@@ -1,0 +1,99 @@
+import { Button, Table, cn } from "@cloudflare/kumo";
+import { DesktopTowerIcon, HardDrivesIcon, LaptopIcon, type Icon } from "@phosphor-icons/react";
+import type { ComponentProps, ReactNode } from "react";
+import type { AppareilResume, EtatAppareil, Famille } from "./api/types.ts";
+import { famille } from "./systemes.ts";
+
+/* -------------------------------------------------------------------- Mise en page */
+
+export function Page({ children, className, large }: { children: ReactNode; className?: string; large?: boolean }) {
+  return <div className={cn("mx-auto w-full px-4 py-6 md:px-8 md:py-8", large ? "max-w-[1400px]" : "max-w-[1200px]", className)}>{children}</div>;
+}
+
+export function EnTete({ titre, etiquette, texte, actions }: { titre: ReactNode; etiquette?: ReactNode; texte?: ReactNode; actions?: ReactNode }) {
+  return (
+    <header className="mb-6 flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
+      <div className="min-w-0 max-w-[720px]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="m-0 font-heading text-[28px] leading-9 font-semibold tracking-[-0.02em] text-kumo-default">{titre}</h1>
+          {etiquette}
+        </div>
+        {texte && <p className="mt-1.5 mb-0 text-base text-pretty text-kumo-subtle">{texte}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:[&>*]:flex-1 max-sm:[&>*]:justify-center">{actions}</div>}
+    </header>
+  );
+}
+
+export function Touche({ children }: { children: ReactNode }) {
+  return (
+    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-kumo-line bg-kumo-base px-1.5 font-sans text-xs text-kumo-subtle">{children}</kbd>
+  );
+}
+
+export function BoutonDoc({ children = "Documentation", surClic }: { children?: ReactNode; surClic: () => void }) {
+  return (
+    <Button size="xs" variant="outline" onClick={surClic} className="rounded-full!">
+      {children}
+    </Button>
+  );
+}
+
+/* ----------------------------------------------------------------- Cases à cocher */
+
+// Kumo nomme en anglais les cases de ses tableaux (« Select row ») : le libellé français est donc exigé ici.
+// `aria-label` ne suffit pas, il nomme la cellule et non la case.
+
+export function CaseLigne({ libelle, ...reste }: Omit<ComponentProps<typeof Table.CheckCell>, "label" | "aria-label"> & { libelle: string }) {
+  return <Table.CheckCell label={libelle} {...reste} />;
+}
+
+export function CaseEntete({ libelle = "Tout sélectionner", ...reste }: Omit<ComponentProps<typeof Table.CheckHead>, "label" | "aria-label"> & { libelle?: string }) {
+  return <Table.CheckHead label={libelle} {...reste} />;
+}
+
+/* ----------------------------------------------------------------------- Identité */
+
+export function LogoFamille({ id, taille = 20, className }: { id: Famille; taille?: number; className?: string }) {
+  const { logo } = famille(id);
+  const windows = id === "windows";
+  // Trois logos sont presque noirs : en thème sombre, on les éclaircit sans changer leur teinte.
+  const sombre = id === "fedora" || id === "centos" || id === "alpine";
+  return (
+    <span className={cn("inline-flex shrink-0 items-center justify-center overflow-hidden", className)} style={{ width: taille, height: taille }}>
+      {windows ? (
+        // Le fichier contient le symbole et le nom : on ne montre que le symbole (135 px sur 1000).
+        <span className="size-full" style={{ backgroundImage: `url(${logo})`, backgroundSize: `${taille * 0.86 * (1000 / 137)}px auto`, backgroundPosition: `${-(133 / 1000) * taille * 0.86 * (1000 / 137) + taille * 0.07}px ${-(133 / 1000) * taille * 0.86 * (1000 / 137) + taille * 0.07}px` }} />
+      ) : (
+        <img src={logo} alt="" className={cn("block size-full object-contain", sombre && "eclaircir")} />
+      )}
+    </span>
+  );
+}
+
+export const nomAppareil = (a: Pick<AppareilResume, "hostname" | "vendor" | "model" | "mac">): string =>
+  a.hostname ?? (a.model ? `${a.vendor} ${a.model}` : a.mac);
+
+export const iconeAppareil = (a: Pick<AppareilResume, "model">): Icon => {
+  if (/Latitude/.test(a.model)) return LaptopIcon;
+  if (/PowerEdge|SYS-/.test(a.model)) return HardDrivesIcon;
+  return DesktopTowerIcon;
+};
+
+/* ------------------------------------------------------------------------- États */
+
+type Ton = "success" | "error" | "warning" | "neutral";
+
+export const ETATS: Record<EtatAppareil, { libelle: string; ton: Ton; actif?: boolean; explication: string }> = {
+  attendu: { libelle: "Jamais démarré", ton: "neutral", explication: "Déclaré à la main. Il apparaîtra au complet dès son premier démarrage par le réseau." },
+  inventaire: { libelle: "Inventaire en cours", ton: "neutral", actif: true, explication: "PXE Tools lit le matériel. Cela prend une à deux minutes." },
+  pret: { libelle: "Prêt à installer", ton: "neutral", explication: "Le matériel est connu. Vous pouvez choisir un système." },
+  programmee: { libelle: "Installation programmée", ton: "warning", explication: "L’installation commencera au prochain démarrage par le réseau." },
+  installation: { libelle: "Installation en cours", ton: "neutral", actif: true, explication: "L’appareil reçoit son système." },
+  installe: { libelle: "Installé", ton: "success", explication: "Un système a été installé par PXE Tools." },
+  echec: { libelle: "Échec", ton: "error", explication: "La dernière opération n’est pas allée au bout." },
+  effacement: { libelle: "Effacement en cours", ton: "neutral", actif: true, explication: "PXE Tools efface les disques demandés. Cela ne s’annule pas." },
+  diagnostic: { libelle: "Test en cours", ton: "neutral", actif: true, explication: "PXE Tools vérifie les disques." },
+  inconnu: { libelle: "Résultat inconnu", ton: "warning", explication: "Le suivi a été clôturé avant la fin. Vérifiez l’écran de l’appareil, puis indiquez son état." },
+  aInventorier: { libelle: "À inventorier", ton: "warning", explication: "Vu sur le réseau, mais son matériel n’a pas été relevé. Refaites l’inventaire." },
+};
