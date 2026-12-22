@@ -57,7 +57,7 @@ Absents du moteur, donc non dessinés, mais utiles :
 
 ## M2 : appareils, installation, suivi
 
-Première partie de M2, dessinée le 22 décembre 2026. **À valider par William avant tout code.**
+Première partie de M2, dessinée le 22 décembre 2026. **Écrans validés le même jour.**
 
 ### Choix
 
@@ -74,7 +74,7 @@ Première partie de M2, dessinée le 22 décembre 2026. **À valider par William
 
 `?montrer=` suivi d’une ou plusieurs valeurs séparées par des virgules : `dhcp`, `ansible`, `sur-mesure`, `modele-ancien`, `windows-serveur`, `changement` (le serveur refuse à la dernière étape), `effacement`, `test`, `test-echec`, `test-attente`, `commande-echec`, `tache-lente`, `reseau-partiel`, `alpine`.
 
-### Proposé à l’abandon, à confirmer
+### Abandons validés le 22 décembre 2026
 
 | Candidate | Raison |
 |---|---|
@@ -82,7 +82,7 @@ Première partie de M2, dessinée le 22 décembre 2026. **À valider par William
 | Correction forcée vers un état « en cours » ou « configuré » | ne lance rien et affiche une opération qui n’existe pas ; restent Prêt, Installé, Échec, À inventorier |
 | Changer l’action après un test déjà lancé (`disktest-post-action`) | aucun écran ne l’appelle |
 
-S’ajoutent aux candidates déjà listées dans [`PARITE.md`](../../../PARITE.md).
+À reporter dans [`PARITE.md`](../../../PARITE.md), qui ne les liste pas encore.
 
 ### Écarts constatés avec le moteur
 
