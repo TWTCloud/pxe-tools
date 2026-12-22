@@ -79,6 +79,15 @@
   }
 }
 
+/* Règle que Base UI écrit d'ordinaire dans la page (zones défilantes, listes déroulantes) : recopiée ici,
+   la politique de contenu la refusant. À revoir à chaque montée de version de Kumo. */
+.base-ui-disable-scrollbar {
+  scrollbar-width: none;
+}
+.base-ui-disable-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
