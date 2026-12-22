@@ -19,7 +19,7 @@ download_if_missing() {
         # -c (continue) : reprise au point d'arrêt si le .tmp existe (cas
         # download interrupted par un restart container).
         # -L : suivre les redirects HTTPS (cdimage.debian.org → fastly).
-        wget -c -L --tries=3 --timeout=60 -O "$dest.tmp" "$url" \
+        wget -c -L --tries=3 --timeout=60 --connect-timeout=10 -O "$dest.tmp" "$url" \
             && mv "$dest.tmp" "$dest"
     else
         echo "[bootstrap-debian] $dest already present, skip"
