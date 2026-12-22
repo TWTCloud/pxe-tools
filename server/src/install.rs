@@ -282,7 +282,11 @@ pub fn end(
         "aborted" => "aborted",
         _ => "success",
     };
-    if prior_status.as_deref() != Some("in_progress") {
+    if prior_status.as_deref() != Some("in_progress")
+        && !(prior_status.as_deref() == Some("aborted")
+            && machine.status == "installing"
+            && reopen_closed(&tx, machine.id, action.id, status)?)
+    {
         if status == "success"
             && prior_status.as_deref() == Some("success")
             && matches!(machine.status.as_str(), "installed" | "provisioned")
@@ -488,8 +492,41 @@ pub(crate) fn cancel_scheduled(db: &Connection, id: i64) -> rusqlite::Result<boo
     .map(|()| true)
 }
 
+// The action whose tracking an administrator closed during its installation. The tables alone
+// cannot tell this apart from a state correction, after which the installer's end is refused.
+pub(crate) const CLOSED: &str = "_closed_action_id";
+
 pub(crate) fn force_complete(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    db.execute(
+        "UPDATE machines SET install_config_json=json_set(install_config_json,'$.'||?2,?1)
+         WHERE json_valid(install_config_json) AND id IN
+             (SELECT machine_id FROM installations WHERE action_id=?1 AND install_status='in_progress')",
+        params![id, CLOSED],
+    )?;
     close_action(db, id, false)
+}
+
+// A success goes back to running: the first boot and Ansible still have to finish.
+fn reopen_closed(
+    db: &Connection,
+    machine: i64,
+    action: i64,
+    status: &str,
+) -> rusqlite::Result<bool> {
+    let closed = db.execute(
+        "UPDATE machines SET install_config_json=json_remove(install_config_json,'$.'||?3)
+         WHERE id=?1 AND CASE WHEN json_valid(install_config_json)
+             THEN json_extract(install_config_json,'$.'||?3)=?2 ELSE 0 END
+         AND NOT EXISTS(SELECT 1 FROM actions WHERE machine_id=?1 AND id>?2)",
+        params![machine, action, CLOSED],
+    )? != 0;
+    Ok(closed
+        && db.execute(
+            "UPDATE actions SET status=CASE WHEN ?2 THEN 'running' ELSE 'failed' END,
+                 ended_at=CASE WHEN ?2 THEN NULL ELSE CURRENT_TIMESTAMP END
+             WHERE id=?1 AND status='cancelled'",
+            params![action, status == "success"],
+        )? != 0)
 }
 
 fn close_action(db: &Connection, id: i64, pending_only: bool) -> rusqlite::Result<bool> {

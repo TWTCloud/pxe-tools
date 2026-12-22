@@ -356,14 +356,27 @@ for attempt in $(seq 1 60); do
         receipt=$(curl -fsS --connect-timeout 5 --max-time 15 --retry 3 \
             -H 'Authorization: Bearer {token}' -d '' \
             '{base}/api/internal/checkpoint?mac={mac}&code=os_first_boot&ack=1')
-        if [ "$receipt" = accepted ]; then
-            rm -f -- /var/lib/proxmox-first-boot/proxmox-first-boot
-            exit 0
-        fi
+        case "$receipt" in
+            accepted|closed)
+                rm -f -- /var/lib/proxmox-first-boot/proxmox-first-boot
+                exit 0
+                ;;
+        esac
     fi
     sleep 2
 done
 exit 1
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_boot_hook_stops_when_the_tracking_is_closed() {
+        let script = hook(Ipv4Addr::new(192, 0, 2, 1), 80, "02:00:00:00:00:07", "jeton");
+        assert!(script.contains("case \"$receipt\" in\n            accepted|closed)\n"));
+    }
 }
