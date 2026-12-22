@@ -16,23 +16,31 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::fmt::Write;
 
-pub(super) fn render(
-    db: &Connection,
-    html: &mut String,
-    device: &Device,
-    link_activity: bool,
-) -> Result<(), ErrorBox> {
-    html.push_str(
-        r#"<section class="panel" id="diagnostics"><h2>Fiabilité et historique des disques</h2>"#,
-    );
-    let disks: Vec<_> = device
-        .disks()
-        .filter(|(_, _, identity)| identity["kind"] == "serial")
-        .collect();
-    if disks.is_empty() {
-        html.push_str("<p>Aucun disque identifié par un numéro de série unique.</p></section>");
-        return Ok(());
+pub(in crate::web) struct DiskHistory {
+    pub(in crate::web) path: String,
+    pub(in crate::web) serial: String,
+    pub(in crate::web) tests: Vec<Test>,
+}
+
+pub(in crate::web) struct Test {
+    pub(in crate::web) id: i64,
+    pub(in crate::web) date: String,
+    pub(in crate::web) mode: String,
+    pub(in crate::web) grade: Grade,
+    measured: bool,
+}
+
+impl Test {
+    // Sans objet pour un test qui ne lit pas la surface du disque.
+    pub(in crate::web) fn slowdowns_measured(&self) -> Option<bool> {
+        self.mode.starts_with("badblocks_").then_some(self.measured)
     }
+}
+
+pub(in crate::web) fn collect(
+    db: &Connection,
+    device: &Device,
+) -> Result<Vec<DiskHistory>, ErrorBox> {
     let mut query = db.prepare(
         "SELECT t.id,t.jobs_json,t.results_json,t.job_status,COALESCE(t.ended_at,t.started_at,t.created_at)
          FROM disk_tests t WHERE EXISTS (
@@ -42,9 +50,10 @@ pub(super) fn render(
              AND COALESCE(json_extract(CASE WHEN job.type='object' THEN job.value END,'$.identity.status'),'valid')='valid'
          ) ORDER BY t.id DESC LIMIT 20",
     )?;
-    for (path, serial, _) in disks {
+    let mut disks = Vec::new();
+    for (path, serial) in device.serial_disks() {
         let mut rows = query.query([&serial])?;
-        let mut history = Vec::new();
+        let mut tests = Vec::new();
         while let Some(row) = rows.next()? {
             let test: i64 = row.get(0)?;
             let jobs: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
@@ -79,26 +88,54 @@ pub(super) fn render(
                 None => row.get(4)?,
             };
             let measured = result.is_some_and(|result| result["evidence"]["stalls"].is_array());
-            history.push((
-                test,
+            tests.push(Test {
+                id: test,
                 date,
-                mode_label(mode).to_owned(),
+                mode: mode.to_owned(),
                 grade,
                 measured,
-                mode.starts_with("badblocks_"),
-            ));
+            });
         }
+        disks.push(DiskHistory {
+            path,
+            serial,
+            tests,
+        });
+    }
+    Ok(disks)
+}
+
+pub(super) fn render(
+    db: &Connection,
+    html: &mut String,
+    device: &Device,
+    link_activity: bool,
+) -> Result<(), ErrorBox> {
+    html.push_str(
+        r#"<section class="panel" id="diagnostics"><h2>Fiabilité et historique des disques</h2>"#,
+    );
+    let disks = collect(db, device)?;
+    if disks.is_empty() {
+        html.push_str("<p>Aucun disque identifié par un numéro de série unique.</p></section>");
+        return Ok(());
+    }
+    for DiskHistory {
+        path,
+        serial,
+        tests,
+    } in disks
+    {
         html.push_str("<details><summary><code>");
         escape(html, &serial);
         html.push_str("</code><span>");
         escape(html, &path);
         html.push_str("</span> ");
-        if let Some((_, _, _, grade, _, _)) = history.first() {
-            badge(html, grade);
+        if let Some(last) = tests.first() {
+            badge(html, &last.grade);
         }
         html.push_str("</summary>");
-        if let Some((_, _, _, last, _, _)) = history.first() {
-            let placement = last.rank.map_or(
+        if let Some(last) = tests.first() {
+            let placement = last.grade.rank.map_or(
                 "Test incomplet. Relancez un diagnostic avant de décider.",
                 |rank| {
                     [
@@ -111,22 +148,22 @@ pub(super) fn render(
             );
             write!(html, "<p>{placement}</p>")?;
             html.push_str(r#"<div class="table-region" role="region" tabindex="0" aria-label="Historique des tests"><table><thead><tr><th scope="col">Date (UTC)</th><th scope="col">Test</th><th scope="col">Note</th><th scope="col">Constats</th></tr></thead><tbody>"#);
-            for (id, date, label, grade, measured, surface) in history {
+            for test in tests {
                 html.push_str("<tr><td>");
-                escape(html, &date);
+                escape(html, &test.date);
                 html.push_str("</td><td>");
                 if link_activity {
-                    write!(html, "<a href=\"/disktests/{id}\">")?;
+                    write!(html, "<a href=\"/disktests/{}\">", test.id)?;
                 }
-                escape(html, &label);
+                escape(html, mode_label(&test.mode));
                 if link_activity {
                     html.push_str("</a>");
                 }
                 html.push_str("</td><td>");
-                badge(html, &grade);
+                badge(html, &test.grade);
                 html.push_str("</td><td>");
-                escape(html, &grade.reasons.join(" · "));
-                if surface && !measured {
+                escape(html, &test.grade.reasons.join(" · "));
+                if test.slowdowns_measured() == Some(false) {
                     html.push_str(
                         "<small class=\"record-meta\">Ralentissements non mesurés.</small>",
                     );

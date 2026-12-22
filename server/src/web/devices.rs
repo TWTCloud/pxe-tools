@@ -7,11 +7,11 @@ pub(super) mod bulk;
 mod cancel_tests;
 #[cfg(test)]
 mod close_tests;
-mod diagnostics;
-mod command_status;
-mod disk_history;
+pub(super) mod diagnostics;
+pub(super) mod command_status;
+pub(super) mod disk_history;
 mod inventory;
-mod readiness;
+pub(super) mod readiness;
 mod refusal;
 #[cfg(test)]
 mod refusal_tests;
@@ -23,7 +23,7 @@ pub(super) mod linux;
 pub(super) mod systems;
 pub(super) mod windows;
 mod removal;
-mod wipe;
+pub(super) mod wipe;
 
 pub(super) use diagnostics::mode_label as diagnostic_mode_label;
 
@@ -78,25 +78,33 @@ pub(super) fn register(path: &Path, form: Option<&[u8]>) -> Result<Reply, ErrorB
             "Adresse MAC invalide\n",
         ));
     };
-    let db = connect(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    let created: Option<i64> = db
-        .query_row(
-            "INSERT INTO machines(mac,hostname,status) VALUES(?1,?2,'discovered')
-         ON CONFLICT(mac) DO NOTHING RETURNING id",
-            params![mac, hostname.as_deref()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(match created {
+    Ok(match add(path, &mac, hostname.as_deref())? {
         Some(id) => redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}")),
         None => plain(
             StatusCode::CONFLICT,
             "Cette adresse MAC est déjà enregistrée\n",
         ),
     })
+}
+
+// Rend `None` quand l’adresse appartient déjà à un appareil.
+pub(super) fn add(
+    path: &Path,
+    mac: &str,
+    hostname: Option<&str>,
+) -> Result<Option<i64>, ErrorBox> {
+    let db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    Ok(db
+        .query_row(
+            "INSERT INTO machines(mac,hostname,status) VALUES(?1,?2,'discovered')
+         ON CONFLICT(mac) DO NOTHING RETURNING id",
+            params![mac, hostname],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 pub(super) struct DeviceRoute {
@@ -299,18 +307,18 @@ impl DeviceRoute {
     }
 }
 
-struct Device {
+pub(super) struct Device {
     mac: String,
     hostname: String,
-    domain: Option<String>,
-    status: String,
-    arch: Option<String>,
-    rescue: bool,
-    inventory: Value,
+    pub(super) domain: Option<String>,
+    pub(super) status: String,
+    pub(super) arch: Option<String>,
+    pub(super) rescue: bool,
+    pub(super) inventory: Value,
 }
 
 impl Device {
-    fn get(db: &Connection, id: i64) -> rusqlite::Result<Option<Self>> {
+    pub(super) fn get(db: &Connection, id: i64) -> rusqlite::Result<Option<Self>> {
         db.query_row(
             "SELECT mac,COALESCE(hostname,''),domain,status,boot_arch,rescue_mode=1,inventory_json FROM machines WHERE id=?",
             [id],
@@ -347,6 +355,13 @@ impl Device {
                 (value.len() <= 128 && !value.chars().any(char::is_control))
                     .then_some((path, value, identity))
             })
+    }
+
+    // Seuls disques que les pages d’effacement et de test proposent.
+    pub(super) fn serial_disks(&self) -> impl Iterator<Item = (String, String)> {
+        self.disks()
+            .filter(|(_, _, identity)| identity["kind"] == "serial")
+            .map(|(path, serial, _)| (path, serial))
     }
 
     // Display label only: the option value stays `path:serial`, which the POST handler matches.
@@ -540,6 +555,27 @@ fn confirmation(
     (trigger, dialog)
 }
 
+// Un test en cours ne bloque pas : l’installation peut attendre sa fin.
+pub(super) fn install_blockers(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+) -> rusqlite::Result<Vec<readiness::Blocker>> {
+    let diagnostic = if device.status == "testing" {
+        active_diagnostic(db, id)?.map(|(test, action, _)| (test, action))
+    } else {
+        None
+    };
+    let mut blockers = readiness::device(db, id, device, diagnostic)?;
+    if !matches!(device.arch.as_deref(), Some("amd64" | "arm64")) {
+        blockers.push(readiness::architecture(id));
+    }
+    if device.disks().next().is_none() {
+        blockers.push(readiness::disk(id));
+    }
+    Ok(blockers)
+}
+
 fn install_form(db: &Connection, id: i64, device: &Device, can_ansible: bool) -> Result<Reply, ErrorBox> {
     install_form_with(db, id, device, can_ansible, &Draft::default())
 }
@@ -554,15 +590,7 @@ fn install_form_with(
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
-    let diagnostic = if device.status == "testing" {
-        active_diagnostic(db, id)?.map(|(test, action, _)| (test, action))
-    } else {
-        None
-    };
-    let mut blockers = readiness::device(db, id, device, diagnostic)?;
-    if device.disks().next().is_none() {
-        blockers.push(readiness::disk(id));
-    }
+    let mut blockers = install_blockers(db, id, device)?;
     let mut images = String::new();
     image_options(db, &mut images, arch)?;
     draft.select(&mut images, "image");
@@ -1016,11 +1044,19 @@ fn plan_installation(
     .map(Ok)
 }
 
+pub(super) fn reservation_refusal(
+    db: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<&'static str>> {
+    Ok(device_operations::busy(db, id, false)?
+        .then_some("Attendez la fin de l’opération en cours sur cet appareil.\n"))
+}
+
 fn remove_reservation(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if device_operations::busy(&tx, id, false)? {
-        return Ok(plain(StatusCode::CONFLICT, "Attendez la fin de l’opération en cours sur cet appareil.\n"));
+    if let Some(refusal) = reservation_refusal(&tx, id)? {
+        return Ok(plain(StatusCode::CONFLICT, refusal));
     }
     tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
     tx.commit()?;

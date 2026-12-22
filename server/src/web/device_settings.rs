@@ -10,7 +10,7 @@ use super::{
 };
 use crate::connect;
 use hyper::{Method, Response, StatusCode};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
 use std::{fmt::Write, path::Path};
 
 pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft) -> Result<(), ErrorBox> {
@@ -60,26 +60,46 @@ fn option(output: &mut String, value: &str, label: &str, current: &str) -> std::
     )
 }
 
-pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, ErrorBox> {
-    let (rescue, awaiting, offline): (bool, bool, bool) = db.query_row(
-        "SELECT rescue_mode=1,COALESCE(julianday(awaiting_action_until)>julianday('now'),0),
+// Des colonnes plutôt qu’une fonction : la liste JSON les lit pour tout le parc en une requête.
+pub(super) const PRESENCE: &str =
+    "rescue_mode=1 AS rescue,COALESCE(julianday(awaiting_action_until)>julianday('now'),0) AS awaiting,
            CASE WHEN COALESCE(awaiting_action_until,'')='' THEN
              status='discovered' AND COALESCE(inventory_json,'') NOT IN ('','0')
              AND COALESCE(julianday(last_seen_at)<=julianday('now','-1 hour'),0)
            ELSE COALESCE(julianday(awaiting_action_until)<=julianday('now'),0)
-             AND status NOT IN ('inventorying','installing','wiping','testing','failed') END
-         FROM machines WHERE id=?1",
+             AND status NOT IN ('inventorying','installing','wiping','testing','failed') END AS offline";
+
+pub(super) enum Presence {
+    Rescue,
+    Waiting,
+    Offline,
+}
+
+impl Presence {
+    pub(super) fn read(row: &Row<'_>, status: &str) -> rusqlite::Result<Option<Self>> {
+        Ok(if row.get("rescue")? {
+            Some(Self::Rescue)
+        } else if row.get("awaiting")? && !matches!(status, "installing" | "wiping" | "testing") {
+            Some(Self::Waiting)
+        } else if row.get("offline")? {
+            Some(Self::Offline)
+        } else {
+            None
+        })
+    }
+}
+
+pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, ErrorBox> {
+    let presence = db.query_row(
+        &format!("SELECT {PRESENCE} FROM machines WHERE id=?1"),
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Presence::read(row, status),
     )?;
-    let (style, label) = if rescue {
-        ("state-rescue", "Mode rescue")
-    } else if awaiting && !matches!(status, "installing" | "wiping" | "testing") {
-        ("state-ready", "En attente après inventaire")
-    } else if offline {
-        ("state-offline", "Hors ligne")
-    } else {
-        match status {
+    let (style, label) = match presence {
+        Some(Presence::Rescue) => ("state-rescue", "Mode rescue"),
+        Some(Presence::Waiting) => ("state-ready", "En attente après inventaire"),
+        Some(Presence::Offline) => ("state-offline", "Hors ligne"),
+        None => match status {
             "provisioned" | "installed" => ("state-online", "En ligne"),
             "installing" => ("state-running", "Installation en cours"),
             "wiping" => ("state-running", "Effacement en cours"),
@@ -87,7 +107,7 @@ pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, Err
             "inventorying" => ("state-running", "Inventaire en cours…"),
             "failed" => ("state-offline", "En échec"),
             _ => ("state-ready", "En attente"),
-        }
+        },
     };
     Ok(Response::builder()
         .header("Content-Type","text/html; charset=utf-8")

@@ -122,6 +122,18 @@ test("n_abandonne_pas_une_ecriture", async () => {
   expect(appels[0]?.options.signal).toBeUndefined();
 });
 
+test("une_ecriture_sans_donnee_reste_du_json_pour_l_api", async () => {
+  const { client, appels } = banc(json(200, {}), json(200, { remaining: 600 }));
+
+  await client.ecrire("DELETE", "/admin/api/devices/1/pending-command");
+  expect(appels[0]?.options.body).toBe("{}");
+  expect(appels[0]?.options.headers).toMatchObject({ "Content-Type": "application/json" });
+
+  await client.ecrire("POST", "/admin/session");
+  expect(appels[1]?.options.body).toBeUndefined();
+  expect(appels[1]?.options.headers).not.toHaveProperty("Content-Type");
+});
+
 test("une_reponse_interrompue_est_une_coupure", async () => {
   const interrompue = new Response(new ReadableStream({ start: (flux) => flux.error(new TypeError("network error")) }));
   const { client } = banc(interrompue, json(200, { remaining: 600 }));

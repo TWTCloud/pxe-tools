@@ -155,7 +155,9 @@ export function creerClient(dependances: Dependances) {
 
   return {
     lire: <T>(chemin: string) => requete<T>("GET", chemin),
-    ecrire: <T>(methode: "POST" | "PUT" | "PATCH" | "DELETE", chemin: string, corps?: unknown) => requete<T>(methode, chemin, corps),
+    ecrire: <T>(methode: "POST" | "PUT" | "PATCH" | "DELETE", chemin: string, corps?: unknown) =>
+      // L’API n’accepte une écriture qu’en JSON, même sans donnée ; les anciennes routes n’attendent alors aucun corps.
+      requete<T>(methode, chemin, corps === undefined && chemin.startsWith("/admin/api/") ? {} : corps),
     connexion: () => connexion,
     abonner(prevenir: () => void) {
       abonnes.add(prevenir);

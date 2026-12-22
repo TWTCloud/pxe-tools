@@ -1,0 +1,46 @@
+{
+  "boots": [
+    {
+      "served_at": "2026-12-22T09:14:00Z",
+      "client_ip": "192.0.2.24",
+      "default_menu": "local",
+      "selected_menu": "local",
+      "selected_at": "2026-12-22T09:14:05Z"
+    }
+  ],
+  "events": [
+    {
+      "at": "2026-12-22T09:52:00Z",
+      "level": "action",
+      "message": "Installation programmée par admin."
+    }
+  ],
+  "installations": [
+    {
+      "id": "6",
+      "action_id": "14",
+      "status": "success",
+      "ansible_status": "success",
+      "started_at": "2026-12-12T10:24:00Z",
+      "ended_at": "2026-12-12T10:42:00Z"
+    }
+  ],
+  "disk_history": [
+    {
+      "serial": "DEMO-MMC-04",
+      "path": "/dev/mmcblk0",
+      "tests": [
+        {
+          "id": "3",
+          "at": "2026-12-21T14:40:00Z",
+          "mode": "smart_short",
+          "grade": "B",
+          "reasons": [
+            "Autodiagnostic seul, sans lecture ni écriture complète"
+          ],
+          "slowdowns_measured": null
+        }
+      ]
+    }
+  ]
+}

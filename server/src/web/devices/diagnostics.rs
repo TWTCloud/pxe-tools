@@ -15,6 +15,9 @@ use std::{
     path::Path,
 };
 
+pub(in crate::web) const NO_DISK: &str =
+    "Aucun disque avec un numéro de série unique. Relancez l’inventaire.";
+
 pub(super) enum Route {
     Start,
     Cancel,
@@ -44,17 +47,14 @@ pub(super) fn form(
     destructive: bool,
     draft: &Draft,
 ) -> Result<Reply, ErrorBox> {
-    let mut disks = device
-        .disks()
-        .filter(|(_, _, proof)| proof["kind"] == "serial")
-        .peekable();
+    let mut disks = device.serial_disks().peekable();
     let title = "Diagnostic des disques";
     if disks.peek().is_none() {
         return Ok(page(
             ConsoleSection::Devices,
             title,
             &format!(
-                r#"<p>Aucun disque avec un numéro de série unique. Relancez l’inventaire.</p><p><a href="/admin/inventaire/{id}">Retour à l’appareil</a></p>"#
+                r#"<p>{NO_DISK}</p><p><a href="/admin/inventaire/{id}">Retour à l’appareil</a></p>"#
             ),
         ));
     }
@@ -64,7 +64,7 @@ pub(super) fn form(
         html,
         r#"<form class="panel panel--form form-stack disktest-form" method="post" action="/admin/inventaire/{id}/disktest"><fieldset class="form-stack"><legend>Disques vérifiés</legend><p>Choisissez le test à exécuter sur chaque disque.</p>"#
     )?;
-    for (path, serial, _) in disks {
+    for (path, serial) in disks {
         html.push_str("<label>");
         escape(&mut html, &format!("{path} · {serial}"));
         html.push_str(r#" <select name="mode:"#);
@@ -132,6 +132,38 @@ pub(super) fn form(
 pub(super) fn writes(data: &[u8]) -> bool {
     form_urlencoded::parse(data)
         .any(|(key, value)| (key == "mode" || key.starts_with("mode:")) && value.ends_with("_rw"))
+}
+
+pub(in crate::web) fn refusal(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+) -> rusqlite::Result<Option<&'static str>> {
+    Ok(if setting(db, "pxe_enabled")? != "on" {
+        Some("Le serveur PXE est désactivé. Activez-le avant de programmer un diagnostic.")
+    } else if device.rescue {
+        Some("L’appareil est en mode récupération. Quittez ce mode avant de programmer un diagnostic.")
+    } else if device_operations::running(&device.status)
+        || device_operations::busy(db, id, false)?
+    {
+        Some("Une opération est déjà programmée ou en cours sur cet appareil. Attendez qu’elle se termine.")
+    } else {
+        None
+    })
+}
+
+// Le test prévu ou en cours : son numéro, si l’agent attendait déjà une consigne, et l’action qui le suit.
+pub(in crate::web) fn active(
+    db: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<(i64, bool, Option<i64>)>> {
+    db.query_row(
+        "SELECT id,in_session,action_id FROM disk_tests WHERE machine_id=?1
+          AND job_status IN ('pending','running') ORDER BY id DESC LIMIT 1",
+        [id],
+        |row| Ok((row.get(0)?, row.get::<_, i64>(1)? == 1, row.get(2)?)),
+    )
+    .optional()
 }
 
 pub(super) fn submit(
@@ -217,18 +249,7 @@ pub(super) fn submit(
                     "Saisissez DETRUIRE en majuscules pour confirmer l’effacement des disques choisis.",
                 ));
             }
-            let conflict = if setting(&tx, "pxe_enabled")? != "on" {
-                Some("Le serveur PXE est désactivé. Activez-le avant de programmer un diagnostic.")
-            } else if device.rescue {
-                Some("L’appareil est en mode récupération. Quittez ce mode avant de programmer un diagnostic.")
-            } else if device_operations::running(&device.status)
-                || device_operations::busy(&tx, id, false)?
-            {
-                Some("Une opération est déjà programmée ou en cours sur cet appareil. Attendez qu’elle se termine.")
-            } else {
-                None
-            };
-            if let Some(conflict) = conflict {
+            if let Some(conflict) = refusal(&tx, id, &device)? {
                 return refuse(Refusal::conflict("", conflict));
             }
             let mut specs = Vec::new();
@@ -295,21 +316,7 @@ pub(super) fn submit(
             format!("/tasks/{action}")
         }
         Route::Cancel | Route::After => {
-            let test = tx
-                .query_row(
-                    "SELECT id,in_session,action_id FROM disk_tests WHERE machine_id=?1
-                      AND job_status IN ('pending','running') ORDER BY id DESC LIMIT 1",
-                    [id],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)? == 1,
-                            row.get::<_, Option<i64>>(2)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            if let Some((test, in_session, action)) = test {
+            if let Some((test, in_session, action)) = active(&tx, id)? {
                 if matches!(route, Route::After) {
                     if !matches!(after, "wait" | "reboot" | "poweroff")
                         || after == "wait" && !in_session

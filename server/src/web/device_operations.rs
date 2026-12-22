@@ -52,7 +52,33 @@ pub(super) fn busy_except_diagnostic(
     )
 }
 
+pub(super) const BUSY: &str = "Une opération est déjà programmée ou en cours sur cet appareil.";
+
 impl Operation {
+    // Les pages opposent la même phrase à tous les refus ; l’API JSON donne celle-ci.
+    pub(super) fn refusal(
+        &self,
+        db: &Connection,
+        id: i64,
+        status: &str,
+        rescue: bool,
+    ) -> rusqlite::Result<Option<&'static str>> {
+        let busy = |pending_install_allowed| -> rusqlite::Result<_> {
+            Ok((running(status) || busy(db, id, pending_install_allowed)?).then_some(BUSY))
+        };
+        match self {
+            Self::Reboot | Self::Shutdown | Self::SchedulePower => busy(status == "configured"),
+            Self::Rediscover if rescue => Ok(Some(
+                "L’appareil est en mode récupération. Quittez ce mode avant de refaire l’inventaire.",
+            )),
+            Self::Rescue if rescue => Ok(Some("L’appareil est déjà en mode récupération.")),
+            Self::Rediscover | Self::Rescue => busy(false),
+            Self::ExitRescue => {
+                Ok((!rescue).then_some("L’appareil n’est pas en mode récupération."))
+            }
+        }
+    }
+
     pub(super) fn run(&self, path: &Path, id: i64, form: &[u8]) -> Result<Reply, ErrorBox> {
         let power = match self {
             Self::SchedulePower => {
@@ -86,7 +112,7 @@ impl Operation {
             return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
         };
         if let Some((command, queued_for_poll)) = power {
-            if command.is_some() && (running(&status) || busy(&tx, id, status == "configured")?) {
+            if command.is_some() && self.refusal(&tx, id, &status, rescue)?.is_some() {
                 return Ok(conflict());
             }
             if queued_for_poll || awaiting {
@@ -120,7 +146,7 @@ impl Operation {
                 pxe::log_event(&tx, id, "action", "Mode récupération désactivé", None, None)?;
             }
         } else {
-            if rescue || running(&status) || busy(&tx, id, false)? {
+            if self.refusal(&tx, id, &status, rescue)?.is_some() {
                 return Ok(conflict());
             }
             let (event, job) = match self {
