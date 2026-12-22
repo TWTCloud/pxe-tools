@@ -27,7 +27,7 @@ function Ecran() {
   if (racine === "appareils" && identifiant === undefined) return <Appareils />;
   if (surAppareil) {
     if (appareils && !appareils.some((a) => a.id === identifiant)) return <Introuvable />;
-    return <AVenir titre={sous === "suivi" ? "Suivi de l’installation" : sous === "installer" ? "Installer un système" : "Appareil"} />;
+    return <AVenir titre={sous === "suivi" ? "Suivi de l’installation" : sous === "operation" ? "Suivi de l’opération" : sous === "installer" ? "Installer un système" : "Appareil"} />;
   }
   const titre = TITRES[racine === "systemes" && identifiant && identifiant in TITRES ? identifiant : racine];
   return titre ? <AVenir titre={titre} /> : <Introuvable />;
