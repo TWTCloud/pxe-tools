@@ -6,6 +6,7 @@ import { annoncer, nomAppareil, programmer, trouverImage, useMaquette } from "..
 
 /** Ce que le moteur vérifie avant une installation par lots : un modèle Debian, un nom, un disque sans ambiguïté. */
 function refus(a: Appareil): string | null {
+  if (a.etat === "inconnu") return "Indiquez d’abord comment sa dernière installation s’est terminée.";
   if (!["pret", "installe"].includes(a.etat)) return a.etat === "echec" ? "Refaites d’abord son inventaire." : "Une opération est déjà prévue ou en cours.";
   if (!a.nom) return "Cet appareil n’a pas encore de nom. Installez-le seul.";
   if (a.disques.length > 1) return "Plusieurs disques : installez-le seul pour choisir le bon.";

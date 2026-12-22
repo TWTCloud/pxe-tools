@@ -144,7 +144,8 @@ export type Etat =
   | "installation"
   | "installe"
   | "echec"
-  | "diagnostic";
+  | "diagnostic"
+  | "inconnu";
 
 export interface Partition {
   nom: string;
@@ -379,7 +380,7 @@ export const INSTALLATIONS: Record<string, Installation> = {
 /* ----------------------------------------------------------------- Activité */
 
 export type TypeActivite = "Installation" | "Inventaire" | "Effacement" | "Test de disque" | "Image" | "Serveur";
-export type Issue = "attente" | "encours" | "reussie" | "echec" | "annulee";
+export type Issue = "attente" | "encours" | "reussie" | "echec" | "annulee" | "cloturee";
 
 export interface Activite {
   id: string;

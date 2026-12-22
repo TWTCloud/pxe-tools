@@ -15,7 +15,7 @@ import { aller, lien, remplacer, useRoute } from "../route.ts";
 type Filtre = "tous" | "traiter" | "prets" | "cours" | "installes";
 const FILTRES: Record<Filtre, { libelle: string; etats: Etat[] | null }> = {
   tous: { libelle: "Tous les états", etats: null },
-  traiter: { libelle: "À traiter", etats: ["echec", "programmee"] },
+  traiter: { libelle: "À traiter", etats: ["echec", "inconnu", "programmee"] },
   prets: { libelle: "Prêts à installer", etats: ["pret"] },
   cours: { libelle: "En cours", etats: ["installation", "inventaire", "diagnostic"] },
   installes: { libelle: "Installés", etats: ["installe"] },
@@ -23,7 +23,7 @@ const FILTRES: Record<Filtre, { libelle: string; etats: Etat[] | null }> = {
 
 type Tri = "etat" | "nom" | "recent";
 const TRIS: Record<Tri, string> = { etat: "À traiter d’abord", nom: "Nom", recent: "Ajoutés récemment" };
-const PRIORITE: Etat[] = ["echec", "programmee", "installation", "inventaire", "diagnostic", "pret", "attendu", "installe"];
+const PRIORITE: Etat[] = ["echec", "inconnu", "programmee", "installation", "inventaire", "diagnostic", "pret", "attendu", "installe"];
 
 const simplifier = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
@@ -229,7 +229,7 @@ function MenuLigne({ a, surAction }: { a: Appareil; surAction: (nom: NomAction) 
         <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}`)} icon={EyeIcon}>Voir la fiche</DropdownMenu.LinkItem>
         {aUnSuivi(a) && <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}/suivi`)} icon={ListMagnifyingGlassIcon}>Suivre l’installation</DropdownMenu.LinkItem>}
         {estInstallable(a) && <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}/installer`)} icon={DownloadSimpleIcon}>Installer un système</DropdownMenu.LinkItem>}
-        {a.etat !== "attendu" && !["installation", "inventaire"].includes(a.etat) && (
+        {!["attendu", "installation", "inventaire", "inconnu"].includes(a.etat) && (
           <>
             <DropdownMenu.Separator />
             <DropdownMenu.Item icon={ArrowClockwiseIcon} onClick={() => surAction("inventaire")}>Refaire l’inventaire…</DropdownMenu.Item>
@@ -276,6 +276,7 @@ function LigneTableau({ appareil: a, choisi, basculer, surAction }: { appareil: 
         <span className="flex items-center justify-end gap-1">
           {a.etat === "pret" && <LinkButton href={lien(`${vers}/installer`)} size="sm" variant="secondary" aria-label={`Installer ${nomAppareil(a)}`}>Installer</LinkButton>}
           {aUnSuivi(a) && <LinkButton href={lien(`${vers}/suivi`)} size="sm" variant="secondary" aria-label={`Suivre ${nomAppareil(a)}`}>Suivre</LinkButton>}
+          {a.etat === "inconnu" && <LinkButton href={lien(vers)} size="sm" variant="secondary" aria-label={`Vérifier ${nomAppareil(a)}`}>Vérifier</LinkButton>}
           <MenuLigne a={a} surAction={surAction} />
         </span>
       </Table.Cell>
@@ -303,6 +304,7 @@ function LigneMobile({ appareil: a, surAction }: { appareil: Appareil; surAction
       <div className="relative z-1 flex items-center gap-1">
         {a.etat === "pret" && <LinkButton href={lien(`${vers}/installer`)} size="sm" variant="secondary">Installer</LinkButton>}
         {aUnSuivi(a) && <LinkButton href={lien(`${vers}/suivi`)} size="sm" variant="secondary">Suivre</LinkButton>}
+        {a.etat === "inconnu" && <LinkButton href={lien(vers)} size="sm" variant="secondary">Vérifier</LinkButton>}
         <MenuLigne a={a} surAction={surAction} />
       </div>
     </li>

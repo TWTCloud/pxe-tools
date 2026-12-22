@@ -74,7 +74,7 @@ function NoeudReseau({ a, large }: { a: Appareil; large?: boolean }) {
 
 function NoeudSysteme({ a, large }: { a: Appareil; large?: boolean }) {
   const image = a.etat === "pret" || a.etat === "attendu" || a.etat === "inventaire" ? undefined : trouverImage(a.image);
-  const roles = { installe: "Installé", programmee: "Prévu", installation: "En cours", echec: "Échec" } as const;
+  const roles = { installe: "Installé", programmee: "Prévu", installation: "En cours", echec: "Échec", inconnu: "À vérifier" } as const;
   if (!image)
     return (
       <Noeud large={large ?? false} icone={<StackIcon size={16} />} titre="Aucun système choisi">

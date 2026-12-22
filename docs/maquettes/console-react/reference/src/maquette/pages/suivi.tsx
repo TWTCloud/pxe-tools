@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { TOUCHES_MARQUES } from "../aide.tsx";
 import { Carte, Confirmation, Details, EnTete, LogoFamille, Page, Touche } from "../composants.tsx";
 import { ETAPES, type Appareil, type Installation } from "../donnees.ts";
-import { de, annoncer, annulerInstallation, cloturer, demarrerSimulation, echouer, nomAppareil, nomImage, refaireInventaire, trouverImage, useMaquette } from "../magasin.ts";
+import { de, annoncer, annulerInstallation, cloturer, demarrerSimulation, echouer, nomAppareil, nomImage, refaireInventaire, trancher, trouverImage, useMaquette } from "../magasin.ts";
 import { aller, lien } from "../route.ts";
 
 export function ConfirmerAnnulation({ ouvert, fermer, surAction }: { ouvert: boolean; fermer: () => void; surAction: () => void }) {
@@ -77,9 +77,24 @@ export function Suivi({ appareil: a }: { appareil: Appareil }) {
 
       <ConfirmerAnnulation ouvert={fenetre === "annuler"} fermer={() => setFenetre(null)} surAction={() => { annulerInstallation(a.id); aller(`/appareils/${a.id}`); annoncer("Installation annulée", "Rien n’a été modifié sur l’appareil."); }} />
       <Confirmation ouvert={fenetre === "cloturer"} fermer={() => setFenetre(null)} titre="Clôturer le suivi ?" action="Clôturer le suivi" danger
-        texte={<>PXE Tools cessera d’attendre des nouvelles de l’appareil. <strong className="font-medium text-kumo-default">Cela n’arrête pas l’installation</strong> : elle peut continuer sur l’appareil. Allez d’abord voir son écran.</>}
+        texte={<>PXE Tools cessera d’attendre des nouvelles de l’appareil. <strong className="font-medium text-kumo-default">Cela n’arrête pas l’installation</strong> : elle peut continuer sur l’appareil, et son résultat sera enregistré s’il arrive. Allez d’abord voir son écran.</>}
         surAction={() => { cloturer(a.id); annoncer("Suivi clôturé", nomAppareil(a), "default"); }} />
     </Page>
+  );
+}
+
+/** Après une clôture, seul quelqu’un devant l’appareil peut dire comment l’installation s’est terminée. */
+export function ChoixApresCloture({ a, taille }: { a: Appareil; taille?: "sm" }) {
+  const choisir = (etat: "installe" | "pret") => {
+    trancher(a.id, etat);
+    aller(`/appareils/${a.id}`);
+    annoncer("État enregistré", etat === "installe" ? `${nomAppareil(a)} est noté installé.` : `${nomAppareil(a)} est prêt à installer.`);
+  };
+  return (
+    <>
+      <Button {...(taille ? { size: taille } : {})} variant="secondary" onClick={() => choisir("installe")}>Il est installé</Button>
+      <Button {...(taille ? { size: taille } : {})} variant="secondary" onClick={() => choisir("pret")}>Il faut recommencer</Button>
+    </>
   );
 }
 
@@ -148,8 +163,8 @@ function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: 
     );
   }
   return (
-    <Bloc titre="Suivi clôturé" actions={<LinkButton href={lien(`/appareils/${a.id}`)} variant="secondary">Voir la fiche</LinkButton>}>
-      <p className="m-0">PXE Tools n’attend plus de nouvelles de cette installation. Elle a pu continuer sur l’appareil : vérifiez son écran.</p>
+    <Bloc titre="Suivi clôturé" actions={<><ChoixApresCloture a={a} /><LinkButton href={lien(`/appareils/${a.id}`)} variant="ghost">Voir la fiche</LinkButton></>}>
+      <p className="m-0">PXE Tools ne sait pas comment cette installation s’est terminée. Regardez l’écran {de(nom)}, puis indiquez ce que vous y voyez. Si l’appareil annonce lui-même la fin, elle sera enregistrée.</p>
     </Bloc>
   );
 }

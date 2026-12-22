@@ -30,7 +30,7 @@ export function Activite() {
             <Select aria-label="Type d’opération" value={type} onValueChange={(v) => setType(String(v))} render={<Toolbar.Button icon={FunnelSimpleIcon} className="max-sm:[&>span]:hidden" />}
               items={{ tous: "Toutes les opérations", Installation: "Installations", Inventaire: "Inventaires", Effacement: "Effacements", "Test de disque": "Tests de disque", Image: "Téléchargements", Serveur: "Tâches du serveur" }} />
             <Select aria-label="Résultat" value={issue} onValueChange={(v) => setIssue(String(v))} render={<Toolbar.Button icon={ArrowsDownUpIcon} className="max-md:hidden" />}
-              items={{ toutes: "Tous les résultats", encours: "En cours", attente: "En attente", reussie: "Réussies", echec: "En échec", annulee: "Annulées" }} />
+              items={{ toutes: "Tous les résultats", encours: "En cours", attente: "En attente", reussie: "Réussies", echec: "En échec", annulee: "Annulées", cloturee: "Suivi clôturé" }} />
           </Toolbar>
         </div>
       </div>

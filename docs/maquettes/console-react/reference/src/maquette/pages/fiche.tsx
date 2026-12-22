@@ -12,7 +12,7 @@ import { FenetreAction, type DemandeAction, type NomAction } from "./actions.tsx
 import { aUnSuivi, estInstallable } from "./appareils.tsx";
 import { ListeActivites } from "./activite.tsx";
 import { Schema } from "./schema.tsx";
-import { ConfirmerAnnulation } from "./suivi.tsx";
+import { ChoixApresCloture, ConfirmerAnnulation } from "./suivi.tsx";
 
 const ONGLETS = [
   { value: "", label: "Vue d’ensemble" },
@@ -28,7 +28,7 @@ export function Fiche({ appareil: a }: { appareil: Appareil }) {
   const [action, setAction] = useState<DemandeAction | null>(null);
   const agir = (nom: NomAction) => setAction({ nom, appareils: [a] });
   const { demandes } = useMaquette();
-  const occupe = a.etat === "installation" || a.etat === "inventaire" || a.etat === "attendu";
+  const occupe = ["installation", "inventaire", "attendu", "inconnu"].includes(a.etat);
 
   return (
     <>
@@ -92,6 +92,12 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
       <Banner variant="error" icon={<WarningOctagonIcon size={18} weight="fill" />} title={`L’installation${image ? ` ${de(nomImage(image))}` : ""} a échoué`}
         description={`${installation?.signalement?.message ?? "L’appareil a signalé une erreur."} Refaites l’inventaire, puis relancez l’installation.`}
         action={<><LinkButton href={suivi} size="sm" variant="ghost">Comprendre</LinkButton><Button size="sm" variant="secondary" onClick={() => agir("inventaire")}>Refaire l’inventaire</Button></>} />
+    );
+  else if (a.etat === "inconnu")
+    banniere = (
+      <Banner variant="alert" icon={<WarningOctagonIcon size={18} />} title="Comment cette installation s’est-elle terminée ?"
+        description="Le suivi a été clôturé avant la fin. Regardez l’écran de l’appareil, puis indiquez ce que vous y voyez. S’il annonce lui-même la fin, elle sera enregistrée."
+        action={<ChoixApresCloture a={a} taille="sm" />} />
     );
   else if (a.etat === "programmee")
     banniere = (

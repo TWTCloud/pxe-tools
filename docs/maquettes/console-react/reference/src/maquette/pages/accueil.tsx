@@ -61,11 +61,12 @@ function AccueilRempli() {
   const { appareils, installations, images, activites, traitementArrete } = useMaquette();
   const prets = appareils.filter((a) => a.etat === "pret");
   const recentes = activites.filter((a) => a.issue === "reussie" || a.issue === "echec").slice(0, 4);
-  const suivre = appareils.filter((a) => ["echec", "installation", "programmee", "inventaire"].includes(a.etat)).sort((a, b) => ordre(a) - ordre(b));
+  const suivre = appareils.filter((a) => ["echec", "inconnu", "installation", "programmee", "inventaire"].includes(a.etat)).sort((a, b) => ordre(a) - ordre(b));
 
   const situation = (a: Appareil) => {
     const i = installations[a.id];
     if (a.etat === "echec") return "L’installation a échoué";
+    if (a.etat === "inconnu") return "Résultat à vérifier";
     if (a.etat === "programmee") return "Attend d’être démarré";
     if (a.etat === "inventaire") return "Lecture du matériel, une minute";
     return `Installation, étape ${(i?.etape ?? 0) + 1} sur ${ETAPES.length}`;
@@ -119,7 +120,7 @@ function AccueilRempli() {
         </Colonne>
         <Colonne titre="À suivre" nombre={suivre.length} href={lien("/activite")} lienTexte="Voir toute l’activité" vide="Aucune installation en cours, aucun échec.">
           {suivre.slice(0, 4).map((a) => (
-            <Ligne key={a.id} href={lien(`/appareils/${a.id}${a.etat === "inventaire" ? "" : "/suivi"}`)} icone={<Temoin etat={a.etat} />} titre={nomAppareil(a)} texte={situation(a)} />
+            <Ligne key={a.id} href={lien(`/appareils/${a.id}${a.etat === "inventaire" || a.etat === "inconnu" ? "" : "/suivi"}`)} icone={<Temoin etat={a.etat} />} titre={nomAppareil(a)} texte={situation(a)} />
           ))}
         </Colonne>
         <Colonne titre="Systèmes disponibles" nombre={images.filter((i) => i.etat === "prete").length} href={lien("/systemes/catalogue")} lienTexte="Télécharger un autre système" vide="Aucun système. Téléchargez-en un depuis le catalogue.">
@@ -157,7 +158,7 @@ function AccueilRempli() {
   );
 }
 
-const ordre = (a: Appareil) => ["echec", "installation", "programmee", "inventaire"].indexOf(a.etat);
+const ordre = (a: Appareil) => ["echec", "inconnu", "installation", "programmee", "inventaire"].indexOf(a.etat);
 
 function Temoin({ etat }: { etat: Appareil["etat"] }) {
   return (

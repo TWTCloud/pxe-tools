@@ -192,6 +192,8 @@ function blocage(a: Appareil): { titre: string; texte: string; action?: { libell
       return { titre: "Refaites d’abord l’inventaire", texte: "La dernière opération a échoué. PXE Tools doit relire l’appareil avant de l’installer : cela prend deux minutes et n’efface rien.", action: { libelle: "Refaire l’inventaire", faire: () => { refaireInventaire(a.id); annoncer("Inventaire demandé", nomAppareil(a), "info"); } } };
     case "inventaire":
       return { titre: "PXE Tools lit encore le matériel", texte: "Laissez l’appareil allumé. L’installation sera possible ici dans une à deux minutes, sans rien recharger." };
+    case "inconnu":
+      return { titre: "Indiquez d’abord comment la dernière installation s’est terminée", texte: "Son suivi a été clôturé avant la fin. Sa fiche permet de dire s’il est installé ou s’il faut recommencer.", action: { libelle: "Ouvrir la fiche", faire: () => aller(`/appareils/${a.id}`) } };
     case "attendu":
       return { titre: "Cet appareil n’a pas encore démarré par le réseau", texte: "PXE Tools ne connaît pas encore ses disques. Démarrez-le par le réseau, puis revenez ici." };
     case "programmee":

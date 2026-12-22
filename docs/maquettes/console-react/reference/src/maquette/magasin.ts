@@ -237,8 +237,17 @@ export function echouer(id: string) {
 export function cloturer(id: string) {
   arreterMinuteurs();
   majInstallation(id, { phase: "close" });
-  majAppareil(id, { etat: "pret", precision: "Suivi clôturé" });
-  issueActivite(id, "annulee", "Suivi clôturé à la main.");
+  majAppareil(id, { etat: "inconnu" });
+  issueActivite(id, "cloturee", "Le résultat n’a pas été reçu.");
+}
+
+export function trancher(id: string, etatConstate: "installe" | "pret") {
+  majAppareil(id, etatConstate === "installe" ? { etat: "installe", installeLe: `aujourd’hui à ${heure()}` } : { etat: "pret" });
+  modifier((e) => {
+    const installations = { ...e.installations };
+    delete installations[id];
+    return { installations };
+  });
 }
 
 export function refaireInventaire(id: string) {

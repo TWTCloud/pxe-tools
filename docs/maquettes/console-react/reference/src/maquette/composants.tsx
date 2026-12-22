@@ -148,6 +148,7 @@ export const ETATS: Record<Etat, { libelle: string; ton: Ton; actif?: boolean; e
   installe: { libelle: "Installé", ton: "success", explication: "Un système a été installé par PXE Tools." },
   echec: { libelle: "Échec", ton: "error", explication: "La dernière opération n’est pas allée au bout." },
   diagnostic: { libelle: "Test en cours", ton: "neutral", actif: true, explication: "PXE Tools vérifie les disques." },
+  inconnu: { libelle: "Résultat inconnu", ton: "warning", explication: "Le suivi a été clôturé avant la fin. Vérifiez l’écran de l’appareil, puis indiquez son état." },
 };
 
 function Pastille({ ton, actif, children }: { ton: Ton; actif?: boolean | undefined; children: ReactNode }) {
@@ -182,6 +183,7 @@ export const ISSUES: Record<Issue, { libelle: string; ton: Ton; actif?: boolean 
   reussie: { libelle: "Réussie", ton: "success" },
   echec: { libelle: "Échec", ton: "error" },
   annulee: { libelle: "Annulée", ton: "neutral" },
+  cloturee: { libelle: "Suivi clôturé", ton: "neutral" },
 };
 
 export function BadgeIssue({ issue }: { issue: Issue }) {
