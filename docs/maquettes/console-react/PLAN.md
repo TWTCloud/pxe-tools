@@ -167,6 +167,10 @@ domaine : appareils et installation, systèmes et modèles, réglages et Ansible
 - Captures : aucune (les écrans `35` à `37` montrent déjà le résultat attendu).
 - Tests : `fin_acceptee_apres_cloture`, `fin_refusee_apres_correction_d_etat`,
   `fin_refusee_apres_annulation`.
+- Livrée par la PR #377 : la clôture pose `_closed_action_id` (`install::CLOSED`) dans
+  `machines.install_config_json`. **A1** : clé présente sur un appareil « en installation » = « Résultat
+  inconnu ». **A2** : la correction d'état doit continuer à la retirer. **A4** : la route
+  `/installations/{id}/cancel` ne journalise toujours rien.
 
 ### Phase 2 : par tranches
 
