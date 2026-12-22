@@ -6,36 +6,46 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { AideDemarrage, TouchesMarques } from "../aide.tsx";
 import { BadgeEtat, BoutonDoc, Cadre, ETATS, EnTete, LogoFamille, Page, iconeAppareil } from "../composants.tsx";
-import { famille, type Appareil, type Etat } from "../donnees.ts";
+import { famille, type Appareil, type Etat, type Issue } from "../donnees.ts";
 import { FenetreAction, actionsRefusees, type NomAction } from "./actions.tsx";
 import { InstallationGroupee } from "./groupee.tsx";
-import { annoncer, declarerAppareil, nomAppareil, trouverImage, useMaquette } from "../magasin.ts";
+import { annoncer, declarerAppareil, nomAppareil, presence, trouverImage, useMaquette } from "../magasin.ts";
 import { aller, lien, remplacer, useRoute } from "../route.ts";
 
-type Filtre = "tous" | "traiter" | "prets" | "cours" | "installes";
-const FILTRES: Record<Filtre, { libelle: string; etats: Etat[] | null }> = {
+type Regroupement = "tous" | "traiter" | "prets" | "cours" | "installes" | "echecs";
+/** Un regroupement, ou un état précis (`e:pret`). */
+type Filtre = Regroupement | `e:${Etat}`;
+const REGROUPEMENTS: Record<Regroupement, { libelle: string; etats: Etat[] | null }> = {
   tous: { libelle: "Tous les états", etats: null },
   traiter: { libelle: "À traiter", etats: ["echec", "inconnu", "aInventorier", "programmee"] },
   prets: { libelle: "Prêts à installer", etats: ["pret"] },
   cours: { libelle: "En cours", etats: ["installation", "inventaire", "effacement", "diagnostic"] },
   installes: { libelle: "Installés", etats: ["installe"] },
+  echecs: { libelle: "En échec", etats: ["echec"] },
 };
+const ETATS_PRECIS = Object.keys(ETATS) as Etat[];
+const etatsDe = (f: Filtre): Etat[] | null => (f.startsWith("e:") ? [f.slice(2) as Etat] : REGROUPEMENTS[f as Regroupement].etats);
+const estFiltre = (v: string): v is Filtre => v in REGROUPEMENTS || (v.startsWith("e:") && v.slice(2) in ETATS);
 
 type Tri = "etat" | "nom" | "recent";
 const TRIS: Record<Tri, string> = { etat: "À traiter d’abord", nom: "Nom", recent: "Ajoutés récemment" };
 const PRIORITE: Etat[] = ["echec", "inconnu", "aInventorier", "programmee", "installation", "inventaire", "effacement", "diagnostic", "pret", "attendu", "installe"];
 
+/** Limite du moteur pour une installation ou une suppression groupée. */
+const LOT_MAXIMUM = 100;
+
 const simplifier = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 export const estInstallable = (a: Appareil) => a.etat === "pret" || a.etat === "installe";
 export const aUnSuivi = (a: Appareil) => ["programmee", "installation", "echec"].includes(a.etat);
+export const operationEnCours = (a: Appareil) => a.etat === "effacement" || a.etat === "diagnostic";
 
 export function Appareils() {
   const { appareils } = useMaquette();
   const { parametres } = useRoute();
   const [texte, setTexte] = useState("");
   const demandeEtat = parametres.get("etat");
-  const [filtre, setFiltre] = useState<Filtre>(demandeEtat && demandeEtat in FILTRES ? (demandeEtat as Filtre) : "tous");
+  const [filtre, setFiltre] = useState<Filtre>(demandeEtat && estFiltre(demandeEtat) ? demandeEtat : "tous");
   const [tri, setTri] = useState<Tri>("etat");
   const [choisis, setChoisis] = useState<string[]>([]);
   const [aide, setAide] = useState(false);
@@ -47,7 +57,7 @@ export function Appareils() {
 
   const visibles = useMemo(() => {
     const cherche = simplifier(texte.trim());
-    const etats = FILTRES[filtre].etats;
+    const etats = etatsDe(filtre);
     return appareils
       .filter((a) => (!etats || etats.includes(a.etat)) && (!cherche || simplifier(`${nomAppareil(a)} ${a.marque} ${a.modele} ${a.mac} ${a.ip ?? ""} ${a.serie}`).includes(cherche)))
       .sort((a, b) => (tri === "etat" ? PRIORITE.indexOf(a.etat) - PRIORITE.indexOf(b.etat) : tri === "nom" ? nomAppareil(a).localeCompare(nomAppareil(b), "fr") : 0));
@@ -91,9 +101,25 @@ export function Appareils() {
                   aria-label="Filtrer par état"
                   value={filtre}
                   onValueChange={(v) => setFiltre(v as Filtre)}
-                  items={Object.fromEntries(Object.entries(FILTRES).map(([k, f]) => [k, f.libelle]))}
+                  items={Object.fromEntries([...Object.entries(REGROUPEMENTS).map(([k, f]) => [k, f.libelle]), ...ETATS_PRECIS.map((e) => [`e:${e}`, ETATS[e].libelle])])}
                   render={<Toolbar.Button icon={FunnelSimpleIcon} className="max-sm:[&>span]:hidden" />}
-                />
+                >
+                  <Select.Option value="tous">Tous les états</Select.Option>
+                  <Select.Separator />
+                  <Select.Group>
+                    <Select.GroupLabel>Regroupements</Select.GroupLabel>
+                    {(Object.keys(REGROUPEMENTS) as Regroupement[]).filter((k) => k !== "tous").map((k) => (
+                      <Select.Option key={k} value={k}>{REGROUPEMENTS[k].libelle}</Select.Option>
+                    ))}
+                  </Select.Group>
+                  <Select.Separator />
+                  <Select.Group>
+                    <Select.GroupLabel>Un état précis</Select.GroupLabel>
+                    {ETATS_PRECIS.filter((e) => e !== "echec").map((e) => (
+                      <Select.Option key={e} value={`e:${e}`}>{ETATS[e].libelle}</Select.Option>
+                    ))}
+                  </Select.Group>
+                </Select>
                 <Select
                   aria-label="Trier"
                   value={tri}
@@ -115,8 +141,9 @@ export function Appareils() {
                     {selection.length} {selection.length > 1 ? "appareils sélectionnés" : "appareil sélectionné"}
                   </span>
                   <span className="flex gap-2">
-                    <Button size="sm" variant="secondary" icon={DownloadSimpleIcon} onClick={() => setGroupe(true)}>Installer un système…</Button>
-                    <Button size="sm" variant="secondary-destructive" onClick={() => setAction({ nom: "supprimer", appareils: selection })}>Supprimer…</Button>
+                    {selection.length > LOT_MAXIMUM && <span className="self-center text-sm text-kumo-default">{LOT_MAXIMUM} appareils au plus à la fois</span>}
+                    <Button size="sm" variant="secondary" icon={DownloadSimpleIcon} disabled={selection.length > LOT_MAXIMUM} onClick={() => setGroupe(true)}>Installer un système…</Button>
+                    <Button size="sm" variant="secondary-destructive" disabled={selection.length > LOT_MAXIMUM} onClick={() => setAction({ nom: "supprimer", appareils: selection })}>Supprimer…</Button>
                   </span>
                 </>
               ) : (
@@ -173,6 +200,9 @@ export function Appareils() {
             {visibles.length > 0 && (
               <LayerCard.Secondary className="chiffres min-h-[52px] py-3 text-sm font-normal text-kumo-subtle">
                 {visibles.length === 1 ? "1 appareil affiché" : `1 à ${Math.min(visibles.length, parPage)} sur ${visibles.length}`}
+                <Tooltip content="La liste se met à jour toute seule, sauf pendant une sélection." render={<span className="ml-3 cursor-help underline decoration-dotted underline-offset-2" tabIndex={0} />}>
+                  Actualisée toutes les 5 s
+                </Tooltip>
               </LayerCard.Secondary>
             )}
           </LayerCard>
@@ -221,6 +251,30 @@ function SystemeInstalle({ a }: { a: Appareil }) {
   );
 }
 
+const FEMININ = ["Installation"];
+const RESULTATS: Record<Issue, [string, string]> = {
+  attente: ["en attente", "en attente"],
+  encours: ["en cours", "en cours"],
+  reussie: ["réussi", "réussie"],
+  echec: ["en échec", "en échec"],
+  annulee: ["annulé", "annulée"],
+  cloturee: ["clos sans résultat", "close sans résultat"],
+};
+
+/** La dernière opération menée sur l’appareil, avec le chemin vers son détail. */
+function DerniereOperation({ appareil: a, className }: { appareil: Appareil; className?: string }) {
+  const { activites } = useMaquette();
+  const derniere = activites.find((x) => x.appareil === a.id);
+  if (!derniere) return null;
+  const operation = derniere.type === "Effacement" || derniere.type === "Test de disque";
+  const vers = derniere.type === "Installation" && aUnSuivi(a) ? `/appareils/${a.id}/suivi` : operation && operationEnCours(a) ? `/appareils/${a.id}/operation` : `/appareils/${a.id}/activite`;
+  return (
+    <a href={lien(vers)} className={cn("block text-sm whitespace-nowrap text-kumo-subtle no-underline hover:underline", className)}>
+      {derniere.type} {RESULTATS[derniere.issue][FEMININ.includes(derniere.type) ? 1 : 0]}, {derniere.quand}
+    </a>
+  );
+}
+
 function MenuLigne({ a, surAction }: { a: Appareil; surAction: (nom: NomAction) => void }) {
   const refus = actionsRefusees(a);
   return (
@@ -229,6 +283,7 @@ function MenuLigne({ a, surAction }: { a: Appareil; surAction: (nom: NomAction) 
       <DropdownMenu.Content className="min-w-60">
         <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}`)} icon={EyeIcon}>Voir la fiche</DropdownMenu.LinkItem>
         {aUnSuivi(a) && <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}/suivi`)} icon={ListMagnifyingGlassIcon}>Suivre l’installation</DropdownMenu.LinkItem>}
+        {operationEnCours(a) && <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}/operation`)} icon={ListMagnifyingGlassIcon}>{a.etat === "effacement" ? "Suivre l’effacement" : "Suivre le test"}</DropdownMenu.LinkItem>}
         {estInstallable(a) && <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}/installer`)} icon={DownloadSimpleIcon}>Installer un système</DropdownMenu.LinkItem>}
         {!refus.alimentation && (
           <>
@@ -269,14 +324,19 @@ function LigneTableau({ appareil: a, choisi, basculer, surAction }: { appareil: 
         <Tooltip content={<span className="block max-w-60 text-pretty">{ETATS[a.etat].explication}</span>} render={<span className="inline-flex" />}>
           <BadgeEtat etat={a.etat} />
         </Tooltip>
+        <DerniereOperation appareil={a} className="mt-1" />
       </Table.Cell>
       <Table.Cell><SystemeInstalle a={a} /></Table.Cell>
       <Table.Cell>{a.ip ? <span className="donnee">{a.ip}</span> : <span className="text-kumo-subtle">–</span>}</Table.Cell>
-      <Table.Cell className="@max-[1040px]:hidden"><span className="whitespace-nowrap text-kumo-subtle" title={a.vuExact}>{a.vu}</span></Table.Cell>
+      <Table.Cell className="@max-[1040px]:hidden">
+        <span className="block whitespace-nowrap text-kumo-subtle" title={a.vuExact}>{a.vu}</span>
+        {presence(a) && <span className="mt-1 block max-w-60 text-sm text-pretty text-kumo-default">{presence(a)}</span>}
+      </Table.Cell>
       <Table.Cell>
         <span className="flex items-center justify-end gap-1">
           {a.etat === "pret" && <LinkButton href={lien(`${vers}/installer`)} size="sm" variant="secondary" aria-label={`Installer ${nomAppareil(a)}`}>Installer</LinkButton>}
           {aUnSuivi(a) && <LinkButton href={lien(`${vers}/suivi`)} size="sm" variant="secondary" aria-label={`Suivre ${nomAppareil(a)}`}>Suivre</LinkButton>}
+          {operationEnCours(a) && <LinkButton href={lien(`${vers}/operation`)} size="sm" variant="secondary" aria-label={`Suivre ${nomAppareil(a)}`}>Suivre</LinkButton>}
           {a.etat === "inconnu" && <LinkButton href={lien(vers)} size="sm" variant="secondary" aria-label={`Vérifier ${nomAppareil(a)}`}>Vérifier</LinkButton>}
           <MenuLigne a={a} surAction={surAction} />
         </span>
@@ -301,10 +361,13 @@ function LigneMobile({ appareil: a, surAction }: { appareil: Appareil; surAction
           <BadgeEtat etat={a.etat} />
           {a.etat === "installe" && <span className="text-sm"><SystemeInstalle a={a} /></span>}
         </div>
+        <DerniereOperation appareil={a} className="relative z-1 mt-1.5 w-fit" />
+        {presence(a) && <div className="mt-1 text-sm text-kumo-subtle">{presence(a)}</div>}
       </div>
       <div className="relative z-1 flex items-center gap-1">
         {a.etat === "pret" && <LinkButton href={lien(`${vers}/installer`)} size="sm" variant="secondary">Installer</LinkButton>}
         {aUnSuivi(a) && <LinkButton href={lien(`${vers}/suivi`)} size="sm" variant="secondary">Suivre</LinkButton>}
+        {operationEnCours(a) && <LinkButton href={lien(`${vers}/operation`)} size="sm" variant="secondary">Suivre</LinkButton>}
         {a.etat === "inconnu" && <LinkButton href={lien(vers)} size="sm" variant="secondary">Vérifier</LinkButton>}
         <MenuLigne a={a} surAction={surAction} />
       </div>

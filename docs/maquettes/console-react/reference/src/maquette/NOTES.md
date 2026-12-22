@@ -49,11 +49,47 @@ Absents du moteur, donc non dessinés, mais utiles :
 ## Ce que la maquette ne montre pas
 
 - Aucun appareil d’exemple n’est « À inventorier ».
-- La réservation DHCP reste grisée : l’assistant ne lit pas le réglage réseau, qui vit dans la page Réglages.
-- Debian : installer avec le modèle d’une autre série quand la sienne n’a plus d’image (le moteur le permet avec un
-  accord explicite).
 - Windows : le refus d’une nouvelle installation tant qu’un playbook Ansible attend un Windows Server.
 - Images : le refus de supprimer le dernier Debian de secours quand Alpine n’est pas prêt.
+
+## M2 : appareils, installation, suivi
+
+Première partie de M2, dessinée le 22 décembre 2026. **À valider par William avant tout code.**
+
+### Choix
+
+- **Parcours simple d’abord.** Une fonction rare reste repliée (« Avancé », « Tout le détail du relevé », « Relevé de santé », « Journal technique ») ou n’apparaît que quand le serveur la rend utile (réservation, Ansible, modèle sur mesure, Windows Server).
+- **Présence sans « en ligne ».** La console ne reçoit aucun battement d’un appareil. On dit ce qu’on sait : « Mode récupération », « Allumé, attend une instruction, s’éteint dans N min », « Éteint après l’attente », et la date du dernier démarrage par le réseau.
+- **Effacement et test ont leur page de suivi** (`appareils/{id}/operation`), sur le modèle du suivi d’installation : quoi faire, avancement par disque, étapes, journal. Un effacement se clôture, un test s’annule.
+- **Activité a deux onglets** : « Appareils » et « Serveur » (les tâches).
+- **Le bouton principal de la fiche mène au suivi** : le bandeau ne le répète pas.
+- **Un seul bandeau à la fois** sur l’accueil et la fiche.
+- **Installation groupée** : Debian seulement, image choisie selon le processeur de chaque appareil, 100 au plus, résultat ligne par ligne.
+- **Nom Windows** : c’est celui de l’ordinateur dans Windows ; la fiche garde le sien, comme le moteur.
+
+### Situations à montrer
+
+`?montrer=` suivi d’une ou plusieurs valeurs séparées par des virgules : `dhcp`, `ansible`, `sur-mesure`, `modele-ancien`, `windows-serveur`, `changement` (le serveur refuse à la dernière étape), `effacement`, `test`, `test-echec`, `test-attente`, `commande-echec`, `tache-lente`, `reseau-partiel`, `alpine`.
+
+### Proposé à l’abandon, à confirmer
+
+| Candidate | Raison |
+|---|---|
+| Pastille « En ligne » de la fiche | c’est seulement l’état « installé » : aucun signal de l’appareil ne la fonde |
+| Correction forcée vers un état « en cours » ou « configuré » | ne lance rien et affiche une opération qui n’existe pas ; restent Prêt, Installé, Échec, À inventorier |
+| Changer l’action après un test déjà lancé (`disktest-post-action`) | aucun écran ne l’appelle |
+
+S’ajoutent aux candidates déjà listées dans [`PARITE.md`](../../../PARITE.md).
+
+### Écarts constatés avec le moteur
+
+- **Avancement d’un effacement** : le moteur n’en reçoit qu’un journal en texte (`full (/dev/sda) : X / Y MB (Z%)`), sans blocs défectueux ni fin estimée. La maquette montre l’avancement par disque, à extraire de ces lignes ; blocs et fin estimée n’existent que pour les tests. La ligne de `PARITE.md` en dit trop.
+- **« Lecture approfondie de la surface »** : proposée par la console actuelle, puis refusée à l’envoi (`server/src/pxe/disk_test.rs`, « invalid mode »). Gardée dans la maquette ; à corriger dans le moteur.
+- **Windows** : le moteur propose par défaut de répondre aux questions de Windows ; la maquette préremplit « Tout préparer ».
+
+### Ailleurs
+
+Les droits (menus et boutons selon le compte) vont avec les comptes ; les notifications avec le socle commun.
 
 ## Tranché le 22 décembre 2026
 

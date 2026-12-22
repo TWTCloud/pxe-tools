@@ -1,9 +1,10 @@
 /** Toutes les actions qui touchent un appareil : une confirmation, un effet annoncé, un retour. */
-import { Checkbox, Input, Radio, Select, cn } from "@cloudflare/kumo";
+import { Button, Checkbox, Collapsible, Input, Radio, Select, Switch, cn } from "@cloudflare/kumo";
+import { CaretRightIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { Confirmation } from "../composants.tsx";
 import type { Appareil } from "../donnees.ts";
-import { de, annoncer, demander, majAppareil, effacer, nomAppareil, refaireInventaire, supprimerAppareils, tester } from "../magasin.ts";
+import { de, annoncer, commander, demander, majAppareil, effacer, nomAppareil, refaireInventaire, supprimerAppareils, tester } from "../magasin.ts";
 import { aller } from "../route.ts";
 
 export type NomAction = "redemarrer" | "arreter" | "inventaire" | "secours" | "quitter-secours" | "supprimer" | "effacer" | "tester";
@@ -42,12 +43,12 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
     case "redemarrer":
       return (
         <Confirmation {...commun} titre={`Redémarrer ${nom} ?`} texte="PXE Tools demande à l’appareil de redémarrer, ou le réveille s’il est éteint. Cela ne marche pas toujours : sans réaction, redémarrez-le à la main. Ses programmes en cours seront fermés, ses disques ne sont pas modifiés." action="Redémarrer"
-          surAction={() => { demander(appareil.id, { libelle: "Redémarrage demandé", explication: "S’il ne redémarre pas dans quelques minutes, faites-le à la main." }); annoncer("Redémarrage demandé", nom); }} />
+          surAction={() => { commander(appareil.id, "Redémarrage demandé", "S’il ne redémarre pas dans quelques minutes, faites-le à la main."); annoncer("Redémarrage demandé", nom); }} />
       );
     case "arreter":
       return (
         <Confirmation {...commun} titre={`Arrêter ${nom} ?`} texte="PXE Tools demande à l’appareil de s’éteindre. S’il ne répond pas à distance, éteignez-le à la main. Il restera éteint jusqu’à ce que quelqu’un le rallume." action="Arrêter" danger
-          surAction={() => { demander(appareil.id, { libelle: "Arrêt demandé", explication: "S’il reste allumé, éteignez-le à la main." }); annoncer("Arrêt demandé", nom); }} />
+          surAction={() => { commander(appareil.id, "Arrêt demandé", "S’il reste allumé, éteignez-le à la main."); annoncer("Arrêt demandé", nom); }} />
       );
     case "inventaire":
       return (
@@ -78,7 +79,8 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
           surAction={() => {
             supprimerAppareils(active.appareils.map((a) => a.id));
             aller("/appareils");
-            annoncer(plusieurs ? "Appareils supprimés" : "Appareil supprimé", plusieurs ? `${active.appareils.length} fiches retirées.` : nom);
+            const actifs = active.appareils.filter((a) => a.etat === "programmee" || EN_COURS.includes(a.etat)).length;
+            annoncer(plusieurs ? "Appareils supprimés" : "Appareil supprimé", plusieurs ? `${active.appareils.length} fiches retirées${actifs ? `, dont ${actifs} avec une opération en cours ou prévue` : ""}.` : nom);
           }}>
           {plusieurs && <p className="mt-0 mb-4 text-base text-kumo-default">{active.appareils.map(nomAppareil).join(", ")}</p>}
           {operation && <p className="mt-0 mb-4 text-base font-medium text-pretty text-kumo-default">Une opération est en cours ou prévue. La suppression retire aussi son suivi, sans rien arrêter sur l’appareil.</p>}
@@ -91,32 +93,71 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
 
 type PropsDisques = { ouvert: boolean; fermer: () => void; appareil: Appareil };
 
+const TESTS = {
+  smart_court: "Court (SMART), quelques minutes",
+  smart_long: "Long (SMART), plusieurs heures sur un grand disque",
+  surface: "Lecture de la surface",
+  surface_longue: "Lecture approfondie de la surface",
+};
+type NomTest = keyof typeof TESTS;
+
 function Test({ ouvert, fermer, appareil }: PropsDisques) {
   const tous = appareil.disques.map((d) => d.id);
   const [disques, setDisques] = useState<string[]>(tous);
-  const [test, setTest] = useState("smart_court");
+  const [test, setTest] = useState<NomTest>("smart_court");
   const [apres, setApres] = useState("auto");
+  const [avance, setAvance] = useState(false);
+  const [parDisque, setParDisque] = useState(false);
+  const [modes, setModes] = useState<Record<string, NomTest>>({});
+  const [execution, setExecution] = useState("suite");
   // La fenêtre reste montée pour son animation de fermeture : le formulaire repart de zéro à chaque ouverture.
   useEffect(() => {
-    if (ouvert) { setDisques(appareil.disques.map((d) => d.id)); setTest("smart_court"); setApres("auto"); }
+    if (!ouvert) return;
+    setDisques(appareil.disques.map((d) => d.id)); setTest("smart_court"); setApres("auto"); setAvance(false); setParDisque(false); setModes({}); setExecution("suite");
   }, [ouvert]);
+  const choisis = appareil.disques.filter((d) => disques.includes(d.id));
   return (
     <Confirmation
       ouvert={ouvert} fermer={fermer} bloque={disques.length === 0} titre={`Tester les disques ${de(nomAppareil(appareil))}`} action="Lancer le test"
-      texte="PXE Tools essaie de redémarrer l’appareil, qui reste indisponible pendant le test. S’il ne redémarre pas, faites-le à la main. Ces tests lisent les disques sans rien effacer ; ceux qui écrivent sont dans « Effacer des disques »."
-      surAction={() => { tester(appareil.id, "Test des disques"); annoncer("Test demandé", nomAppareil(appareil)); }}
+      texte="PXE Tools essaie de redémarrer l’appareil, qui reste indisponible pendant le test. S’il ne redémarre pas, faites-le à la main. Ces tests lisent les disques sans rien effacer ; ceux qui écrivent sont dans « Effacer des disques »."
+      surAction={() => {
+        const choix = Object.fromEntries(choisis.map((d) => [d.id, TESTS[parDisque ? (modes[d.id] ?? test) : test]]));
+        tester(appareil.id, choix, apres, `Test ${de(choisis.length > 1 ? `${choisis.length} disques` : `disque ${choisis[0]?.chemin ?? ""}`)}`);
+        annoncer("Test demandé", nomAppareil(appareil));
+        aller(`/appareils/${appareil.id}/operation`);
+      }}
     >
       <div className="flex flex-col gap-5">
         <Checkbox.Group legend="Disques à tester" value={disques} allValues={tous} onValueChange={setDisques}>
           {appareil.disques.map((d) => <Checkbox.Item key={d.id} value={d.id} label={`${d.taille}, ${d.type} (${d.chemin})`} />)}
         </Checkbox.Group>
-        <Radio.Group legend="Test" value={test} onValueChange={(v) => setTest(String(v))}>
-          <Radio.Item value="smart_court" label="Court (SMART), quelques minutes" />
-          <Radio.Item value="smart_long" label="Long (SMART), plusieurs heures sur un grand disque" />
-          <Radio.Item value="surface" label="Lecture de la surface" />
-          <Radio.Item value="surface_longue" label="Lecture approfondie de la surface" />
-        </Radio.Group>
-        <Select label="Quand c’est fini" className="w-full" value={apres} onValueChange={(v) => setApres(String(v))} items={{ auto: "Automatique", redemarrer: "Le redémarrer", eteindre: "L’éteindre" }} description="En automatique, un appareil qui attend vos instructions reste allumé. Sinon, un appareil installé redémarre et les autres s’éteignent." />
+        {!parDisque && (
+          <Radio.Group legend="Test" value={test} onValueChange={(v) => setTest(v as NomTest)}>
+            {(Object.keys(TESTS) as NomTest[]).map((t) => <Radio.Item key={t} value={t} label={TESTS[t]} />)}
+          </Radio.Group>
+        )}
+        <Select
+          label="Quand c’est fini" className="w-full" value={apres} onValueChange={(v) => setApres(String(v))}
+          items={{ auto: "Automatique", redemarrer: "Le redémarrer", eteindre: "L’éteindre", ...(appareil.attente !== undefined ? { attendre: "Le laisser allumé, en attente" } : {}) }}
+          description="En automatique, un appareil qui attendait une instruction reste allumé. Sinon, un appareil installé redémarre et les autres s’éteignent."
+        />
+        {appareil.disques.length > 1 && (
+          <Collapsible.Root open={avance} onOpenChange={setAvance}>
+            <Collapsible.Trigger render={<Button variant="ghost" size="sm" className="-ml-2.5"><CaretRightIcon size={12} className={cn("transition-transform duration-200", avance && "rotate-90")} />Avancé</Button>} />
+            <Collapsible.Panel>
+              <div className="flex flex-col gap-4 pt-3 pb-1">
+                <Radio.Group legend="Ordre" value={execution} onValueChange={(v) => setExecution(String(v))}>
+                  <Radio.Item value="suite" label="Un disque après l’autre" />
+                  <Radio.Item value="parallele" label="Tous les disques en même temps" />
+                </Radio.Group>
+                <Switch label="Choisir un test différent pour chaque disque" checked={parDisque} onCheckedChange={setParDisque} />
+                {parDisque && choisis.map((d) => (
+                  <Select key={d.id} label={`${d.taille}, ${d.type} (${d.chemin})`} size="sm" className="w-full" value={modes[d.id] ?? test} onValueChange={(v) => setModes((m) => ({ ...m, [d.id]: v as NomTest }))} items={TESTS} />
+                ))}
+              </div>
+            </Collapsible.Panel>
+          </Collapsible.Root>
+        )}
       </div>
     </Confirmation>
   );
@@ -156,13 +197,16 @@ function Effacement({ ouvert, fermer, appareil }: PropsDisques) {
       texte="PXE Tools redémarre l’appareil dès qu’il le peut, et les fichiers des disques choisis sont perdus pour de bon. S’il ne redémarre pas, faites-le à la main."
       action={disques.length === 0 ? "Effacer" : operation === "effacer" ? `Effacer ${nombre}` : `Tester et effacer ${nombre}`}
       surAction={() => {
+        const libelles: Record<string, string> = METHODES[operation];
+        const detail = Object.fromEntries(Object.entries(choix).map(([id, m]) => [id, libelles[m]!]));
         if (operation === "effacer") {
-          effacer(appareil.id, disques, `Effacement de ${nombre}`);
+          effacer(appareil.id, detail, apres, `Effacement de ${nombre}`);
           annoncer("Effacement demandé", `${nomAppareil(appareil)}. Il ne s’annule pas.`);
         } else {
-          tester(appareil.id, `Test en écriture de ${nombre}`, disques);
+          tester(appareil.id, detail, apres, `Test en écriture de ${nombre}`, true);
           annoncer("Test en écriture demandé", nomAppareil(appareil));
         }
+        aller(`/appareils/${appareil.id}/operation`);
       }}
     >
       <div className="flex flex-col gap-5">

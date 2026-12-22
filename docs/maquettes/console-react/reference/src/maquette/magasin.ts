@@ -6,17 +6,57 @@ import { createKumoToastManager } from "@cloudflare/kumo";
 import { useSyncExternalStore } from "react";
 import {
   ACTIVITES, APPAREILS, IMAGES, INSTALLATIONS, MODELES, NOTIFICATIONS, etapesDe, famille, etapeEffacement,
-  type Activite, type Appareil, type Etat, type Image, type Installation, type Modele, type Notification,
+  type Activite, type Appareil, type Etat, type Image, type Installation, type Issue, type Modele, type Notification,
 } from "./donnees.ts";
+import { IMAGE_WINDOWS_SERVEUR, INSTALLATION_PASSEE, MODELES_ANCIENS, MODELES_SUR_MESURE, MODELE_WINDOWS_SERVEUR, OPERATIONS_EXEMPLE } from "./exemples.ts";
 
 export type Parc = "exemple" | "vide";
 export type ChoixTheme = "systeme" | "clair" | "sombre";
+
+/** Où en est une demande de redémarrage ou d’arrêt. La console ne reçoit jamais de confirmation de l’appareil. */
+export type PhaseDemande = "file" | "envoi" | "envoyee" | "agent" | "echec";
 
 export interface Demande {
   /** Ce que PXE Tools fera au prochain démarrage par le réseau. */
   libelle: string;
   explication: string;
+  phase?: PhaseDemande;
 }
+
+export const PHASES_DEMANDE: Record<PhaseDemande, string> = {
+  file: "La commande attend le service de traitement.",
+  envoi: "Le serveur contacte l’appareil.",
+  agent: "L’appareil recevra l’instruction à son prochain contact.",
+  echec: "Elle n’a pas pu être transmise à l’appareil.",
+  envoyee: "Commande envoyée. La console ne reçoit pas de confirmation de l’appareil : sans réaction, faites-le à la main.",
+};
+
+/** Des situations que la maquette ne montre que sur demande, avec `?montrer=…` dans l’adresse. */
+export type Montrer = "dhcp" | "ansible" | "sur-mesure" | "modele-ancien" | "windows-serveur" | "changement" | "effacement" | "test" | "test-echec" | "test-attente" | "tache-lente" | "reseau-partiel" | "alpine" | "commande-echec";
+
+/** Un effacement ou un test de disques. L’installation a son propre suivi. */
+export interface Operation {
+  type: "effacement" | "test";
+  issue: Issue;
+  demandee: string;
+  /** Ce que fera l’appareil ensuite, en clair. */
+  apres: string;
+  disques: { id: string; mode: string; progres?: number; passe?: number; blocs?: number; restant?: string }[];
+  /** Étape en cours ; les précédentes sont terminées. */
+  etape: number;
+  heures: string[];
+  dernierSignal?: string;
+  journal: string[];
+  /** Ce que le moteur signale quand l’opération s’arrête. */
+  cause?: string;
+}
+
+export const ETAPES_OPERATION: Record<Operation["type"], string[]> = {
+  effacement: ["Démarrage de l’appareil", "Préparation de l’effacement", "Lancement du programme d’effacement", "Effacement des disques", "Disques effacés", "Effacement terminé, extinction de l’appareil"],
+  test: ["Démarrage de l’appareil", "Préparation des tests", "Tests des disques", "Tests terminés", "Résultats disponibles"],
+};
+/** L’étape pendant laquelle les disques sont lus ou écrits. */
+const ETAPE_LONGUE: Record<Operation["type"], number> = { effacement: 3, test: 2 };
 
 interface EtatMaquette {
   parc: Parc;
@@ -31,12 +71,14 @@ interface EtatMaquette {
   demandes: Record<string, Demande>;
   /** Appareil qu'on fait apparaître depuis l'accueil vide. */
   rechercheOuverte: boolean;
+  montrer: Montrer[];
+  operations: Record<string, Operation>;
 }
 
-const depart = (parc: Parc): Pick<EtatMaquette, "parc" | "appareils" | "images" | "installations" | "activites" | "notifications" | "demandes"> =>
+const depart = (parc: Parc): Pick<EtatMaquette, "parc" | "appareils" | "images" | "installations" | "activites" | "notifications" | "demandes" | "operations" | "montrer"> =>
   parc === "exemple"
-    ? { parc, appareils: APPAREILS, images: IMAGES, installations: INSTALLATIONS, activites: ACTIVITES, notifications: NOTIFICATIONS, demandes: {} }
-    : { parc, appareils: [], images: IMAGES.slice(0, 1), installations: {}, activites: [], notifications: [], demandes: {} };
+    ? { parc, appareils: APPAREILS, images: IMAGES, installations: INSTALLATIONS, activites: ACTIVITES, notifications: NOTIFICATIONS, demandes: {}, operations: {}, montrer: [] }
+    : { parc, appareils: [], images: IMAGES.slice(0, 1), installations: {}, activites: [], notifications: [], demandes: {}, operations: {}, montrer: [] };
 
 let etat: EtatMaquette = {
   ...depart("exemple"),
@@ -77,6 +119,10 @@ export const annoncer = (titre: string, texte?: string, ton: "success" | "error"
 export const nomAppareil = (a: Pick<Appareil, "nom" | "marque" | "modele" | "mac">): string =>
   a.nom ?? (a.modele ? `${a.marque} ${a.modele}` : a.mac);
 
+/** Ce que l’appareil fait sur le réseau, quand on le sait : il n’existe pas de signal « en ligne ». */
+export const presence = (a: Appareil): string | undefined =>
+  a.secours ? "Mode récupération" : a.attente !== undefined ? `Allumé, attend une instruction, s’éteint dans ${a.attente}\u00a0min` : a.eteint ? "Éteint après l’attente" : undefined;
+
 export const nomImage = (i: Pick<Image, "famille" | "version">): string => `${famille(i.famille).nom} ${i.version}`;
 
 /** « de Debian », « d’Ubuntu ». */
@@ -90,7 +136,9 @@ export function changerParc(parc: Parc) {
   arreter(minuteurs);
   arreter(simulations);
   tests.clear();
+  const montrer = etat.montrer;
   modifier(depart(parc));
+  if (parc === "exemple") montrerSituations(montrer);
 }
 
 export function majAppareil(id: string, changement: Partial<Appareil>) {
@@ -133,6 +181,47 @@ export function demander(id: string, demande: Demande | null) {
   });
 }
 
+const phaser = (id: string, phase: PhaseDemande) =>
+  modifier((e) => (e.demandes[id] ? { demandes: { ...e.demandes, [id]: { ...e.demandes[id], phase } } } : {}));
+
+/** Une commande passe par le service de traitement : s’il est arrêté, elle reste en file. */
+export function commander(id: string, libelle: string, explication: string) {
+  const attend = etat.appareils.find((a) => a.id === id)?.attente !== undefined;
+  demander(id, { libelle, explication, phase: attend ? "agent" : "file" });
+  if (attend || etat.traitementArrete) return;
+  minuter(() => phaser(id, "envoi"), 1500);
+  minuter(() => phaser(id, "envoyee"), 3500);
+}
+
+/* ------------------------------------------------------- Situations à montrer */
+
+export function montrerSituations(liste: Montrer[]) {
+  const nouvelles = liste.filter((m) => !etat.montrer.includes(m));
+  if (nouvelles.length === 0) return;
+  modifier((e) => {
+    let { appareils, images, modeles, installations, operations, activites, demandes } = e;
+    for (const m of nouvelles) {
+      if (m === "dhcp") appareils = appareils.map((a) => (a.id === "atelier-01" ? { ...a, reservation: a.ip ?? "" } : a));
+      if (m === "sur-mesure") modeles = [...modeles, ...MODELES_SUR_MESURE];
+      if (m === "modele-ancien") modeles = [...modeles, ...MODELES_ANCIENS];
+      if (m === "ansible") installations = { ...installations, "atelier-01": INSTALLATION_PASSEE };
+      if (m === "effacement" || m === "test" || m === "test-echec" || m === "test-attente") {
+        const exemple = OPERATIONS_EXEMPLE[m];
+        operations = { ...operations, "atelier-03": exemple };
+        const etatVoulu: Etat = exemple.issue === "echec" ? "echec" : exemple.type === "effacement" ? "effacement" : "diagnostic";
+        appareils = appareils.map((a) => (a.id === "atelier-03" ? { ...a, etat: etatVoulu } : a));
+        activites = [{ id: `op-${m}`, type: exemple.type === "effacement" ? "Effacement" : "Test de disque", titre: exemple.type === "effacement" ? "Effacement de 2 disques" : "Test de 3 disques", appareil: "atelier-03", issue: exemple.issue, quand: "il y a 12 min", exact: exemple.demandee }, ...activites];
+      }
+      if (m === "commande-echec") demandes = { ...demandes, "atelier-03": { libelle: "Échec de la commande de redémarrage", explication: "", phase: "echec" } };
+      if (m === "windows-serveur") {
+        images = [...images, IMAGE_WINDOWS_SERVEUR];
+        modeles = [...modeles, MODELE_WINDOWS_SERVEUR];
+      }
+    }
+    return { montrer: [...e.montrer, ...nouvelles], appareils, images, modeles, installations, operations, activites, demandes };
+  });
+}
+
 /* ------------------------------------------------------------- Installations */
 
 const minuteurs = new Set<number>();
@@ -168,11 +257,14 @@ export function programmer(id: string, choix: Pick<Installation, "imageId" | "mo
       if (autre !== id && i.imageId.startsWith("windows") && i.phase === "attente") annulerInstallation(autre, "Remplacée par une autre installation Windows.");
   const appareil = etat.appareils.find((a) => a.id === id);
   const avant = appareil && { etat: appareil.etat, nom: appareil.nom, image: appareil.image, modeleId: appareil.modeleId };
-  const installation: Installation = { ...choix, ...(avant ? { avant } : {}), phase: "attente", etape: -1, heures: [], demandee: `aujourd’hui à ${heure()}` };
+  const windows = choix.imageId.startsWith("windows");
+  const expire = new Date(Date.now() + 3_600_000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  const installation: Installation = { ...choix, ...(avant ? { avant } : {}), ...(windows ? { expire } : {}), phase: "attente", etape: -1, heures: [], demandee: `aujourd’hui à ${heure()}` };
   const image = trouverImage(choix.imageId);
   modifier((e) => ({
     installations: { ...e.installations, [id]: installation },
-    appareils: e.appareils.map((a) => (a.id === id ? { ...a, nom: choix.nom, etat: "programmee", image: choix.imageId, ...(choix.modeleId ? { modeleId: choix.modeleId } : {}) } : a)),
+    // Le nom saisi pour Windows est celui de l’ordinateur dans Windows : la fiche garde le sien.
+    appareils: e.appareils.map((a) => (a.id === id ? { ...a, ...(windows ? {} : { nom: choix.nom }), etat: "programmee", image: choix.imageId, ...(choix.modeleId ? { modeleId: choix.modeleId } : {}) } : a)),
     activites: [
       { id: `s-${Date.now()}`, type: "Installation", titre: `Installation ${de(image ? nomImage(image) : "système")}`, appareil: id, issue: "attente", quand: "à l’instant", exact: `aujourd’hui à ${heure()}` },
       ...e.activites,
@@ -286,14 +378,8 @@ export function refaireInventaire(id: string) {
 
 /* --------------------------------------------------------- Effacement et test */
 
-/** Une minuterie de test par appareil : annuler un test ne doit pas laisser l’ancienne terminer le suivant. */
+/** Une minuterie par appareil : annuler un test ne doit pas laisser l’ancienne terminer le suivant. */
 const tests = new Map<string, number>();
-
-const journaliser = (id: string, type: "Effacement" | "Test de disque", titre: string) => {
-  const ligne: Activite = { id: `d-${Date.now()}`, type, titre, appareil: id, issue: "encours", quand: "à l’instant", exact: `aujourd’hui à ${heure()}` };
-  modifier((e) => ({ activites: [ligne, ...e.activites] }));
-  return (issue: Activite["issue"]) => modifier((e) => ({ activites: e.activites.map((a) => (a.id === ligne.id ? { ...a, issue } : a)) }));
-};
 
 /** L’appareil après destruction de ces disques : ils sont vides, plus aucun système n’est noté installé. */
 function videDe(a: Appareil, disques: string[]): Appareil {
@@ -303,38 +389,97 @@ function videDe(a: Appareil, disques: string[]): Appareil {
 
 const enEtat = (id: string, attendu: Etat) => etat.appareils.find((a) => a.id === id)?.etat === attendu;
 
-export function effacer(id: string, disques: string[], titre: string) {
-  majAppareil(id, { etat: "effacement" });
+const majOperation = (id: string, changement: (o: Operation) => Partial<Operation>) =>
+  modifier((e) => {
+    const o = e.operations[id];
+    return o ? { operations: { ...e.operations, [id]: { ...o, ...changement(o) } } } : {};
+  });
+
+const issueOperation = (id: string, issue: Issue) => {
+  const type = etat.operations[id]?.type === "effacement" ? "Effacement" : "Test de disque";
+  modifier((e) => {
+    const cible = e.activites.find((a) => a.appareil === id && a.type === type && (a.issue === "attente" || a.issue === "encours"));
+    return { activites: e.activites.map((a) => (a === cible ? { ...a, issue } : a)) };
+  });
+  majOperation(id, () => ({ issue }));
+};
+
+const APRES: Record<string, string> = {
+  redemarrer: "Redémarrer l’appareil", eteindre: "Éteindre l’appareil", attendre: "Attendre une instruction",
+};
+
+/** L’appareil attend déjà : l’opération part tout de suite. Sinon, à son prochain démarrage par le réseau. */
+function lancer(id: string, type: Operation["type"], choix: Record<string, string>, apres: string, titre: string, ecrit: boolean) {
+  const avant = etat.appareils.find((a) => a.id === id);
+  const attendait = avant?.attente !== undefined;
+  // La règle du moteur pour « Automatique » : l’écran de suivi annonce ce qui se passera vraiment.
+  const ensuite = apres !== "auto" ? apres : attendait ? "attendre" : !ecrit && avant?.etat === "installe" ? "redemarrer" : "eteindre";
+  const operation: Operation = {
+    type, issue: "attente", demandee: `aujourd’hui à ${heure()}`, apres: APRES[ensuite] ?? ensuite, etape: 0, heures: [], journal: [],
+    disques: Object.entries(choix).map(([disqueId, mode]) => ({ id: disqueId, mode })),
+  };
+  modifier((e) => ({
+    operations: { ...e.operations, [id]: operation },
+    appareils: e.appareils.map((a) => (a.id === id ? { ...a, etat: type === "effacement" ? "effacement" : "diagnostic" } : a)),
+    activites: [{ id: `d-${Date.now()}`, type: type === "effacement" ? "Effacement" : "Test de disque", titre, appareil: id, issue: "attente", quand: "à l’instant", exact: `aujourd’hui à ${heure()}` }, ...e.activites],
+  }));
   demander(id, null);
-  const finir = journaliser(id, "Effacement", titre);
-  minuter(() => {
-    if (!enEtat(id, "effacement")) return;
-    modifier((e) => ({ appareils: e.appareils.map((a) => (a.id === id ? { ...videDe(a, disques), etat: "pret", precision: "Disques effacés" } : a)) }));
-    finir("reussie");
-    annoncer("Effacement terminé", "Les disques choisis sont vides.");
-  }, 8000);
+
+  let tour = 0;
+  const avancer = () => {
+    if (!enEtat(id, type === "effacement" ? "effacement" : "diagnostic")) return;
+    tour += 1;
+    if (tour === 1) {
+      issueOperation(id, "encours");
+      // Un test qui écrit détruit les données dès qu’il commence.
+      if (ecrit) majAppareil(id, videDe(etat.appareils.find((a) => a.id === id)!, Object.keys(choix)));
+    }
+    const progres = Math.min(100, tour * 12);
+    majOperation(id, (o) => ({
+      etape: ETAPE_LONGUE[type], heures: Array.from({ length: ETAPE_LONGUE[type] }, () => heure()), dernierSignal: "à l’instant",
+      disques: o.disques.map((d) => ({ ...d, progres, ...(type === "test" ? { passe: 1, blocs: 0, restant: `${Math.max(1, 9 - tour)} min` } : {}) })),
+      journal: [...o.journal, `[${heure()}] ${type === "effacement" ? "Effacement" : "Lecture"} : ${progres} %`],
+    }));
+    if (progres < 100) {
+      tests.set(id, minuter(avancer, 900));
+      return;
+    }
+    tests.delete(id);
+    issueOperation(id, "reussie");
+    majOperation(id, () => ({ etape: ETAPES_OPERATION[type].length, heures: ETAPES_OPERATION[type].map(() => heure()) }));
+    if (type === "effacement") {
+      modifier((e) => ({ appareils: e.appareils.map((a) => (a.id === id ? { ...videDe(a, Object.keys(choix)), etat: "pret", precision: "Disques effacés" } : a)) }));
+      annoncer("Effacement terminé", "Les disques choisis sont vides.");
+    } else {
+      majAppareil(id, { etat: "pret" });
+      annoncer("Test terminé", "Les résultats sont dans l’onglet Disques.");
+    }
+  };
+  window.clearTimeout(tests.get(id));
+  tests.set(id, minuter(avancer, attendait ? 300 : 2500));
 }
 
-/** `ecrits` : les disques qu’un test en écriture détruit dès qu’il commence. */
-export function tester(id: string, titre: string, ecrits: string[] = []) {
-  modifier((e) => ({ appareils: e.appareils.map((a) => (a.id === id ? { ...(ecrits.length ? videDe(a, ecrits) : a), etat: "diagnostic" } : a)) }));
-  demander(id, null);
-  const finir = journaliser(id, "Test de disque", titre);
+export const effacer = (id: string, choix: Record<string, string>, apres: string, titre: string) => lancer(id, "effacement", choix, apres, titre, false);
+
+/** `ecrit` : un test en écriture, qui détruit les données des disques choisis. */
+export const tester = (id: string, choix: Record<string, string>, apres: string, titre: string, ecrit = false) => lancer(id, "test", choix, apres, titre, ecrit);
+
+function interrompre(id: string) {
   window.clearTimeout(tests.get(id));
-  tests.set(id, minuter(() => {
-    tests.delete(id);
-    if (!enEtat(id, "diagnostic")) return;
-    majAppareil(id, { etat: "pret" });
-    finir("reussie");
-    annoncer("Test terminé", "Le résultat est dans l’activité.");
-  }, 8000));
+  tests.delete(id);
 }
 
 export function annulerTest(id: string) {
-  window.clearTimeout(tests.get(id));
-  tests.delete(id);
+  interrompre(id);
+  issueOperation(id, "annulee");
   majAppareil(id, { etat: "pret" });
-  modifier((e) => ({ activites: e.activites.map((a) => (a.appareil === id && a.type === "Test de disque" && a.issue === "encours" ? { ...a, issue: "annulee" } : a)) }));
+}
+
+/** Clôturer n’arrête rien sur l’appareil : PXE Tools cesse seulement d’attendre. */
+export function cloturerOperation(id: string) {
+  interrompre(id);
+  issueOperation(id, "cloturee");
+  majAppareil(id, { etat: "inconnu" });
 }
 
 /* -------------------------------------------------------------------- Images */
