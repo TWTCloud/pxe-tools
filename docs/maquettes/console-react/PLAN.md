@@ -7,6 +7,8 @@ quelqu'un qui ne connaît pas l'outil, en gardant le moteur Rust de `server/`.
 [`captures/`](reference/captures/README.md)), ses [notes](reference/src/maquette/NOTES.md), et la comparaison
 avec le moteur ([`API.md`](API.md)).
 
+**Plan validé le 22 décembre 2026.** Les abandons proposés dans [`PARITE.md`](PARITE.md) restent à confirmer.
+
 ## Décisions du 22 décembre 2026
 
 1. La nouvelle console ne remplace l'ancienne qu'**à fonctions égales** : les écrans absents de la maquette sont
@@ -15,7 +17,7 @@ avec le moteur ([`API.md`](API.md)).
 3. Les tests de disque qui écrivent vont avec « Effacer un disque ».
 4. Les modèles restent sous « Systèmes ».
 
-Par défaut, à corriger à la validation de ce plan :
+Retenu par défaut, validé avec le plan :
 
 - quand le moteur fait autrement que la maquette, **le texte s'adapte au moteur** ; il ne change que pour la
   clôture et les causes d'échec en français ;
