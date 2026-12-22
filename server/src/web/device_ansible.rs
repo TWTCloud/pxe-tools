@@ -202,7 +202,6 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String) -> Result<(), 
     if crate::setting(db, "ansible_enabled")? != "on" {
         return Ok(());
     }
-    output.push_str(r#"<h2 id="ansible">Automatisation Ansible</h2>"#);
     let auto: bool = db.query_row(
         "SELECT auto_deploy=1 FROM machines WHERE id=?1",
         [id],
@@ -211,11 +210,14 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String) -> Result<(), 
     let checked = if auto { " checked" } else { "" };
     write!(
         output,
-        r#"<form method="post" action="/admin/inventaire/{id}/ansible/pull"><button>Synchroniser le dépôt</button></form>
-<form method="post" action="/admin/inventaire/{id}/ansible/redeploy"><button>Redéployer le rôle</button></form>
-<form method="post" action="/admin/inventaire/{id}/ansible/retry"><button>Réessayer une exécution en échec</button></form>
+        r#"<section class="panel"><h2 id="ansible">Automatisation Ansible</h2><div class="form-actions">
+<form method="post" action="/admin/inventaire/{id}/ansible/pull"><button class="button--quiet">Synchroniser le dépôt</button></form>
+<form method="post" action="/admin/inventaire/{id}/ansible/redeploy"><button class="button--quiet">Redéployer le rôle</button></form>
+<form method="post" action="/admin/inventaire/{id}/ansible/retry"><button class="button--quiet">Réessayer une exécution en échec</button></form>
+</div></section>
+<section class="panel"><h2>Redéploiement automatique</h2>
 <form class="form-stack" method="post" action="/admin/inventaire/{id}/auto-deploy"><label class="check-label"><input type="checkbox" name="auto_deploy" value="1"{checked}> Redéployer après les changements GitHub qui concernent cet appareil</label>
-<div class="form-actions"><button>Enregistrer le redéploiement automatique</button></div></form>"#
+<div class="form-actions"><button class="button--quiet">Enregistrer le redéploiement automatique</button></div></form></section>"#
     )?;
     Ok(())
 }
