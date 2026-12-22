@@ -11,7 +11,7 @@ Ouvrir `dist/maquette.html` (fichier autonome). Construire : `PAGE=maquette npx 
 - **Cinq entrées de menu** : Accueil, Appareils, Activité, Systèmes, Réglages. Activité réunit les anciennes pages Activité et Tâches. Systèmes contient les images, le catalogue et les modèles.
 - **L’accueil pose une question** : « Quel appareil voulez-vous installer ? ». Sans appareil, il devient un guide en trois étapes, avec la touche de démarrage de chaque marque.
 - **Installation en quatre étapes**, une décision par écran. Un clic suffit pour le système et pour le disque. La dernière étape liste les partitions perdues, demande une case à cocher, puis un bouton rouge nommé « Effacer le disque et installer ».
-- **Suivi** : une phrase dit toujours quoi faire. Annuler n’existe qu’avant le démarrage. Ensuite, seulement « Clôturer le suivi », qui précise que l’installation peut continuer.
+- **Suivi** : une phrase dit toujours quoi faire. Annuler n’existe qu’avant le démarrage. Ensuite, seulement « Clôturer le suivi », qui précise que l’installation peut continuer. L’appareil passe alors à « Résultat inconnu » : quelqu’un dit s’il est installé ou s’il faut recommencer, sauf si l’appareil annonce lui-même la fin.
 - **Fiche** : le schéma montre ce qui alimente l’appareil (réseau, système, modèle) et ses disques. Sous 940 px de large, il devient une liste.
 - **Réglages** : « Essentiel » d’abord, « Avancé » ensuite. Chaque section s’enregistre seule.
 - **Mots** : « Prêt à installer » remplace découvert, testé et effacé ; « Jamais démarré » remplace inconnu. PXE, DHCP et Secure Boot sont expliqués là où ils apparaissent.
@@ -35,11 +35,16 @@ Absents du moteur, donc non dessinés, mais utiles :
 - renommer un appareil sans le réinstaller ;
 - proposer de redémarrer l’appareil au moment de programmer son installation (possible aujourd’hui seulement par lots).
 
-## Questions à trancher
+## Tranché le 22 décembre 2026
 
-1. Les modèles d’installation restent-ils sous « Systèmes », ou méritent-ils leur propre entrée ?
-2. L’installation groupée (Debian seulement) reste-t-elle cachée derrière la sélection dans la liste ?
-3. Faut-il un seul mot de confirmation au lieu de EFFACER, SUPPRIMER et REINITIALISER ?
-4. Tailles en Go, comme sur l’étiquette du disque (choix de la maquette), ou en Gio, comme aujourd’hui ?
-5. Les tests de disque qui écrivent, donc effacent, vont-ils avec « Effacer un disque » ? La maquette ne propose que les tests en lecture.
-6. Garde-t-on Mona Sans et JetBrains Mono ?
+- La nouvelle console ne remplace l’ancienne qu’à fonctions égales : les écrans manquants sont à dessiner d’abord.
+- Après une clôture, le moteur acceptera encore le compte rendu de fin d’installation.
+- Les tests de disque qui écrivent vont avec « Effacer un disque ».
+- Les modèles d’installation restent sous « Systèmes ».
+
+## Par défaut, à corriger si besoin
+
+- L’installation groupée reste derrière la sélection dans la liste.
+- Les mots de confirmation du moteur sont conservés (EFFACER, SUPPRIMER, DETRUIRE, REINITIALISER).
+- Tailles en Go, comme sur l’étiquette du disque.
+- Mona Sans et JetBrains Mono sont conservées.
