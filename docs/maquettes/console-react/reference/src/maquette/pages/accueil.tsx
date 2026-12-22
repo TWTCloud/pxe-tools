@@ -3,7 +3,7 @@ import { ArrowRightIcon, CaretRightIcon, CheckIcon, FlaskIcon, MagnifyingGlassIc
 import { useState, type ReactNode } from "react";
 import { TouchesMarques } from "../aide.tsx";
 import { BadgeIssue, Cadre, LogoFamille, Page, TitreBloc, Touche, iconeAppareil } from "../composants.tsx";
-import { ETAPES, famille, type Appareil } from "../donnees.ts";
+import { etapesDe, famille, type Appareil } from "../donnees.ts";
 import { ouvrirRecherche } from "../coquille.tsx";
 import { faireApparaitre, nomAppareil, nomImage, useMaquette } from "../magasin.ts";
 import { lien } from "../route.ts";
@@ -61,15 +61,17 @@ function AccueilRempli() {
   const { appareils, installations, images, activites, traitementArrete } = useMaquette();
   const prets = appareils.filter((a) => a.etat === "pret");
   const recentes = activites.filter((a) => a.issue === "reussie" || a.issue === "echec").slice(0, 4);
-  const suivre = appareils.filter((a) => ["echec", "inconnu", "installation", "programmee", "inventaire"].includes(a.etat)).sort((a, b) => ordre(a) - ordre(b));
+  const suivre = appareils.filter((a) => A_SUIVRE.includes(a.etat)).sort((a, b) => ordre(a) - ordre(b));
 
   const situation = (a: Appareil) => {
     const i = installations[a.id];
     if (a.etat === "echec") return "L’installation a échoué";
     if (a.etat === "inconnu") return "Résultat à vérifier";
     if (a.etat === "programmee") return "Attend d’être démarré";
-    if (a.etat === "inventaire") return "Lecture du matériel, une minute";
-    return `Installation, étape ${(i?.etape ?? 0) + 1} sur ${ETAPES.length}`;
+    if (a.etat === "inventaire") return "Lecture du matériel";
+    if (a.etat === "effacement") return "Effacement des disques";
+    if (a.etat === "diagnostic") return "Test des disques";
+    return `Installation, étape ${(i?.etape ?? 0) + 1} sur ${etapesDe(i?.imageId).length}`;
   };
 
   return (
@@ -120,7 +122,7 @@ function AccueilRempli() {
         </Colonne>
         <Colonne titre="À suivre" nombre={suivre.length} href={lien("/activite")} lienTexte="Voir toute l’activité" vide="Aucune installation en cours, aucun échec.">
           {suivre.slice(0, 4).map((a) => (
-            <Ligne key={a.id} href={lien(`/appareils/${a.id}${a.etat === "inventaire" || a.etat === "inconnu" ? "" : "/suivi"}`)} icone={<Temoin etat={a.etat} />} titre={nomAppareil(a)} texte={situation(a)} />
+            <Ligne key={a.id} href={lien(`/appareils/${a.id}${["echec", "installation", "programmee"].includes(a.etat) ? "/suivi" : ""}`)} icone={<Temoin etat={a.etat} />} titre={nomAppareil(a)} texte={situation(a)} />
           ))}
         </Colonne>
         <Colonne titre="Systèmes disponibles" nombre={images.filter((i) => i.etat === "prete").length} href={lien("/systemes/catalogue")} lienTexte="Télécharger un autre système" vide="Aucun système. Téléchargez-en un depuis le catalogue.">
@@ -130,7 +132,7 @@ function AccueilRempli() {
               href={lien("/systemes")}
               icone={<Cadre><LogoFamille id={i.famille} taille={20} /></Cadre>}
               titre={famille(i.famille).nom}
-              texte={i.etat === "telechargement" ? `Téléchargement : ${i.progres} %` : i.version}
+              texte={i.etat === "telechargement" ? `Téléchargement : ${i.progres} %` : i.etat === "attente" ? "Téléchargement en attente" : i.version}
             />
           ))}
         </Colonne>
@@ -158,12 +160,13 @@ function AccueilRempli() {
   );
 }
 
-const ordre = (a: Appareil) => ["echec", "inconnu", "installation", "programmee", "inventaire"].indexOf(a.etat);
+const A_SUIVRE: Appareil["etat"][] = ["echec", "inconnu", "installation", "effacement", "diagnostic", "programmee", "inventaire"];
+const ordre = (a: Appareil) => A_SUIVRE.indexOf(a.etat);
 
 function Temoin({ etat }: { etat: Appareil["etat"] }) {
   return (
     <Cadre>
-      {etat === "installation" || etat === "inventaire" ? (
+      {["installation", "inventaire", "effacement", "diagnostic"].includes(etat) ? (
         <Loader size={16} aria-label="En cours" />
       ) : (
         <span role="img" aria-label={etat === "echec" ? "Échec" : "En attente"} className={cn("size-2.5 rounded-full", etat === "echec" ? "bg-kumo-danger" : "bg-kumo-warning")} />
@@ -177,9 +180,9 @@ export function AlerteTraitement({ className }: { className?: string }) {
     <div role="alert" className={cn("mt-8 flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl bg-kumo-danger-tint px-4 py-3 ring ring-kumo-danger/30", className)}>
       <div className="min-w-0 flex-1 basis-72 text-base">
         <strong className="font-medium text-kumo-default">Les installations n’avancent plus.</strong>{" "}
-        <span className="text-kumo-default">Le service qui traite les tâches ne répond pas. Redémarrez le serveur PXE Tools ; les tâches en attente reprendront d’elles-mêmes.</span>
+        <span className="text-kumo-default">Le service qui traite les tâches ne répond pas. Sur le serveur, relancez le service <span className="donnee">pxe-tools-worker</span> ; les tâches en attente reprendront d’elles-mêmes.</span>
       </div>
-      <LinkButton href={lien("/reglages/mises-a-jour")} variant="secondary" size="sm">Redémarrer le serveur</LinkButton>
+      <LinkButton href={lien("/reglages/mises-a-jour")} variant="secondary" size="sm">Voir les services</LinkButton>
     </div>
   );
 }

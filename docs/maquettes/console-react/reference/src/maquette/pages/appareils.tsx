@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AideDemarrage, TouchesMarques } from "../aide.tsx";
 import { BadgeEtat, BoutonDoc, Cadre, ETATS, EnTete, LogoFamille, Page, iconeAppareil } from "../composants.tsx";
 import { famille, type Appareil, type Etat } from "../donnees.ts";
-import { FenetreAction, type NomAction } from "./actions.tsx";
+import { FenetreAction, actionsRefusees, type NomAction } from "./actions.tsx";
 import { InstallationGroupee } from "./groupee.tsx";
 import { annoncer, declarerAppareil, nomAppareil, trouverImage, useMaquette } from "../magasin.ts";
 import { aller, lien, remplacer, useRoute } from "../route.ts";
@@ -15,15 +15,15 @@ import { aller, lien, remplacer, useRoute } from "../route.ts";
 type Filtre = "tous" | "traiter" | "prets" | "cours" | "installes";
 const FILTRES: Record<Filtre, { libelle: string; etats: Etat[] | null }> = {
   tous: { libelle: "Tous les états", etats: null },
-  traiter: { libelle: "À traiter", etats: ["echec", "inconnu", "programmee"] },
+  traiter: { libelle: "À traiter", etats: ["echec", "inconnu", "aInventorier", "programmee"] },
   prets: { libelle: "Prêts à installer", etats: ["pret"] },
-  cours: { libelle: "En cours", etats: ["installation", "inventaire", "diagnostic"] },
+  cours: { libelle: "En cours", etats: ["installation", "inventaire", "effacement", "diagnostic"] },
   installes: { libelle: "Installés", etats: ["installe"] },
 };
 
 type Tri = "etat" | "nom" | "recent";
 const TRIS: Record<Tri, string> = { etat: "À traiter d’abord", nom: "Nom", recent: "Ajoutés récemment" };
-const PRIORITE: Etat[] = ["echec", "inconnu", "programmee", "installation", "inventaire", "diagnostic", "pret", "attendu", "installe"];
+const PRIORITE: Etat[] = ["echec", "inconnu", "aInventorier", "programmee", "installation", "inventaire", "effacement", "diagnostic", "pret", "attendu", "installe"];
 
 const simplifier = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
@@ -123,8 +123,8 @@ export function Appareils() {
                 <span className="chiffres flex flex-wrap gap-x-1.5 text-sm text-kumo-subtle">
                   <span>{appareils.length} appareils :</span>
                   <Compteur actif={filtre === "prets"} surClic={() => filtrer("prets")}>{compte(["pret"])} prêts à installer</Compteur>·
-                  <Compteur actif={filtre === "traiter"} surClic={() => filtrer("traiter")}>{compte(["echec", "programmee"])} à traiter</Compteur>·
-                  <Compteur actif={filtre === "cours"} surClic={() => filtrer("cours")}>{compte(["installation", "inventaire", "diagnostic"])} en cours</Compteur>·
+                  <Compteur actif={filtre === "traiter"} surClic={() => filtrer("traiter")}>{compte(["echec", "inconnu", "aInventorier", "programmee"])} à traiter</Compteur>·
+                  <Compteur actif={filtre === "cours"} surClic={() => filtrer("cours")}>{compte(["installation", "inventaire", "effacement", "diagnostic"])} en cours</Compteur>·
                   <Compteur actif={filtre === "installes"} surClic={() => filtrer("installes")}>{compte(["installe"])} installés</Compteur>
                 </span>
               )}
@@ -216,12 +216,13 @@ function SystemeInstalle({ a }: { a: Appareil }) {
   return (
     <span className="flex items-center gap-2 whitespace-nowrap">
       <LogoFamille id={image.famille} taille={16} />
-      {famille(image.famille).nom} {image.famille === "windows" ? "" : image.version}
+      {famille(image.famille).nom} {image.famille === "windows" ? image.version.replace(/ \d\dH\d$/, "") : image.version}
     </span>
   );
 }
 
 function MenuLigne({ a, surAction }: { a: Appareil; surAction: (nom: NomAction) => void }) {
+  const refus = actionsRefusees(a);
   return (
     <DropdownMenu>
       <DropdownMenu.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label={`Actions pour ${nomAppareil(a)}`}><DotsThreeIcon size={18} weight="bold" /></Button>} />
@@ -229,10 +230,10 @@ function MenuLigne({ a, surAction }: { a: Appareil; surAction: (nom: NomAction) 
         <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}`)} icon={EyeIcon}>Voir la fiche</DropdownMenu.LinkItem>
         {aUnSuivi(a) && <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}/suivi`)} icon={ListMagnifyingGlassIcon}>Suivre l’installation</DropdownMenu.LinkItem>}
         {estInstallable(a) && <DropdownMenu.LinkItem href={lien(`/appareils/${a.id}/installer`)} icon={DownloadSimpleIcon}>Installer un système</DropdownMenu.LinkItem>}
-        {!["attendu", "installation", "inventaire", "inconnu"].includes(a.etat) && (
+        {!refus.alimentation && (
           <>
             <DropdownMenu.Separator />
-            <DropdownMenu.Item icon={ArrowClockwiseIcon} onClick={() => surAction("inventaire")}>Refaire l’inventaire…</DropdownMenu.Item>
+            {!refus.autres && <DropdownMenu.Item icon={ArrowClockwiseIcon} onClick={() => surAction("inventaire")}>Refaire l’inventaire…</DropdownMenu.Item>}
             <DropdownMenu.Item icon={PowerIcon} onClick={() => surAction("redemarrer")}>Redémarrer…</DropdownMenu.Item>
           </>
         )}

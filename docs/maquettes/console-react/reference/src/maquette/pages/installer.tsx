@@ -1,9 +1,9 @@
-import { Button, Checkbox, Collapsible, Input, LinkButton, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
+import { Banner, Button, Checkbox, Collapsible, Input, LinkButton, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
 import { ArrowLeftIcon, CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import marque from "../assets/marque.svg";
 import { Cadre, LogoFamille, iconeAppareil } from "../composants.tsx";
-import { famille, type Appareil, type Disque, type Image } from "../donnees.ts";
+import { famille, serieImage, type Appareil, type Disque, type Image, type Installation, type Modele } from "../donnees.ts";
 import { annoncer, nomAppareil, nomImage, programmer, refaireInventaire, useMaquette } from "../magasin.ts";
 import { aller, lien, useRoute } from "../route.ts";
 import { NOM_VALIDE } from "./appareils.tsx";
@@ -23,10 +23,13 @@ interface Reglages {
   motDePasse: string;
   courriel: string;
   windows: "auto" | "assistant";
-  reseau: "modele" | "dhcp" | "fixe";
+  motDePasse2: string;
+  reseau: "modele" | "dhcp" | "reservation" | "fixe";
   ip: string;
-  masque: string;
+  prefixe: string;
   passerelle: string;
+  dns: string;
+  langue: string;
 }
 
 /* ----------------------------------------------------------------- Mise en page */
@@ -169,6 +172,15 @@ export function ChoisirAppareil() {
   );
 }
 
+/** Le serveur n’a qu’une affectation Windows à la fois : nom de l’appareil qui la perdra. */
+function useWindowsPrevu(): string | undefined {
+  const { appareils, installations } = useMaquette();
+  // Une installation déjà commencée continue sur son appareil : seule celle qui attend est remplacée.
+  const tient = (i: Installation | undefined) => i && i.imageId.startsWith("windows") && i.phase === "attente";
+  const a = appareils.find((x) => tient(installations[x.id]));
+  return a && nomAppareil(a);
+}
+
 function LigneAppareil({ a, image }: { a: Appareil; image: Image | undefined }) {
   const Icone = iconeAppareil(a);
   const refus = image && refusImage(a, image);
@@ -187,11 +199,17 @@ function LigneAppareil({ a, image }: { a: Appareil; image: Image | undefined }) 
 
 /** Pourquoi le moteur refuserait l'installation, et quoi faire. */
 function blocage(a: Appareil): { titre: string; texte: string; action?: { libelle: string; faire: () => void } } | null {
+  const inventorier = { libelle: "Refaire l’inventaire", faire: () => { refaireInventaire(a.id); annoncer("Inventaire demandé", nomAppareil(a), "info"); } };
+  if (a.secours) return { titre: "Quittez d’abord le mode récupération", texte: "Tant que l’appareil est dans ce mode, rien ne peut être installé.", action: { libelle: "Ouvrir la fiche", faire: () => aller(`/appareils/${a.id}`) } };
   switch (a.etat) {
     case "echec":
-      return { titre: "Refaites d’abord l’inventaire", texte: "La dernière opération a échoué. PXE Tools doit relire l’appareil avant de l’installer : cela prend deux minutes et n’efface rien.", action: { libelle: "Refaire l’inventaire", faire: () => { refaireInventaire(a.id); annoncer("Inventaire demandé", nomAppareil(a), "info"); } } };
+      return { titre: "Refaites d’abord l’inventaire", texte: "La dernière opération a échoué. Refaites l’inventaire pour débloquer l’appareil : il n’efface rien.", action: inventorier };
+    case "aInventorier":
+      return { titre: "Refaites d’abord l’inventaire", texte: "Cet appareil a été vu sur le réseau, mais PXE Tools ne connaît pas encore ses disques.", action: inventorier };
+    case "effacement":
+      return { titre: "Un effacement est en cours", texte: "L’installation sera possible quand il sera terminé." };
     case "inventaire":
-      return { titre: "PXE Tools lit encore le matériel", texte: "Laissez l’appareil allumé. L’installation sera possible ici dans une à deux minutes, sans rien recharger." };
+      return { titre: "PXE Tools lit encore le matériel", texte: "S’il n’a pas redémarré tout seul, redémarrez-le à la main. La lecture prend ensuite une à deux minutes ; l’installation sera alors possible ici, sans rien recharger." };
     case "inconnu":
       return { titre: "Indiquez d’abord comment la dernière installation s’est terminée", texte: "Son suivi a été clôturé avant la fin. Sa fiche permet de dire s’il est installé ou s’il faut recommencer.", action: { libelle: "Ouvrir la fiche", faire: () => aller(`/appareils/${a.id}`) } };
     case "attendu":
@@ -208,6 +226,7 @@ function blocage(a: Appareil): { titre: string; texte: string; action?: { libell
 
 const refusImage = (a: Appareil, i: Image): string | undefined => {
   if (i.etat === "telechargement") return `Téléchargement en cours : ${i.progres} %`;
+  if (i.etat === "attente") return "Téléchargement en attente.";
   if (i.etat !== "prete") return "Cette image n’est pas utilisable.";
   if (famille(i.famille).uefi && a.micrologiciel !== "UEFI") return "Demande un démarrage UEFI, que cet appareil n’a pas.";
   return undefined;
@@ -216,16 +235,21 @@ const refusImage = (a: Appareil, i: Image): string | undefined => {
 export function Installer({ appareil: a }: { appareil: Appareil }) {
   const { images, modeles } = useMaquette();
   const { parametres } = useRoute();
+  const windowsPrevu = useWindowsPrevu();
   const voulu = images.find((i) => i.id === parametres.get("systeme"));
   const depart = voulu && !refusImage(a, voulu) ? voulu : null;
   const [etape, setEtape] = useState<EtapeId>(depart ? "disque" : "systeme");
   const [image, setImage] = useState<Image | null>(depart);
   const [disque, setDisque] = useState<Disque | null>(null);
   const [reglages, setReglages] = useState<Reglages>({
-    nom: a.nom ?? "", modeleId: "standard", compte: "admin", motDePasse: "", courriel: "", windows: "auto", reseau: "modele", ip: "", masque: "255.255.255.0", passerelle: "",
+    nom: a.nom ?? "", modeleId: "standard", compte: "admin", motDePasse: "", motDePasse2: "", courriel: "", windows: "auto", reseau: "modele", ip: "", prefixe: "24", passerelle: "", dns: "192.0.2.1", langue: "",
   });
   const index = ETAPES_INSTALLATION.findIndex((e) => e.id === etape);
   const obstacle = blocage(a);
+  // Debian et Windows lient le modèle à une série.
+  const serie = image && serieImage(image);
+  const famillesModeles = modeles.filter((m) => m.famille === image?.famille && (!serie || m.version === serie));
+  const modele = famillesModeles.find((m) => m.id === reglages.modeleId) ?? (image?.famille === "debian" || image?.famille === "windows" ? famillesModeles[0] : undefined);
 
   useEffect(() => { document.getElementById("contenu")?.scrollTo({ top: 0 }); }, [etape]);
 
@@ -279,12 +303,13 @@ export function Installer({ appareil: a }: { appareil: Appareil }) {
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
             {a.disques.map((d) => (
               <Choix
-                key={d.id} choisi={disque?.id === d.id}
+                key={d.id} choisi={disque?.id === d.id} refuse={image?.famille !== "debian" && !d.serie}
                 icone={<Cadre><HardDriveIcon size={18} /></Cadre>}
                 titre={<>{d.taille} <span className="font-normal text-kumo-subtle">{d.type}</span></>}
                 texte={<>
                   <span className="block">{d.modele} · <span className="donnee">{d.chemin}</span></span>
                   <span className={cn("mt-1 block", d.contenu ? "font-medium text-kumo-default" : "text-kumo-subtle")}>{d.contenu ? `Contient : ${d.contenu}` : "Vide : aucun fichier détecté"}</span>
+                  {image?.famille !== "debian" && !d.serie && <span className="mt-1 block">Sans numéro de série : impossible avec ce système.</span>}
                   {d.sante === "a-surveiller" && <span className="mt-1 flex items-center gap-1.5 text-kumo-warning"><WarningIcon size={14} weight="fill" />Disque fatigué : choisissez-en un autre si possible</span>}
                 </>}
                 surClic={() => { setDisque(d); setEtape("reglages"); }}
@@ -296,16 +321,16 @@ export function Installer({ appareil: a }: { appareil: Appareil }) {
       )}
 
       {etape === "reglages" && image && (
-        <EtapeReglages image={image} modeles={modeles} reglages={reglages} changer={(c) => setReglages((r) => ({ ...r, ...c }))} suite={() => setEtape("verification")} retour={() => setEtape("disque")} />
+        <EtapeReglages image={image} modeles={famillesModeles} modele={modele} reglages={reglages} changer={(c) => setReglages((r) => ({ ...r, ...c }))} suite={() => setEtape("verification")} retour={() => setEtape("disque")} />
       )}
 
       {etape === "verification" && image && disque && (
         <EtapeVerification
-          a={a} image={image} disque={disque} reglages={reglages} modele={modeles.find((m) => m.id === reglages.modeleId)?.nom} retour={() => setEtape("reglages")}
+          a={a} image={image} disque={disque} reglages={reglages} modele={modele} windowsPrevu={windowsPrevu} retour={() => setEtape("reglages")}
           lancer={() => {
             programmer(a.id, {
-              imageId: image.id, modeleId: image.famille === "debian" ? reglages.modeleId : image.famille === "windows" && reglages.windows === "auto" ? "poste" : null, disqueId: disque.id, nom: reglages.nom,
-              reseau: libelleReseau(reglages, image), compte: compteFinal(image, reglages),
+              imageId: image.id, modeleId: modele?.id ?? null, disqueId: disque.id, nom: reglages.nom,
+              reseau: libelleReseau(reglages, image), compte: compteFinal(image, reglages, modele),
             });
             aller(`/appareils/${a.id}/suivi`);
             annoncer("Installation programmée", "Il ne reste qu’à démarrer l’appareil.");
@@ -316,9 +341,14 @@ export function Installer({ appareil: a }: { appareil: Appareil }) {
   );
 }
 
-const compteFinal = (image: Image, r: Reglages) => (image.famille === "debian" ? "atelier" : image.famille === "proxmox" ? "root" : r.compte);
+const estServeur = (i: Image) => i.famille === "windows" && i.version.startsWith("Server");
+const compteFinal = (image: Image, r: Reglages, modele: Modele | undefined) =>
+  image.famille === "debian" ? (modele?.compte ?? "") : image.famille === "proxmox" ? "root" : estServeur(image) ? "Administrator"
+    : image.famille !== "windows" && modele ? modele.compte : r.compte;
+/** Seul Debian laisse choisir l’adresse ; les autres systèmes la demandent au réseau. */
 const libelleReseau = (r: Reglages, image: Image) =>
-  r.reseau === "fixe" ? `Adresse fixe ${r.ip}` : r.reseau === "modele" && image.famille === "debian" ? "Selon le modèle : automatique (DHCP)" : "Automatique (DHCP)";
+  image.famille !== "debian" ? "Automatique (DHCP)"
+    : r.reseau === "fixe" ? `Adresse fixe ${r.ip}/${r.prefixe}` : r.reseau === "modele" ? "Selon le modèle : automatique (DHCP)" : "Automatique (DHCP)";
 
 function Retour({ vers, children }: { vers: () => void; children?: ReactNode }) {
   return (
@@ -334,8 +364,18 @@ function Retour({ vers, children }: { vers: () => void; children?: ReactNode }) 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const DOMAINE = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-function EtapeReglages({ image, modeles, reglages: r, changer, suite, retour }: {
-  image: Image; modeles: { id: string; nom: string; famille: string; resume: string; compte: string }[]; reglages: Reglages; changer: (c: Partial<Reglages>) => void; suite: () => void; retour: () => void;
+const COMPTE_LINUX = /^[a-z_][a-z0-9_-]{0,31}$/;
+const COMPTE_WINDOWS = /^[A-Za-z0-9._-]{0,19}[A-Za-z0-9_-]$/;
+/** Règle de Windows Server : trois sortes de caractères sur quatre, sans le nom du compte intégré. */
+const motDePasseServeur = (m: string) =>
+  [/\p{Ll}/u, /\p{Lu}/u, /[0-9]/, /[!-/:-@[-`{-~]/].filter((r) => r.test(m)).length >= 3 && !/administrator|administrateur|administrador/i.test(m);
+const LANGUES_WINDOWS = {
+  "en-US": "Anglais (États-Unis)", "en-GB": "Anglais (Royaume-Uni)", "fr-FR": "Français (France)", "fr-CA": "Français (Canada)", "de-DE": "Allemand (Allemagne)",
+  "es-ES": "Espagnol (Espagne)", "it-IT": "Italien (Italie)", "nl-NL": "Néerlandais (Pays-Bas)", "pt-BR": "Portugais (Brésil)", "pt-PT": "Portugais (Portugal)",
+};
+
+function EtapeReglages({ image, modeles, modele, reglages: r, changer, suite, retour }: {
+  image: Image; modeles: Modele[]; modele: Modele | undefined; reglages: Reglages; changer: (c: Partial<Reglages>) => void; suite: () => void; retour: () => void;
 }) {
   const [essaye, setEssaye] = useState(false);
   const [avance, setAvance] = useState(r.reseau === "fixe");
@@ -343,8 +383,11 @@ function EtapeReglages({ image, modeles, reglages: r, changer, suite, retour }: 
   const windows = image.famille === "windows";
   const proxmox = image.famille === "proxmox";
   const assistant = windows && r.windows === "assistant";
-  const demandeCompte = !debian && !assistant;
-  const modele = modeles.find((m) => m.id === r.modeleId);
+  const serveur = estServeur(image);
+  // Hors Debian et Windows, un modèle apporte son compte, son mot de passe et son adresse e-mail.
+  const compteDuModele = !debian && !windows && modele !== undefined;
+  const demandeCompte = !debian && !assistant && !compteDuModele;
+  const confirme = demandeCompte && !windows;
 
   const erreurs = {
     nom: assistant ? undefined
@@ -352,19 +395,29 @@ function EtapeReglages({ image, modeles, reglages: r, changer, suite, retour }: 
       : !r.nom ? "Donnez un nom à l’appareil. Exemple : atelier-10"
       : !NOM_VALIDE.test(r.nom) ? "Lettres sans accent, chiffres et tirets seulement. Exemple : atelier-10"
       : windows && r.nom.length > 15 ? "15 caractères au plus pour Windows." : undefined,
-    compte: demandeCompte && !proxmox && !/^[a-z_][a-z0-9_-]{0,31}$/.test(r.compte) ? "Minuscules sans accent et chiffres. Exemple : admin" : undefined,
-    motDePasse: demandeCompte && r.motDePasse.length < 12 ? "12 caractères au minimum." : undefined,
-    courriel: proxmox && !/^\S+@\S+\.\S+$/.test(r.courriel) ? "Proxmox y envoie ses alertes. Exemple : admin@exemple.test" : undefined,
-    ip: r.reseau === "fixe" && !IPV4.test(r.ip) ? "Exemple : 192.0.2.40" : undefined,
-    masque: r.reseau === "fixe" && !IPV4.test(r.masque) ? "Exemple : 255.255.255.0" : undefined,
-    passerelle: r.reseau === "fixe" && !IPV4.test(r.passerelle) ? "L’adresse de votre routeur. Exemple : 192.0.2.1" : undefined,
+    modele: (debian || windows) && !modele ? `Créez d’abord un modèle pour ${serieImage(image)} dans « Modèles d’installation ».` : undefined,
+    compte: !demandeCompte || proxmox || serveur ? undefined
+      : windows ? (COMPTE_WINDOWS.test(r.compte) ? undefined : "20 caractères au plus, sans espace ni accent. Exemple : admin")
+      : r.compte === "root" ? "« root » est refusé. Choisissez un autre nom."
+      : COMPTE_LINUX.test(r.compte) ? undefined : "Minuscules sans accent et chiffres. Exemple : admin",
+    motDePasse: !demandeCompte ? undefined
+      : serveur ? (r.motDePasse.length >= 8 && r.motDePasse.length <= 127 && motDePasseServeur(r.motDePasse) ? undefined : "8 à 127 caractères, avec trois sortes parmi : minuscules, majuscules, chiffres, signes. Sans le mot « administrateur ».")
+      : windows ? (r.motDePasse.length >= 8 && r.motDePasse.length <= 127 ? undefined : "De 8 à 127 caractères.")
+      : r.motDePasse.length < 12 || r.motDePasse.length > 128 ? "De 12 à 128 caractères." : undefined,
+    motDePasse2: confirme && r.motDePasse2 !== r.motDePasse ? "Les deux mots de passe sont différents." : undefined,
+    langue: windows && !assistant && !r.langue ? "Choisissez la langue de votre fichier ISO." : undefined,
+    courriel: proxmox && demandeCompte && !/^\S+@\S+\.\S+$/.test(r.courriel) ? "Proxmox y envoie ses alertes. Exemple : admin@exemple.test" : undefined,
+    ip: debian && r.reseau === "fixe" && !IPV4.test(r.ip) ? "Exemple : 192.0.2.40" : undefined,
+    prefixe: debian && r.reseau === "fixe" && !/^([1-9]|[12]\d|3[0-2])$/.test(r.prefixe) ? "De 1 à 32. Le plus courant : 24" : undefined,
+    passerelle: debian && r.reseau === "fixe" && r.passerelle && !IPV4.test(r.passerelle) ? "L’adresse de votre routeur. Exemple : 192.0.2.1" : undefined,
+    dns: debian && r.reseau === "fixe" && !r.dns.split(" ").filter(Boolean).every((d) => IPV4.test(d)) ? "Des adresses séparées par des espaces." : undefined,
   };
   const montrer = (e: string | undefined) => (essaye && e ? { error: e, "aria-invalid": true } : {});
 
   const envoyer = (e: FormEvent) => {
     e.preventDefault();
     setEssaye(true);
-    if (erreurs.ip || erreurs.masque || erreurs.passerelle) setAvance(true);
+    if (erreurs.ip || erreurs.prefixe || erreurs.passerelle || erreurs.dns) setAvance(true);
     if (Object.values(erreurs).some(Boolean)) {
       window.setTimeout(() => document.querySelector<HTMLElement>("form [aria-invalid=true]")?.focus(), 50);
       return;
@@ -381,42 +434,59 @@ function EtapeReglages({ image, modeles, reglages: r, changer, suite, retour }: 
             <Radio.Item value="assistant" label="Répondre aux questions de Windows sur l’appareil" />
           </Radio.Group>
         )}
+        {windows && modele && (
+          <Select label="Modèle d’installation" className="w-full" value={modele.id} onValueChange={(v) => changer({ modeleId: String(v) })}
+            items={Object.fromEntries(modeles.map((m) => [m.id, m.nom]))} description="Il fixe l’édition de Windows." />
+        )}
+        {!debian && !windows && modeles.length > 0 && (
+          <Select label="Modèle d’installation (facultatif)" className="w-full" value={modele?.id ?? ""} onValueChange={(v) => changer({ modeleId: String(v) })}
+            items={{ "": "Aucun modèle", ...Object.fromEntries(modeles.map((m) => [m.id, m.nom])) }}
+            {...(modele ? { description: `Le modèle fournit le compte « ${modele.compte} », son mot de passe${proxmox ? " et l’adresse e-mail" : ""}.` } : {})} />
+        )}
+        {(debian || windows) && !modele && <p className="m-0 text-base text-kumo-danger">{erreurs.modele} <a href={lien("/systemes/modeles")} className="underline">Ouvrir les modèles</a></p>}
+        {windows && !assistant && (
+          <Select label="Langue de Windows" className="w-full" value={r.langue} onValueChange={(v) => changer({ langue: String(v) })} items={{ "": "Choisir…", ...LANGUES_WINDOWS }}
+            {...(essaye && erreurs.langue ? {} : { description: "Choisissez la langue de votre fichier ISO." })} {...montrer(erreurs.langue)} />
+        )}
         {!assistant && (
           <Input label="Nom de l’appareil" value={r.nom} onChange={(e) => changer({ nom: e.target.value.trim() })} placeholder={proxmox ? "serveur-01.exemple.test" : "atelier-10"} autoComplete="off" autoCapitalize="none" spellCheck={false}
             {...(essaye && erreurs.nom ? {} : { description: "Il servira à le reconnaître sur le réseau." })} {...montrer(erreurs.nom)} />
         )}
-        {debian && (
-          <Select label="Modèle d’installation" className="w-full" value={r.modeleId} onValueChange={(v) => changer({ modeleId: String(v) })}
-            items={Object.fromEntries(modeles.filter((m) => m.famille === "debian").map((m) => [m.id, m.nom]))}
-            description={modele && `${modele.resume} Compte : ${modele.compte}.`} />
+        {debian && modele && (
+          <Select label="Modèle d’installation" className="w-full" value={modele.id} onValueChange={(v) => changer({ modeleId: String(v) })}
+            items={Object.fromEntries(modeles.map((m) => [m.id, m.nom]))}
+            description={`${modele.resume} Compte : ${modele.compte}.`} />
         )}
         {demandeCompte && (
           <>
             {proxmox ? (
               <Input label="Adresse e-mail" type="email" value={r.courriel} onChange={(e) => changer({ courriel: e.target.value })} placeholder="admin@exemple.test" autoComplete="off" {...montrer(erreurs.courriel)} />
-            ) : (
+            ) : !serveur && (
               <Input label="Compte à créer" value={r.compte} onChange={(e) => changer({ compte: e.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.compte)} />
             )}
-            <SensitiveInput label={proxmox ? "Mot de passe du compte root" : "Mot de passe"} value={r.motDePasse} onValueChange={(v) => changer({ motDePasse: v })} autoComplete="new-password"
-              {...(essaye && erreurs.motDePasse ? {} : { description: "12 caractères au minimum. PXE Tools ne vous le remontrera pas." })} {...montrer(erreurs.motDePasse)} />
+            <SensitiveInput label={proxmox ? "Mot de passe du compte root" : serveur ? "Mot de passe du compte Administrator" : "Mot de passe"} value={r.motDePasse} onValueChange={(v) => changer({ motDePasse: v })} autoComplete="new-password"
+              {...(essaye && erreurs.motDePasse ? {} : { description: `${serveur ? "8 caractères au minimum, de trois sortes." : windows ? "8 caractères au minimum." : "12 caractères au minimum."} PXE Tools ne vous le remontrera pas.` })} {...montrer(erreurs.motDePasse)} />
+            {confirme && <SensitiveInput label="Le même mot de passe" value={r.motDePasse2} onValueChange={(v) => changer({ motDePasse2: v })} autoComplete="new-password" {...montrer(erreurs.motDePasse2)} />}
           </>
         )}
-        {!assistant && (
+        {!debian && !assistant && <p className="m-0 text-sm text-pretty text-kumo-subtle">L’adresse de l’appareil est donnée automatiquement par le réseau (DHCP).</p>}
+        {debian && (
           <Collapsible.Root open={avance} onOpenChange={setAvance}>
             <Collapsible.Trigger render={<Button type="button" variant="ghost" size="sm" className="-ml-2.5 self-start"><CaretRightIcon size={12} className={cn("transition-transform duration-200", avance && "rotate-90")} />Réglages du réseau</Button>} />
             <Collapsible.Panel>
               <div className="flex flex-col gap-4 pt-3 pb-1">
                 <Radio.Group legend="Adresse de l’appareil" value={r.reseau} onValueChange={(v) => changer({ reseau: v as Reglages["reseau"] })}>
-                  {debian && <Radio.Item value="modele" label="Suivre le modèle : automatique" />}
-                  {!debian && <Radio.Item value="modele" label="Automatique, donnée par votre routeur (conseillé)" />}
-                  {debian && <Radio.Item value="dhcp" label="Automatique, donnée par votre routeur (DHCP)" />}
+                  <Radio.Item value="modele" label="Suivre le modèle : automatique" />
+                  <Radio.Item value="dhcp" label="Automatique, donnée par votre routeur (DHCP)" />
+                  <Radio.Item value="reservation" disabled label="Réservée par PXE Tools, quand il distribue les adresses" />
                   <Radio.Item value="fixe" label="Fixe, que vous choisissez" />
                 </Radio.Group>
                 {r.reseau === "fixe" && (
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="sm:col-span-2"><Input label="Adresse IP" className="font-mono" value={r.ip} onChange={(e) => changer({ ip: e.target.value.trim() })} placeholder="192.0.2.40" inputMode="decimal" {...montrer(erreurs.ip)} /></div>
-                    <Input label="Masque" className="font-mono" value={r.masque} onChange={(e) => changer({ masque: e.target.value.trim() })} inputMode="decimal" {...montrer(erreurs.masque)} />
-                    <Input label="Passerelle" className="font-mono" value={r.passerelle} onChange={(e) => changer({ passerelle: e.target.value.trim() })} placeholder="192.0.2.1" inputMode="decimal" {...montrer(erreurs.passerelle)} />
+                    <Input label="Préfixe réseau" className="font-mono" value={r.prefixe} onChange={(e) => changer({ prefixe: e.target.value.trim() })} inputMode="numeric" {...montrer(erreurs.prefixe)} />
+                    <Input label="Passerelle" required={false} className="font-mono" value={r.passerelle} onChange={(e) => changer({ passerelle: e.target.value.trim() })} placeholder="192.0.2.1" inputMode="decimal" {...montrer(erreurs.passerelle)} />
+                    <div className="sm:col-span-2"><Input label="Serveurs DNS" required={false} className="font-mono" value={r.dns} onChange={(e) => changer({ dns: e.target.value })} {...montrer(erreurs.dns)} /></div>
                   </div>
                 )}
               </div>
@@ -431,7 +501,7 @@ function EtapeReglages({ image, modeles, reglages: r, changer, suite, retour }: 
 
 /* -------------------------------------------------------------------- Vérification */
 
-function EtapeVerification({ a, image, disque, reglages: r, modele, retour, lancer }: { a: Appareil; image: Image; disque: Disque; reglages: Reglages; modele: string | undefined; retour: () => void; lancer: () => void }) {
+function EtapeVerification({ a, image, disque, reglages: r, modele, windowsPrevu, retour, lancer }: { a: Appareil; image: Image; disque: Disque; reglages: Reglages; modele: Modele | undefined; windowsPrevu: string | undefined; retour: () => void; lancer: () => void }) {
   const [accord, setAccord] = useState(false);
   const autres = a.disques.filter((d) => d.id !== disque.id);
   const assistant = image.famille === "windows" && r.windows === "assistant";
@@ -439,11 +509,11 @@ function EtapeVerification({ a, image, disque, reglages: r, modele, retour, lanc
     { libelle: "Appareil", valeur: a.nom && a.nom !== r.nom ? `${a.nom}, renommé ${r.nom}` : a.nom ? `${a.nom} (${a.marque} ${a.modele})` : `${a.marque} ${a.modele}` },
     ...(assistant || a.nom === r.nom ? [] : a.nom ? [] : [{ libelle: "Nouveau nom", valeur: r.nom }]),
     { libelle: "Système", valeur: <span className="flex items-center gap-2"><LogoFamille id={image.famille} taille={16} />{nomImage(image)}</span> },
-    ...(image.famille === "debian" && modele ? [{ libelle: "Modèle", valeur: modele }] : []),
-    ...(assistant ? [{ libelle: "Compte", valeur: "À créer sur l’appareil" }] : [{ libelle: "Compte", valeur: compteFinal(image, r) }, { libelle: "Réseau", valeur: libelleReseau(r, image) }]),
+    ...(modele ? [{ libelle: "Modèle", valeur: modele.nom }] : []),
+    ...(assistant ? [{ libelle: "Compte", valeur: "À créer sur l’appareil" }] : [{ libelle: "Compte", valeur: compteFinal(image, r, modele) }, { libelle: "Réseau", valeur: libelleReseau(r, image) }]),
   ];
   return (
-    <CarteChoix titre={`Installer ${nomImage(image)} ?`} texte="Relisez, puis confirmez. L’installation commencera au prochain démarrage de l’appareil par le réseau.">
+    <CarteChoix titre={`Installer ${nomImage(image)} ?`} texte={`Relisez, puis confirmez. L’installation commencera au prochain démarrage de l’appareil par le réseau.${image.famille === "windows" ? " Pour Windows, le démarrage et la copie doivent tenir dans l’heure." : ""}`}>
       <dl className="m-0 overflow-hidden rounded-xl ring ring-kumo-hairline">
         {lignes.map((l) => (
           <div key={l.libelle} className="flex gap-4 border-t border-kumo-hairline px-4 py-2.5 text-base first:border-t-0">
@@ -474,6 +544,9 @@ function EtapeVerification({ a, image, disque, reglages: r, modele, retour, lanc
           </div>
         </div>
       </div>
+      {image.famille === "windows" && windowsPrevu && (
+        <Banner className="mt-3" variant="alert" title={`L’installation Windows prévue sur ${windowsPrevu} sera annulée`} description="Le serveur ne prépare qu’un Windows à la fois." />
+      )}
       {autres.length > 0 && (
         <p className="mt-3 mb-0 text-sm text-pretty text-kumo-subtle">
           {autres.length > 1 ? "Les autres disques ne sont pas concernés : " : "L’autre disque n’est pas concerné : "}

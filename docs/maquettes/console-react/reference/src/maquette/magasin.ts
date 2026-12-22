@@ -5,8 +5,8 @@
 import { createKumoToastManager } from "@cloudflare/kumo";
 import { useSyncExternalStore } from "react";
 import {
-  ACTIVITES, APPAREILS, ETAPES, IMAGES, INSTALLATIONS, MODELES, NOTIFICATIONS, famille,
-  type Activite, type Appareil, type Image, type Installation, type Modele, type Notification,
+  ACTIVITES, APPAREILS, IMAGES, INSTALLATIONS, MODELES, NOTIFICATIONS, etapesDe, famille, etapeEffacement,
+  type Activite, type Appareil, type Etat, type Image, type Installation, type Modele, type Notification,
 } from "./donnees.ts";
 
 export type Parc = "exemple" | "vide";
@@ -87,7 +87,9 @@ export const trouverImage = (id: string | undefined) => etat.images.find((i) => 
 /* ---------------------------------------------------------------------- Parc */
 
 export function changerParc(parc: Parc) {
-  arreterMinuteurs();
+  arreter(minuteurs);
+  arreter(simulations);
+  tests.clear();
   modifier(depart(parc));
 }
 
@@ -134,18 +136,21 @@ export function demander(id: string, demande: Demande | null) {
 /* ------------------------------------------------------------- Installations */
 
 const minuteurs = new Set<number>();
+/** À part : relancer une simulation d’installation ne doit pas figer le reste. */
+const simulations = new Set<number>();
 
-function minuter(action: () => void, delai: number) {
+function minuter(action: () => void, delai: number, groupe = minuteurs) {
   const minuteur = window.setTimeout(() => {
-    minuteurs.delete(minuteur);
+    groupe.delete(minuteur);
     action();
   }, delai);
-  minuteurs.add(minuteur);
+  groupe.add(minuteur);
+  return minuteur;
 }
 
-function arreterMinuteurs() {
-  minuteurs.forEach((m) => window.clearTimeout(m));
-  minuteurs.clear();
+function arreter(groupe: Set<number>) {
+  groupe.forEach((m) => window.clearTimeout(m));
+  groupe.clear();
 }
 
 const heure = () => new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
@@ -157,7 +162,13 @@ const majInstallation = (id: string, changement: Partial<Installation>) =>
   });
 
 export function programmer(id: string, choix: Pick<Installation, "imageId" | "modeleId" | "disqueId" | "nom" | "reseau" | "compte">) {
-  const installation: Installation = { ...choix, phase: "attente", etape: -1, heures: [], demandee: `aujourd’hui à ${heure()}` };
+  // Le serveur n’a qu’une affectation Windows : la nouvelle remplace l’ancienne.
+  if (choix.imageId.startsWith("windows"))
+    for (const [autre, i] of Object.entries(etat.installations))
+      if (autre !== id && i.imageId.startsWith("windows") && i.phase === "attente") annulerInstallation(autre, "Remplacée par une autre installation Windows.");
+  const appareil = etat.appareils.find((a) => a.id === id);
+  const avant = appareil && { etat: appareil.etat, nom: appareil.nom, image: appareil.image, modeleId: appareil.modeleId };
+  const installation: Installation = { ...choix, ...(avant ? { avant } : {}), phase: "attente", etape: -1, heures: [], demandee: `aujourd’hui à ${heure()}` };
   const image = trouverImage(choix.imageId);
   modifier((e) => ({
     installations: { ...e.installations, [id]: installation },
@@ -175,19 +186,27 @@ const issueActivite = (id: string, issue: Activite["issue"], detail?: string) =>
     return { activites: e.activites.map((a) => (a === cible ? { ...a, issue, ...(detail ? { detail } : {}) } : a)) };
   });
 
-export function annulerInstallation(id: string) {
-  issueActivite(id, "annulee", "Annulée avant le démarrage de l’appareil. Rien n’a été modifié.");
+export function annulerInstallation(id: string, detail = "Annulée avant le démarrage de l’appareil. Rien n’a été modifié.") {
+  const avant = etat.installations[id]?.avant;
+  issueActivite(id, "annulee", detail);
   modifier((e) => {
     const installations = { ...e.installations };
     delete installations[id];
-    return { installations };
+    return {
+      installations,
+      appareils: e.appareils.map((a) => {
+        if (a.id !== id) return a;
+        if (!avant) return { ...a, etat: "pret" };
+        const { image: _image, modeleId: _modele, ...reste } = a;
+        return { ...reste, etat: avant.etat, nom: avant.nom, ...(avant.image ? { image: avant.image } : {}), ...(avant.modeleId ? { modeleId: avant.modeleId } : {}) };
+      }),
+    };
   });
-  majAppareil(id, { etat: "pret" });
 }
 
 /** Simule l'appareil qui démarre par le réseau, puis avance d'étape en étape. */
 export function demarrerSimulation(id: string, fin: "reussite" | "echec" = "reussite") {
-  arreterMinuteurs();
+  arreter(simulations);
   const installation = etat.installations[id];
   if (!installation) return;
   const debut = Math.max(installation.etape, 0);
@@ -201,14 +220,15 @@ function avancer(id: string, fin: "reussite" | "echec") {
   minuter(() => {
     const installation = etat.installations[id];
     if (!installation || installation.phase !== "encours") return;
-    if (fin === "echec" && installation.etape >= 3) {
+    const etapes = etapesDe(installation.imageId);
+    if (fin === "echec" && installation.etape >= etapeEffacement(installation.imageId)) {
       echouer(id);
       return;
     }
     const suivante = installation.etape + 1;
     const heures = [...installation.heures, heure()];
-    if (suivante >= ETAPES.length - 1) {
-      majInstallation(id, { phase: "reussie", etape: ETAPES.length - 1, heures: [...heures, heure()] });
+    if (suivante >= etapes.length - 1) {
+      majInstallation(id, { phase: "reussie", etape: etapes.length - 1, heures: [...heures, heure()] });
       const appareil = etat.appareils.find((a) => a.id === id);
       const image = trouverImage(installation.imageId);
       majAppareil(id, {
@@ -222,20 +242,21 @@ function avancer(id: string, fin: "reussite" | "echec") {
     }
     majInstallation(id, { etape: suivante, heures, dernierSignal: "à l’instant" });
     avancer(id, fin);
-  }, 1500);
+  }, 1500, simulations);
 }
 
 export function echouer(id: string) {
-  arreterMinuteurs();
+  arreter(simulations);
   const modele = INSTALLATIONS["atelier-05"]?.signalement;
-  majInstallation(id, { phase: "echec", etape: 3, heures: [heure(), heure(), heure()], dernierSignal: heure(), ...(modele ? { signalement: modele } : {}) });
+  const rupture = etapeEffacement(etat.installations[id]?.imageId);
+  majInstallation(id, { phase: "echec", etape: rupture, heures: Array.from({ length: rupture }, heure), dernierSignal: heure(), ...(modele ? { signalement: modele } : {}) });
   majAppareil(id, { etat: "echec" });
   issueActivite(id, "echec", modele?.message);
   annoncer(`L’installation ${de(etat.installations[id]?.nom || "l’appareil")} a échoué`, "Ouvrez le suivi pour savoir quoi faire.", "error");
 }
 
 export function cloturer(id: string) {
-  arreterMinuteurs();
+  arreter(simulations);
   majInstallation(id, { phase: "close" });
   majAppareil(id, { etat: "inconnu" });
   issueActivite(id, "cloturee", "Le résultat n’a pas été reçu.");
@@ -263,11 +284,73 @@ export function refaireInventaire(id: string) {
   }, 3000);
 }
 
+/* --------------------------------------------------------- Effacement et test */
+
+/** Une minuterie de test par appareil : annuler un test ne doit pas laisser l’ancienne terminer le suivant. */
+const tests = new Map<string, number>();
+
+const journaliser = (id: string, type: "Effacement" | "Test de disque", titre: string) => {
+  const ligne: Activite = { id: `d-${Date.now()}`, type, titre, appareil: id, issue: "encours", quand: "à l’instant", exact: `aujourd’hui à ${heure()}` };
+  modifier((e) => ({ activites: [ligne, ...e.activites] }));
+  return (issue: Activite["issue"]) => modifier((e) => ({ activites: e.activites.map((a) => (a.id === ligne.id ? { ...a, issue } : a)) }));
+};
+
+/** L’appareil après destruction de ces disques : ils sont vides, plus aucun système n’est noté installé. */
+function videDe(a: Appareil, disques: string[]): Appareil {
+  const { installeLe: _installe, image: _image, modeleId: _modele, ...reste } = a;
+  return { ...reste, disques: a.disques.map((d) => (disques.includes(d.id) ? { ...d, contenu: null, partitions: [], systeme: false } : d)) };
+}
+
+const enEtat = (id: string, attendu: Etat) => etat.appareils.find((a) => a.id === id)?.etat === attendu;
+
+export function effacer(id: string, disques: string[], titre: string) {
+  majAppareil(id, { etat: "effacement" });
+  demander(id, null);
+  const finir = journaliser(id, "Effacement", titre);
+  minuter(() => {
+    if (!enEtat(id, "effacement")) return;
+    modifier((e) => ({ appareils: e.appareils.map((a) => (a.id === id ? { ...videDe(a, disques), etat: "pret", precision: "Disques effacés" } : a)) }));
+    finir("reussie");
+    annoncer("Effacement terminé", "Les disques choisis sont vides.");
+  }, 8000);
+}
+
+/** `ecrits` : les disques qu’un test en écriture détruit dès qu’il commence. */
+export function tester(id: string, titre: string, ecrits: string[] = []) {
+  modifier((e) => ({ appareils: e.appareils.map((a) => (a.id === id ? { ...(ecrits.length ? videDe(a, ecrits) : a), etat: "diagnostic" } : a)) }));
+  demander(id, null);
+  const finir = journaliser(id, "Test de disque", titre);
+  window.clearTimeout(tests.get(id));
+  tests.set(id, minuter(() => {
+    tests.delete(id);
+    if (!enEtat(id, "diagnostic")) return;
+    majAppareil(id, { etat: "pret" });
+    finir("reussie");
+    annoncer("Test terminé", "Le résultat est dans l’activité.");
+  }, 8000));
+}
+
+export function annulerTest(id: string) {
+  window.clearTimeout(tests.get(id));
+  tests.delete(id);
+  majAppareil(id, { etat: "pret" });
+  modifier((e) => ({ activites: e.activites.map((a) => (a.appareil === id && a.type === "Test de disque" && a.issue === "encours" ? { ...a, issue: "annulee" } : a)) }));
+}
+
 /* -------------------------------------------------------------------- Images */
 
 export function telecharger(image: Image) {
-  modifier((e) => ({ images: [...e.images.filter((i) => i.id !== image.id), image] }));
-  progresser(image.id);
+  modifier((e) => ({ images: [...e.images.filter((i) => i.id !== image.id), { ...image, etat: "attente" }] }));
+  minuter(() => {
+    modifier((e) => ({ images: e.images.map((i) => (i.id === image.id && i.etat === "attente" ? { ...i, etat: "telechargement" } : i)) }));
+    progresser(image.id);
+  }, 1500);
+}
+
+/** La suppression passe par une tâche du serveur : elle n’est pas immédiate. */
+export function supprimerImage(id: string) {
+  modifier((e) => ({ images: e.images.map((i) => (i.id === id ? { ...i, etat: "suppression" } : i)) }));
+  minuter(() => modifier((e) => ({ images: e.images.filter((i) => i.id !== id) })), 2500);
 }
 
 /** Le téléchargement déjà commencé dans le parc d'exemple avance d'un point par seconde. */

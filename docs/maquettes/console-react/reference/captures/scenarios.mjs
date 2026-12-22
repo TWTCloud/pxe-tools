@@ -60,6 +60,14 @@ export const SCENARIOS = [
       await clic(page, "Installer un système…");
     },
   },
+  {
+    id: "17-installation-groupee-verifiee", titre: "Installation groupée, après vérification", route: "/appareils", largeurs: [1440], hauteur: 1200,
+    gestes: async (page) => {
+      for (const nom of ["atelier-09", "atelier-01", "atelier-03"]) await cocher(page, nom);
+      await clic(page, "Installer un système…");
+      await clic(page, "Vérifier avant d’installer");
+    },
+  },
 
   /* Installation */
   { id: "20-installer-choisir-appareil", titre: "Installer : choisir l’appareil", route: "/installer", entier: true },
@@ -95,6 +103,15 @@ export const SCENARIOS = [
     gestes: async (page) => {
       await choisirSysteme(page, "Proxmox VE 9.2-1");
       await choisirDisque(page, "512 Go");
+    },
+  },
+  {
+    id: "29-installer-reseau-fixe", titre: "Installer : adresse fixe (Debian)", route: `${appareilNeuf}/installer`, entier: true,
+    gestes: async (page) => {
+      await choisirSysteme(page, "Debian 13.8");
+      await choisirDisque(page, "512 Go");
+      await clic(page, "Réglages du réseau");
+      await page.getByRole("radio", { name: "Fixe, que vous choisissez" }).click();
     },
   },
   { id: "27-installer-bloque-echec", titre: "Installer : inventaire à refaire", route: "/appareils/atelier-05/installer", entier: true },
@@ -167,13 +184,33 @@ export const SCENARIOS = [
     },
   },
   {
-    id: "54-dialogue-effacer", titre: "Effacer un disque", route: "/appareils/atelier-03", hauteur: 1200,
+    id: "54-dialogue-effacer", titre: "Effacer des disques", route: "/appareils/atelier-03", hauteur: 1200,
     gestes: async (page) => {
       await clic(page, "Actions");
-      await entree(page, "Effacer un disque…");
+      await entree(page, "Effacer des disques…");
+      await page.getByRole("checkbox", { name: /4\sTo/ }).first().click();
     },
   },
   { id: "55-dialogue-supprimer", titre: "Supprimer un appareil", route: "/appareils/atelier-03/reglages", gestes: (page) => clic(page, "Supprimer…") },
+
+  {
+    id: "57-fiche-effacement", titre: "Fiche : effacement en cours", route: "/appareils/atelier-03", entier: true,
+    gestes: async (page) => {
+      await clic(page, "Actions");
+      await entree(page, "Effacer des disques…");
+      await page.getByRole("checkbox", { name: /4\sTo/ }).first().click();
+      await page.getByLabel("Saisissez EFFACER pour confirmer").fill("EFFACER");
+      await clic(page, "Effacer 1 disque");
+    },
+  },
+  {
+    id: "58-fiche-test", titre: "Fiche : test de disques en cours", route: "/appareils/atelier-03", entier: true,
+    gestes: async (page) => {
+      await clic(page, "Actions");
+      await entree(page, "Tester les disques…");
+      await clic(page, "Lancer le test");
+    },
+  },
 
   /* Activité */
   { id: "60-activite", titre: "Activité", route: "/activite", entier: true },
@@ -207,6 +244,13 @@ export const SCENARIOS = [
   { id: "82-reglages-certificat", titre: "Remplacer le certificat", route: "/reglages/acces", hauteur: 1100, gestes: (page) => clic(page, "Remplacer…") },
   { id: "83-reglages-compte-ajout", titre: "Ajouter un compte", route: "/reglages/comptes", hauteur: 1200, gestes: (page) => clic(page, "Ajouter un compte") },
   { id: "84-reglages-reinitialiser", titre: "Réinitialiser PXE Tools", route: "/reglages/danger", gestes: (page) => clic(page, "Réinitialiser…") },
+  {
+    id: "85-reglages-port-essai", titre: "Essai d’un nouveau port", route: "/reglages/acces", hauteur: 1100,
+    gestes: async (page) => {
+      await page.getByLabel("Port de la console").fill("8443");
+      await clic(page, "Essayer");
+    },
+  },
   { id: "90-compte", titre: "Mon compte", route: "/compte", entier: true },
   {
     id: "91-compte-jeton", titre: "Jeton créé, à copier", route: "/compte", hauteur: 1100,
