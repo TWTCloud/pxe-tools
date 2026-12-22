@@ -268,17 +268,8 @@ fn result(db: &Connection, job: &Job, input: &Input<'_>) -> ApiResult {
     if disk.is_empty() || mode.is_empty() {
         return failure(400, "disk + mode required");
     }
-    if !matches!(
-        mode.as_str(),
-        "smart_short"
-            | "smart_long"
-            | "badblocks_quick_ro"
-            | "badblocks_fixed_rw"
-            | "badblocks_quick_rw"
-            | "badblocks_long_rw"
-    ) {
-        return failure(400, "invalid mode");
-    }
+    // No list of modes here: the job holds the ones the screen offered, and a second
+    // list once refused one of them.
     let Some(id) = array_values(&job.jobs)
         .find(|entry| entry["disk"] == disk && entry["mode"] == mode)
         .and_then(job_serial)
