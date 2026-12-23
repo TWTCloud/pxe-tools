@@ -354,7 +354,7 @@ function PiedDePage() {
       <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
       <a className={classe} href={lien("/reglages/mises-a-jour")}>PXE Tools 0.1.0 bêta 49</a>
       <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
-      <a className={classe} href="https://twtcloud.com" target="_blank" rel="noreferrer">Édité par TWT Cloud</a>
+      <a className={classe} href="https://www.twtcloud.com" target="_blank" rel="noreferrer">Édité par TWT Cloud</a>
       <div className="ml-auto">
         <DropdownMenu>
           <Tooltip

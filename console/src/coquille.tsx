@@ -20,7 +20,7 @@ import { appliquerTheme, choisirTheme, useChoixTheme, type ChoixTheme } from "./
 
 const DOCUMENTATION = "https://github.com/TWTCloud/pxe-tools/blob/main/README.fr.md";
 const PROBLEMES = "https://github.com/TWTCloud/pxe-tools/issues";
-const EDITEUR = "https://twtcloud.com";
+const EDITEUR = "https://www.twtcloud.com";
 const NOUVEL_ONGLET = { target: "_blank", rel: "noopener noreferrer" } as const;
 
 /* ------------------------------------------------------------------ Menu latéral */
