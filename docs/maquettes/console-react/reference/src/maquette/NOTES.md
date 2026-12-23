@@ -106,4 +106,4 @@ Les droits (menus et boutons selon le compte) vont avec les comptes ; les notifi
 - L’installation groupée reste derrière la sélection dans la liste.
 - Les mots de confirmation du moteur sont conservés (EFFACER, SUPPRIMER, DETRUIRE, REINITIALISER).
 - Tailles en Go, comme sur l’étiquette du disque.
-- Mona Sans et JetBrains Mono sont conservées.
+- Police de texte : Hanken Grotesk (choix du 23 décembre 2026, à la place de Mona Sans) ; JetBrains Mono est conservée.

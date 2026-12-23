@@ -25,7 +25,8 @@ Retenu par défaut, validé avec le plan :
   inchangées, hors bascule ;
 - jusqu'à la bascule, `/app/` n'est servie que si `PXE_TOOLS_CONSOLE_APP=1` ;
 - l'installation groupée reste derrière la sélection, les mots de confirmation ne changent pas, les tailles sont
-  en Go, Mona Sans et JetBrains Mono restent.
+  en Go, JetBrains Mono reste. La police de texte est Hanken Grotesk depuis le 23 décembre 2026 ; les captures de
+  référence antérieures montrent encore Mona Sans.
 
 ## Règles pour toutes les tâches
 
