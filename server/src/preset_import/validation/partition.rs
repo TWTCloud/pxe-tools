@@ -207,16 +207,20 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
             return Err(format!("Groupe LVM {name} : {fixed} Mo demandés pour {available} Mo disponibles. Réduisez ses volumes logiques").into());
         }
     }
-    // Arrays provide / and /boot, so only the preseed generator can judge a RAID recipe.
-    if !raid.is_empty() {
-        if !recipe_renderable(plan) {
-            return Err("Recette RAID non installable. Attendu : disques partitionnés à l’identique (amorçage BIOS en tête puis membres RAID, sans EFI) ; une grappe pour / ou, avec LVM, une grappe pour /boot et une pour l’unique volume physique".into());
-        }
-    } else if !physical_boot || !mounts.contains("/") {
+    // Arrays provide / and /boot, so only a recipe without RAID is held to physical ones.
+    if raid.is_empty() && (!physical_boot || !mounts.contains("/")) {
         return Err("La recette doit contenir une partition physique /boot et une racine /".into());
-    } else if target.len() > 1 && !recipe_renderable(plan) {
-        // D-I only spans disks through RAID or LVM: the generator holds those rules.
-        return Err("Recette sur plusieurs disques non installable. Reliez-les par une grappe RAID ou par LVM (après le premier disque, uniquement des volumes physiques LVM), ou gardez un seul disque".into());
+    }
+    // What the generator cannot render could never be installed.
+    if !recipe_renderable(plan) {
+        return Err(if !raid.is_empty() {
+            "Recette RAID non installable. Attendu : disques partitionnés à l’identique (amorçage BIOS en tête puis membres RAID, sans EFI) ; une grappe pour / ou, avec LVM, une grappe pour /boot et une pour l’unique volume physique"
+        } else if target.len() > 1 {
+            "Recette sur plusieurs disques non installable. Reliez-les par une grappe RAID ou par LVM (après le premier disque, uniquement des volumes physiques LVM), ou gardez un seul disque"
+        } else {
+            "Recette non installable. À vérifier : amorçage BIOS ou EFI, pas les deux ; partition EFI de taille fixe, hors LVM ; volume physique LVM sans montage ni options ; montages commençant par « / » et, comme les options, sans espace ni caractère spécial ; chaque groupe LVM avec au moins un volume ; noms LVM en lettres, chiffres, « _ » ou « - »"
+        }
+        .into());
     }
     Ok(())
 }

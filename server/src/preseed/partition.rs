@@ -680,6 +680,10 @@ mod tests {
         })
     }
 
+    fn single_disk(partitions: Value) -> Value {
+        json!({"target_disks":["/dev/sda"],"disks":[{"path":"/dev/sda","partitions":partitions}]})
+    }
+
     fn array(name: &str, partition: u8, is_pv: bool) -> Value {
         json!({"name":name,"level":1,"members":[format!("a{partition}"), format!("b{partition}")],"is_pv":is_pv})
     }
@@ -891,17 +895,119 @@ mod tests {
         }
     }
 
+    // /boot and one physical volume holding the root, as the recipe editor writes them.
+    fn single_lvm() -> Value {
+        let mut recipe = single_disk(json!([
+            {"id":"boot","fs":"ext4","mount":"/boot","size_mb":"768"},
+            {"id":"pv","fs":"lvm-pv","mount":"","mount_options":[],"size_mb":0,"fill":true},
+        ]));
+        recipe["vgs"] = json!([{"name":"vg0","pvs":["pv"]}]);
+        recipe["logical_volumes"] = json!([
+            {"vg":"vg0","name":"swap","fs":"swap","mount":"","size_mb":1_024},
+            {"vg":"vg0","name":"root","fs":"ext4","mount":"/","mount_options":["noatime"],"reserved_pct":1,"fill":true},
+        ]);
+        recipe
+    }
+
+    #[test]
+    fn saved_single_disk_recipes_produce_their_preseed() {
+        let efi = single_disk(json!([
+            {"id":"efi","fs":"efi","mount":"/boot/efi","size_mb":512},
+            {"id":"boot","fs":"ext4","mount":"/boot","size_mb":768},
+            {"id":"root","fs":"ext4","mount":"/","fill":true},
+        ]));
+        let bios = single_disk(json!([
+            {"id":"bios","fs":"biosgrub","size_mb":1},
+            {"id":"boot","fs":"ext4","mount":"/boot","size_mb":768},
+            {"id":"swap","fs":"swap","size_mb":1_024},
+            {"id":"root","fs":"xfs","mount":"/","fill":true},
+        ]));
+
+        for (case, recipe) in [("UEFI", efi), ("BIOS", bios), ("LVM", single_lvm())] {
+            assert!(preseed(&recipe).is_ok(), "{case}");
+        }
+    }
+
+    #[test]
+    fn saving_refuses_a_single_disk_recipe_that_could_not_be_installed() {
+        let boot = json!({"id":"boot","fs":"ext4","mount":"/boot","size_mb":768});
+        let root = json!({"id":"root","fs":"ext4","mount":"/","fill":true});
+        let bios = json!({"id":"bios","fs":"biosgrub","size_mb":1});
+        let efi = json!({"id":"efi","fs":"efi","mount":"/boot/efi","size_mb":512});
+        let with = |partition: Value| single_disk(json!([boot, root, partition]));
+        let lvm = |pointer: &str, value: Value| {
+            let mut recipe = single_lvm();
+            *recipe.pointer_mut(pointer).unwrap() = value;
+            recipe
+        };
+        let mut group_without_volume = single_lvm();
+        group_without_volume["logical_volumes"] = json!([]);
+        group_without_volume["disks"][0]["partitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"root","fs":"ext4","mount":"/","size_mb":1_024}));
+        let mut spaced_group = lvm("/vgs/0/name", json!("vg 0"));
+        for volume in spaced_group["logical_volumes"].as_array_mut().unwrap() {
+            volume["vg"] = json!("vg 0");
+        }
+
+        for (case, recipe) in [
+            (
+                "BIOS et EFI ensemble",
+                single_disk(json!([bios, efi, boot, root])),
+            ),
+            (
+                "EFI extensible",
+                single_disk(json!([
+                    boot,
+                    {"id":"root","fs":"ext4","mount":"/","size_mb":1_024},
+                    {"id":"efi","fs":"efi","mount":"/boot/efi","fill":true},
+                ])),
+            ),
+            (
+                "montage avec espace",
+                with(json!({"id":"data","fs":"ext4","mount":"/srv data","size_mb":100})),
+            ),
+            (
+                "option avec espace",
+                lvm("/logical_volumes/1/mount_options", json!(["a b"])),
+            ),
+            ("groupe sans volume", group_without_volume),
+            ("nom de groupe avec espace", spaced_group),
+            (
+                "nom de volume avec espace",
+                lvm("/logical_volumes/1/name", json!("ma racine")),
+            ),
+            (
+                "montage sur un volume physique",
+                lvm("/disks/0/partitions/1/mount", json!("/data")),
+            ),
+            (
+                "/boot/efi dans LVM",
+                lvm(
+                    "/logical_volumes/0",
+                    json!({"vg":"vg0","name":"efi","fs":"ext4","mount":"/boot/efi","size_mb":512}),
+                ),
+            ),
+        ] {
+            let error = preseed(&recipe).expect_err(case);
+            assert!(
+                error.starts_with("Recette non installable"),
+                "{case} : {error}"
+            );
+        }
+    }
+
     #[test]
     fn without_raid_a_physical_boot_and_a_root_stay_required() {
-        let single = |partitions: Value| json!({"target_disks":["/dev/sda"],"disks":[{"path":"/dev/sda","partitions":partitions}]});
         let boot = json!({"id":"boot","fs":"ext4","mount":"/boot","size_mb":768});
         let root = json!({"id":"root","fs":"ext4","mount":"/","fill":true});
         let save = |recipe: &Value| validated_partition(recipe, &Value::Null, &Value::Null);
 
-        assert!(save(&single(json!([boot, root]))).is_ok());
-        assert!(save(&single(json!([root]))).is_err());
-        assert!(save(&single(json!([boot]))).is_err());
-        let mut lvm_boot = single(json!([{"id":"pv","fs":"lvm-pv","fill":true}]));
+        assert!(save(&single_disk(json!([boot, root]))).is_ok());
+        assert!(save(&single_disk(json!([root]))).is_err());
+        assert!(save(&single_disk(json!([boot]))).is_err());
+        let mut lvm_boot = single_disk(json!([{"id":"pv","fs":"lvm-pv","fill":true}]));
         lvm_boot["vgs"] = json!([{"name":"vg0","pvs":["pv"]}]);
         lvm_boot["logical_volumes"] = json!([
             {"vg":"vg0","name":"boot","fs":"ext4","mount":"/boot","size_mb":768},
