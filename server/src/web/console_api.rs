@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+pub(super) mod device_actions;
 pub(super) mod devices;
 
 use super::{
@@ -65,7 +66,10 @@ async fn answer(
     let action = match route {
         "me" if readable => Action::Me,
         "me" => return Err(method_not_allowed()),
-        _ => Action::ApiDevices(devices::Route::find(route, &parts.method, data)?),
+        _ => match device_actions::Route::find(route, &parts.method, data.as_ref())? {
+            Some(action) => Action::ApiDeviceActions(action),
+            None => Action::ApiDevices(devices::Route::find(route, &parts.method, data)?),
+        },
     };
     Ok(authorized(site, parts, peer, action).await)
 }
@@ -196,6 +200,7 @@ pub(super) fn me(
 mod tests {
     use super::*;
     use super::super::{
+        access::Permission,
         admin::Console,
         oidc::SignIn,
         sessions::Sessions,
@@ -203,6 +208,7 @@ mod tests {
     };
     use hyper::Request;
     use one_auth::AuthSettings;
+    use rusqlite::params;
     use std::{
         collections::{BTreeSet, HashMap},
         fs,
@@ -219,6 +225,10 @@ mod tests {
     pub(super) const ORIGIN: &str = "Origin: https://example.test:8443\r\n";
     pub(super) const JSON: &str = "Content-Type: application/json\r\n";
     pub(super) const ATELIER: &str = "atelier";
+
+    pub(super) const ROOT: &str = "racine";
+    pub(super) const LIST: &str = "/admin/api/devices";
+    pub(super) const FORM: &str = "Content-Type: application/x-www-form-urlencoded\r\n";
 
     pub(super) struct Bench {
         fixture: RoutingFixture,
@@ -539,6 +549,41 @@ mod tests {
                 .for_each(|item| keys(item, &format!("{path}[]"), found)),
             _ => {}
         }
+    }
+
+    pub(super) async fn get(bench: &Bench, user: &str, path: &str) -> Value {
+        let reply = bench.send("GET", path, &bench.cookie(user), "").await;
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        assert!(reply.headers.contains("cache-control: no-store"), "{}", reply.headers);
+        serde_json::from_str(&reply.body).unwrap()
+    }
+
+    /// Envoie un formulaire de l’ancienne console.
+    pub(super) async fn submit(bench: &Bench, path: &str, form: &str) {
+        let headers = format!("{}{FORM}{ORIGIN}", bench.cookie(ROOT));
+        let reply = bench.send("POST", path, &headers, form).await;
+        assert_eq!(reply.status, 303, "{path}: {}", reply.body);
+    }
+
+    pub(super) fn account(bench: &Bench, name: &str, permissions: &[Permission]) {
+        let rights: i64 = permissions.iter().map(|permission| 1 << *permission as i64).sum();
+        bench
+            .database
+            .open()
+            .execute(
+                "INSERT INTO users(username,password_hash,permissions)
+                 SELECT ?1,password_hash,?2 FROM users WHERE username='racine'",
+                params![name, rights],
+            )
+            .unwrap();
+    }
+
+    pub(super) fn assert_same_keys(actual: &Value, contract: &str) {
+        let contract: Value = serde_json::from_str(contract).unwrap();
+        let (mut expected, mut found) = (BTreeSet::new(), BTreeSet::new());
+        keys(&contract, "", &mut expected);
+        keys(actual, "", &mut found);
+        assert_eq!(found, expected);
     }
 
     #[tokio::test]

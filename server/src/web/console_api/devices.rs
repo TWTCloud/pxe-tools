@@ -34,6 +34,10 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, path::Path};
 
+pub(super) fn device_id(id: &str) -> Option<i64> {
+    id.parse().ok().filter(|id| *id > 0)
+}
+
 pub(in crate::web) enum Route {
     List,
     Create(Value),
@@ -45,7 +49,7 @@ pub(in crate::web) enum Route {
 impl Route {
     /// `body` est absent d’une lecture.
     pub(super) fn find(path: &str, method: &Method, body: Option<Value>) -> Result<Self, Reply> {
-        let device = |id: &str| id.parse().ok().filter(|id| *id > 0).ok_or_else(not_found);
+        let device = |id| device_id(id).ok_or_else(not_found);
         let segments: Vec<_> = path.split('/').collect();
         let read = match segments[..] {
             ["devices"] => match body {
@@ -487,7 +491,7 @@ fn pending_request(
             Phase::Failed => "failed",
         },
         "job_id": command.job.filter(|_| account.allows(Permission::JobsRead)).map(|job| job.to_string()),
-        "cancellable": matches!(command.phase, Phase::Queued | Phase::WaitingDevice)
+        "cancellable": command_status::cancellable(command.phase, &device.status)
             && account.allows(Permission::Power),
     }))
 }
@@ -515,7 +519,7 @@ fn actions(
         .then_some("Aucune installation programmée à annuler.");
     let untested = diagnostics::active(db, id)?
         .is_none()
-        .then_some("Aucun test n’est prévu ou en cours.");
+        .then_some(diagnostics::NO_TEST);
     let no_disk = device.serial_disks().next().is_none();
     let unreserved = (!reserved).then_some("Aucune adresse n’est réservée pour cet appareil.");
     Ok(json!({

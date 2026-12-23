@@ -22,7 +22,7 @@ mod readiness_tests;
 pub(super) mod linux;
 pub(super) mod systems;
 pub(super) mod windows;
-mod removal;
+pub(super) mod removal;
 pub(super) mod wipe;
 
 pub(super) use diagnostics::mode_label as diagnostic_mode_label;
@@ -40,7 +40,7 @@ use super::{
     ErrorBox, Reply,
 };
 use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
-pub(super) use refusal::{Draft, Refusal};
+pub(super) use refusal::{Draft, Refusal, DISK_CHANGED};
 use hyper::StatusCode;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,

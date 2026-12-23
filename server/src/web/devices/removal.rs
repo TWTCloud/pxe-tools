@@ -37,10 +37,10 @@ pub(super) fn remove(
             ));
         }
     }
-    match remove_selected(path, &[id]) {
-        Ok(_) => Ok(redirect(StatusCode::SEE_OTHER, "/admin/inventaire")),
-        Err(error) => Ok(conflict(error)),
-    }
+    Ok(match remove_selected(path, &[id], Menus::lock_configured) {
+        Some(_) => redirect(StatusCode::SEE_OTHER, "/admin/inventaire"),
+        None => conflict(),
+    })
 }
 
 pub(super) fn bulk(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
@@ -72,8 +72,8 @@ pub(super) fn bulk(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     if !confirmed || ids.is_empty() || ids.len() > 100 {
         return Ok(invalid());
     }
-    match remove_selected(path, &ids) {
-        Ok(result) => Ok(page(
+    Ok(match remove_selected(path, &ids, Menus::lock_configured) {
+        Some(result) => page(
             ConsoleSection::Devices,
             "Suppression par lots",
             &format!(
@@ -82,30 +82,45 @@ pub(super) fn bulk(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
                 result.active,
                 ids.len() - result.deleted,
             ),
-        )),
-        Err(error) => Ok(conflict(error)),
-    }
+        ),
+        None => conflict(),
+    })
 }
 
-struct Removal {
-    deleted: usize,
-    active: usize,
+pub(in crate::web) struct Removal {
+    pub(in crate::web) deleted: usize,
+    pub(in crate::web) active: usize,
 }
 
 pub(super) fn in_progress(status: &str) -> bool {
     matches!(status, "wiping" | "installing" | "inventorying" | "testing")
 }
 
-fn conflict(error: ErrorBox) -> Reply {
-    eprintln!("Rust PXE device removal: {error}");
+fn conflict() -> Reply {
     plain(
         StatusCode::CONFLICT,
         "Suppression des appareils interrompue\n",
     )
 }
 
-fn remove_selected(path: &Path, ids: &[i64]) -> Result<Removal, ErrorBox> {
-    let menus = Menus::lock_configured()?;
+/// Rend `None`, après en avoir écrit la cause dans le journal, si la suppression échoue.
+/// `lock` : les vrais dossiers de menus appartiennent à root, les tests n’en ont pas.
+pub(in crate::web) fn remove_selected(
+    path: &Path,
+    ids: &[i64],
+    lock: fn() -> io::Result<Vec<Menus>>,
+) -> Option<Removal> {
+    try_remove(path, ids, lock)
+        .inspect_err(|error| eprintln!("Rust PXE device removal: {error}"))
+        .ok()
+}
+
+fn try_remove(
+    path: &Path,
+    ids: &[i64],
+    lock: fn() -> io::Result<Vec<Menus>>,
+) -> Result<Removal, ErrorBox> {
+    let menus = lock()?;
     let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,

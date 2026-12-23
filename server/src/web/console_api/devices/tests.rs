@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::super::tests::{assert_error, keys, Bench, ATELIER, JSON, ORIGIN};
+use super::super::tests::{
+    account, assert_error, assert_same_keys, get, submit, Bench, ATELIER, FORM, JSON, LIST, ORIGIN, ROOT,
+};
 use crate::web::{access::Permission, admin::DEVICE_STATES};
 use rusqlite::params;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 
-const ROOT: &str = "racine";
-const LIST: &str = "/admin/api/devices";
-const FORM: &str = "Content-Type: application/x-www-form-urlencoded\r\n";
 const REPORT: &str = r#"{"inventory":{"vendor":"Atelier Démo"},"disks":[]}"#;
-
-async fn get(bench: &Bench, user: &str, path: &str) -> Value {
-    let reply = bench.send("GET", path, &bench.cookie(user), "").await;
-    assert_eq!(reply.status, 200, "{path}: {}", reply.body);
-    assert!(reply.headers.contains("cache-control: no-store"), "{}", reply.headers);
-    serde_json::from_str(&reply.body).unwrap()
-}
 
 async fn device(bench: &Bench, user: &str, id: i64) -> Value {
     get(bench, user, &format!("{LIST}/{id}")).await
@@ -25,34 +16,6 @@ async fn device(bench: &Bench, user: &str, id: i64) -> Value {
 async fn post(bench: &Bench, user: &str, body: Value) -> crate::web::testing::RoutingReply {
     let headers = format!("{}{JSON}{ORIGIN}", bench.cookie(user));
     bench.send("POST", LIST, &headers, &body.to_string()).await
-}
-
-/// Envoie un formulaire de l’ancienne console.
-async fn submit(bench: &Bench, path: &str, form: &str) {
-    let headers = format!("{}{FORM}{ORIGIN}", bench.cookie(ROOT));
-    let reply = bench.send("POST", path, &headers, form).await;
-    assert_eq!(reply.status, 303, "{path}: {}", reply.body);
-}
-
-fn account(bench: &Bench, name: &str, permissions: &[Permission]) {
-    let rights: i64 = permissions.iter().map(|permission| 1 << *permission as i64).sum();
-    bench
-        .database
-        .open()
-        .execute(
-            "INSERT INTO users(username,password_hash,permissions)
-             SELECT ?1,password_hash,?2 FROM users WHERE username='racine'",
-            params![name, rights],
-        )
-        .unwrap();
-}
-
-fn assert_same_keys(actual: &Value, contract: &str) {
-    let contract: Value = serde_json::from_str(contract).unwrap();
-    let (mut expected, mut found) = (BTreeSet::new(), BTreeSet::new());
-    keys(&contract, "", &mut expected);
-    keys(actual, "", &mut found);
-    assert_eq!(found, expected);
 }
 
 #[tokio::test]
@@ -551,7 +514,11 @@ async fn les_adresses_et_les_droits_sont_verifies() {
         let headers = format!("{}{JSON}{ORIGIN}", bench.cookie(ROOT));
         for method in ["PUT", "PATCH", "DELETE"] {
             let reply = bench.send(method, path, &headers, "{}").await;
-            assert_error(&reply, 405, "method_not_allowed");
+            if method == "PATCH" && *path == paths[1] {
+                assert_eq!(reply.status, 204, "{}", reply.body);
+            } else {
+                assert_error(&reply, 405, "method_not_allowed");
+            }
         }
         if path != LIST {
             let reply = bench.send("POST", path, &headers, "{}").await;
@@ -686,20 +653,25 @@ async fn demande_en_attente_selon_les_droits() {
     account(&bench, "taches", &[Permission::DevicesRead, Permission::JobsRead, Permission::Power]);
     let db = bench.database.open();
     db.execute_batch(
-        "INSERT INTO machines(id,mac,status) VALUES(1,'02:00:00:00:00:01','inventorying');
+        "INSERT INTO machines(id,mac) VALUES(1,'02:00:00:00:00:01');
          INSERT INTO init_jobs(id,job_type,status) VALUES(9,'machine:reboot:1','pending');",
     )
     .unwrap();
-    for (status, phase, cancellable) in
-        [("pending", "queued", true), ("running", "sending", false), ("success", "sent", false), ("failed", "failed", false)]
-    {
-        db.execute("UPDATE init_jobs SET status=?1,ended_at=CURRENT_TIMESTAMP", [status]).unwrap();
-        let mut expected =
-            json!({"kind": "rediscover", "phase": phase, "job_id": "9", "cancellable": cancellable});
-        assert_eq!(device(&bench, "taches", 1).await["pending_request"], expected);
-        expected["job_id"] = Value::Null;
-        expected["cancellable"] = json!(false);
-        assert_eq!(device(&bench, ATELIER, 1).await["pending_request"], expected);
+    // Un inventaire ne s’annule pas en retirant son redémarrage.
+    for (machine, kind) in [("discovered", "reboot"), ("inventorying", "rediscover")] {
+        db.execute("UPDATE machines SET status=?1", [machine]).unwrap();
+        for (status, phase, waiting) in
+            [("pending", "queued", true), ("running", "sending", false), ("success", "sent", false), ("failed", "failed", false)]
+        {
+            db.execute("UPDATE init_jobs SET status=?1,ended_at=CURRENT_TIMESTAMP", [status]).unwrap();
+            let cancellable = waiting && kind == "reboot";
+            let mut expected =
+                json!({"kind": kind, "phase": phase, "job_id": "9", "cancellable": cancellable});
+            assert_eq!(device(&bench, "taches", 1).await["pending_request"], expected);
+            expected["job_id"] = Value::Null;
+            expected["cancellable"] = json!(false);
+            assert_eq!(device(&bench, ATELIER, 1).await["pending_request"], expected);
+        }
     }
 }
 

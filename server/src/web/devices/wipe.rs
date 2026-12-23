@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{connect, device_operations, escape, page, redirect, setting, Device, ErrorBox, Reply};
+use super::{
+    connect, device_operations, escape, page, redirect, setting, Device, ErrorBox, Refusal, Reply,
+    DISK_CHANGED,
+};
 use crate::pxe::{log_event, set_machine_status};
 use crate::web::ui::ConsoleSection;
 use hyper::StatusCode;
@@ -160,23 +163,6 @@ fn render(
     Ok(response)
 }
 
-fn invalid(
-    db: &Connection,
-    id: i64,
-    selection: &Selection<'_>,
-    message: &str,
-) -> Result<Reply, ErrorBox> {
-    match Device::get(db, id)? {
-        Some(device) => render(
-            &device,
-            id,
-            selection,
-            Some((StatusCode::UNPROCESSABLE_ENTITY, message)),
-        ),
-        None => Ok(missing()),
-    }
-}
-
 pub(in crate::web) fn refusal(
     db: &Connection,
     id: i64,
@@ -197,77 +183,95 @@ pub(in crate::web) fn refusal(
 pub(super) fn submit(path: &Path, id: i64, data: &[u8], username: &str) -> Result<Reply, ErrorBox> {
     let request = parse(data);
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let Some((selection, confirmed)) = request else {
-        return invalid(
-            &db,
-            id,
-            &Selection::default(),
+    let readable = request.is_some();
+    let (mut selection, confirmed) = request.unwrap_or_default();
+    let outcome = if readable {
+        // Le formulaire range les modes par chemin ; un numéro de série peut contenir « : ».
+        let mode = |target: &str| {
+            let (path, _) = target.split_once(':')?;
+            selection.modes.get(path).map(Cow::as_ref)
+        };
+        let targets: Vec<_> = selection
+            .targets
+            .iter()
+            .map(|target| (target.as_ref(), mode(target).unwrap_or_default()))
+            .collect();
+        start(&mut db, id, &targets, confirmed, selection.after(), username)?
+    } else {
+        Err(Refusal::invalid(
+            "",
             "Le formulaire n’a pas pu être lu. Sélectionnez à nouveau les disques.",
-        );
+        ))
     };
-    let after = selection.after();
-    let problem = if selection.targets.is_empty() {
-        Some("Sélectionnez au moins un disque à effacer.")
+    let refusal = match outcome {
+        Ok(action) => return Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}"))),
+        Err(refusal) => refusal,
+    };
+    let Some(device) = Device::get(&db, id)? else {
+        return Ok(missing());
+    };
+    if refusal.code == DISK_CHANGED {
+        selection.targets.clear();
+        selection.modes.clear();
+    }
+    render(&device, id, &selection, Some((refusal.status, &refusal.message)))
+}
+
+/// Programme l’effacement de chaque disque, `chemin:numéro de série`, selon son mode, et rend le
+/// numéro de l’action.
+pub(in crate::web) fn start(
+    db: &mut Connection,
+    id: i64,
+    targets: &[(&str, &str)],
+    confirmed: bool,
+    after: &str,
+    username: &str,
+) -> Result<Result<i64, Refusal>, ErrorBox> {
+    let problem = if targets.is_empty() {
+        Some(Refusal::invalid(
+            "targets",
+            "Sélectionnez au moins un disque à effacer.",
+        ))
     } else if !confirmed {
-        Some("Saisissez EFFACER en majuscules pour confirmer.")
+        Some(Refusal::unconfirmed(
+            "Saisissez EFFACER en majuscules pour confirmer.",
+        ))
     } else if !matches!(after, "poweroff" | "reboot") {
-        Some("Choisissez ce que l’appareil doit faire après l’effacement.")
+        Some(Refusal::invalid(
+            "post_action",
+            "Choisissez ce que l’appareil doit faire après l’effacement.",
+        ))
     } else {
         None
     };
     if let Some(problem) = problem {
-        return invalid(&db, id, &selection, problem);
+        return Ok(Err(problem));
     }
 
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(device) = Device::get(&tx, id)? else {
-        return Ok(missing());
+        return Ok(Err(Refusal::missing()));
     };
     if let Some(conflict) = refusal(&tx, id, &device)? {
-        return render(
-            &device,
-            id,
-            &selection,
-            Some((StatusCode::CONFLICT, conflict)),
-        );
+        return Ok(Err(Refusal::conflict("", conflict)));
     }
     let mut chosen = Vec::new();
     let mut used = HashSet::new();
-    for selected in &selection.targets {
+    for (selected, mode) in targets {
         let Some((name, proof)) = device
             .serial_target(selected)
             .filter(|(name, _)| used.insert(*name))
         else {
-            let refreshed = Selection {
-                after: selection.after.clone(),
-                ..Selection::default()
-            };
-            return render(&device, id, &refreshed, Some((
-                StatusCode::CONFLICT,
+            return Ok(Err(Refusal::disk_changed(
                 "Un disque sélectionné a changé ou figure plusieurs fois. Vérifiez les numéros de série et sélectionnez à nouveau les disques.",
             )));
         };
-        let path = if name.starts_with("/dev/") {
-            name.to_owned()
-        } else {
-            format!("/dev/{name}")
-        };
-        let Some(mode) = selection
-            .modes
-            .get(&path)
-            .map(Cow::as_ref)
-            .filter(|mode| matches!(*mode, "partial" | "full"))
-        else {
-            return render(
-                &device,
-                id,
-                &selection,
-                Some((
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Choisissez un mode d’effacement pour chaque disque sélectionné.",
-                )),
-            );
-        };
+        if !matches!(*mode, "partial" | "full") {
+            return Ok(Err(Refusal::invalid(
+                "targets",
+                "Choisissez un mode d’effacement pour chaque disque sélectionné.",
+            )));
+        }
         chosen.push(json!({"name":name,"mode":mode,"identity":proof}));
     }
     let token = crate::random_hex::<32>()?;
@@ -287,7 +291,7 @@ pub(super) fn submit(path: &Path, id: i64, data: &[u8], username: &str) -> Resul
     }
     log_event(&tx, id, "action", "Effacement demandé", None, Some(action))?;
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
+    Ok(Ok(action))
 }
 
 pub(super) fn track(
