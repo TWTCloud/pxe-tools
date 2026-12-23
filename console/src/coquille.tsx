@@ -20,6 +20,7 @@ import { appliquerTheme, choisirTheme, useChoixTheme, type ChoixTheme } from "./
 
 const DOCUMENTATION = "https://github.com/TWTCloud/pxe-tools/blob/main/README.fr.md";
 const PROBLEMES = "https://github.com/TWTCloud/pxe-tools/issues";
+const EDITEUR = "https://twtcloud.com";
 const NOUVEL_ONGLET = { target: "_blank", rel: "noopener noreferrer" } as const;
 
 /* ------------------------------------------------------------------ Menu latéral */
@@ -406,9 +407,11 @@ function PiedDePage({ version }: { version: string | null | undefined }) {
       {version && (
         <>
           <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
-          <a className={classe} href={lien("/reglages/mises-a-jour")}>Version {version}</a>
+          <a className={classe} href={lien("/reglages/mises-a-jour")}>PXE Tools {version}</a>
         </>
       )}
+      <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
+      <a className={classe} href={EDITEUR} {...NOUVEL_ONGLET}>Édité par TWT Cloud</a>
       {source.Commandes && <source.Commandes />}
     </footer>
   );

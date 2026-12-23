@@ -352,7 +352,9 @@ function PiedDePage() {
       <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line" />
       <a className={classe} href={lien("/")} onClick={(e) => { e.preventDefault(); annoncer("Maquette", "Le suivi des problèmes s’ouvrirait dans un nouvel onglet.", "info"); }}>Signaler un problème</a>
       <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
-      <a className={classe} href={lien("/reglages/mises-a-jour")}>Version 0.1.0 bêta 49</a>
+      <a className={classe} href={lien("/reglages/mises-a-jour")}>PXE Tools 0.1.0 bêta 49</a>
+      <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
+      <a className={classe} href="https://twtcloud.com" target="_blank" rel="noreferrer">Édité par TWT Cloud</a>
       <div className="ml-auto">
         <DropdownMenu>
           <Tooltip
