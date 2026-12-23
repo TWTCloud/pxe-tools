@@ -3,10 +3,18 @@ import { expect, test } from "vitest";
 
 /** Le type que chaque exemple de `console/contract/` doit respecter. Le moteur compare les siens aux mêmes fichiers. */
 const CONTRATS: Record<string, string> = {
+  "device-command.json": "DemandeAcceptee",
   "device-history.json": "HistoriqueAppareil",
+  "device-operation.json": "OperationCreee",
+  "device-settings-request.json": "ReglagesAppareil",
+  "device-status-request.json": "CorrectionEtat",
   "device.json": "FicheAppareil",
+  "devices-delete-request.json": "SuppressionAppareils",
+  "devices-delete.json": "AppareilsSupprimes",
   "devices.json": "ListeAppareils",
+  "disktest-request.json": "TestDisques",
   "me.json": "Me",
+  "wipe-request.json": "Effacement",
 };
 
 const ICI = decodeURIComponent(new URL(".", import.meta.url).pathname);

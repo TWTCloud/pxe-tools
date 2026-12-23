@@ -1,0 +1,5 @@
+{
+  "notes": "Baie du fond, deuxième étagère.",
+  "boot_mode": "tftp",
+  "local_boot_source": "manual"
+}
