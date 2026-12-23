@@ -8,7 +8,7 @@ import {
   ACTIVITES, APPAREILS, IMAGES, INSTALLATIONS, MODELES, NOTIFICATIONS, etapesDe, famille, etapeEffacement,
   type Activite, type Appareil, type Etat, type Image, type Installation, type Issue, type Modele, type Notification,
 } from "./donnees.ts";
-import { IMAGE_WINDOWS_SERVEUR, INSTALLATION_PASSEE, MODELES_ANCIENS, MODELES_SUR_MESURE, MODELE_WINDOWS_SERVEUR, OPERATIONS_EXEMPLE } from "./exemples.ts";
+import { IMAGE_WINDOWS_SERVEUR, INSTALLATION_PASSEE, MODELES_ANCIENS, MODELES_SUR_MESURE, MODELE_HISTORIQUE, MODELE_WINDOWS_SERVEUR, OPERATIONS_EXEMPLE, TRANSFERTS } from "./exemples.ts";
 
 export type Parc = "exemple" | "vide";
 export type ChoixTheme = "systeme" | "clair" | "sombre";
@@ -32,7 +32,8 @@ export const PHASES_DEMANDE: Record<PhaseDemande, string> = {
 };
 
 /** Des situations que la maquette ne montre que sur demande, avec `?montrer=…` dans l’adresse. */
-export type Montrer = "dhcp" | "ansible" | "sur-mesure" | "modele-ancien" | "windows-serveur" | "changement" | "effacement" | "test" | "test-echec" | "test-attente" | "tache-lente" | "reseau-partiel" | "alpine" | "commande-echec";
+export type Montrer = "dhcp" | "ansible" | "sur-mesure" | "modele-ancien" | "windows-serveur" | "changement" | "effacement" | "test" | "test-echec" | "test-attente" | "tache-lente" | "reseau-partiel" | "alpine" | "commande-echec"
+  | "transferts" | "service-echec" | "proxmox-port" | "modeles-nombreux" | "modele-historique" | "git-conflit" | "playbook-attente";
 
 /** Un effacement ou un test de disques. L’installation a son propre suivi. */
 export interface Operation {
@@ -213,6 +214,10 @@ export function montrerSituations(liste: Montrer[]) {
         activites = [{ id: `op-${m}`, type: exemple.type === "effacement" ? "Effacement" : "Test de disque", titre: exemple.type === "effacement" ? "Effacement de 2 disques" : "Test de 3 disques", appareil: "atelier-03", issue: exemple.issue, quand: "il y a 12 min", exact: exemple.demandee }, ...activites];
       }
       if (m === "commande-echec") demandes = { ...demandes, "atelier-03": { libelle: "Échec de la commande de redémarrage", explication: "", phase: "echec" } };
+      if (m === "transferts") images = [...TRANSFERTS, ...images.map((i): Image => (i.id === "ubuntu-26" ? { ...i, etat: "manquant" } : i))];
+      if (m === "proxmox-port") images = images.map((i): Image => (i.id === "proxmox-9" ? { ...i, etat: "echec", erreur: "Il a été préparé pour l’ancienne adresse de la console. Préparez-le de nouveau." } : i));
+      if (m === "modele-historique") modeles = [...modeles, MODELE_HISTORIQUE];
+      if (m === "modeles-nombreux") modeles = [...modeles, ...Array.from({ length: 61 }, (_, n): Modele => ({ ...MODELES[0]!, id: `salle-${n + 1}`, nom: `Salle ${String(n + 1).padStart(2, "0")}`, modifie: "il y a 1 mois" }))];
       if (m === "windows-serveur") {
         images = [...images, IMAGE_WINDOWS_SERVEUR];
         modeles = [...modeles, MODELE_WINDOWS_SERVEUR];

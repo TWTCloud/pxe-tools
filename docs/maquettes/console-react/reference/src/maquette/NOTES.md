@@ -50,10 +50,7 @@ Absents du moteur, donc non dessinés, mais utiles :
 
 - Aucun appareil d’exemple n’est « À inventorier ».
 - Suppression par lot : le compte rendu du moteur ajoute « N déjà absent(s) » au même message.
-- Stockage, RAID, LVM, VLAN, agrégation : l’assistant prend un modèle sur mesure et montre ce qu’il fera. La recette
-  se règle dans les modèles (partie « Systèmes, catalogue et modèles » de `PARITE.md`), pas encore dessinée ici.
 - Windows : le refus d’une nouvelle installation tant qu’un playbook Ansible attend un Windows Server.
-- Images : le refus de supprimer le dernier Debian de secours quand Alpine n’est pas prêt.
 
 ## M2 : appareils, installation, suivi
 
@@ -93,6 +90,87 @@ Reportés dans [`PARITE.md`](../../../PARITE.md).
 ### Ailleurs
 
 Les droits (menus et boutons selon le compte) vont avec les comptes ; les notifications avec le socle commun.
+
+## M2 : systèmes et modèles
+
+Deuxième partie de M2, dessinée le 22 décembre 2026, validée le 23 avec ses trois abandons. Le RAID reste dessiné avec son avertissement.
+
+### Choix
+
+- **Créer un modèle reste une petite fenêtre** : nom, système, version, compte, mot de passe. Tout le reste se règle ensuite, en ouvrant le modèle.
+- **Un modèle a sa page, qui dit d’abord ce qu’il fera.** Chaque sujet tient en une ligne (« Sur mesure : 2 disques, 4 partitions », « Valeurs d’origine »). On ouvre seulement celui qu’on veut changer. « Essentiel » et « Avancé », comme dans les réglages.
+- **Un seul brouillon, une seule barre « Enregistrer »** pour toutes les pages du modèle : le moteur enregistre le formulaire Debian en une fois. En cas d’erreur, la barre mène à la page concernée.
+- **Disques : une ligne par partition, une petite fenêtre pour en changer une.** On part d’un exemple que le moteur accepte, jamais d’une page vide. Les refus du moteur sont annoncés avant d’enregistrer, et ceux de l’installation avant d’installer.
+- **Mots** : « volume réuni » pour LVM, « réseau virtuel » pour VLAN, « cartes réunies » pour l’agrégation, avec le terme technique à côté. « Groupe RAID » garde son nom : « miroir » serait faux pour RAID 0, et désigne déjà le serveur de paquets de Debian.
+- **Valeur d’origine écrite sous chaque champ avancé** : un champ vide la garde.
+- **Une action refusée dit pourquoi** (qui utilise l’image, quel secours manque) au lieu de disparaître.
+- **Catalogue** : versions archivées repliées, sélection multiple derrière un bouton. Windows et Red Hat s’ajoutent seuls, car ils demandent une information de plus.
+- **Bandeau du modèle, un seul à la fois** : ancien format, puis conflit Git, puis image absente.
+
+### Où est chaque ligne de `PARITE.md`
+
+| Ligne | À l’écran | Captures |
+|---|---|---|
+| Dernière image de récupération par architecture | Systèmes, « Désactiver » et « Supprimer » refusés avec la raison | 72a |
+| Usages : modèles en plus des appareils | Systèmes, « Voir où il est utilisé » | 71, 72 |
+| Relancer ; « en attente », « fichiers manquants » ; transferts | Systèmes, état et pied de chaque image | 70, 70a |
+| Préparation du système de service | Systèmes, panneau de droite | 70, 70b, 72a |
+| Sélection multiple au catalogue | Catalogue, « Choisir plusieurs systèmes » | 73b |
+| arm64, canaux, versions archivées | Catalogue, choix du processeur et « Autres versions » | 73a, 73d |
+| Windows : lien Microsoft, Server d’évaluation et langues | Catalogue, « Ajouter » | 74, 74a, 74d |
+| Import WIM, ESD, WinPE ; empreinte ; préparations récentes | « Mon fichier n’est pas un ISO » ; « Voir les dernières préparations » mène à Activité, Serveur | 74b, 70, 63 |
+| Red Hat : plusieurs DVD, import par lien | Catalogue, « Ajouter » | 75, 75a |
+| Proxmox : états, média à repréparer | Catalogue et Systèmes | 70, 73, 73c |
+| Envoi depuis le navigateur avec progression | Catalogue, « Ajouter Windows » | 74c |
+| Dossier d’import : parcourir et créer | Systèmes, « Changer… » | 72b |
+| Édition WinPE du client Windows | Abandon validé ci-dessous ; l’édition se choisit dans le modèle | 71a, 77a |
+| Modèle sans média : avertissement et téléchargement | Liste des modèles et page du modèle | 76a, 78a |
+| Voir, exporter, importer le JSON sans secret | « Exporter », « Importer », « Données brutes » | 76c, 78c, 78k |
+| Git : synchroniser, résoudre un conflit, publier | Menu « Importer », menu du modèle, bandeau du modèle | 76a, 76e, 76f, 78b |
+| Modèles des neuf familles, édition Windows | Créer un modèle | 77, 77a, 77b, 78m |
+| Debian 11 à 14, description, noms, groupes, root, clés, réseau | Nom et système ; Compte et accès ; Réseau | 78, 78d, 78e, 79i |
+| Debian avancé : langue, clavier, horloge, miroir, paquets, dépôts, GRUB, fin | Trois pages « Avancé » du modèle | 78f, 78g, 78h |
+| Debian avancé : stockage, interfaces, JSON, appareil de référence | Disques ; Réseau ; Données brutes | 78k, 79 à 79h |
+| Playbook d’un modèle | Playbook Ansible | 78i, 78j |
+| Liste : type, pagination, suppression bloquée | Modèles d’installation | 76, 76a, 76b, 76d |
+
+Aussi dessiné : dupliquer un modèle (76g), lire un modèle d’ancien format (78l).
+
+### Abandons validés le 23 décembre 2026
+
+| Candidate | Raison |
+|---|---|
+| Sélecteur d’édition WinPE | il règle, pour tout le serveur, l’édition lancée par un appareil sans installation prévue, et seulement parmi les archives WinPE. L’installation choisit déjà l’édition, par le modèle. L’import d’une archive WinPE reste |
+| « Modèle historique » et son blocage | données d’avant migration. Reste dessiné en lecture seule (76d, 78l) : à ne pas reprendre dans la console |
+| « Index d’inventaire » d’une carte réseau | sans effet : l’installation ne regarde que l’adresse MAC (`server/src/preseed/network.rs`) |
+
+### Situations à montrer
+
+`?montrer=` accepte aussi : `transferts`, `service-echec`, `proxmox-port`, `modeles-nombreux`, `modele-historique`, `git-conflit`, `playbook-attente`. Déjà là et repris ici : `alpine`, `ansible`, `sur-mesure`, `modele-ancien`. `/systemes/modeles?creer=windows` ouvre la création d’un modèle Windows.
+
+### Écarts constatés avec le moteur
+
+- **RAID enregistrable mais pas installable.** L’enregistrement exige une partition `/boot` ordinaire (`server/src/preset_import/validation/partition.rs`) ; l’installation refuse alors toute partition autre que RAID ou démarrage BIOS (`server/src/preseed/partition.rs`). Aucune recette ne passe les deux. La maquette le dit avant et pendant le réglage.
+- **Autres recettes enregistrées puis refusées à l’installation** (`server/src/preseed/partition.rs`) : plusieurs disques sans LVM, UEFI et BIOS ensemble, partition UEFI sans taille fixe, volume réuni vide. La maquette prévient.
+- **L’export actuel contient l’empreinte du mot de passe** (`/presets/{id}.json`). La maquette suit `API.md` : sans secret. Mais l’import refuse un modèle sans mot de passe ni clé (`server/src/preset_import.rs`) : l’API devra accepter le mot de passe saisi à l’import.
+- **Proxmox à repréparer** après un changement d’adresse ou de port : le moteur dit seulement « Échec » (`server/src/web/linux_boot.rs`). La phrase d’explication est à fournir par l’API.
+- **Appareil de référence** : le moteur ne propose ses disques et ses cartes qu’après un enregistrement. La maquette les propose tout de suite, à partir de l’inventaire.
+- **Aucun téléchargement ne s’annule** : la maquette ne le propose pas. Seul l’envoi depuis le navigateur s’arrête.
+
+La maquette promettait trop ; corrigé :
+
+- désactiver, supprimer, « Où est-il utilisé » et la taille n’existent pas pour Windows, Red Hat et Proxmox ;
+- les usages disaient « Installé », ce que le moteur ne sait pas ;
+- la colonne « Installations » des modèles n’a pas de source ;
+- Windows Server d’évaluation demande une langue, et la duplication d’un modèle un nom.
+
+### Pas montré
+
+- Les droits : le dossier d’import est réservé à l’administrateur.
+- La saisie libre du chemin du dossier d’import, et la limite de 256 dossiers affichés.
+- Les refus du moteur sur les champs avancés (code de langue, nom de paquet, adresse) : seuls les disques, le réseau, le compte, les clés et le JSON sont vérifiés dans la maquette.
+- La tâche Git en cours après « Synchroniser » ou « Publier » : seulement une notification, puis la page Activité.
+- Les données d’une recette que l’éditeur ne connaît pas : « Données brutes » ne les garde pas dans la maquette, l’API devra les garder ou les refuser.
 
 ## Tranché le 22 décembre 2026
 

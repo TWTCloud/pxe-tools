@@ -203,13 +203,26 @@ export const MODELES_ANCIENS: Modele[] = [
 
 export const IMAGE_WINDOWS_SERVEUR: Image = {
   id: "windows-serveur", famille: "windows", version: "Server 2025", precision: "Standard", architecture: "Intel / AMD 64 bits",
-  taille: "5,9 Go", etat: "prete", ajoutee: "il y a 1 mois", utilisations: 1,
+  taille: "5,9 Go", etat: "prete", ajoutee: "il y a 1 mois", utilisations: 1, editions: ["Windows Server 2025 Standard", "Windows Server 2025 Datacenter"],
 };
 
 export const MODELE_WINDOWS_SERVEUR: Modele = {
   id: "serveur-windows", nom: "Serveur Windows", famille: "windows", version: "Windows Server 2025", compte: "",
   resume: "Windows Server 2025 Standard.", modifie: "il y a 1 mois", utilisations: 1,
 };
+
+/** Un modèle d’avant migration : le moteur le garde en lecture seule. */
+export const MODELE_HISTORIQUE: Modele = {
+  id: "historique", nom: "Serveur de 2024", famille: "debian", version: "Debian 12", compte: "atelier", resume: "Créé avec une ancienne version de PXE Tools.", modifie: "il y a 2 ans", utilisations: 2, historique: true,
+};
+
+/** Ce que la page « Systèmes » montre quand tout ne se passe pas bien. */
+export const TRANSFERTS: Image[] = [
+  { id: "rocky-10", famille: "rocky", version: "10", architecture: "Intel / AMD 64 bits", taille: "", etat: "attente", ajoutee: "à l’instant", utilisations: 0 },
+  { id: "windows-import", famille: "windows", version: "Server 2025", precision: "Évaluation, français", architecture: "Intel / AMD 64 bits", taille: "", etat: "preparation", erreur: "Vérification du fichier, puis extraction des éditions.", ajoutee: "à l’instant", utilisations: 0 },
+  { id: "fedora-44", famille: "fedora", version: "44", architecture: "ARM 64 bits", taille: "", etat: "echec", erreur: "L’empreinte du fichier reçu ne correspond pas à celle de l’éditeur.", ajoutee: "hier", utilisations: 0 },
+  { id: "rhel-9.9", famille: "rhel", version: "9.9", architecture: "Intel / AMD 64 bits", taille: "", etat: "echec", erreur: "Red Hat a refusé le jeton d’accès. Faites une nouvelle demande avec un jeton valable.", ajoutee: "hier", utilisations: 0 },
+];
 
 /* --------------------------------------------------------- Opérations en cours */
 
@@ -295,7 +308,7 @@ export const TACHES: Tache[] = [
   },
   {
     numero: 45, libelle: "Publication du modèle dans Git", etat: "confirmation", message: "Le modèle « Serveur standard » a changé dans le dépôt depuis la dernière synchronisation.", quand: "hier à 11:30",
-    debut: "hier à 11:30", journal: ["Version distante plus récente que la version connue"], suite: { libelle: "Choisir la version du modèle", vers: "/systemes/modeles" },
+    debut: "hier à 11:30", journal: ["Version distante plus récente que la version connue"], suite: { libelle: "Choisir la version du modèle", vers: "/systemes/modeles/standard?montrer=git-conflit" },
   },
   {
     numero: 44, libelle: "Mise à jour de la liste des systèmes", etat: "reussie", message: "Catalogue à jour.", quand: "hier à 04:00",
