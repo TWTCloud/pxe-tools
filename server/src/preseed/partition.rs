@@ -770,6 +770,127 @@ mod tests {
         }
     }
 
+    // Saving a preset against the disks of a reference device.
+    fn save_on(recipe: &Value, gigabytes: &[u64]) -> Result<(), String> {
+        let disks: Vec<_> = ["sda", "sdb", "sdc", "sdd"]
+            .iter()
+            .zip(gigabytes)
+            .map(|(name, size)| json!({"name":name,"size_bytes":size * 1_000_000_000}))
+            .collect();
+        validated_partition(recipe, &json!({"disks":disks}), &Value::Null)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
+    // The same RAID + LVM layout on each disk: one array for /boot, one for the volume group.
+    fn raid_lvm(level: u8, disks: usize, spares: usize, root_mb: u32) -> Value {
+        let ids = &["a", "b", "c", "d"][..disks];
+        let targets: Vec<_> = ["/dev/sda", "/dev/sdb", "/dev/sdc", "/dev/sdd"][..disks].to_vec();
+        let array = |name: &str, level: u8, partition: u8, is_pv: bool| {
+            let paths: Vec<_> = ids.iter().map(|id| format!("{id}{partition}")).collect();
+            let (members, spares) = paths.split_at(disks - spares);
+            json!({"name":name,"level":level,"members":members,"spares":spares,"is_pv":is_pv})
+        };
+        json!({
+            "target_disks": targets,
+            "disks": targets.iter().zip(ids).map(|(path, id)| json!({"path":path,"partitions":[
+                {"id":format!("{id}1"),"fs":"biosgrub","size_mb":1},
+                {"id":format!("{id}2"),"fs":"raid-member","size_mb":768},
+                {"id":format!("{id}3"),"fs":"raid-member","fill":true},
+            ]})).collect::<Vec<_>>(),
+            "raid_arrays": [array("md0", 1, 2, false), array("md1", level, 3, true)],
+            "vgs": [{"name":"vg0","pvs":["md1"]}],
+            "logical_volumes": [{"vg":"vg0","name":"root","fs":"ext4","mount":"/","size_mb":root_mb}],
+        })
+    }
+
+    // Each 20 GB disk leaves 19 229 MB to the second array.
+    #[test]
+    fn logical_volumes_must_fit_the_arrays_holding_them() {
+        for (level, disks, spares, fits, overflows) in [
+            (0, 2, 0, 38_000, 39_000),
+            (1, 2, 0, 19_000, 19_500),
+            (1, 3, 1, 19_000, 19_500),
+            (5, 3, 0, 38_000, 39_000),
+            (6, 4, 0, 38_000, 39_000),
+            (10, 4, 0, 38_000, 39_000),
+        ] {
+            let inventory = vec![20; disks];
+            let case = format!("RAID {level}, {disks} disques dont {spares} de secours");
+
+            let fitting = save_on(&raid_lvm(level, disks, spares, fits), &inventory);
+            assert_eq!(fitting, Ok(()), "{case}");
+            let error =
+                save_on(&raid_lvm(level, disks, spares, overflows), &inventory).expect_err(&case);
+            assert!(
+                error.starts_with("Groupe LVM vg0 : ") && error.contains("Réduisez"),
+                "{case} : {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_array_is_only_as_large_as_its_smallest_member() {
+        assert!(save_on(&raid_lvm(1, 2, 0, 19_500), &[20, 40]).is_err());
+        assert!(save_on(&raid_lvm(1, 2, 0, 19_500), &[40, 40]).is_ok());
+        // Without a reference device the capacity is unknown.
+        assert!(save_on(&raid_lvm(1, 2, 0, 500_000), &[]).is_ok());
+    }
+
+    #[test]
+    fn a_physical_volume_with_no_room_left_holds_no_sized_volume() {
+        let recipe = json!({
+            "target_disks": ["/dev/sda"],
+            "disks": [{"path":"/dev/sda","partitions":[
+                {"id":"boot","fs":"ext4","mount":"/boot","size_mb":19_999},
+                {"id":"pv","fs":"lvm-pv","fill":true},
+            ]}],
+            "vgs": [{"name":"vg0","pvs":["pv"]}],
+            "logical_volumes": [{"vg":"vg0","name":"root","fs":"ext4","mount":"/","size_mb":1_000}],
+        });
+
+        assert!(save_on(&recipe, &[20]).is_err());
+    }
+
+    // D-I spans several disks only through RAID or LVM, and partitions the first one alone.
+    #[test]
+    fn several_disks_need_raid_or_lvm() {
+        let root = json!({"id":"root","fs":"ext4","mount":"/","fill":true});
+        let data = json!({"id":"data","fs":"ext4","mount":"/data","fill":true});
+        let boot = json!({"id":"boot","fs":"ext4","mount":"/boot","size_mb":768});
+        let two_disks = |first: Value, second: Value| {
+            json!({"target_disks":DISKS,"disks":[
+                {"path":DISKS[0],"partitions":first},
+                {"path":DISKS[1],"partitions":second},
+            ]})
+        };
+        let plain = two_disks(json!([boot, root]), json!([data]));
+        let mut spanned = two_disks(
+            json!([boot, {"id":"pv1","fs":"lvm-pv","fill":true}]),
+            json!([{"id":"pv2","fs":"lvm-pv","fill":true}]),
+        );
+        spanned["vgs"] = json!([{"name":"vg0","pvs":["pv1","pv2"]}]);
+        spanned["logical_volumes"] =
+            json!([{"vg":"vg0","name":"root","fs":"ext4","mount":"/","fill":true}]);
+        let mut beside_lvm = spanned.clone();
+        beside_lvm["disks"][1]["partitions"] = json!([
+            {"id":"pv2","fs":"lvm-pv","size_mb":1_000},
+            data,
+        ]);
+
+        assert!(preseed(&spanned).is_ok());
+        for (case, recipe) in [
+            ("sans LVM ni RAID", plain),
+            ("données hors LVM", beside_lvm),
+        ] {
+            let error = preseed(&recipe).expect_err(case);
+            assert!(
+                error.starts_with("Recette sur plusieurs disques non installable"),
+                "{case} : {error}"
+            );
+        }
+    }
+
     #[test]
     fn without_raid_a_physical_boot_and_a_root_stay_required() {
         let single = |partitions: Value| json!({"target_disks":["/dev/sda"],"disks":[{"path":"/dev/sda","partitions":partitions}]});
