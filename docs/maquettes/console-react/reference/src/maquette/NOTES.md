@@ -93,7 +93,7 @@ Les droits (menus et boutons selon le compte) vont avec les comptes ; les notifi
 
 ## M2 : systèmes et modèles
 
-Deuxième partie de M2, dessinée le 22 décembre 2026. **À valider.**
+Deuxième partie de M2, dessinée le 22 décembre 2026, validée le 23 avec ses trois abandons. Le RAID reste dessiné avec son avertissement.
 
 ### Choix
 
@@ -123,7 +123,7 @@ Deuxième partie de M2, dessinée le 22 décembre 2026. **À valider.**
 | Proxmox : états, média à repréparer | Catalogue et Systèmes | 70, 73, 73c |
 | Envoi depuis le navigateur avec progression | Catalogue, « Ajouter Windows » | 74c |
 | Dossier d’import : parcourir et créer | Systèmes, « Changer… » | 72b |
-| Édition WinPE du client Windows | Abandon proposé ci-dessous ; l’édition se choisit dans le modèle | 71a, 77a |
+| Édition WinPE du client Windows | Abandon validé ci-dessous ; l’édition se choisit dans le modèle | 71a, 77a |
 | Modèle sans média : avertissement et téléchargement | Liste des modèles et page du modèle | 76a, 78a |
 | Voir, exporter, importer le JSON sans secret | « Exporter », « Importer », « Données brutes » | 76c, 78c, 78k |
 | Git : synchroniser, résoudre un conflit, publier | Menu « Importer », menu du modèle, bandeau du modèle | 76a, 76e, 76f, 78b |
@@ -136,12 +136,12 @@ Deuxième partie de M2, dessinée le 22 décembre 2026. **À valider.**
 
 Aussi dessiné : dupliquer un modèle (76g), lire un modèle d’ancien format (78l).
 
-### Abandons proposés, à valider
+### Abandons validés le 23 décembre 2026
 
 | Candidate | Raison |
 |---|---|
 | Sélecteur d’édition WinPE | il règle, pour tout le serveur, l’édition lancée par un appareil sans installation prévue, et seulement parmi les archives WinPE. L’installation choisit déjà l’édition, par le modèle. L’import d’une archive WinPE reste |
-| « Modèle historique » et son blocage | données d’avant migration. Dessiné quand même en lecture seule (76d, 78l), à retirer si l’abandon est validé |
+| « Modèle historique » et son blocage | données d’avant migration. Reste dessiné en lecture seule (76d, 78l) : à ne pas reprendre dans la console |
 | « Index d’inventaire » d’une carte réseau | sans effet : l’installation ne regarde que l’adresse MAC (`server/src/preseed/network.rs`) |
 
 ### Situations à montrer
