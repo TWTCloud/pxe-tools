@@ -217,7 +217,7 @@ function Comptes() {
   return (
     <Section id="comptes" corps="p-0" commande={<Button size="sm" variant="secondary" icon={PlusIcon} onClick={() => setEdition("nouveau")}>Ajouter un compte</Button>}>
       {comptes.map((c) => (
-        <Ligne key={c.nom} titre={<span className="flex items-center gap-2">{c.nom}{c.vous && <Badge variant="outline">Vous</Badge>}{c.actif === false && <Badge variant="outline">Désactivé</Badge>}</span>} texte={c.admin ? "Administrateur : tous les droits" : c.droits.length ? c.droits.join(", ") : "Aucun droit"}>
+        <Ligne key={c.nom} titre={<span className="flex items-center gap-2">{c.nom}{c.vous && <Badge variant="outline" className="rounded-lg">Vous</Badge>}{c.actif === false && <Badge variant="outline" className="rounded-lg">Désactivé</Badge>}</span>} texte={c.admin ? "Administrateur : tous les droits" : c.droits.length ? c.droits.join(", ") : "Aucun droit"}>
           <DropdownMenu>
             <DropdownMenu.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label={`Actions pour ${c.nom}`}><DotsThreeIcon size={18} weight="bold" /></Button>} />
             <DropdownMenu.Content className="min-w-52">

@@ -155,7 +155,7 @@ export const ETATS: Record<EtatAppareil, { libelle: string; ton: Ton; actif?: bo
 function Pastille({ ton, actif, children }: { ton: Ton; actif?: boolean | undefined; children: ReactNode }) {
   if (actif)
     return (
-      <Badge variant="outline" className="whitespace-nowrap">
+      <Badge variant="outline" className="rounded-lg whitespace-nowrap">
         <span className="inline-flex items-center gap-1.5">
           <Loader size={11} aria-hidden="true" />
           {children}
@@ -163,7 +163,7 @@ function Pastille({ ton, actif, children }: { ton: Ton; actif?: boolean | undefi
       </Badge>
     );
   return (
-    <Badge variant={ton} appearance="dot" className="whitespace-nowrap">
+    <Badge variant={ton} appearance="dot" className="rounded-lg whitespace-nowrap">
       {children}
     </Badge>
   );

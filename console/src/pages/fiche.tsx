@@ -516,7 +516,7 @@ function CarteDisque({ d, tests }: { d: DisqueAppareil; tests: TestDisque[] | un
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-kumo-hairline px-4 py-3">
         {dernier ? (
           <>
-            <Badge variant="outline"><span aria-hidden="true" className={cn("size-2 rounded-full", TON_NOTE[dernier.grade ?? "?"])} />{dernier.grade ? `Note ${dernier.grade}` : "Note incomplète"}</Badge>
+            <Badge variant="outline" className="rounded-lg"><span aria-hidden="true" className={cn("size-2 rounded-full", TON_NOTE[dernier.grade ?? "?"])} />{dernier.grade ? `Note ${dernier.grade}` : "Note incomplète"}</Badge>
             <span className="min-w-0 flex-1 basis-56 text-base text-pretty">{CONSEILS[dernier.grade ?? "?"]}</span>
             <span className="text-sm text-kumo-subtle">{MODES[dernier.mode] ?? dernier.mode}{dernier.at && `, ${dateAjout(dernier.at)}`}</span>
           </>

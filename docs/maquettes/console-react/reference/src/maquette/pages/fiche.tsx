@@ -366,7 +366,7 @@ const TON_NOTE: Record<NoteDisque, string> = { A: "bg-kumo-success", B: "bg-kumo
 
 /** La note de A à D donnée au dernier test. */
 function Verdict({ note }: { note: NoteDisque }) {
-  return <Badge variant="outline"><span aria-hidden="true" className={cn("size-2 rounded-full", TON_NOTE[note])} />{note === "?" ? "Note incomplète" : `Note ${note}`}</Badge>;
+  return <Badge variant="outline" className="rounded-lg"><span aria-hidden="true" className={cn("size-2 rounded-full", TON_NOTE[note])} />{note === "?" ? "Note incomplète" : `Note ${note}`}</Badge>;
 }
 
 function CarteDisque({ d }: { d: Disque }) {

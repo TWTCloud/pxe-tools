@@ -11,7 +11,7 @@ import { AlerteTraitement } from "./accueil.tsx";
 const FILTRES = { toutes: "Toutes", encours: "En cours", echec: "En échec", reussie: "Réussies", attente: "En attente", confirmation: "Confirmation requise" };
 
 function BadgeTache({ etat }: { etat: Tache["etat"] }) {
-  return etat === "confirmation" ? <Badge variant="outline"><span aria-hidden="true" className="size-2 rounded-full bg-kumo-warning" />Confirmation requise</Badge> : <BadgeIssue issue={etat} />;
+  return etat === "confirmation" ? <Badge variant="outline" className="rounded-lg"><span aria-hidden="true" className="size-2 rounded-full bg-kumo-warning" />Confirmation requise</Badge> : <BadgeIssue issue={etat} />;
 }
 
 /** Quand le service de traitement est arrêté, ce qui n’est pas fini attend. */
