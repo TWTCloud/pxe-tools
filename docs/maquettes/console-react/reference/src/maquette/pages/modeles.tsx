@@ -89,7 +89,7 @@ export function FenetresModele({ m, fenetre, fermer, surSuppression }: { m: Mode
 function Alertes({ m }: { m: Modele }) {
   const { images, montrer } = useMaquette();
   const texte = montrer.includes("git-conflit") && m.id === "standard" ? "Conflit Git" : sansImage(m, images) ? "Aucune image prête" : null;
-  return texte ? <Badge variant="warning" appearance="dot" className="whitespace-nowrap">{texte}</Badge> : null;
+  return texte ? <Badge variant="warning" appearance="dot" className="rounded-xs whitespace-nowrap">{texte}</Badge> : null;
 }
 
 const lienModele = "rounded font-medium text-kumo-default no-underline hover:underline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none";
