@@ -2,11 +2,13 @@
 import { DropdownMenu, Tooltip } from "@cloudflare/kumo";
 import { FlaskIcon } from "@phosphor-icons/react";
 import { useSyncExternalStore } from "react";
+import { ErreurApi } from "../api/client.ts";
 import { invalider } from "../api/signal.ts";
-import type { Source } from "../api/source.ts";
+import { APPAREILS_AU_PLUS, type Source } from "../api/source.ts";
 import { annoncer } from "../messages.ts";
 import { aller, analyser } from "../route.ts";
-import { APPAREILS, MOI, SYSTEMES, notifications } from "./donnees.ts";
+import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo } from "./appareils.ts";
+import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -78,6 +80,14 @@ function Commandes() {
   );
 }
 
+const tous = () => appareilsDemo(etat.parc === "vide");
+
+function connu(id: string) {
+  const appareil = tous().find((a) => a.id === id);
+  if (!appareil) throw new ErreurApi(404, "Cet appareil n’existe pas.", "not_found");
+  return appareil;
+}
+
 export const source: Source = {
   moi: async () => MOI,
   notifications: async () => (etat.parc === "vide" ? [] : notifications()),
@@ -87,7 +97,16 @@ export const source: Source = {
       lues = [...new Set([...lues, ...cles])];
     },
   },
-  appareils: async () => (etat.parc === "vide" ? [] : APPAREILS),
+  appareils: async (q) => listeDemo(tous(), { sort: "name", page: 1, per_page: APPAREILS_AU_PLUS, ...(q ? { q } : {}) }).devices,
+  liste: async (requete) => listeDemo(tous(), requete),
+  fiche: async (id) => connu(id),
+  historique: async (id) => historiqueDemo(connu(id)),
+  ajouterAppareil: async (nouveau) => {
+    const cree = declarerDemo(tous(), nouveau);
+    invalider();
+    return cree;
+  },
+  telechargerReleve: () => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info"),
   systemes: async () => (etat.parc === "vide" ? SYSTEMES.slice(0, 1) : SYSTEMES),
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {

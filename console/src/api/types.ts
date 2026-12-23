@@ -72,7 +72,7 @@ export interface ApiErrorBody {
 }
 
 /** La part de `GET /admin/api/me` que la coquille affiche. */
-export type Moi = Pick<Me, "username" | "admin" | "version"> & { sign_in: Pick<Me["sign_in"], "external"> };
+export type Moi = Pick<Me, "id" | "username" | "admin" | "permissions" | "sections" | "version"> & { sign_in: Pick<Me["sign_in"], "external"> };
 
 /** `GET /admin/notifications`, tel que le moteur le sert aujourd’hui. */
 export interface Notification {
@@ -177,6 +177,16 @@ export interface ListeAppareils {
     installed: number;
     failed: number;
   };
+}
+
+/** Paramètres de `GET /admin/api/devices` ; un paramètre absent ne filtre pas. */
+export interface RequeteListe {
+  q?: string;
+  group?: "ready" | "attention" | "running" | "installed" | "failed";
+  state?: EtatAppareil;
+  sort: "state" | "name" | "recent";
+  page: number;
+  per_page: number;
 }
 
 /** Corps de `POST /admin/api/devices`. */

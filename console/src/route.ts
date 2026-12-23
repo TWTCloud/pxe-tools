@@ -47,3 +47,6 @@ export const lien = (chemin: string): string => `#${chemin}`;
 export const aller = (chemin: string): void => {
   window.location.hash = chemin;
 };
+
+/** Comme `aller`, sans ajouter d’entrée à l’historique du navigateur. */
+export const remplacer = (chemin: string): void => window.location.replace(`#${chemin}`);

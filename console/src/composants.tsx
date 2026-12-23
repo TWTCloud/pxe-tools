@@ -1,7 +1,7 @@
-import { Button, Table, cn } from "@cloudflare/kumo";
-import { DesktopTowerIcon, HardDrivesIcon, LaptopIcon, type Icon } from "@phosphor-icons/react";
+import { Badge, Button, InlineCopyText, LayerCard, Loader, Table, Tooltip, cn } from "@cloudflare/kumo";
+import { DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
 import type { ComponentProps, ReactNode } from "react";
-import type { AppareilResume, EtatAppareil, Famille } from "./api/types.ts";
+import type { AppareilResume, DerniereOperation, EtatAppareil, Famille } from "./api/types.ts";
 import { famille } from "./systemes.ts";
 
 /* -------------------------------------------------------------------- Mise en page */
@@ -25,9 +25,58 @@ export function EnTete({ titre, etiquette, texte, actions }: { titre: ReactNode;
   );
 }
 
+/** Carte à bandeau : titre discret et commande au-dessus, contenu en dessous. */
+export function Carte({ titre, commande, children, className, corps }: { titre: ReactNode; commande?: ReactNode; children: ReactNode; className?: string; corps?: string }) {
+  return (
+    <LayerCard className={className ?? ""}>
+      <LayerCard.Secondary className="flex min-h-[56px] items-center justify-between gap-3 py-3">
+        <h2 className="m-0 min-w-0 text-sm font-medium text-kumo-subtle">{titre}</h2>
+        {commande}
+      </LayerCard.Secondary>
+      <LayerCard.Primary className={cn("gap-0 p-4", corps)}>{children}</LayerCard.Primary>
+    </LayerCard>
+  );
+}
+
 export function Touche({ children }: { children: ReactNode }) {
   return (
     <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-kumo-line bg-kumo-base px-1.5 font-sans text-xs text-kumo-subtle">{children}</kbd>
+  );
+}
+
+/** Liste « libellé : valeur » d’une carte de détails. */
+export function Details({ lignes, className }: { lignes: { libelle: ReactNode; valeur: ReactNode }[]; className?: string }) {
+  return (
+    <dl className={cn("m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-4 gap-y-3 text-sm", className)}>
+      {lignes.map((ligne, i) => (
+        <div key={i} className="contents">
+          <dt className="text-kumo-subtle">{ligne.libelle}</dt>
+          <dd className="m-0 min-w-0 text-kumo-default">{ligne.valeur}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function Aide({ children, sujet }: { children: ReactNode; sujet: string }) {
+  return (
+    <Tooltip
+      content={<span className="block max-w-64 text-pretty">{children}</span>}
+      render={
+        <button type="button" aria-label={`Aide : ${sujet}`} className="inline-flex size-6 shrink-0 cursor-help items-center justify-center rounded text-kumo-subtle hover:text-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
+          <QuestionIcon size={15} />
+        </button>
+      }
+    />
+  );
+}
+
+/** Donnée technique à recopier : jamais coupée, copiable d’un clic. */
+export function Copiable({ valeur }: { valeur: string }) {
+  return (
+    <InlineCopyText variant="mono" className="donnee" labels={{ copyAction: `Copier ${valeur}`, copied: "Copié" }}>
+      {valeur}
+    </InlineCopyText>
   );
 }
 
@@ -71,6 +120,11 @@ export function LogoFamille({ id, taille = 20, className }: { id: Famille; taill
   );
 }
 
+/** Pictogramme encadré, comme en tête de chaque ligne de liste. */
+export function Cadre({ children }: { children: ReactNode }) {
+  return <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-kumo-base text-kumo-subtle ring ring-kumo-hairline">{children}</span>;
+}
+
 export const nomAppareil = (a: Pick<AppareilResume, "hostname" | "vendor" | "model" | "mac">): string =>
   a.hostname ?? (a.model ? `${a.vendor} ${a.model}` : a.mac);
 
@@ -97,3 +151,47 @@ export const ETATS: Record<EtatAppareil, { libelle: string; ton: Ton; actif?: bo
   inconnu: { libelle: "Résultat inconnu", ton: "warning", explication: "Le suivi a été clôturé avant la fin. Vérifiez l’écran de l’appareil, puis indiquez son état." },
   aInventorier: { libelle: "À inventorier", ton: "warning", explication: "Vu sur le réseau, mais son matériel n’a pas été relevé. Refaites l’inventaire." },
 };
+
+function Pastille({ ton, actif, children }: { ton: Ton; actif?: boolean | undefined; children: ReactNode }) {
+  if (actif)
+    return (
+      <Badge variant="outline" className="whitespace-nowrap">
+        <span className="inline-flex items-center gap-1.5">
+          <Loader size={11} aria-hidden="true" />
+          {children}
+        </span>
+      </Badge>
+    );
+  return (
+    <Badge variant={ton} appearance="dot" className="whitespace-nowrap">
+      {children}
+    </Badge>
+  );
+}
+
+export function BadgeEtat({ etat }: { etat: EtatAppareil }) {
+  const e = ETATS[etat];
+  return (
+    <Pastille ton={e.ton} actif={e.actif}>
+      {e.libelle}
+    </Pastille>
+  );
+}
+
+export const ISSUES: Record<DerniereOperation["outcome"], { libelle: string; ton: Ton; actif?: boolean }> = {
+  pending: { libelle: "En attente", ton: "warning" },
+  running: { libelle: "En cours", ton: "neutral", actif: true },
+  success: { libelle: "Réussie", ton: "success" },
+  failed: { libelle: "Échec", ton: "error" },
+  cancelled: { libelle: "Annulée", ton: "neutral" },
+  closed: { libelle: "Suivi clôturé", ton: "neutral" },
+};
+
+export function BadgeIssue({ issue }: { issue: DerniereOperation["outcome"] }) {
+  const e = ISSUES[issue];
+  return (
+    <Pastille ton={e.ton} actif={e.actif}>
+      {e.libelle}
+    </Pastille>
+  );
+}

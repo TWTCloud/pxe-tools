@@ -2,36 +2,20 @@
  * Données de la maquette que la coquille affiche ; chaque écran complète les siennes.
  * Tout est fictif : adresses 192.0.2.0/24, MAC 02:00:00:00:00:xx.
  */
-import type { AppareilResume, EtatAppareil, Moi, Notification, SystemeResume } from "../api/types.ts";
+import type { Moi, Notification, SystemeResume } from "../api/types.ts";
 
-export const MOI: Moi = { username: "admin", admin: true, sign_in: { external: false }, version: "0.1.0 bêta 49" };
-
-type Ligne = [id: string, hostname: string | null, vendor: string, model: string, octet: string, ip: number | null, etat: EtatAppareil, serie: string];
-
-const LIGNES: Ligne[] = [
-  ["atelier-01", "atelier-01", "Dell", "OptiPlex 7010", "01", 21, "installe", "EXEMPLE01"],
-  ["atelier-02", "atelier-02", "HP", "EliteDesk 800 G6", "02", 22, "installe", "EXEMPLE02"],
-  ["atelier-03", "atelier-03", "Dell", "PowerEdge T150", "03", 23, "installe", "EXEMPLE03"],
-  ["atelier-04", "atelier-04", "Lenovo", "ThinkCentre M75q", "04", 24, "installation", "EXEMPLE04"],
-  ["atelier-05", "atelier-05", "HP", "ProDesk 600 G5", "05", 25, "echec", "EXEMPLE05"],
-  ["atelier-06", "atelier-06", "Dell", "OptiPlex 7010", "06", 26, "programmee", "EXEMPLE06"],
-  ["02-00-00-00-00-07", null, "Lenovo", "ThinkCentre M720q", "07", 27, "pret", "EXEMPLE07"],
-  ["02-00-00-00-00-08", null, "HP", "ProDesk 600 G5", "08", 28, "pret", "EXEMPLE08"],
-  ["atelier-09", "atelier-09", "Dell", "Latitude 5420", "09", 29, "pret", "EXEMPLE09"],
-  ["labo-01", "labo-01", "Supermicro", "SYS-5019C", "0a", 30, "inventaire", "EXEMPLE10"],
-  ["labo-02", "labo-02", "", "", "0b", null, "attendu", ""],
-];
-
-export const APPAREILS: AppareilResume[] = LIGNES.map(([id, hostname, vendor, model, octet, ip, etat, serie]) => ({
-  id,
-  hostname,
-  vendor,
-  model,
-  serial: serie,
-  mac: `02:00:00:00:00:${octet}`,
-  ip: ip === null ? null : `192.0.2.${ip}`,
-  display_state: etat,
-}));
+export const MOI: Moi = {
+  id: 1,
+  username: "admin",
+  admin: true,
+  permissions: [
+    "devices.read", "devices.write", "devices.delete", "devices.power", "deployments.write", "disks.diagnose", "disks.wipe", "ansible.run", "activity.read",
+    "activity.close", "jobs.read", "presets.read", "presets.write", "images.read", "images.write", "settings.read", "settings.write", "logs.read",
+  ],
+  sections: ["overview", "devices", "activity", "jobs", "images", "presets", "settings", "network", "ipxe", "ansible", "console", "certificates", "updates", "accounts", "profile"],
+  sign_in: { external: false },
+  version: "0.1.0 bêta 49",
+};
 
 export const SYSTEMES: SystemeResume[] = [
   { id: "debian-13", family: "debian", version: "13.8" },

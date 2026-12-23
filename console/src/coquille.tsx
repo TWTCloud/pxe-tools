@@ -5,13 +5,14 @@ import {
   GearSixIcon, HouseIcon, InfoIcon, KeyboardIcon, KeyIcon, LifebuoyIcon, ListIcon, MagnifyingGlassIcon, MonitorIcon, MoonIcon,
   PowerIcon, SignOutIcon, StackIcon, SunIcon, UserCircleIcon, UserIcon, WarningIcon, WarningOctagonIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AideDemarrage, AideRaccourcis } from "./aide.tsx";
-import { useConnexion } from "./api/client.ts";
+import { ErreurApi, useConnexion } from "./api/client.ts";
 import { useLecture } from "./api/lecture.ts";
 import type { Moi, Notification } from "./api/types.ts";
 import marque from "./assets/marque.svg";
 import { iconeAppareil, nomAppareil } from "./composants.tsx";
+import { rubriques, useMoi } from "./droits.ts";
 import { ouvrirRecherche } from "./recherche.tsx";
 import { aller, lien, useRoute } from "./route.ts";
 import { quand } from "./temps.ts";
@@ -26,7 +27,9 @@ const NOUVEL_ONGLET = { target: "_blank", rel: "noopener noreferrer" } as const;
 function MenuLateral() {
   const { chemin, segments } = useRoute();
   const { isMobile, setOpenMobile, state, toggleSidebar } = useSidebar();
+  const permises = rubriques(useMoi());
   const dansSystemes = segments[0] === "systemes";
+  const entreeSystemes = permises.images ? "/systemes" : "/systemes/modeles";
   const [systemesOuvert, setSystemesOuvert] = useState(dansSystemes);
   const reduit = state === "collapsed" && !isMobile;
 
@@ -77,55 +80,73 @@ function MenuLateral() {
               <span className="flex-1 truncate font-normal text-kumo-subtle">Recherche rapide</span>
               <span className="text-xs font-normal text-kumo-subtle">⌘K</span>
             </Sidebar.MenuButton>
-            <Sidebar.MenuButton icon={HouseIcon} tooltip="Accueil" href={lien("/")} active={chemin === "/"}>
-              Accueil
-            </Sidebar.MenuButton>
-            <Sidebar.MenuButton icon={DesktopTowerIcon} tooltip="Appareils" href={lien("/appareils")} active={segments[0] === "appareils"}>
-              Appareils
-            </Sidebar.MenuButton>
-            <Sidebar.MenuButton icon={ClockCounterClockwiseIcon} tooltip="Activité" href={lien("/activite")} active={segments[0] === "activite"}>
-              Activité
-            </Sidebar.MenuButton>
+            {permises.accueil && (
+              <Sidebar.MenuButton icon={HouseIcon} tooltip="Accueil" href={lien("/")} active={chemin === "/"}>
+                Accueil
+              </Sidebar.MenuButton>
+            )}
+            {permises.appareils && (
+              <Sidebar.MenuButton icon={DesktopTowerIcon} tooltip="Appareils" href={lien("/appareils")} active={segments[0] === "appareils"}>
+                Appareils
+              </Sidebar.MenuButton>
+            )}
+            {permises.activite && (
+              <Sidebar.MenuButton icon={ClockCounterClockwiseIcon} tooltip="Activité" href={lien("/activite")} active={segments[0] === "activite"}>
+                Activité
+              </Sidebar.MenuButton>
+            )}
           </Sidebar.Menu>
         </Sidebar.Group>
-        <Sidebar.Group>
-          <Sidebar.GroupLabel>Serveur</Sidebar.GroupLabel>
-          <Sidebar.Menu>
-            <Sidebar.Collapsible open={systemesOuvert} onOpenChange={setSystemesOuvert}>
-              <Sidebar.CollapsibleTrigger
-                render={
-                  <Sidebar.MenuButton
-                    icon={StackIcon}
-                    tooltip="Systèmes"
-                    active={dansSystemes && (reduit || !systemesOuvert)}
-                    onClick={() => {
-                      if (reduit || !systemesOuvert) aller("/systemes");
-                    }}
-                  >
-                    Systèmes
-                    <Sidebar.MenuChevron />
-                  </Sidebar.MenuButton>
-                }
-              />
-              <Sidebar.CollapsibleContent>
-                <Sidebar.MenuSub>
-                  <Sidebar.MenuSubButton href={lien("/systemes")} active={chemin === "/systemes"}>
-                    Sur ce serveur
-                  </Sidebar.MenuSubButton>
-                  <Sidebar.MenuSubButton href={lien("/systemes/catalogue")} active={chemin === "/systemes/catalogue"}>
-                    Catalogue
-                  </Sidebar.MenuSubButton>
-                  <Sidebar.MenuSubButton href={lien("/systemes/modeles")} active={segments[1] === "modeles"}>
-                    Modèles d’installation
-                  </Sidebar.MenuSubButton>
-                </Sidebar.MenuSub>
-              </Sidebar.CollapsibleContent>
-            </Sidebar.Collapsible>
-            <Sidebar.MenuButton icon={GearSixIcon} tooltip="Réglages" href={lien("/reglages")} active={segments[0] === "reglages"}>
-              Réglages
-            </Sidebar.MenuButton>
-          </Sidebar.Menu>
-        </Sidebar.Group>
+        {(permises.images || permises.modeles || permises.reglages) && (
+          <Sidebar.Group>
+            <Sidebar.GroupLabel>Serveur</Sidebar.GroupLabel>
+            <Sidebar.Menu>
+              {(permises.images || permises.modeles) && (
+                <Sidebar.Collapsible open={systemesOuvert} onOpenChange={setSystemesOuvert}>
+                  <Sidebar.CollapsibleTrigger
+                    render={
+                      <Sidebar.MenuButton
+                        icon={StackIcon}
+                        tooltip="Systèmes"
+                        active={dansSystemes && (reduit || !systemesOuvert)}
+                        onClick={() => {
+                          if (reduit || !systemesOuvert) aller(entreeSystemes);
+                        }}
+                      >
+                        Systèmes
+                        <Sidebar.MenuChevron />
+                      </Sidebar.MenuButton>
+                    }
+                  />
+                  <Sidebar.CollapsibleContent>
+                    <Sidebar.MenuSub>
+                      {permises.images && (
+                        <>
+                          <Sidebar.MenuSubButton href={lien("/systemes")} active={chemin === "/systemes"}>
+                            Sur ce serveur
+                          </Sidebar.MenuSubButton>
+                          <Sidebar.MenuSubButton href={lien("/systemes/catalogue")} active={chemin === "/systemes/catalogue"}>
+                            Catalogue
+                          </Sidebar.MenuSubButton>
+                        </>
+                      )}
+                      {permises.modeles && (
+                        <Sidebar.MenuSubButton href={lien("/systemes/modeles")} active={segments[1] === "modeles"}>
+                          Modèles d’installation
+                        </Sidebar.MenuSubButton>
+                      )}
+                    </Sidebar.MenuSub>
+                  </Sidebar.CollapsibleContent>
+                </Sidebar.Collapsible>
+              )}
+              {permises.reglages && (
+                <Sidebar.MenuButton icon={GearSixIcon} tooltip="Réglages" href={lien("/reglages")} active={segments[0] === "reglages"}>
+                  Réglages
+                </Sidebar.MenuButton>
+              )}
+            </Sidebar.Menu>
+          </Sidebar.Group>
+        )}
       </Sidebar.Content>
       {!isMobile && (
         <Sidebar.Footer>
@@ -144,50 +165,51 @@ export const TITRES: Record<string, string> = Object.assign(Object.create(null) 
   reglages: "Réglages", compte: "Mon compte", suivi: "Suivi de l’installation", installer: "Installer un système",
 });
 
+/** Le nom vient de la fiche ; la liste ne sert qu’à passer d’un appareil à l’autre. */
+function FilAppareil({ id, suivi }: { id: string; suivi: boolean }) {
+  const lire = useCallback(() => source.fiche(id), [id]);
+  const { donnees: courant, erreur } = useLecture(lire);
+  const appareils = useLecture(source.appareils).donnees ?? [];
+  const nom = courant ? nomAppareil(courant) : erreur instanceof ErreurApi && erreur.statut === 404 ? "Introuvable" : "Appareil";
+  return (
+    <Breadcrumbs>
+      <span className="contents max-md:hidden">
+        <Breadcrumbs.Link href={lien("/appareils")}>Appareils</Breadcrumbs.Link>
+        <Breadcrumbs.Separator />
+      </span>
+      <span className="flex min-w-0 items-center gap-0.5">
+        {suivi ? (
+          <Breadcrumbs.Link href={lien(`/appareils/${id}`)}>{nom}</Breadcrumbs.Link>
+        ) : (
+          <Breadcrumbs.Current>{nom}</Breadcrumbs.Current>
+        )}
+        <DropdownMenu>
+          <DropdownMenu.Trigger render={<Button variant="ghost" size="xs" shape="square" icon={CaretUpDownIcon} aria-label="Changer d’appareil" />} />
+          <DropdownMenu.Content align="start" className="max-h-96 min-w-60 overflow-y-auto">
+            {appareils.map((a) => (
+              <DropdownMenu.Item key={a.id} icon={iconeAppareil(a)} selected={a.id === id} onClick={() => aller(`/appareils/${a.id}`)}>
+                {nomAppareil(a)}
+              </DropdownMenu.Item>
+            ))}
+          </DropdownMenu.Content>
+        </DropdownMenu>
+      </span>
+      {suivi && (
+        <span className="contents max-md:hidden">
+          <Breadcrumbs.Separator />
+          <Breadcrumbs.Current>Suivi</Breadcrumbs.Current>
+        </span>
+      )}
+    </Breadcrumbs>
+  );
+}
+
 function FilAriane() {
   const { segments } = useRoute();
-  const surAppareil = segments[0] === "appareils" && segments[1] !== undefined;
-  const connus = useLecture(surAppareil ? source.appareils : null).donnees;
-  const appareils = connus ?? [];
 
   if (segments.length === 0) return <span className="text-sm font-medium text-kumo-default">Accueil</span>;
 
-  if (segments[0] === "appareils" && segments[1]) {
-    const courant = appareils.find((a) => a.id === segments[1]);
-    const suivi = segments[2] === "suivi" || segments[2] === "operation";
-    const nom = courant ? nomAppareil(courant) : connus ? "Introuvable" : "Appareil";
-    return (
-      <Breadcrumbs>
-        <span className="contents max-md:hidden">
-          <Breadcrumbs.Link href={lien("/appareils")}>Appareils</Breadcrumbs.Link>
-          <Breadcrumbs.Separator />
-        </span>
-        <span className="flex min-w-0 items-center gap-0.5">
-          {suivi ? (
-            <Breadcrumbs.Link href={lien(`/appareils/${segments[1]}`)}>{nom}</Breadcrumbs.Link>
-          ) : (
-            <Breadcrumbs.Current>{nom}</Breadcrumbs.Current>
-          )}
-          <DropdownMenu>
-            <DropdownMenu.Trigger render={<Button variant="ghost" size="xs" shape="square" icon={CaretUpDownIcon} aria-label="Changer d’appareil" />} />
-            <DropdownMenu.Content align="start" className="max-h-96 min-w-60 overflow-y-auto">
-              {appareils.map((a) => (
-                <DropdownMenu.Item key={a.id} icon={iconeAppareil(a)} selected={a.id === segments[1]} onClick={() => aller(`/appareils/${a.id}`)}>
-                  {nomAppareil(a)}
-                </DropdownMenu.Item>
-              ))}
-            </DropdownMenu.Content>
-          </DropdownMenu>
-        </span>
-        {suivi && (
-          <span className="contents max-md:hidden">
-            <Breadcrumbs.Separator />
-            <Breadcrumbs.Current>Suivi</Breadcrumbs.Current>
-          </span>
-        )}
-      </Breadcrumbs>
-    );
-  }
+  if (segments[0] === "appareils" && segments[1]) return <FilAppareil key={segments[1]} id={segments[1]} suivi={segments[2] === "suivi" || segments[2] === "operation"} />;
 
   const [racine = "", sous] = segments;
   const feuille = sous && TITRES[sous];
@@ -300,7 +322,7 @@ function MenuCompte({ moi }: { moi: Moi | undefined }) {
           </>
         )}
         <DropdownMenu.LinkItem href={lien("/compte")} icon={UserIcon}>Mon profil</DropdownMenu.LinkItem>
-        <DropdownMenu.LinkItem href={lien("/compte/jetons")} icon={KeyIcon}>Mes jetons d’accès (API)</DropdownMenu.LinkItem>
+        {moi?.id !== null && <DropdownMenu.LinkItem href={lien("/compte/jetons")} icon={KeyIcon}>Mes jetons d’accès (API)</DropdownMenu.LinkItem>}
         <DropdownMenu.Separator />
         <DropdownMenu.Group>
           <DropdownMenu.Label>Apparence</DropdownMenu.Label>
@@ -423,7 +445,7 @@ function BanniereCoupure() {
 
 export function Coquille({ children }: { children: ReactNode }) {
   const { chemin, parametres } = useRoute();
-  const moi = useLecture(source.moi).donnees;
+  const moi = useMoi();
   useTheme();
 
   // Une nouvelle page commence en haut : on agit sur le défilement du DOM.
