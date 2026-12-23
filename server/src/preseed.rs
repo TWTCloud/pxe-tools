@@ -2,7 +2,7 @@
 
 mod network;
 mod partition;
-pub(crate) use partition::whole_disk;
+pub(crate) use partition::{recipe_renderable, whole_disk};
 
 use crate::install::{self, Machine};
 use crate::pxe::{array_values, is_php_array, log_event, normalize_mac, parse_subnet};

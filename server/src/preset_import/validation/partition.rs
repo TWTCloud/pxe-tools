@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::ErrorBox;
-use crate::{migrations::integer, preseed::whole_disk, pxe::array_values};
+use crate::{
+    migrations::integer,
+    preseed::{recipe_renderable, whole_disk},
+    pxe::array_values,
+};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -190,7 +194,12 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
             );
         }
     }
-    if !physical_boot || !mounts.contains("/") {
+    // Arrays provide / and /boot, so only the preseed generator can judge a RAID recipe.
+    if !raid.is_empty() {
+        if !recipe_renderable(plan) {
+            return Err("Recette RAID non installable. Attendu : disques partitionnés à l’identique (amorçage BIOS en tête puis membres RAID, sans EFI) ; une grappe pour / ou, avec LVM, une grappe pour /boot et une pour l’unique volume physique".into());
+        }
+    } else if !physical_boot || !mounts.contains("/") {
         return Err("La recette doit contenir une partition physique /boot et une racine /".into());
     }
     Ok(())

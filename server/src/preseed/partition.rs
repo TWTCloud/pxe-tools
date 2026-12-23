@@ -604,6 +604,24 @@ fn constraint_matches(constraints: &Value, disk: &str, proof: &Value) -> bool {
                 .is_some_and(|intent| serial(&proof["value"]) == Some(intent)))
 }
 
+/// Whether the generator can render a recipe before a device is chosen: disk identities are only
+/// known at installation, so distinct placeholders stand in for them.
+pub(crate) fn recipe_renderable(plan: &Value) -> bool {
+    let identities: serde_json::Map<_, _> = plan["target_disks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, disk)| {
+            let proof = serde_json::json!({"kind":"serial","value":format!("PLAN-{index}")});
+            Some((disk.as_str()?.to_owned(), proof))
+        })
+        .collect();
+    let mut plan = plan.clone();
+    plan["target_disk_identities"] = Value::Object(identities);
+    Layout::custom(&serde_json::json!({"partition_custom_json": plan.to_string()})).is_some()
+}
+
 pub(crate) fn whole_disk(path: &str) -> bool {
     let Some(name) = path.strip_prefix("/dev/") else {
         return false;
@@ -629,4 +647,145 @@ fn safe_mount(mount: &str) -> bool {
         && !mount
             .split('/')
             .any(|component| matches!(component, "." | ".."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preset_import::validated_partition;
+    use serde_json::json;
+
+    const DISKS: [&str; 2] = ["/dev/sda", "/dev/sdb"];
+
+    // Saving a preset, then binding its recipe to the disks of a device.
+    fn preseed(recipe: &Value) -> Result<String, String> {
+        let mut plan = validated_partition(recipe, &Value::Null, &Value::Null)
+            .map_err(|error| error.to_string())?;
+        for (disk, serial) in DISKS.iter().zip(["DEMO-A", "DEMO-B"]) {
+            plan["target_disk_identities"][disk] = json!({"kind":"serial","value":serial});
+        }
+        let config = json!({"partition_mode":"custom","partition_custom_json":plan.to_string()});
+        Layout::new(&config)
+            .map(|layout| layout.directives)
+            .map_err(str::to_owned)
+    }
+
+    fn mirrored(partitions: fn(&str) -> Value) -> Value {
+        json!({
+            "target_disks": DISKS,
+            "disks": [
+                {"path":DISKS[0],"partitions":partitions("a")},
+                {"path":DISKS[1],"partitions":partitions("b")},
+            ],
+        })
+    }
+
+    fn array(name: &str, partition: u8, is_pv: bool) -> Value {
+        json!({"name":name,"level":1,"members":[format!("a{partition}"), format!("b{partition}")],"is_pv":is_pv})
+    }
+
+    fn raid1() -> Value {
+        let mut recipe = mirrored(|disk| {
+            json!([
+                {"id":format!("{disk}1"),"fs":"biosgrub","size_mb":1},
+                {"id":format!("{disk}2"),"fs":"raid-member","fill":true},
+            ])
+        });
+        recipe["raid_arrays"] = json!([array("md0", 2, false)]);
+        recipe
+    }
+
+    fn raid1_lvm() -> Value {
+        let mut recipe = mirrored(|disk| {
+            json!([
+                {"id":format!("{disk}1"),"fs":"biosgrub","size_mb":1},
+                {"id":format!("{disk}2"),"fs":"raid-member","size_mb":768},
+                {"id":format!("{disk}3"),"fs":"raid-member","fill":true},
+            ])
+        });
+        recipe["raid_arrays"] = json!([array("md0", 2, false), array("md1", 3, true)]);
+        recipe["vgs"] = json!([{"name":"vg0","pvs":["md1"]}]);
+        recipe["logical_volumes"] =
+            json!([{"vg":"vg0","name":"root","fs":"ext4","mount":"/","fill":true}]);
+        recipe
+    }
+
+    #[test]
+    fn a_saved_raid1_recipe_produces_its_preseed() {
+        let directives = preseed(&raid1()).unwrap();
+
+        assert!(directives.contains("d-i partman-auto/method string raid"));
+        assert!(directives.contains("1 2 0 ext4 / /dev/sda2#/dev/sdb2"));
+    }
+
+    #[test]
+    fn a_saved_raid1_lvm_recipe_boots_from_its_own_array() {
+        let directives = preseed(&raid1_lvm()).unwrap();
+
+        assert!(directives.contains("1 2 0 ext4 /boot /dev/sda2#/dev/sdb2"));
+        assert!(directives.contains("1 2 0 lvm - /dev/sda3#/dev/sdb3"));
+        assert!(directives.contains("in_vg{ vg0 } lv_name{ root }"));
+    }
+
+    // A RAID recipe the generator cannot render must not be saved.
+    #[test]
+    fn saving_refuses_a_raid_recipe_that_could_not_be_installed() {
+        // /boot outside any array used to be the only RAID shape that could be saved.
+        let mut physical_boot = raid1_lvm();
+        physical_boot["disks"][0]["partitions"][1] =
+            json!({"id":"a2","fs":"ext4","mount":"/boot","size_mb":768});
+        physical_boot["disks"][1]["partitions"][1] = json!({"id":"b2","fs":"swap","size_mb":768});
+        physical_boot["raid_arrays"] = json!([array("md1", 3, true)]);
+        let mut without_bios_partition = raid1();
+        for disk in 0..2 {
+            without_bios_partition["disks"][disk]["partitions"]
+                .as_array_mut()
+                .unwrap()
+                .remove(0);
+        }
+        let mut asymmetric = raid1();
+        asymmetric["disks"][1]["partitions"][0]["size_mb"] = json!(2);
+        let mut lvm_without_boot_array = raid1();
+        lvm_without_boot_array["raid_arrays"] = json!([array("md0", 2, true)]);
+        lvm_without_boot_array["vgs"] = json!([{"name":"vg0","pvs":["md0"]}]);
+        lvm_without_boot_array["logical_volumes"] = raid1_lvm()["logical_volumes"].clone();
+        let mut boot_in_lvm = raid1_lvm();
+        boot_in_lvm["logical_volumes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"vg":"vg0","name":"boot","fs":"ext4","mount":"/boot","size_mb":512}));
+
+        for (case, recipe) in [
+            ("partition physique /boot", physical_boot),
+            ("sans amorçage BIOS", without_bios_partition),
+            ("disques différents", asymmetric),
+            ("LVM sans grappe /boot", lvm_without_boot_array),
+            ("/boot dans LVM", boot_in_lvm),
+        ] {
+            let error = preseed(&recipe).expect_err(case);
+            assert!(
+                error.starts_with("Recette RAID non installable"),
+                "{case} : {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_raid_a_physical_boot_and_a_root_stay_required() {
+        let single = |partitions: Value| json!({"target_disks":["/dev/sda"],"disks":[{"path":"/dev/sda","partitions":partitions}]});
+        let boot = json!({"id":"boot","fs":"ext4","mount":"/boot","size_mb":768});
+        let root = json!({"id":"root","fs":"ext4","mount":"/","fill":true});
+        let save = |recipe: &Value| validated_partition(recipe, &Value::Null, &Value::Null);
+
+        assert!(save(&single(json!([boot, root]))).is_ok());
+        assert!(save(&single(json!([root]))).is_err());
+        assert!(save(&single(json!([boot]))).is_err());
+        let mut lvm_boot = single(json!([{"id":"pv","fs":"lvm-pv","fill":true}]));
+        lvm_boot["vgs"] = json!([{"name":"vg0","pvs":["pv"]}]);
+        lvm_boot["logical_volumes"] = json!([
+            {"vg":"vg0","name":"boot","fs":"ext4","mount":"/boot","size_mb":768},
+            {"vg":"vg0","name":"root","fs":"ext4","mount":"/","fill":true},
+        ]);
+        assert!(save(&lvm_boot).is_err());
+    }
 }
