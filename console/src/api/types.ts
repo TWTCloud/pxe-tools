@@ -235,6 +235,10 @@ export interface DemandeEnAttente {
   phase: "queued" | "sending" | "waiting_device" | "sent" | "failed";
   /** Tâche du serveur ; nulle sans tâche ou sans le droit `jobs.read`. */
   job_id: string | null;
+  /**
+   * `DELETE /admin/api/devices/{id}/pending-command` (204) l’annule et retire la tâche du serveur. Faux pendant
+   * un inventaire, un effacement ou un test : ils ne s’annulent pas ainsi.
+   */
   cancellable: boolean;
 }
 
@@ -427,6 +431,91 @@ export interface HistoriqueAppareil {
       slowdowns_measured: boolean | null;
     }[];
   }[];
+}
+
+/*
+ * Actions sur un appareil. Toute écriture envoie du JSON, `{}` quand il n’y a rien à dire. Un refus est une
+ * `ApiErrorBody` : 422 pour une demande incorrecte, 409 quand l’état de l’appareil s’y oppose (`disk_changed`
+ * si le disque visé n’est plus celui de l’inventaire).
+ */
+
+/** `PATCH /admin/api/devices/{id}` (204). Seuls les champs présents changent ; `null` est refusé. */
+export interface ReglagesAppareil {
+  /** Une chaîne vide efface les notes. */
+  notes?: string;
+  boot_mode?: "http" | "tftp";
+  /** `pxe` n’est accepté que s’il est déjà en place. */
+  local_boot_source?: "none" | "manual" | "pxe";
+}
+
+/**
+ * `POST /admin/api/devices/{id}/status` (204) : clôture le suivi des opérations actives, sans garantir d’arrêt
+ * sur la machine. `discovered` : prêt ; `installed` : installé ; `failed` : échec ; `unknown` : à inventorier.
+ */
+export interface CorrectionEtat {
+  status: "discovered" | "installed" | "failed" | "unknown";
+}
+
+/** `POST /admin/api/devices/delete`, cent appareils au plus. */
+export interface SuppressionAppareils {
+  ids: string[];
+  confirm: "SUPPRIMER";
+}
+
+export interface AppareilsSupprimes {
+  deleted: number;
+  /** Parmi eux, ceux qu’une installation, un inventaire, un effacement ou un test occupait. */
+  in_progress: number;
+  /** Déjà absents. */
+  missing: number;
+}
+
+/**
+ * Réponse 202 de `POST /admin/api/devices/{id}/actions/{reboot|shutdown|rediscover|rescue|rescue-exit}`.
+ * `device` : l’appareil attend et prendra la consigne à son prochain contact ; `server` : une tâche du serveur
+ * va le contacter ; nul : rien à lui envoyer (sortie de récupération).
+ */
+export interface DemandeAcceptee {
+  queued_for: "device" | "server" | null;
+}
+
+export type ModeTest =
+  | "smart_short"
+  | "smart_long"
+  | "badblocks_quick_ro"
+  | "badblocks_long_ro"
+  | "badblocks_fixed_rw"
+  | "badblocks_quick_rw"
+  | "badblocks_long_rw";
+
+/*
+ * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est un numéro de série
+ * valide : `${path}:${identity.value}`.
+ */
+
+/**
+ * `POST /admin/api/devices/{id}/disktests`. Les modes en `_rw` effacent le disque : droit `disks.wipe` et
+ * `confirm`. `DELETE …/disktests/current` (204) annule le test.
+ */
+export interface TestDisques {
+  disks: { disk: string; mode: ModeTest }[];
+  parallel?: boolean;
+  /** Absent : choisi par le serveur. `wait` n’est accepté que si l’appareil attend déjà. */
+  post_action?: "wait" | "reboot" | "poweroff";
+  confirm?: "DETRUIRE";
+}
+
+/** `POST /admin/api/devices/{id}/wipes`. Un effacement ne s’annule pas. */
+export interface Effacement {
+  targets: { disk: string; mode: "partial" | "full" }[];
+  /** `poweroff` par défaut. */
+  post_action?: "poweroff" | "reboot";
+  confirm: "EFFACER";
+}
+
+/** Réponse 201 d’un test ou d’un effacement. */
+export interface OperationCreee {
+  action_id: string;
 }
 
 export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "alpine";

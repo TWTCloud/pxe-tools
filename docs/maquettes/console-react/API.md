@@ -57,13 +57,13 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `GET devices/{id}/history` | démarrages, événements, installations, historique des disques | devices.read | `inventory`, `disk_history` | A1 |
 | `GET devices/{id}/inventory.json` | relevé complet | administrateur | `inventory::render` | A1 |
 | `PATCH devices/{id}` | `{notes?,boot_mode?,local_boot_source?}` | devices.write | `device_settings` | A2 |
-| `POST devices/{id}/status` | `{status:"discovered"\|"installed"}` | devices.write | `correct_status`, restreint | A2 |
-| `POST devices/delete` | `{ids,confirm:"SUPPRIMER"}` | devices.delete | `devices/removal.rs` | A2 |
+| `POST devices/{id}/status` | 204 ; `{status:"discovered"\|"installed"\|"failed"\|"unknown"}` | devices.write | `correct_status`, restreint | A2 |
+| `POST devices/delete` | `{ids,confirm:"SUPPRIMER"}` → `{deleted,in_progress,missing}` | devices.delete | `devices/removal.rs` | A2 |
 | `POST devices/{id}/actions/{reboot\|shutdown\|rediscover}` | 202 `{queued_for}` | devices.power | `device_operations.rs` | A2 |
 | `POST devices/{id}/actions/{rescue\|rescue-exit}` | 202 | administrateur | idem | A2 |
 | `DELETE devices/{id}/pending-command` | 204 ; annule aussi la tâche serveur | devices.power | à compléter | A2 |
-| `POST devices/{id}/disktests`, `PATCH`/`DELETE …/current` | `{disks:[{disk,mode}],parallel,post_action,confirm?}` | disks.diagnose, disks.wipe si écriture | `devices/diagnostics.rs` | A2 |
-| `POST devices/{id}/wipes` | `{targets:[{disk,mode}],post_action,confirm:"EFFACER"}` | disks.wipe | `devices/wipe.rs` | A2 |
+| `POST devices/{id}/disktests`, `DELETE …/disktests/current` | `{disks:[{disk,mode}],parallel,post_action,confirm?}` → 201 `{action_id}` | disks.diagnose, disks.wipe si écriture | `devices/diagnostics.rs` | A2 |
+| `POST devices/{id}/wipes` | `{targets:[{disk,mode}],post_action,confirm:"EFFACER"}` → 201 `{action_id}` | disks.wipe | `devices/wipe.rs` | A2 |
 | `GET devices/{id}/install-options` | familles, images avec motif de refus, modèles, disques, modes réseau, langues | deployments.write | `devices/systems.rs`, `readiness` | A3 |
 | `POST devices/{id}/install/{debian\|linux\|windows}` | 201 `{action_id?}` | deployments.write | `plan_installation`, `linux`, `windows` | A3 |
 | `POST devices/{id}/install/debian-advanced/{review\|start}` | empreinte de revue, confirmations | deployments.write | `devices/advanced.rs` | A3 |

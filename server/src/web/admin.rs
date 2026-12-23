@@ -91,6 +91,7 @@ pub(super) enum Action {
     MediaUpload,
     Me,
     ApiDevices(super::console_api::devices::Route),
+    ApiDeviceActions(super::console_api::device_actions::Route),
 }
 
 impl Action {
@@ -109,6 +110,7 @@ impl Action {
             Self::Linux(..) | Self::WindowsTarget(..) => Deploy,
             Self::Register(..) => DevicesEdit,
             Self::ApiDevices(route) => route.permission(),
+            Self::ApiDeviceActions(route) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
@@ -737,6 +739,9 @@ impl Console {
                 }
                 if let Action::ApiDevices(route) = &action {
                     return route.serve(&db, &db_path, &account, &query).ok();
+                }
+                if let Action::ApiDeviceActions(route) = &action {
+                    return route.serve(&db_path, &username).ok();
                 }
                 if matches!(action, Action::MediaUpload) {
                     return Some(plain(StatusCode::NO_CONTENT, ""));

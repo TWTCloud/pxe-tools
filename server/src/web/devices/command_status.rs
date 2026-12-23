@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::Device;
-use crate::web::ErrorBox;
+use crate::web::{device_operations::running, ErrorBox};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fmt::Write;
 
@@ -42,6 +42,11 @@ pub(in crate::web) enum Phase {
     WaitingDevice,
     Sent,
     Failed,
+}
+
+/// Un effacement, un test ou un inventaire en cours ne s’arrête pas en retirant son redémarrage.
+pub(in crate::web) fn cancellable(phase: Phase, status: &str) -> bool {
+    matches!(phase, Phase::Queued | Phase::WaitingDevice) && !running(status)
 }
 
 pub(in crate::web) struct Command {

@@ -116,12 +116,12 @@ pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, Err
 }
 
 #[derive(Default)]
-struct Changes {
-    notes: Option<String>,
-    boot: Option<String>,
-    local: Option<String>,
-    status: Option<String>,
-    method: Option<String>,
+pub(super) struct Changes {
+    pub(super) notes: Option<String>,
+    pub(super) boot: Option<String>,
+    pub(super) local: Option<String>,
+    pub(super) status: Option<String>,
+    pub(super) method: Option<String>,
 }
 
 impl Changes {
@@ -155,7 +155,7 @@ pub(super) fn update(
     force_status: bool,
 ) -> Result<Result<Reply, Refusal>, ErrorBox> {
     let unreadable = || Refusal::invalid("", "Le formulaire n’a pas pu être lu. Rechargez la fiche puis réessayez.");
-    let Some(changes) = Changes::parse(form) else {
+    let Some(mut changes) = Changes::parse(form) else {
         return Ok(Err(unreadable()));
     };
     if !force_status && method != Method::PUT && changes.method.as_deref() != Some("PUT") {
@@ -164,19 +164,41 @@ pub(super) fn update(
             "Méthode non autorisée\n",
         )));
     }
-    let requested_status =
-        changes
-            .status
-            .as_deref()
-            .map(|status| if force_status { status.trim() } else { status });
+    if force_status {
+        changes.status = changes.status.map(|status| status.trim().to_owned());
+    }
     if force_status && (changes.notes.is_some() || changes.local.is_some() || changes.boot.is_some()) {
         return Ok(Err(unreadable()));
     }
+    if let Err(refusal) = apply(path, id, changes, force_status)? {
+        return Ok(if refusal.status == StatusCode::NOT_FOUND {
+            Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"))
+        } else {
+            Err(refusal)
+        });
+    }
+    let anchor = if force_status { "#settings" } else { "" };
+    Ok(Ok(redirect(
+        StatusCode::SEE_OTHER,
+        format!("/admin/inventaire/{id}{anchor}"),
+    )))
+}
+
+pub(super) const UNKNOWN_STATUS: &str = "Choisissez un état de la liste.";
+
+/// `force_status` : une correction est demandée, même vers l’état déjà en place.
+pub(super) fn apply(
+    path: &Path,
+    id: i64,
+    changes: Changes,
+    force_status: bool,
+) -> Result<Result<(), Refusal>, ErrorBox> {
+    let requested_status = changes.status.as_deref();
     if (force_status && requested_status.is_none())
         || requested_status
             .is_some_and(|status| !DEVICE_STATES.iter().any(|(value, _)| *value == status))
     {
-        return Ok(Err(Refusal::invalid("status", "Choisissez un état de la liste.")));
+        return Ok(Err(Refusal::invalid("status", UNKNOWN_STATUS)));
     }
     let mut db = connect(
         path,
@@ -191,7 +213,7 @@ pub(super) fn update(
         )
         .optional()?;
     let Some((status, local)) = current else {
-        return Ok(Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n")));
+        return Ok(Err(Refusal::missing()));
     };
     let mut render = false;
     if changes.local.as_deref().is_some_and(|source| {
@@ -242,11 +264,7 @@ pub(super) fn update(
         )?;
     }
     tx.commit()?;
-    let anchor = if force_status { "#settings" } else { "" };
-    Ok(Ok(redirect(
-        StatusCode::SEE_OTHER,
-        format!("/admin/inventaire/{id}{anchor}"),
-    )))
+    Ok(Ok(()))
 }
 
 fn correct_status(db: &Connection, id: i64, current: &str, target: &str) -> rusqlite::Result<()> {
