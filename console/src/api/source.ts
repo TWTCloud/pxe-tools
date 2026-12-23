@@ -3,15 +3,26 @@
  * (`demo/source.tsx`). L’alias `@donnees` choisit à la construction.
  */
 import type { ComponentType } from "react";
-import type { AppareilResume, Moi, Notification, SystemeResume } from "./types.ts";
+import type {
+  AppareilCree, AppareilResume, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, NouvelAppareil, Notification, RequeteListe, SystemeResume,
+} from "./types.ts";
+
+/** Ce que le serveur rend au plus en une lecture de la liste. */
+export const APPAREILS_AU_PLUS = 100;
 
 export interface Source {
   moi(): Promise<Moi>;
   notifications(): Promise<Notification[]>;
   /** Clés des notifications déjà lues : le moteur ne les retient pas. */
   lues: { lire(): string[]; marquer(cles: string[]): void };
-  /** `null` : le moteur ne sert pas encore cette lecture (A1). */
-  appareils(): Promise<AppareilResume[] | null>;
+  /** Jusqu’à cent appareils, pour la recherche rapide et le fil d’Ariane. */
+  appareils(q?: string): Promise<AppareilResume[]>;
+  liste(requete: RequeteListe): Promise<ListeAppareils>;
+  fiche(id: string): Promise<FicheAppareil>;
+  historique(id: string): Promise<HistoriqueAppareil>;
+  ajouterAppareil(nouveau: NouvelAppareil): Promise<AppareilCree>;
+  /** Le relevé complet, en fichier ; réservé aux administrateurs. */
+  telechargerReleve(id: string): void;
   /** `null` : le moteur ne sert pas encore cette lecture (A5). */
   systemes(): Promise<SystemeResume[] | null>;
   deconnecter(): void;

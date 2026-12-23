@@ -1,8 +1,8 @@
 import { client } from "./client.ts";
 import { surveillerSession } from "./session.ts";
 import { invalider } from "./signal.ts";
-import type { Source } from "./source.ts";
-import type { Moi, Notification } from "./types.ts";
+import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
+import type { AppareilCree, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, Notification, RequeteListe } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
 
@@ -13,6 +13,13 @@ function lues(): string[] {
   } catch {
     return [];
   }
+}
+
+const adresseAppareil = (id: string) => `/admin/api/devices/${encodeURIComponent(id)}`;
+
+function lireListe(requete: RequeteListe): Promise<ListeAppareils> {
+  const parametres = new URLSearchParams(Object.entries(requete).map(([cle, valeur]): [string, string] => [cle, String(valeur)]));
+  return client.lire<ListeAppareils>(`/admin/api/devices?${parametres}`);
 }
 
 export const source: Source = {
@@ -28,7 +35,13 @@ export const source: Source = {
       }
     },
   },
-  appareils: async () => null,
+  appareils: async (q) => (await lireListe({ sort: "name", page: 1, per_page: APPAREILS_AU_PLUS, ...(q ? { q } : {}) })).devices,
+  liste: lireListe,
+  fiche: (id) => client.lire<FicheAppareil>(adresseAppareil(id)),
+  historique: (id) => client.lire<HistoriqueAppareil>(`${adresseAppareil(id)}/history`),
+  ajouterAppareil: (nouveau) => client.ecrire<AppareilCree>("POST", "/admin/api/devices", nouveau),
+  // Le serveur répond par un fichier joint : la page reste en place.
+  telechargerReleve: (id) => window.location.assign(`${adresseAppareil(id)}/inventory.json`),
   systemes: async () => null,
   deconnecter() {
     // Un envoi de formulaire, comme l’ancienne console : le serveur efface le cookie et ouvre la connexion.

@@ -3,10 +3,12 @@ import { CommandPalette } from "@cloudflare/kumo";
 import {
   ClockCounterClockwiseIcon, DesktopTowerIcon, StackIcon, DownloadSimpleIcon, GearSixIcon, HouseIcon, ListChecksIcon, PlusIcon, type Icon,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLecture } from "./api/lecture.ts";
-import type { AppareilResume, Famille, SystemeResume } from "./api/types.ts";
+import { APPAREILS_AU_PLUS } from "./api/source.ts";
+import type { AppareilResume, Famille, Moi, SystemeResume } from "./api/types.ts";
 import { ETATS, LogoFamille, Touche, iconeAppareil, nomAppareil } from "./composants.tsx";
+import { peut, useMoi, voit } from "./droits.ts";
 import { SECTIONS } from "./pages/sections.ts";
 import { aller } from "./route.ts";
 import { FAMILLES, famille } from "./systemes.ts";
@@ -45,16 +47,18 @@ interface Groupe {
 
 const simplifier = (texte: string) => texte.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replaceAll("’", "'");
 
-function groupesDe(appareils: AppareilResume[], systemes: SystemeResume[] | null): Groupe[] {
+/** La palette ne propose que ce que le compte peut ouvrir ou faire. */
+function groupesDe(moi: Moi | undefined, appareils: AppareilResume[], systemes: SystemeResume[] | null): Groupe[] {
   const presents = new Set(systemes?.map((s) => s.family));
+  const si = (condition: boolean, resultat: Resultat) => (condition ? [resultat] : []);
   return [
     {
       id: "actions",
       titre: "Actions",
       items: [
-        { id: "installer", titre: "Installer un système sur un appareil", mots: "deployer nouveau", vers: "/installer", icone: DownloadSimpleIcon },
-        { id: "ajouter", titre: "Ajouter un appareil", mots: "declarer mac nouveau", vers: "/appareils?ajouter=1", icone: PlusIcon },
-        { id: "catalogue", titre: "Télécharger un système", mots: "image iso catalogue ajouter", vers: "/systemes/catalogue", icone: StackIcon },
+        ...si(peut(moi, "deployments.write"), { id: "installer", titre: "Installer un système sur un appareil", mots: "deployer nouveau", vers: "/installer", icone: DownloadSimpleIcon }),
+        ...si(peut(moi, "devices.write"), { id: "ajouter", titre: "Ajouter un appareil", mots: "declarer mac nouveau", vers: "/appareils?ajouter=1", icone: PlusIcon }),
+        ...si(peut(moi, "images.write"), { id: "catalogue", titre: "Télécharger un système", mots: "image iso catalogue ajouter", vers: "/systemes/catalogue", icone: StackIcon }),
       ],
     },
     {
@@ -69,7 +73,7 @@ function groupesDe(appareils: AppareilResume[], systemes: SystemeResume[] | null
       id: "systemes",
       titre: "Systèmes",
       // Sans la liste du serveur, on ne sait pas ce qui reste à télécharger : le groupe est omis.
-      items: systemes
+      items: systemes && voit(moi, "images")
         ? [
             ...systemes.map((s) => ({ id: `i-${s.id}`, titre: `${famille(s.family).nom} ${s.version}`, precision: "Sur ce serveur", mots: famille(s.family).editeur, vers: "/systemes", systeme: s.family })),
             ...FAMILLES.filter((f) => !presents.has(f.id)).map((f) => ({ id: `f-${f.id}`, titre: f.nom, precision: "À télécharger", mots: f.editeur, vers: "/systemes/catalogue", systeme: f.id })),
@@ -80,16 +84,16 @@ function groupesDe(appareils: AppareilResume[], systemes: SystemeResume[] | null
       id: "pages",
       titre: "Pages",
       items: [
-        { id: "p-accueil", titre: "Accueil", mots: "", vers: "/", icone: HouseIcon },
-        { id: "p-appareils", titre: "Appareils", mots: "inventaire machines", vers: "/appareils", icone: DesktopTowerIcon },
-        { id: "p-activite", titre: "Activité", mots: "historique journal taches", vers: "/activite", icone: ClockCounterClockwiseIcon },
-        { id: "p-modeles", titre: "Modèles d’installation", mots: "preset", vers: "/systemes/modeles", icone: ListChecksIcon },
+        ...si(voit(moi, "overview"), { id: "p-accueil", titre: "Accueil", mots: "", vers: "/", icone: HouseIcon }),
+        ...si(voit(moi, "devices"), { id: "p-appareils", titre: "Appareils", mots: "inventaire machines", vers: "/appareils", icone: DesktopTowerIcon }),
+        ...si(voit(moi, "activity", "jobs"), { id: "p-activite", titre: "Activité", mots: "historique journal taches", vers: "/activite", icone: ClockCounterClockwiseIcon }),
+        ...si(voit(moi, "presets"), { id: "p-modeles", titre: "Modèles d’installation", mots: "preset", vers: "/systemes/modeles", icone: ListChecksIcon }),
       ],
     },
     {
       id: "reglages",
       titre: "Réglages",
-      items: SECTIONS.map((s) => ({ id: `r-${s.id}`, titre: s.titre, mots: s.mots, vers: `/reglages/${s.id}`, icone: GearSixIcon })),
+      items: SECTIONS.filter((s) => voit(moi, ...s.rubriques)).map((s) => ({ id: `r-${s.id}`, titre: s.titre, mots: s.mots, vers: `/reglages/${s.id}`, icone: GearSixIcon })),
     },
   ];
 }
@@ -110,9 +114,26 @@ function filtrer(tous: Groupe[], texte: string): Groupe[] {
 
 export function RechercheRapide() {
   const rechercheOuverte = useSyncExternalStore(abonner, () => ouverte);
-  const appareils = useLecture(rechercheOuverte ? source.appareils : null).donnees;
+  const moi = useMoi();
+  const lisible = rechercheOuverte && voit(moi, "devices");
+  const debutDuParc = useLecture(lisible ? source.appareils : null).donnees;
   const systemes = useLecture(rechercheOuverte ? source.systemes : null).donnees;
   const [texte, setTexte] = useState("");
+  // Au-delà de ce que le serveur rend d’un coup, c’est lui qui cherche, un court instant après la frappe.
+  const [cherche, setCherche] = useState("");
+  const minuteur = useRef<number>(undefined);
+  const parcCoupe = debutDuParc?.length === APPAREILS_AU_PLUS;
+  const lireCherche = useMemo(() => (lisible && parcCoupe && cherche ? () => source.appareils(cherche) : null), [lisible, parcCoupe, cherche]);
+  const trouves = useLecture(lireCherche).donnees;
+  const appareils = lireCherche ? (trouves ?? debutDuParc) : debutDuParc;
+
+  const saisir = (saisie: string) => {
+    setTexte(saisie);
+    window.clearTimeout(minuteur.current);
+    // Le serveur cherche la saisie d’un bloc : on lui donne le mot le plus long, le reste est filtré ici.
+    const mot = saisie.trim().split(/\s+/).sort((a, b) => b.length - a.length)[0] ?? "";
+    minuteur.current = window.setTimeout(() => setCherche(mot), 250);
+  };
 
   // Le raccourci vaut partout dans la page, hors de tout composant.
   useEffect(() => {
@@ -126,11 +147,13 @@ export function RechercheRapide() {
     return () => window.removeEventListener("keydown", surTouche);
   }, []);
 
-  const groupes = useMemo(() => filtrer(groupesDe(appareils ?? [], systemes ?? null), texte), [texte, appareils, systemes]);
+  const groupes = useMemo(() => filtrer(groupesDe(moi, appareils ?? [], systemes ?? null), texte), [moi, texte, appareils, systemes]);
 
   const fermer = () => {
     definir(false);
+    window.clearTimeout(minuteur.current);
     setTexte("");
+    setCherche("");
   };
   const choisir = (r: Resultat) => {
     fermer();
@@ -144,7 +167,7 @@ export function RechercheRapide() {
       onOpenChange={(o) => (o ? definir(true) : fermer())}
       items={groupes}
       value={texte}
-      onValueChange={setTexte}
+      onValueChange={saisir}
       itemToStringValue={(g: Groupe) => g.titre}
       onSelect={(r: Resultat) => choisir(r)}
       getSelectableItems={(gs: Groupe[]) => gs.flatMap((g) => g.items)}
