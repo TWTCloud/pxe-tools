@@ -49,7 +49,8 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
     let mut partition_ids = HashSet::new();
     let mut raid_members = HashSet::new();
     let mut physical_volumes = HashSet::new();
-    let mut pv_sizes = HashMap::new();
+    // Partition and array sizes, left unknown without a reference device.
+    let mut sizes = HashMap::new();
     for disk in disks {
         let parts = list(&disk["partitions"]);
         if parts.is_empty() {
@@ -79,19 +80,17 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
             if id.is_empty() || !partition_ids.insert(id) || (!fill(part) && size(part) <= 0) {
                 return Err("Identifiant ou taille de partition invalide".into());
             }
+            if let Some(capacity) = capacity {
+                let available = if fill(part) {
+                    (capacity - total_fixed).max(0)
+                } else {
+                    size(part)
+                };
+                sizes.insert(id, available);
+            }
             match fs {
                 "lvm-pv" => {
                     physical_volumes.insert(id);
-                    if let Some(capacity) = capacity {
-                        pv_sizes.insert(
-                            id,
-                            if fill(part) {
-                                (capacity - total_fixed).max(0)
-                            } else {
-                                size(part)
-                            },
-                        );
-                    }
                 }
                 "raid-member" => {
                     raid_members.insert(id);
@@ -113,7 +112,8 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
         let name = text(&array["name"]);
         let members = strings(&array["members"]);
         let spares = strings(&array["spares"]);
-        let minimum = match integer(&array["level"]) {
+        let level = integer(&array["level"]);
+        let minimum = match level {
             Some(0 | 1) => 2,
             Some(5) => 3,
             Some(6 | 10) => 4,
@@ -131,6 +131,17 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
         }
         if array["is_pv"] == true {
             physical_volumes.insert(name);
+            if let Some(&smallest) = members.iter().filter_map(|id| sizes.get(id)).min() {
+                let count = members.len() as i128;
+                let usable = match level {
+                    Some(0) => count * smallest,
+                    Some(1) => smallest,
+                    Some(5) => (count - 1) * smallest,
+                    Some(6) => (count - 2) * smallest,
+                    _ => count * smallest / 2,
+                };
+                sizes.insert(name, usable);
+            }
         }
     }
     if used != raid_members {
@@ -176,7 +187,7 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
     for (name, volumes) in lv_by_group {
         let pvs = groups[name]
             .iter()
-            .filter_map(|pv| pv_sizes.get(pv))
+            .filter_map(|pv| sizes.get(pv))
             .collect::<Vec<_>>();
         let capacity = pvs.iter().copied().sum::<i128>();
         let fixed = volumes
@@ -185,22 +196,31 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
             .map(|lv| size(lv))
             .sum::<i128>();
         let overhead = 4 * pvs.len() as i128 + 4 * volumes.len() as i128 + 16;
-        if volumes.iter().filter(|lv| fill(lv)).count() > 1
-            || (capacity > 0 && fixed > (capacity - overhead).max(0))
-        {
-            return Err(
-                "Volumes logiques dépassant la capacité LVM ou plusieurs tailles extensibles"
-                    .into(),
-            );
+        if volumes.iter().filter(|lv| fill(lv)).count() > 1 {
+            return Err(format!(
+                "Groupe LVM {name} : un seul volume logique peut utiliser l’espace restant"
+            )
+            .into());
+        }
+        let available = (capacity - overhead).max(0);
+        if !pvs.is_empty() && fixed > available {
+            return Err(format!("Groupe LVM {name} : {fixed} Mo demandés pour {available} Mo disponibles. Réduisez ses volumes logiques").into());
         }
     }
-    // Arrays provide / and /boot, so only the preseed generator can judge a RAID recipe.
-    if !raid.is_empty() {
-        if !recipe_renderable(plan) {
-            return Err("Recette RAID non installable. Attendu : disques partitionnés à l’identique (amorçage BIOS en tête puis membres RAID, sans EFI) ; une grappe pour / ou, avec LVM, une grappe pour /boot et une pour l’unique volume physique".into());
-        }
-    } else if !physical_boot || !mounts.contains("/") {
+    // Arrays provide / and /boot, so only a recipe without RAID is held to physical ones.
+    if raid.is_empty() && (!physical_boot || !mounts.contains("/")) {
         return Err("La recette doit contenir une partition physique /boot et une racine /".into());
+    }
+    // What the generator cannot render could never be installed.
+    if !recipe_renderable(plan) {
+        return Err(if !raid.is_empty() {
+            "Recette RAID non installable. Attendu : disques partitionnés à l’identique (amorçage BIOS en tête puis membres RAID, sans EFI) ; une grappe pour / ou, avec LVM, une grappe pour /boot et une pour l’unique volume physique"
+        } else if target.len() > 1 {
+            "Recette sur plusieurs disques non installable. Reliez-les par une grappe RAID ou par LVM (après le premier disque, uniquement des volumes physiques LVM), ou gardez un seul disque"
+        } else {
+            "Recette non installable. À vérifier : amorçage BIOS ou EFI, pas les deux ; partition EFI de taille fixe, hors LVM ; volume physique LVM sans montage ni options ; montages commençant par « / » et, comme les options, sans espace ni caractère spécial ; chaque groupe LVM avec au moins un volume ; noms LVM en lettres, chiffres, « _ » ou « - »"
+        }
+        .into());
     }
     Ok(())
 }
