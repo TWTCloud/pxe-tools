@@ -125,14 +125,22 @@ impl Saved {
         if let Some(image) = self.image(db, arch)? {
             values.push(("image", image.to_string()));
         }
-        let proof = &self.config["system_disk_identity"];
-        if let Some((path, serial, _)) = device
-            .disks()
-            .find(|(_, _, identity)| same_identity(identity, proof))
-        {
-            values.push(("disk", format!("{path}:{serial}")));
+        if let Some(disk) = disk_with(device, &self.config["system_disk_identity"]) {
+            values.push(("disk", disk));
         }
         Ok(Draft::prefill(values))
+    }
+
+    // Le disque de l’appareil qui tenait ce chemin de la recette, où qu’il soit maintenant.
+    pub(super) fn recipe_disk(&self, device: &Device, path: &str) -> Option<String> {
+        disk_with(device, &self.plan()["target_disk_identities"][path])
+    }
+
+    fn plan(&self) -> Value {
+        self.config["partition_custom_json"]
+            .as_str()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default()
     }
 
     // La même version si elle est encore prête, sinon la plus récente de la série.
@@ -156,10 +164,7 @@ impl Saved {
 
     // La recette reprise vise des disques précis : un chemin passé à un autre disque serait effacé.
     pub(super) fn same_disks(&self, bound: &Value) -> bool {
-        let saved: Value = self.config["partition_custom_json"]
-            .as_str()
-            .and_then(|raw| serde_json::from_str(raw).ok())
-            .unwrap_or_default();
+        let saved = self.plan();
         bound["target_disk_identities"]
             .as_object()
             .is_some_and(|targets| {
@@ -168,6 +173,13 @@ impl Saved {
                 })
             })
     }
+}
+
+fn disk_with(device: &Device, proof: &Value) -> Option<String> {
+    device
+        .disks()
+        .find(|(_, _, identity)| same_identity(identity, proof))
+        .map(|(path, serial, _)| format!("{path}:{serial}"))
 }
 
 fn same_identity(first: &Value, second: &Value) -> bool {
