@@ -12,8 +12,6 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 | Mot de passe root | Perdu | Aucun code n'écrit `root_password_hash` : les modèles qui l'exigent ne servent qu'avec une valeur héritée de PHP | `preseed.rs`, `install.rs` |
 | Nom d'hôte du modèle | Perdu | `hostname_pattern` est enregistré mais jamais appliqué ; le nom aléatoire n'a plus de champ | `web/presets/debian_fields.rs` |
 | Déploiement Debian | Partiel | Par installation, le réseau reste à une interface : plusieurs cartes, VLAN et agrégats se règlent dans le modèle | `web/devices.rs`, `web/devices/advanced.rs` |
-| Santé | Perdu | `/api/health` répond 404, seul `/healthz` existe | `web.rs` |
-| Divers | Perdu | Bouton « Réparer… » sur un disque en échec | `web/devices/diagnostics.rs` |
 
 ## Lots, dans cet ordre (un lot, une PR)
 
@@ -25,7 +23,7 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 - [x] 6. Éditeur de stockage : capacités, espace libre, plan LVM automatique (capacités tirées de l’inventaire de référence du modèle).
 - [x] 7. Fiche : accès prévu (compte, root, clés publiques, sans secret) et indices de démarrage local sous le choix correspondant.
 - [x] 8. Images : signaler un transfert sans progression depuis 5 minutes et permettre la relance.
-- [ ] 9. Finitions : `/api/health`, bouton « Réparer… ».
+- [x] 9. Finitions : `/api/health` (sans l’heure de la réponse), bouton « Réparer… » sur un disque noté D.
 
 Chaque lot ajoute un test qui échoue sans le correctif. Les lots 1 à 5 sont essayés sur la VM de recette avant publication en Stable.
 

@@ -148,6 +148,7 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
         "wipe" | "wipe-disks" => Section::Wipe,
         "disktest-cancel" => Section::Diagnostics(diagnostics::Route::Cancel),
         "disktest-post-action" => Section::Diagnostics(diagnostics::Route::After),
+        "disktest-repair" => Section::Diagnostics(diagnostics::Route::Repair),
         "status" => Section::Status,
         "hardware-context.json" => Section::HardwareContext,
         "rediscover" => Section::Command(Operation::Rediscover),
@@ -190,6 +191,7 @@ impl DeviceRoute {
             {
                 Wipe
             }
+            Section::Diagnostics(diagnostics::Route::Repair) => Wipe,
             Section::Diagnostics(_) => Disks,
         }
     }
@@ -457,7 +459,8 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
         }
         output.push_str("</section>");
     }
-    disk_history::render(db, &mut output, device, account.allows(Permission::Logs))?;
+    let repair = account.allows(Permission::Wipe).then_some(id);
+    disk_history::render(db, &mut output, device, account.allows(Permission::Logs), repair)?;
     let title = if device.hostname.is_empty() {
         &device.mac
     } else {
