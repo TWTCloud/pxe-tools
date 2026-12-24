@@ -112,7 +112,7 @@ impl Choice {
 }
 
 /// Un tableau JSON se lirait sinon comme la suite des champs.
-fn read<'de, T: Deserialize<'de>>(body: &'de Value) -> Option<T> {
+pub(super) fn read<'de, T: Deserialize<'de>>(body: &'de Value) -> Option<T> {
     Some(body)
         .filter(|body| body.is_object())
         .and_then(|body| T::deserialize(body).ok())
@@ -209,7 +209,7 @@ impl Route {
     }
 }
 
-fn refused(refusal: &Refusal) -> Reply {
+pub(super) fn refused(refusal: &Refusal) -> Reply {
     if refusal.status == StatusCode::NOT_FOUND {
         return not_found();
     }
@@ -221,11 +221,11 @@ fn refused(refusal: &Refusal) -> Reply {
     )
 }
 
-fn done() -> Reply {
+pub(super) fn done() -> Reply {
     plain(StatusCode::NO_CONTENT, "")
 }
 
-fn created(outcome: Result<i64, Refusal>) -> Result<Result<Reply, Refusal>, ErrorBox> {
+pub(super) fn created(outcome: Result<i64, Refusal>) -> Result<Result<Reply, Refusal>, ErrorBox> {
     Ok(match outcome {
         Ok(action) => Ok(json_reply(
             StatusCode::CREATED,
