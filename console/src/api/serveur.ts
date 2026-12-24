@@ -10,6 +10,7 @@ import type {
   ListeTaches, SuiviAction, Catalogue, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, ServicesServeur, TachesLancees,
+  ReglagesAnsible, SecretWebhook, TacheAnsible,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -130,6 +131,15 @@ export const source: Source = {
   rechercheAutomatique: (active) => client.formulaire<void>("/settings/updates", { action: active ? "auto-enable" : "auto-disable" }),
   effacerInventaire: (confirm) => client.ecrire<TachesLancees>("POST", "/admin/api/settings/reset-inventory", { confirm }),
   reinitialiser: (confirm) => client.formulaire<void>("/settings/factory-reset", { confirm }),
+  ansible: () => client.lire<ReglagesAnsible>("/admin/api/settings/ansible"),
+  reglerGit: (saisie) => client.ecrire<void>("PUT", "/admin/api/settings/ansible/git", saisie),
+  reglerModuleAnsible: (saisie) => client.ecrire<void>("PUT", "/admin/api/settings/ansible/module", saisie),
+  nouveauSecretWebhook: () => client.ecrire<SecretWebhook>("POST", "/admin/api/settings/ansible/webhook-secret"),
+  approuverSources: (playbook, digest) => client.ecrire<void>("POST", "/admin/api/settings/ansible/approve", { playbook, digest }),
+  deverrouillerCoffre: (password) => client.ecrire<void>("POST", "/admin/api/settings/ansible/vault", { password }),
+  installerModuleAnsible: () => client.formulaire<void>("/settings/updates", { action: "install-ansible" }),
+  commandeAnsible: (id, commande) => client.ecrire<TacheAnsible>("POST", `${adresseAppareil(id)}/ansible/${commande}`),
+  redeploiementAutomatique: (id, enabled) => client.ecrire<void>("PUT", `${adresseAppareil(id)}/ansible/auto-deploy`, { enabled }),
   deconnecter() {
     // Un envoi de formulaire, comme l’ancienne console : le serveur efface le cookie et ouvre la connexion.
     const formulaire = document.createElement("form");

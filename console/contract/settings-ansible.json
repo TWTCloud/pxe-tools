@@ -1,0 +1,37 @@
+{
+  "module": {
+    "state": "installed",
+    "enabled": true,
+    "target_user": "",
+    "workdir": "/home/ansible/ansible",
+    "playbooks_dir": "/home/ansible/ansible",
+    "ssh_pubkey": "",
+    "private_key_on_worker": false,
+    "playbooks": { "source": "pending", "names": [] }
+  },
+  "webhook": { "enabled": false, "secret_saved": false, "path": "/api/ansible-repo/webhook" },
+  "git": {
+    "sync_presets": false,
+    "repo_url": "https://git.example.test/config.git",
+    "repo_branch": "main",
+    "repo_profile": "pxe/profile.json",
+    "approved_sources": true,
+    "github_user": "",
+    "token_saved": false
+  },
+  "approval": {
+    "candidate": {
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "files": [{ "path": "playbooks/base.yml", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }],
+      "playbooks": [
+        {
+          "name": "base",
+          "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+          "approved": false,
+          "changes": { "added": [], "modified": ["playbooks/base.yml"], "removed": [] }
+        }
+      ]
+    }
+  },
+  "vault_pending": false
+}

@@ -18,6 +18,7 @@ import {
   acmeDemo, certificatDemo, certificatImporteDemo, essaiDemo, majDemo, misesAJourDemo, portDemo, reglagesDemo, reglerDemo,
   reglerReseauDemo, reseauDemo, servicesDemo,
 } from "./reglages.ts";
+import { ansibleDemo, approuverDemo, coffreDemo, gitDemo, moduleDemo, secretDemo } from "./ansible.ts";
 import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
@@ -249,6 +250,20 @@ export const source: Source = {
     return { job_ids: ["1"] };
   },
   reinitialiser: async () => annoncer("Maquette", "La réinitialisation n’est pas simulée.", "info"),
+  ansible: async () => ansibleDemo(),
+  reglerGit: async (saisie) => gitDemo(saisie),
+  reglerModuleAnsible: async (saisie) => moduleDemo(saisie),
+  nouveauSecretWebhook: async () => {
+    secretDemo();
+    return { secret: "exemple-de-secret-de-demonstration" };
+  },
+  approuverSources: async (playbook) => approuverDemo(playbook),
+  deverrouillerCoffre: async () => coffreDemo(),
+  installerModuleAnsible: async () => undefined,
+  commandeAnsible: async () => ({ job_id: "1", action_id: null }),
+  redeploiementAutomatique: async (id, auto_deploy) => {
+    modifierDemo(id, (a) => (a.ansible ? { ansible: { ...a.ansible, auto_deploy } } : {}));
+  },
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {
     suivreAdresse();

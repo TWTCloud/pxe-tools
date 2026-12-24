@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 pub(super) mod activity;
+pub(super) mod ansible;
 pub(super) mod device_actions;
 pub(super) mod devices;
 pub(super) mod home;
@@ -98,6 +99,9 @@ async fn find(
     data: Option<Value>,
     direct: bool,
 ) -> Result<Action, Reply> {
+    if let Some(action) = ansible::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiAnsible(action));
+    }
     if let Some(action) = device_actions::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiDeviceActions(action));
     }

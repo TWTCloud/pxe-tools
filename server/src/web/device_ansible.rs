@@ -4,7 +4,7 @@ use super::{device_operations, plain, setup::redirect, ErrorBox, Reply};
 use crate::{connect, pxe};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{fmt::Write, path::Path};
 
 pub(super) enum Action {
@@ -12,6 +12,13 @@ pub(super) enum Action {
     Retry,
     Redeploy,
     AutoDeploy,
+}
+
+pub(super) enum Outcome {
+    /// La tâche demandée, ou celle qui attendait déjà. `action` : l’installation que rejoue un réessai.
+    Queued { job: i64, action: Option<i64> },
+    NotFound,
+    Refused(&'static str),
 }
 
 impl Action {
@@ -25,6 +32,21 @@ impl Action {
                 "Demande Ansible invalide\n",
             ));
         }
+        Ok(match self.request(path, id)? {
+            Outcome::Queued { job, action } => {
+                let target = action.map_or_else(
+                    || format!("/jobs/{job}"),
+                    |action| format!("/tasks/{action}"),
+                );
+                redirect(StatusCode::SEE_OTHER, target)
+            }
+            Outcome::NotFound => plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"),
+            Outcome::Refused(message) => invalid(message),
+        })
+    }
+
+    /// Met la tâche en file. `AutoDeploy` est un réglage, pas une tâche : voir `set_auto_deploy`.
+    pub(super) fn request(&self, path: &Path, id: i64) -> Result<Outcome, ErrorBox> {
         let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let device = tx
@@ -43,7 +65,7 @@ impl Action {
             )
             .optional()?;
         let Some((hostname, status, rescue, config)) = device else {
-            return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+            return Ok(Outcome::NotFound);
         };
         let role = serde_json::from_str::<Value>(&config).unwrap_or_default();
         let mut related = None;
@@ -54,19 +76,17 @@ impl Action {
             ),
             Self::Redeploy => {
                 if hostname.trim().is_empty() {
-                    return Ok(invalid("Nom d’hôte absent\n"));
+                    return Ok(Outcome::Refused("Nom d’hôte absent\n"));
                 }
                 match redeploy_eligibility(&tx, id, &status, rescue, &role)? {
                     RedeployEligibility::Ready => {}
                     RedeployEligibility::MissingRole => {
-                        return Ok(invalid("Cet appareil n’a pas de rôle Ansible\n"))
+                        return Ok(Outcome::Refused(NO_ROLE))
                     }
                     RedeployEligibility::Pending(job) => {
-                        return Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}")))
+                        return Ok(Outcome::Queued { job, action: None })
                     }
-                    RedeployEligibility::Busy => {
-                        return Ok(invalid("Une opération est déjà programmée ou en cours\n"))
-                    }
+                    RedeployEligibility::Busy => return Ok(Outcome::Refused(BUSY)),
                 }
                 (
                     format!("machine:ansible_redeploy:{id}"),
@@ -74,17 +94,8 @@ impl Action {
                 )
             }
             Self::Retry => {
-                let action = tx
-                    .query_row(
-                        "SELECT a.id FROM actions a JOIN installations i ON i.action_id=a.id
-                     WHERE a.machine_id=?1 AND i.ansible_status='failed' AND a.status!='cancelled'
-                     ORDER BY a.id DESC LIMIT 1",
-                        [id],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .optional()?;
-                let Some(action) = action else {
-                    return Ok(invalid("Aucune phase Ansible en échec\n"));
+                let Some(action) = failed_action(&tx, id)? else {
+                    return Ok(Outcome::Refused(NOTHING_FAILED));
                 };
                 related = Some(action);
                 (
@@ -92,19 +103,15 @@ impl Action {
                     "Réessai Ansible demandé",
                 )
             }
-            Self::AutoDeploy => unreachable!("handled above"),
+            Self::AutoDeploy => unreachable!("a setting, not a task"),
         };
         if matches!(self, Self::Pull) {
             if let Some(job) = pending(&tx, &kind)? {
-                return Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}")));
+                return Ok(Outcome::Queued { job, action: None });
             }
         }
-        if matches!(self, Self::Retry)
-            && (rescue
-                || device_operations::running(&status)
-                || device_operations::busy(&tx, id, false)?)
-        {
-            return Ok(invalid("Une opération est déjà programmée ou en cours\n"));
+        if matches!(self, Self::Retry) && occupied(&tx, id, &status, rescue)? {
+            return Ok(Outcome::Refused(BUSY));
         }
         tx.execute(
             "INSERT INTO init_jobs(job_type,status,message) VALUES(?1,'pending',?2)",
@@ -113,12 +120,73 @@ impl Action {
         let job = tx.last_insert_rowid();
         pxe::log_event(&tx, id, "action", message, None, related)?;
         tx.commit()?;
-        let target = related.map_or_else(
-            || format!("/jobs/{job}"),
-            |action| format!("/tasks/{action}"),
-        );
-        Ok(redirect(StatusCode::SEE_OTHER, target))
+        Ok(Outcome::Queued { job, action: related })
     }
+}
+
+const NO_ROLE: &str = "Cet appareil n’a pas de rôle Ansible\n";
+const BUSY: &str = "Une opération est déjà programmée ou en cours\n";
+const NOTHING_FAILED: &str = "Aucune phase Ansible en échec\n";
+
+fn failed_action(db: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT a.id FROM actions a JOIN installations i ON i.action_id=a.id
+         WHERE a.machine_id=?1 AND i.ansible_status='failed' AND a.status!='cancelled'
+         ORDER BY a.id DESC LIMIT 1",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn occupied(db: &Connection, id: i64, status: &str, rescue: bool) -> rusqlite::Result<bool> {
+    Ok(rescue || device_operations::running(status) || device_operations::busy(db, id, false)?)
+}
+
+/// Les commandes Ansible de la fiche, avec la raison que le moteur opposerait à la demande.
+/// Rien sans le module ou sans le droit.
+pub(super) fn sheet(
+    db: &Connection,
+    id: i64,
+    status: &str,
+    rescue: bool,
+    config: &Value,
+    allowed: bool,
+) -> rusqlite::Result<Value> {
+    if !allowed || crate::setting(db, "ansible_enabled")? != "on" {
+        return Ok(Value::Null);
+    }
+    let (auto, hostname): (bool, String) = db.query_row(
+        "SELECT auto_deploy=1,COALESCE(hostname,'') FROM machines WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let redeploy = if hostname.trim().is_empty() {
+        Some("Nom d’hôte absent\n")
+    } else {
+        match redeploy_eligibility(db, id, status, rescue, config)? {
+            RedeployEligibility::Ready => None,
+            RedeployEligibility::MissingRole => Some(NO_ROLE),
+            RedeployEligibility::Pending(_) => Some("Un redéploiement est déjà demandé\n"),
+            RedeployEligibility::Busy => Some(BUSY),
+        }
+    };
+    let retry = if failed_action(db, id)?.is_none() {
+        Some(NOTHING_FAILED)
+    } else {
+        occupied(db, id, status, rescue)?.then_some(BUSY)
+    };
+    let state = |refusal: Option<&str>| {
+        json!({
+            "allowed": refusal.is_none(),
+            "reason": refusal.map(|reason| format!("{}.", reason.trim_end())),
+        })
+    };
+    Ok(json!({
+        "auto_deploy": auto,
+        "redeploy": state(redeploy),
+        "retry": state(retry),
+    }))
 }
 
 pub(super) enum RedeployEligibility {
@@ -166,6 +234,14 @@ fn auto_deploy(path: &Path, id: i64, form: &[u8]) -> Result<Reply, ErrorBox> {
             ))
         }
     };
+    if !set_auto_deploy(path, id, enabled)? {
+        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+    }
+    Ok(redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}")))
+}
+
+/// Faux si l’appareil n’existe pas.
+pub(super) fn set_auto_deploy(path: &Path, id: i64, enabled: bool) -> Result<bool, ErrorBox> {
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.execute(
@@ -173,7 +249,7 @@ fn auto_deploy(path: &Path, id: i64, form: &[u8]) -> Result<Reply, ErrorBox> {
         params![id, enabled],
     )? == 0
     {
-        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+        return Ok(false);
     }
     let message = if enabled {
         "Auto-déploiement Ansible activé"
@@ -182,7 +258,7 @@ fn auto_deploy(path: &Path, id: i64, form: &[u8]) -> Result<Reply, ErrorBox> {
     };
     pxe::log_event(&tx, id, "action", message, None, None)?;
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}")))
+    Ok(true)
 }
 
 fn pending(db: &Connection, kind: &str) -> rusqlite::Result<Option<i64>> {

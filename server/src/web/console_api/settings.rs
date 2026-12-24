@@ -274,7 +274,7 @@ impl Route {
     }
 }
 
-fn invalid(field: &str, message: &str) -> Reply {
+pub(super) fn invalid(field: &str, message: &str) -> Reply {
     error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "invalid_request",
@@ -284,7 +284,7 @@ fn invalid(field: &str, message: &str) -> Reply {
 }
 
 /// Un refus des pages, rendu avec le code que la console sait reconnaître.
-fn refused(status: StatusCode, message: &str) -> Reply {
+pub(super) fn refused(status: StatusCode, message: &str) -> Reply {
     let code = match status {
         StatusCode::CONFLICT => "conflict",
         StatusCode::SERVICE_UNAVAILABLE => "unavailable",
@@ -312,7 +312,8 @@ fn general(db: &Connection, account: &Account) -> Result<Value, ErrorBox> {
     }))
 }
 
-fn write(
+/// Rien n’est gardé quand la réponse est un refus.
+pub(super) fn write(
     path: &Path,
     run: impl FnOnce(&Transaction<'_>) -> Result<Reply, ErrorBox>,
 ) -> Result<Reply, ErrorBox> {
