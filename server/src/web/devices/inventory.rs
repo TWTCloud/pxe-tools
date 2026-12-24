@@ -90,9 +90,8 @@ const MMC: &[(&str, &str)] = &[
     ("pre_eol_info", "Fin de vie (valeur brute)"),
 ];
 
-// Ce que l’installation prévue configure, sans aucun secret.
-pub(super) fn access(db: &Connection, id: i64) -> Result<String, ErrorBox> {
-    // Pendant un effacement, le plan à venir attend avec lui.
+// La dernière installation demandée. Pendant un effacement, elle attend avec lui.
+pub(super) fn planned(db: &Connection, id: i64) -> rusqlite::Result<Value> {
     let raw: Option<String> = db.query_row(
         "SELECT COALESCE((SELECT json_extract(chain_install_config_json,'$.install_config') FROM wipes
                 WHERE machine_id=?1 AND wipe_status IN ('pending','running')
@@ -101,9 +100,14 @@ pub(super) fn access(db: &Connection, id: i64) -> Result<String, ErrorBox> {
         [id],
         |row| row.get(0),
     )?;
-    let config: Value = raw
+    Ok(raw
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+        .unwrap_or_default())
+}
+
+// Ce que l’installation prévue configure, sans aucun secret.
+pub(super) fn access(db: &Connection, id: i64) -> Result<String, ErrorBox> {
+    let config = planned(db, id)?;
     let Some(login) = config["admin_user_login"].as_str().filter(|login| !login.is_empty()) else {
         return Ok(String::new());
     };

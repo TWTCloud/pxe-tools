@@ -21,9 +21,9 @@ pub(super) enum Route {
     Review,
 }
 
+// Un modèle sans mot de passe ni clé SSH convient : le mot de passe est alors demandé à la confirmation.
 pub(super) const MODELS: &str =
-    "distro='debian' AND variant='debian' AND partition_mode IN ('custom','default')
-    AND (COALESCE(admin_user_pwhash,'')<>'' OR COALESCE(admin_user_pubkeys,'')<>'')";
+    "distro='debian' AND variant='debian' AND partition_mode IN ('custom','default')";
 
 #[derive(serde::Deserialize)]
 struct Selection {
@@ -324,16 +324,15 @@ pub(super) fn submit(
     if !bind_network(&tx, &device, &mut snapshot["network"])? {
         return refuse(Refusal::invalid("preset", "Le plan IPv4 de ce modèle ou la correspondance de ses interfaces réseau ne convient pas à cet appareil."));
     }
-    // Sans modèle ni clé SSH, le mot de passe n’arrive qu’avec la confirmation.
+    // Sans mot de passe enregistré ni clé SSH, le mot de passe n’arrive qu’avec la confirmation.
     let blank = |key: &str| snapshot[key].as_str().unwrap_or_default().trim().is_empty();
-    let password_due = preset.is_none() && blank("admin_user_pwhash") && blank("admin_user_pubkeys");
-    if preset.is_none() {
-        let login = snapshot["admin_user_login"].as_str().unwrap_or_default();
-        if !preseed::technical_account(login) {
-            return refuse(Refusal::invalid("admin_user_login", "Sans modèle, indiquez l’identifiant du compte à créer."));
-        }
+    let password_due = blank("admin_user_pwhash") && blank("admin_user_pubkeys");
+    let named = preseed::technical_account(snapshot["admin_user_login"].as_str().unwrap_or_default());
+    if preset.is_none() && !named {
+        return refuse(Refusal::invalid("admin_user_login", "Sans modèle, indiquez l’identifiant du compte à créer."));
     }
-    if !password_due && !super::valid_install_account(&snapshot) {
+    let account = if password_due { named } else { super::valid_install_account(&snapshot) };
+    if !account {
         return refuse(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre."));
     }
     if let Err(reason) = selection.ansible.apply(&tx, &mut snapshot, can_ansible) {

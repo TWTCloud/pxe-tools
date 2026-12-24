@@ -28,7 +28,9 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 - [ ] 10. Réseau par installation : plusieurs cartes, VLAN et agrégats.
 - [x] 11. Partitionnement à l'installation : « Partitionner à la main » sur la fiche, avec les disques découverts, à partir
   d'un modèle ou de zéro ; pré-effacement choisi disque par disque ; récapitulatif détaillé.
-- [ ] 12. Enregistrer une installation comme modèle, pour réinstaller à l'identique.
+- [x] 12. « Enregistrer comme modèle » sur la fiche, pour réinstaller à l'identique. Le modèle ne contient ni mot de passe,
+  ni empreinte, ni identité de disque, ni effacement, ni variables Ansible propres à l'installation. Sans clé SSH, le mot
+  de passe du compte est demandé à chaque installation (le modèle n'est pas proposé en réinstallation groupée).
 
 Ordre pour la suite : 11 et 12 avant 10. Le lot 11 commence par comparer champ par champ l'assistant de la bêta 12
 (`app/src/Views/_install/`) avec la fiche actuelle, et complète ce plan.
