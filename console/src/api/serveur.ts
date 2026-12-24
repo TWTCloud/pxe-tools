@@ -33,7 +33,7 @@ const lireBibliotheque = () => client.lire<Systemes>("/admin/api/systems");
 
 export const source: Source = {
   moi: () => client.lire<Moi>("/admin/api/me"),
-  notifications: () => client.lire<Notification[]>("/admin/notifications"),
+  notifications: () => client.lire<Notification[]>("/admin/notifications?app"),
   lues: {
     lire: lues,
     marquer(cles) {
