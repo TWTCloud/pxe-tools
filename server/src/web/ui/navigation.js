@@ -1833,6 +1833,7 @@ document.addEventListener('click', event => {
 for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   const manual = preset.form.querySelector('[data-deploy-manual]');
   const rootPassword = preset.form.querySelector('[data-root-password]');
+  const rootMode = preset.form.querySelector('[name="root_login_mode"]');
   const imageSelect = preset.form.querySelector('[data-deploy-image]');
   const notice = preset.form.querySelector('[data-deploy-media-notice]');
   const message = notice.querySelector('[data-deploy-media-message]');
@@ -1846,7 +1847,9 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
     const model = preset.selectedOptions[0];
     const hasModel = !!model?.value;
     if (manual) manual.hidden = manual.disabled = hasModel;
-    if (rootPassword) rootPassword.hidden = rootPassword.disabled = model?.dataset.root !== 'yes';
+    // The choice made for this installation wins over the model.
+    const root = rootMode?.value ? rootMode.value === 'enabled' : model?.dataset.root === 'yes';
+    if (rootPassword) rootPassword.hidden = rootPassword.disabled = !root;
     const sameSystem = image => !hasModel || image.dataset.system === model.dataset.system;
     const compatible = image => sameSystem(image) &&
       (!hasModel || ((!model.dataset.version || image.dataset.version === model.dataset.version) &&
@@ -1877,7 +1880,8 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   const initialName = hostname?.value;
   const proposed = () => preset.selectedOptions[0]?.dataset.hostname;
   // A redisplayed form, with its model already chosen, may carry a typed name.
-  let typed = !!preset.value && initialName !== proposed();
+  // The saved configuration proposes no name: a model picked afterwards still may.
+  let typed = !!preset.value && !preset.selectedOptions[0].hasAttribute('data-saved') && initialName !== proposed();
   hostname?.addEventListener('input', () => { typed = true; });
   preset.addEventListener('change', () => {
     if (hostname && !typed) hostname.value = proposed() ?? initialName;
@@ -1885,6 +1889,7 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
     update();
   });
   replace.addEventListener('change', update);
+  rootMode?.addEventListener('change', update);
   update();
 }
 

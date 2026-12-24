@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    escape, page, plain, readiness, record_plan, redirect, Device, Draft, ErrorBox, Refusal, Reply,
-    CONSENT, HOSTNAME_RULE,
+    escape, overrides, page, plain, readiness, record_plan, redirect, save_domain, saved, Device,
+    Draft, ErrorBox, Overrides, Refusal, Reply, Saved, CONSENT, HOSTNAME_RULE,
 };
 use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
@@ -48,6 +48,8 @@ struct Selection {
     root_password: String,
     #[serde(default)]
     root_password_confirm: String,
+    #[serde(skip)]
+    overrides: Overrides,
 }
 
 pub(super) fn form(
@@ -60,6 +62,15 @@ pub(super) fn form(
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
+    let saved = Saved::get(db, id)?;
+    let prefilled;
+    let draft = match &saved {
+        Some(saved) if draft.first_opening() => {
+            prefilled = saved.prefill(db, device, arch)?;
+            &prefilled
+        }
+        _ => draft,
+    };
     let mut blockers = readiness::device(db, id, device, None)?;
     let mut images = String::new();
     super::image_options(db, &mut images, arch)?;
@@ -67,7 +78,7 @@ pub(super) fn form(
     if images.is_empty() {
         blockers.push(readiness::debian_image(arch));
     }
-    let mut models = String::new();
+    let mut models = saved.as_ref().map(Saved::option).unwrap_or_default();
     super::debian_model_options(db, &mut models, MODELS)?;
     draft.select(&mut models, "preset");
     if models.is_empty() {
@@ -85,9 +96,11 @@ pub(super) fn form(
     escape(&mut html, draft.value("hostname", &device.hostname));
     html.push_str(r#"">"#);
     draft.problem(&mut html, "hostname");
+    html.push_str(r#"<small id="review-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small></div>"#);
+    overrides::domain_field(&mut html, draft, device.domain.as_deref().unwrap_or_default())?;
     write!(
         html,
-        r#"<small id="review-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small></div>
+        r#"
 <div class="field"><label for="review-image">Image Debian</label><select id="review-image" name="image" data-deploy-image{} required><option value="">Sélectionner</option>{images}</select>"#,
         draft.attributes("image", "")
     )?;
@@ -98,6 +111,9 @@ pub(super) fn form(
         draft.attributes("preset", "")
     )?;
     draft.problem(&mut html, "preset");
+    if saved.is_some() {
+        html.push_str(saved::HELP);
+    }
     html.push_str("</div>");
     super::image_recovery(&mut html, "debian")?;
     write!(
@@ -119,6 +135,7 @@ pub(super) fn form(
     html.push_str("</select>");
     draft.problem(&mut html, "disk");
     html.push_str(r#"<small id="review-disk-help">Sélectionnez un disque pour un modèle en LVM guidé. Une recette personnalisée fixe ses propres disques.</small></div>"#);
+    overrides::fields(&mut html, draft, false)?;
     if can_ansible {
         preset_ansible::deployment(db, &mut html, |field| draft.value(field, ""))?;
     }
@@ -144,7 +161,12 @@ fn unreadable(data: &[u8]) -> Refusal {
         ("preset", "Choisissez un modèle Debian."),
     ] {
         let value = values.get(field).map(|value| value.trim()).unwrap_or_default();
-        if value.is_empty() || field != "hostname" && !value.parse::<i64>().is_ok_and(|id| id > 0) {
+        let lowest = match field {
+            "image" => Some(1),
+            "preset" => Some(saved::CHOICE),
+            _ => None,
+        };
+        if value.is_empty() || lowest.is_some_and(|lowest| !value.parse::<i64>().is_ok_and(|id| id >= lowest)) {
             return Refusal::invalid(field, message);
         }
     }
@@ -179,7 +201,8 @@ pub(super) fn submit(
                 || !selection.erase.is_empty()
                 || !selection.start_now.is_empty()
                 || !selection.root_password.is_empty()
-                || !selection.root_password_confirm.is_empty())
+                || !selection.root_password_confirm.is_empty()
+                || selection.overrides.has_password())
     {
         return refuse(Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez de nouveau l’installation."));
     }
@@ -192,16 +215,40 @@ pub(super) fn submit(
     let Some((series, version)) = super::image_version(&tx, selection.image, arch)? else {
         return refuse(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image."));
     };
-    if !super::debian_model_matches(&tx, selection.preset, MODELS, &series, &version, arch, selection.replace_image == "yes")? {
+    let replace = selection.replace_image == "yes";
+    let saved = if selection.preset == saved::CHOICE {
+        let Some(saved) = Saved::get(&tx, id)? else {
+            return refuse(Refusal::conflict("preset", "La dernière configuration de cet appareil ne peut plus être reprise. Choisissez un modèle."));
+        };
+        Some(saved)
+    } else {
+        None
+    };
+    let matches = match &saved {
+        Some(saved) => super::image_matches(&tx, (saved.series(), ""), (&series, &version), arch, replace)?,
+        None => super::debian_model_matches(&tx, selection.preset, MODELS, &series, &version, arch, replace)?,
+    };
+    if !matches {
         return refuse(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible."));
     }
-    let Some(mut snapshot) = migrations::snapshot_for_preset(&tx, selection.preset)? else {
+    let preset = saved.as_ref().map_or(selection.preset, |saved| saved.preset);
+    let snapshot = match &saved {
+        Some(saved) => Some(saved.config.clone()),
+        None => migrations::snapshot_for_preset(&tx, preset)?,
+    };
+    let Some(mut snapshot) = snapshot else {
         return refuse(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle."));
     };
+    if let Err(refusal) = selection.overrides.apply(&mut snapshot, device.domain.as_deref()) {
+        return refuse(refusal);
+    }
     let review = if snapshot["partition_mode"] == "custom" {
         let Ok((plan, review)) = bind(&device, &snapshot) else {
             return refuse(Refusal::conflict("preset", "Les disques, leur capacité ou le firmware de l’appareil ne correspondent pas à la recette de ce modèle."));
         };
+        if saved.as_ref().is_some_and(|saved| !saved.same_disks(&plan)) {
+            return refuse(Refusal::conflict("preset", "Les disques de l’appareil ne sont plus ceux de la dernière configuration. Choisissez un modèle."));
+        }
         snapshot["partition_custom_json"] = json!(plan.to_string());
         review
     } else {
@@ -275,7 +322,9 @@ pub(super) fn submit(
             &mut html,
             snapshot["admin_user_login"].as_str().unwrap_or_default(),
         );
-        html.push_str("</dd></dl></section><h2>Disques cibles</h2><p>Toutes les données de ces disques seront effacées au prochain démarrage PXE.</p><ul>");
+        html.push_str("</dd></dl></section>");
+        selection.overrides.summary(&mut html)?;
+        html.push_str("<h2>Disques cibles</h2><p>Toutes les données de ces disques seront effacées au prochain démarrage PXE.</p><ul>");
         for (disk, serial, capacity) in &review {
             html.push_str("<li>");
             escape(&mut html, disk);
@@ -325,8 +374,9 @@ pub(super) fn submit(
 <input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">"#
         )?;
         if snapshot["root_login_mode"] != "disabled" {
-            super::root_password_fields(&mut html, draft)?;
+            super::root_password_fields(&mut html, draft, true)?;
         }
+        overrides::password_fields(&mut html, draft)?;
         super::start_now_choice(&mut html, draft, "Démarrer maintenant : redémarrer l’appareil, ou le réveiller par le réseau");
         super::erasure_consent(&mut html, &device, "des disques indiqués", draft);
         if selection.replace_image == "yes" {
@@ -338,6 +388,7 @@ pub(super) fn submit(
             html.push_str(r#"">"#);
         }
         selection.ansible.hidden_fields(&mut html)?;
+        selection.overrides.hidden_fields(&mut html)?;
         if !wipe.is_empty() {
             write!(
                 html,
@@ -377,20 +428,24 @@ pub(super) fn submit(
                     "Saisissez EFFACER en majuscules pour confirmer le pré-effacement des disques affichés.",
                 )));
             }
+            let mut snapshot = snapshot.clone();
             match super::root_password_hash(&snapshot, &selection.root_password, &selection.root_password_confirm)? {
                 Ok(Some(hash)) => snapshot["root_password_hash"] = json!(hash),
                 Ok(None) => {}
                 Err(refusal) => return summary(&Draft::new(data, refusal)),
             }
+            if let Err(refusal) = selection.overrides.set_password(&mut snapshot)? {
+                return summary(&Draft::new(data, refusal));
+            }
             let start_now = selection.start_now == "yes";
             let action = if wipe.is_empty() {
-                record_plan(&tx, id, username, Some(selection.preset), snapshot, None, start_now)?
+                record_plan(&tx, id, username, Some(preset), snapshot, None, start_now)?
             } else {
                 let action = super::record_reinstall(
                     &tx,
                     id,
                     username,
-                    selection.preset,
+                    preset,
                     snapshot,
                     &device.status,
                     &wipe,
@@ -400,6 +455,7 @@ pub(super) fn submit(
                 }
                 action
             };
+            save_domain(&tx, id, &selection.overrides)?;
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
         }
@@ -408,9 +464,17 @@ pub(super) fn submit(
 
 fn selection(data: &[u8]) -> Option<Selection> {
     let mut fields = Map::new();
+    let mut overrides = Overrides::default();
     for (name, value) in form_urlencoded::parse(data) {
+        if Overrides::accepts(&name) {
+            if !overrides.insert(name.into_owned(), value.into_owned()) {
+                return None;
+            }
+            continue;
+        }
         let value = match name.as_ref() {
-            "preset" | "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "preset" => json!(value.parse::<i64>().ok().filter(|id| *id >= saved::CHOICE)?),
             "hostname" | "review" | "confirm" | "erase" | "disk" | "replace_image" | "start_now"
             | "root_password" | "root_password_confirm" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
@@ -420,7 +484,9 @@ fn selection(data: &[u8]) -> Option<Selection> {
             return None;
         }
     }
-    serde_json::from_value(Value::Object(fields)).ok()
+    let mut selection: Selection = serde_json::from_value(Value::Object(fields)).ok()?;
+    selection.overrides = overrides;
+    Some(selection)
 }
 
 pub(super) type VerifiedDisks = Vec<(String, String, i64)>;
@@ -888,12 +954,82 @@ mod tests {
     }
 
     #[test]
-    fn the_account_comes_from_the_model_and_belongs_to_the_review() {
+    fn reviewed_overrides_are_confirmed_and_a_changed_one_asks_for_a_new_review() {
+        debian_media();
+        const PASSWORD: &str = "phrase-de-compte-demo";
+        let file = DatabaseFile::new(INSTALLABLE);
+        let base = [
+            ("hostname", "srv-demo"),
+            ("image", "1"),
+            ("preset", "1"),
+            ("disk", "/dev/sda:DEMO-01"),
+            ("domain", "atelier.example"),
+            ("admin_user_login", "exploitant"),
+            ("admin_user_pubkeys", "ssh-ed25519 AAAA un\r\nssh-ed25519 BBBB deux"),
+            ("opt_ntp", "false"),
+        ];
+        let post = |route: Route, fields: &[(&str, &str)]| {
+            let mut values = base.to_vec();
+            for (key, value) in fields {
+                values.retain(|(name, _)| name != key);
+                values.push((key, value));
+            }
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(values)
+                .finish();
+            submit(&route, &file.0, 7, body.as_bytes(), "operator", false).unwrap()
+        };
+
+        let review = html(post(Route::Review, &[]));
+
+        assert!(review.contains("Réglages propres à cette installation"));
+        assert!(review.contains(r#"<input type="hidden" name="admin_user_login" value="exploitant">"#));
+        assert!(field(&review, "admin_user_password").contains(r#"type="password""#));
+        let fingerprint = field(&review, "review")
+            .split(r#"value=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_owned();
+        let confirmation = [
+            ("review", fingerprint.as_str()),
+            ("confirm", "yes"),
+            ("admin_user_password", PASSWORD),
+            ("admin_user_password_confirm", PASSWORD),
+        ];
+        let changed = post(Route::Form, &[&confirmation[..], &[("admin_user_login", "autre")]].concat());
+        assert_eq!(changed.status(), StatusCode::CONFLICT);
+        assert!(!html(changed).contains(PASSWORD));
+
+        let reply = post(Route::Form, &confirmation);
+
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{}", html(reply));
+        let plan: String = file
+            .open()
+            .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+            .unwrap();
+        let plan: Value = serde_json::from_str(&plan).unwrap();
+        assert_eq!(plan["domain"], "atelier.example");
+        assert_eq!(plan["admin_user_login"], "exploitant");
+        assert_eq!(plan["admin_user_pubkeys"], "ssh-ed25519 AAAA un\nssh-ed25519 BBBB deux");
+        assert_eq!(plan["advanced"]["timezone"]["ntp"], false);
+        ShaCrypt::SHA512
+            .verify_password(PASSWORD.as_bytes(), plan["admin_user_pwhash"].as_str().unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn the_account_belongs_to_the_review_and_never_comes_as_a_hash() {
         let baseline = "preset=1&image=1&hostname=srv-demo";
         assert!(selection(baseline.as_bytes()).is_some());
-        for field in ["admin_user_login", "admin_user_pwhash", "admin_user_pubkeys"] {
+        for field in ["admin_user_pwhash", "admin_user_password_cipher", "root_password_hash"] {
             let form = format!("{baseline}&{field}=demo");
             assert!(selection(form.as_bytes()).is_none(), "{field}");
+        }
+        for field in ["admin_user_login", "admin_user_pubkeys"] {
+            let form = format!("{baseline}&{field}=demo");
+            assert!(selection(form.as_bytes()).is_some(), "{field}");
+            assert!(selection(format!("{form}&{field}=autre").as_bytes()).is_none(), "{field}");
         }
         let fingerprint = |machine: i64, login: &str| {
             crate::web::devices::review_fingerprint(json!({

@@ -82,6 +82,13 @@ pub(super) fn accepts(name: &str) -> bool {
     FIELDS.iter().any(|&(key, _, _)| name == key)
 }
 
+// The rule of a model field, for the value an installation gives in its place.
+pub(in crate::web) fn accepted(name: &str, value: &str) -> bool {
+    FIELDS
+        .iter()
+        .any(|&(key, _, limit)| name == key && value.len() <= limit && valid(key, value))
+}
+
 fn current(db: &Connection, id: i64) -> rusqlite::Result<HashMap<&'static str, String>> {
     let columns = FIELDS
         .iter()
