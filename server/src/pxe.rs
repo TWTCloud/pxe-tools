@@ -254,6 +254,14 @@ pub fn set_machine_status(
         "UPDATE machines SET status = ? WHERE id = ?",
         params![new, machine],
     )?;
+    // A start request is met once the system is being installed. Left behind, it would reboot
+    // the device again at its next discovery.
+    if matches!(new, "installing" | "installed") {
+        db.execute(
+            "UPDATE machines SET next_action=NULL WHERE id=? AND next_action='reboot'",
+            [machine],
+        )?;
+    }
     let clear = matches!(new, "installing" | "wiping" | "wiped") &&
         db.execute(
             "UPDATE machines SET local_boot_source = 'none' WHERE id = ? AND local_boot_source != 'none'",

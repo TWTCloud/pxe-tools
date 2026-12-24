@@ -33,6 +33,29 @@ fn a_scheduled_installation_starts_now_only_when_asked() {
 }
 
 #[test]
+fn the_start_request_is_gone_once_the_system_is_being_installed() {
+    debian_media();
+    let file = DatabaseFile::new(INSTALLABLE);
+    schedule(&file.0, 7, format!("{GUIDED_FORM}&start_now=yes").as_bytes(), "operator", false).unwrap();
+    let mut db = file.open();
+
+    // A device woken or rebooted by the worker never polls discovery to take the instruction.
+    let (status, reply) = crate::install::start(&mut db, true, "02:00:00:00:00:07").unwrap();
+
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(instruction(&file).0, None);
+
+    // Windows only reports the end of its installation; another instruction is left alone.
+    for (instructed, expected) in [("reboot", None), ("poweroff", Some("poweroff".to_owned()))] {
+        db.execute("UPDATE machines SET next_action=?1 WHERE id=7", [instructed]).unwrap();
+
+        crate::pxe::set_machine_status(&db, 7, "configured", "installed").unwrap();
+
+        assert_eq!(instruction(&file).0, expected, "{instructed}");
+    }
+}
+
+#[test]
 fn a_batch_starts_now_only_when_asked() {
     debian_media();
     // With a disk to wipe first, the plan is recorded as a reinstallation.
