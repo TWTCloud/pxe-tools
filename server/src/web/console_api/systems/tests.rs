@@ -74,6 +74,34 @@ async fn suppression_refusee_dit_pourquoi() {
 }
 
 #[tokio::test]
+async fn un_transfert_muet_se_signale_et_se_relance() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch("UPDATE os_images SET updated_at=datetime('now','-10 minutes'),progress_percent=42 WHERE id=2;")
+        .unwrap();
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let stalled = list["images"].as_array().unwrap().iter().find(|image| image["id"] == "2").unwrap();
+    assert_eq!(stalled["state"], "stalled");
+    assert_eq!(stalled["progress"], 42);
+    assert!(stalled["error"].as_str().unwrap().starts_with("Aucune progression"));
+    assert_eq!(stalled["actions"]["download"]["allowed"], true);
+    assert_eq!(stalled["actions"]["enable"]["allowed"], false);
+    assert_eq!(stalled["actions"]["delete"]["allowed"], false);
+    assert_eq!(list["active"], true);
+
+    let relaunched = send(&bench, ROOT, "POST", "/admin/api/systems/2/download", "{}").await;
+    assert_eq!(relaunched.status, 200, "{}", relaunched.body);
+    let status: String = bench
+        .database
+        .open()
+        .query_row("SELECT status FROM os_images WHERE id=2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(status, "pending");
+}
+
+#[tokio::test]
 async fn le_catalogue_se_lit_et_se_choisit() {
     let bench = bench();
     let catalog = get(&bench, ROOT, "/admin/api/catalog").await;

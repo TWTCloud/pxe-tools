@@ -102,6 +102,8 @@ Droit pour toute la partie : deployments.write.
 - [ ] Dernière image de récupération par architecture : ni désactivable ni supprimable (`images.rs`)
 - [ ] Usages : modèles en plus des appareils (`images.rs`) — partiel
 - [ ] Relancer un téléchargement ; états « en attente » et « fichiers manquants » ; transferts (`images.rs`)
+- [ ] Téléchargement sans progression depuis cinq minutes : le dire et le relancer (`images.rs`,
+      images.write pour relancer) — codé, à rejouer
 - [ ] Préparation du système de service (`images.rs`) — partiel
 - [ ] Sélection multiple au catalogue (`images.rs`, images.write)
 - [ ] arm64, canaux, versions archivées (`images.rs`) — partiel

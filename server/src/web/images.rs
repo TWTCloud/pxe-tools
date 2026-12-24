@@ -1332,6 +1332,13 @@ pub(super) fn distro_icon(code: &str) -> String {
     }
 }
 
+pub(super) fn stall_message() -> String {
+    format!(
+        "Aucune progression depuis plus de {} minutes. Relancez le téléchargement ; s’il ne repart pas, redémarrez le service pxe-tools-worker sur le serveur.",
+        crate::images::STALL_MINUTES
+    )
+}
+
 pub(super) const RESCUE_IMAGE_HINT: &str = "Dernière image de découverte et de secours pour cette architecture. Conservez une image Debian de démarrage réseau active pour ces opérations.";
 
 fn image_header(
@@ -1471,11 +1478,7 @@ fn managed_images(
             }
         }
         if state == "stalled" {
-            write!(
-                html,
-                r#"<p class="image-error">Aucune progression depuis plus de {} minutes. Relancez le téléchargement ; s’il ne repart pas, redémarrez le service pxe-tools-worker sur le serveur.</p>"#,
-                crate::images::STALL_MINUTES
-            )?;
+            write!(html, r#"<p class="image-error">{}</p>"#, stall_message())?;
         }
         if state == "failed" {
             if let Some(error) = row
