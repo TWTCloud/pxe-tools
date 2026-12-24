@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    escape, overrides, page, plain, readiness, record_plan, redirect, save_domain, Device, Draft,
-    ErrorBox, Overrides, Refusal, Reply, CONSENT, HOSTNAME_RULE,
+    escape, overrides, page, plain, readiness, record_plan, redirect, save_domain, saved, Device,
+    Draft, ErrorBox, Overrides, Refusal, Reply, Saved, CONSENT, HOSTNAME_RULE,
 };
 use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
@@ -62,6 +62,15 @@ pub(super) fn form(
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
+    let saved = Saved::get(db, id)?;
+    let prefilled;
+    let draft = match &saved {
+        Some(saved) if draft.first_opening() => {
+            prefilled = saved.prefill(db, device, arch)?;
+            &prefilled
+        }
+        _ => draft,
+    };
     let mut blockers = readiness::device(db, id, device, None)?;
     let mut images = String::new();
     super::image_options(db, &mut images, arch)?;
@@ -69,7 +78,7 @@ pub(super) fn form(
     if images.is_empty() {
         blockers.push(readiness::debian_image(arch));
     }
-    let mut models = String::new();
+    let mut models = saved.as_ref().map(Saved::option).unwrap_or_default();
     super::debian_model_options(db, &mut models, MODELS)?;
     draft.select(&mut models, "preset");
     if models.is_empty() {
@@ -102,6 +111,9 @@ pub(super) fn form(
         draft.attributes("preset", "")
     )?;
     draft.problem(&mut html, "preset");
+    if saved.is_some() {
+        html.push_str(saved::HELP);
+    }
     html.push_str("</div>");
     super::image_recovery(&mut html, "debian")?;
     write!(
@@ -149,7 +161,12 @@ fn unreadable(data: &[u8]) -> Refusal {
         ("preset", "Choisissez un modèle Debian."),
     ] {
         let value = values.get(field).map(|value| value.trim()).unwrap_or_default();
-        if value.is_empty() || field != "hostname" && !value.parse::<i64>().is_ok_and(|id| id > 0) {
+        let lowest = match field {
+            "image" => Some(1),
+            "preset" => Some(saved::CHOICE),
+            _ => None,
+        };
+        if value.is_empty() || lowest.is_some_and(|lowest| !value.parse::<i64>().is_ok_and(|id| id >= lowest)) {
             return Refusal::invalid(field, message);
         }
     }
@@ -198,10 +215,28 @@ pub(super) fn submit(
     let Some((series, version)) = super::image_version(&tx, selection.image, arch)? else {
         return refuse(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image."));
     };
-    if !super::debian_model_matches(&tx, selection.preset, MODELS, &series, &version, arch, selection.replace_image == "yes")? {
+    let replace = selection.replace_image == "yes";
+    let saved = if selection.preset == saved::CHOICE {
+        let Some(saved) = Saved::get(&tx, id)? else {
+            return refuse(Refusal::conflict("preset", "La dernière configuration de cet appareil ne peut plus être reprise. Choisissez un modèle."));
+        };
+        Some(saved)
+    } else {
+        None
+    };
+    let matches = match &saved {
+        Some(saved) => super::image_matches(&tx, (saved.series(), ""), (&series, &version), arch, replace)?,
+        None => super::debian_model_matches(&tx, selection.preset, MODELS, &series, &version, arch, replace)?,
+    };
+    if !matches {
         return refuse(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible."));
     }
-    let Some(mut snapshot) = migrations::snapshot_for_preset(&tx, selection.preset)? else {
+    let preset = saved.as_ref().map_or(selection.preset, |saved| saved.preset);
+    let snapshot = match &saved {
+        Some(saved) => Some(saved.config.clone()),
+        None => migrations::snapshot_for_preset(&tx, preset)?,
+    };
+    let Some(mut snapshot) = snapshot else {
         return refuse(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle."));
     };
     if let Err(refusal) = selection.overrides.apply(&mut snapshot, device.domain.as_deref()) {
@@ -211,6 +246,9 @@ pub(super) fn submit(
         let Ok((plan, review)) = bind(&device, &snapshot) else {
             return refuse(Refusal::conflict("preset", "Les disques, leur capacité ou le firmware de l’appareil ne correspondent pas à la recette de ce modèle."));
         };
+        if saved.as_ref().is_some_and(|saved| !saved.same_disks(&plan)) {
+            return refuse(Refusal::conflict("preset", "Les disques de l’appareil ne sont plus ceux de la dernière configuration. Choisissez un modèle."));
+        }
         snapshot["partition_custom_json"] = json!(plan.to_string());
         review
     } else {
@@ -401,13 +439,13 @@ pub(super) fn submit(
             }
             let start_now = selection.start_now == "yes";
             let action = if wipe.is_empty() {
-                record_plan(&tx, id, username, Some(selection.preset), snapshot, None, start_now)?
+                record_plan(&tx, id, username, Some(preset), snapshot, None, start_now)?
             } else {
                 let action = super::record_reinstall(
                     &tx,
                     id,
                     username,
-                    selection.preset,
+                    preset,
                     snapshot,
                     &device.status,
                     &wipe,
@@ -435,7 +473,8 @@ fn selection(data: &[u8]) -> Option<Selection> {
             continue;
         }
         let value = match name.as_ref() {
-            "preset" | "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "preset" => json!(value.parse::<i64>().ok().filter(|id| *id >= saved::CHOICE)?),
             "hostname" | "review" | "confirm" | "erase" | "disk" | "replace_image" | "start_now"
             | "root_password" | "root_password_confirm" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),

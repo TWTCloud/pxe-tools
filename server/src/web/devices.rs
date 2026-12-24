@@ -14,6 +14,7 @@ mod inventory;
 mod overrides;
 pub(super) mod readiness;
 mod refusal;
+mod saved;
 #[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]
@@ -42,6 +43,7 @@ use super::{
 };
 use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
 use overrides::Overrides;
+use saved::Saved;
 pub(super) use refusal::{Draft, Refusal, DISK_CHANGED};
 use hyper::StatusCode;
 use rusqlite::{
@@ -593,6 +595,15 @@ fn install_form_with(
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
+    let saved = Saved::get(db, id)?.filter(Saved::guided);
+    let prefilled;
+    let draft = match &saved {
+        Some(saved) if draft.first_opening() => {
+            prefilled = saved.prefill(db, device, arch)?;
+            &prefilled
+        }
+        _ => draft,
+    };
     let mut blockers = install_blockers(db, id, device)?;
     let mut images = String::new();
     image_options(db, &mut images, arch)?;
@@ -600,7 +611,7 @@ fn install_form_with(
     if images.is_empty() {
         blockers.push(readiness::debian_image(arch));
     }
-    let mut models = String::new();
+    let mut models = saved.as_ref().map(Saved::option).unwrap_or_default();
     debian_model_options(db, &mut models, GUIDED)?;
     draft.select(&mut models, "preset");
     if models.is_empty() {
@@ -653,6 +664,9 @@ fn install_form_with(
         draft.attributes("preset", "")
     )?;
     draft.problem(&mut output, "preset");
+    if saved.is_some() {
+        output.push_str(saved::HELP);
+    }
     output.push_str(r#"<small><a href="/presets">Gérer les modèles</a></small></div>"#);
     image_recovery(&mut output, "debian")?;
     // The override of this installation may open root for a model that keeps it closed.
@@ -934,7 +948,8 @@ fn selection(form: &[u8]) -> Option<Selection> {
             continue;
         }
         let value = match key.as_ref() {
-            "image" | "preset" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "preset" => json!(value.parse::<i64>().ok().filter(|id| *id >= saved::CHOICE)?),
             "hostname" | "disk" | "confirm" | "replace_image" | "after_diagnostic" | "start_now" | "network_mode" | "static_ip" | "reserved_ip"
             | "static_cidr" | "static_dns" | "static_gateway" | "root_password" | "root_password_confirm" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
@@ -977,8 +992,12 @@ fn unreadable(form: &[u8]) -> Refusal {
         ("confirm", CONSENT),
     ] {
         let value = draft.get(field).map(|value| value.trim()).unwrap_or_default();
-        let number = matches!(field, "image" | "preset");
-        if value.is_empty() || number && !value.parse::<i64>().is_ok_and(|id| id > 0) {
+        let lowest = match field {
+            "image" => Some(1),
+            "preset" => Some(saved::CHOICE),
+            _ => None,
+        };
+        if value.is_empty() || lowest.is_some_and(|lowest| !value.parse::<i64>().is_ok_and(|id| id >= lowest)) {
             return Refusal::invalid(field, message);
         }
     }
@@ -1036,10 +1055,28 @@ fn plan_installation(
     let Some((series, version)) = image_version(tx, selection.image, arch)? else {
         return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
     };
-    if !debian_model_matches(tx, selection.preset, GUIDED, &series, &version, arch, selection.replace_image == "yes")? {
+    let replace = selection.replace_image == "yes";
+    let saved = if selection.preset == saved::CHOICE {
+        let Some(saved) = Saved::get(tx, id)?.filter(Saved::guided) else {
+            return Ok(Err(Refusal::conflict("preset", "La dernière configuration de cet appareil ne peut plus être reprise ici. Choisissez un modèle.")));
+        };
+        Some(saved)
+    } else {
+        None
+    };
+    let matches = match &saved {
+        Some(saved) => image_matches(tx, (saved.series(), ""), (&series, &version), arch, replace)?,
+        None => debian_model_matches(tx, selection.preset, GUIDED, &series, &version, arch, replace)?,
+    };
+    if !matches {
         return Ok(Err(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible.")));
     }
-    let Some(mut snapshot) = crate::migrations::snapshot_for_preset(tx, selection.preset)? else {
+    let preset = saved.as_ref().map_or(selection.preset, |saved| saved.preset);
+    let snapshot = match &saved {
+        Some(saved) => Some(saved.config.clone()),
+        None => crate::migrations::snapshot_for_preset(tx, preset)?,
+    };
+    let Some(mut snapshot) = snapshot else {
         return Ok(Err(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle.")));
     };
     // Overrides come first: the account and root rules below judge their result.
@@ -1101,11 +1138,14 @@ fn plan_installation(
     } else {
         None
     };
-    let advanced: Option<String> = tx.query_row(
-        "SELECT advanced_config_json FROM presets WHERE id=?1", [selection.preset], |row| row.get(0),
-    )?;
-    if let Some(raw) = advanced.filter(|raw| !matches!(raw.as_str(), "" | "{}" | "[]")) {
-        snapshot["advanced_config_json"] = json!(raw);
+    // A saved configuration keeps its own copy of the model's sections.
+    if saved.is_none() {
+        let advanced: Option<String> = tx.query_row(
+            "SELECT advanced_config_json FROM presets WHERE id=?1", [preset], |row| row.get(0),
+        )?;
+        if let Some(raw) = advanced.filter(|raw| !matches!(raw.as_str(), "" | "{}" | "[]")) {
+            snapshot["advanced_config_json"] = json!(raw);
+        }
     }
     snapshot["codename"] = json!(series);
     snapshot["version_full"] = json!(version);
@@ -1115,6 +1155,7 @@ fn plan_installation(
     if !selection.network_mode.is_empty() {
         // A single-interface override takes precedence over the saved plan.
         snapshot["network"] = Value::Null;
+        snapshot.as_object_mut().expect("installation object").remove("dhcp_reserved_ip");
         snapshot.as_object_mut().expect("installation object")
             .extend(network.as_object().expect("network object").clone());
     } else if snapshot["network_mode"] == "static" && !advanced::bind_network(tx, device, &mut snapshot["network"])? {
@@ -1150,7 +1191,7 @@ fn plan_installation(
         tx,
         id,
         username,
-        Some(selection.preset),
+        Some(preset),
         snapshot,
         diagnostic,
         selection.start_now == "yes",
@@ -1268,6 +1309,17 @@ fn debian_model_matches(
         [id], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()?;
     let Some((pinned_series, pinned_version)) = pins else { return Ok(false) };
+    image_matches(db, (&pinned_series, &pinned_version), (series, version), arch, replace)
+}
+
+// An image of the wanted series and version, or a replacement asked for when none is ready.
+fn image_matches(
+    db: &Connection,
+    (pinned_series, pinned_version): (&str, &str),
+    (series, version): (&str, &str),
+    arch: &str,
+    replace: bool,
+) -> Result<bool, ErrorBox> {
     if (pinned_series.is_empty() || pinned_series == series)
         && (pinned_version.is_empty() || pinned_version == version)
     {
