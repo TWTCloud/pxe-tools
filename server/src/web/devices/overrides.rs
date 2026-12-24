@@ -36,6 +36,49 @@ const ROOT_CHOICES: &[(&str, &str)] = &[
     ),
 ];
 
+const KEYS_HELP: &str = "Une URL HTTPS par ligne, suivie d’un libellé facultatif.";
+
+// Les choix d’un réglage fin, le premier laissant faire le modèle ; aucun pour une saisie libre.
+fn choices(control: Control) -> Vec<(&'static str, &'static str)> {
+    let own = match control {
+        Control::Choice(choices) => choices,
+        Control::Switch => &[("true", "Oui"), ("false", "Non")][..],
+        _ => return Vec::new(),
+    };
+    [("", "Utiliser le modèle")]
+        .into_iter()
+        .chain(own.iter().copied())
+        .collect()
+}
+
+// Les réglages fins tels que la nouvelle console les reçoit, vides au départ.
+pub(super) fn described() -> Vec<Value> {
+    GROUPS
+        .iter()
+        .map(|&(id, title, settings)| {
+            let fields: Vec<_> = settings
+                .iter()
+                .map(|&(key, label, control)| {
+                    let (kind, help) = match control {
+                        Control::Text("") | Control::List("") => ("text", String::new()),
+                        Control::Text(example) | Control::List(example) => {
+                            ("text", format!("Exemple : {example}"))
+                        }
+                        Control::RemoteKeys => ("lines", KEYS_HELP.to_owned()),
+                        Control::Switch | Control::Choice(_) => ("choice", String::new()),
+                    };
+                    let choices: Vec<_> = choices(control)
+                        .into_iter()
+                        .map(|(value, label)| json!({"value":value,"label":label}))
+                        .collect();
+                    json!({"key":format!("{PREFIX}{key}"),"label":label,"type":kind,"value":"","help":help,"choices":choices})
+                })
+                .collect();
+            json!({"id":id,"title":title,"fields":fields})
+        })
+        .collect()
+}
+
 fn fine_setting(key: &str) -> bool {
     GROUPS
         .iter()
@@ -399,16 +442,11 @@ fn fine_field(
                 r#"<textarea id="override-{name}" name="{name}" rows="3" maxlength="8192" spellcheck="false">"#
             )?;
             escape(html, current);
-            html.push_str("</textarea><small>Une URL HTTPS par ligne, suivie d’un libellé facultatif.</small>");
+            write!(html, "</textarea><small>{KEYS_HELP}</small>")?;
         }
         Control::Switch | Control::Choice(_) => {
             write!(html, r#"<select id="override-{name}" name="{name}">"#)?;
-            let choices = match control {
-                Control::Choice(choices) => choices,
-                _ => &[("true", "Oui"), ("false", "Non")][..],
-            };
-            select_option(html, current, "", "Utiliser le modèle")?;
-            for &(value, title) in choices {
+            for (value, title) in choices(control) {
                 select_option(html, current, value, title)?;
             }
             html.push_str("</select>");

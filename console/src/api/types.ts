@@ -611,8 +611,29 @@ export interface ChoixWindows {
   replaces: { id: string; name: string } | null;
 }
 
+/** La dernière configuration Debian de l’appareil. Elle se reprend avec `preset: "0"`. */
+export interface ConfigurationEnregistree {
+  /** Nom du modèle de départ, sous lequel l’installation reste classée. */
+  model: string;
+  series: string;
+  account: string;
+  root_login: boolean;
+  /** Nul quand aucune image de cette série n’est prête. */
+  image: string | null;
+  /** Nul quand le disque de la dernière fois n’est plus là. */
+  disk: string | null;
+}
+
 export interface OptionsInstallation {
-  debian: { images: ImageDebian[]; models: ModeleDebian[] };
+  debian: {
+    images: ImageDebian[];
+    models: ModeleDebian[];
+    saved: ConfigurationEnregistree | null;
+    /** Domaine enregistré sur l’appareil. */
+    domain: string | null;
+    /** Réglages fins propres à une installation, sous leur nom de champ `opt_…`. */
+    settings: GroupeReglages[];
+  };
   /** Nul sans démarrage UEFI. */
   linux: { images: ImageLinux[]; models: ModeleLinux[] } | null;
   /** Nul hors UEFI amd64 vu sur le réseau PXE. */
@@ -647,6 +668,17 @@ export interface InstallationDebian {
   ansible_mode?: ModeAnsible;
   ansible_role?: string;
   ansible_extra_vars?: string;
+  /** Vide : celui du modèle ou de la dernière configuration. Absent : celui de l’appareil reste. */
+  domain?: string;
+  admin_user_login?: string;
+  admin_user_fullname?: string;
+  admin_user_groups?: string;
+  admin_user_password?: string;
+  admin_user_password_confirm?: string;
+  admin_user_pubkeys?: string;
+  root_login_mode?: "disabled" | "enabled";
+  /** Un réglage fin, toujours en texte, y compris pour oui ou non. */
+  [reglage: `opt_${string}`]: string;
 }
 
 export interface InstallationLinux {
