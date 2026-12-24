@@ -730,8 +730,17 @@ pub(super) fn page_with_header(
 }
 
 pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
+    configurator(ConsoleSection::Presets, title, content)
+}
+
+// Le même éditeur, sur la fiche d’un appareil.
+pub(super) fn device_configurator(title: &str, content: &str) -> Reply {
+    configurator(ConsoleSection::Devices, title, content)
+}
+
+fn configurator(section: ConsoleSection, title: &str, content: &str) -> Reply {
     console(
-        ConsoleSection::Presets,
+        section,
         title,
         content,
         &DEBIAN_SCRIPT,

@@ -90,6 +90,55 @@ const MMC: &[(&str, &str)] = &[
     ("pre_eol_info", "Fin de vie (valeur brute)"),
 ];
 
+// La dernière installation demandée. Pendant un effacement, elle attend avec lui.
+pub(super) fn planned(db: &Connection, id: i64) -> rusqlite::Result<Value> {
+    let raw: Option<String> = db.query_row(
+        "SELECT COALESCE((SELECT json_extract(chain_install_config_json,'$.install_config') FROM wipes
+                WHERE machine_id=?1 AND wipe_status IN ('pending','running')
+                AND json_valid(chain_install_config_json) ORDER BY id DESC LIMIT 1),install_config_json)
+         FROM machines WHERE id=?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    Ok(raw
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default())
+}
+
+// Ce que l’installation prévue configure, sans aucun secret.
+pub(super) fn access(db: &Connection, id: i64) -> Result<String, ErrorBox> {
+    let config = planned(db, id)?;
+    let Some(login) = config["admin_user_login"].as_str().filter(|login| !login.is_empty()) else {
+        return Ok(String::new());
+    };
+    let mut html = String::from(
+        r#"<section class="panel" id="acces"><h2>Accès de la configuration prévue</h2><p>Ces accès viennent de la dernière installation demandée. Ils ne prouvent pas que le système en place les accepte.</p><dl>"#,
+    );
+    entry(&mut html, "Compte administrateur", login);
+    entry(
+        &mut html,
+        "Connexion root",
+        if config["root_login_mode"] == "disabled" { "Désactivée" } else { "Autorisée" },
+    );
+    html.push_str("</dl>");
+    let keys: Vec<_> = config["admin_user_pubkeys"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .collect();
+    if keys.is_empty() {
+        html.push_str("<p>Aucune clé SSH : connexion par mot de passe.</p>");
+    } else {
+        write!(html, "<details><summary>Clés SSH publiques ({})</summary><pre>", keys.len())?;
+        escape(&mut html, &keys.join("\n"));
+        html.push_str("</pre></details>");
+    }
+    html.push_str("</section>");
+    Ok(html)
+}
+
 pub(super) fn live(
     db: &Connection,
     id: i64,

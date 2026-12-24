@@ -64,8 +64,7 @@ pub(super) const GUIDED: &str = "distro='debian' AND variant='debian' AND networ
                  )
                )
            )
-         ELSE 0 END
-     AND (COALESCE(admin_user_pwhash,'')<>'' OR COALESCE(admin_user_pubkeys,'')<>'')";
+         ELSE 0 END";
 
 #[derive(Clone, Copy)]
 pub(super) enum Route {
@@ -1029,7 +1028,7 @@ pub(super) fn git_conflict(db: &Connection, id: i64) -> rusqlite::Result<Option<
     ).optional()
 }
 
-fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {
+pub(super) fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {
     if let Some(existing) = db
         .query_row(
             "SELECT id FROM init_jobs WHERE job_type=?1 AND status='pending' ORDER BY id LIMIT 1",

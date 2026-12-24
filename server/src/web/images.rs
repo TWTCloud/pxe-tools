@@ -1416,8 +1416,10 @@ fn managed_images(
             && row.get::<_, String>(9)? == "direct"
             && crate::images::is_last_rescue(db, id).unwrap_or(false);
         let assets_missing = status == "downloaded" && !deleting && !crate::images::downloaded_assets_ready(db, id)?;
+        let stalled = !deleting && crate::images::transfer_stalled(db, id)?;
         let (state, tone, status_label) = match (status.as_str(), enabled, deleting) {
             (_, _, true) => ("deleting", "running", "Suppression en cours"),
+            ("downloading", _, _) if stalled => ("stalled", "failed", "Transfert sans progression"),
             ("pending", true, _) => ("pending", "pending", "Téléchargement en attente"),
             ("downloading", _, _) => ("downloading", "downloading", "Téléchargement en cours"),
             ("downloaded", _, _) if assets_missing => ("failed", "failed", "Fichiers manquants"),
@@ -1442,7 +1444,7 @@ fn managed_images(
             library_columns(html, architecture(&arch), row.get(11)?);
         }
         html.push_str(r#"<div data-image-details>"#);
-        if state == "downloading" {
+        if matches!(state, "downloading" | "stalled") {
             let percent = row.get::<_, i64>(4)?.clamp(0, 100);
             write!(
                 html,
@@ -1461,12 +1463,19 @@ fn managed_images(
                 write!(html, r#"<p class="record-meta">{label}</p>"#)?;
             }
         }
-        if matches!(state, "pending" | "downloading") {
+        if matches!(state, "pending" | "downloading" | "stalled") {
             if let Some(updated) = row.get::<_, Option<String>>(12)?.filter(|s| !s.trim().is_empty()) {
                 html.push_str(r#"<p class="record-meta">Dernière mise à jour enregistrée (UTC) · "#);
                 escape(html, &updated);
                 html.push_str("</p>");
             }
+        }
+        if state == "stalled" {
+            write!(
+                html,
+                r#"<p class="image-error">Aucune progression depuis plus de {} minutes. Relancez le téléchargement ; s’il ne repart pas, redémarrez le service pxe-tools-worker sur le serveur.</p>"#,
+                crate::images::STALL_MINUTES
+            )?;
         }
         if state == "failed" {
             if let Some(error) = row
@@ -1479,10 +1488,16 @@ fn managed_images(
             }
         }
         html.push_str("</div>");
-        let busy = matches!(state, "pending" | "downloading" | "deleting");
+        let busy = matches!(state, "pending" | "downloading" | "stalled" | "deleting");
         html.push_str(r#"<div data-image-actions>"#);
         if show_usages {
             usage_link(html, id)?;
+        }
+        if can_edit && state == "stalled" {
+            write!(
+                html,
+                r#"<form method="post" action="{ROUTE}/{id}/download"><button class="button--quiet">Relancer le téléchargement</button></form>"#
+            )?;
         }
         if can_edit && !busy {
             let options = icon("M5 12h.01M12 12h.01M19 12h.01");
@@ -2198,6 +2213,31 @@ mod tests {
 
     const PROXMOX_PROFILE: &str =
         "192.0.2.1:8443:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    #[test]
+    fn a_silent_transfer_is_reported_and_only_it_can_be_relaunched() {
+        testing::debian_media();
+        let db = testing::database();
+        db.execute_batch(
+            "INSERT INTO users(username,password_hash,is_admin) VALUES('admin','unused',1);
+             INSERT INTO os_images(id,distro,version,version_full,arch,status,updated_at) VALUES
+               (1,'debian','13.1','13.1','amd64','downloading',datetime('now','-10 minutes')),
+               (2,'debian','12.1','12.1','amd64','downloading',datetime('now'));",
+        )
+        .unwrap();
+        let account = access::account(&db, "admin", false).unwrap().unwrap();
+
+        let cards = managed_images(&db, 1, &account, true).unwrap();
+
+        assert_eq!(cards.matches(r#"data-state="stalled""#).count(), 1);
+        assert!(cards.contains("Aucune progression depuis plus de 5 minutes"));
+        assert!(cards.contains(r#"action="/settings/images/1/download""#));
+        assert!(!cards.contains(r#"action="/settings/images/2/download""#));
+        for (id, relaunched) in [(1, true), (2, false)] {
+            let changed = crate::images::change(&db, id, crate::images::Change::Download).unwrap();
+            assert_eq!(matches!(changed, crate::images::Changed::Updated), relaunched, "{id}");
+        }
+    }
 
     fn store_proxmox_catalogue(db: &Connection, images: bool, unavailable: bool) {
         let releases = if images {
