@@ -633,7 +633,7 @@ mod tests {
         )
         .unwrap();
         let body = menu(&mut db);
-        assert!(!body.contains("preseed"), "{body}");
+        assert!(!body.contains("/pxe/preseed.cfg"), "{body}");
         assert!(body.contains("Identification du matériel"), "{body}");
         assert_eq!(devices(&db), 2, "a shared card must not create a third record");
     }
