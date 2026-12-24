@@ -7,7 +7,7 @@ use super::{
 use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
 use hyper::StatusCode;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -189,30 +189,51 @@ fn unreadable(data: &[u8]) -> Refusal {
     Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez votre saisie.")
 }
 
-pub(super) fn submit(
+// Ce que la vérification établit avant tout écrit, pour les pages comme pour la console.
+pub(super) struct Examined {
+    selection: Selection,
+    pub(super) hostname: String,
+    pub(super) series: String,
+    pub(super) version: String,
+    pub(super) architecture: &'static str,
+    preset: Option<i64>,
+    pub(super) snapshot: Value,
+    pub(super) targets: VerifiedDisks,
+    pub(super) wipe: Vec<Value>,
+    // Les disques qui perdent leurs données, nommés sur la confirmation.
+    pub(super) erased: Vec<String>,
+    pub(super) password_due: bool,
+    pub(super) source: Option<String>,
+    pub(super) fingerprint: String,
+}
+
+impl Examined {
+    // Une confirmation ne vaut que pour la vérification affichée.
+    pub(super) fn stale(&self) -> Option<Refusal> {
+        (self.selection.review != self.fingerprint).then(|| {
+            Refusal::conflict(
+                "",
+                "Le modèle, l’image ou l’inventaire a changé depuis la vérification. Vérifiez de nouveau l’installation.",
+            )
+        })
+    }
+}
+
+pub(super) fn is_manual(data: &[u8]) -> bool {
+    form_urlencoded::parse(data).any(|(name, value)| name == "manual" && value == "yes")
+}
+
+pub(super) fn examine(
     route: &Route,
-    path: &Path,
+    tx: &Transaction<'_>,
     id: i64,
+    device: &Device,
     data: &[u8],
-    username: &str,
     can_ansible: bool,
-) -> Result<Reply, ErrorBox> {
-    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(device) = Device::get(&tx, id)? else {
-        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
-    };
-    let manual = form_urlencoded::parse(data).any(|(name, value)| name == "manual" && value == "yes");
-    let refuse = |refusal| {
-        let draft = Draft::new(data, refusal);
-        if manual {
-            manual::form(&tx, id, &device, can_ansible, &draft)
-        } else {
-            form(&tx, id, &device, can_ansible, &draft)
-        }
-    };
+) -> Result<Result<Examined, Refusal>, ErrorBox> {
+    let manual = is_manual(data);
     let Some(selection) = selection(data) else {
-        return refuse(unreadable(data));
+        return Ok(Err(unreadable(data)));
     };
     // Chaque formulaire n’envoie que ses champs.
     let foreign = if manual {
@@ -223,11 +244,11 @@ pub(super) fn submit(
         !selection.layout.is_empty() || !selection.manual.is_empty()
     };
     if foreign || !manual && selection.preset.is_none() {
-        return refuse(unreadable(data));
+        return Ok(Err(unreadable(data)));
     }
     let hostname = selection.hostname.trim().to_ascii_lowercase();
     if !super::valid_hostname(&hostname) {
-        return refuse(Refusal::invalid("hostname", HOSTNAME_RULE));
+        return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
     if matches!(route, Route::Form) && selection.review.len() != 64
         || matches!(route, Route::Review)
@@ -239,66 +260,68 @@ pub(super) fn submit(
                 || !selection.root_password_confirm.is_empty()
                 || selection.overrides.has_password())
     {
-        return refuse(Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez de nouveau l’installation."));
+        return Ok(Err(Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez de nouveau l’installation.")));
     }
-    if !readiness::device(&tx, id, &device, None)?.is_empty() {
-        return refuse(Refusal::conflict("", ""));
+    if !readiness::device(tx, id, device, None)?.is_empty() {
+        return Ok(Err(Refusal::conflict("", "")));
     }
-    let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
-        return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
+    let arch = match device.arch.as_deref() {
+        Some("amd64") => "amd64",
+        Some("arm64") => "arm64",
+        _ => return Ok(Err(Refusal::conflict("", readiness::architecture(id).reason))),
     };
-    let Some((series, version)) = super::image_version(&tx, selection.image, arch)? else {
-        return refuse(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image."));
+    let Some((series, version)) = super::image_version(tx, selection.image, arch)? else {
+        return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
     };
     let replace = selection.replace_image == "yes";
     let saved = if selection.preset == Some(saved::CHOICE) {
-        let Some(saved) = Saved::get(&tx, id)? else {
-            return refuse(Refusal::conflict("preset", "La dernière configuration de cet appareil ne peut plus être reprise. Choisissez un modèle."));
+        let Some(saved) = Saved::get(tx, id)? else {
+            return Ok(Err(Refusal::conflict("preset", "La dernière configuration de cet appareil ne peut plus être reprise. Choisissez un modèle.")));
         };
         Some(saved)
     } else {
         None
     };
     let matches = match (&saved, selection.preset) {
-        (Some(saved), _) => super::image_matches(&tx, (saved.series(), ""), (&series, &version), arch, replace)?,
-        (None, Some(preset)) => super::debian_model_matches(&tx, preset, MODELS, &series, &version, arch, replace)?,
+        (Some(saved), _) => super::image_matches(tx, (saved.series(), ""), (&series, &version), arch, replace)?,
+        (None, Some(preset)) => super::debian_model_matches(tx, preset, MODELS, &series, &version, arch, replace)?,
         // Sans modèle, toute image Debian prête convient.
         (None, None) => true,
     };
     if !matches {
-        return refuse(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible."));
+        return Ok(Err(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible.")));
     }
     let preset = saved.as_ref().map(|saved| saved.preset).or(selection.preset);
     let snapshot = match (&saved, preset) {
         (Some(saved), _) => Some(saved.config.clone()),
-        (None, Some(preset)) => migrations::snapshot_for_preset(&tx, preset)?,
+        (None, Some(preset)) => migrations::snapshot_for_preset(tx, preset)?,
         (None, None) => Some(migrations::snapshot_without_preset()?),
     };
     let Some(mut snapshot) = snapshot else {
-        return refuse(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle."));
+        return Ok(Err(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle.")));
     };
     if let Err(refusal) = selection.overrides.apply(&mut snapshot, device.domain.as_deref()) {
-        return refuse(refusal);
+        return Ok(Err(refusal));
     }
     if manual {
-        if let Err(refusal) = selection.layout.apply(&device, &mut snapshot) {
-            return refuse(refusal);
+        if let Err(refusal) = selection.layout.apply(device, &mut snapshot) {
+            return Ok(Err(refusal));
         }
     }
     let review = if snapshot["partition_mode"] == "custom" {
-        if let Err(refusal) = selection.recipe.apply(&device, &mut snapshot) {
-            return refuse(refusal);
+        if let Err(refusal) = selection.recipe.apply(device, &mut snapshot) {
+            return Ok(Err(refusal));
         }
-        let Ok((plan, review)) = bind(&device, &snapshot) else {
-            return refuse(if manual {
+        let Ok((plan, review)) = bind(device, &snapshot) else {
+            return Ok(Err(if manual {
                 Refusal::conflict("partition_recipe", "Les disques, leur capacité ou le firmware de l’appareil ne permettent pas ce partitionnement.")
             } else {
                 Refusal::conflict("preset", "Les disques, leur capacité ou le firmware de l’appareil ne correspondent pas à la recette de ce modèle.")
-            });
+            }));
         };
         // Disks chosen here are an explicit decision, reviewed before anything is written.
         if selection.recipe.is_empty() && saved.as_ref().is_some_and(|saved| !saved.same_disks(&plan)) {
-            return refuse(Refusal::conflict("preset", "Les disques de l’appareil ne sont plus ceux de la dernière configuration. Choisissez un modèle."));
+            return Ok(Err(Refusal::conflict("preset", "Les disques de l’appareil ne sont plus ceux de la dernière configuration. Choisissez un modèle.")));
         }
         snapshot["partition_custom_json"] = json!(plan.to_string());
         review
@@ -307,7 +330,7 @@ pub(super) fn submit(
             .disks()
             .find(|(path, serial, _)| selection.disk == format!("{path}:{serial}"))
         else {
-            return refuse(Refusal::conflict("disk", "Ce modèle utilise le LVM guidé. Choisissez le disque cible dans la liste."));
+            return Ok(Err(Refusal::conflict("disk", "Ce modèle utilise le LVM guidé. Choisissez le disque cible dans la liste.")));
         };
         let capacity = pxe::array_values(&device.inventory["disks"])
             .find_map(|entry| {
@@ -321,33 +344,32 @@ pub(super) fn submit(
         snapshot["system_disk_identity"] = identity;
         vec![(disk, serial, capacity)]
     };
-    if !bind_network(&tx, &device, &mut snapshot["network"])? {
-        return refuse(Refusal::invalid("preset", "Le plan IPv4 de ce modèle ou la correspondance de ses interfaces réseau ne convient pas à cet appareil."));
+    if !bind_network(tx, device, &mut snapshot["network"])? {
+        return Ok(Err(Refusal::invalid("preset", "Le plan IPv4 de ce modèle ou la correspondance de ses interfaces réseau ne convient pas à cet appareil.")));
     }
     // Sans mot de passe enregistré ni clé SSH, le mot de passe n’arrive qu’avec la confirmation.
     let blank = |key: &str| snapshot[key].as_str().unwrap_or_default().trim().is_empty();
     let password_due = blank("admin_user_pwhash") && blank("admin_user_pubkeys");
     let named = preseed::technical_account(snapshot["admin_user_login"].as_str().unwrap_or_default());
     if preset.is_none() && !named {
-        return refuse(Refusal::invalid("admin_user_login", "Sans modèle, indiquez l’identifiant du compte à créer."));
+        return Ok(Err(Refusal::invalid("admin_user_login", "Sans modèle, indiquez l’identifiant du compte à créer.")));
     }
     let account = if password_due { named } else { super::valid_install_account(&snapshot) };
     if !account {
-        return refuse(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre."));
+        return Ok(Err(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre.")));
     }
-    if let Err(reason) = selection.ansible.apply(&tx, &mut snapshot, can_ansible) {
-        return refuse(Refusal::invalid("", reason.to_string()));
+    if let Err(reason) = selection.ansible.apply(tx, &mut snapshot, can_ansible) {
+        return Ok(Err(Refusal::invalid("", reason.to_string())));
     }
-    let Some(wipe) = wipe_targets(&device, &snapshot) else {
-        return refuse(Refusal::conflict("preset", "Les disques à effacer de ce modèle ou leurs identités ne correspondent pas à l’appareil."));
+    let Some(wipe) = wipe_targets(device, &snapshot) else {
+        return Ok(Err(Refusal::conflict("preset", "Les disques à effacer de ce modèle ou leurs identités ne correspondent pas à l’appareil.")));
     };
-    // Les disques qui perdent leurs données, nommés sur la confirmation.
     let erased: Vec<String> = wipe
         .iter()
         .filter_map(|target| target["name"].as_str())
         .map(|name| format!("/dev/{}", name.strip_prefix("/dev/").unwrap_or(name)))
         .collect();
-    let candidate = install::machine(&tx, &device.mac, false)?.ok_or("Missing device for plan")?;
+    let candidate = install::machine(tx, &device.mac, false)?.ok_or("Missing device for plan")?;
     // Root stays closed in the reviewed plan until the confirmation brings its password.
     if snapshot["root_login_mode"] != "disabled" {
         snapshot["root_password_hash"] = Value::Null;
@@ -356,12 +378,12 @@ pub(super) fn submit(
     snapshot["codename"] = json!(series);
     snapshot["version_full"] = json!(version);
     snapshot["review_boot_mode"] = device.inventory["inventory"]["boot_mode"].clone();
-    if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
-        return refuse(Refusal::invalid("", reason));
+    if let Err(reason) = preseed::validate_plan(tx, &candidate, &snapshot)? {
+        return Ok(Err(Refusal::invalid("", reason)));
     }
-    let source_digest = match super::approved_sources::selected(&tx, &snapshot) {
+    let source_digest = match super::approved_sources::selected(tx, &snapshot) {
         Ok(source) => source.as_deref().map(super::approved_sources::fingerprint),
-        Err(_) => return refuse(Refusal::conflict("", "Reçu des sources Ansible indisponible ou invalide.")),
+        Err(_) => return Ok(Err(Refusal::conflict("", "Reçu des sources Ansible indisponible ou invalide."))),
     };
     let mut review_plan = json!({
         "machine":id,"model":selection.preset,"image":selection.image,"snapshot":snapshot,
@@ -371,180 +393,246 @@ pub(super) fn submit(
         review_plan["ansible_source"] = json!(digest);
     }
     let fingerprint = super::review_fingerprint(review_plan)?;
-    let summary = |draft: &Draft| -> Result<Reply, ErrorBox> {
-        let mut html = String::new();
-        draft.notice(&mut html);
-        html.push_str(
-            r#"<section class="panel"><h2>Système à installer</h2><dl class="wizard-summary"><dt>Média</dt><dd>Debian "#,
-        );
-        escape(&mut html, &version);
+    Ok(Ok(Examined {
+        selection,
+        hostname,
+        series,
+        version,
+        architecture: arch,
+        preset,
+        snapshot,
+        targets: review,
+        wipe,
+        erased,
+        password_due,
+        source: source_digest,
+        fingerprint,
+    }))
+}
+
+fn summary(id: i64, device: &Device, examined: &Examined, draft: &Draft) -> Result<Reply, ErrorBox> {
+    let Examined {
+        selection,
+        hostname,
+        series,
+        version,
+        architecture: arch,
+        snapshot,
+        targets: review,
+        wipe,
+        erased,
+        source: source_digest,
+        fingerprint,
+        ..
+    } = examined;
+    let password_due = examined.password_due;
+    let manual = selection.manual == "yes";
+    let mut html = String::new();
+    draft.notice(&mut html);
+    html.push_str(
+        r#"<section class="panel"><h2>Système à installer</h2><dl class="wizard-summary"><dt>Média</dt><dd>Debian "#,
+    );
+    escape(&mut html, version);
+    html.push_str(" · ");
+    escape(&mut html, series);
+    write!(html, " · {arch}</dd><dt>Nom d’hôte</dt><dd>")?;
+    escape(&mut html, hostname);
+    html.push_str("</dd><dt>Compte installé</dt><dd>");
+    escape(
+        &mut html,
+        snapshot["admin_user_login"].as_str().unwrap_or_default(),
+    );
+    html.push_str("</dd></dl></section>");
+    selection.overrides.summary(&mut html)?;
+    html.push_str("<h2>Disques cibles</h2><p>Toutes les données de ces disques seront effacées au prochain démarrage PXE.</p><ul>");
+    for (disk, serial, capacity) in review {
+        html.push_str("<li>");
+        escape(&mut html, disk);
         html.push_str(" · ");
-        escape(&mut html, &series);
-        write!(html, " · {arch}</dd><dt>Nom d’hôte</dt><dd>")?;
-        escape(&mut html, &hostname);
-        html.push_str("</dd><dt>Compte installé</dt><dd>");
-        escape(
-            &mut html,
-            snapshot["admin_user_login"].as_str().unwrap_or_default(),
-        );
-        html.push_str("</dd></dl></section>");
-        selection.overrides.summary(&mut html)?;
-        html.push_str("<h2>Disques cibles</h2><p>Toutes les données de ces disques seront effacées au prochain démarrage PXE.</p><ul>");
-        for (disk, serial, capacity) in &review {
+        escape(&mut html, serial);
+        write!(html, " · {capacity} Mo</li>")?;
+    }
+    html.push_str("</ul>");
+    if snapshot["partition_mode"] == "custom" {
+        manual::review(&mut html, device, snapshot, erased)?;
+    }
+    network_review(&snapshot["network"], &mut html);
+    if let Some(role) = snapshot["ansible_role"]
+        .as_str()
+        .filter(|role| !role.is_empty())
+    {
+        html.push_str("<h2>Provisionnement Ansible</h2><p>Playbook · ");
+        escape(&mut html, role);
+        html.push_str("</p>");
+    }
+
+    if let Some(digest) = &source_digest {
+        write!(html, "<p>Sources Ansible approuvées · SHA-256 <code>{digest}</code></p>")?;
+    }
+
+    if !wipe.is_empty() {
+        html.push_str("<h2>Disques à effacer avant l’installation</h2><ul>");
+        for target in wipe {
             html.push_str("<li>");
-            escape(&mut html, disk);
+            escape(&mut html, target["name"].as_str().unwrap_or_default());
             html.push_str(" · ");
-            escape(&mut html, serial);
-            write!(html, " · {capacity} Mo</li>")?;
+            escape(
+                &mut html,
+                target["identity"]["value"].as_str().unwrap_or_default(),
+            );
+            html.push_str(if target["mode"] == "full" {
+                " · effacement complet</li>"
+            } else {
+                " · effacement partiel</li>"
+            });
         }
         html.push_str("</ul>");
-        if snapshot["partition_mode"] == "custom" {
-            manual::review(&mut html, &device, &snapshot, &erased)?;
-        }
-        network_review(&snapshot["network"], &mut html);
-        if let Some(role) = snapshot["ansible_role"]
-            .as_str()
-            .filter(|role| !role.is_empty())
-        {
-            html.push_str("<h2>Provisionnement Ansible</h2><p>Playbook · ");
-            escape(&mut html, role);
-            html.push_str("</p>");
-        }
-
-        if let Some(digest) = &source_digest {
-            write!(html, "<p>Sources Ansible approuvées · SHA-256 <code>{digest}</code></p>")?;
-        }
-
-        if !wipe.is_empty() {
-            html.push_str("<h2>Disques à effacer avant l’installation</h2><ul>");
-            for target in &wipe {
-                html.push_str("<li>");
-                escape(&mut html, target["name"].as_str().unwrap_or_default());
-                html.push_str(" · ");
-                escape(
-                    &mut html,
-                    target["identity"]["value"].as_str().unwrap_or_default(),
-                );
-                html.push_str(if target["mode"] == "full" {
-                    " · effacement complet</li>"
-                } else {
-                    " · effacement partiel</li>"
-                });
-            }
-            html.push_str("</ul>");
-        }
-        let preset = selection.preset.map(|preset| preset.to_string()).unwrap_or_default();
-        let image = selection.image;
-        write!(
-            html,
-            r#"<form class="form-stack" method="post" action="/admin/inventaire/{id}/install/advanced">
+    }
+    let preset = selection.preset.map(|preset| preset.to_string()).unwrap_or_default();
+    let image = selection.image;
+    write!(
+        html,
+        r#"<form class="form-stack" method="post" action="/admin/inventaire/{id}/install/advanced">
 <input type="hidden" name="preset" value="{preset}"><input type="hidden" name="image" value="{image}">
 <input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">"#
-        )?;
-        if snapshot["root_login_mode"] != "disabled" {
-            super::root_password_fields(&mut html, draft, true)?;
-        }
-        overrides::password_fields(&mut html, draft, password_due)?;
-        super::start_now_choice(&mut html, draft, "Démarrer maintenant : redémarrer l’appareil, ou le réveiller par le réseau");
-        if manual {
-            html.push_str(r#"<input type="hidden" name="manual" value="yes">"#);
-            selection.layout.hidden_fields(&mut html)?;
-            let mut names: Vec<_> = review.iter().map(|(disk, _, _)| disk.clone()).collect();
-            names.extend(erased.iter().cloned());
-            names.sort();
-            names.dedup();
-            let mut target = String::from("de ");
-            escape(&mut target, &names.join(", "));
-            super::erasure_consent(&mut html, &device, &target, draft);
-        } else {
-            super::erasure_consent(&mut html, &device, "des disques indiqués", draft);
-        }
-        if selection.replace_image == "yes" {
-            html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);
-        }
-        if !selection.disk.is_empty() {
-            html.push_str(r#"<input type="hidden" name="disk" value=""#);
-            escape(&mut html, &selection.disk);
-            html.push_str(r#"">"#);
-        }
-        selection.ansible.hidden_fields(&mut html)?;
-        selection.overrides.hidden_fields(&mut html)?;
-        selection.recipe.hidden_fields(&mut html);
-        if !wipe.is_empty() {
-            write!(
-                html,
-                r#"<div class="field"><label for="review-erase">Saisissez EFFACER pour confirmer le pré-effacement</label><input id="review-erase" name="erase" autocomplete="off" spellcheck="false"{} required>"#,
-                draft.attributes("erase", "")
-            )?;
-            draft.problem(&mut html, "erase");
-            html.push_str("</div>");
-        }
+    )?;
+    if snapshot["root_login_mode"] != "disabled" {
+        super::root_password_fields(&mut html, draft, true)?;
+    }
+    overrides::password_fields(&mut html, draft, password_due)?;
+    super::start_now_choice(&mut html, draft, "Démarrer maintenant : redémarrer l’appareil, ou le réveiller par le réseau");
+    if manual {
+        html.push_str(r#"<input type="hidden" name="manual" value="yes">"#);
+        selection.layout.hidden_fields(&mut html)?;
+        let mut names: Vec<_> = review.iter().map(|(disk, _, _)| disk.clone()).collect();
+        names.extend(erased.iter().cloned());
+        names.sort();
+        names.dedup();
+        let mut target = String::from("de ");
+        escape(&mut target, &names.join(", "));
+        super::erasure_consent(&mut html, device, &target, draft);
+    } else {
+        super::erasure_consent(&mut html, device, "des disques indiqués", draft);
+    }
+    if selection.replace_image == "yes" {
+        html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);
+    }
+    if !selection.disk.is_empty() {
+        html.push_str(r#"<input type="hidden" name="disk" value=""#);
+        escape(&mut html, &selection.disk);
+        html.push_str(r#"">"#);
+    }
+    selection.ansible.hidden_fields(&mut html)?;
+    selection.overrides.hidden_fields(&mut html)?;
+    selection.recipe.hidden_fields(&mut html);
+    if !wipe.is_empty() {
         write!(
             html,
-            r#"<div class="form-actions"><button class="button--danger">Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#
+            r#"<div class="field"><label for="review-erase">Saisissez EFFACER pour confirmer le pré-effacement</label><input id="review-erase" name="erase" autocomplete="off" spellcheck="false"{} required>"#,
+            draft.attributes("erase", "")
         )?;
-        let mut reply = page(
-            ConsoleSection::Devices,
-            "Vérifier la partition Debian",
-            &html,
-        );
-        *reply.status_mut() = draft.status();
-        Ok(reply)
+        draft.problem(&mut html, "erase");
+        html.push_str("</div>");
+    }
+    write!(
+        html,
+        r#"<div class="form-actions"><button class="button--danger">Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>"#
+    )?;
+    let mut reply = page(
+        ConsoleSection::Devices,
+        "Vérifier la partition Debian",
+        &html,
+    );
+    *reply.status_mut() = draft.status();
+    Ok(reply)
+}
+
+// Le consentement et les mots de passe, puis l’écriture : rien n’est gardé sans `commit`.
+pub(super) fn record(
+    tx: &Transaction<'_>,
+    id: i64,
+    device: &Device,
+    username: &str,
+    examined: &Examined,
+) -> Result<Result<i64, Refusal>, ErrorBox> {
+    let Examined { selection, preset, wipe, .. } = examined;
+    let preset = *preset;
+    if selection.confirm != "yes" {
+        return Ok(Err(Refusal::invalid("confirm", CONSENT)));
+    }
+    if !wipe.is_empty() && selection.erase != "EFFACER" {
+        return Ok(Err(Refusal::invalid(
+            "erase",
+            "Saisissez EFFACER en majuscules pour confirmer le pré-effacement des disques affichés.",
+        )));
+    }
+    if examined.password_due && !selection.overrides.has_password() {
+        return Ok(Err(Refusal::invalid(
+            "admin_user_password",
+            "Sans clé SSH, saisissez le mot de passe du compte.",
+        )));
+    }
+    let mut snapshot = examined.snapshot.clone();
+    match super::root_password_hash(&snapshot, &selection.root_password, &selection.root_password_confirm)? {
+        Ok(Some(hash)) => snapshot["root_password_hash"] = json!(hash),
+        Ok(None) => {}
+        Err(refusal) => return Ok(Err(refusal)),
+    }
+    if let Err(refusal) = selection.overrides.set_password(&mut snapshot)? {
+        return Ok(Err(refusal));
+    }
+    let start_now = selection.start_now == "yes";
+    let action = if wipe.is_empty() {
+        record_plan(tx, id, username, preset, snapshot, None, start_now)?
+    } else {
+        let action = super::record_reinstall(tx, id, username, preset, snapshot, &device.status, wipe)?;
+        if start_now {
+            super::request_start(tx, id, action)?;
+        }
+        action
+    };
+    save_domain(tx, id, &selection.overrides)?;
+    Ok(Ok(action))
+}
+
+pub(super) fn submit(
+    route: &Route,
+    path: &Path,
+    id: i64,
+    data: &[u8],
+    username: &str,
+    can_ansible: bool,
+) -> Result<Reply, ErrorBox> {
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(device) = Device::get(&tx, id)? else {
+        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+    };
+    let refuse = |refusal| {
+        let draft = Draft::new(data, refusal);
+        if is_manual(data) {
+            manual::form(&tx, id, &device, can_ansible, &draft)
+        } else {
+            form(&tx, id, &device, can_ansible, &draft)
+        }
+    };
+    let examined = match examine(route, &tx, id, &device, data, can_ansible)? {
+        Ok(examined) => examined,
+        Err(refusal) => return refuse(refusal),
     };
     match route {
-        Route::Review => summary(&Draft::default()),
+        Route::Review => summary(id, &device, &examined, &Draft::default()),
         Route::Form => {
-            if selection.review != fingerprint {
-                return refuse(Refusal::conflict(
-                    "",
-                    "Le modèle, l’image ou l’inventaire a changé depuis la vérification. Vérifiez de nouveau l’installation.",
-                ));
+            if let Some(refusal) = examined.stale() {
+                return refuse(refusal);
             }
-            if selection.confirm != "yes" {
-                return summary(&Draft::new(data, Refusal::invalid("confirm", CONSENT)));
-            }
-            if !wipe.is_empty() && selection.erase != "EFFACER" {
-                return summary(&Draft::new(data, Refusal::invalid(
-                    "erase",
-                    "Saisissez EFFACER en majuscules pour confirmer le pré-effacement des disques affichés.",
-                )));
-            }
-            if password_due && !selection.overrides.has_password() {
-                return summary(&Draft::new(data, Refusal::invalid(
-                    "admin_user_password",
-                    "Sans clé SSH, saisissez le mot de passe du compte.",
-                )));
-            }
-            let mut snapshot = snapshot.clone();
-            match super::root_password_hash(&snapshot, &selection.root_password, &selection.root_password_confirm)? {
-                Ok(Some(hash)) => snapshot["root_password_hash"] = json!(hash),
-                Ok(None) => {}
-                Err(refusal) => return summary(&Draft::new(data, refusal)),
-            }
-            if let Err(refusal) = selection.overrides.set_password(&mut snapshot)? {
-                return summary(&Draft::new(data, refusal));
-            }
-            let start_now = selection.start_now == "yes";
-            let action = if wipe.is_empty() {
-                record_plan(&tx, id, username, preset, snapshot, None, start_now)?
-            } else {
-                let action = super::record_reinstall(
-                    &tx,
-                    id,
-                    username,
-                    preset,
-                    snapshot,
-                    &device.status,
-                    &wipe,
-                )?;
-                if start_now {
-                    super::request_start(&tx, id, action)?;
+            match record(&tx, id, &device, username, &examined)? {
+                Ok(action) => {
+                    tx.commit()?;
+                    Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
                 }
-                action
-            };
-            save_domain(&tx, id, &selection.overrides)?;
-            tx.commit()?;
-            Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
+                Err(refusal) => summary(id, &device, &examined, &Draft::new(data, refusal)),
+            }
         }
     }
 }
@@ -835,27 +923,36 @@ fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Ipv4Addr)> {
     Some((address, prefix, gateway))
 }
 
+pub(super) fn network_lines(plan: &Value) -> Vec<String> {
+    pxe::array_values(&plan["interfaces"])
+        .map(|interface| {
+            let mut line = interface["match"]["mac"]
+                .as_str()
+                .unwrap_or("Interface PXE")
+                .to_owned();
+            line.push_str(" · ");
+            match interface["mode"].as_str() {
+                Some("static") => {
+                    if let Some((address, prefix, gateway)) = static_network(&interface["static"]) {
+                        let _ = write!(line, "{address}/{prefix} · Passerelle {gateway}");
+                    }
+                }
+                Some("disabled") => line.push_str("Désactivée"),
+                _ => line.push_str("DHCP"),
+            }
+            if let Some(vlan) = interface["vlan"]["id"].as_u64() {
+                let _ = write!(line, " · VLAN {vlan}");
+            }
+            line
+        })
+        .collect()
+}
+
 pub(super) fn network_review(plan: &Value, html: &mut String) {
     html.push_str("<h2>Réseau de l’appareil</h2><ul>");
-    for interface in pxe::array_values(&plan["interfaces"]) {
+    for line in network_lines(plan) {
         html.push_str("<li>");
-        let nic = interface["match"]["mac"]
-            .as_str()
-            .unwrap_or("Interface PXE");
-        escape(html, nic);
-        html.push_str(" · ");
-        match interface["mode"].as_str() {
-            Some("static") => {
-                if let Some((address, prefix, gateway)) = static_network(&interface["static"]) {
-                    escape(html, &format!("{address}/{prefix} · Passerelle {gateway}"));
-                }
-            }
-            Some("disabled") => html.push_str("Désactivée"),
-            _ => html.push_str("DHCP"),
-        }
-        if let Some(vlan) = interface["vlan"]["id"].as_u64() {
-            let _ = write!(html, " · VLAN {vlan}");
-        }
+        escape(html, &line);
         html.push_str("</li>");
     }
     html.push_str("</ul>");

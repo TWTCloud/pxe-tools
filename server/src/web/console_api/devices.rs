@@ -18,7 +18,7 @@ use crate::{
             command_status::{self, Kind, Phase},
             diagnostics, disk_history,
             readiness::Blocker,
-            valid_hostname, wipe, Device,
+            scheduling, valid_hostname, wipe, Device,
         },
         fleet,
         jobs::json_reply,
@@ -545,6 +545,7 @@ fn actions(
         "cancel_disktest": action(Disks, untested),
         "wipe": action(Wipe, wipe::refusal(db, id, device)?.or(no_disk.then_some(wipe::NO_DISK))),
         "remove_reservation": action(Deploy, devices::reservation_refusal(db, id)?.or(unreserved)),
+        "save_model": action(PresetsEdit, scheduling::model_refusal(db, id)?),
         "correct_status": action(DevicesEdit, None),
         "delete": action(DevicesDelete, None),
     }))

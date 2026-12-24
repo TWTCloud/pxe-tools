@@ -6,11 +6,12 @@ use super::{escape, inventory, page, plain, redirect, Device, Draft, ErrorBox, R
 use crate::web::{preset_ansible::Choices, presets, ui::ConsoleSection};
 use crate::{connect, migrations, preset_import};
 use hyper::StatusCode;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, fmt::Write, path::Path};
 
 const TITLE: &str = "Enregistrer comme modèle";
+pub(super) const NOTHING: &str = "Aucune installation Debian de cet appareil à enregistrer.";
 const NAME: &str = "name";
 const KEYS: &str = "admin_user_pubkeys";
 
@@ -25,19 +26,52 @@ pub(super) fn reusable(config: &Value) -> bool {
         && filled("admin_user_login")
 }
 
+// Ce que le modèle reprendra de la dernière installation.
+pub(super) struct Proposal {
+    pub(super) series: String,
+    pub(super) layout: String,
+    pub(super) account: String,
+    pub(super) network: String,
+    pub(super) playbook: Option<String>,
+    // L’installation en avait un, qui n’est plus dans le profil validé.
+    pub(super) playbook_dropped: bool,
+    pub(super) settings: bool,
+    pub(super) keys: String,
+}
+
+// `None` : aucune installation Debian à enregistrer.
+pub(super) fn proposal(db: &Connection, id: i64) -> Result<Option<Proposal>, ErrorBox> {
+    let config = inventory::planned(db, id)?;
+    if !reusable(&config) {
+        return Ok(None);
+    }
+    let text = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
+    let (role, _) = ansible(db, id, &config)?;
+    let playbook_dropped = role.is_empty() && !text("ansible_role").trim().is_empty();
+    Ok(Some(Proposal {
+        series: text("codename"),
+        layout: layout(&config),
+        account: text("admin_user_login"),
+        network: network(&config).label(),
+        playbook: Some(role).filter(|role| !role.is_empty()),
+        playbook_dropped,
+        settings: !sections(&config).is_empty(),
+        keys: text(KEYS),
+    }))
+}
+
 pub(super) fn form(
     db: &Connection,
     id: i64,
     device: &Device,
     draft: &Draft,
 ) -> Result<Reply, ErrorBox> {
-    let config = inventory::planned(db, id)?;
-    if !reusable(&config) {
+    let Some(proposal) = proposal(db, id)? else {
         return Ok(plain(
             StatusCode::CONFLICT,
             "Aucune installation Debian de cet appareil à enregistrer\n",
         ));
-    }
+    };
     let mut html = String::new();
     draft.unsaved_notice(&mut html);
     write!(
@@ -47,18 +81,16 @@ pub(super) fn form(
     )?;
     escape(&mut html, if device.hostname.is_empty() { &device.mac } else { &device.hostname });
     html.push_str(". Il ne contient aucun mot de passe, et ni les effacements ni les numéros de série des disques.</p><dl>");
-    entry(&mut html, "Système", &format!("Debian · {}", config["codename"].as_str().unwrap_or_default()))?;
-    entry(&mut html, "Partitionnement", &layout(&config))?;
-    entry(&mut html, "Compte", config["admin_user_login"].as_str().unwrap_or_default())?;
-    let (network, sections) = (network(&config), sections(&config));
-    entry(&mut html, "Réseau", &network.label())?;
-    let (role, _) = ansible(db, id, &config)?;
-    if !role.is_empty() {
-        entry(&mut html, "Playbook", &role)?;
-    } else if config["ansible_role"].as_str().is_some_and(|role| !role.trim().is_empty()) {
+    entry(&mut html, "Système", &format!("Debian · {}", proposal.series))?;
+    entry(&mut html, "Partitionnement", &proposal.layout)?;
+    entry(&mut html, "Compte", &proposal.account)?;
+    entry(&mut html, "Réseau", &proposal.network)?;
+    if let Some(role) = &proposal.playbook {
+        entry(&mut html, "Playbook", role)?;
+    } else if proposal.playbook_dropped {
         entry(&mut html, "Playbook", "non repris : il n’est plus dans le profil validé")?;
     }
-    if !sections.is_empty() {
+    if proposal.settings {
         entry(&mut html, "Réglages Debian", "ceux qui s’écartent des valeurs par défaut")?;
     }
     html.push_str("</dl>");
@@ -75,7 +107,7 @@ pub(super) fn form(
 <div class="field"><label for="model-{KEYS}">Clés SSH publiques (facultatif)</label><textarea id="model-{KEYS}" name="{KEYS}" rows="3" spellcheck="false"{}>"#,
         draft.attributes(KEYS, "model-keys-help")
     )?;
-    escape(&mut html, draft.value(KEYS, config[KEYS].as_str().unwrap_or_default()));
+    escape(&mut html, draft.value(KEYS, &proposal.keys));
     html.push_str(r#"</textarea><small id="model-keys-help">Une clé par ligne. Sans clé, le mot de passe du compte est demandé à chaque installation, et le modèle n’est pas proposé en réinstallation groupée.</small>"#);
     draft.problem(&mut html, KEYS);
     write!(
@@ -113,24 +145,39 @@ pub(super) fn save(path: &Path, id: i64, data: &[u8]) -> Result<Reply, ErrorBox>
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
     };
-    let refuse = |refusal| form(&tx, id, &device, &Draft::new(data, refusal));
-    let config = inventory::planned(&tx, id)?;
-    if !reusable(&config) {
-        return form(&tx, id, &device, &Draft::default());
+    match record(&tx, id, field(NAME), field(KEYS))? {
+        Ok(model_id) => {
+            tx.commit()?;
+            Ok(redirect(StatusCode::SEE_OTHER, format!("/presets/{model_id}")))
+        }
+        Err(refusal) => form(&tx, id, &device, &Draft::new(data, refusal)),
     }
-    let name = field(NAME).trim();
+}
+
+// Rien n’est gardé sans `commit`.
+pub(super) fn record(
+    tx: &Transaction<'_>,
+    id: i64,
+    name: &str,
+    keys: &str,
+) -> Result<Result<i64, Refusal>, ErrorBox> {
+    let config = inventory::planned(tx, id)?;
+    if !reusable(&config) {
+        return Ok(Err(Refusal::conflict("", NOTHING)));
+    }
+    let name = name.trim();
     if !presets::valid_profile_name(name) {
-        return refuse(Refusal::invalid(NAME, "Indiquez un nom de modèle de 100 caractères au plus."));
+        return Ok(Err(Refusal::invalid(NAME, "Indiquez un nom de modèle de 100 caractères au plus.")));
     }
     // Seules des clés publiques passent : une clé privée collée ici serait un secret.
-    let keys = field(KEYS)
+    let keys = keys
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
     if !presets::valid_model_field(KEYS, &keys) {
-        return refuse(Refusal::invalid(KEYS, "Indiquez une clé SSH publique par ligne."));
+        return Ok(Err(Refusal::invalid(KEYS, "Indiquez une clé SSH publique par ligne.")));
     }
     let taken: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM presets WHERE name=?1)",
@@ -138,25 +185,24 @@ pub(super) fn save(path: &Path, id: i64, data: &[u8]) -> Result<Reply, ErrorBox>
         |row| row.get(0),
     )?;
     if taken {
-        return refuse(Refusal::conflict(NAME, "Ce nom de modèle est déjà utilisé. Choisissez un autre nom."));
+        return Ok(Err(Refusal::conflict(NAME, "Ce nom de modèle est déjà utilisé. Choisissez un autre nom.")));
     }
-    let (role, vars) = ansible(&tx, id, &config)?;
+    let (role, vars) = ansible(tx, id, &config)?;
     let roles = [role.clone()];
     let model = model(id, &config, name, &keys, &role, &vars);
-    let model_id = match preset_import::ingest(&tx, &model, Some(&roles)) {
+    let model_id = match preset_import::ingest(tx, &model, Some(&roles)) {
         Ok((model_id, _, _)) => model_id,
         // Les disques ou les cartes relevés depuis l’installation ont changé.
-        Err(reason) => return refuse(Refusal::conflict("", reason.to_string())),
+        Err(reason) => return Ok(Err(Refusal::conflict("", reason.to_string()))),
     };
-    if presets::repository_configured(&tx)? {
+    if presets::repository_configured(tx)? {
         presets::enqueue(
-            &tx,
+            tx,
             &format!("preset:push_github:{model_id}"),
             "Synchronisation du modèle demandée",
         )?;
     }
-    tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/presets/{model_id}")))
+    Ok(Ok(model_id))
 }
 
 // Liste blanche : ni mot de passe, ni empreinte, ni identité de disque n’y entre.

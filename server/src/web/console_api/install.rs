@@ -31,6 +31,11 @@ pub(in crate::web) enum Route {
     Options(i64),
     Assignment(i64),
     Debian(i64, Option<Vec<u8>>),
+    /// La vérification puis la confirmation d’un partitionnement manuel.
+    Review(i64, Option<Vec<u8>>),
+    Partition(i64, Option<Vec<u8>>),
+    Model(i64),
+    SaveModel(i64, Option<NewModel>),
     Linux(i64, Option<Vec<u8>>),
     Windows(i64, Option<Vec<u8>>),
     Unassign(i64, Option<Nothing>),
@@ -38,6 +43,14 @@ pub(in crate::web) enum Route {
     BulkModels,
     Preflight(Option<Selection>),
     BulkInstall(Option<Selection>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct NewModel {
+    name: String,
+    #[serde(default)]
+    admin_user_pubkeys: String,
 }
 
 /// La sélection de l’installation groupée.
@@ -120,12 +133,18 @@ impl Route {
                 let fields = form(body);
                 let route = match system {
                     "debian" => Self::Debian(id, fields),
+                    "partition" => Self::Partition(id, fields),
                     "linux" => Self::Linux(id, fields),
                     "windows" => Self::Windows(id, fields),
                     _ => return Err(not_found()),
                 };
                 (Method::POST, route)
             }
+            ["devices", id, "partition-review"] => {
+                (Method::POST, Self::Review(device(id)?, form(body)))
+            }
+            ["devices", id, "model"] if readable => (Method::GET, Self::Model(device(id)?)),
+            ["devices", id, "model"] => (Method::POST, Self::SaveModel(device(id)?, read(body))),
             ["devices", id, "windows-assignment"] if readable => {
                 (Method::GET, Self::Assignment(device(id)?))
             }
@@ -148,7 +167,10 @@ impl Route {
     }
 
     pub(in crate::web) fn permission(&self) -> Permission {
-        Permission::Deploy
+        match self {
+            Self::Model(_) | Self::SaveModel(..) => Permission::PresetsEdit,
+            _ => Permission::Deploy,
+        }
     }
 
     pub(in crate::web) fn serve(
@@ -185,6 +207,26 @@ impl Route {
             Self::Debian(id, Some(form)) => {
                 let outcome = scheduling::debian(path, *id, form, username, can_ansible)?;
                 programmed(db, *id, outcome)
+            }
+            Self::Review(id, Some(form)) => {
+                match scheduling::partition_review(path, *id, form, can_ansible)? {
+                    Ok(review) => json_reply(StatusCode::OK, review),
+                    Err(refusal) => Ok(refused(&scheduling::explain(db, *id, refusal)?)),
+                }
+            }
+            Self::Partition(id, Some(form)) => {
+                let outcome = scheduling::partition(path, *id, form, username, can_ansible)?;
+                programmed(db, *id, outcome)
+            }
+            Self::Model(id) => match scheduling::model_proposal(db, *id)? {
+                Ok(proposal) => json_reply(StatusCode::OK, proposal),
+                Err(refusal) => Ok(refused(&refusal)),
+            },
+            Self::SaveModel(id, Some(model)) => {
+                match scheduling::save_model(path, *id, &model.name, &model.admin_user_pubkeys)? {
+                    Ok(preset) => json_reply(StatusCode::CREATED, json!({"id": preset.to_string()})),
+                    Err(refusal) => Ok(refused(&refusal)),
+                }
             }
             Self::Linux(id, Some(form)) if exists(*id)? => {
                 let outcome = linux::schedule(
