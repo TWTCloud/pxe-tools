@@ -239,6 +239,7 @@ const FULL_REPORT: &str = r#"{
         "pci_device_id": "0x1533", "speed_mbps": 1000, "link": "up", "mtu": 1500
     }],
     "gpus": [{"slot": "0000:03:00.0", "vendor": "Atelier Démo", "model": "Affichage intégré"}],
+    "boot_probe": {"available": true, "candidates": [{"device": "/dev/mmcblk0p1", "kind": "linux-os"}]},
     "display_probe": {"connectors": [{
         "connector": "HDMI-A-1", "status": "connected", "first_mode": "1920x1080",
         "modes_count": 4, "edid_bytes": 128
@@ -276,6 +277,8 @@ fn scheduled_device(bench: &Bench) {
     let config = json!({
         "distro": "trixie", "codename": "trixie", "version_full": "13.7.0", "hostname": "atelier-04",
         "_pending_action_id": 21, "ansible_role": "base",
+        "admin_user_login": "demo", "root_login_mode": "disabled",
+        "admin_user_pubkeys": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif demo@atelier.invalid",
     });
     let db = bench.database.open();
     db.execute_batch(

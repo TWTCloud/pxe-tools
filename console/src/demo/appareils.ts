@@ -162,6 +162,7 @@ const systeme = (family: Famille, version: string, installed_at: string | null) 
 const debian = (installe: string | null) => systeme("debian", "13.8", installe);
 
 const ACTION = { allowed: true, reason: null };
+const ACCES = { account: "admin", root_login: false, ssh_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif admin@atelier.invalid"] };
 
 interface Exemple {
   n: number;
@@ -200,6 +201,8 @@ function fiche({ n, nom, etat, ip, vu, ajoute, releve: r, operation, plus }: Exe
     planned_system: null,
     preset: null,
     inventory: r && vu ? releve(r, adresse, vu) : null,
+    access: plus?.preset && plus.preset !== MODELES.poste ? ACCES : null,
+    boot_hint: etat === "installe" ? "Repéré au dernier inventaire : /dev/nvme0n1p2 (système Linux)." : null,
     pending_request: null,
     actions: {
       install: ACTION, cancel_install: ACTION, reboot: ACTION, shutdown: ACTION, rediscover: ACTION, rescue: ACTION, rescue_exit: ACTION,
