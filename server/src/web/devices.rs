@@ -13,6 +13,7 @@ pub(super) mod disk_history;
 mod inventory;
 mod manual;
 mod model;
+mod network;
 mod overrides;
 pub(super) mod readiness;
 mod recipe;

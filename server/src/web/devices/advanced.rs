@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    escape, manual, overrides, page, plain, readiness, recipe, record_plan, redirect, save_domain,
-    saved, Device, Draft, ErrorBox, Overrides, Refusal, Reply, Saved, CONSENT, HOSTNAME_RULE,
+    escape, manual, network, overrides, page, plain, readiness, recipe, record_plan, redirect,
+    save_domain, saved, Device, Draft, ErrorBox, Overrides, Refusal, Reply, Saved, CONSENT,
+    HOSTNAME_RULE,
 };
 use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
@@ -57,6 +58,8 @@ struct Selection {
     recipe: recipe::Choices,
     #[serde(skip)]
     layout: manual::Layout,
+    #[serde(skip)]
+    cards: network::Cards,
 }
 
 pub(super) fn form(
@@ -147,6 +150,7 @@ pub(super) fn form(
     draft.problem(&mut html, "disk");
     html.push_str(r#"<small id="review-disk-help">Sélectionnez un disque pour un modèle en LVM guidé. Une recette RAID ou LVM désigne ses propres disques, proposés ci-dessous.</small></div>"#);
     recipe::fields(db, &mut html, device, draft, MODELS, saved.as_ref())?;
+    network::fields(db, &mut html, device, draft, "Celui du modèle ou de la dernière configuration")?;
     overrides::fields(&mut html, draft, false, false)?;
     if can_ansible {
         preset_ansible::deployment(db, &mut html, |field| draft.value(field, ""))?;
@@ -321,9 +325,24 @@ pub(super) fn submit(
         snapshot["system_disk_identity"] = identity;
         vec![(disk, serial, capacity)]
     };
-    if !bind_network(&tx, &device, &mut snapshot["network"])? {
-        return refuse(Refusal::invalid("preset", "Le plan IPv4 de ce modèle ou la correspondance de ses interfaces réseau ne convient pas à cet appareil."));
+    if let Err(refusal) = selection.cards.apply(&device, &mut snapshot) {
+        return refuse(refusal);
     }
+    // Le réglage DHCP d’une seule carte, repris de la dernière configuration, n’a pas de plan à lier.
+    let single_dhcp = snapshot["network"].is_null() && snapshot["network_mode"] == "dhcp";
+    if !single_dhcp && !bind_network(&tx, &device, &mut snapshot["network"])? {
+        return refuse(if selection.cards.per_card() {
+            Refusal::invalid("network_scope", "L’adresse fixe de la carte de démarrage doit appartenir au réseau PXE, avec une autre adresse que le serveur, et chaque adresse fixe doit être différente.")
+        } else {
+            Refusal::invalid("preset", "Le plan IPv4 de ce modèle ou la correspondance de ses interfaces réseau ne convient pas à cet appareil.")
+        });
+    }
+    let releases = selection.cards.releases_reservation(&snapshot)
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dhcp_reservations WHERE machine_id=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?;
     // Sans mot de passe enregistré ni clé SSH, le mot de passe n’arrive qu’avec la confirmation.
     let blank = |key: &str| snapshot[key].as_str().unwrap_or_default().trim().is_empty();
     let password_due = blank("admin_user_pwhash") && blank("admin_user_pubkeys");
@@ -370,6 +389,9 @@ pub(super) fn submit(
     if let Some(digest) = &source_digest {
         review_plan["ansible_source"] = json!(digest);
     }
+    if releases {
+        review_plan["releases_reservation"] = json!(true);
+    }
     let fingerprint = super::review_fingerprint(review_plan)?;
     let summary = |draft: &Draft| -> Result<Reply, ErrorBox> {
         let mut html = String::new();
@@ -402,6 +424,12 @@ pub(super) fn submit(
             manual::review(&mut html, &device, &snapshot, &erased)?;
         }
         network_review(&snapshot["network"], &mut html);
+        if selection.cards.per_card() {
+            html.push_str("<p>Les cartes qui n’y figurent pas ne sont pas configurées.</p>");
+        }
+        if releases {
+            html.push_str("<p>La réservation DHCP de cet appareil sera supprimée : la carte de démarrage reçoit une adresse fixe.</p>");
+        }
         if let Some(role) = snapshot["ansible_role"]
             .as_str()
             .filter(|role| !role.is_empty())
@@ -470,6 +498,7 @@ pub(super) fn submit(
         selection.ansible.hidden_fields(&mut html)?;
         selection.overrides.hidden_fields(&mut html)?;
         selection.recipe.hidden_fields(&mut html);
+        selection.cards.hidden_fields(&mut html)?;
         if !wipe.is_empty() {
             write!(
                 html,
@@ -543,6 +572,9 @@ pub(super) fn submit(
                 action
             };
             save_domain(&tx, id, &selection.overrides)?;
+            if releases {
+                tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
+            }
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
         }
@@ -554,7 +586,14 @@ fn selection(data: &[u8]) -> Option<Selection> {
     let mut overrides = Overrides::default();
     let mut recipe = recipe::Choices::default();
     let mut layout = manual::Layout::default();
+    let mut cards = network::Cards::default();
     for (name, value) in form_urlencoded::parse(data) {
+        if network::Cards::accepts(&name) {
+            if !cards.insert(name.into_owned(), value.into_owned()) {
+                return None;
+            }
+            continue;
+        }
         if manual::Layout::accepts(&name) {
             if !layout.insert(name.into_owned(), value.into_owned()) {
                 return None;
@@ -590,6 +629,7 @@ fn selection(data: &[u8]) -> Option<Selection> {
     selection.overrides = overrides;
     selection.recipe = recipe;
     selection.layout = layout;
+    selection.cards = cards;
     Some(selection)
 }
 
@@ -817,7 +857,7 @@ pub(super) fn bind_network(
     Ok(true)
 }
 
-fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Ipv4Addr)> {
+pub(super) fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Ipv4Addr)> {
     let address = settings["ip"].as_str()?.parse().ok()?;
     let prefix = migrations::integer(&settings["cidr"])
         .and_then(|value| u8::try_from(value).ok())
@@ -837,24 +877,49 @@ fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Ipv4Addr)> {
 
 pub(super) fn network_review(plan: &Value, html: &mut String) {
     html.push_str("<h2>Réseau de l’appareil</h2><ul>");
-    for interface in pxe::array_values(&plan["interfaces"]) {
+    let interfaces: Vec<_> = pxe::array_values(&plan["interfaces"]).collect();
+    if interfaces.is_empty() {
+        html.push_str("<li>Interface PXE · DHCP</li>");
+    }
+    let primary = plan["primary"].as_u64();
+    for (index, interface) in interfaces.iter().enumerate() {
         html.push_str("<li>");
         let nic = interface["match"]["mac"]
             .as_str()
             .unwrap_or("Interface PXE");
         escape(html, nic);
-        html.push_str(" · ");
-        match interface["mode"].as_str() {
-            Some("static") => {
-                if let Some((address, prefix, gateway)) = static_network(&interface["static"]) {
-                    escape(html, &format!("{address}/{prefix} · Passerelle {gateway}"));
+        let bond = &interface["bond"];
+        // Un membre d’agrégat n’a pas d’adresse à lui.
+        if bond["role"] != "slave" {
+            html.push_str(" · ");
+            match interface["mode"].as_str() {
+                Some("static") => {
+                    let settings = &interface["static"];
+                    if let Some((address, prefix, gateway)) = static_network(settings) {
+                        let dns = migrations::dns_list(&settings["dns"]).join(" ");
+                        escape(html, &format!("{address}/{prefix} · Passerelle {gateway} · DNS {dns}"));
+                    }
                 }
+                Some("disabled") => html.push_str("Désactivée"),
+                _ => html.push_str("DHCP"),
             }
-            Some("disabled") => html.push_str("Désactivée"),
-            _ => html.push_str("DHCP"),
         }
         if let Some(vlan) = interface["vlan"]["id"].as_u64() {
             let _ = write!(html, " · VLAN {vlan}");
+        }
+        if let Some(group) = bond["name"].as_str() {
+            html.push_str(" · agrégat ");
+            escape(html, group);
+            if bond["role"] == "slave" {
+                html.push_str(" (membre)");
+            } else {
+                html.push_str(" (maître, ");
+                escape(html, bond["mode"].as_str().unwrap_or("active-backup"));
+                html.push(')');
+            }
+        }
+        if interfaces.len() > 1 && primary == Some(index as u64) {
+            html.push_str(" · principale");
         }
         html.push_str("</li>");
     }
