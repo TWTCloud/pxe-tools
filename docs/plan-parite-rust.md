@@ -13,7 +13,7 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 | Nom d'hôte du modèle | Perdu | `hostname_pattern` est enregistré mais jamais appliqué ; le nom aléatoire n'a plus de champ | `web/presets/debian_fields.rs` |
 | Configuration de l'appareil | Perdu | « Restaurer la configuration enregistrée » et « Nouvelle configuration » | `web/devices.rs` |
 | Recettes multi-disques | Perdu | Le choix des disques de l'appareil : les chemins du modèle doivent correspondre exactement | `web/devices/advanced.rs` |
-| Déploiement Debian | Partiel | Par installation, seuls disque, nom, réseau simple et playbook sont modifiables | `web/devices.rs`, `web/devices/advanced.rs` |
+| Déploiement Debian | Partiel | Par installation, le réseau reste à une interface : plusieurs cartes, VLAN et agrégats se règlent dans le modèle | `web/devices.rs`, `web/devices/advanced.rs` |
 | Éditeur de stockage | Partiel | Capacités des disques, capacité utile RAID, espace libre par VG, « Créer un plan LVM » | `web/ui/debian-configurator.js` |
 | Fiche d'inventaire | Partiel | Bloc « Accès de la configuration prévue » ; indices de démarrage local (`boot_probe` collecté, jamais affiché) | `web/devices/inventory.rs`, `discovery.rs` |
 | Images locales | Partiel | Un transfert bloqué n'est pas signalé et ne peut pas être relancé | `web/images.rs` |
@@ -24,7 +24,7 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 
 - [x] 1. Programmation d'une installation : « démarrer maintenant » coché par défaut (guidé et avancé), nom d'hôte prérempli depuis le modèle.
 - [x] 2. Mot de passe root : saisie à l'installation, haché, jamais réaffiché ; guidé et avancé alignés.
-- [ ] 3. Surcharges par installation : domaine, compte administrateur, clés SSH, réglages fins.
+- [x] 3. Surcharges par installation : domaine, compte administrateur, clés SSH, connexion root, réglages fins Debian (guidé et avancé) ; un champ vide garde la valeur du modèle.
 - [ ] 4. Reprendre la dernière configuration de l'appareil.
 - [ ] 5. Disques cibles par appareil pour les recettes RAID et LVM.
 - [ ] 6. Éditeur de stockage : capacités, espace libre, plan LVM automatique.

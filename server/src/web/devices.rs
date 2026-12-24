@@ -11,6 +11,7 @@ pub(super) mod diagnostics;
 pub(super) mod command_status;
 pub(super) mod disk_history;
 mod inventory;
+mod overrides;
 pub(super) mod readiness;
 mod refusal;
 #[cfg(test)]
@@ -40,6 +41,7 @@ use super::{
     ErrorBox, Reply,
 };
 use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
+use overrides::Overrides;
 pub(super) use refusal::{Draft, Refusal, DISK_CHANGED};
 use hyper::StatusCode;
 use rusqlite::{
@@ -196,10 +198,11 @@ impl DeviceRoute {
     pub(super) fn form_limit(&self, method: &hyper::Method) -> Option<usize> {
         match (&self.section, method) {
             (Section::Diagnostics(diagnostics::Route::Start), &hyper::Method::POST) => Some(24 * 1024),
+            // SSH keys, key addresses and playbook variables, once URL encoded.
             (
                 Section::Install | Section::Advanced(_),
                 &hyper::Method::POST,
-            ) => Some(28 * 1024),
+            ) => Some(96 * 1024),
             (
                 Section::Status
                 | Section::Command(_)
@@ -618,9 +621,11 @@ fn install_form_with(
     escape(&mut output, draft.value("hostname", &device.hostname));
     output.push_str(r#"">"#);
     draft.problem(&mut output, "hostname");
+    output.push_str(r#"<small id="install-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small></div>"#);
+    overrides::domain_field(&mut output, draft, device.domain.as_deref().unwrap_or_default())?;
     write!(
         output,
-        r#"<small id="install-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small></div>
+        r#"
 <div class="field"><label for="install-disk">Disque cible</label><select id="install-disk" name="disk" data-erase-disk{} required><option value="">Sélectionner</option>"#,
         draft.attributes("disk", "install-disk-help")
     )?;
@@ -650,9 +655,13 @@ fn install_form_with(
     draft.problem(&mut output, "preset");
     output.push_str(r#"<small><a href="/presets">Gérer les modèles</a></small></div>"#);
     image_recovery(&mut output, "debian")?;
-    if models.contains(r#" data-root="yes""#) {
-        root_password_fields(&mut output, draft)?;
-    }
+    // The override of this installation may open root for a model that keeps it closed.
+    let root = match draft.value("root_login_mode", "") {
+        "enabled" => true,
+        "disabled" => false,
+        _ => models.contains(r#" data-root="yes""#),
+    };
+    root_password_fields(&mut output, draft, root)?;
     let reservations = dhcp_server::configured(db)?.is_some();
     let mut modes = String::from(r#"<option value="">Utiliser le modèle</option><option value="dhcp">DHCP automatique</option><option value="static">IPv4 fixe dans Debian</option>"#);
     if reservations {
@@ -699,6 +708,7 @@ fn install_form_with(
         output.push_str("</p>");
     }
     output.push_str("</details>");
+    overrides::fields(&mut output, draft, true)?;
     if can_ansible {
         preset_ansible::deployment(db, &mut output, |field| draft.value(field, ""))?;
     }
@@ -736,8 +746,9 @@ fn start_now_choice(html: &mut String, draft: &Draft, label: &str) {
 }
 
 // Neither field ever carries a value: a refused password is typed again.
-fn root_password_fields(html: &mut String, draft: &Draft) -> std::fmt::Result {
-    html.push_str(r#"<fieldset class="form-stack" data-root-password><legend>Compte root</legend>"#);
+fn root_password_fields(html: &mut String, draft: &Draft, open: bool) -> std::fmt::Result {
+    let closed = if open { "" } else { " hidden disabled" };
+    write!(html, r#"<fieldset class="form-stack" data-root-password{closed}><legend>Compte root</legend>"#)?;
     for (name, label, help) in [
         ("root_password", "Mot de passe root", "root-password-help"),
         ("root_password_confirm", "Confirmer le mot de passe root", ""),
@@ -749,12 +760,28 @@ fn root_password_fields(html: &mut String, draft: &Draft) -> std::fmt::Result {
         )?;
         draft.problem(html, name);
         if !help.is_empty() {
-            write!(html, r#"<small id="{help}">Demandé quand le modèle autorise root : 12 à 128 caractères. Il ne sera plus affiché.</small>"#)?;
+            write!(html, r#"<small id="{help}">Demandé quand l’installation autorise root : 12 à 128 caractères. Il ne sera plus affiché.</small>"#)?;
         }
         html.push_str("</div>");
     }
     html.push_str("</fieldset>");
     Ok(())
+}
+
+// A password typed for this installation: 12 to 128 characters, confirmed, hashed.
+fn typed_password_hash(
+    password: &str,
+    confirmation: &str,
+    [field, confirm_field]: [&'static str; 2],
+    rule: &'static str,
+) -> Result<Result<String, Refusal>, ErrorBox> {
+    if !(12..=128).contains(&password.len()) || password.chars().any(char::is_control) {
+        return Ok(Err(Refusal::invalid(field, rule)));
+    }
+    if password != confirmation {
+        return Ok(Err(Refusal::invalid(confirm_field, "Les deux mots de passe sont différents.")));
+    }
+    Ok(Ok(preseed::hash_installation_password(password)?))
 }
 
 // Root opens only with the password typed for this installation, never with one the device already had.
@@ -766,13 +793,13 @@ fn root_password_hash(
     if snapshot["root_login_mode"] == "disabled" {
         return Ok(Ok(None));
     }
-    if !(12..=128).contains(&password.len()) || password.chars().any(char::is_control) {
-        return Ok(Err(Refusal::invalid("root_password", "Ce modèle autorise root : saisissez un mot de passe root de 12 à 128 caractères.")));
-    }
-    if password != confirmation {
-        return Ok(Err(Refusal::invalid("root_password_confirm", "Les deux mots de passe sont différents.")));
-    }
-    Ok(Ok(Some(preseed::hash_installation_password(password)?)))
+    Ok(typed_password_hash(
+        password,
+        confirmation,
+        ["root_password", "root_password_confirm"],
+        "Cette installation autorise root : saisissez un mot de passe root de 12 à 128 caractères.",
+    )?
+    .map(Some))
 }
 
 // Installing always replaces the partition table, so the consent states the loss, not the method.
@@ -819,6 +846,8 @@ struct Selection {
     root_password_confirm: String,
     #[serde(flatten)]
     ansible: preset_ansible::Override,
+    #[serde(skip)]
+    overrides: Overrides,
 }
 
 impl Selection {
@@ -896,7 +925,14 @@ fn static_pxe_address(
 
 fn selection(form: &[u8]) -> Option<Selection> {
     let mut fields = serde_json::Map::new();
+    let mut overrides = Overrides::default();
     for (key, value) in form_urlencoded::parse(form) {
+        if Overrides::accepts(&key) {
+            if !overrides.insert(key.into_owned(), value.into_owned()) {
+                return None;
+            }
+            continue;
+        }
         let value = match key.as_ref() {
             "image" | "preset" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
             "hostname" | "disk" | "confirm" | "replace_image" | "after_diagnostic" | "start_now" | "network_mode" | "static_ip" | "reserved_ip"
@@ -908,7 +944,9 @@ fn selection(form: &[u8]) -> Option<Selection> {
             return None;
         }
     }
-    serde_json::from_value(Value::Object(fields)).ok()
+    let mut selection: Selection = serde_json::from_value(Value::Object(fields)).ok()?;
+    selection.overrides = overrides;
+    Some(selection)
 }
 
 fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool) -> Result<Reply, ErrorBox> {
@@ -1004,6 +1042,13 @@ fn plan_installation(
     let Some(mut snapshot) = crate::migrations::snapshot_for_preset(tx, selection.preset)? else {
         return Ok(Err(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle.")));
     };
+    // Overrides come first: the account and root rules below judge their result.
+    if let Err(refusal) = selection.overrides.apply(&mut snapshot, device.domain.as_deref()) {
+        return Ok(Err(refusal));
+    }
+    if let Err(refusal) = selection.overrides.set_password(&mut snapshot)? {
+        return Ok(Err(refusal));
+    }
     if !valid_install_account(&snapshot) {
         return Ok(Err(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre.")));
     }
@@ -1065,9 +1110,6 @@ fn plan_installation(
     snapshot["codename"] = json!(series);
     snapshot["version_full"] = json!(version);
     snapshot["hostname"] = json!(hostname);
-    if let Some(domain) = device.domain.as_ref() {
-        snapshot["domain"] = json!(domain);
-    }
     snapshot["system_disk_path"] = json!(disk);
     snapshot["system_disk_identity"] = proof;
     if !selection.network_mode.is_empty() {
@@ -1104,7 +1146,7 @@ fn plan_installation(
     } else if selection.network_mode == "dhcp" || snapshot["network_mode"] == "static" {
         tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
     }
-    record_plan(
+    let action = record_plan(
         tx,
         id,
         username,
@@ -1112,8 +1154,20 @@ fn plan_installation(
         snapshot,
         diagnostic,
         selection.start_now == "yes",
-    )
-    .map(Ok)
+    )?;
+    save_domain(tx, id, &selection.overrides)?;
+    Ok(Ok(action))
+}
+
+// After the plan, which keeps the previous domain for a cancellation.
+fn save_domain(tx: &Transaction<'_>, id: i64, overrides: &Overrides) -> rusqlite::Result<()> {
+    if let Some(domain) = overrides.domain() {
+        tx.execute(
+            "UPDATE machines SET domain=NULLIF(?2,'') WHERE id=?1",
+            params![id, domain],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn reservation_refusal(
