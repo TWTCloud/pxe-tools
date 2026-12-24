@@ -6,6 +6,7 @@ pub(super) mod devices;
 pub(super) mod home;
 pub(super) mod install;
 pub(super) mod server_jobs;
+pub(super) mod systems;
 
 use super::{
     access::Account,
@@ -105,6 +106,13 @@ async fn find(
     }
     if let Some(action) = server_jobs::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiJobs(action));
+    }
+    if let Some(action) = systems::Route::find(route, method, data.as_ref())? {
+        // La préparation Proxmox grave dans le média l’adresse et le certificat de ce serveur.
+        let profile = site.pxe_ip.map(|address| {
+            format!("{address}:{}:{}", site.console_port.access(0).0, site.tls.pin())
+        });
+        return Ok(Action::ApiSystems(action, profile));
     }
     Ok(Action::ApiDevices(devices::Route::find(route, method, data)?))
 }

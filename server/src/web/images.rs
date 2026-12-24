@@ -468,7 +468,7 @@ fn queue_media(
     enqueue_media(path, request)
 }
 
-fn windows_source_error(mode: WindowsSource, request: &media::Import) -> Option<&'static str> {
+pub(super) fn windows_source_error(mode: WindowsSource, request: &media::Import) -> Option<&'static str> {
     const LINK: &str = "Le lien est invalide. Copiez le lien direct d’une ISO Windows x64 ou le lien ISO de l’Evaluation Center.";
     const SERVER_FILE: &str = "Saisissez le nom exact du fichier situé dans le dossier d’import du serveur.";
     let microsoft = mode == WindowsSource::Microsoft;
@@ -557,7 +557,7 @@ fn proxmox_request(image: &proxmox::Image, configuration: &str) -> media::Import
     }
 }
 
-fn queue_catalog_proxmox(
+pub(super) fn queue_catalog_proxmox(
     tx: &Transaction<'_>,
     choices: BTreeSet<String>,
     configuration: Option<&str>,
@@ -796,7 +796,7 @@ fn image_blocked(reason: BlockReason, model_links: bool, plain_response: bool) -
     Ok(reply)
 }
 
-fn request_catalog_image(db: &Connection, id: i64) -> Result<Result<bool, BlockReason>, ErrorBox> {
+pub(super) fn request_catalog_image(db: &Connection, id: i64) -> Result<Result<bool, BlockReason>, ErrorBox> {
     let Some(image) = queue_image(db, id, true)? else { return Ok(Ok(false)) };
     let status: String = db.query_row("SELECT status FROM os_images WHERE id=?1", [image], |row| row.get(0))?;
     if status == "downloaded" && !crate::images::downloaded_assets_ready(db, image)? {
@@ -995,7 +995,7 @@ fn queue_form(
     Ok(None)
 }
 
-fn auto_refresh(db: &Connection, fields: form_urlencoded::Parse<'_>) -> rusqlite::Result<bool> {
+pub(super) fn auto_refresh(db: &Connection, fields: form_urlencoded::Parse<'_>) -> rusqlite::Result<bool> {
     let mut enabled = false;
     let mut interval = None;
     for (name, value) in fields {
@@ -1332,7 +1332,7 @@ pub(super) fn distro_icon(code: &str) -> String {
     }
 }
 
-const RESCUE_IMAGE_HINT: &str = "Dernière image de découverte et de secours pour cette architecture. Conservez une image Debian de démarrage réseau active pour ces opérations.";
+pub(super) const RESCUE_IMAGE_HINT: &str = "Dernière image de découverte et de secours pour cette architecture. Conservez une image Debian de démarrage réseau active pour ces opérations.";
 
 fn image_header(
     html: &mut String,
@@ -1872,37 +1872,7 @@ fn catalog(
         r#"</div><button type="button" class="catalog-tab-arrow" data-tab-scroll="1" aria-label="Afficher les onglets suivants" hidden>{}</button></div>"#,
         icon("M9 18l6-6-6-6")
     )?;
-    let mut query = db.prepare(&format!(
-        "WITH entries AS (
-            SELECT c.id,c.version_full,c.arch,c.major,c.extract_method,c.codename,c.channel,c.iso_url,
-                i.id AS managed,
-                CASE WHEN EXISTS(SELECT 1 FROM init_jobs j WHERE j.job_type='image:delete:' || i.id
-                    AND j.status IN ('pending','running')) THEN 'deleting'
-                    WHEN i.status='pending' AND i.enabled=0 THEN 'failed' ELSE i.status END AS state
-            FROM catalog_entries c LEFT JOIN os_images i ON i.id=(
-                SELECT matched.id FROM os_images matched WHERE matched.distro=c.distro AND matched.arch=c.arch
-                    AND COALESCE(NULLIF(matched.version_full,''),matched.version)=c.version_full
-                ORDER BY matched.id DESC LIMIT 1
-            )
-            WHERE c.distro=?1 AND {SELECTABLE_CATALOG_IMAGE}
-         ), versions AS (
-         SELECT version_full,
-                MAX(CASE WHEN arch='amd64' THEN id END),
-                MAX(CASE WHEN arch='amd64' THEN managed END),
-                MAX(CASE WHEN arch='arm64' THEN id END),
-                MAX(CASE WHEN arch='arm64' THEN managed END),
-                (?1='debian' AND MIN(extract_method='iso_extract' AND COALESCE(channel,'') NOT IN ('testing','unstable')))
-                    OR (?1='ubuntu' AND MIN(COALESCE(iso_url,'') LIKE 'https://old-releases.ubuntu.com/%')) AS archived,
-                COALESCE(MAX(major),0) AS major, COALESCE(MAX(codename),''),
-                COALESCE(MAX(channel),''), substr(version_full,instr(version_full,'.')+1) AS tail,
-                MAX(CASE WHEN arch='amd64' THEN state END), MAX(CASE WHEN arch='arm64' THEN state END)
-         FROM entries GROUP BY version_full
-         )
-         SELECT * FROM versions
-         ORDER BY major DESC, CAST(tail AS INTEGER) DESC,
-                  CASE WHEN instr(tail,'.')>0 THEN CAST(substr(tail,instr(tail,'.')+1) AS INTEGER) ELSE 0 END DESC,
-                  version_full DESC LIMIT ?2",
-    ))?;
+    let mut query = db.prepare(&catalog_query())?;
     let mut available = false;
     for (code, title) in tabs {
         let title = match code {
@@ -1982,6 +1952,53 @@ fn catalog(
     }
     html.push_str("</section>");
     Ok(html)
+}
+
+/// Les versions proposées pour une distribution ou Proxmox VE, pour la nouvelle console.
+pub(super) fn catalog_series(
+    db: &Connection,
+    code: &str,
+    configuration: Option<&str>,
+) -> Result<Vec<CatalogSeries>, ErrorBox> {
+    if code == "proxmox" {
+        let images = proxmox::snapshot(db)?.images;
+        return proxmox_catalog_series(db, &iso_storage::http_root(), configuration, &images);
+    }
+    distribution_catalog_series(db, &mut db.prepare(&catalog_query())?, code)
+}
+
+fn catalog_query() -> String {
+    format!(
+        "WITH entries AS (
+            SELECT c.id,c.version_full,c.arch,c.major,c.extract_method,c.codename,c.channel,c.iso_url,
+                i.id AS managed,
+                CASE WHEN EXISTS(SELECT 1 FROM init_jobs j WHERE j.job_type='image:delete:' || i.id
+                    AND j.status IN ('pending','running')) THEN 'deleting'
+                    WHEN i.status='pending' AND i.enabled=0 THEN 'failed' ELSE i.status END AS state
+            FROM catalog_entries c LEFT JOIN os_images i ON i.id=(
+                SELECT matched.id FROM os_images matched WHERE matched.distro=c.distro AND matched.arch=c.arch
+                    AND COALESCE(NULLIF(matched.version_full,''),matched.version)=c.version_full
+                ORDER BY matched.id DESC LIMIT 1
+            )
+            WHERE c.distro=?1 AND {SELECTABLE_CATALOG_IMAGE}
+         ), versions AS (
+         SELECT version_full,
+                MAX(CASE WHEN arch='amd64' THEN id END),
+                MAX(CASE WHEN arch='amd64' THEN managed END),
+                MAX(CASE WHEN arch='arm64' THEN id END),
+                MAX(CASE WHEN arch='arm64' THEN managed END),
+                (?1='debian' AND MIN(extract_method='iso_extract' AND COALESCE(channel,'') NOT IN ('testing','unstable')))
+                    OR (?1='ubuntu' AND MIN(COALESCE(iso_url,'') LIKE 'https://old-releases.ubuntu.com/%')) AS archived,
+                COALESCE(MAX(major),0) AS major, COALESCE(MAX(codename),''),
+                COALESCE(MAX(channel),''), substr(version_full,instr(version_full,'.')+1) AS tail,
+                MAX(CASE WHEN arch='amd64' THEN state END), MAX(CASE WHEN arch='arm64' THEN state END)
+         FROM entries GROUP BY version_full
+         )
+         SELECT * FROM versions
+         ORDER BY major DESC, CAST(tail AS INTEGER) DESC,
+                  CASE WHEN instr(tail,'.')>0 THEN CAST(substr(tail,instr(tail,'.')+1) AS INTEGER) ELSE 0 END DESC,
+                  version_full DESC LIMIT ?2",
+    )
 }
 
 pub(super) fn catalog_channel(channel: &str) -> Option<(&'static str, &'static str)> {

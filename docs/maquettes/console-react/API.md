@@ -94,8 +94,11 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `POST catalog/selection`, `catalog/refresh`, `PUT catalog/auto` | | images.write | `queue_image`, `refresh_catalog`, `auto_refresh` | A5 |
 | `POST media`, `media/rhel`, `media/windows-evaluation` | import par nom de fichier, lien ou jeton → 202 | images.write | `media`, `rhel::queue` | A5 |
 | `POST /api/media/upload` (existe) | binaire, `application/octet-stream` imposé | images.write | tel quel | A5 |
-| `GET jobs?ids=` | état, progression, message, octets quand connus | jobs.read, ou images.write pour les médias | `web/jobs.rs` | A5 |
 | `GET`/`PUT storage`, `GET`/`POST storage/folders` | dossier d'import | administrateur | `browse_storage`, `create_storage` | A5 |
+
+Fait en A5 : `GET systems` porte aussi les préparations de médias et le système de service (pas de
+`GET jobs?ids=`), et `GET catalog` les distributions et Proxmox VE. Restent dans la console actuelle : le jeton
+Red Hat, l’évaluation de Windows Server et le dossier d’import (`storage`).
 
 ### Modèles d'installation
 

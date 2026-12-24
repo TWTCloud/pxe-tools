@@ -13,6 +13,9 @@ import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
 import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
+import {
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, supprimerDemo, telechargerDemo, usagesDemo,
+} from "./systemes.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -168,6 +171,18 @@ export const source: Source = {
   },
   telechargerReleve: () => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info"),
   systemes: async () => (etat.parc === "vide" ? SYSTEMES.slice(0, 1) : SYSTEMES),
+  bibliotheque: async () => bibliothequeDemo(etat.parc === "vide"),
+  usagesSysteme: async (id) => usagesDemo(id),
+  activerSysteme: async (id, enabled) => activerDemo(id, enabled),
+  telechargerSysteme: async (id) => telechargerDemo(id),
+  supprimerSysteme: async (id) => supprimerDemo(id),
+  preparerService: async () => {},
+  catalogue: async () => catalogueDemo(),
+  choisirImages: async (valeurs) => choisirDemo(valeurs),
+  actualiserCatalogue: async () => {},
+  automatiserCatalogue: async (reglage) => automatiserDemo(reglage),
+  importerMedia: async () => {},
+  envoyerMedia: async (_fichier, _champs, progression) => progression(1),
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {
     suivreAdresse();

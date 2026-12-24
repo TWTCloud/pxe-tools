@@ -1,0 +1,692 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+
+//! Les systèmes du serveur et le catalogue pour la nouvelle console. Les refus de suppression, de
+//! téléchargement et d’import sont ceux des pages HTML.
+
+#[cfg(test)]
+mod tests;
+
+use super::{
+    activity::utc,
+    device_actions::{read, Nothing},
+    devices::device_id,
+    error, method_not_allowed, not_found,
+};
+use crate::{
+    catalog::proxmox,
+    connect, deployment_model,
+    images::{self, BlockReason, Change, Changed},
+    iso_storage, media, setting,
+    web::{
+        access::{Account, Permission},
+        images as pages,
+        jobs::json_reply,
+        ui::components::{CatalogSeries, CatalogState},
+        winpe, ErrorBox, Reply,
+    },
+};
+use hyper::{Method, StatusCode};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, path::Path};
+
+const CHOICES: usize = 200;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct Enabled {
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct Selection {
+    images: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct Automatic {
+    enabled: bool,
+    interval_hours: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct Media {
+    kind: String,
+    source: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    profile: String,
+}
+
+pub(in crate::web) enum Route {
+    List,
+    Usages(i64),
+    Enable(i64, Option<Enabled>),
+    Download(i64, Option<Nothing>),
+    Delete(i64),
+    PrepareService(Option<Nothing>),
+    Catalog,
+    Select(Option<Selection>),
+    Refresh(Option<Nothing>),
+    Automatic(Option<Automatic>),
+    Media(Option<Media>),
+}
+
+impl Route {
+    /// `None` : l’adresse n’est pas celle d’un système.
+    pub(super) fn find(
+        path: &str,
+        method: &Method,
+        body: Option<&Value>,
+    ) -> Result<Option<Self>, Reply> {
+        let body = body.unwrap_or(&Value::Null);
+        let readable = matches!(*method, Method::GET | Method::HEAD);
+        let image = |id| device_id(id).ok_or_else(not_found);
+        let segments: Vec<_> = path.split('/').collect();
+        let (expected, route) = match segments[..] {
+            ["systems"] => (Method::GET, Self::List),
+            ["systems", "service", "prepare"] => {
+                (Method::POST, Self::PrepareService(read(body)))
+            }
+            ["systems", id, "usages"] => (Method::GET, Self::Usages(image(id)?)),
+            ["systems", id, "download"] => {
+                (Method::POST, Self::Download(image(id)?, read(body)))
+            }
+            ["systems", id] if *method == Method::DELETE => {
+                (Method::DELETE, Self::Delete(image(id)?))
+            }
+            ["systems", id] => (Method::PUT, Self::Enable(image(id)?, read(body))),
+            ["catalog"] => (Method::GET, Self::Catalog),
+            ["catalog", "selection"] => (Method::POST, Self::Select(read(body))),
+            ["catalog", "refresh"] => (Method::POST, Self::Refresh(read(body))),
+            ["catalog", "auto"] => (Method::PUT, Self::Automatic(read(body))),
+            ["media"] => (Method::POST, Self::Media(read(body))),
+            _ => return Ok(None),
+        };
+        if *method == expected || (expected == Method::GET && readable) {
+            Ok(Some(route))
+        } else {
+            Err(method_not_allowed())
+        }
+    }
+
+    pub(in crate::web) fn permission(&self) -> Permission {
+        match self {
+            Self::List | Self::Usages(_) | Self::Catalog => Permission::ImagesRead,
+            _ => Permission::ImagesEdit,
+        }
+    }
+
+    pub(in crate::web) fn serve(
+        &self,
+        db: &Connection,
+        path: &Path,
+        account: &Account,
+        proxmox_profile: Option<&str>,
+    ) -> Result<Reply, ErrorBox> {
+        match self {
+            Self::List => list(db, account.allows(Permission::ImagesEdit)),
+            Self::Usages(id) => usages(db, account, *id),
+            Self::Catalog => catalog(db, proxmox_profile),
+            Self::Enable(id, Some(body)) => change(path, *id, Change::Enable(Some(body.enabled))),
+            Self::Download(id, Some(_)) => change(path, *id, Change::Download),
+            Self::Delete(id) => change(path, *id, Change::Delete),
+            Self::PrepareService(Some(_)) => write(path, |db| {
+                crate::alpine::queue(db, true)?;
+                Ok(accepted())
+            }),
+            Self::Refresh(Some(_)) => write(path, |db| {
+                pages::refresh_catalog(db)?;
+                Ok(accepted())
+            }),
+            Self::Automatic(Some(body)) => write(path, |db| automatic(db, body)),
+            Self::Select(Some(body)) => select(path, &body.images, proxmox_profile),
+            Self::Media(Some(body)) => import(path, body),
+            Self::Enable(_, None)
+            | Self::Download(_, None)
+            | Self::PrepareService(None)
+            | Self::Refresh(None)
+            | Self::Automatic(None)
+            | Self::Select(None)
+            | Self::Media(None) => Ok(unreadable()),
+        }
+    }
+}
+
+fn unreadable() -> Reply {
+    error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_request",
+        "La demande est incomplète, ou contient un champ inconnu ou d’un type inattendu.",
+        None,
+    )
+}
+
+fn accepted() -> Reply {
+    json_reply(StatusCode::ACCEPTED, json!({})).expect("valid API reply")
+}
+
+fn blocked(reason: &BlockReason) -> Reply {
+    let (code, message) = match reason {
+        BlockReason::Transfer => (
+            "image_transferring",
+            "Un téléchargement de cette image est en attente ou en cours. Attendez sa fin.",
+        ),
+        BlockReason::InUse => (
+            "image_in_use",
+            "Une opération PXE utilise cette image. Attendez la fin de l’opération.",
+        ),
+        BlockReason::Rescue => ("last_rescue", pages::RESCUE_IMAGE_HINT),
+        BlockReason::Deleting => (
+            "image_deleting",
+            "La suppression de cette image est déjà programmée.",
+        ),
+        BlockReason::Models(_) => (
+            "required_by_models",
+            "Cette image est requise par des modèles d’installation. Modifiez les modèles avant de la supprimer.",
+        ),
+    };
+    error(StatusCode::CONFLICT, code, message, None)
+}
+
+/// Une réponse de refus abandonne tout ce que la demande avait commencé à écrire.
+fn write(
+    path: &Path,
+    run: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<Reply, ErrorBox>,
+) -> Result<Reply, ErrorBox> {
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let reply = run(&tx)?;
+    if reply.status().is_success() {
+        tx.commit()?;
+    }
+    Ok(reply)
+}
+
+fn change(path: &Path, id: i64, requested: Change) -> Result<Reply, ErrorBox> {
+    write(path, |db| {
+        Ok(match images::change(db, id, requested)? {
+            Changed::Updated => json_reply(StatusCode::OK, json!({}))?,
+            Changed::Queued(job) => {
+                json_reply(StatusCode::ACCEPTED, json!({ "job": job.to_string() }))?
+            }
+            Changed::Unavailable => not_found(),
+            Changed::Blocked(reason) => blocked(&reason),
+        })
+    })
+}
+
+fn automatic(db: &Connection, body: &Automatic) -> Result<Reply, ErrorBox> {
+    let enabled = if body.enabled {
+        "catalog_auto_refresh_enabled=on&"
+    } else {
+        ""
+    };
+    let form = format!(
+        "{enabled}catalog_auto_refresh_interval_hours={}",
+        body.interval_hours
+    );
+    if !pages::auto_refresh(db, form_urlencoded::parse(form.as_bytes()))? {
+        return Ok(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_interval",
+            "Choisissez une actualisation chaque jour, chaque semaine ou tous les 30 jours.",
+            Some("interval_hours"),
+        ));
+    }
+    Ok(json_reply(StatusCode::OK, json!({}))?)
+}
+
+fn select(path: &Path, choices: &[String], profile: Option<&str>) -> Result<Reply, ErrorBox> {
+    let unavailable = || {
+        error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "image_unavailable",
+            "Une image de la sélection est indisponible. Actualisez le catalogue.",
+            None,
+        )
+    };
+    let mut images = Vec::new();
+    let mut proxmox = BTreeSet::new();
+    for choice in choices.iter().take(CHOICES + 1) {
+        match (choice.strip_prefix("proxmox:"), device_id(choice)) {
+            (Some(release), _) => {
+                proxmox.insert(release.to_owned());
+            }
+            (None, Some(id)) => images.push(id),
+            (None, None) => return Ok(unavailable()),
+        }
+    }
+    if choices.is_empty() || choices.len() > CHOICES {
+        return Ok(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_selection",
+            "Choisissez entre 1 et 200 images.",
+            Some("images"),
+        ));
+    }
+    if !proxmox.is_empty() && profile.is_none() {
+        return Ok(error(
+            StatusCode::CONFLICT,
+            "pxe_disabled",
+            "Activez le service PXE avant de préparer le média Proxmox.",
+            None,
+        ));
+    }
+    write(path, |db| {
+        for id in images {
+            match pages::request_catalog_image(db, id)? {
+                Ok(true) => {}
+                Ok(false) => return Ok(unavailable()),
+                Err(reason) => return Ok(blocked(&reason)),
+            }
+        }
+        if pages::queue_catalog_proxmox(db, proxmox, profile)?.is_some() {
+            return Ok(error(
+                StatusCode::CONFLICT,
+                "proxmox_unavailable",
+                "Une ISO Proxmox VE de la sélection est indisponible ou incompatible. Revenez au catalogue pour choisir une ISO disponible.",
+                None,
+            ));
+        }
+        Ok(accepted())
+    })
+}
+
+fn import(path: &Path, body: &Media) -> Result<Reply, ErrorBox> {
+    let source = body.source.trim();
+    let request = media::Import {
+        kind: body.kind.trim().to_owned(),
+        source: source.to_owned(),
+        sha256: body.sha256.trim().to_ascii_lowercase(),
+        profile: body.profile.trim().to_owned(),
+        remote: source.starts_with("https://"),
+        redhat_token: None,
+        uploaded: false,
+        proxmox_version: None,
+    };
+    if request.kind == "windows-iso" {
+        let mode = if request.remote {
+            media::WindowsSource::Microsoft
+        } else {
+            media::WindowsSource::Server
+        };
+        if let Some(message) = pages::windows_source_error(mode, &request) {
+            return Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_media",
+                message,
+                None,
+            ));
+        }
+    }
+    if request.kind == "proxmox" || !request.valid() {
+        return Ok(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_media",
+            "Type de média, source ou empreinte invalide.",
+            None,
+        ));
+    }
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let job = media::enqueue(&mut db, request)?;
+    Ok(json_reply(
+        StatusCode::ACCEPTED,
+        json!({ "job": job.to_string() }),
+    )?)
+}
+
+fn list(db: &Connection, can_edit: bool) -> Result<Reply, ErrorBox> {
+    let images = managed(db, can_edit)?;
+    let preparations = preparations(db)?;
+    let service = service(db)?;
+    let active = images.iter().any(|image| {
+        matches!(
+            image["state"].as_str(),
+            Some("pending" | "downloading" | "deleting")
+        )
+    }) || preparations
+        .iter()
+        .any(|preparation| preparation["state"] != "failed")
+        || service["state"] == "preparing";
+    let windows: Vec<_> = winpe::image_library(&iso_storage::http_root())
+        .into_iter()
+        .map(|(title, editions)| json!({ "title": title, "editions": editions }))
+        .collect();
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({
+            "images": images,
+            "windows": windows,
+            "preparations": preparations,
+            "service": service,
+            "active": active,
+        }),
+    )?)
+}
+
+struct Row {
+    id: i64,
+    distro: String,
+    version: String,
+    arch: String,
+    status: String,
+    enabled: bool,
+    deleting: bool,
+    method: String,
+    progress: i64,
+    size: Option<i64>,
+    downloaded_at: Option<String>,
+    updated_at: Option<String>,
+    failure: Option<String>,
+}
+
+fn managed(db: &Connection, can_edit: bool) -> Result<Vec<Value>, ErrorBox> {
+    let rows = db
+        .prepare(
+            "SELECT id, distro, COALESCE(NULLIF(version_full,''),version), arch, status, enabled,
+                    EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
+                           AND status IN ('pending','running')),
+                    extract_method, progress_percent, size_bytes, downloaded_at, updated_at, error_msg
+             FROM os_images
+             ORDER BY status IN ('pending','downloading','failed','error') DESC,
+                      distro, major DESC, version_full DESC, arch, id LIMIT 500",
+        )?
+        .query_map([], |row| {
+            Ok(Row {
+                id: row.get(0)?,
+                distro: row.get(1)?,
+                version: row.get(2)?,
+                arch: row.get(3)?,
+                status: row.get(4)?,
+                enabled: row.get(5)?,
+                deleting: row.get(6)?,
+                method: row.get(7)?,
+                progress: row.get(8)?,
+                size: row.get(9)?,
+                downloaded_at: row.get(10)?,
+                updated_at: row.get(11)?,
+                failure: row.get(12)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|row| system(db, can_edit, row))
+        .collect()
+}
+
+fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> {
+    let downloaded = row.status == "downloaded" && !row.deleting;
+    let missing = downloaded && !images::downloaded_assets_ready(db, row.id)?;
+    let state = match row.status.as_str() {
+        _ if row.deleting => "deleting",
+        "pending" if row.enabled => "pending",
+        "downloading" => "downloading",
+        "downloaded" if missing => "missing",
+        "downloaded" if row.enabled => "ready",
+        "downloaded" | "pending" => "disabled",
+        "failed" | "error" => "failed",
+        _ => "unavailable",
+    };
+    let busy = matches!(state, "pending" | "downloading" | "deleting");
+    let actions = if can_edit && !busy {
+        let rescue = row.distro == "debian"
+            && row.enabled
+            && downloaded
+            && row.method == "direct"
+            && images::is_last_rescue(db, row.id).unwrap_or(false);
+        let protected = rescue.then_some(pages::RESCUE_IMAGE_HINT);
+        let delete = match protected {
+            Some(reason) => Some(reason),
+            None if !images::model_references(db, row.id)?.is_empty() => {
+                Some("Suppression bloquée par un modèle d’installation.")
+            }
+            None => None,
+        };
+        let action = |reason: Option<&str>| json!({ "allowed": reason.is_none(), "reason": reason });
+        json!({
+            "enable": action(protected),
+            "download": action(protected),
+            "delete": action(delete),
+        })
+    } else {
+        Value::Null
+    };
+    let iso_retained = (downloaded && matches!(row.distro.as_str(), "ubuntu" | "proxmox"))
+        .then(|| images::retained_iso_available(db, row.id).unwrap_or(false));
+    let date = |value: Option<String>| value.filter(|value| !value.trim().is_empty()).map(|value| utc(&value));
+    Ok(json!({
+        "id": row.id.to_string(),
+        "distro": row.distro,
+        "title": format!("{} {}", deployment_model::label(&row.distro), row.version),
+        "version": row.version,
+        "arch": row.arch,
+        "state": state,
+        "enabled": row.enabled,
+        "progress": (state == "downloading").then(|| row.progress.clamp(0, 100)),
+        "error": (state == "failed").then_some(row.failure).flatten().filter(|text| !text.trim().is_empty()),
+        "size_bytes": row.size.filter(|size| *size > 0),
+        "downloaded_at": downloaded.then(|| date(row.downloaded_at)).flatten(),
+        "updated_at": date(row.updated_at),
+        "iso_retained": iso_retained,
+        "actions": actions,
+    }))
+}
+
+fn preparations(db: &Connection) -> Result<Vec<Value>, ErrorBox> {
+    let jobs = db
+        .prepare(
+            "SELECT id, job_type, status, message, progress_percent FROM init_jobs
+             WHERE job_type IN (?1,?2) AND (status IN ('pending','running')
+                OR (status='failed' AND id=(SELECT MAX(id) FROM init_jobs WHERE job_type=?1)))
+             ORDER BY id DESC",
+        )?
+        .query_map([media::JOB, media::REDHAT_JOB], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut preparations = Vec::new();
+    for (id, kind, status, message, phase) in jobs {
+        let windows = media::WindowsJob::load(db, id)?;
+        // Seul un média Windows garde son échec à l’écran.
+        if status == "failed" && windows.is_none() {
+            continue;
+        }
+        let title = match &windows {
+            Some(windows) => windows.title(),
+            None if kind == media::REDHAT_JOB => "Média Red Hat",
+            None => "Média d’installation",
+        };
+        let transfer = windows
+            .as_ref()
+            .filter(|windows| {
+                status == "running" && windows.source.remote() && (15..=80).contains(&phase)
+            })
+            .and_then(|windows| windows.transfer);
+        preparations.push(json!({
+            "job": id.to_string(),
+            "title": title,
+            "source": windows.as_ref().map(|windows| windows.source.label()),
+            "state": match status.as_str() {
+                "running" => "running",
+                "failed" => "failed",
+                _ => "pending",
+            },
+            "message": message,
+            "received_bytes": transfer.map(|transfer| transfer.received),
+            "total_bytes": transfer.and_then(|transfer| transfer.total),
+        }));
+    }
+    Ok(preparations)
+}
+
+/// L’image de découverte et de secours, dès qu’elle existe ou que le réseau PXE la réclame.
+fn service(db: &Connection) -> Result<Value, ErrorBox> {
+    let ready = crate::alpine::all_ready();
+    if !ready
+        && setting(db, "pxe_enabled")? != "on"
+        && setting(db, crate::web::onboarding::DEFERRED_NETWORK)?.is_empty()
+    {
+        return Ok(Value::Null);
+    }
+    let job: Option<(i64, String)> = db
+        .query_row(
+            "SELECT id,status FROM init_jobs WHERE job_type=?1 ORDER BY id DESC LIMIT 1",
+            [crate::alpine::JOB],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let state = match job.as_ref().map(|(_, status)| status.as_str()) {
+        _ if ready => "ready",
+        Some("running") => "preparing",
+        Some("failed") => "failed",
+        _ => "pending",
+    };
+    Ok(json!({
+        "version": crate::alpine::version(),
+        "state": state,
+        "job": job.filter(|_| !ready).map(|(id, _)| id.to_string()),
+    }))
+}
+
+fn usages(db: &Connection, account: &Account, id: i64) -> Result<Reply, ErrorBox> {
+    let models = account.allows(Permission::PresetsRead) || account.allows(Permission::PresetsEdit);
+    let devices = account.allows(Permission::DevicesRead);
+    if !models && !devices {
+        return Ok(error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Votre compte ne dispose pas du droit nécessaire.",
+            None,
+        ));
+    }
+    let known: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM os_images WHERE id=?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if !known {
+        return Ok(not_found());
+    }
+    let models = if models {
+        json!(images::model_references(db, id)?
+            .into_iter()
+            .map(|model| json!({ "id": model.id.to_string(), "name": model.name }))
+            .collect::<Vec<_>>())
+    } else {
+        Value::Null
+    };
+    let devices = if devices {
+        json!(images::device_usages(db, id)?
+            .into_iter()
+            .map(|device| json!({
+                "id": device.id.to_string(),
+                "label": device.label,
+                "reason": device.reason,
+            }))
+            .collect::<Vec<_>>())
+    } else {
+        Value::Null
+    };
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({ "models": models, "devices": devices }),
+    )?)
+}
+
+const FAMILIES: [(&str, &str); 7] = [
+    ("debian", "Debian"),
+    ("ubuntu", "Ubuntu Server"),
+    ("proxmox", "Proxmox VE"),
+    ("centos", "CentOS Stream"),
+    ("fedora", "Fedora Server"),
+    ("almalinux", "AlmaLinux"),
+    ("rocky", "Rocky Linux"),
+];
+
+fn catalog(db: &Connection, profile: Option<&str>) -> Result<Reply, ErrorBox> {
+    let mut families = Vec::new();
+    for (code, title) in FAMILIES {
+        let series = pages::catalog_series(db, code, profile)?;
+        families.push(json!({
+            "code": code,
+            "title": title,
+            "series": series.iter().map(series_value).collect::<Vec<_>>(),
+        }));
+    }
+    let refresh: Option<String> = db
+        .query_row(
+            "SELECT status FROM init_jobs
+             WHERE job_type IN ('bootstrap:refresh_catalog','bootstrap:refresh_catalog_v2','bootstrap:auto_refresh_catalog_v2')
+             ORDER BY status IN ('pending','running') DESC,id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let interval = setting(db, "catalog_auto_refresh_interval_hours")?
+        .parse::<u32>()
+        .ok()
+        .filter(|hours| matches!(hours, 24 | 168 | 720))
+        .unwrap_or(168);
+    let source = proxmox::snapshot(db)?;
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({
+            "families": families,
+            "refresh": {
+                "running": matches!(refresh.as_deref(), Some("pending" | "running")),
+                "failed": refresh.as_deref() == Some("failed"),
+            },
+            "auto": {
+                "enabled": setting(db, "catalog_auto_refresh_enabled")? == "on",
+                "interval_hours": interval,
+            },
+            "proxmox_unavailable": source.unavailable,
+            "pxe_ready": profile.is_some(),
+        }),
+    )?)
+}
+
+fn series_value(series: &CatalogSeries) -> Value {
+    json!({
+        "name": series.name,
+        "channel": series.badge.map(|(_, label)| label),
+        "versions": series.versions.iter().map(|version| json!({
+            "version": version.version,
+            "latest": version.latest,
+            "archived": version.archived,
+            "cells": version.cells.iter().map(|cell| cell.as_ref().map(|cell| json!({
+                "value": cell.value,
+                "state": cell_state(cell.state),
+            }))).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn cell_state(state: CatalogState) -> &'static str {
+    match state {
+        CatalogState::Available => "available",
+        CatalogState::Pending => "pending",
+        CatalogState::Downloading => "downloading",
+        CatalogState::Preparing => "preparing",
+        CatalogState::Downloaded => "downloaded",
+        CatalogState::OtherLanguages => "other_languages",
+        CatalogState::Deleting => "deleting",
+        CatalogState::Failed => "failed",
+        CatalogState::Unsupported => "unsupported",
+    }
+}
