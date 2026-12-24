@@ -1,12 +1,12 @@
 /** L’assistant d’installation, en plein écran : système, disque, réglages, vérification. */
 import { source } from "@donnees";
 import { Banner, Button, Checkbox, Collapsible, Input, InputArea, LinkButton, Loader, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
-import { ArrowLeftIcon, CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
+import { useCallback, useState, type FormEvent, type ReactNode } from "react";
 import { SessionTerminee } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
-import type { AppareilListe, BlocageInstallation, FicheAppareil, OptionsInstallation, RequeteListe } from "../api/types.ts";
+import type { AppareilListe, BlocageInstallation, DemandePartition, FicheAppareil, OptionsInstallation, RequeteListe, VerificationPartition } from "../api/types.ts";
 import marque from "../assets/marque.svg";
 import { Cadre, LogoFamille, iconeAppareil, nomAppareil } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
@@ -16,11 +16,14 @@ import { contenuDisque, lignesPartitions, santeDisque, taille, typeDisque } from
 import { aller, lien } from "../route.ts";
 import { famille } from "../systemes.ts";
 import { ChampLibre } from "../modeles/champs.tsx";
-import { FenetreAction, type DemandeAction } from "./actions.tsx";
+import { CarteChoix, Resume, Retour } from "./pieces-assistant.tsx";
+import { FenetreAction, disquesVisables, type DemandeAction } from "./actions.tsx";
 import {
-  REPRISE, apresRefus, choisitSonDisque, demandeDe, disquesDe, erreursDe, estServeurWindows, modeleRetenu, modelesDe, prepareWindows, reglagesInitiaux, surchargesDites, systemesDe,
+  REPRISE, apresRefus, choisitSonDisque, choixDebian, demandeDe, disquesDe, erreursDe, estServeurWindows, modeleRetenu, modelesDe, prepareWindows, reglagesInitiaux, surchargesDites, systemesDe,
   type Choix as Saisie, type DisquePropose, type Etape, type ModeleChoix, type Reglages, type Systeme,
 } from "./installation.ts";
+import { confirmationPartition, demandePartition, partirDe, retourPartition, type Partitionnement } from "./partitionnement.ts";
+import { EtapePartitionnement, EtapeVerificationPartition } from "./partitionner.tsx";
 
 const ETAPES: { id: Etape; titre: string }[] = [
   { id: "systeme", titre: "Système" },
@@ -72,19 +75,6 @@ function Guides() {
   );
 }
 
-function CarteChoix({ titre, texte, children }: { titre: string; texte?: ReactNode; children: ReactNode }) {
-  const reference = useRef<HTMLHeadingElement>(null);
-  // Le focus est dans le DOM : à chaque étape, il revient au titre pour le clavier et le lecteur d’écran.
-  useEffect(() => { reference.current?.focus({ preventScroll: true }); }, [titre]);
-  return (
-    <section className="rounded-2xl bg-kumo-base p-5 ring ring-kumo-line sm:p-7">
-      <h2 ref={reference} tabIndex={-1} className="m-0 text-lg leading-6 font-semibold text-kumo-default outline-none">{titre}</h2>
-      {texte && <p className="mt-1 mb-0 text-base text-pretty text-kumo-subtle">{texte}</p>}
-      <div className="mt-6">{children}</div>
-    </section>
-  );
-}
-
 function Choix({ icone, titre, texte, choisi, refuse, surClic }: { icone: ReactNode; titre: ReactNode; texte?: ReactNode; choisi?: boolean; refuse?: boolean; surClic: () => void }) {
   return (
     <li>
@@ -110,12 +100,13 @@ function Choix({ icone, titre, texte, choisi, refuse, surClic }: { icone: ReactN
   );
 }
 
-function Repere({ etape, valeurs, revenir }: { etape: number; valeurs: (string | undefined)[]; revenir: (id: Etape) => void }) {
+function Repere({ etape, valeurs, manuel, revenir }: { etape: number; valeurs: (string | undefined)[]; manuel: boolean; revenir: (id: Etape) => void }) {
   return (
     <>
       <p className="m-0 text-sm text-kumo-subtle lg:hidden">Étape {etape + 1} sur {ETAPES.length}</p>
       <ol aria-label="Étapes" className="m-0 hidden list-none flex-col gap-3.5 p-0 text-sm lg:flex">
         {ETAPES.map((e, i) => {
+          const titre = manuel && e.id === "disque" ? "Partitionnement" : e.titre;
           const faite = i < etape;
           const contenu = (
             <>
@@ -123,7 +114,7 @@ function Repere({ etape, valeurs, revenir }: { etape: number; valeurs: (string |
                 {faite ? <CheckIcon size={12} weight="bold" className="text-kumo-subtle" /> : <span className={cn("size-1.5 rounded-full", i === etape ? "bg-kumo-contrast" : "bg-kumo-fill")} />}
               </span>
               <span className="min-w-0">
-                <span className={cn("block leading-5", i === etape ? "font-medium text-kumo-default" : "text-kumo-subtle", faite && "group-hover:underline")}>{e.titre}</span>
+                <span className={cn("block leading-5", i === etape ? "font-medium text-kumo-default" : "text-kumo-subtle", faite && "group-hover:underline")}>{titre}</span>
                 {faite && valeurs[i] && <span className="block text-kumo-default">{valeurs[i]}</span>}
               </span>
             </>
@@ -140,15 +131,6 @@ function Repere({ etape, valeurs, revenir }: { etape: number; valeurs: (string |
         })}
       </ol>
     </>
-  );
-}
-
-function Retour({ vers, children }: { vers: () => void; children?: ReactNode }) {
-  return (
-    <div className="mt-7 flex items-center justify-between gap-3 max-sm:flex-col-reverse max-sm:items-stretch max-sm:[&>*]:w-full max-sm:[&>*]:justify-center">
-      <Button type="button" variant="ghost" className="sm:-ml-3" onClick={vers}><ArrowLeftIcon size={16} />Retour</Button>
-      {children}
-    </div>
   );
 }
 
@@ -244,6 +226,9 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const [reglages, setReglages] = useState<Reglages>(() => reglagesInitiaux(fiche.hostname ?? "", options.network.dns, domain ?? ""));
   const [refus, setRefus] = useState("");
   const [envoi, setEnvoi] = useState(false);
+  // Non nul : les disques se partitionnent à la main. La vérification faite par le serveur vaut pour une seule saisie.
+  const [manuel, setManuel] = useState<Partitionnement | null>(null);
+  const [revue, setRevue] = useState<{ demande: DemandePartition; verification: VerificationPartition } | null>(null);
   const [garde] = useState(creerGarde);
   const moi = useMoi();
 
@@ -251,19 +236,38 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const systemes = systemesDe(options);
   const systeme = systemes.find((s) => s.cle === cle);
   const modeles = systeme ? modelesDe(systeme, options) : [];
-  const modele = systeme ? modeleRetenu(systeme, modeles, reglages.modeleId) : undefined;
   const disques = systeme ? disquesDe(fiche.inventory?.disks ?? [], options, systeme) : [];
   const choisi = disques.find((d) => d.valeur === vise && !d.refus);
+  const debian = systeme?.type === "debian" ? systeme : undefined;
+  const departs = debian ? choixDebian(options.debian.starting_models, debian.image, options.debian.images) : [];
+  const depart = departs.find((m) => m.id === manuel?.modeleId);
+  const modele = manuel ? depart : systeme ? modeleRetenu(systeme, modeles, reglages.modeleId) : undefined;
+  const releves = fiche.inventory?.disks ?? [];
+  const appareil = {
+    chemins: releves.filter((d) => options.disks.some((v) => v.startsWith(`${d.path}:`))).map((d) => d.path),
+    effacables: disquesVisables(fiche).map((d) => d.valeur).filter((v) => options.disks.includes(v)),
+    bios: fiche.inventory?.firmware.boot_mode === "BIOS",
+  };
   // Ce qui a disparu entre-temps (image, modèle, disque) ramène à l’étape qui le choisit.
-  const montree: Etape = !systeme ? "systeme" : (etape === "reglages" || etape === "verification") && choisitSonDisque(systeme) && !choisi ? "disque" : etape;
+  const montree: Etape = !systeme ? "systeme"
+    : manuel ? (manuel.modeleId && !depart && etape !== "systeme" ? "disque" : etape === "verification" && !revue ? "reglages" : etape)
+    : (etape === "reglages" || etape === "verification") && choisitSonDisque(systeme) && !choisi ? "disque" : etape;
   const index = ETAPES.findIndex((e) => e.id === montree);
-  const changer = (choix: Partial<Reglages>) => setReglages((avant) => ({ ...avant, ...choix }));
+  const changer = (choix: Partial<Reglages>) => {
+    setRevue(null);
+    setReglages((avant) => ({ ...avant, ...choix }));
+  };
+  const partitionner = (plan: Partitionnement | null) => {
+    setRevue(null);
+    setRefus("");
+    setManuel(plan);
+  };
 
   const derniere = systemes.find((s) => s.type === "debian" && s.image.id === saved?.image);
   const reprendre = (s: Systeme) => {
     const disque = disquesDe(fiche.inventory?.disks ?? [], options, s).find((d) => d.valeur === saved?.disk && !d.refus);
     setCle(s.cle);
-    setRefus("");
+    partitionner(null);
     setVise(disque?.valeur ?? "");
     setEtape(disque ? "reglages" : "disque");
     changer({ modeleId: REPRISE, autreImage: false });
@@ -293,9 +297,46 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
     );
   };
 
+  const envoyerPartition = (action: () => Promise<unknown>) => {
+    const envoye = garde(action);
+    if (!envoye) return;
+    setEnvoi(true);
+    setRefus("");
+    envoye.then(
+      () => setEnvoi(false),
+      (erreur: Error) => {
+        setEnvoi(false);
+        if (erreur instanceof SessionTerminee) return;
+        const retour = retourPartition(erreur, messageDEchec(erreur));
+        setRefus(retour.message);
+        setRevue(null);
+        setEtape(retour.etape === "verification" ? "reglages" : retour.etape);
+        invalider();
+      },
+    );
+  };
+  const verifier = () => {
+    if (!debian || !manuel) return;
+    const demande = demandePartition(debian, depart, reglages, manuel);
+    envoyerPartition(async () => {
+      const verification = await source.verifierPartition(fiche.id, demande);
+      setRevue({ demande, verification });
+      setEtape("verification");
+    });
+  };
+  const programmerPartition = (redemarrer: boolean) => {
+    if (!revue) return;
+    envoyerPartition(async () => {
+      await source.partitionner(fiche.id, confirmationPartition(revue.demande, revue.verification, reglages, redemarrer));
+      invalider();
+      annoncer("Installation programmée", redemarrer ? "Le redémarrage est demandé." : "Il ne reste qu’à démarrer l’appareil.");
+      aller(`/appareils/${fiche.id}${peut(moi, "activity.read") ? "/suivi" : ""}`);
+    });
+  };
+
   const valeurs = [
     systeme?.nom,
-    systeme && !choisitSonDisque(systeme) ? "Sur l’appareil" : choisi ? `${taille(choisi.disque.size_bytes)}, ${typeDisque(choisi.disque)}` : undefined,
+    manuel ? "À la main" : systeme && !choisitSonDisque(systeme) ? "Sur l’appareil" : choisi ? `${taille(choisi.disque.size_bytes)}, ${typeDisque(choisi.disque)}` : undefined,
     reglages.nom || undefined,
   ];
   const bandeau = refus && <Banner className="mb-4" variant="alert" title="Rien n’a été programmé" description={refus} />;
@@ -304,7 +345,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
     <Cadrage
       sousTitre={sujet}
       fermer={`/appareils/${fiche.id}`}
-      etapes={<Repere etape={index} valeurs={valeurs} revenir={setEtape} />}
+      etapes={<Repere etape={index} valeurs={valeurs} manuel={manuel !== null} revenir={setEtape} />}
       pied={
         montree === "systeme" ? <>Seuls les systèmes compatibles avec cet appareil sont proposés. Le système voulu n’est pas dans la liste ? <a href={lien("/systemes/catalogue")} className="font-medium text-kumo-default underline">Ouvrir le catalogue</a></>
           : montree === "verification" ? "Vous pourrez encore annuler tant que l’appareil n’a pas redémarré."
@@ -327,7 +368,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
                 <Choix key={s.cle} refuse={interdit} choisi={s.cle === cle}
                   icone={<Cadre><LogoFamille id={s.famille} taille={20} /></Cadre>} titre={s.nom}
                   texte={interdit ? "Pendant un test de disque, seul Debian peut être préparé." : famille(s.famille).usage}
-                  surClic={() => { setCle(s.cle); setRefus(""); setEtape(choisitSonDisque(s) ? "disque" : "reglages"); changer({ modeleId: "", autreImage: false }); }} />
+                  surClic={() => { setCle(s.cle); partitionner(null); setEtape(choisitSonDisque(s) ? "disque" : "reglages"); changer({ modeleId: "", autreImage: false }); }} />
               );
             })}
           </ul>
@@ -337,12 +378,23 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
         </CarteChoix>
       )}
 
-      {montree === "disque" && systeme && (
+      {montree === "disque" && debian && manuel && (
+        <EtapePartitionnement fiche={fiche} systeme={debian} departs={departs} disques={appareil} plan={manuel} autreImage={reglages.autreImage} bandeau={bandeau}
+          changer={partitionner} accepterImage={(autreImage) => changer({ autreImage })}
+          retour={() => { partitionner(null); changer({ autreImage: false }); }} continuer={() => { setRefus(""); setEtape("reglages"); }} />
+      )}
+
+      {montree === "disque" && systeme && !manuel && (
         <CarteChoix titre="Sur quel disque ?" texte={disques.length > 1 ? "Le disque choisi sera entièrement effacé. Les autres ne sont pas concernés." : "Le disque choisi sera entièrement effacé."}>
           {bandeau}
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
             {disques.map((d) => <LigneDisque key={d.disque.path} propose={d} choisi={d.valeur === vise} dernier={d.valeur === saved?.disk} surClic={() => { setVise(d.valeur); setRefus(""); setEtape("reglages"); }} />)}
           </ul>
+          {debian && !enTest && (
+            <Button variant="ghost" className="mt-3 -ml-3" onClick={() => { partitionner(partirDe(undefined, appareil)); changer({ modeleId: "", autreImage: false }); }}>
+              Partitionner à la main, avec ou sans modèle<CaretRightIcon size={14} />
+            </Button>
+          )}
           <Retour vers={() => setEtape("systeme")} />
         </CarteChoix>
       )}
@@ -350,12 +402,18 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
       {montree === "reglages" && systeme && (
         <>
           {bandeau}
-          <EtapeReglages fiche={fiche} options={options} saisie={{ systeme, modele, reglages }} modeles={modeles} changer={changer}
-            suite={() => { setRefus(""); setEtape("verification"); }} retour={() => setEtape(choisitSonDisque(systeme) ? "disque" : "systeme")} />
+          <EtapeReglages fiche={fiche} options={options} saisie={{ systeme, modele, reglages, manuel: manuel !== null }} modeles={manuel ? [] : modeles} envoi={envoi} changer={changer}
+            suite={manuel ? verifier : () => { setRefus(""); setEtape("verification"); }} retour={() => setEtape(choisitSonDisque(systeme) ? "disque" : "systeme")} />
         </>
       )}
 
-      {montree === "verification" && systeme && (
+      {montree === "verification" && debian && manuel && revue && (
+        <EtapeVerificationPartition key={revue.verification.fingerprint} fiche={fiche} systeme={debian} modele={depart} reglages={reglages}
+          verification={revue.verification} propres={surchargesDites(reglages, options.debian.settings, depart !== undefined)} bandeau={bandeau} envoi={envoi}
+          retour={() => setEtape("reglages")} lancer={programmerPartition} />
+      )}
+
+      {montree === "verification" && systeme && !manuel && (
         <>
           {bandeau}
           <EtapeVerification fiche={fiche} options={options} saisie={{ systeme, modele, reglages }} disque={choisitSonDisque(systeme) ? choisi : undefined}
@@ -397,19 +455,22 @@ function Repli({ ouvert, ouvrir, titre, children }: { ouvert: boolean; ouvrir: (
   );
 }
 
-function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour }: {
-  fiche: FicheAppareil; options: OptionsInstallation; saisie: Saisie; modeles: ModeleChoix[];
+function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite, retour }: {
+  fiche: FicheAppareil; options: OptionsInstallation; saisie: Saisie; modeles: ModeleChoix[]; envoi: boolean;
   changer: (c: Partial<Reglages>) => void; suite: () => void; retour: () => void;
 }) {
   const { systeme, modele, reglages: r } = saisie;
   const [essaye, setEssaye] = useState(false);
   const [avance, setAvance] = useState(r.reseau !== "");
   const [expert, setExpert] = useState(r.ansible !== "");
-  const [propre, setPropre] = useState(() => Boolean(r.identifiant || r.nomComplet || r.groupes || r.secret || r.cles || r.racine || Object.values(r.fins).some(Boolean)));
+  const manuel = saisie.manuel ?? false;
+  // Le compte reste à saisir : la partie qui le porte s’ouvre d’elle-même.
+  const [propre, setPropre] = useState(() => Boolean(r.identifiant || r.nomComplet || r.groupes || r.secret || r.cles || r.racine || Object.values(r.fins).some(Boolean))
+    || (systeme.type === "debian" && (modele ? !modele.acces : manuel)));
   const [fin, setFin] = useState(() => Object.values(r.fins).some(Boolean));
   const debian = systeme.type === "debian";
   const reprise = debian && modele?.id === REPRISE;
-  const suivre = reprise ? "Comme la dernière fois" : "Suivre le modèle";
+  const suivre = reprise ? "Comme la dernière fois" : manuel && !modele ? "Valeur par défaut" : "Suivre le modèle";
   const windows = systeme.type === "windows";
   const proxmox = systeme.famille === "proxmox";
   const serveur = estServeurWindows(systeme);
@@ -447,7 +508,8 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
 
   return (
     <CarteChoix titre={windows && !choisitSonDisque(systeme) ? "Quel modèle ?" : "Comment s’appellera-t-il ?"}
-      texte={debian ? "Le modèle s’occupe du compte et des logiciels de base." : windows && !choisitSonDisque(systeme) ? "Le disque, le compte et le nom se choisissent sur l’appareil, dans les écrans de Windows." : undefined}>
+      texte={manuel ? (modele ? "Le modèle apporte le compte, le réseau et les réglages ; le partitionnement est le vôtre." : "Sans modèle : réglages Debian par défaut et réseau automatique (DHCP). Indiquez le compte à créer.")
+        : debian ? "Le modèle s’occupe du compte et des logiciels de base." : windows && !choisitSonDisque(systeme) ? "Le disque, le compte et le nom se choisissent sur l’appareil, dans les écrans de Windows." : undefined}>
       <form noValidate onSubmit={envoyer} className="flex flex-col gap-5">
         {windows && choisitSonDisque(systeme) && (
           <Radio.Group legend="Premier démarrage de Windows" value={r.windows} onValueChange={(v) => changer({ windows: v as Reglages["windows"] })}>
@@ -479,7 +541,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
         )}
         {debian && (
           <Input label="Domaine DNS" required={false} value={r.domaine} onChange={(e) => changer({ domaine: e.target.value.trim().toLowerCase() })} placeholder="atelier.example" maxLength={253} autoComplete="off" autoCapitalize="none" spellCheck={false}
-            {...aide("domaine", reprise ? "Vide : celui de la dernière configuration." : "Vide : celui du modèle.")} {...montrer(erreurs.domaine)} />
+            {...aide("domaine", reprise ? "Vide : celui de la dernière configuration." : manuel && !modele ? "Vide : aucun domaine propre à cette installation." : "Vide : celui du modèle.")} {...montrer(erreurs.domaine)} />
         )}
         {prepare && !serveur && (
           <Input label="Compte à créer" value={r.compte} onChange={(e) => changer({ compte: e.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.compte)} />
@@ -502,7 +564,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
         )}
         {debian && !r.racine && modele?.root && motDePasseRoot}
         {!debian && <p className="m-0 text-sm text-pretty text-kumo-subtle">L’adresse de l’appareil est donnée automatiquement par le réseau (DHCP).</p>}
-        {debian && (
+        {debian && !manuel && (
           <Repli ouvert={avance} ouvrir={setAvance} titre="Réglages du réseau">
             <Radio.Group legend="Adresse de l’appareil" value={r.reseau || "modele"} onValueChange={(v) => changer({ reseau: v === "modele" ? "" : (v as Reglages["reseau"]) })}>
               <Radio.Item value="modele" label={suivre} />
@@ -529,7 +591,9 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
         )}
         {debian && (
           <Repli ouvert={propre} ouvrir={setPropre} titre="Compte administrateur et réglages de cette installation">
-            <p className="m-0 text-sm text-kumo-subtle">Un champ laissé vide garde la valeur {reprise ? "de la dernière configuration" : "du modèle"}.</p>
+            <p className="m-0 text-sm text-kumo-subtle">{manuel && !modele ? "Sans modèle, l’identifiant est obligatoire, avec un mot de passe ou une clé SSH."
+              : <>Un champ laissé vide garde la valeur {reprise ? "de la dernière configuration" : "du modèle"}.</>}</p>
+            {modele && !modele.acces && <p className="m-0 text-sm text-kumo-subtle">Ce modèle n’a ni mot de passe ni clé SSH : saisissez le mot de passe du compte.</p>}
             <Input label="Identifiant du compte" value={r.identifiant} onChange={(e) => changer({ identifiant: e.target.value.trim() })} placeholder={modele?.compte} maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.identifiant)} />
             <Input label="Nom complet" value={r.nomComplet} onChange={(e) => changer({ nomComplet: e.target.value })} maxLength={128} autoComplete="off" spellCheck={false} />
             <Input label="Groupes" value={r.groupes} onChange={(e) => changer({ groupes: e.target.value })} maxLength={256} autoComplete="off" autoCapitalize="none" spellCheck={false} description="Des noms séparés par des virgules." />
@@ -576,7 +640,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
         )}
         {essaye && Object.keys(erreurs).length > 0 && <p role="alert" className="m-0 text-sm text-kumo-danger">Corrigez les champs signalés.</p>}
         {fiche.display_state === "installe" && <p className="m-0 text-sm text-kumo-subtle">Cet appareil a déjà un système : il sera remplacé.</p>}
-        <Retour vers={retour}><Button type="submit" variant="primary">Vérifier avant d’installer</Button></Retour>
+        <Retour vers={retour}><Button type="submit" variant="primary" disabled={envoi}>Vérifier avant d’installer</Button></Retour>
       </form>
     </CarteChoix>
   );
@@ -600,20 +664,6 @@ function compte(saisie: Saisie): string {
 
 function ansible({ reglages: r }: Saisie): string | undefined {
   return r.ansible === "off" ? "Désactivé pour cette installation" : r.ansible === "override" ? r.playbook : undefined;
-}
-
-function Resume({ lignes }: { lignes: { libelle: string; valeur: ReactNode }[] }) {
-  return (
-    <dl className="m-0 overflow-hidden rounded-xl ring ring-kumo-hairline">
-      {lignes.map((l, rang) => (
-        // Deux réglages fins peuvent porter le même libellé : le rang les distingue.
-        <div key={rang} className="flex gap-4 border-t border-kumo-hairline px-4 py-2.5 text-base first:border-t-0">
-          <dt className="w-28 shrink-0 text-kumo-subtle">{l.libelle}</dt>
-          <dd className="m-0 min-w-0 flex-1 break-words text-kumo-default">{l.valeur}</dd>
-        </div>
-      ))}
-    </dl>
-  );
 }
 
 function EtapeVerification({ fiche, options, saisie, disque, envoi, retour, lancer }: {

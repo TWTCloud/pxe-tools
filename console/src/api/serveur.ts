@@ -12,6 +12,7 @@ import type {
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, ServicesServeur, TachesLancees,
   ReglagesAnsible, SecretWebhook, TacheAnsible,
   Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SecretJeton,
+  ModelePropose, VerificationPartition,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -64,6 +65,10 @@ export const source: Source = {
   effacerDisques: (id, effacement) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/wipes`, effacement),
   optionsInstallation: (id) => client.lire<OptionsInstallation>(`${adresseAppareil(id)}/install-options`),
   installer: (id, { systeme, corps }) => client.ecrire<void>("POST", `${adresseAppareil(id)}/install/${systeme}`, corps),
+  verifierPartition: (id, demande) => client.ecrire<VerificationPartition>("POST", `${adresseAppareil(id)}/partition-review`, demande),
+  partitionner: (id, confirmation) => client.ecrire<void>("POST", `${adresseAppareil(id)}/install/partition`, confirmation),
+  modelePropose: (id) => client.lire<ModelePropose>(`${adresseAppareil(id)}/model`),
+  enregistrerModele: (id, modele) => client.ecrire<{ id: string }>("POST", `${adresseAppareil(id)}/model`, modele),
   modelesGroupes: () => client.lire<ModelesGroupes>("/admin/api/bulk/models"),
   verifierGroupee: (selection) => client.ecrire<VerificationGroupee>("POST", "/admin/api/bulk/preflight", selection),
   installerGroupee: (selection) => client.ecrire<ResultatGroupe>("POST", "/admin/api/bulk/install", selection),
