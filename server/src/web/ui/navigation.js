@@ -1832,6 +1832,7 @@ document.addEventListener('click', event => {
 })();
 for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   const manual = preset.form.querySelector('[data-deploy-manual]');
+  const rootPassword = preset.form.querySelector('[data-root-password]');
   const imageSelect = preset.form.querySelector('[data-deploy-image]');
   const notice = preset.form.querySelector('[data-deploy-media-notice]');
   const message = notice.querySelector('[data-deploy-media-message]');
@@ -1845,6 +1846,7 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
     const model = preset.selectedOptions[0];
     const hasModel = !!model?.value;
     if (manual) manual.hidden = manual.disabled = hasModel;
+    if (rootPassword) rootPassword.hidden = rootPassword.disabled = model?.dataset.root !== 'yes';
     const sameSystem = image => !hasModel || image.dataset.system === model.dataset.system;
     const compatible = image => sameSystem(image) &&
       (!hasModel || ((!model.dataset.version || image.dataset.version === model.dataset.version) &&

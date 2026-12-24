@@ -23,7 +23,7 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 ## Lots, dans cet ordre (un lot, une PR)
 
 - [x] 1. Programmation d'une installation : « démarrer maintenant » coché par défaut (guidé et avancé), nom d'hôte prérempli depuis le modèle.
-- [ ] 2. Mot de passe root : saisie à l'installation, haché, jamais réaffiché ; guidé et avancé alignés.
+- [x] 2. Mot de passe root : saisie à l'installation, haché, jamais réaffiché ; guidé et avancé alignés.
 - [ ] 3. Surcharges par installation : domaine, compte administrateur, clés SSH, réglages fins.
 - [ ] 4. Reprendre la dernière configuration de l'appareil.
 - [ ] 5. Disques cibles par appareil pour les recettes RAID et LVM.
