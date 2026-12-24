@@ -15,9 +15,10 @@ import { annoncer } from "../messages.ts";
 import { contenuDisque, lignesPartitions, santeDisque, taille, typeDisque } from "../releve.ts";
 import { aller, lien } from "../route.ts";
 import { famille } from "../systemes.ts";
+import { ChampLibre } from "../modeles/champs.tsx";
 import { FenetreAction, type DemandeAction } from "./actions.tsx";
 import {
-  apresRefus, choisitSonDisque, demandeDe, disquesDe, erreursDe, estServeurWindows, modeleRetenu, modelesDe, prepareWindows, reglagesInitiaux, systemesDe,
+  REPRISE, apresRefus, choisitSonDisque, demandeDe, disquesDe, erreursDe, estServeurWindows, modeleRetenu, modelesDe, prepareWindows, reglagesInitiaux, surchargesDites, systemesDe,
   type Choix as Saisie, type DisquePropose, type Etape, type ModeleChoix, type Reglages, type Systeme,
 } from "./installation.ts";
 
@@ -235,10 +236,12 @@ export function Installer({ id }: { id: string }) {
 }
 
 function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: OptionsInstallation; sujet: ReactNode }) {
+  const { saved, domain } = options.debian;
   const [etape, setEtape] = useState<Etape>("systeme");
   const [cle, setCle] = useState("");
-  const [vise, setVise] = useState("");
-  const [reglages, setReglages] = useState<Reglages>(() => reglagesInitiaux(fiche.hostname ?? "", options.network.dns));
+  // Le disque de la dernière installation part désigné, comme sur l’ancienne console.
+  const [vise, setVise] = useState(saved?.disk ?? "");
+  const [reglages, setReglages] = useState<Reglages>(() => reglagesInitiaux(fiche.hostname ?? "", options.network.dns, domain ?? ""));
   const [refus, setRefus] = useState("");
   const [envoi, setEnvoi] = useState(false);
   const [garde] = useState(creerGarde);
@@ -255,6 +258,16 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const montree: Etape = !systeme ? "systeme" : (etape === "reglages" || etape === "verification") && choisitSonDisque(systeme) && !choisi ? "disque" : etape;
   const index = ETAPES.findIndex((e) => e.id === montree);
   const changer = (choix: Partial<Reglages>) => setReglages((avant) => ({ ...avant, ...choix }));
+
+  const derniere = systemes.find((s) => s.type === "debian" && s.image.id === saved?.image);
+  const reprendre = (s: Systeme) => {
+    const disque = disquesDe(fiche.inventory?.disks ?? [], options, s).find((d) => d.valeur === saved?.disk && !d.refus);
+    setCle(s.cle);
+    setRefus("");
+    setVise(disque?.valeur ?? "");
+    setEtape(disque ? "reglages" : "disque");
+    changer({ modeleId: REPRISE, autreImage: false });
+  };
 
   const lancer = (saisie: Saisie, redemarrer: boolean) => {
     const envoye = garde(() => source.installer(fiche.id, demandeDe(saisie, choisi?.valeur ?? "", { enTest, redemarrer })));
@@ -303,6 +316,11 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
           {enTest && <Banner className="mb-4" title="Un test de disque est en cours" description="Vous pouvez préparer Debian dès maintenant : il s’installera après le test, si le disque est sain." />}
           {systemes.length === 0 && <p className="m-0 text-base text-kumo-default">Aucune image n’est prête pour cet appareil.</p>}
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {derniere && (
+              <Choix icone={<Cadre><LogoFamille id="debian" taille={20} /></Cadre>} titre="Réinstaller comme la dernière fois"
+                texte={`${derniere.nom}, avec les réglages de la précédente installation (modèle « ${saved?.model} »).`}
+                surClic={() => reprendre(derniere)} />
+            )}
             {systemes.map((s) => {
               const interdit = enTest && s.type !== "debian";
               return (
@@ -323,7 +341,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
         <CarteChoix titre="Sur quel disque ?" texte={disques.length > 1 ? "Le disque choisi sera entièrement effacé. Les autres ne sont pas concernés." : "Le disque choisi sera entièrement effacé."}>
           {bandeau}
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
-            {disques.map((d) => <LigneDisque key={d.disque.path} propose={d} choisi={d.valeur === vise} surClic={() => { setVise(d.valeur); setRefus(""); setEtape("reglages"); }} />)}
+            {disques.map((d) => <LigneDisque key={d.disque.path} propose={d} choisi={d.valeur === vise} dernier={d.valeur === saved?.disk} surClic={() => { setVise(d.valeur); setRefus(""); setEtape("reglages"); }} />)}
           </ul>
           <Retour vers={() => setEtape("systeme")} />
         </CarteChoix>
@@ -348,7 +366,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   );
 }
 
-function LigneDisque({ propose: { disque: d, refus }, choisi, surClic }: { propose: DisquePropose; choisi: boolean; surClic: () => void }) {
+function LigneDisque({ propose: { disque: d, refus }, choisi, dernier, surClic }: { propose: DisquePropose; choisi: boolean; dernier: boolean; surClic: () => void }) {
   const contenu = contenuDisque(d);
   return (
     <Choix
@@ -358,6 +376,7 @@ function LigneDisque({ propose: { disque: d, refus }, choisi, surClic }: { propo
       texte={<>
         <span className="block">{d.model ? `${d.model} · ` : ""}<span className="donnee">{d.path}</span></span>
         <span className={cn("mt-1 block", contenu ? "font-medium text-kumo-default" : "text-kumo-subtle")}>{contenu ? `Contient : ${contenu}` : "Vide : aucun fichier détecté"}</span>
+        {dernier && <span className="mt-1 block">Utilisé à la dernière installation.</span>}
         {refus && <span className="mt-1 block">{refus}</span>}
         {["surveiller", "remplacer"].includes(santeDisque(d).etat) && <span className="mt-1 flex items-center gap-1.5 text-kumo-warning"><WarningIcon size={14} weight="fill" />Disque fatigué : choisissez-en un autre si possible</span>}
       </>}
@@ -386,7 +405,11 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
   const [essaye, setEssaye] = useState(false);
   const [avance, setAvance] = useState(r.reseau !== "");
   const [expert, setExpert] = useState(r.ansible !== "");
+  const [propre, setPropre] = useState(() => Boolean(r.identifiant || r.nomComplet || r.groupes || r.secret || r.cles || r.racine || Object.values(r.fins).some(Boolean)));
+  const [fin, setFin] = useState(() => Object.values(r.fins).some(Boolean));
   const debian = systeme.type === "debian";
+  const reprise = debian && modele?.id === REPRISE;
+  const suivre = reprise ? "Comme la dernière fois" : "Suivre le modèle";
   const windows = systeme.type === "windows";
   const proxmox = systeme.famille === "proxmox";
   const serveur = estServeurWindows(systeme);
@@ -403,6 +426,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
     setEssaye(true);
     if (erreurs.ip || erreurs.prefixe || erreurs.passerelle || erreurs.dns) setAvance(true);
     if (erreurs.playbook || erreurs.variables) setExpert(true);
+    if (erreurs.identifiant || erreurs.secret || erreurs.secret2 || (r.racine && (erreurs.root || erreurs.root2))) setPropre(true);
     if (Object.keys(erreurs).length) {
       window.setTimeout(() => document.querySelector<HTMLElement>("form [aria-invalid=true]")?.focus(), 50);
       return;
@@ -412,6 +436,13 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
 
   const motDePasse = (libelle: string, texte: string) => (
     <SensitiveInput label={libelle} value={r.motDePasse} onValueChange={(v) => changer({ motDePasse: v })} autoComplete="new-password" {...aide("motDePasse", texte)} {...montrer(erreurs.motDePasse)} />
+  );
+
+  const motDePasseRoot = (
+    <>
+      <SensitiveInput label="Mot de passe root" value={r.root} onValueChange={(v) => changer({ root: v })} autoComplete="new-password" {...aide("root", "Le compte root est ouvert pour cette installation. 12 caractères au minimum.")} {...montrer(erreurs.root)} />
+      <SensitiveInput label="Le même mot de passe root" value={r.root2} onValueChange={(v) => changer({ root2: v })} autoComplete="new-password" {...montrer(erreurs.root2)} />
+    </>
   );
 
   return (
@@ -428,7 +459,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
           <Select label={systeme.type === "linux" ? "Modèle d’installation (facultatif)" : "Modèle d’installation"} className="w-full"
             value={modele?.id ?? ""} onValueChange={(v) => changer({ modeleId: String(v), autreImage: false })}
             items={{ ...(systeme.type === "linux" ? { "": "Aucun modèle" } : {}), ...Object.fromEntries(modeles.map((m) => [m.id, m.remplace ? `${m.nom} (prévu pour ${m.remplace})` : m.nom])) }}
-            {...(modele?.compte ? { description: `Compte : ${modele.compte}.` } : {})} />
+            {...(reprise ? { description: "Reprend la précédente installation, même si le modèle a changé depuis. Un champ laissé vide la conserve." } : modele?.compte ? { description: `Compte : ${modele.compte}.` } : {})} />
         )}
         {erreurs.modele && <p className="m-0 text-base text-kumo-danger">{erreurs.modele} <a href={lien("/systemes/modeles")} className="underline">Ouvrir les modèles</a></p>}
         {modele?.remplace && (
@@ -445,6 +476,10 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
         {(!windows || prepare) && (
           <Input label="Nom de l’appareil" value={r.nom} onChange={(e) => changer({ nom: e.target.value.trim().toLowerCase() })} placeholder={proxmox ? "serveur-01.exemple.test" : "atelier-10"} autoComplete="off" autoCapitalize="none" spellCheck={false}
             {...aide("nom", windows ? "Le nom de l’ordinateur dans Windows. La fiche garde son nom." : "Il servira à le reconnaître sur le réseau.")} {...montrer(erreurs.nom)} />
+        )}
+        {debian && (
+          <Input label="Domaine DNS" required={false} value={r.domaine} onChange={(e) => changer({ domaine: e.target.value.trim().toLowerCase() })} placeholder="atelier.example" maxLength={253} autoComplete="off" autoCapitalize="none" spellCheck={false}
+            {...aide("domaine", reprise ? "Vide : celui de la dernière configuration." : "Vide : celui du modèle.")} {...montrer(erreurs.domaine)} />
         )}
         {prepare && !serveur && (
           <Input label="Compte à créer" value={r.compte} onChange={(e) => changer({ compte: e.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.compte)} />
@@ -465,17 +500,12 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
             <SensitiveInput label="Le même mot de passe" value={r.motDePasse2} onValueChange={(v) => changer({ motDePasse2: v })} autoComplete="new-password" {...montrer(erreurs.motDePasse2)} />
           </>
         )}
-        {debian && modele?.root && (
-          <>
-            <SensitiveInput label="Mot de passe root" value={r.root} onValueChange={(v) => changer({ root: v })} autoComplete="new-password" {...aide("root", "Ce modèle ouvre le compte root. 12 caractères au minimum.")} {...montrer(erreurs.root)} />
-            <SensitiveInput label="Le même mot de passe root" value={r.root2} onValueChange={(v) => changer({ root2: v })} autoComplete="new-password" {...montrer(erreurs.root2)} />
-          </>
-        )}
+        {debian && !r.racine && modele?.root && motDePasseRoot}
         {!debian && <p className="m-0 text-sm text-pretty text-kumo-subtle">L’adresse de l’appareil est donnée automatiquement par le réseau (DHCP).</p>}
         {debian && (
           <Repli ouvert={avance} ouvrir={setAvance} titre="Réglages du réseau">
             <Radio.Group legend="Adresse de l’appareil" value={r.reseau || "modele"} onValueChange={(v) => changer({ reseau: v === "modele" ? "" : (v as Reglages["reseau"]) })}>
-              <Radio.Item value="modele" label="Suivre le modèle" />
+              <Radio.Item value="modele" label={suivre} />
               <Radio.Item value="dhcp" label="Automatique, donnée par votre routeur (DHCP)" />
               <Radio.Item value="reservation" disabled={!options.network.reservations} label={options.network.reservations ? "Réservée par PXE Tools" : "Réservée par PXE Tools, quand il distribue les adresses"} />
               <Radio.Item value="static" label="Fixe, que vous choisissez" />
@@ -497,10 +527,35 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
             )}
           </Repli>
         )}
+        {debian && (
+          <Repli ouvert={propre} ouvrir={setPropre} titre="Compte administrateur et réglages de cette installation">
+            <p className="m-0 text-sm text-kumo-subtle">Un champ laissé vide garde la valeur {reprise ? "de la dernière configuration" : "du modèle"}.</p>
+            <Input label="Identifiant du compte" value={r.identifiant} onChange={(e) => changer({ identifiant: e.target.value.trim() })} placeholder={modele?.compte} maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.identifiant)} />
+            <Input label="Nom complet" value={r.nomComplet} onChange={(e) => changer({ nomComplet: e.target.value })} maxLength={128} autoComplete="off" spellCheck={false} />
+            <Input label="Groupes" value={r.groupes} onChange={(e) => changer({ groupes: e.target.value })} maxLength={256} autoComplete="off" autoCapitalize="none" spellCheck={false} description="Des noms séparés par des virgules." />
+            <SensitiveInput label="Nouveau mot de passe du compte" value={r.secret} onValueChange={(v) => changer({ secret: v })} autoComplete="new-password" {...aide("secret", "12 caractères au minimum.")} {...montrer(erreurs.secret)} />
+            <SensitiveInput label="Le même nouveau mot de passe" value={r.secret2} onValueChange={(v) => changer({ secret2: v })} autoComplete="new-password" {...montrer(erreurs.secret2)} />
+            <InputArea label="Clés SSH publiques" className="font-mono" rows={3} maxLength={8192} value={r.cles} onChange={(e) => changer({ cles: e.target.value })} spellCheck={false} description="Une clé par ligne. Elles remplacent les clés existantes." />
+            <Radio.Group legend="Connexion root" value={r.racine || "modele"} onValueChange={(v) => changer({ racine: v === "modele" ? "" : (v as Reglages["racine"]) })}>
+              <Radio.Item value="modele" label={suivre} />
+              <Radio.Item value="disabled" label="Désactivée" />
+              <Radio.Item value="enabled" label="Autorisée, avec un mot de passe root saisi pour cette installation" />
+            </Radio.Group>
+            {r.racine === "enabled" && motDePasseRoot}
+            <Repli ouvert={fin} ouvrir={setFin} titre="Réglages fins de Debian">
+              {options.debian.settings.map((g) => (
+                <fieldset key={g.id} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
+                  <legend className="mb-4 p-0 text-base font-medium text-kumo-default">{g.title}</legend>
+                  {g.fields.map((c) => <ChampLibre key={c.key} c={c} valeur={r.fins[c.key] ?? ""} changer={(x) => changer({ fins: { ...r.fins, [c.key]: x } })} erreur={undefined} />)}
+                </fieldset>
+              ))}
+            </Repli>
+          </Repli>
+        )}
         {systeme.type !== "linux" && options.ansible && (
           <Repli ouvert={expert} ouvrir={setExpert} titre="Avancé : configuration Ansible">
             <Radio.Group legend="Après l’installation" value={r.ansible || "modele"} onValueChange={(v) => changer({ ansible: v === "modele" ? "" : (v as Reglages["ansible"]) })}>
-              <Radio.Item value="modele" label="Suivre le modèle" />
+              <Radio.Item value="modele" label={suivre} />
               <Radio.Item value="off" label="Installer sans Ansible" />
               <Radio.Item value="override" disabled={options.ansible.mode === "pending"} label="Choisir le playbook et les variables" />
             </Radio.Group>
@@ -529,21 +584,36 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
 
 /* -------------------------------------------------------------------- Vérification */
 
-function libelleReseau({ systeme, reglages: r }: Saisie): string {
+function libelleReseau({ systeme, modele, reglages: r }: Saisie): string {
   if (systeme.type !== "debian") return "Automatique (DHCP)";
   if (r.reseau === "static") return `Adresse fixe ${r.ip}/${r.prefixe}`;
   if (r.reseau === "reservation") return r.ip ? `${r.ip}, réservée par PXE Tools` : "Réservée par PXE Tools";
-  return r.reseau === "dhcp" ? "Automatique (DHCP)" : "Selon le modèle";
+  return r.reseau === "dhcp" ? "Automatique (DHCP)" : modele?.id === REPRISE ? "Comme la dernière fois" : "Selon le modèle";
 }
 
 function compte(saisie: Saisie): string {
   const { systeme, modele, reglages: r } = saisie;
   if (systeme.type === "windows") return !prepareWindows(saisie) ? "À créer sur l’appareil" : estServeurWindows(systeme) ? "Administrator" : r.compte;
+  if (systeme.type === "debian" && r.identifiant) return r.identifiant;
   return modele?.compte || (systeme.famille === "proxmox" ? "root" : r.compte);
 }
 
 function ansible({ reglages: r }: Saisie): string | undefined {
   return r.ansible === "off" ? "Désactivé pour cette installation" : r.ansible === "override" ? r.playbook : undefined;
+}
+
+function Resume({ lignes }: { lignes: { libelle: string; valeur: ReactNode }[] }) {
+  return (
+    <dl className="m-0 overflow-hidden rounded-xl ring ring-kumo-hairline">
+      {lignes.map((l, rang) => (
+        // Deux réglages fins peuvent porter le même libellé : le rang les distingue.
+        <div key={rang} className="flex gap-4 border-t border-kumo-hairline px-4 py-2.5 text-base first:border-t-0">
+          <dt className="w-28 shrink-0 text-kumo-subtle">{l.libelle}</dt>
+          <dd className="m-0 min-w-0 flex-1 break-words text-kumo-default">{l.valeur}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 function EtapeVerification({ fiche, options, saisie, disque, envoi, retour, lancer }: {
@@ -570,20 +640,20 @@ function EtapeVerification({ fiche, options, saisie, disque, envoi, retour, lanc
     ...(ansible(saisie) ? [{ libelle: "Ansible", valeur: ansible(saisie) }] : []),
     ...(modele?.remplace ? [{ libelle: "Version", valeur: `${systeme.nom} à la place de ${modele.remplace}` }] : []),
   ];
+  const propres = systeme.type === "debian" ? surchargesDites(r, options.debian.settings) : [];
   const partitions = d ? lignesPartitions(d) : [];
   const pret = (!d || accord) && (!enTest || attente);
 
   return (
     <CarteChoix titre={`Installer ${systeme.nom} ?`}
       texte={`Relisez, puis confirmez. L’installation commencera ${enTest ? "après le test des disques, au démarrage suivant de l’appareil par le réseau" : "au prochain démarrage de l’appareil par le réseau"}.${windows ? " Pour Windows, le démarrage et la copie doivent tenir dans l’heure." : ""}`}>
-      <dl className="m-0 overflow-hidden rounded-xl ring ring-kumo-hairline">
-        {lignes.map((l) => (
-          <div key={l.libelle} className="flex gap-4 border-t border-kumo-hairline px-4 py-2.5 text-base first:border-t-0">
-            <dt className="w-28 shrink-0 text-kumo-subtle">{l.libelle}</dt>
-            <dd className="m-0 min-w-0 flex-1 text-kumo-default">{l.valeur}</dd>
-          </div>
-        ))}
-      </dl>
+      <Resume lignes={lignes} />
+      {propres.length > 0 && (
+        <>
+          <h3 className="mt-5 mb-2 text-sm font-medium text-kumo-subtle">Propre à cette installation</h3>
+          <Resume lignes={propres} />
+        </>
+      )}
 
       <div className="mt-4 overflow-hidden rounded-xl bg-kumo-danger-tint ring ring-kumo-danger/40">
         <div className="flex gap-3 px-4 py-3.5">
