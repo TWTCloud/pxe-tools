@@ -13,6 +13,7 @@ pub(super) mod disk_history;
 mod inventory;
 mod overrides;
 pub(super) mod readiness;
+mod recipe;
 mod refusal;
 mod saved;
 #[cfg(test)]
