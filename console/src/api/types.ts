@@ -664,6 +664,12 @@ export interface InstallationWindows {
   ansible_extra_vars?: string;
 }
 
+/** Le système choisit la route : `POST /admin/api/devices/{id}/install/{systeme}`. */
+export type DemandeInstallation =
+  | { systeme: "debian"; corps: InstallationDebian }
+  | { systeme: "linux"; corps: InstallationLinux }
+  | { systeme: "windows"; corps: InstallationWindows };
+
 /** `GET /admin/api/devices/{id}/windows-assignment`. `DELETE` (204) la retire. */
 export interface AffectationWindows {
   assignment: {

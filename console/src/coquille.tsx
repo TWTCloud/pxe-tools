@@ -416,7 +416,7 @@ function PiedDePage({ version }: { version: string | null | undefined }) {
 
 /* ---------------------------------------------------------------------- Coquille */
 
-function useTheme() {
+export function useTheme() {
   const theme = useChoixTheme(useRoute().parametres);
 
   // Le thème se pose sur <html> et suit le réglage de l’ordinateur : deux choses hors de React.

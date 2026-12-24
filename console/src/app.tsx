@@ -1,21 +1,31 @@
 import { source } from "@donnees";
 import { useLecture } from "./api/lecture.ts";
-import { Coquille, TITRES } from "./coquille.tsx";
+import { Coquille, TITRES, useTheme } from "./coquille.tsx";
 import { MoiContexte } from "./droits.ts";
 import { AVenir } from "./pages/a-venir.tsx";
 import { Appareils } from "./pages/appareils.tsx";
 import { Fiche, estOnglet } from "./pages/fiche.tsx";
+import { ChoisirAppareil, Installer } from "./pages/installer.tsx";
 import { Introuvable } from "./pages/introuvable.tsx";
 import { RechercheRapide } from "./recherche.tsx";
 import { useRoute } from "./route.ts";
 
 export function App() {
   const moi = useLecture(source.moi).donnees;
+  const { segments } = useRoute();
+  useTheme();
+  const [racine, identifiant, sous, reste] = segments;
+  // L’installation prend tout l’écran : ni menu ni barre.
+  const installation = racine === "installer" && !identifiant ? <ChoisirAppareil />
+    : racine === "appareils" && identifiant && sous === "installer" && reste === undefined ? <Installer key={identifiant} id={identifiant} />
+    : null;
   return (
     <MoiContexte value={moi}>
-      <Coquille>
-        <Ecran />
-      </Coquille>
+      {installation ?? (
+        <Coquille>
+          <Ecran />
+        </Coquille>
+      )}
       <RechercheRapide />
     </MoiContexte>
   );
@@ -23,7 +33,7 @@ export function App() {
 
 // Sans prototype : une adresse comme « #/appareils/x/constructor » n’a pas de titre.
 const SUITES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
-  suivi: "Suivi de l’installation", operation: "Suivi de l’opération", installer: "Installer un système",
+  suivi: "Suivi de l’installation", operation: "Suivi de l’opération",
 });
 
 function Ecran() {
