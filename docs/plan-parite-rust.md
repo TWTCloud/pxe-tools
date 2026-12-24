@@ -12,7 +12,6 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 | Mot de passe root | Perdu | Aucun code n'écrit `root_password_hash` : les modèles qui l'exigent ne servent qu'avec une valeur héritée de PHP | `preseed.rs`, `install.rs` |
 | Nom d'hôte du modèle | Perdu | `hostname_pattern` est enregistré mais jamais appliqué ; le nom aléatoire n'a plus de champ | `web/presets/debian_fields.rs` |
 | Déploiement Debian | Partiel | Par installation, le réseau reste à une interface : plusieurs cartes, VLAN et agrégats se règlent dans le modèle | `web/devices.rs`, `web/devices/advanced.rs` |
-| Éditeur de stockage | Partiel | Capacités des disques, capacité utile RAID, espace libre par VG, « Créer un plan LVM » | `web/ui/debian-configurator.js` |
 | Fiche d'inventaire | Partiel | Bloc « Accès de la configuration prévue » ; indices de démarrage local (`boot_probe` collecté, jamais affiché) | `web/devices/inventory.rs`, `discovery.rs` |
 | Images locales | Partiel | Un transfert bloqué n'est pas signalé et ne peut pas être relancé | `web/images.rs` |
 | Santé | Perdu | `/api/health` répond 404, seul `/healthz` existe | `web.rs` |
@@ -25,7 +24,7 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 - [x] 3. Surcharges par installation : domaine, compte administrateur, clés SSH, connexion root, réglages fins Debian (guidé et avancé) ; un champ vide garde la valeur du modèle.
 - [x] 4. Reprendre la dernière configuration de l'appareil : proposée en premier, préremplie (image et disque), sans le mot de passe root ; « nouvelle configuration » en choisissant un modèle. La fiche doit garder son modèle.
 - [x] 5. Disques cibles par appareil pour les recettes RAID et LVM : en avancé, un disque de l’appareil par disque de la recette, préselectionné au même chemin.
-- [ ] 6. Éditeur de stockage : capacités, espace libre, plan LVM automatique.
+- [x] 6. Éditeur de stockage : capacités, espace libre, plan LVM automatique (capacités tirées de l’inventaire de référence du modèle).
 - [ ] 7. Fiche : accès prévu et indices de démarrage local.
 - [ ] 8. Images : signaler un transfert bloqué et permettre la relance.
 - [ ] 9. Finitions : `/api/health`, bouton « Réparer… ».
