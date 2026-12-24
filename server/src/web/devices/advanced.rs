@@ -42,6 +42,8 @@ struct Selection {
     replace_image: String,
     #[serde(default)]
     erase: String,
+    #[serde(default)]
+    start_now: String,
 }
 
 pub(super) fn form(
@@ -170,7 +172,8 @@ pub(super) fn submit(
         || matches!(route, Route::Review)
             && (!selection.confirm.is_empty()
                 || !selection.review.is_empty()
-                || !selection.erase.is_empty())
+                || !selection.erase.is_empty()
+                || !selection.start_now.is_empty())
     {
         return refuse(Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez de nouveau l’installation."));
     }
@@ -319,6 +322,7 @@ pub(super) fn submit(
 <input type="hidden" name="preset" value="{preset}"><input type="hidden" name="image" value="{image}">
 <input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">"#
         )?;
+        super::start_now_choice(&mut html, draft, "Démarrer maintenant : redémarrer l’appareil, ou le réveiller par le réseau");
         super::erasure_consent(&mut html, &device, "des disques indiqués", draft);
         if selection.replace_image == "yes" {
             html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);
@@ -368,10 +372,11 @@ pub(super) fn submit(
                     "Saisissez EFFACER en majuscules pour confirmer le pré-effacement des disques affichés.",
                 )));
             }
+            let start_now = selection.start_now == "yes";
             let action = if wipe.is_empty() {
-                record_plan(&tx, id, username, Some(selection.preset), snapshot, None)?
+                record_plan(&tx, id, username, Some(selection.preset), snapshot, None, start_now)?
             } else {
-                super::record_reinstall(
+                let action = super::record_reinstall(
                     &tx,
                     id,
                     username,
@@ -379,7 +384,11 @@ pub(super) fn submit(
                     snapshot,
                     &device.status,
                     &wipe,
-                )?
+                )?;
+                if start_now {
+                    super::request_start(&tx, id, action)?;
+                }
+                action
             };
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
@@ -392,7 +401,7 @@ fn selection(data: &[u8]) -> Option<Selection> {
     for (name, value) in form_urlencoded::parse(data) {
         let value = match name.as_ref() {
             "preset" | "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
-            "hostname" | "review" | "confirm" | "erase" | "disk" | "replace_image" => json!(value),
+            "hostname" | "review" | "confirm" | "erase" | "disk" | "replace_image" | "start_now" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
         };
@@ -674,7 +683,7 @@ pub(super) fn network_review(plan: &Value, html: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::testing::{html, DatabaseFile};
+    use crate::web::testing::{debian_media, html, DatabaseFile, INSTALLABLE};
 
     const SEED: &str = r#"
         INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1'),('pxe_enabled','on');
@@ -738,6 +747,62 @@ mod tests {
             match name {
                 Some(name) => assert!(field(&page, name).contains(r#"aria-invalid="true""#), "{change:?}"),
                 None => assert!(!page.contains(r#"aria-invalid="true""#), "{change:?}"),
+            }
+        }
+    }
+
+    // Reviews the plan then confirms it, as the two pages do.
+    fn confirm(seed: &str, extra: &[(&str, &str)]) -> (DatabaseFile, String) {
+        debian_media();
+        let file = DatabaseFile::new(&format!("{INSTALLABLE}{seed}"));
+        let base = [("hostname", "srv-demo"), ("image", "1"), ("preset", "1"), ("disk", "/dev/sda:DEMO-01")];
+        let post = |route: Route, fields: &[(&str, &str)]| {
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(base.iter().chain(fields))
+                .finish();
+            submit(&route, &file.0, 7, body.as_bytes(), "operator", false).unwrap()
+        };
+        let review = html(post(Route::Review, &[]));
+        let fingerprint = field(&review, "review")
+            .split(r#"value=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_owned();
+        let mut fields = vec![("review", fingerprint.as_str()), ("confirm", "yes")];
+        fields.extend_from_slice(extra);
+        let reply = post(Route::Form, &fields);
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{}", html(reply));
+        (file, review)
+    }
+
+    #[test]
+    fn the_confirmation_starts_now_by_default() {
+        let (_, review) = confirm("", &[]);
+
+        assert!(review.contains(r#"<input type="checkbox" name="start_now" value="yes" checked>"#));
+    }
+
+    #[test]
+    fn a_confirmed_installation_starts_now_only_when_asked() {
+        // With a disk to wipe first, the plan is recorded as a reinstallation.
+        for seed in ["", "UPDATE presets SET pre_wipe_mode='partial' WHERE id=1;"] {
+            for (extra, started) in [(&[("start_now", "yes")][..], true), (&[][..], false)] {
+                let erase: &[(&str, &str)] = if seed.is_empty() { &[] } else { &[("erase", "EFFACER")] };
+                let (file, _) = confirm(seed, &[extra, erase].concat());
+
+                let found: (Option<String>, i64) = file
+                    .open()
+                    .query_row(
+                        "SELECT next_action,(SELECT COUNT(*) FROM init_jobs WHERE job_type LIKE 'action:reboot:%')
+                         FROM machines WHERE id=7",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap();
+
+                let expected = if started { (Some("reboot".to_owned()), 1) } else { (None, 0) };
+                assert_eq!(found, expected, "{seed} {extra:?}");
             }
         }
     }

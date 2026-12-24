@@ -76,6 +76,11 @@ impl Draft {
         self.values.get(field).map_or(default, String::as_str)
     }
 
+    // An unchecked box posts nothing: only the first opening of a form takes the default.
+    pub(in crate::web) fn keeps_checked(&self, field: &str) -> bool {
+        self.refusal.is_none() || self.values.contains_key(field)
+    }
+
     // Selects the submitted choice again in options that are already rendered.
     pub(in crate::web) fn select(&self, options: &mut String, field: &str) {
         let Some(value) = self.values.get(field) else {

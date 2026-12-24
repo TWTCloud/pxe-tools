@@ -474,7 +474,7 @@ fn schedule(
     }
     let snapshot = json!({"distro": distro, "version_full": version, "hostname": plan.hostname,
                           "network_mode": "dhcp", "linux_deployment": plan});
-    let action = record_plan(&tx, id, username, preset, snapshot, None)?;
+    let action = record_plan(&tx, id, username, preset, snapshot, None, false)?;
     tx.commit()?;
     Ok(Ok(action))
 }

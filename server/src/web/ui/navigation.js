@@ -1870,7 +1870,15 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
       if (image.selected && !allowed) imageSelect.value = '';
     }
   };
+  // A model may propose a hostname. It fills the field until the administrator types one.
+  const hostname = preset.form.querySelector('[name="hostname"]');
+  const initialName = hostname?.value;
+  const proposed = () => preset.selectedOptions[0]?.dataset.hostname;
+  // A redisplayed form, with its model already chosen, may carry a typed name.
+  let typed = !!preset.value && initialName !== proposed();
+  hostname?.addEventListener('input', () => { typed = true; });
   preset.addEventListener('change', () => {
+    if (hostname && !typed) hostname.value = proposed() ?? initialName;
     replace.checked = false;
     update();
   });
