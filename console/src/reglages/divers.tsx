@@ -97,7 +97,7 @@ export function MenuDemarrage() {
   );
 }
 
-/** Comptes et Ansible arrivent avec les tranches suivantes : la section renvoie vers la page en place. */
+/** Les comptes arrivent avec la tranche suivante : la section renvoie vers la page en place. */
 export function Renvoi({ id, texte, adresse }: { id: string; texte: string; adresse: string }) {
   return (
     <Section id={id} corps="p-0">

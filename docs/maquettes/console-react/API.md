@@ -140,8 +140,11 @@ formulaire, `POST /settings/factory-reset`, et la page suit vers `/init`.
 | `GET settings/services` | états réellement connus | settings.read | `web/overview.rs` | A7 |
 | `POST settings/reset-inventory` | `{confirm:"REINITIALISER"}` | administrateur | `settings::reset` | A7 |
 | `GET settings/windows`, `PUT …` | édition Windows ; **non portée**, abandon à confirmer (PARITE.md) | administrateur | `web/settings.rs` | — |
-| `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/vault` | mot de passe de coffre à usage unique | administrateur | `web/ansible_settings.rs` | A8 |
-| `POST devices/{id}/ansible/{action}` | relancer, redéployer, automatique | ansible.run | `web/device_ansible.rs` | A8 |
+| `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/vault`, `…/webhook-secret` | mot de passe de coffre à usage unique ; secret du webhook rendu à sa création seulement | administrateur | `web/ansible_settings.rs` | A8 |
+| `POST devices/{id}/ansible/{pull,redeploy,retry}`, `PUT …/auto-deploy` | 202 `{job_id, action_id}` ; la fiche porte `ansible` (droits et refus) | ansible.run | `web/device_ansible.rs` | A8 |
+
+L’installation du module passe par la route de formulaire `POST /settings/updates` (`action=install-ansible`). La
+suppression de l’ancienne clé privée enregistrée en base n’est pas portée (PARITE.md, abandon à confirmer).
 
 ### Comptes
 

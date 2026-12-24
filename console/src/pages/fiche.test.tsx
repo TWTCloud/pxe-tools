@@ -83,6 +83,8 @@ test("l_onglet_reglages_ne_propose_que_ce_que_le_compte_peut_faire", () => {
   const ecriture = rendre(calme, { onglet: "reglages" });
   expect(ecriture).toContain("Démarrage sur son disque");
   expect(ecriture).toContain("Supprimer l’appareil");
+  expect(ecriture).toContain("Configuration automatique (Ansible)");
+  expect(rendre({ ...calme, ansible: null }, { onglet: "reglages" })).not.toContain("Ansible");
 
   const sansSuppression = rendre({ ...calme, actions: { ...calme.actions, delete: null } }, { onglet: "reglages", moi: compte("devices.read", "deployments.write") });
   expect(sansSuppression).not.toContain("Démarrage sur son disque");
