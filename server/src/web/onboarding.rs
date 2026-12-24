@@ -5,6 +5,8 @@ mod options;
 mod dhcp_form;
 
 pub(super) use dhcp_form::accepts as dhcp_server_field;
+#[cfg(test)]
+pub(in crate::web) use dhcp_form::parse as dhcp_server_config;
 
 use super::{
     admin::escape,
@@ -888,24 +890,7 @@ fn render_network_form(
     );
     let choices = boot_networks::detected();
     let saved_network = plan.filter(|saved| !saved.address.is_unspecified());
-    let saved_links = saved_network.map_or_else(Vec::new, |saved| {
-        Link::new(saved.interface.clone(), saved.address, &saved.subnet)
-            .into_iter()
-            .chain(saved.additional.iter().cloned())
-            .collect()
-    });
-    let saved_count = saved_links.len();
-    // A saved access subnet can differ from the interface's actual prefix.
-    let exact = saved_network.filter(|_| saved_count == 1).and_then(|saved| {
-        choices
-            .iter()
-            .find(|link| link.interface == saved.interface && link.address == saved.address)
-            .cloned()
-    });
-    let selected = match exact {
-        Some(link) => vec![link],
-        None => boot_networks::resolve(saved_links, &choices),
-    };
+    let (selected, missing) = selection(saved_network, &choices);
     if choices.is_empty() {
         write!(&mut html, r##"<p>Aucune interface avec une adresse IPv4 détectée.</p>
 <p class="muted">Vérifiez que l’interface est connectée et qu’une adresse IPv4 lui a été attribuée dans Debian. Vous pouvez aussi choisir « Tester la console » pour continuer.</p>
@@ -947,7 +932,7 @@ fn render_network_form(
             html.push_str("</small></span></label>");
         }
         html.push_str("</div>");
-        if saved_count > selected.len() {
+        if missing {
             html.push_str(r#"<p class="muted">Certaines interfaces configurées sont indisponibles. Réactivez-les avant d’enregistrer pour les conserver.</p>"#);
         }
     }
@@ -959,6 +944,86 @@ fn render_network_form(
     html
 }
 
+/// Les adresses détectées qui correspondent aux interfaces enregistrées, et s’il en manque une.
+fn selection(saved: Option<&Network>, choices: &[Link]) -> (Vec<Link>, bool) {
+    let links = saved.map_or_else(Vec::new, |saved| {
+        Link::new(saved.interface.clone(), saved.address, &saved.subnet)
+            .into_iter()
+            .chain(saved.additional.iter().cloned())
+            .collect()
+    });
+    let count = links.len();
+    // A saved access subnet can differ from the interface's actual prefix.
+    let exact = saved.filter(|_| count == 1).and_then(|saved| {
+        choices
+            .iter()
+            .find(|link| link.interface == saved.interface && link.address == saved.address)
+            .cloned()
+    });
+    let selected = match exact {
+        Some(link) => vec![link],
+        None => boot_networks::resolve(links, choices),
+    };
+    let missing = count > selected.len();
+    (selected, missing)
+}
+
+fn custom_subnet<'a>(saved: Option<&'a Network>, selected: &[Link]) -> Option<&'a str> {
+    saved
+        .filter(|saved| saved.additional.is_empty())
+        .and_then(|saved| match selected {
+            [link] if parse_subnet(&saved.subnet) != parse_subnet(&link.subnet) => {
+                Some(saved.subnet.as_str())
+            }
+            _ => None,
+        })
+}
+
+fn proxy_scope(saved: Option<&Network>) -> Option<&str> {
+    saved
+        .filter(|saved| saved.role == Role::Proxy)
+        .and_then(|saved| {
+            saved
+                .proxy_subnet
+                .as_deref()
+                .filter(|cidr| parse_subnet(cidr) != parse_subnet(&saved.subnet))
+        })
+}
+
+/// Les réglages réseau en place, avec les adresses détectées, pour la nouvelle console.
+pub(super) fn network_view(db: &Connection, choices: &[Link]) -> Result<serde_json::Value, ErrorBox> {
+    let plan = Network::current(db)?;
+    let saved = Some(&plan).filter(|plan| !plan.address.is_unspecified());
+    let (selected, missing) = selection(saved, choices);
+    let addresses: Vec<_> = choices
+        .iter()
+        .take(128)
+        .map(|link| {
+            serde_json::json!({
+                "value": format!("{}|{}", link.interface, link.address),
+                "interface": link.interface,
+                "address": link.address,
+                "subnet": link.subnet,
+                "selected": selected.contains(link) || (saved.is_none() && choices.len() == 1),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "role": plan.role,
+        "addresses": addresses,
+        "missing_interfaces": missing,
+        "custom_subnet": custom_subnet(saved, &selected),
+        "proxy_subnet": proxy_scope(saved),
+        "dhcp": plan.dhcp.as_ref().map(|config| serde_json::json!({
+            "first": config.first,
+            "last": config.last,
+            "gateway": config.gateway,
+            "dns": config.dns,
+        })),
+        "pending": super::settings::network_pending(db)?,
+    }))
+}
+
 fn advanced_network(
     html: &mut String,
     saved: Option<&Network>,
@@ -966,28 +1031,14 @@ fn advanced_network(
     attempted: Option<&HashMap<String, String>>,
     invalid_field: Option<&str>,
 ) {
-    let custom_subnet = saved
-        .filter(|saved| saved.additional.is_empty())
-        .and_then(|saved| match selected {
-            [link] if parse_subnet(&saved.subnet) != parse_subnet(&link.subnet) => {
-                Some(saved.subnet.as_str())
-            }
-            _ => None,
-        });
+    let custom_subnet = custom_subnet(saved, selected);
     let custom_enabled = attempted.map_or(custom_subnet.is_some(), |fields| {
         field(fields, "custom_client_subnet") == "yes"
     });
     let custom_value = attempted.map_or(custom_subnet.unwrap_or_default(), |fields| {
         field(fields, "pxe_subnet")
     });
-    let proxy_subnet = saved
-        .filter(|saved| saved.role == Role::Proxy)
-        .and_then(|saved| {
-            saved
-                .proxy_subnet
-                .as_deref()
-                .filter(|cidr| parse_subnet(cidr) != parse_subnet(&saved.subnet))
-        });
+    let proxy_subnet = proxy_scope(saved);
     let proxy_value = attempted.map_or(proxy_subnet.unwrap_or_default(), |fields| {
         field(fields, "dhcp_proxy_cidr")
     });

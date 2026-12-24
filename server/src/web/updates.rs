@@ -449,6 +449,8 @@ fn status(code: StatusCode, db: &Connection, state: &State) -> Result<Reply, Err
             "candidates": state.candidates,
             "plan": install_plan(state)?,
             "channel": state.channel,
+            "checked_at": state.checked_at,
+            "auto_check": automatic_check(db)?,
         }),
     )
 }

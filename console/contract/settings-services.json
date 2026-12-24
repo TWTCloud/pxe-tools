@@ -1,0 +1,5 @@
+{
+  "services": [
+    { "id": "console", "name": "Console web", "details": "", "tone": "success", "state": "Accessible" }
+  ]
+}
