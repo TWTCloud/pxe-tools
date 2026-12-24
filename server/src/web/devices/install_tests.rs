@@ -33,6 +33,30 @@ fn a_scheduled_installation_starts_now_only_when_asked() {
 }
 
 #[test]
+fn a_batch_starts_now_only_when_asked() {
+    debian_media();
+    // With a disk to wipe first, the plan is recorded as a reinstallation.
+    let wiped = "UPDATE presets SET pre_wipe_mode='partial' WHERE id=1;";
+    for (seed, erase) in [("", ""), (wiped, "&erase=EFFACER")] {
+        for (choice, expected) in [("&wake_now=1", (Some("reboot".to_owned()), true)), ("", (None, false))] {
+            let file = DatabaseFile::new(&format!("{INSTALLABLE}{seed}"));
+            let db = file.open();
+            let send = |route: bulk::Route, form: &str| {
+                html(route.serve(&db, &file.0, Some(form.as_bytes()), "operator", 1, "").unwrap())
+            };
+            let selection = format!("preset_id=1&machine_ids[]=7{choice}");
+            let report: Value = serde_json::from_str(&send(bulk::Route::Preview, &selection)).unwrap();
+            let fingerprint = report["targets"][0]["fingerprint"].as_str().expect("ready device");
+
+            let confirmed = format!("{selection}&fingerprints[7]={fingerprint}{erase}");
+            send(bulk::Route::Install, &confirmed);
+
+            assert_eq!(instruction(&file), expected, "{seed} {choice}");
+        }
+    }
+}
+
+#[test]
 fn starting_now_during_a_diagnostic_reboots_once_the_test_succeeds() {
     debian_media();
     for (choice, deferred, post_action) in [("&start_now=yes", false, "poweroff"), ("", true, "wait")] {
