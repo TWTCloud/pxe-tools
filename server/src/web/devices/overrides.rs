@@ -278,14 +278,17 @@ pub(super) fn domain_field(html: &mut String, draft: &Draft, stored: &str) -> st
 }
 
 // Both fields stay empty, whatever was typed before a refusal.
-pub(super) fn password_fields(html: &mut String, draft: &Draft) -> std::fmt::Result {
-    for (name, label) in [
-        (PASSWORD, "Nouveau mot de passe du compte (facultatif)"),
-        (CONFIRMATION, "Confirmer ce mot de passe"),
-    ] {
+// `required` : sans modèle ni clé SSH, ce mot de passe est le seul accès au compte.
+pub(super) fn password_fields(html: &mut String, draft: &Draft, required: bool) -> std::fmt::Result {
+    let (first, mark) = if required {
+        ("Mot de passe du compte", " required")
+    } else {
+        ("Nouveau mot de passe du compte (facultatif)", "")
+    };
+    for (name, label) in [(PASSWORD, first), (CONFIRMATION, "Confirmer ce mot de passe")] {
         write!(
             html,
-            r#"<div class="field"><label for="override-{name}">{label}</label><input id="override-{name}" name="{name}" type="password" autocomplete="new-password" maxlength="128"{}>"#,
+            r#"<div class="field"><label for="override-{name}">{label}</label><input id="override-{name}" name="{name}" type="password" autocomplete="new-password" maxlength="128"{}{mark}>"#,
             draft.attributes(name, "")
         )?;
         draft.problem(html, name);
@@ -295,7 +298,8 @@ pub(super) fn password_fields(html: &mut String, draft: &Draft) -> std::fmt::Res
 }
 
 // `password` is false on the first step of a review, which asks for no secret.
-pub(super) fn fields(html: &mut String, draft: &Draft, password: bool) -> std::fmt::Result {
+// `modelless` : le formulaire permet de partir sans modèle, le compte se saisit alors ici.
+pub(super) fn fields(html: &mut String, draft: &Draft, password: bool, modelless: bool) -> std::fmt::Result {
     let typed = |name: &str| !draft.value(name, "").is_empty();
     let fine = GROUPS.iter().any(|(_, _, settings)| {
         settings
@@ -305,11 +309,16 @@ pub(super) fn fields(html: &mut String, draft: &Draft, password: bool) -> std::f
     let account = ACCOUNT
         .iter()
         .any(|name| typed(name) || !draft.attributes(name, "").is_empty());
-    let open = if fine || account { " open" } else { "" };
+    let open = if fine || account || modelless { " open" } else { "" };
+    let help = if modelless {
+        "Un champ laissé vide garde la valeur du modèle. Sans modèle, indiquez au moins l’identifiant du compte, avec une clé SSH ou un mot de passe saisi à la vérification."
+    } else {
+        "Un champ laissé vide garde la valeur du modèle."
+    };
     write!(
         html,
         r#"<details class="form-stack"{open}><summary>Compte administrateur et réglages de cette installation</summary>
-<p>Un champ laissé vide garde la valeur du modèle.</p>
+<p>{help}</p>
 <fieldset class="form-stack"><legend>Compte administrateur</legend>"#
     )?;
     for &(name, label, limit) in TEXT_FIELDS {
@@ -324,7 +333,7 @@ pub(super) fn fields(html: &mut String, draft: &Draft, password: bool) -> std::f
         html.push_str("</div>");
     }
     if password {
-        password_fields(html, draft)?;
+        password_fields(html, draft, false)?;
     } else {
         html.push_str("<p>Le mot de passe du compte se saisit à l’étape de vérification.</p>");
     }

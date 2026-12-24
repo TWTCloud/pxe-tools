@@ -26,8 +26,8 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 - [x] 9. Finitions : `/api/health` (sans l’heure de la réponse), bouton « Réparer… » sur un disque noté D.
 
 - [ ] 10. Réseau par installation : plusieurs cartes, VLAN et agrégats.
-- [ ] 11. Partitionnement à l'installation : l'éditeur graphique sur la fiche, avec les disques découverts, à partir d'un
-  modèle ou de zéro.
+- [x] 11. Partitionnement à l'installation : « Partitionner à la main » sur la fiche, avec les disques découverts, à partir
+  d'un modèle ou de zéro ; pré-effacement choisi disque par disque ; récapitulatif détaillé.
 - [ ] 12. Enregistrer une installation comme modèle, pour réinstaller à l'identique.
 
 Ordre pour la suite : 11 et 12 avant 10. Le lot 11 commence par comparer champ par champ l'assistant de la bêta 12

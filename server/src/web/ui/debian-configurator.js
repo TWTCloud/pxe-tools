@@ -3,6 +3,8 @@
 for (const editor of document.querySelectorAll('[data-debian-configurator]:not([data-correction])')) {
   const form = editor.closest('form');
   const raw = name => form.elements.namedItem(name);
+  // Sur la fiche d’un appareil : les seuls disques découverts, l’effacement et l’identité se règlent à part.
+  const onDevice = editor.hasAttribute('data-device');
   const object = value => value && typeof value === 'object' && !Array.isArray(value);
   const entries = value => Object.values(value ?? {}).filter(object);
   const words = value => value.trim().split(/[\s,]+/).filter(Boolean);
@@ -92,6 +94,7 @@ for (const editor of document.querySelectorAll('[data-debian-configurator]:not([
   } catch {
     // The JSON editors remain available if the inventory cannot be read.
   }
+  const deviceDisks = entries(inventory.disks).map(record => [record.name, record.label]);
   for (const [id, values] of [['debian-inventory-disks', inventory.disks], ['debian-inventory-nics', inventory.interfaces]]) {
     const list = node('datalist');
     list.id = id;
@@ -194,7 +197,7 @@ for (const editor of document.querySelectorAll('[data-debian-configurator]:not([
   const mode = raw('partition_mode');
 
   function read(name, defaultValue) {
-    const value = raw(name).value.trim();
+    const value = raw(name)?.value.trim();
     if (!value || value === '[]' || value === 'null') return defaultValue;
     const parsed = JSON.parse(value);
     if (!object(parsed)) throw new Error('Le plan doit être un objet JSON.');
@@ -203,7 +206,7 @@ for (const editor of document.querySelectorAll('[data-debian-configurator]:not([
 
   function storageEditor(initial = new Set()) {
     storage.replaceChildren();
-    storage.hidden = mode.value !== 'custom';
+    storage.hidden = !!mode && mode.value !== 'custom';
     if (storage.hidden) return;
     let plan, wipes, constraints;
     try {
@@ -259,8 +262,10 @@ for (const editor of document.querySelectorAll('[data-debian-configurator]:not([
       storageEditor(open);
       if (focus) [...storage.querySelectorAll('details')].find(row => row.dataset.key === focus)?.querySelector('summary').focus();
     };
-    const saveWipes = () => { raw('wipe_plan').value = JSON.stringify(wipes, null, 2); };
-    const saveConstraints = () => { raw('disk_constraints').value = JSON.stringify(constraints, null, 2); };
+    const saveWipes = () => { if (raw('wipe_plan')) raw('wipe_plan').value = JSON.stringify(wipes, null, 2); };
+    const saveConstraints = () => {
+      if (raw('disk_constraints')) raw('disk_constraints').value = JSON.stringify(constraints, null, 2);
+    };
     const freeId = (list, prefix) => {
       let index = 1;
       while (list.includes(prefix + index)) index++;
@@ -281,14 +286,17 @@ for (const editor of document.querySelectorAll('[data-debian-configurator]:not([
       disks.push({path: '', partitions: []});
       redraw('disk-' + (disks.length - 1));
     }, 'Ajouter un disque');
-    if (!disks.length) diskSection.append(node('p', 'Ajoutez les disques à partitionner pour ce modèle.'));
+    if (!disks.length) diskSection.append(node('p', onDevice
+      ? 'Ajoutez les disques à partitionner.' : 'Ajoutez les disques à partitionner pour ce modèle.'));
     const planProblem = node('small');
     planProblem.className = 'field-error';
     diskSection.querySelector('header').append(button('Créer un plan LVM', () => {
       const named = disks.filter(disk => disk.path);
       const path = named[0]?.path ?? (capacities.size === 1 ? [...capacities.keys()][0] : '');
       if (disks.length > 1 || !path) {
-        planProblem.textContent = 'Gardez un seul disque et indiquez son chemin pour créer un plan LVM.';
+        planProblem.textContent = onDevice
+          ? 'Gardez un seul disque et choisissez-le pour créer un plan LVM.'
+          : 'Gardez un seul disque et indiquez son chemin pour créer un plan LVM.';
         return;
       }
       if (disks.some(disk => entries(disk.partitions).length)
@@ -316,7 +324,10 @@ for (const editor of document.querySelectorAll('[data-debian-configurator]:not([
       const fields = grid();
       content.append(fields);
       const oldPath = disk.path;
-      const pathInput = field(fields, 'Chemin du disque', disk.path, value => {
+      const absent = disk.path && !deviceDisks.some(([path]) => path === disk.path);
+      const choices = onDevice ? [['', 'Choisir un disque'], ...deviceDisks,
+        ...(absent ? [[disk.path, disk.path + ' (absent de cet appareil)']] : [])] : [];
+      const pathInput = field(fields, onDevice ? 'Disque' : 'Chemin du disque', disk.path, value => {
         const newPath = value.trim();
         if (disk.path !== newPath) {
           if (Object.hasOwn(wipes, disk.path)) {
@@ -335,13 +346,15 @@ for (const editor of document.querySelectorAll('[data-debian-configurator]:not([
           title.textContent = newPath || 'Disque à choisir';
           save();
         }
-      });
-      pathInput.setAttribute('list', 'debian-inventory-disks');
-      pathInput.placeholder = '/dev/sda';
-      field(fields, 'Effacement avant installation', wipes[oldPath] ?? wipes['*'] ?? 'aucun',
-        value => { if ((disk.path ?? '').startsWith('/dev/')) { wipes[disk.path] = value; saveWipes(); } },
-        'text', [['aucun', 'Aucun'], ['partial', 'Partiel'], ['full', 'Complet']]);
-      if (disks.length === 1 && !entries(plan.raid_arrays).length) {
+      }, 'text', choices);
+      if (!onDevice) {
+        pathInput.setAttribute('list', 'debian-inventory-disks');
+        pathInput.placeholder = '/dev/sda';
+        field(fields, 'Effacement avant installation', wipes[oldPath] ?? wipes['*'] ?? 'aucun',
+          value => { if ((disk.path ?? '').startsWith('/dev/')) { wipes[disk.path] = value; saveWipes(); } },
+          'text', [['aucun', 'Aucun'], ['partial', 'Partiel'], ['full', 'Complet']]);
+      }
+      if (!onDevice && disks.length === 1 && !entries(plan.raid_arrays).length) {
         field(fields, 'Numéro de série requis (facultatif)', constraints[oldPath]?.serial ?? constraints[oldPath],
           value => {
             if (!(disk.path ?? '').startsWith('/dev/')) return;
@@ -488,11 +501,28 @@ for (const editor of document.querySelectorAll('[data-debian-configurator]:not([
     });
   }
 
-  mode.addEventListener('change', () => storageEditor());
+  mode?.addEventListener('change', () => storageEditor());
   for (const name of ['partition_recipe', 'wipe_plan', 'disk_constraints']) {
-    raw(name).addEventListener('change', () => storageEditor());
+    raw(name)?.addEventListener('change', () => storageEditor());
   }
-  raw('network_plan').addEventListener('change', () => interfacesEditor());
+  raw('network_plan')?.addEventListener('change', () => interfacesEditor());
+  // Partir d’un modèle, sur la fiche : sa recette et son effacement remplacent la saisie.
+  if (onDevice) {
+    const model = raw('preset');
+    model.addEventListener('change', () => {
+      const choice = model.selectedOptions[0];
+      const recipe = raw('partition_recipe');
+      if (recipe.value.trim() && !confirm('Remplacer le partitionnement et les effacements saisis par ceux de ce choix ?')) return;
+      recipe.value = choice.dataset.plan ?? '';
+      const wipes = JSON.parse(choice.dataset.wipes ?? '{}');
+      for (const select of form.querySelectorAll('[data-wipe]')) {
+        const path = select.dataset.wipe;
+        const wanted = wipes[path] ?? wipes[path.slice('/dev/'.length)] ?? wipes['*'];
+        select.value = [...select.options].find(option => option.value.startsWith(wanted + ':'))?.value ?? '';
+      }
+      storageEditor();
+    });
+  }
   storageEditor();
-  interfacesEditor();
+  if (networkEditor) interfacesEditor();
 }

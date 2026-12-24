@@ -11,6 +11,7 @@ pub(super) mod diagnostics;
 pub(super) mod command_status;
 pub(super) mod disk_history;
 mod inventory;
+mod manual;
 mod overrides;
 pub(super) mod readiness;
 mod recipe;
@@ -143,6 +144,7 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
         "install" => Section::Install,
         "dhcp-reservation/remove" => Section::RemoveReservation,
         "install/advanced" => Section::Advanced(advanced::Route::Form),
+        "install/partition" => Section::Partition,
         "install-preview" => Section::Advanced(advanced::Route::Review),
         "disktest" => Section::Diagnostics(diagnostics::Route::Start),
         "wipe" | "wipe-disks" => Section::Wipe,
@@ -181,7 +183,11 @@ impl DeviceRoute {
             Section::Detail | Section::Live | Section::Status | Section::HardwareContext => {
                 DevicesRead
             }
-            Section::DeployChoice | Section::Install | Section::RemoveReservation | Section::Advanced(_) => Deploy,
+            Section::DeployChoice
+            | Section::Install
+            | Section::RemoveReservation
+            | Section::Partition
+            | Section::Advanced(_) => Deploy,
             Section::Command(Operation::Rescue | Operation::ExitRescue) => Admin,
             Section::Command(_) => Power,
             Section::Ansible(_) => Ansible,
@@ -250,7 +256,10 @@ impl DeviceRoute {
                 Section::Advanced(route) => advanced::submit(route, path, self.id, form, username, can_ansible),
                 Section::Command(operation) => operation.run(path, self.id, form),
                 Section::Ansible(action) => action.run(path, self.id, form),
-                Section::Live | Section::DeployChoice | Section::HardwareContext => Ok(plain(
+                Section::Live
+                | Section::DeployChoice
+                | Section::Partition
+                | Section::HardwareContext => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Méthode non autorisée\n",
                 )),
@@ -293,6 +302,7 @@ impl DeviceRoute {
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
             Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible, &Draft::default()),
+            Section::Partition => manual::form(db, self.id, &device, can_ansible, &Draft::default()),
             Section::Detail => detail(db, self.id, &device, account, &Draft::default()),
             Section::Live => {
                 let (summary, history) = inventory::live(db, self.id, &device, account)?;
@@ -622,7 +632,7 @@ fn install_form_with(
         blockers.push(readiness::debian_image(arch));
     }
     let mut models = saved.as_ref().map(Saved::option).unwrap_or_default();
-    debian_model_options(db, &mut models, GUIDED)?;
+    debian_model_options(db, &mut models, GUIDED, |_, _| Ok(()))?;
     draft.select(&mut models, "preset");
     if models.is_empty() {
         blockers.push(readiness::debian_model(true));
@@ -732,7 +742,7 @@ fn install_form_with(
         output.push_str("</p>");
     }
     output.push_str("</details>");
-    overrides::fields(&mut output, draft, true)?;
+    overrides::fields(&mut output, draft, true, false)?;
     if can_ansible {
         preset_ansible::deployment(db, &mut output, |field| draft.value(field, ""))?;
     }
@@ -748,7 +758,7 @@ fn install_form_with(
     write!(
         output,
         r#"<div class="form-actions"><button class="button--danger"{}>Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>
-<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#,
+<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a> · <a href="/admin/inventaire/{id}/install/partition">Partitionner à la main</a></p>"#,
         readiness::disabled(&blockers)
     )?;
     let mut reply = page(
@@ -1283,7 +1293,13 @@ fn image_options(db: &Connection, html: &mut String, arch: &str) -> Result<(), E
     Ok(())
 }
 
-fn debian_model_options(db: &Connection, html: &mut String, models: &str) -> Result<(), ErrorBox> {
+// `extra` ajoute des attributs à l’option d’un modèle.
+fn debian_model_options(
+    db: &Connection,
+    html: &mut String,
+    models: &str,
+    mut extra: impl FnMut(i64, &mut String) -> Result<(), ErrorBox>,
+) -> Result<(), ErrorBox> {
     let mut query = db.prepare(&format!(
         "SELECT id,name,COALESCE(version_full,''),COALESCE(codename,''),COALESCE(hostname_pattern,''),
                 COALESCE(root_login_mode,'enabled')<>'disabled'
@@ -1303,6 +1319,7 @@ fn debian_model_options(db: &Connection, html: &mut String, models: &str) -> Res
         if row.get::<_, bool>(5)? {
             html.push_str(r#"" data-root="yes"#);
         }
+        extra(row.get(0)?, html)?;
         html.push_str(r#"">"#);
         escape(html, &row.get::<_, String>(1)?);
         html.push_str("</option>");
@@ -1482,7 +1499,8 @@ fn record_plan(
     };
     tx.execute("UPDATE machines SET status=?1,hostname=?2,install_config_json=?3,preset_id=?4,next_action=NULL WHERE id=?5",
                params![state, hostname, snapshot.to_string(), preset, id])?;
-    if preset.is_some() {
+    // Un plan Debian partitionné à la main n’a pas forcément de modèle, mais toujours un premier démarrage.
+    if preset.is_some() || snapshot["linux_deployment"].is_null() {
         tx.execute(
             "INSERT INTO init_jobs(job_type,status) VALUES(?,'pending'),('bootstrap:render_templates','pending')",
             [format!("action:render_postboot:{action}")],
@@ -1527,7 +1545,7 @@ fn record_reinstall(
     tx: &Transaction<'_>,
     id: i64,
     username: &str,
-    preset: i64,
+    preset: Option<i64>,
     mut snapshot: Value,
     current_status: &str,
     wipe: &[Value],
