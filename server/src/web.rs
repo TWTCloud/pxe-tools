@@ -745,6 +745,14 @@ async fn dispatch(
     if path == "/healthz" && readable {
         return plain(StatusCode::OK, "ok\n");
     }
+    // Même contrat que la console PHP, pour les sondes déjà réglées sur cette adresse.
+    if path == "/api/health" && readable {
+        return Response::builder()
+            .header("Content-Type", "application/json")
+            .header("Cache-Control", "no-store")
+            .body(bytes(r#"{"status":"ok"}"#))
+            .expect("valid health response");
+    }
     if path.starts_with(api::PREFIX) {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");

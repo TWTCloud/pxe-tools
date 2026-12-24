@@ -77,9 +77,9 @@ impl Draft {
     }
 
     // Une première ouverture dont certains champs partent d’une valeur déjà connue.
-    pub(in crate::web) fn prefill(values: impl IntoIterator<Item = (&'static str, String)>) -> Self {
+    pub(in crate::web) fn prefill<K: Into<String>>(values: impl IntoIterator<Item = (K, String)>) -> Self {
         Self {
-            values: values.into_iter().map(|(field, value)| (field.to_owned(), value)).collect(),
+            values: values.into_iter().map(|(field, value)| (field.into(), value)).collect(),
             refusal: None,
         }
     }
