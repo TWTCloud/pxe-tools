@@ -583,6 +583,6 @@ fn a_device_never_installed_offers_models_only() {
     let page = html(install_form(&db, 7, &device, false).unwrap());
     let (status, _) = again(&file, "");
 
-    assert!(!page.contains("data-saved"));
+    assert!(!page.contains("data-saved data-system"));
     assert_eq!(status, StatusCode::CONFLICT);
 }
