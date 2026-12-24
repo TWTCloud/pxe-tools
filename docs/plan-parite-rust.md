@@ -25,14 +25,25 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 - [x] 8. Images : signaler un transfert sans progression depuis 5 minutes et permettre la relance.
 - [x] 9. Finitions : `/api/health` (sans l’heure de la réponse), bouton « Réparer… » sur un disque noté D.
 
+- [ ] 10. Réseau par installation : plusieurs cartes, VLAN et agrégats.
+- [ ] 11. Partitionnement à l'installation : l'éditeur graphique sur la fiche, avec les disques découverts, à partir d'un
+  modèle ou de zéro.
+- [ ] 12. Enregistrer une installation comme modèle, pour réinstaller à l'identique.
+
+Ordre pour la suite : 11 et 12 avant 10. Le lot 11 commence par comparer champ par champ l'assistant de la bêta 12
+(`app/src/Views/_install/`) avec la fiche actuelle, et complète ce plan.
+
 Chaque lot ajoute un test qui échoue sans le correctif. Les lots 1 à 5 sont essayés sur la VM de recette avant publication en Stable.
 
 ## Nouvelle console React
 
 Ne pas basculer : elle liste et ajoute des appareils, affiche la fiche et les notifications, sans action, installation, activité, image, modèle, réglage ni compte ([liste de parité](maquettes/console-react/PARITE.md)).
 
+## Tranché le 24 décembre 2026
+
+- Ancien mot de passe d'un appareil : non réaffiché ; il se redéfinit à la réinstallation.
+- Le modèle reste facultatif à terme : partitionner à la main à l'installation doit redevenir possible (lot 11).
+
 ## À trancher
 
 - Où corriger : recommandé, la console actuelle d'abord (gain immédiat), puis chaque écran React reprend la fonction.
-- Ancien mot de passe d'un appareil : recommandé, ne pas rétablir l'affichage et le redéfinir à la réinstallation.
-- Installation sans aucun modèle : recommandé, ne pas la rétablir (les lots 3 et 4 couvrent le besoin).
