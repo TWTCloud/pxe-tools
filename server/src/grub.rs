@@ -18,7 +18,6 @@ const DISK_TEST: &str = include_str!("../assets/pxe/grub-disktest.cfg").trim_asc
 const WIPE: &str = include_str!("../assets/pxe/grub-wipe.cfg").trim_ascii_end();
 
 struct Machine {
-    mac: String,
     status: String,
     hostname: String,
     architecture: Option<String>,
@@ -89,16 +88,15 @@ pub fn serve(
     let machine =
         if let Some(id) = id {
             Some(tx.query_row(
-            "SELECT m.mac, m.status, COALESCE(m.hostname,''), m.boot_arch, p.codename, p.distro,
+            "SELECT m.status, COALESCE(m.hostname,''), m.boot_arch, p.codename, p.distro,
                     m.install_config_json, COALESCE(m.boot_mode,'http'), COALESCE(m.rescue_mode,0),
                     COALESCE(m.local_boot_source,'none')
              FROM machines m LEFT JOIN presets p ON p.id = m.preset_id WHERE m.id = ?",
             [id],
             |row| Ok(Machine {
-                mac: row.get(0)?, status: row.get(1)?, hostname: row.get(2)?,
-                architecture: row.get(3)?, codename: row.get(4)?, preset_distro: row.get(5)?,
-                config: row.get(6)?, protocol: row.get(7)?, rescue: row.get::<_,i64>(8)? == 1,
-                local_boot: row.get(9)?,
+                status: row.get(0)?, hostname: row.get(1)?, architecture: row.get(2)?,
+                codename: row.get(3)?, preset_distro: row.get(4)?, config: row.get(5)?,
+                protocol: row.get(6)?, rescue: row.get::<_,i64>(7)? == 1, local_boot: row.get(8)?,
             }),
         )?)
         } else {
@@ -245,9 +243,6 @@ pub fn serve(
         } else {
             &hostname
         };
-        let mac = machine
-            .and_then(|m| normalize_mac(&m.mac))
-            .unwrap_or_default();
         let distro = machine.and_then(machine_codename).unwrap_or(default_distro);
         let install_image = machine
             .filter(|_| selected == "install")
@@ -287,7 +282,8 @@ pub fn serve(
                 ),
             )
             .replace("$orch_ip", &server.to_string())
-            .replace("$mac", &mac)
+            // La carte démarrée : le preseed prépare le réseau à partir d’elle.
+            .replace("$mac", mac.as_deref().unwrap_or_default())
             .replace("$signal", &signal(selected))
             .replace("$kernel_opts", kernel)
     };
