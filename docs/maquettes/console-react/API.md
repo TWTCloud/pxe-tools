@@ -122,18 +122,24 @@ nouvelle console.
 
 ### Réglages
 
+Fait, sauf l’édition Windows. Les identifiants de tâche partent en `{"job_ids": ["…"]}`, et un refus nomme son
+champ (`dhcp.first`, `private_key`, `addresses.0`…). `GET settings/console-port` dit aussi si l’accès est direct ;
+l’essai se confirme comme aujourd’hui sur `/settings/console`, servi par le nouveau port : il n’y a pas de route de
+confirmation. La clé privée n’est ni renvoyée ni journalisée. La réinitialisation complète garde sa route de
+formulaire, `POST /settings/factory-reset`, et la page suit vers `/init`.
+
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
 | `GET settings` | découverte, DNS de préremplissage, iPXE, délai de session | settings.read | `web/settings.rs` | A7 |
 | `PATCH settings/discovery`, `PUT settings/dns`, `settings/ipxe`, `settings/session` | | settings.write ; attente et session : administrateur | idem | A7 |
-| `GET`/`PUT settings/network` | rôle, interfaces, DHCP (passerelle, DNS, confirmation), 202 `{job_id}` | administrateur | `web/onboarding.rs` | A7 |
+| `GET`/`PUT settings/network` | rôle, interfaces, DHCP (passerelle, DNS, confirmation), 202 `{job_ids}` | administrateur | `web/onboarding.rs` | A7 |
 | `POST settings/pxe/apply`, `pxe/rebuild-grub`, `secure-boot/renew` | 202 `{job_ids}` | administrateur | `web/settings.rs` | A7 |
 | `GET`/`PUT`/`DELETE settings/certificate`, `PUT …/acme` | certificat **et** clé ; ACME complet | administrateur | `web/certificates.rs`, `web/acme.rs` | A7 |
-| `GET`/`POST settings/console-port` | essai de 120 s, confirmé depuis le nouveau port | administrateur | `web/console_port.rs` | A7 |
-| `GET /settings/updates/status`, `POST /settings/updates` (existent) | ajouter `checkedAt` et `autoCheck` | administrateur | `web/updates.rs` | A7 |
+| `GET`/`POST`/`DELETE settings/console-port` | essai de 120 s, confirmé depuis le nouveau port ; annulation | administrateur | `web/console_port.rs` | A7 |
+| `GET /settings/updates/status`, `POST /settings/updates` (existent) | l’état porte `checked_at` et `auto_check` | administrateur | `web/updates.rs` | A7 |
 | `GET settings/services` | états réellement connus | settings.read | `web/overview.rs` | A7 |
 | `POST settings/reset-inventory` | `{confirm:"REINITIALISER"}` | administrateur | `settings::reset` | A7 |
-| `GET settings/windows`, `PUT …` | édition Windows | administrateur | `web/settings.rs` | A7 |
+| `GET settings/windows`, `PUT …` | édition Windows ; **non portée**, abandon à confirmer (PARITE.md) | administrateur | `web/settings.rs` | — |
 | `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/vault` | mot de passe de coffre à usage unique | administrateur | `web/ansible_settings.rs` | A8 |
 | `POST devices/{id}/ansible/{action}` | relancer, redéployer, automatique | ansible.run | `web/device_ansible.rs` | A8 |
 
