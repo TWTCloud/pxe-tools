@@ -133,7 +133,7 @@ async fn le_reseau_en_place_se_relit() {
         .execute_batch(
             "INSERT OR REPLACE INTO settings(key,value) VALUES
                ('pxe_enabled','on'), ('pxe_interface','eth0'), ('pxe_ip','192.0.2.10'),
-               ('pxe_subnet','192.0.2.0/24'),
+               ('pxe_subnet','192.0.2.0/24'), ('dhcp_proxy_enabled','off'),
                ('pxe_dhcp_server','{\"first\":\"192.0.2.100\",\"last\":\"192.0.2.150\",\"gateway\":\"192.0.2.1\",\"dns\":[\"192.0.2.53\"]}');",
         )
         .unwrap();
