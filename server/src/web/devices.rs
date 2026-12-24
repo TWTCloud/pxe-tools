@@ -129,6 +129,7 @@ enum Section {
     Command(Operation),
     Ansible(device_ansible::Action),
     Advanced(advanced::Route),
+    Partition,
     Diagnostics(diagnostics::Route),
     Wipe,
 }
