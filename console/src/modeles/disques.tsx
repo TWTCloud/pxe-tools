@@ -108,7 +108,7 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
             <Carte key={g.nom} titre={<>Groupe RAID « <span className="text-kumo-default">{g.nom}</span> »</>} commande={<Button size="sm" variant="ghost" icon={PencilSimpleIcon} onClick={() => setOuverte({ genre: "grappe", rang: n })}>Régler<span className="sr-only"> le groupe RAID {g.nom}</span></Button>}>
               <p className="m-0 text-base">{NIVEAUX[g.niveau]}</p>
               <p className="m-0 mt-0.5 text-sm text-kumo-subtle">Avec {g.membres.map((m) => ouEst(recette, m)).join(", ") || "aucune partition"}.{g.secours.length > 0 && ` En réserve : ${g.secours.map((m) => ouEst(recette, m)).join(", ")}.`}{g.lvm && " Sert ensuite à un volume réuni."}</p>
-              {places?.grappes[n] && <p className={cn("m-0 mt-2 text-sm", places.grappes[n].depasse ? "text-kumo-danger" : "text-kumo-subtle")}>{places.grappes[n].texte}</p>}
+              <Place bilan={places?.grappes[n]} classe="mt-2" />
             </Carte>
           ))}
           <Repli titre="Réunir des disques" ouvertAuDepart={parts.some((p) => ["lvm-pv", "raid-member"].includes(p.format)) && recette.groupes.length + recette.grappes.length === 0}>
@@ -124,9 +124,9 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
 
 const RAID_A_INSTALLER = "Seul un démarrage BIOS est possible, avec les mêmes partitions sur chaque disque.";
 
-/** La place restante, sous l’entête d’un disque ou d’un volume réuni. */
-const Place = ({ bilan }: { bilan: Bilan | null | undefined }) =>
-  bilan ? <p className={cn("m-0 border-b border-kumo-hairline px-4 py-2.5 text-sm", bilan.depasse ? "text-kumo-danger" : "text-kumo-subtle")}>{bilan.texte}</p> : null;
+/** La place restante. Par défaut sous l’entête d’un disque ou d’un volume réuni. */
+const Place = ({ bilan, classe = "border-b border-kumo-hairline px-4 py-2.5" }: { bilan: Bilan | null | undefined; classe?: string }) =>
+  bilan ? <p className={cn("m-0 text-sm", classe, bilan.depasse ? "text-kumo-danger" : "text-kumo-subtle")}>{bilan.texte}</p> : null;
 
 const Ajout = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
   <div className="border-t border-kumo-hairline px-4 py-2"><Button size="sm" variant="ghost" icon={PlusIcon} className="-ml-2.5" onClick={onClick}>{children}</Button></div>
