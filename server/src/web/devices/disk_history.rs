@@ -110,6 +110,7 @@ pub(super) fn render(
     html: &mut String,
     device: &Device,
     link_activity: bool,
+    repair: Option<i64>,
 ) -> Result<(), ErrorBox> {
     html.push_str(
         r#"<section class="panel" id="diagnostics"><h2>Fiabilité et historique des disques</h2>"#,
@@ -147,6 +148,11 @@ pub(super) fn render(
                 },
             );
             write!(html, "<p>{placement}</p>")?;
+            if let Some(id) = repair.filter(|_| last.grade.rank == Some(3)) {
+                write!(html, r#"<form method="post" action="/admin/inventaire/{id}/disktest-repair"><input type="hidden" name="serial" value=""#)?;
+                escape(html, &serial);
+                html.push_str(r#""><button class="button--danger">Réparer…</button> <small class="record-meta">Réécrit tout le disque : ses données sont effacées.</small></form>"#);
+            }
             html.push_str(r#"<div class="table-region" role="region" tabindex="0" aria-label="Historique des tests"><table><thead><tr><th scope="col">Date (UTC)</th><th scope="col">Test</th><th scope="col">Note</th><th scope="col">Constats</th></tr></thead><tbody>"#);
             for test in tests {
                 html.push_str("<tr><td>");

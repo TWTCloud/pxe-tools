@@ -13,6 +13,7 @@ pub(super) mod disk_history;
 mod inventory;
 mod overrides;
 pub(super) mod readiness;
+mod recipe;
 mod refusal;
 mod saved;
 #[cfg(test)]
@@ -147,6 +148,7 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
         "wipe" | "wipe-disks" => Section::Wipe,
         "disktest-cancel" => Section::Diagnostics(diagnostics::Route::Cancel),
         "disktest-post-action" => Section::Diagnostics(diagnostics::Route::After),
+        "disktest-repair" => Section::Diagnostics(diagnostics::Route::Repair),
         "status" => Section::Status,
         "hardware-context.json" => Section::HardwareContext,
         "rediscover" => Section::Command(Operation::Rediscover),
@@ -189,6 +191,7 @@ impl DeviceRoute {
             {
                 Wipe
             }
+            Section::Diagnostics(diagnostics::Route::Repair) => Wipe,
             Section::Diagnostics(_) => Disks,
         }
     }
@@ -425,7 +428,12 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
     if account.allows(Permission::ActivityRead) {
         write!(output, r#"<a class="button button--quiet" href="/activity?appareil={id}">Activité</a>"#)?;
     }
-    output.push_str(r##"<a class="button button--quiet" href="/admin/inventaire">Retour à l’inventaire</a></nav><nav class="device-sections" aria-label="Sur cette fiche"><a href="#suivi">Suivi</a><a href="#materiel">Matériel</a>"##);
+    let access = inventory::access(db, id)?;
+    output.push_str(r##"<a class="button button--quiet" href="/admin/inventaire">Retour à l’inventaire</a></nav><nav class="device-sections" aria-label="Sur cette fiche"><a href="#suivi">Suivi</a>"##);
+    if !access.is_empty() {
+        output.push_str(r##"<a href="#acces">Accès</a>"##);
+    }
+    output.push_str(r##"<a href="#materiel">Matériel</a>"##);
     if !device.inventory.is_null() {
         output.push_str(r##"<a href="#stockage">Stockage</a>"##);
     }
@@ -436,6 +444,7 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
     output.push_str(r#"</nav><div class="panel-stack device-detail">"#);
     let (summary, history) = inventory::live(db, id, device, account)?;
     output.push_str(&summary);
+    output.push_str(&access);
     inventory::render(&mut output, device, account.admin)?;
     let reservation: Option<(String, String)> = db.query_row(
         "SELECT address,subnet FROM dhcp_reservations WHERE machine_id=?1", [id],
@@ -450,7 +459,8 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
         }
         output.push_str("</section>");
     }
-    disk_history::render(db, &mut output, device, account.allows(Permission::Logs))?;
+    let repair = account.allows(Permission::Wipe).then_some(id);
+    disk_history::render(db, &mut output, device, account.allows(Permission::Logs), repair)?;
     let title = if device.hostname.is_empty() {
         &device.mac
     } else {
@@ -1568,6 +1578,26 @@ mod tests {
             rescue: false,
             inventory,
         }
+    }
+
+    #[test]
+    fn the_planned_access_names_the_account_and_no_secret() {
+        let db = crate::web::testing::database();
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,install_config_json) VALUES(7,'02:00:00:00:00:07',
+                 '{"admin_user_login":"technique","admin_user_pwhash":"$6$secret","root_login_mode":"disabled",
+                   "admin_user_pubkeys":"ssh-ed25519 AAAA demo"}');
+               INSERT INTO machines(id,mac) VALUES(8,'02:00:00:00:00:08');"#,
+        )
+        .unwrap();
+
+        let section = inventory::access(&db, 7).unwrap();
+
+        for shown in ["technique", "Désactivée", "Clés SSH publiques (1)", "ssh-ed25519 AAAA demo"] {
+            assert!(section.contains(shown), "{shown}");
+        }
+        assert!(!section.contains("$6$"));
+        assert!(inventory::access(&db, 8).unwrap().is_empty());
     }
 
     #[test]
