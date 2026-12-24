@@ -63,6 +63,7 @@ const ETATS_IMAGE: Record<Systeme["state"], { libelle: string; point?: string }>
   unavailable: { libelle: "Indisponible", point: "bg-kumo-fill" },
   pending: { libelle: "En attente" },
   downloading: { libelle: "Téléchargement" },
+  stalled: { libelle: "Transfert sans progression", point: "bg-kumo-danger" },
   deleting: { libelle: "Suppression en cours" },
 };
 
@@ -176,11 +177,14 @@ function CarteImage({ image }: { image: Systeme }) {
 function PiedImage({ image, relancer }: { image: Systeme; relancer: (() => unknown) | undefined }) {
   if (image.state === "downloading")
     return <Meter label="Téléchargement" value={image.progress ?? 0} customValue={`${image.progress ?? 0} %`} className="w-full" indicatorClassName="bg-kumo-contrast bg-none" />;
-  if (image.state === "failed" || image.state === "missing")
+  if (image.state === "failed" || image.state === "missing" || image.state === "stalled")
     return (
       <>
-        <span className="min-w-0 text-pretty">{image.error ?? "Ses fichiers ne sont plus sur le serveur. Il n’est plus proposé à l’installation."}</span>
-        {relancer && <Button size="sm" variant="secondary" onClick={() => void relancer()}>Relancer</Button>}
+        <span className="min-w-0 text-pretty">
+          {image.error ?? "Ses fichiers ne sont plus sur le serveur. Il n’est plus proposé à l’installation."}
+          {image.state === "stalled" && image.progress !== null && <span className="chiffres"> Arrêté à {image.progress} %.</span>}
+        </span>
+        {relancer && <Button size="sm" variant="secondary" onClick={() => void relancer()}>{image.state === "stalled" ? "Relancer le téléchargement" : "Relancer"}</Button>}
       </>
     );
   if (image.state === "pending") return <span>Le téléchargement commencera sous peu.</span>;

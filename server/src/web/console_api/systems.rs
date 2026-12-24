@@ -171,12 +171,12 @@ fn accepted() -> Reply {
     json_reply(StatusCode::ACCEPTED, json!({})).expect("valid API reply")
 }
 
+const TRANSFERRING: &str =
+    "Un téléchargement de cette image est en attente ou en cours. Attendez sa fin.";
+
 fn blocked(reason: &BlockReason) -> Reply {
     let (code, message) = match reason {
-        BlockReason::Transfer => (
-            "image_transferring",
-            "Un téléchargement de cette image est en attente ou en cours. Attendez sa fin.",
-        ),
+        BlockReason::Transfer => ("image_transferring", TRANSFERRING),
         BlockReason::InUse => (
             "image_in_use",
             "Une opération PXE utilise cette image. Attendez la fin de l’opération.",
@@ -351,7 +351,7 @@ fn list(db: &Connection, can_edit: bool) -> Result<Reply, ErrorBox> {
     let active = images.iter().any(|image| {
         matches!(
             image["state"].as_str(),
-            Some("pending" | "downloading" | "deleting")
+            Some("pending" | "downloading" | "stalled" | "deleting")
         )
     }) || preparations
         .iter()
@@ -426,8 +426,10 @@ fn managed(db: &Connection, can_edit: bool) -> Result<Vec<Value>, ErrorBox> {
 fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> {
     let downloaded = row.status == "downloaded" && !row.deleting;
     let missing = downloaded && !images::downloaded_assets_ready(db, row.id)?;
+    let stalled = !row.deleting && images::transfer_stalled(db, row.id)?;
     let state = match row.status.as_str() {
         _ if row.deleting => "deleting",
+        _ if stalled => "stalled",
         "pending" if row.enabled => "pending",
         "downloading" => "downloading",
         "downloaded" if missing => "missing",
@@ -444,7 +446,9 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
             && row.method == "direct"
             && images::is_last_rescue(db, row.id).unwrap_or(false);
         let protected = rescue.then_some(pages::RESCUE_IMAGE_HINT);
-        let delete = match protected {
+        // Un transfert muet n’accepte plus que d’être relancé, comme le décide le moteur.
+        let locked = stalled.then_some(TRANSFERRING).or(protected);
+        let delete = match locked {
             Some(reason) => Some(reason),
             None if !images::model_references(db, row.id)?.is_empty() => {
                 Some("Suppression bloquée par un modèle d’installation.")
@@ -453,7 +457,7 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
         };
         let action = |reason: Option<&str>| json!({ "allowed": reason.is_none(), "reason": reason });
         json!({
-            "enable": action(protected),
+            "enable": action(locked),
             "download": action(protected),
             "delete": action(delete),
         })
@@ -471,8 +475,12 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
         "arch": row.arch,
         "state": state,
         "enabled": row.enabled,
-        "progress": (state == "downloading").then(|| row.progress.clamp(0, 100)),
-        "error": (state == "failed").then_some(row.failure).flatten().filter(|text| !text.trim().is_empty()),
+        "progress": matches!(state, "downloading" | "stalled").then(|| row.progress.clamp(0, 100)),
+        "error": match state {
+            "stalled" => Some(pages::stall_message()),
+            "failed" => row.failure.filter(|text| !text.trim().is_empty()),
+            _ => None,
+        },
         "size_bytes": row.size.filter(|size| *size > 0),
         "downloaded_at": downloaded.then(|| date(row.downloaded_at)).flatten(),
         "updated_at": date(row.updated_at),
