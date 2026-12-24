@@ -480,6 +480,8 @@ export interface AppareilsSupprimes {
   missing: number;
 }
 
+export type Commande = "reboot" | "shutdown" | "rediscover" | "rescue" | "rescue-exit";
+
 /**
  * Réponse 202 de `POST /admin/api/devices/{id}/actions/{reboot|shutdown|rediscover|rescue|rescue-exit}`.
  * `device` : l’appareil attend et prendra la consigne à son prochain contact ; `server` : une tâche du serveur
