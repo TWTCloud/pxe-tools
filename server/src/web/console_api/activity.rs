@@ -111,7 +111,10 @@ impl Route {
         match self {
             Self::List => list(db, &Filter::parse(query)),
             // Une lecture enchaîne plusieurs requêtes : elles doivent voir le même instant.
-            Self::Detail(id) => detail(&db.unchecked_transaction()?, account, catalog, *id),
+            Self::Detail(id) => {
+                let snapshot = db.unchecked_transaction()?;
+                detail(&snapshot, account, catalog, *id)
+            }
             Self::Cancel(id, Some(_)) => cancel(path, *id),
             Self::Close(id, Some(confirmation)) if confirmation.confirm == Value::Bool(true) => {
                 close(path, *id)
