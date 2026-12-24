@@ -15,7 +15,7 @@ import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
 import {
-  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, supprimerDemo, telechargerDemo, usagesDemo,
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
 } from "./systemes.ts";
 
 type Parc = "exemple" | "vide";
@@ -176,7 +176,7 @@ export const source: Source = {
   usagesSysteme: async (id) => usagesDemo(id),
   activerSysteme: async (id, enabled) => activerDemo(id, enabled),
   telechargerSysteme: async (id) => telechargerDemo(id),
-  supprimerSysteme: async (id) => supprimerDemo(id),
+  supprimerSysteme: async (id) => supprimerSystemeDemo(id),
   preparerService: async () => {},
   catalogue: async () => catalogueDemo(),
   choisirImages: async (valeurs) => choisirDemo(valeurs),

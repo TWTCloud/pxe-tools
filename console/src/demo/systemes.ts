@@ -42,7 +42,7 @@ const changer = (id: string, change: (i: Systeme) => Systeme) => {
 export const activerDemo = (id: string, enabled: boolean) => changer(id, (i) => ({ ...i, enabled, state: enabled ? "ready" : "disabled" }));
 export const telechargerDemo = (id: string) => changer(id, (i) => ({ ...i, enabled: true, state: "pending", error: null, actions: null }));
 
-export function supprimerDemo(id: string) {
+export function supprimerSystemeDemo(id: string) {
   if (usagesDemo(id).models?.length) throw new ErreurApi(409, "Cette image est requise par des modèles d’installation. Modifiez les modèles avant de la supprimer.");
   images = images.filter((i) => i.id !== id);
 }
