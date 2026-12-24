@@ -564,7 +564,8 @@ fn render(
     option(&mut html, mode, "custom", "Recette personnalisée")?;
     html.push_str("</select></div><template>");
     let suggestions = if can_use_inventory && !correcting {
-        serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"]})
+        serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"],
+            "boot_mode": inventory["inventory"]["boot_mode"]})
     } else {
         serde_json::json!({})
     };
