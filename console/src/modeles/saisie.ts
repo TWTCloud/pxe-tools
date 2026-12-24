@@ -2,7 +2,7 @@
 import { familleImage } from "../api/systemes-prets.ts";
 import type { FicheModele, SaisieModele } from "../api/types.ts";
 import { famille } from "../systemes.ts";
-import type { Famille } from "../types.ts";
+import type { Famille } from "../api/types.ts";
 
 export const familleModele = (id: string): Famille => (id === "windows" ? "windows" : familleImage(id));
 export const nomFamille = (id: string): string => famille(familleModele(id)).nom;
