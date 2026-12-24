@@ -1,5 +1,7 @@
 # Audit de parité de PXE Tools après le portage Rust
 
+> Revérifié le 24 décembre 2026 : l'état à jour est dans [le plan de reprise](plan-parite-rust.md).
+
 Comparaison du 29 novembre 2026 entre la [bêta 12 PHP](https://github.com/TWTCloud/pxe-tools/tree/1e425e788ca9a3a6db2ab9143b6617172a099177) et la [bêta 34 Rust](https://github.com/TWTCloud/pxe-tools/tree/94335257623d673711816c2a6b529aadf9c77d51). La [bêta 13](https://github.com/TWTCloud/pxe-tools/blob/94335257623d673711816c2a6b529aadf9c77d51/docs/releases/0.1.0-beta13.md) a basculé la console, l’API et le service HTTP PXE vers Rust. La [PR #193](https://github.com/TWTCloud/pxe-tools/pull/193) rétablit le tableau de bord et apporte des correctifs d’interface après la bêta 34.
 
 La [bêta 10 PHP](https://github.com/TWTCloud/pxe-tools/tree/72926b54261d5eb3075855b069977b9f20c11f62) présente déjà la même vue d’ensemble, le constructeur de partitions, l’historique des disques et la recherche rapide. La bêta 12 sert de référence pour conserver aussi les améliorations PHP livrées entre les deux versions.

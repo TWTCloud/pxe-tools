@@ -22,7 +22,7 @@ use std::{fmt::Write, path::Path};
 
 pub(super) const ROUTE: &str = "/presets";
 pub(super) const GUIDED: &str = "distro='debian' AND variant='debian' AND network_mode IN ('dhcp','static')
-     AND partition_mode='default' AND root_login_mode='disabled'
+     AND partition_mode='default'
      AND COALESCE(pre_wipe_mode,'aucun') IN ('aucun','none') AND COALESCE(pre_wipe_mode_json,'')=''
      AND CASE WHEN COALESCE(advanced_config_json,'') IN ('','{}','[]') THEN 1
          WHEN json_valid(advanced_config_json) THEN json_type(advanced_config_json)='object'

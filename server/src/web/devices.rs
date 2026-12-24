@@ -650,6 +650,9 @@ fn install_form_with(
     draft.problem(&mut output, "preset");
     output.push_str(r#"<small><a href="/presets">Gérer les modèles</a></small></div>"#);
     image_recovery(&mut output, "debian")?;
+    if models.contains(r#" data-root="yes""#) {
+        root_password_fields(&mut output, draft)?;
+    }
     let reservations = dhcp_server::configured(db)?.is_some();
     let mut modes = String::from(r#"<option value="">Utiliser le modèle</option><option value="dhcp">DHCP automatique</option><option value="static">IPv4 fixe dans Debian</option>"#);
     if reservations {
@@ -702,6 +705,11 @@ fn install_form_with(
     if device.status == "testing" {
         output.push_str(r#"<label class="check-label"><input type="checkbox" name="after_diagnostic" value="yes" required> Attendre la qualification du disque avant d’autoriser le prochain démarrage PXE</label>"#);
     }
+    start_now_choice(&mut output, draft, if device.status == "testing" {
+        "Démarrer maintenant : redémarrer vers l’installation dès que le diagnostic réussit"
+    } else {
+        "Démarrer maintenant : redémarrer l’appareil, ou le réveiller par le réseau"
+    });
     erasure_consent(&mut output, device, "du disque cible", draft);
     write!(
         output,
@@ -716,6 +724,55 @@ fn install_form_with(
     );
     *reply.status_mut() = draft.status();
     Ok(reply)
+}
+
+fn start_now_choice(html: &mut String, draft: &Draft, label: &str) {
+    let checked = if draft.keeps_checked("start_now") { " checked" } else { "" };
+    html.push_str(r#"<label class="check-label"><input type="checkbox" name="start_now" value="yes""#);
+    html.push_str(checked);
+    html.push('>');
+    html.push_str(label);
+    html.push_str("</label>");
+}
+
+// Neither field ever carries a value: a refused password is typed again.
+fn root_password_fields(html: &mut String, draft: &Draft) -> std::fmt::Result {
+    html.push_str(r#"<fieldset class="form-stack" data-root-password><legend>Compte root</legend>"#);
+    for (name, label, help) in [
+        ("root_password", "Mot de passe root", "root-password-help"),
+        ("root_password_confirm", "Confirmer le mot de passe root", ""),
+    ] {
+        write!(
+            html,
+            r#"<div class="field"><label for="{name}">{label}</label><input id="{name}" name="{name}" type="password" autocomplete="new-password" maxlength="128"{}>"#,
+            draft.attributes(name, help)
+        )?;
+        draft.problem(html, name);
+        if !help.is_empty() {
+            write!(html, r#"<small id="{help}">Demandé quand le modèle autorise root : 12 à 128 caractères. Il ne sera plus affiché.</small>"#)?;
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</fieldset>");
+    Ok(())
+}
+
+// Root opens only with the password typed for this installation, never with one the device already had.
+fn root_password_hash(
+    snapshot: &Value,
+    password: &str,
+    confirmation: &str,
+) -> Result<Result<Option<String>, Refusal>, ErrorBox> {
+    if snapshot["root_login_mode"] == "disabled" {
+        return Ok(Ok(None));
+    }
+    if !(12..=128).contains(&password.len()) || password.chars().any(char::is_control) {
+        return Ok(Err(Refusal::invalid("root_password", "Ce modèle autorise root : saisissez un mot de passe root de 12 à 128 caractères.")));
+    }
+    if password != confirmation {
+        return Ok(Err(Refusal::invalid("root_password_confirm", "Les deux mots de passe sont différents.")));
+    }
+    Ok(Ok(Some(preseed::hash_installation_password(password)?)))
 }
 
 // Installing always replaces the partition table, so the consent states the loss, not the method.
@@ -743,6 +800,8 @@ struct Selection {
     #[serde(default)]
     after_diagnostic: String,
     #[serde(default)]
+    start_now: String,
+    #[serde(default)]
     network_mode: String,
     #[serde(default)]
     reserved_ip: String,
@@ -754,6 +813,10 @@ struct Selection {
     static_gateway: String,
     #[serde(default)]
     static_dns: String,
+    #[serde(default)]
+    root_password: String,
+    #[serde(default)]
+    root_password_confirm: String,
     #[serde(flatten)]
     ansible: preset_ansible::Override,
 }
@@ -836,8 +899,8 @@ fn selection(form: &[u8]) -> Option<Selection> {
     for (key, value) in form_urlencoded::parse(form) {
         let value = match key.as_ref() {
             "image" | "preset" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
-            "hostname" | "disk" | "confirm" | "replace_image" | "after_diagnostic" | "network_mode" | "static_ip" | "reserved_ip"
-            | "static_cidr" | "static_dns" | "static_gateway" => json!(value),
+            "hostname" | "disk" | "confirm" | "replace_image" | "after_diagnostic" | "start_now" | "network_mode" | "static_ip" | "reserved_ip"
+            | "static_cidr" | "static_dns" | "static_gateway" | "root_password" | "root_password_confirm" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
         };
@@ -902,7 +965,10 @@ fn plan_installation(
     if !valid_hostname(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
-    if selection.disk.is_empty() || !matches!(selection.after_diagnostic.as_str(), "" | "yes") {
+    if selection.disk.is_empty()
+        || !matches!(selection.after_diagnostic.as_str(), "" | "yes")
+        || !matches!(selection.start_now.as_str(), "" | "yes")
+    {
         return Ok(Err(unreadable(form)));
     }
     if selection.confirm != "yes" {
@@ -940,6 +1006,11 @@ fn plan_installation(
     };
     if !valid_install_account(&snapshot) {
         return Ok(Err(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre.")));
+    }
+    match root_password_hash(&snapshot, &selection.root_password, &selection.root_password_confirm)? {
+        Ok(Some(hash)) => snapshot["root_password_hash"] = json!(hash),
+        Ok(None) => {}
+        Err(refusal) => return Ok(Err(refusal)),
     }
     let role = snapshot["ansible_role"].as_str();
     let role = role
@@ -1040,6 +1111,7 @@ fn plan_installation(
         Some(selection.preset),
         snapshot,
         diagnostic,
+        selection.start_now == "yes",
     )
     .map(Ok)
 }
@@ -1108,7 +1180,9 @@ fn image_options(db: &Connection, html: &mut String, arch: &str) -> Result<(), E
 
 fn debian_model_options(db: &Connection, html: &mut String, models: &str) -> Result<(), ErrorBox> {
     let mut query = db.prepare(&format!(
-        "SELECT id,name,COALESCE(version_full,''),COALESCE(codename,'') FROM presets WHERE {models} ORDER BY name,id"
+        "SELECT id,name,COALESCE(version_full,''),COALESCE(codename,''),COALESCE(hostname_pattern,''),
+                COALESCE(root_login_mode,'enabled')<>'disabled'
+         FROM presets WHERE {models} ORDER BY name,id"
     ))?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
@@ -1116,6 +1190,14 @@ fn debian_model_options(db: &Connection, html: &mut String, models: &str) -> Res
         escape(html, &row.get::<_, String>(2)?);
         html.push_str(r#"" data-series=""#);
         escape(html, &row.get::<_, String>(3)?);
+        let hostname: String = row.get(4)?;
+        if !hostname.is_empty() {
+            html.push_str(r#"" data-hostname=""#);
+            escape(html, &hostname);
+        }
+        if row.get::<_, bool>(5)? {
+            html.push_str(r#"" data-root="yes"#);
+        }
         html.push_str(r#"">"#);
         escape(html, &row.get::<_, String>(1)?);
         html.push_str("</option>");
@@ -1254,6 +1336,7 @@ fn record_plan(
     preset: Option<i64>,
     mut snapshot: Value,
     diagnostic: Option<(i64, i64)>,
+    start_now: bool,
 ) -> Result<i64, ErrorBox> {
     windows::revoke(tx, id)?;
     let token = crate::random_hex::<32>()?;
@@ -1264,11 +1347,14 @@ fn record_plan(
     snapshot["_pending_action_id"] = json!(action);
     crate::install::remember_previous(tx, id, &mut snapshot)?;
     if let Some((test, _)) = diagnostic {
-        snapshot["wake_now"] = json!(true);
-        tx.execute(
-            "UPDATE disk_tests SET post_action=CASE WHEN in_session=1 THEN 'wait' ELSE 'poweroff' END WHERE id=?1",
-            [test],
-        )?;
+        // Read when the test succeeds: true means "wait for a manual boot", despite its name.
+        snapshot["wake_now"] = json!(!start_now);
+        if !start_now {
+            tx.execute(
+                "UPDATE disk_tests SET post_action=CASE WHEN in_session=1 THEN 'wait' ELSE 'poweroff' END WHERE id=?1",
+                [test],
+            )?;
+        }
     }
     let hostname = snapshot["hostname"]
         .as_str()
@@ -1290,13 +1376,28 @@ fn record_plan(
     }
     tx.execute(
         "INSERT INTO machine_events(machine_id,level,message,action_id) VALUES(?1,'action',?2,?3)",
-        params![id, if diagnostic.is_some() {
-            "Installation programmée après qualification du disque, au prochain démarrage PXE manuel."
-        } else {
-            "Installation programmée au prochain démarrage PXE."
+        params![id, match (diagnostic.is_some(), start_now) {
+            (true, true) => "Installation programmée après qualification du disque : le redémarrage suivra un test réussi.",
+            (true, false) => "Installation programmée après qualification du disque, au prochain démarrage PXE manuel.",
+            (false, true) => "Installation et redémarrage demandés.",
+            (false, false) => "Installation programmée au prochain démarrage PXE.",
         }, action],
     )?;
+    // A running test must not be interrupted: its success asks for the reboot.
+    if start_now && diagnostic.is_none() {
+        request_start(tx, id, action)?;
+    }
     Ok(action)
+}
+
+// Reaches a device that is polling, and lets the worker reboot or wake any other.
+fn request_start(db: &Connection, id: i64, action: i64) -> rusqlite::Result<()> {
+    db.execute("UPDATE machines SET next_action='reboot' WHERE id=?1", [id])?;
+    db.execute(
+        "INSERT INTO init_jobs(job_type,status) VALUES(?1,'pending')",
+        [format!("action:reboot:{action}")],
+    )?;
+    Ok(())
 }
 
 fn review_fingerprint(plan: Value) -> Result<String, ErrorBox> {

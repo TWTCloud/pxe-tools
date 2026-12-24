@@ -30,7 +30,7 @@ fn plan() -> Value {
 
 fn schedule_install(db: &mut Connection) -> i64 {
     let tx = db.transaction().unwrap();
-    let action = record_plan(&tx, 7, "operator", Some(2), plan(), None).unwrap();
+    let action = record_plan(&tx, 7, "operator", Some(2), plan(), None, false).unwrap();
     tx.commit().unwrap();
     action
 }

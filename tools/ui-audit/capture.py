@@ -570,6 +570,11 @@ def novice_path(series, database, fixture_repo):
     with closing(sqlite3.connect(database)) as db:
         assert db.execute("SELECT status FROM actions WHERE id=?", (action,)).fetchone() == ("pending",)
         with db:
+            # No worker runs here: a real one would have sent the requested start by now.
+            db.execute(
+                "UPDATE init_jobs SET status='success', ended_at=? WHERE job_type=?",
+                (series.timestamp(), f"action:reboot:{action}"),
+            )
             db.execute("UPDATE actions SET status='running' WHERE id=?", (action,))
             db.execute("UPDATE machines SET status='installing' WHERE id=?", (machine,))
             db.executemany(
