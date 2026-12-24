@@ -102,9 +102,12 @@ Red Hat, l’évaluation de Windows Server et le dossier d’import (`storage`).
 
 ### Modèles d'installation
 
-Fait dans la première moitié d’A6 : `GET presets` (avec `actions` et les refus), `POST …/duplicate` et
-`DELETE presets/{id}`. Création, modification, réglages avancés, import, export sans secret et Git restent à
-la console actuelle.
+Fait : toutes les routes du tableau, et `GET presets/options` (séries Debian, éditions Windows, playbooks).
+`GET`/`PUT presets/{id}/deployment` porte les réglages Debian champ par champ : `PUT {"fields": {…}}`
+n’enregistre que les champs envoyés, et les quatre plans restent des textes JSON. L’export ne contient ni
+empreinte, ni mot de passe chiffré, ni identifiants de proxy, ni appareil de référence ; l’import d’un modèle
+de même nom et de même famille garde le mot de passe en place. Un modèle Debian créé par la console est un
+modèle Debian ordinaire : ses réglages se complètent ensuite.
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|

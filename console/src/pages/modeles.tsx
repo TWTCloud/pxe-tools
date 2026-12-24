@@ -1,16 +1,18 @@
-/** La liste des modèles d’installation : dupliquer et supprimer ici, créer et modifier dans la console actuelle. */
+/** La liste des modèles d’installation, et les commandes qui portent sur l’ensemble. */
 import { source } from "@donnees";
-import { Badge, Banner, Button, DropdownMenu, Input, LayerCard, LinkButton, Loader } from "@cloudflare/kumo";
-import { CopyIcon, DotsThreeIcon, FileArrowUpIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
+import { Badge, Banner, Button, DropdownMenu, Input, LayerCard, LayerDialog, Loader } from "@cloudflare/kumo";
+import { ArrowsClockwiseIcon, CopyIcon, DotsThreeIcon, DownloadSimpleIcon, FileArrowUpIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
-import { familleImage } from "../api/systemes-prets.ts";
 import type { Modele } from "../api/types.ts";
 import { Confirmation, EnTete, LogoFamille, Page } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
+import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
-import { famille } from "../systemes.ts";
+import { Creer, Exporter, Importer } from "../modeles/fenetres.tsx";
+import { familleModele, nomFamille } from "../modeles/saisie.ts";
+import { aller, lien } from "../route.ts";
 
 export const TYPES_MODELE: Record<Modele["method"], string> = {
   winpe: "Windows",
@@ -24,6 +26,8 @@ export function Modeles() {
   const moi = useMoi();
   const modifiable = peut(moi, "presets.write");
   const { donnees, erreur } = useLecture(source.modeles);
+  const [fenetre, setFenetre] = useState<"creer" | "importer" | null>(null);
+  const fermer = () => setFenetre(null);
   return (
     <Page>
       <EnTete
@@ -31,13 +35,18 @@ export function Modeles() {
         texte="Des réglages préparés une fois pour toutes : compte, mot de passe, disques, logiciels. Il en faut un pour installer Debian ou Windows ; les autres systèmes peuvent s’en passer."
         actions={modifiable && (
           <>
-            <LinkButton href="/presets/import" variant="secondary" icon={FileArrowUpIcon}>Importer</LinkButton>
-            <LinkButton href="/presets/new" variant="primary" icon={PlusIcon}>Créer un modèle</LinkButton>
+            {donnees?.git && <Button variant="ghost" icon={ArrowsClockwiseIcon} onClick={() => void executer(source.synchroniserModeles(), "Synchronisation Git demandée", "Son résultat apparaît dans Activité.")}>Synchroniser</Button>}
+            <Button variant="secondary" icon={FileArrowUpIcon} onClick={() => setFenetre("importer")}>Importer</Button>
+            <Button variant="primary" icon={PlusIcon} onClick={() => setFenetre("creer")}>Créer un modèle</Button>
           </>
         )}
       />
       {erreur && <Banner className="mb-4" variant="error" title="La liste n’a pas pu être lue" description={erreur.message} />}
       {!donnees ? !erreur && <div className="flex justify-center py-16"><Loader aria-label="Chargement" /></div> : <ListeModeles modeles={donnees.presets} />}
+      <LayerDialog.Root open={fenetre !== null} onOpenChange={(o) => !o && fermer()}>
+        {fenetre === "creer" && <Creer fermer={fermer} />}
+        {fenetre === "importer" && <Importer modeles={donnees?.presets ?? []} fermer={fermer} />}
+      </LayerDialog.Root>
     </Page>
   );
 }
@@ -61,29 +70,29 @@ export function ListeModeles({ modeles }: { modeles: Modele[] }) {
 }
 
 function LigneModele({ modele }: { modele: Modele }) {
-  const [fenetre, setFenetre] = useState<"dupliquer" | "supprimer" | null>(null);
+  const [fenetre, setFenetre] = useState<"dupliquer" | "exporter" | "supprimer" | null>(null);
   const [nom, setNom] = useState("");
   const { name, actions } = modele;
-  const id = familleImage(modele.family);
   const retenu = actions !== null && !actions.delete.allowed;
   return (
     <li className="flex items-start gap-4 border-t border-kumo-hairline py-3.5 pr-3 pl-4 first:border-t-0">
-      <LogoFamille id={id} taille={20} />
+      <LogoFamille id={familleModele(modele.family)} taille={20} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <h2 className="m-0 text-base font-medium">{name}</h2>
+          <h2 className="m-0 text-base font-medium">{actions ? <a href={lien(`/systemes/modeles/${modele.id}`)} className="text-kumo-default no-underline hover:underline">{name}</a> : name}</h2>
           {modele.git_conflict && <Badge variant="warning" appearance="dot" className="rounded-lg whitespace-nowrap">Conflit Git</Badge>}
         </div>
         {modele.description && <p className="m-0 text-sm text-pretty text-kumo-subtle">{modele.description}</p>}
         <p className="m-0 mt-0.5 text-sm text-kumo-subtle">
-          {[famille(id).nom, modele.version, TYPES_MODELE[modele.method], modele.devices > 0 && (modele.devices > 1 ? `${modele.devices} appareils` : "1 appareil")].filter(Boolean).join(" · ")}
+          {[nomFamille(modele.family), modele.version, TYPES_MODELE[modele.method], modele.devices > 0 && (modele.devices > 1 ? `${modele.devices} appareils` : "1 appareil")].filter(Boolean).join(" · ")}
         </p>
       </div>
       {actions && (
         <DropdownMenu>
           <DropdownMenu.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label={`Actions pour ${name}`}><DotsThreeIcon size={18} weight="bold" /></Button>} />
           <DropdownMenu.Content className="min-w-52">
-            <DropdownMenu.Item icon={PencilSimpleIcon} onClick={() => window.location.assign(`/presets/${encodeURIComponent(modele.id)}`)}>Modifier</DropdownMenu.Item>
+            <DropdownMenu.Item icon={PencilSimpleIcon} onClick={() => aller(`/systemes/modeles/${modele.id}`)}>Modifier</DropdownMenu.Item>
+            <DropdownMenu.Item icon={DownloadSimpleIcon} onClick={() => setFenetre("exporter")}>Exporter…</DropdownMenu.Item>
             {actions.duplicate && (
               <DropdownMenu.Item icon={CopyIcon} onClick={() => { setNom(`${name} (copie)`); setFenetre("dupliquer"); }}>Dupliquer…</DropdownMenu.Item>
             )}
@@ -92,6 +101,9 @@ function LigneModele({ modele }: { modele: Modele }) {
           </DropdownMenu.Content>
         </DropdownMenu>
       )}
+      <LayerDialog.Root open={fenetre === "exporter"} onOpenChange={(o) => !o && setFenetre(null)}>
+        {fenetre === "exporter" && <Exporter id={modele.id} nom={name} />}
+      </LayerDialog.Root>
       <Confirmation
         ouvert={fenetre === "dupliquer"}
         fermer={() => setFenetre(null)}

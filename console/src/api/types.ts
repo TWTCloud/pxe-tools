@@ -1005,4 +1005,88 @@ export interface Modele {
 
 export interface Modeles {
   presets: Modele[];
+  /** Un dépôt Git des modèles est réglé. */
+  git: boolean;
+}
+
+export interface FicheModele {
+  id: string;
+  name: string;
+  description: string;
+  method: MethodeModele;
+  family: string;
+  /** Faux pour un modèle Proxmox VE d’avant la migration. */
+  editable: boolean;
+  /** Série Debian, version, ou identifiant de l’édition Windows. */
+  version: string;
+  login: string;
+  has_password: boolean;
+  email: string;
+  /** Modèles Windows seulement. */
+  edition: { label: string; server: boolean; available: boolean } | null;
+  playbook: string;
+  /** Nul sans le droit Ansible. */
+  ansible: { role: string; vars: string } | null;
+  git: { configured: boolean; conflict: string | null };
+  devices: number;
+}
+
+export interface Choix {
+  value: string;
+  label: string;
+}
+
+export interface ChoixModeles {
+  series: Choix[];
+  editions: (Choix & { server: boolean })[];
+  /** Nul sans le droit Ansible. */
+  ansible: { mode: "local" | "profile" | "pending"; playbooks: string[] } | null;
+}
+
+export interface ChampReglage {
+  key: string;
+  label: string;
+  type: "text" | "choice" | "lines";
+  value: string;
+  help: string;
+  choices: Choix[];
+}
+
+export interface GroupeReglages {
+  id: string;
+  title: string;
+  fields: ChampReglage[];
+}
+
+/** Les réglages d’un modèle Debian, avec les libellés et les choix du serveur. */
+export interface ReglagesDebian {
+  groups: GroupeReglages[];
+  partition_mode: string;
+  /** Les quatre plans sont des textes JSON, vides quand rien n’est réglé. */
+  partition_recipe: string;
+  network_plan: string;
+  disk_constraints: string;
+  wipe_plan: string;
+  /** Nul sans le droit de consulter les appareils. */
+  reference: {
+    selected: string;
+    devices: { id: string; name: string }[];
+    disks: { path: string; model: string; serial: string; size_bytes: number }[];
+    interfaces: { name: string; mac: string }[];
+  } | null;
+}
+
+/** Ce que la console envoie pour créer ou modifier un modèle. */
+export interface SaisieModele {
+  family?: string;
+  name: string;
+  description?: string;
+  codename?: string;
+  version?: string;
+  login?: string;
+  /** Absent ou vide à la modification : le mot de passe enregistré reste. */
+  password?: string;
+  email?: string;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
 }
