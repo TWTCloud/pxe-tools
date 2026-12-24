@@ -275,7 +275,7 @@ function Notifications() {
               return (
                 <li key={n.key}>
                   <a
-                    href={n.href}
+                    href={lien(n.app)}
                     onClick={() => {
                       marquer([n.key]);
                       setOuvert(false);

@@ -15,6 +15,7 @@ use serde::Serialize;
 
 pub(super) const ROUTE: &str = "/admin/notifications";
 const LIMIT: u32 = 20;
+const UPDATES: &str = "/reglages/mises-a-jour";
 
 // Each source already has a stable identity and an authoritative end state.
 // Keep raw job logs, boot payloads and action credentials out of the response.
@@ -39,6 +40,12 @@ WITH recent(kind,id,machine,task,status,at) AS (
   WHERE ?2 AND type IN ('install','install_only','reinstall') AND status IN ('success','failed')
     AND ended_at >= datetime('now','-7 days')
   UNION ALL
+  SELECT 'wipe',id,machine_id,action_id,wipe_status,ended_at FROM wipes
+  WHERE ?2 AND wipe_status IN ('success','failed') AND ended_at >= datetime('now','-7 days')
+  UNION ALL
+  SELECT 'cancelled',id,machine_id,id,CASE WHEN {closed} THEN 'closed' ELSE status END,ended_at FROM actions
+  WHERE ?2 AND status='cancelled' AND ended_at >= datetime('now','-7 days')
+  UNION ALL
   SELECT 'network_request',id,NULL,id,status,created_at FROM init_jobs
   WHERE ?4 AND job_type=?5 AND created_at >= datetime('now','-7 days')
   UNION ALL
@@ -59,6 +66,8 @@ struct Notice {
     title: &'static str,
     detail: String,
     href: String,
+    // L’écran de la nouvelle console, où les adresses des pages HTML ne mènent nulle part.
+    app: String,
     tone: &'static str,
     at: Option<i64>,
 }
@@ -87,6 +96,7 @@ pub(super) fn feed(db: &Connection, account: &Account) -> Result<Reply, ErrorBox
                 title: "Mise à jour de PXE Tools disponible",
                 detail: version,
                 href: super::updates::ROUTE.to_owned(),
+                app: UPDATES.to_owned(),
                 tone: "info",
                 at: None,
             });
@@ -125,13 +135,15 @@ fn update(state: &State) -> Option<Notice> {
         title: "Mise à jour disponible",
         detail: versions,
         href: format!("{}?review=1#update-review", super::updates::ROUTE),
+        app: UPDATES.to_owned(),
         tone: "info",
         at: (state.checked_at > 0).then_some(state.checked_at),
     })
 }
 
 fn recent(db: &Connection, devices: bool, activity: bool, admin: bool) -> rusqlite::Result<Vec<Notice>> {
-    let mut statement = db.prepare(RECENT)?;
+    let closed = super::activity::closed_sql("actions.id", "actions.machine_id");
+    let mut statement = db.prepare(&RECENT.replace("{closed}", &closed))?;
     let rows = statement.query_map(params![devices, activity, LIMIT, admin, APPLY_NETWORK], |row| {
         let kind: String = row.get(0)?;
         let id: i64 = row.get(1)?;
@@ -151,6 +163,7 @@ fn recent(db: &Connection, devices: bool, activity: bool, admin: bool) -> rusqli
                 title,
                 detail: detail.into(),
                 href: format!("/jobs/{id}"),
+                app: format!("/activite/serveur/{id}"),
                 tone,
                 at: Some(at),
             });
@@ -161,6 +174,10 @@ fn recent(db: &Connection, devices: bool, activity: bool, admin: bool) -> rusqli
             ("discovery", _) => "Inventaire reçu",
             ("disk", "success") => "Test disque terminé",
             ("disk", _) => "Échec du test disque",
+            ("wipe", "success") => "Effacement terminé",
+            ("wipe", _) => "Échec de l’effacement",
+            ("cancelled", "closed") => "Suivi clôturé",
+            ("cancelled", _) => "Opération annulée",
             ("deployment", "success") => "Provisionnement terminé",
             _ => "Échec du provisionnement",
         };
@@ -171,11 +188,16 @@ fn recent(db: &Connection, devices: bool, activity: bool, admin: bool) -> rusqli
         } else {
             format!("/admin/inventaire/{machine}/tasks")
         };
+        let app = match task.filter(|_| !matches!(kind.as_str(), "boot" | "discovery")) {
+            Some(task) => format!("/appareils/{machine}/suivi?action={task}"),
+            None => format!("/appareils/{machine}"),
+        };
         Ok(Notice {
             key: format!("{kind}:{id}:{at}:{status}"),
             title,
             detail: row.get(6)?,
             href,
+            app,
             tone: match status.as_str() {
                 "success" => "success",
                 "failed" => "error",

@@ -29,8 +29,27 @@ pub(super) fn badge(
     })
 }
 
-// Nothing waits for long while the service works, so the alert only speaks about blocked work.
+#[derive(serde::Serialize)]
+pub(super) struct Problem {
+    // `silent` : le service ne donne plus de signe ; `delayed` : il répond, sans commencer la tâche.
+    pub(super) kind: &'static str,
+    pub(super) title: String,
+    pub(super) text: String,
+}
+
 pub(super) fn alert(db: &Connection, now: i64, html: &mut String) -> rusqlite::Result<()> {
+    if let Some(problem) = problem(db, now)? {
+        html.push_str(r#"<div class="worker-alert"><p><strong>"#);
+        html.push_str(&problem.title);
+        html.push_str("</strong></p><p>");
+        html.push_str(&problem.text);
+        html.push_str("</p></div>");
+    }
+    Ok(())
+}
+
+// Nothing waits for long while the service works, so the alert only speaks about blocked work.
+pub(super) fn problem(db: &Connection, now: i64) -> rusqlite::Result<Option<Problem>> {
     let (oldest, running): (Option<i64>, bool) = db.query_row(
         "SELECT (SELECT MIN(CAST(strftime('%s',since) AS INTEGER)) FROM (
                    SELECT created_at AS since FROM init_jobs WHERE status='pending'
@@ -42,12 +61,13 @@ pub(super) fn alert(db: &Connection, now: i64, html: &mut String) -> rusqlite::R
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let Some(oldest) = oldest else {
-        return Ok(());
+        return Ok(None);
     };
     let overdue = now - oldest > WAITING_MINUTES * 60;
     let health = health(db, now)?;
-    let (title, text) = match health {
+    let (kind, title, text) = match health {
         Health::Silent(seen) => (
+            "silent",
             "Le service de traitement ne répond pas".to_owned(),
             format!(
                 "Dernier signal le {} UTC. Les tâches et les téléchargements en attente démarreront quand il aura repris. Vérifiez le service pxe-tools-worker sur le serveur.",
@@ -55,21 +75,18 @@ pub(super) fn alert(db: &Connection, now: i64, html: &mut String) -> rusqlite::R
             ),
         ),
         Health::Unknown if overdue => (
+            "silent",
             "Le service de traitement ne répond pas".to_owned(),
             "Aucun signal reçu. Les tâches et les téléchargements en attente démarreront quand il fonctionnera. Vérifiez le service pxe-tools-worker sur le serveur.".to_owned(),
         ),
         Health::Active if overdue && !running => (
+            "delayed",
             format!("Une tâche attend depuis plus de {WAITING_MINUTES} minutes"),
             "Le service de traitement répond, mais n’a pas commencé cette tâche. Elle peut attendre le déverrouillage du coffre Ansible. Sinon, consultez le journal du service pxe-tools-worker sur le serveur.".to_owned(),
         ),
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
-    html.push_str(r#"<div class="worker-alert"><p><strong>"#);
-    html.push_str(&title);
-    html.push_str("</strong></p><p>");
-    html.push_str(&text);
-    html.push_str("</p></div>");
-    Ok(())
+    Ok(Some(Problem { kind, title, text }))
 }
 
 #[cfg(test)]
