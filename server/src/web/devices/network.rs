@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, fmt::Write};
 
 const SCOPE: &str = "network_scope";
 const PER_CARD: &str = "cards";
+const PRIMARY: &str = "network_primary";
 const PREFIX: &str = "net_";
 const KEYS: &[&str] = &["mode", "ip", "cidr", "gateway", "dns", "vlan", "bond", "role", "bond_mode"];
 const BOND_MODES: &[&str] = &[
@@ -56,7 +57,7 @@ impl Card<'_> {
         format!("{PREFIX}{}_{name}", self.key())
     }
 
-    // La carte de démarrage reste toujours active ; les autres ne sont configurées que sur demande.
+    // Sans réglage, la carte de démarrage est en DHCP et les autres ne sont pas configurées.
     fn default_mode(&self) -> &'static str {
         if self.boot {
             "dhcp"
@@ -98,7 +99,7 @@ pub(super) struct Cards(BTreeMap<String, String>);
 
 impl Cards {
     pub(super) fn accepts(name: &str) -> bool {
-        name == SCOPE || split(name).is_some()
+        name == SCOPE || name == PRIMARY || split(name).is_some()
     }
 
     // False when the form carried the same field twice.
@@ -114,7 +115,8 @@ impl Cards {
         self.value(SCOPE) == PER_CARD
     }
 
-    // Une adresse fixe sur la carte de démarrage remplace la réservation DHCP, comme en guidé.
+    // Une adresse fixe sur la carte de démarrage, quand elle est la principale, remplace la
+    // réservation DHCP comme en guidé. Une autre principale la garde : elle sert au démarrage PXE.
     pub(super) fn releases_reservation(&self, snapshot: &Value) -> bool {
         self.per_card() && snapshot["network_mode"] == "static"
     }
@@ -129,43 +131,56 @@ impl Cards {
     }
 
     // Remplace le réseau du modèle par celui des cartes, sur la copie de cette installation.
-    pub(super) fn apply(&self, device: &Device, snapshot: &mut Value) -> Result<(), Refusal> {
+    // Vrai quand la carte principale n’est pas celle par laquelle l’installation passe.
+    pub(super) fn apply(&self, device: &Device, snapshot: &mut Value) -> Result<bool, Refusal> {
         let cards = cards(device);
         let refused = |message: String| Refusal::invalid(SCOPE, message);
+        let boot = cards.first().filter(|card| card.boot);
+        let chosen = self.value(PRIMARY);
+        let moved = !chosen.is_empty() && boot.is_some_and(|card| card.key() != chosen);
         match self.value(SCOPE) {
             PER_CARD => {}
-            "" if cards.iter().any(|card| self.touched(card)) => {
+            "" if moved || cards.iter().any(|card| self.touched(card)) => {
                 return Err(refused(
                     "Des réglages de cartes sont saisis. Choisissez « Régler carte par carte », ou effacez-les.".into(),
                 ))
             }
-            "" => return Ok(()),
+            "" => return Ok(false),
             _ => return Err(refused("Choisissez un réseau dans la liste.".into())),
         }
+        let known = |key: &str| cards.iter().any(|card| card.key() == key);
         let stale = self
             .0
             .keys()
             .filter_map(|name| split(name))
-            .any(|(key, _)| !cards.iter().any(|card| card.key() == key));
-        if stale || !cards.first().is_some_and(|card| card.boot) {
-            return Err(Refusal::conflict(
-                SCOPE,
-                "Les cartes relevées ont changé, ou la carte de démarrage PXE manque. Relancez la découverte puis réglez de nouveau le réseau.",
-            ));
-        }
+            .any(|(key, _)| !known(key));
+        let changed = "Les cartes relevées ont changé, ou la carte de démarrage PXE manque. Relancez la découverte puis réglez de nouveau le réseau.";
+        let Some(boot) = boot.filter(|_| !stale && (chosen.is_empty() || known(chosen))) else {
+            return Err(Refusal::conflict(SCOPE, changed));
+        };
+        let chosen = if chosen.is_empty() { boot.key() } else { chosen.to_owned() };
+        let main_group = cards
+            .iter()
+            .find(|card| card.key() == chosen)
+            .map_or("", |card| self.value(&card.field("bond")));
 
         let mut interfaces = Vec::new();
+        let mut primary = 0;
         for card in &cards {
+            let main = card.key() == chosen;
             let named = |message: &str| refused(format!("Carte {} : {message}", card.name()));
             let value = |name: &str| self.value(&card.field(name));
             let mut mode = match value("mode") {
                 "" => card.default_mode(),
                 mode => mode,
             };
-            if !matches!(mode, "dhcp" | "static" | "disabled") || card.boot && mode == "disabled" {
+            if !matches!(mode, "dhcp" | "static" | "disabled") {
                 return Err(named("choisissez sa configuration IPv4 dans la liste."));
             }
             let (role, group) = (value("role"), value("bond"));
+            if main && mode == "disabled" && role != "slave" {
+                return Err(named("la carte principale doit être en DHCP ou en IPv4 fixe."));
+            }
             if role.is_empty() != group.is_empty() || !matches!(role, "" | "master" | "slave") {
                 return Err(named("un agrégat demande son nom et le rôle de la carte."));
             }
@@ -176,29 +191,39 @@ impl Cards {
                     json!({"id": id.ok_or_else(|| named("le VLAN est un nombre de 1 à 4094."))?})
                 }
             };
+            if main && card.boot && !vlan.is_null() {
+                return Err(named(
+                    "la carte de démarrage PXE ne porte pas de VLAN quand elle est la carte principale.",
+                ));
+            }
             if role == "slave" {
                 if mode == "static" {
                     return Err(named("dans un agrégat, l’adresse se règle sur la carte maître."));
                 }
-                // La carte de démarrage reste active pour l’installateur ; les autres membres n’ont pas d’adresse.
-                mode = if card.boot { "dhcp" } else { "disabled" };
+                // La principale et la carte de démarrage restent actives ; les autres membres n’ont pas d’adresse.
+                mode = if main || card.boot { "dhcp" } else { "disabled" };
             } else if role.is_empty() && mode == "disabled" {
                 if !vlan.is_null() {
                     return Err(named("choisissez DHCP ou IPv4 fixe pour lui donner un VLAN."));
                 }
                 continue;
             }
+            // Seule la principale, ou le maître de son agrégat, porte une passerelle.
+            let routed = main || !main_group.is_empty() && group == main_group && role == "master";
             let address = if mode == "static" {
                 let prefix = match value("cidr") {
                     "" => Some(24),
                     raw => raw.parse::<u8>().ok(),
                 };
-                let settings = json!({"ip": value("ip"), "cidr": prefix, "gateway": value("gateway"),
+                let gateway = Some(value("gateway")).filter(|gateway| routed && !gateway.is_empty());
+                let settings = json!({"ip": value("ip"), "cidr": prefix, "gateway": gateway,
                     "dns": migrations::dns_list(&json!(value("dns")))});
-                if advanced::static_network(&settings).is_none() {
-                    return Err(named(
-                        "indiquez une adresse IPv4, un préfixe de 1 à 32, une passerelle du même réseau et au moins un serveur DNS.",
-                    ));
+                if advanced::static_network(&settings).is_none_or(|(.., found)| routed && found.is_none()) {
+                    return Err(named(if routed {
+                        "indiquez une adresse IPv4, un préfixe de 1 à 32, une passerelle du même réseau et au moins un serveur DNS."
+                    } else {
+                        "indiquez une adresse IPv4, un préfixe de 1 à 32 et au moins un serveur DNS."
+                    }));
                 }
                 settings
             } else {
@@ -210,23 +235,33 @@ impl Cards {
                 let bond_mode = Some(value("bond_mode")).filter(|mode| !mode.is_empty());
                 json!({"role": role, "name": group, "mode": bond_mode.unwrap_or(BOND_MODES[0])})
             };
+            if main {
+                primary = interfaces.len();
+            }
             interfaces.push(json!({"match_by":"mac", "match":{"mac":card.mac}, "mode":mode,
                 "static":address, "vlan":vlan, "bond":bond}));
         }
 
-        let plan = json!({"interfaces": interfaces, "primary": 0});
+        let plan = json!({"interfaces": interfaces, "primary": primary});
         preset_import::validate_network(&plan, &device.inventory)
             .map_err(|reason| refused(reason.to_string()))?;
-        // L’adresse de la carte de démarrage, ou celle du maître de son agrégat.
-        let boot = &plan["interfaces"][0];
-        let installer = boot["bond"]["name"]
-            .as_str()
-            .and_then(|group| {
-                pxe::array_values(&plan["interfaces"])
-                    .find(|nic| nic["bond"]["name"] == group && nic["bond"]["role"] == "master")
-            })
-            .unwrap_or(boot);
-        let mode = installer["mode"].clone();
+        // L’installation passe par la carte de démarrage, en DHCP, sauf si elle est la principale
+        // ou fait partie de son agrégat : elle en prend alors l’adresse.
+        let moved = chosen != boot.key()
+            && (main_group.is_empty() || self.value(&boot.field("bond")) != main_group);
+        let mode = if moved {
+            json!("dhcp")
+        } else {
+            let main = &plan["interfaces"][primary];
+            main["bond"]["name"]
+                .as_str()
+                .and_then(|group| {
+                    pxe::array_values(&plan["interfaces"])
+                        .find(|nic| nic["bond"]["name"] == group && nic["bond"]["role"] == "master")
+                })
+                .unwrap_or(main)["mode"]
+                .clone()
+        };
         for field in ["static_ip", "static_cidr", "static_gateway", "static_dns", "static_netmask"] {
             snapshot[field] = Value::Null;
         }
@@ -237,7 +272,7 @@ impl Cards {
         }
         snapshot["network_mode"] = mode;
         snapshot["network"] = plan;
-        Ok(())
+        Ok(moved)
     }
 
     pub(super) fn hidden_fields(&self, html: &mut String) -> std::fmt::Result {
@@ -281,7 +316,7 @@ pub(super) fn fields(
     draft.problem(html, SCOPE);
     html.push_str(r#"<small id="network-scope-help">"#);
     html.push_str(if boot {
-        "Pour plusieurs cartes, un VLAN ou un agrégat. Ces réglages ne concernent que cette installation ; la carte de démarrage PXE reste la carte principale."
+        "Pour plusieurs cartes, un VLAN ou un agrégat. Ces réglages ne concernent que cette installation."
     } else {
         "La carte de démarrage PXE ne figure pas dans le dernier inventaire : relancez la découverte pour régler le réseau carte par carte."
     });
@@ -291,6 +326,10 @@ pub(super) fn fields(
         let open = if scope == PER_CARD || refused { " open" } else { "" };
         write!(html, "<details{open}><summary>Cartes de l’appareil ({})</summary>", cards.len())?;
         let dns = migrations::dns_list(&Value::String(setting(db, "default_dns")?)).join(" ");
+        let choices: Vec<_> = cards.iter().map(|card| (card.key(), card.label())).collect();
+        let choices: Vec<_> = choices.iter().map(|(key, label)| (key.as_str(), label.as_str())).collect();
+        select(html, draft, PRIMARY, "Carte principale du serveur installé", &cards[0].key(), &choices)?;
+        html.push_str("<p>Elle porte la route par défaut et l’adresse du serveur. L’installation passe toujours par la carte de démarrage PXE : laissez-la en DHCP si la principale ne joint pas PXE Tools.</p>");
         for card in &cards {
             card_fields(html, draft, card, &dns)?;
         }
@@ -304,18 +343,13 @@ fn card_fields(html: &mut String, draft: &Draft, card: &Card, dns: &str) -> std:
     html.push_str(r#"<fieldset class="form-stack"><legend>"#);
     escape(html, &card.label());
     html.push_str("</legend>");
-    let mut modes = vec![("dhcp", "DHCP"), ("static", "IPv4 fixe")];
-    if !card.boot {
-        modes.push(("disabled", "Non configurée"));
-    }
+    let modes = [("dhcp", "DHCP"), ("static", "IPv4 fixe"), ("disabled", "Non configurée")];
     select(html, draft, &card.field("mode"), "Configuration IPv4", card.default_mode(), &modes)?;
     input(html, draft, &card.field("ip"), "Adresse IPv4 fixe", "", "")?;
     input(html, draft, &card.field("cidr"), "Préfixe réseau", "24", r#" type="number" min="1" max="32""#)?;
-    input(html, draft, &card.field("gateway"), "Passerelle IPv4", "", "")?;
+    input(html, draft, &card.field("gateway"), "Passerelle IPv4 (carte principale)", "", "")?;
     input(html, draft, &card.field("dns"), "DNS IPv4", dns, "")?;
-    if !card.boot {
-        input(html, draft, &card.field("vlan"), "VLAN (facultatif)", "", r#" type="number" min="1" max="4094""#)?;
-    }
+    input(html, draft, &card.field("vlan"), "VLAN (facultatif)", "", r#" type="number" min="1" max="4094""#)?;
     input(html, draft, &card.field("bond"), "Nom de l’agrégat (facultatif)", "", r#" maxlength="15" placeholder="bond0""#)?;
     let roles = [("", "Aucun"), ("master", "Maître"), ("slave", "Membre")];
     select(html, draft, &card.field("role"), "Rôle dans l’agrégat", "", &roles)?;
@@ -508,6 +542,10 @@ mod tests {
             (per_card(&[(SECOND, "bond", "bond0"), (SECOND, "role", "master"), (SECOND, "mode", "dhcp")]), 422),
             (per_card(&[("net_0200000000ff", "mode", "dhcp")]), 409),
             (per_card(&[("net_02000000000a", "mode", "dhcp")]), 409),
+            // Une principale sans configuration, puis une carte qui n’est pas relevée.
+            ([per_card(&[]), vec![(PRIMARY.to_owned(), "020000000008".to_owned())]].concat(), 422),
+            ([per_card(&[]), vec![(PRIMARY.to_owned(), "0200000000ff".to_owned())]].concat(), 409),
+            (vec![(PRIMARY.to_owned(), "020000000008".to_owned())], 422),
         ] {
             let (status, page) = post(&file, advanced::Route::Review, &fields, &[]);
 
@@ -539,6 +577,85 @@ mod tests {
     }
 
     #[test]
+    fn another_card_can_be_the_primary_one_and_the_boot_card_keeps_the_pxe_lease() {
+        let file = database(
+            "INSERT INTO dhcp_reservations(machine_id,interface,subnet,address)
+             VALUES(7,'eth0','192.0.2.0/24','192.0.2.60');",
+        );
+        // La principale est hors du réseau PXE, avec un VLAN ; une autre carte fixe sans passerelle.
+        let mut fields = per_card(&[
+            (SECOND, "mode", "static"),
+            (SECOND, "ip", "198.51.100.30"),
+            (SECOND, "gateway", "198.51.100.1"),
+            (SECOND, "dns", "198.51.100.53"),
+            (SECOND, "vlan", "30"),
+            ("net_020000000009", "mode", "static"),
+            ("net_020000000009", "ip", "203.0.113.30"),
+            ("net_020000000009", "dns", "198.51.100.53"),
+        ]);
+        fields.push((PRIMARY.to_owned(), "020000000008".to_owned()));
+
+        let review = install(&file, &fields);
+
+        assert!(review.contains("02:00:00:00:00:08 · 198.51.100.30/24 · Passerelle 198.51.100.1 · DNS 198.51.100.53 · VLAN 30 · principale"), "{review}");
+        assert!(review.contains("02:00:00:00:00:09 · 203.0.113.30/24 · DNS 198.51.100.53"), "{review}");
+        assert!(review.contains("La carte principale n’est pas celle du démarrage PXE."));
+        assert!(!review.contains("La réservation DHCP de cet appareil sera supprimée"));
+        assert_eq!(count(&file, "dhcp_reservations"), 1);
+        let plan = planned(&file);
+        assert_eq!(plan["network_mode"], "dhcp");
+        assert_eq!(plan["network"]["primary"], 1);
+        assert_eq!(plan["network"]["interfaces"][0]["mode"], "dhcp");
+
+        // Ce que l’installateur reçoit : la carte démarrée, sans l’adresse de la principale.
+        let mut db = file.open();
+        let reply = crate::preseed::serve(
+            &mut db,
+            Some("192.0.2.50".parse().unwrap()),
+            "02:00:00:00:00:07",
+            None,
+        )
+        .unwrap();
+        assert_eq!(reply.status_code().0, 200);
+        let preseed = String::from_utf8(reply.into_reader().into_inner()).unwrap();
+        assert!(preseed.contains("d-i netcfg/choose_interface select 02:00:00:00:00:07\n"), "{preseed}");
+        assert!(!preseed.contains("netcfg/get_ipaddress"));
+        assert!(preseed.contains("/etc/network/interfaces.d/pxe-nic-01"));
+    }
+
+    #[test]
+    fn a_boot_card_that_is_not_the_primary_one_can_be_left_aside_or_tagged() {
+        for (mode, vlan, cards) in [("disabled", "", 1), ("dhcp", "20", 2)] {
+            let file = database("");
+            let mut fields = per_card(&[(BOOT, "mode", mode), (BOOT, "vlan", vlan), (SECOND, "mode", "dhcp")]);
+            fields.push((PRIMARY.to_owned(), "020000000008".to_owned()));
+
+            install(&file, &fields);
+
+            let plan = planned(&file);
+            assert_eq!(plan["network"]["interfaces"].as_array().unwrap().len(), cards, "{plan}");
+            let primary = plan["network"]["primary"].as_u64().unwrap() as usize;
+            assert_eq!(plan["network"]["interfaces"][primary]["match"]["mac"], "02:00:00:00:00:08");
+        }
+    }
+
+    #[test]
+    fn a_reservation_already_in_the_plan_stays_when_the_primary_card_is_another() {
+        let file = database("");
+        let db = file.open();
+        let device = Device::get(&db, 7).unwrap().unwrap();
+        let mut cards = Cards::default();
+        for (name, value) in [(SCOPE, PER_CARD), (PRIMARY, "020000000008")] {
+            cards.insert(name.to_owned(), value.to_owned());
+        }
+        cards.insert(format!("{SECOND}_mode"), "dhcp".to_owned());
+        let mut snapshot = json!({"dhcp_reserved_ip":"192.0.2.60"});
+
+        assert!(matches!(cards.apply(&device, &mut snapshot), Ok(true)));
+        assert_eq!(snapshot["dhcp_reserved_ip"], "192.0.2.60");
+    }
+
+    #[test]
     fn both_forms_offer_the_wired_cards_with_the_boot_card_first() {
         let file = database("");
         let db = file.open();
@@ -552,8 +669,10 @@ mod tests {
             assert!(page.contains("enp1s0 · 02:00:00:00:00:07 · 1000 Mbit/s · démarrage PXE"));
             assert!(page.find("enp1s0 · ") < page.find("enp2s0 · "));
             assert!(!page.contains("wlan0"));
-            // La carte de démarrage ne se désactive pas et ne porte pas de VLAN.
-            assert!(!page.contains(r#"name="net_020000000007_vlan""#));
+            // La carte de démarrage est la principale proposée, et se règle comme les autres.
+            assert!(page.contains(r#"name="network_primary""#));
+            assert!(page.contains(r#"<option value="020000000007" selected>"#));
+            assert!(page.contains(r#"name="net_020000000007_vlan""#));
             assert!(page.contains(r#"name="net_020000000008_vlan""#));
         }
     }

@@ -325,14 +325,15 @@ pub(super) fn submit(
         snapshot["system_disk_identity"] = identity;
         vec![(disk, serial, capacity)]
     };
-    if let Err(refusal) = selection.cards.apply(&device, &mut snapshot) {
-        return refuse(refusal);
-    }
+    let other_primary = match selection.cards.apply(&device, &mut snapshot) {
+        Ok(other) => other,
+        Err(refusal) => return refuse(refusal),
+    };
     // Le réglage DHCP d’une seule carte, repris de la dernière configuration, n’a pas de plan à lier.
     let single_dhcp = snapshot["network"].is_null() && snapshot["network_mode"] == "dhcp";
     if !single_dhcp && !bind_network(&tx, &device, &mut snapshot["network"])? {
         return refuse(if selection.cards.per_card() {
-            Refusal::invalid("network_scope", "L’adresse fixe de la carte de démarrage doit appartenir au réseau PXE, avec une autre adresse que le serveur, et chaque adresse fixe doit être différente.")
+            Refusal::invalid("network_scope", "Une adresse fixe sur la carte de démarrage, quand elle est la principale, doit appartenir au réseau PXE, avec une autre adresse que le serveur. Chaque adresse fixe doit être différente.")
         } else {
             Refusal::invalid("preset", "Le plan IPv4 de ce modèle ou la correspondance de ses interfaces réseau ne convient pas à cet appareil.")
         });
@@ -426,6 +427,9 @@ pub(super) fn submit(
         network_review(&snapshot["network"], &mut html);
         if selection.cards.per_card() {
             html.push_str("<p>Les cartes qui n’y figurent pas ne sont pas configurées.</p>");
+        }
+        if other_primary {
+            html.push_str("<p>La carte principale n’est pas celle du démarrage PXE. L’installation passe par la carte de démarrage ; sa réservation DHCP, s’il y en a une, est conservée.</p>");
         }
         if releases {
             html.push_str("<p>La réservation DHCP de cet appareil sera supprimée : la carte de démarrage reçoit une adresse fixe.</p>");
@@ -802,6 +806,16 @@ pub(super) fn bind_network(
     } else {
         primary
     };
+    // Une principale hors de la carte de démarrage, et de son agrégat, peut être sur un autre réseau.
+    let is_boot = |nic: &Value| {
+        nic["match"]["mac"].as_str().and_then(pxe::normalize_mac).as_ref() == Some(&boot_mac)
+    };
+    let main = &interfaces[primary];
+    let elsewhere = main["match_by"] == "mac"
+        && !is_boot(main)
+        && !main["bond"]["name"].as_str().is_some_and(|group| {
+            interfaces.iter().any(|nic| nic["bond"]["name"] == group && is_boot(nic))
+        });
     let mut addresses = HashSet::new();
     for (index, interface) in interfaces.iter_mut().enumerate() {
         if interface["mode"] == "disabled" && interface["bond"].is_null() {
@@ -814,7 +828,8 @@ pub(super) fn bind_network(
             };
             if !addresses.insert(address)
                 || index == installer
-                    && !super::static_pxe_address(db, address, cidr, Some(gateway))?
+                    && (gateway.is_none()
+                        || !elsewhere && !super::static_pxe_address(db, address, cidr, gateway)?)
             {
                 return Ok(false);
             }
@@ -857,16 +872,22 @@ pub(super) fn bind_network(
     Ok(true)
 }
 
-pub(super) fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Ipv4Addr)> {
+// La passerelle manque sur les cartes qui ne portent pas la route par défaut.
+pub(super) fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Option<Ipv4Addr>)> {
     let address = settings["ip"].as_str()?.parse().ok()?;
     let prefix = migrations::integer(&settings["cidr"])
         .and_then(|value| u8::try_from(value).ok())
         .filter(|value| (1..=32).contains(value))?;
-    let gateway = settings["gateway"].as_str()?.parse().ok()?;
+    let gateway = if settings["gateway"].is_null() || settings["gateway"] == "" {
+        None
+    } else {
+        Some(settings["gateway"].as_str()?.parse::<Ipv4Addr>().ok()?)
+    };
     let dns = migrations::dns_list(&settings["dns"]);
     if !super::static_ipv4_host(address, address, prefix)
-        || gateway == address
-        || !super::static_ipv4_host(gateway, address, prefix)
+        || gateway.is_some_and(|gateway| {
+            gateway == address || !super::static_ipv4_host(gateway, address, prefix)
+        })
         || dns.is_empty()
         || dns.iter().any(|value| value.parse::<Ipv4Addr>().is_err())
     {
@@ -882,6 +903,8 @@ pub(super) fn network_review(plan: &Value, html: &mut String) {
         html.push_str("<li>Interface PXE · DHCP</li>");
     }
     let primary = plan["primary"].as_u64();
+    let main = usize::try_from(primary.unwrap_or_default()).unwrap_or_default();
+    let main_group = interfaces.get(main).and_then(|nic| nic["bond"]["name"].as_str());
     for (index, interface) in interfaces.iter().enumerate() {
         html.push_str("<li>");
         let nic = interface["match"]["mac"]
@@ -897,7 +920,16 @@ pub(super) fn network_review(plan: &Value, html: &mut String) {
                     let settings = &interface["static"];
                     if let Some((address, prefix, gateway)) = static_network(settings) {
                         let dns = migrations::dns_list(&settings["dns"]).join(" ");
-                        escape(html, &format!("{address}/{prefix} · Passerelle {gateway} · DNS {dns}"));
+                        // Les autres cartes ne posent pas de route par défaut.
+                        let routed = index == main
+                            || bond["role"] == "master"
+                                && main_group.is_some()
+                                && bond["name"].as_str() == main_group;
+                        let gateway = gateway
+                            .filter(|_| routed)
+                            .map(|gateway| format!(" · Passerelle {gateway}"))
+                            .unwrap_or_default();
+                        escape(html, &format!("{address}/{prefix}{gateway} · DNS {dns}"));
                     }
                 }
                 Some("disabled") => html.push_str("Désactivée"),

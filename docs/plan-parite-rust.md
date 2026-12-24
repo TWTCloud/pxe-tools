@@ -25,7 +25,8 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 - [x] 9. Finitions : `/api/health` (sans l’heure de la réponse), bouton « Réparer… » sur un disque noté D.
 
 - [x] 10. Réseau par installation : plusieurs cartes, VLAN et agrégats, en avancé et en partitionnement manuel, sur les
-  cartes relevées. La carte du démarrage PXE reste la carte principale.
+  cartes relevées. La carte principale du serveur installé se choisit (celle du démarrage PXE par défaut) ;
+  l'installation passe toujours par la carte de démarrage, qui garde sa réservation DHCP quand la principale est une autre.
 - [x] 11. Partitionnement à l'installation : « Partitionner à la main » sur la fiche, avec les disques découverts, à partir
   d'un modèle ou de zéro ; pré-effacement choisi disque par disque ; récapitulatif détaillé.
 - [x] 12. « Enregistrer comme modèle » sur la fiche, pour réinstaller à l'identique. Le modèle ne contient ni mot de passe,
