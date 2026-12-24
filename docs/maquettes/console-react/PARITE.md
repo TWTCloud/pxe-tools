@@ -104,7 +104,7 @@ Droit pour toute la partie : deployments.write.
 - [ ] Proxmox : états, média à repréparer après un changement de port (`proxmox.rs`)
 - [ ] Envoi depuis le navigateur avec progression (`media_upload.rs`, images.write) — partiel
 - [ ] Dossier d'import : parcourir et créer (`images.rs`, administrateur) — partiel
-- [ ] Édition WinPE du client Windows (`winpe.rs`) — voir les abandons
+- [ ] Édition WinPE du client Windows (`winpe.rs`) — abandonnée le 24 décembre 2026
 - [ ] Modèle sans média : avertissement et téléchargement (`images.rs`)
 - [ ] Voir, exporter et importer le JSON d'un modèle, sans secret (`presets.rs`, presets.write) — partiel
 - [ ] Git : synchroniser, résoudre un conflit, publier (`presets.rs`, presets.write)
@@ -154,7 +154,7 @@ Administrateur sauf mention.
 | Correction forcée vers un état « en cours » ou « configuré » | ne lance rien et affiche une opération qui n'existe pas ; restent Prêt, Installé, Échec, À inventorier |
 | Changer l'action après un test déjà lancé (`disktest-post-action`) | aucun écran ne l'appelle |
 
-## Proposées à l'abandon, à confirmer
+## Abandons validés le 24 décembre 2026
 
 « Aucun appelant » : cherché dans `server/src` seulement ; un favori ou un script extérieur reste possible.
 
@@ -166,7 +166,7 @@ Administrateur sauf mention.
 | Adresses `/tasks/{kind}-{id}`, pages `/installations`, `/wipes/{id}`, `/disktests/{id}` | en double avec `/activity` et `/tasks/{id}` ; garder les fonctions |
 | État `provisioned` | lu mais plus écrit : à fondre dans « installé » |
 | Sélecteur d'édition WinPE héritée | ancien dossier `winpe/amd64` |
-| « Modèle historique » et son blocage | données d'avant migration |
+| « Modèle historique » et son blocage | données d'avant migration ; la nouvelle console les reprend encore, à retirer à la bascule |
 | Case « Supprimer l'ancienne clé privée en base » | reste de migration |
 
 À ne pas retirer malgré les apparences : `/api/init-retry-job` et la réponse JSON de l'installation groupée.
@@ -174,5 +174,5 @@ Administrateur sauf mention.
 ## Non vérifié
 
 Les droits sont déduits du code, pas essayés. Les messages de validation n'ont pas été comparés un à un.
-L'usage des routes candidates à l'abandon et la présence de données héritées sur une vraie installation sont
+L'usage des routes abandonnées et la présence de données héritées sur une vraie installation sont
 inconnus.
