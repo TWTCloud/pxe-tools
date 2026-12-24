@@ -851,6 +851,11 @@ export interface AlerteService {
   text: string;
 }
 
+export interface RequeteTaches {
+  filter?: "running" | "failed" | "success" | "pending" | "needs_confirmation";
+  page: number;
+}
+
 /** `GET /admin/api/jobs` */
 export interface ListeTaches {
   items: Tache[];
@@ -883,6 +888,6 @@ export interface Accueil {
   } | null;
   worker: AlerteService | null;
   setup: { message: string; action: string; page: string } | null;
-  images: { family: string; name: string; version: string; arch: string; tone: string; status: string }[] | null;
+  images: { family: Famille; name: string; version: string; arch: string; tone: string; status: string }[] | null;
 }
 

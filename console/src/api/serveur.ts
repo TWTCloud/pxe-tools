@@ -4,7 +4,8 @@ import { invalider } from "./signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
 import type {
   AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, Notification, OperationCreee, RequeteListe,
-  ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee,
+  ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache, ListeActivite,
+  ListeTaches, SuiviAction,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -20,10 +21,11 @@ function lues(): string[] {
 
 const adresseAppareil = (id: string) => `/admin/api/devices/${encodeURIComponent(id)}`;
 
-function lireListe(requete: RequeteListe): Promise<ListeAppareils> {
-  const parametres = new URLSearchParams(Object.entries(requete).map(([cle, valeur]): [string, string] => [cle, String(valeur)]));
-  return client.lire<ListeAppareils>(`/admin/api/devices?${parametres}`);
-}
+const parametres = (requete: object) =>
+  new URLSearchParams(Object.entries(requete).map(([cle, valeur]): [string, string] => [cle, String(valeur)]));
+
+const lireListe = (requete: RequeteListe): Promise<ListeAppareils> => client.lire<ListeAppareils>(`/admin/api/devices?${parametres(requete)}`);
+const adresseAction = (id: string) => `/admin/api/actions/${encodeURIComponent(id)}`;
 
 export const source: Source = {
   moi: () => client.lire<Moi>("/admin/api/me"),
@@ -56,6 +58,15 @@ export const source: Source = {
   modelesGroupes: () => client.lire<ModelesGroupes>("/admin/api/bulk/models"),
   verifierGroupee: (selection) => client.ecrire<VerificationGroupee>("POST", "/admin/api/bulk/preflight", selection),
   installerGroupee: (selection) => client.ecrire<ResultatGroupe>("POST", "/admin/api/bulk/install", selection),
+  accueil: () => client.lire<Accueil>("/admin/api/home"),
+  activite: (requete) => client.lire<ListeActivite>(`/admin/api/activity?${parametres(requete)}`),
+  suivi: (action) => client.lire<SuiviAction>(adresseAction(action)),
+  annulerSuivi: (action) => client.ecrire<AnnulationSuivi>("POST", `${adresseAction(action)}/cancel`),
+  cloturerSuivi: (action) => client.ecrire<ClotureSuivi>("POST", `${adresseAction(action)}/close`, { confirm: true }),
+  telechargerJournal: (action, journal) => window.location.assign(`/actions/${encodeURIComponent(action)}/log/${journal}`),
+  taches: (requete) => client.lire<ListeTaches>(`/admin/api/jobs?${parametres(requete)}`),
+  tache: (id) => client.lire<DetailTache>(`/admin/api/jobs/${encodeURIComponent(id)}`),
+  relancerTache: (id) => client.ecrire<void>("POST", `/admin/api/jobs/${encodeURIComponent(id)}/retry`),
   // Le serveur répond par un fichier joint : la page reste en place.
   telechargerReleve: (id) => window.location.assign(`${adresseAppareil(id)}/inventory.json`),
   systemes: async () => null,
