@@ -4,7 +4,7 @@ use super::{
     correction_notice, forbidden, not_found, push_job, repository_configured, unknown_model, unprocessable, Outcome,
     ROUTE,
 };
-use crate::web::{admin::escape, devices::Refusal, plain, setup::redirect, ui::debian_configurator, ErrorBox, Reply};
+use crate::web::{admin::escape, devices::Refusal, setup::redirect, ui::debian_configurator, ErrorBox, Reply};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Map, Value};
@@ -638,7 +638,7 @@ pub(super) fn serve(
         )),
         Err(refusal) if refusal.status == StatusCode::NOT_FOUND => Ok(not_found()),
         Err(refusal) if refusal.status == StatusCode::FORBIDDEN => {
-            Ok(plain(StatusCode::FORBIDDEN, &format!("{}\n", refusal.message)))
+            Ok(super::plain_refusal(refusal))
         }
         Err(refusal) => {
             let mut reply = render(db, id, can_use_inventory, Some((&fields, &refusal.message)))?;

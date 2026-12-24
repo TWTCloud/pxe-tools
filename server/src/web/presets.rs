@@ -349,6 +349,13 @@ pub(super) fn forbidden(message: &'static str) -> Refusal {
     }
 }
 
+/// Les pages disent un refus de droit en texte brut, sur une ligne.
+pub(super) fn plain_refusal(refusal: Refusal) -> Reply {
+    let mut reply = plain(refusal.status, "");
+    *reply.body_mut() = super::bytes(format!("{}\n", refusal.message));
+    reply
+}
+
 fn fields(form: &[u8]) -> Option<std::collections::HashMap<std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>>> {
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
@@ -426,7 +433,7 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
             Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))
         }
         Err(refusal) if refusal.status == StatusCode::FORBIDDEN => {
-            Ok(plain(StatusCode::FORBIDDEN, &format!("{}\n", refusal.message)))
+            Ok(plain_refusal(refusal))
         }
         Err(refusal) => Ok(import_form(Some(&refusal.message))),
     }
@@ -817,7 +824,7 @@ fn change(
             match outcome {
                 Ok(()) => format!("{ROUTE}/{id}"),
                 Err(refusal) if refusal.status == StatusCode::FORBIDDEN => {
-                    return Ok(plain(StatusCode::FORBIDDEN, &format!("{}\n", refusal.message)))
+                    return Ok(plain_refusal(refusal))
                 }
                 Err(refusal) => {
                     let mut reply = rejected_edit(id, name, description, login, &refusal.message)?;

@@ -258,7 +258,7 @@ pub(super) fn save(
     match store(path, id, &input, root, ansible)? {
         Ok(id) => Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}"))),
         Err(refusal) if refusal.status == StatusCode::FORBIDDEN => {
-            Ok(super::plain(StatusCode::FORBIDDEN, &format!("{}\n", refusal.message)))
+            Ok(super::plain_refusal(refusal))
         }
         Err(refusal) if refusal.status == StatusCode::NOT_FOUND => Ok(super::not_found()),
         Err(refusal) => refused(db, id, system, root, &Draft::new(form, refusal), ansible),
