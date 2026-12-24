@@ -1215,7 +1215,7 @@ if (location.hash === '#suppression-modele') {
 
 (() => {
   let section = document.querySelector('[data-image-progress]');
-  const active = '[data-state="pending"], [data-state="preparing"], [data-state="downloading"], [data-state="deleting"]';
+  const active = '[data-state="pending"], [data-state="preparing"], [data-state="downloading"], [data-state="stalled"], [data-state="deleting"]';
   const needsRefresh = () => section?.hasAttribute('data-active-transfers') || section?.querySelector(active);
   if (!needsRefresh()) return;
 
