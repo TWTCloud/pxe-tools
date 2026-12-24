@@ -121,8 +121,8 @@ export function requeteDe({ texte, filtre, tri, page, parPage }: Vue): RequeteLi
 export function Appareils() {
   const moi = useMoi();
   const { parametres } = useRoute();
-  const demande = parametres.get("etat");
-  const [vue, setVue] = useState<Vue>(() => ({ texte: "", filtre: demande && estFiltre(demande) ? demande : "tous", tri: "etat", page: 1, parPage: 25 }));
+  const etatDemande = parametres.get("etat");
+  const [vue, setVue] = useState<Vue>(() => ({ texte: "", filtre: etatDemande && estFiltre(etatDemande) ? etatDemande : "tous", tri: "etat", page: 1, parPage: 25 }));
   // La recherche part au serveur un court instant après la dernière frappe.
   const [cherche, setCherche] = useState("");
   const minuteur = useRef<number>(undefined);
