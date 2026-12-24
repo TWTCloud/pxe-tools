@@ -65,6 +65,10 @@ proprement (401, déconnexion).
       (`devices/manual.rs`) — codé, à rejouer
 - [ ] Enregistrer la configuration d’une installation comme modèle, depuis la fiche (`devices/model.rs`,
       presets.write) — codé, à rejouer
+- [ ] Disques d’une recette choisis à chaque installation, effacement et série exigée compris
+      (`devices/recipe.rs`) — codé dans « Partitionner à la main », à rejouer
+- [ ] Capacités, espace libre et capacité RAID pendant la composition d’une recette, exemples posés sur les
+      disques connus (`ui/debian-configurator.js`) — codé, à rejouer
 - [ ] Autres Linux : modèle facultatif, architecture, mot de passe confirmé (`devices/linux.rs`) — partiel
 - [ ] Windows : édition, langue, clé de produit, règles Server, playbook (`devices/windows.rs`) — partiel
 - [ ] Affectation Windows : suivi, retrait, unicité, expiration (`devices/windows.rs`)

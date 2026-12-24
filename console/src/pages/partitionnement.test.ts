@@ -5,7 +5,7 @@ import { ErreurApi } from "../api/client.ts";
 import type { OptionsInstallation, VerificationPartition } from "../api/types.ts";
 import { ecrireRecette, partitionsDe } from "../modeles/recette.ts";
 import { choixDebian, erreursDe, reglagesInitiaux, systemesDe, type Systeme } from "./installation.ts";
-import { confirmationPartition, demandePartition, partirDe, refusPartitionnement, retourPartition } from "./partitionnement.ts";
+import { choisirDisque, confirmationPartition, demandePartition, partirDe, refusPartitionnement, retourPartition } from "./partitionnement.ts";
 
 const OPTIONS = options as OptionsInstallation;
 const DEBIAN = systemesDe(OPTIONS)[0] as Extract<Systeme, { type: "debian" }>;
@@ -36,6 +36,34 @@ test("un_modele_apporte_sa_recette_et_propose_son_effacement", () => {
     "/dev/nvme0n1:DEMO-01": "partial",
     "/dev/sda:DEMO-02": "partial",
   });
+});
+
+test("le_disque_choisi_pour_la_recette_emporte_son_effacement", () => {
+  const deux = partirDe(undefined, { ...DISQUES, chemins: ["/dev/sdb"] }).recette;
+  const modele = { ...MODELE.modele, partition_plan: ecrireRecette(deux).partition_recipe, wipes: { "/dev/sdb": "full" } };
+  const plan = partirDe(modele, DISQUES);
+  // Le chemin du modèle manque à l’appareil : rien n’est encore proposé.
+  expect(plan.effacements).toEqual({});
+
+  const pose = choisirDisque(plan, 0, "/dev/sda", DISQUES.effacables, modele.wipes, "/dev/sdb");
+  expect(pose.recette.disques.map((d) => d.chemin)).toEqual(["/dev/sda"]);
+  expect(pose.effacements).toEqual({ "/dev/sda:DEMO-02": "full" });
+  expect(choisirDisque(pose, 0, "/dev/nvme0n1", DISQUES.effacables, modele.wipes, "/dev/sdb").effacements).toEqual({ "/dev/nvme0n1:DEMO-01": "full" });
+});
+
+test("un_disque_deja_pris_echange_sa_place_et_son_effacement", () => {
+  const [a] = partirDe(undefined, DISQUES).recette.disques;
+  const plan = {
+    modeleId: "1",
+    autreImage: false,
+    recette: { grappes: [], groupes: [], disques: [{ ...a!, chemin: "/dev/sda" }, { ...a!, chemin: "/dev/nvme0n1" }] },
+    effacements: { "/dev/sda:DEMO-02": "full" as const },
+  };
+
+  const echange = choisirDisque(plan, 0, "/dev/nvme0n1", DISQUES.effacables, null, "/dev/sda");
+
+  expect(echange.recette.disques.map((d) => d.chemin)).toEqual(["/dev/nvme0n1", "/dev/sda"]);
+  expect(echange.effacements).toEqual({ "/dev/nvme0n1:DEMO-01": "full" });
 });
 
 test("la_verification_n_envoie_aucun_mot_de_passe", () => {

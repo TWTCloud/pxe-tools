@@ -105,7 +105,7 @@ async fn le_detail_et_les_reglages_respectent_le_contrat() {
     let bench = bench();
     seed(&bench, r#"INSERT INTO presets(id,name,distro,variant,version_full,admin_user_login)
                       VALUES(3,'Atelier','windows','netboot','iso:ab:1','');
-        UPDATE machines SET inventory_json='{"disks":[{"path":"/dev/sda","model":"Disque fictif","serial":"SERIE-FICTIVE","size_bytes":1000}],"interfaces":[{"name":"eno1","mac":"02:00:00:00:00:01"}]}' WHERE id=1;
+        UPDATE machines SET inventory_json='{"inventory":{"boot_mode":"UEFI"},"disks":[{"name":"sda","model":"Disque fictif","serial":"SERIE-FICTIVE","size_bytes":1000}],"interfaces":[{"name":"eno1","mac":"02:00:00:00:00:01"}]}' WHERE id=1;
         UPDATE presets SET based_on_machine_id=1 WHERE id=1;"#);
 
     let windows = get(&bench, ROOT, "/admin/api/presets/3").await;
@@ -121,6 +121,8 @@ async fn le_detail_et_les_reglages_respectent_le_contrat() {
 
     let deployment = get(&bench, ROOT, "/admin/api/presets/1/deployment").await;
     assert_same_keys(&deployment, include_str!("../../../../../console/contract/preset-deployment.json"));
+    assert_eq!(deployment["reference"]["disks"][0]["path"], "/dev/sda");
+    assert_eq!(deployment["reference"]["boot_mode"], "UEFI");
     for secret in ["empreinte-fictive", "chiffre-fictif"] {
         assert!(!deployment.to_string().contains(secret), "{deployment}");
     }

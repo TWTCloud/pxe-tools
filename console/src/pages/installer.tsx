@@ -1,7 +1,7 @@
 /** L’assistant d’installation, en plein écran : système, disque, réglages, vérification. */
 import { source } from "@donnees";
 import { Banner, Button, Checkbox, Collapsible, Input, InputArea, LinkButton, Loader, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
-import { CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, StackIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
 import { useCallback, useState, type FormEvent, type ReactNode } from "react";
 import { SessionTerminee } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
@@ -241,6 +241,8 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const debian = systeme?.type === "debian" ? systeme : undefined;
   const departs = debian ? choixDebian(options.debian.starting_models, debian.image, options.debian.images) : [];
   const depart = departs.find((m) => m.id === manuel?.modeleId);
+  // Les modèles qui fixent leurs disques : ils s’installent en choisissant ceux de cet appareil.
+  const recettes = departs.filter((m) => m.modele.partition_plan);
   const modele = manuel ? depart : systeme ? modeleRetenu(systeme, modeles, reglages.modeleId) : undefined;
   const releves = fiche.inventory?.disks ?? [];
   const appareil = {
@@ -390,6 +392,17 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
             {disques.map((d) => <LigneDisque key={d.disque.path} propose={d} choisi={d.valeur === vise} dernier={d.valeur === saved?.disk} surClic={() => { setVise(d.valeur); setRefus(""); setEtape("reglages"); }} />)}
           </ul>
+          {!enTest && recettes.length > 0 && (
+            <>
+              <h3 className="mt-5 mb-2 text-sm font-medium text-kumo-subtle">Ou suivre la recette d’un modèle</h3>
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                {recettes.map((m) => (
+                  <Choix key={m.id} icone={<Cadre><StackIcon size={18} /></Cadre>} titre={m.nom} texte="Ses partitions sont prêtes : vous choisissez les disques de cet appareil."
+                    surClic={() => { partitionner(partirDe(m.modele, appareil)); changer({ modeleId: "", autreImage: false }); }} />
+                ))}
+              </ul>
+            </>
+          )}
           {debian && !enTest && (
             <Button variant="ghost" className="mt-3 -ml-3" onClick={() => { partitionner(partirDe(undefined, appareil)); changer({ modeleId: "", autreImage: false }); }}>
               Partitionner à la main, avec ou sans modèle<CaretRightIcon size={14} />

@@ -4,7 +4,7 @@
  */
 import { ErreurApi } from "../api/client.ts";
 import type { ConfirmationPartition, DemandePartition, ModeleDepart, VerificationPartition } from "../api/types.ts";
-import { DEPARTS, ecrireRecette, lireRecette, partitionsDe, refusInstallation, refusRecette, volume, type Recette } from "../modeles/recette.ts";
+import { ecrireRecette, exemples as surDisques, lireRecette, partitionsDe, refusInstallation, refusRecette, type Recette } from "../modeles/recette.ts";
 import { demandeAnsible, secretDuCompte, surcharges, type ModeleChoix, type Reglages, type Retour, type Systeme } from "./installation.ts";
 
 /** « chemin:numéro de série » → mode d’effacement avant l’installation. */
@@ -18,30 +18,59 @@ export interface Partitionnement {
   autreImage: boolean;
 }
 
-/** Les exemples, posés sur les disques de l’appareil et sur son mode de démarrage. */
-export function exemples(chemins: string[], bios: boolean): { nom: string; recette: Recette }[] {
-  return Object.values(DEPARTS).flatMap(({ nom, recette }) => {
-    if (recette.disques.length > chemins.length) return [];
-    const disques = recette.disques.map((d, i) => ({
-      ...d,
-      chemin: chemins[i]!,
-      // L’effacement se choisit à part, disque par disque.
-      effacement: "aucun" as const,
-      partitions: d.partitions.map((p) => (bios && p.format === "efi" ? volume({ id: p.id, format: "biosgrub", taille: 1 }) : p)),
-    }));
-    return [{ nom, recette: { ...recette, disques } }];
-  });
+/** Les exemples sur les disques de l’appareil. L’effacement se choisit à part, disque par disque. */
+export const exemples = (chemins: string[], bios: boolean): { nom: string; recette: Recette }[] =>
+  surDisques(chemins, bios).map((e) => ({ ...e, recette: { ...e.recette, disques: e.recette.disques.map((d) => ({ ...d, effacement: "aucun" as const })) } }));
+
+/** Le mode qu’un modèle prévoit pour ce disque : par chemin, nom court, puis « * ». */
+function prevu(wipes: ModeleDepart["wipes"], chemin: string): Effacements[string] | undefined {
+  const mode = wipes?.[chemin] ?? wipes?.[chemin.slice("/dev/".length)] ?? wipes?.["*"];
+  return mode === "partial" || mode === "full" ? mode : undefined;
 }
 
-/** L’effacement que propose un modèle, rapporté aux disques présents : chemin, nom court, puis « * ». */
+/** L’effacement que propose un modèle, rapporté aux disques présents. */
 export function effacementsProposes(wipes: ModeleDepart["wipes"], effacables: string[]): Effacements {
   return Object.fromEntries(
     effacables.flatMap((valeur) => {
-      const chemin = valeur.slice(0, valeur.indexOf(":"));
-      const mode = wipes?.[chemin] ?? wipes?.[chemin.slice("/dev/".length)] ?? wipes?.["*"];
-      return mode === "partial" || mode === "full" ? [[valeur, mode] as const] : [];
+      const mode = prevu(wipes, valeur.slice(0, valeur.indexOf(":")));
+      return mode ? [[valeur, mode] as const] : [];
     }),
   );
+}
+
+/**
+ * Pose le disque de rang `rang` de la recette sur un autre disque de l’appareil. L’effacement suit le disque de la
+ * recette, et un disque déjà pris échange sa place : deux disques de la recette ne sont jamais au même endroit.
+ * `origine` : le chemin que le modèle prévoyait pour ce rang.
+ */
+export function choisirDisque(
+  plan: Partitionnement, rang: number, chemin: string, effacables: string[], wipes: ModeleDepart["wipes"], origine: string | undefined,
+): Partitionnement {
+  const actuel = plan.recette.disques[rang]!.chemin;
+  if (actuel === chemin) return plan;
+  const autre = plan.recette.disques.findIndex((d) => d.chemin === chemin);
+  const de = (c: string) => effacables.find((v) => v.startsWith(`${c}:`));
+  const quitte = de(actuel);
+  const rejoint = de(chemin);
+  // Absent de l’appareil, le disque du modèle n’a pas encore pu recevoir l’effacement prévu.
+  const mode = quitte ? plan.effacements[quitte] : prevu(wipes, origine ?? actuel);
+  const deLAutre = rejoint ? plan.effacements[rejoint] : undefined;
+  const effacements: Effacements = { ...plan.effacements };
+  const poser = (valeur: string | undefined, m: Effacements[string] | undefined) => {
+    if (!valeur) return;
+    if (m) effacements[valeur] = m;
+    else delete effacements[valeur];
+  };
+  if (autre >= 0) {
+    poser(quitte, deLAutre);
+    poser(rejoint, mode);
+  } else {
+    poser(quitte, undefined);
+    // Sans effacement à apporter, celui choisi à la main pour ce disque reste.
+    if (mode) poser(rejoint, mode);
+  }
+  const disques = plan.recette.disques.map((d, i) => (i === rang ? { ...d, chemin } : i === autre ? { ...d, chemin: actuel } : d));
+  return { ...plan, recette: { ...plan.recette, disques }, effacements };
 }
 
 export interface DisquesDeLAppareil {
@@ -65,8 +94,8 @@ export function partirDe(modele: ModeleDepart | undefined, disques: DisquesDeLAp
 
 /** Ce que le moteur refuserait à coup sûr, dit avant d’envoyer. */
 export function refusPartitionnement(recette: Recette, chemins: string[], demarrage: string | null): string[] {
-  // En RAID, /boot et / sont portés par les grappes : le moteur seul sait en juger.
-  if (recette.grappes.length > 0) return [];
+  // En RAID, /boot et / sont portés par les grappes : le moteur seul sait en juger, hors la présence des disques.
+  if (recette.grappes.length > 0) return recette.disques.filter((d) => !chemins.includes(d.chemin)).map((d) => `${d.chemin || "Un disque sans chemin"} n’existe pas sur l’appareil.`);
   const refus = [...refusRecette(recette, chemins, "l’appareil"), ...refusInstallation(recette)];
   const efi = partitionsDe(recette).some((p) => p.format === "efi");
   if (demarrage === "UEFI" && !efi) refus.push("Cet appareil démarre en mode UEFI : ajoutez une partition de démarrage UEFI (EFI).");

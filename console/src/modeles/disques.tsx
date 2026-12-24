@@ -5,8 +5,8 @@ import { useState, type ReactNode } from "react";
 import type { ReglagesDebian } from "../api/types.ts";
 import { Carte } from "../composants.tsx";
 import {
-  DEPARTS, FORMATS, NIVEAUX, avecDossier, libre, partitionsDe, refusInstallation, refusRecette, taille, volume,
-  type DisqueRecette, type Format, type Grappe, type Groupe, type Recette, type Volume,
+  DEPARTS, FORMATS, NIVEAUX, avecDossier, bilans, exemples, libre, partitionsDe, refusInstallation, refusRecette, taille, volume,
+  type Bilan, type DisqueRecette, type Format, type Grappe, type Groupe, type Recette, type Volume,
 } from "./recette.ts";
 
 const EFFACEMENTS = { aucun: "Non", partial: "Rapide : début et fin du disque", full: "Complet : tout le disque, plusieurs heures" };
@@ -54,12 +54,14 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
   const refus = recette && !pourInstaller ? refusRecette(recette, connus.map((d) => d.path)) : [];
   const installation = recette && !pourInstaller && refus.length === 0 ? refusInstallation(recette) : [];
   const parts = recette ? partitionsDe(recette) : [];
-  const departs = pourInstaller?.departs ?? Object.values(DEPARTS);
+  const poses = connus.length > 0 ? exemples(connus.map((d) => d.path), reference?.boot_mode === "BIOS") : [];
+  const departs = pourInstaller?.departs ?? (poses.length > 0 ? poses : Object.values(DEPARTS));
+  const places = recette ? bilans(recette, Object.fromEntries(connus.filter((d) => d.size_bytes > 0).map((d) => [d.path, Math.floor(d.size_bytes / 1_000_000)]))) : null;
 
   return (
     <div className="flex flex-col gap-5">
       {!pourInstaller && (
-        <Radio.Group legend="Comment préparer les disques ?" appearance="card" value={recette ? "recette" : "guide"} onValueChange={(v) => changer(v === "guide" ? null : DEPARTS.simple!.recette)}>
+        <Radio.Group legend="Comment préparer les disques ?" appearance="card" value={recette ? "recette" : "guide"} onValueChange={(v) => changer(v === "guide" ? null : departs[0]!.recette)}>
           <Radio.Item value="guide" label="Un disque entier (conseillé)" description="Vous choisissez le disque au moment d’installer. Debian s’occupe du reste." />
           <Radio.Item value="recette" label="Sur mesure" description="Le modèle fixe les disques, leurs partitions et leur taille. Pour des appareils identiques." />
         </Radio.Group>
@@ -85,6 +87,7 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
           {recette.disques.map((d, n) => (
             <Carte key={n} titre={<span className="donnee text-kumo-default">{d.chemin || "Disque à choisir"}</span>} corps="p-0"
               commande={<Button size="sm" variant="ghost" icon={PencilSimpleIcon} onClick={() => setOuverte({ genre: "disque", rang: n })}>Régler<span className="sr-only"> le disque {d.chemin}</span></Button>}>
+              <Place bilan={places?.disques[n]} />
               {(d.effacement !== "aucun" || d.serie) && <p className="m-0 border-b border-kumo-hairline px-4 py-2.5 text-sm text-kumo-subtle">{[d.effacement === "partial" ? "Effacement rapide avant d’installer." : d.effacement === "full" ? "Effacement complet avant d’installer, plusieurs heures." : "", d.serie && `Seulement le disque de numéro de série ${d.serie}.`].filter(Boolean).join(" ")}</p>}
               <Lignes volumes={d.partitions} vide="Aucune partition." ouvrir={(rang) => setOuverte({ genre: "partition", disque: n, rang })} />
               <Ajout onClick={() => setOuverte({ genre: "partition", disque: n, rang: -1 })}>Ajouter une partition</Ajout>
@@ -96,6 +99,7 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
             <Carte key={g.nom} titre={<>Volume réuni « <span className="text-kumo-default">{g.nom}</span> »</>} corps="p-0"
               commande={<Button size="sm" variant="ghost" icon={PencilSimpleIcon} onClick={() => setOuverte({ genre: "groupe", rang: n })}>Régler<span className="sr-only"> le volume réuni {g.nom}</span></Button>}>
               <p className="m-0 border-b border-kumo-hairline px-4 py-2.5 text-sm text-kumo-subtle">Réunit {g.supports.map((s) => ouEst(recette, s)).join(" et ") || "aucune partition"}.</p>
+              <Place bilan={places?.groupes[n]} />
               <Lignes volumes={g.volumes} vide="Aucun volume." ouvrir={(rang) => setOuverte({ genre: "volume", groupe: n, rang })} />
               <Ajout onClick={() => setOuverte({ genre: "volume", groupe: n, rang: -1 })}>Ajouter un volume</Ajout>
             </Carte>
@@ -104,6 +108,7 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
             <Carte key={g.nom} titre={<>Groupe RAID « <span className="text-kumo-default">{g.nom}</span> »</>} commande={<Button size="sm" variant="ghost" icon={PencilSimpleIcon} onClick={() => setOuverte({ genre: "grappe", rang: n })}>Régler<span className="sr-only"> le groupe RAID {g.nom}</span></Button>}>
               <p className="m-0 text-base">{NIVEAUX[g.niveau]}</p>
               <p className="m-0 mt-0.5 text-sm text-kumo-subtle">Avec {g.membres.map((m) => ouEst(recette, m)).join(", ") || "aucune partition"}.{g.secours.length > 0 && ` En réserve : ${g.secours.map((m) => ouEst(recette, m)).join(", ")}.`}{g.lvm && " Sert ensuite à un volume réuni."}</p>
+              {places?.grappes[n] && <p className={cn("m-0 mt-2 text-sm", places.grappes[n].depasse ? "text-kumo-danger" : "text-kumo-subtle")}>{places.grappes[n].texte}</p>}
             </Carte>
           ))}
           <Repli titre="Réunir des disques" ouvertAuDepart={parts.some((p) => ["lvm-pv", "raid-member"].includes(p.format)) && recette.groupes.length + recette.grappes.length === 0}>
@@ -118,6 +123,10 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
 }
 
 const RAID_A_INSTALLER = "Seul un démarrage BIOS est possible, avec les mêmes partitions sur chaque disque.";
+
+/** La place restante, sous l’entête d’un disque ou d’un volume réuni. */
+const Place = ({ bilan }: { bilan: Bilan | null | undefined }) =>
+  bilan ? <p className={cn("m-0 border-b border-kumo-hairline px-4 py-2.5 text-sm", bilan.depasse ? "text-kumo-danger" : "text-kumo-subtle")}>{bilan.texte}</p> : null;
 
 const Ajout = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
   <div className="border-t border-kumo-hairline px-4 py-2"><Button size="sm" variant="ghost" icon={PlusIcon} className="-ml-2.5" onClick={onClick}>{children}</Button></div>
