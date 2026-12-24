@@ -133,7 +133,9 @@ async fn les_notifications_menent_a_la_nouvelle_console() {
          INSERT INTO wipes(id,machine_id,action_id,disks_json,wipe_mode,wipe_status,ended_at)
            VALUES(2,5,14,'[\"sda\"]','full','failed',CURRENT_TIMESTAMP);",
     );
-    let notices = get(&bench, ROOT, "/admin/notifications").await;
+    let html = get(&bench, ROOT, "/admin/notifications").await;
+    assert_eq!(html, serde_json::json!([]));
+    let notices = get(&bench, ROOT, "/admin/notifications?app").await;
     assert_same_keys(&notices, include_str!("../../../../../console/contract/notifications.json"));
     let shown: Vec<_> = notices
         .as_array()

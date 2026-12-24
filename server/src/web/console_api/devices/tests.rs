@@ -118,7 +118,8 @@ async fn resultat_inconnu_apres_cloture() {
     submit(&bench, "/admin/inventaire/1/status", "status=installing").await;
     let corrected = device(&bench, ROOT, 1).await;
     assert_eq!(corrected["display_state"], "installation");
-    assert_eq!(corrected["last_operation"]["outcome"], "cancelled");
+    // La clôture reste un fait de l’opération, même après la correction de l’état.
+    assert_eq!(corrected["last_operation"]["outcome"], "closed");
 }
 
 #[tokio::test]
