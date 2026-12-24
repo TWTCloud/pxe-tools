@@ -5,7 +5,7 @@ import { envoyerFichier } from "./televersement.ts";
 import { invalider } from "./signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
 import type {
-  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, Notification, OperationCreee, RequeteListe,
+  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi, Notification, OperationCreee, RequeteListe,
   ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache, ListeActivite,
   ListeTaches, SuiviAction, Catalogue, Systemes, UsagesSysteme,
 } from "./types.ts";
@@ -86,6 +86,9 @@ export const source: Source = {
   automatiserCatalogue: (reglage) => client.ecrire<void>("PUT", "/admin/api/catalog/auto", reglage),
   importerMedia: (media) => client.ecrire<void>("POST", "/admin/api/media", media),
   envoyerMedia: (fichier, champs, progression, signal) => envoyerFichier(new XMLHttpRequest(), fichier, champs, progression, signal),
+  modeles: () => client.lire<Modeles>("/admin/api/presets"),
+  dupliquerModele: (id, name) => client.ecrire<void>("POST", `/admin/api/presets/${encodeURIComponent(id)}/duplicate`, { name }),
+  supprimerModele: (id) => client.ecrire<void>("DELETE", `/admin/api/presets/${encodeURIComponent(id)}`),
   deconnecter() {
     // Un envoi de formulaire, comme l’ancienne console : le serveur efface le cookie et ouvre la connexion.
     const formulaire = document.createElement("form");

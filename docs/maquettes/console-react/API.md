@@ -102,6 +102,10 @@ Red Hat, l’évaluation de Windows Server et le dossier d’import (`storage`).
 
 ### Modèles d'installation
 
+Fait dans la première moitié d’A6 : `GET presets` (avec `actions` et les refus), `POST …/duplicate` et
+`DELETE presets/{id}`. Création, modification, réglages avancés, import, export sans secret et Git restent à
+la console actuelle.
+
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
 | `GET presets`, `GET presets/{id}` | jamais de secret : `has_password` | presets.read ; presets.write pour le détail | `web/presets.rs` | A6 |

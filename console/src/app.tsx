@@ -10,6 +10,7 @@ import { Appareils } from "./pages/appareils.tsx";
 import { Fiche, estOnglet } from "./pages/fiche.tsx";
 import { ChoisirAppareil, Installer } from "./pages/installer.tsx";
 import { Introuvable } from "./pages/introuvable.tsx";
+import { Modeles } from "./pages/modeles.tsx";
 import { Suivi } from "./pages/suivi.tsx";
 import { Systemes } from "./pages/systemes.tsx";
 import { RechercheRapide } from "./recherche.tsx";
@@ -54,6 +55,7 @@ function Ecran() {
   if (racine === "systemes" && sous === "") {
     if (identifiant === undefined) return <Systemes />;
     if (identifiant === "catalogue") return <Catalogue />;
+    if (identifiant === "modeles") return <Modeles />;
   }
   const titre = TITRES[racine === "systemes" && identifiant && identifiant in TITRES ? identifiant : racine];
   return titre ? <AVenir titre={titre} /> : <Introuvable />;

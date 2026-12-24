@@ -568,6 +568,24 @@ fn duplicate(
         let refusal = Refusal::invalid("name", "Indiquez un nom de modèle de 100 caractères au plus.");
         return duplicate_form(db, id, &Draft::new(form, refusal));
     }
+    match copy(path, id, name)? {
+        Duplicated::Created(copied) => Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{copied}"))),
+        Duplicated::NotFound => Ok(not_found()),
+        Duplicated::NameTaken => {
+            let refusal = Refusal::conflict("name", "Ce nom de modèle est déjà utilisé. Choisissez un autre nom.");
+            duplicate_form(db, id, &Draft::new(form, refusal))
+        }
+    }
+}
+
+pub(super) enum Duplicated {
+    Created(i64),
+    NotFound,
+    NameTaken,
+}
+
+/// Copie un modèle sous un nom que `valid_profile_name` accepte.
+pub(super) fn copy(path: &Path, id: i64, name: &str) -> Result<Duplicated, ErrorBox> {
     let mut target = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -593,11 +611,7 @@ fn duplicate(
             [id],
             |row| row.get(0),
         )?;
-        if !exists {
-            return Ok(not_found());
-        }
-        let refusal = Refusal::conflict("name", "Ce nom de modèle est déjà utilisé. Choisissez un autre nom.");
-        return duplicate_form(db, id, &Draft::new(form, refusal));
+        return Ok(if exists { Duplicated::NameTaken } else { Duplicated::NotFound });
     };
     if repository_configured(&tx)? {
         enqueue(
@@ -607,8 +621,55 @@ fn duplicate(
         )?;
     }
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{copied}")))
+    Ok(Duplicated::Created(copied))
 }
+
+/// `false` : une fiche sans configuration copiée dépend encore du modèle, rien n’est retiré.
+fn remove(tx: &Connection, id: i64, name: &str, synchronize: bool) -> rusqlite::Result<bool> {
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM machines WHERE preset_id=?1 AND COALESCE(install_config_json,'')='')",
+        [id], |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(false);
+    }
+    tx.execute("DELETE FROM presets WHERE id=?1", [id])?;
+    tx.execute(
+        "UPDATE init_jobs SET status='failed',ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,
+         message='Modèle supprimé avant la synchronisation'
+         WHERE job_type=?1 AND status='pending'",
+        [format!("preset:push_github:{id}")],
+    )?;
+    if synchronize {
+        enqueue_removal(tx, name)?;
+    }
+    Ok(true)
+}
+
+pub(super) enum Removal {
+    Removed,
+    NotFound,
+    InUse,
+}
+
+pub(super) fn delete(path: &Path, id: i64) -> Result<Removal, ErrorBox> {
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let name: Option<String> = tx
+        .query_row("SELECT name FROM presets WHERE id=?1", [id], |row| row.get(0))
+        .optional()?;
+    let Some(name) = name else {
+        return Ok(Removal::NotFound);
+    };
+    if !remove(&tx, id, &name, repository_configured(&tx)?)? {
+        return Ok(Removal::InUse);
+    }
+    tx.commit()?;
+    Ok(Removal::Removed)
+}
+
 
 fn change(
     path: &Path,
@@ -683,21 +744,8 @@ fn change(
             format!("/jobs/{job}")
         }
         (Route::Detail(_), Method::DELETE) if fields.is_empty() => {
-            if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM machines WHERE preset_id=?1 AND COALESCE(install_config_json,'')='')",
-                [id],|row|row.get::<_,bool>(0),
-            )? {
+            if !remove(&tx, id, &old_name, synchronize)? {
                 return Ok(plain(StatusCode::CONFLICT,"Le modèle est encore utilisé par une configuration historique\n"));
-            }
-            tx.execute("DELETE FROM presets WHERE id=?1", [id])?;
-            tx.execute(
-                "UPDATE init_jobs SET status='failed',ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP,
-                 message='Modèle supprimé avant la synchronisation'
-                 WHERE job_type=?1 AND status='pending'",
-                [format!("preset:push_github:{id}")],
-            )?;
-            if synchronize {
-                enqueue_removal(&tx, &old_name)?;
             }
             ROUTE.to_owned()
         }
@@ -827,11 +875,11 @@ fn not_found() -> Reply {
     plain(StatusCode::NOT_FOUND, "Modèle introuvable\n")
 }
 
-fn repository_configured(db: &Connection) -> rusqlite::Result<bool> {
+pub(super) fn repository_configured(db: &Connection) -> rusqlite::Result<bool> {
     crate::worker::schedule::git_sync_enabled(db)
 }
 
-fn git_conflict(db: &Connection, id: i64) -> rusqlite::Result<Option<(String, Option<i64>)>> {
+pub(super) fn git_conflict(db: &Connection, id: i64) -> rusqlite::Result<Option<(String, Option<i64>)>> {
     db.query_row(
         "SELECT value,json_extract(value,'$.job_id') FROM settings WHERE key=?1",
         [format!("preset_git_conflict:{id}")],
@@ -877,7 +925,7 @@ fn enqueue_removal(db: &Connection, name: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn valid_profile_name(name: &str) -> bool {
+pub(super) fn valid_profile_name(name: &str) -> bool {
     !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control)
 }
 

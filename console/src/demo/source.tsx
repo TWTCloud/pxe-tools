@@ -10,6 +10,7 @@ import { aller, analyser } from "../route.ts";
 import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
+import { dupliquerModeleDemo, modelesDemo, supprimerModeleDemo } from "./modeles.ts";
 import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
@@ -183,6 +184,15 @@ export const source: Source = {
   automatiserCatalogue: async (reglage) => automatiserDemo(reglage),
   importerMedia: async () => {},
   envoyerMedia: async (_fichier, _champs, progression) => progression(1),
+  modeles: async () => modelesDemo(etat.parc === "vide"),
+  dupliquerModele: async (id, nom) => {
+    dupliquerModeleDemo(id, nom);
+    invalider();
+  },
+  supprimerModele: async (id) => {
+    supprimerModeleDemo(id);
+    invalider();
+  },
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {
     suivreAdresse();

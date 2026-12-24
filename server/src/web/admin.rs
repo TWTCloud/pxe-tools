@@ -103,6 +103,7 @@ pub(super) enum Action {
     ),
     ApiJobs(super::console_api::server_jobs::Route),
     ApiSystems(super::console_api::systems::Route, Option<String>),
+    ApiPresets(super::console_api::presets::Route),
     ApiHome(
         Option<Ipv4Addr>,
         Option<Vec<crate::boot_networks::Network>>,
@@ -131,6 +132,7 @@ impl Action {
             Self::ApiActivity(route, _) => route.permission(),
             Self::ApiJobs(route) => route.permission(),
             Self::ApiSystems(route, _) => route.permission(),
+            Self::ApiPresets(route) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
@@ -772,6 +774,9 @@ impl Console {
                 }
                 if let Action::ApiJobs(route) = &action {
                     return route.serve(&db, &db_path, &account, &query).ok();
+                }
+                if let Action::ApiPresets(route) = &action {
+                    return route.serve(&db, &db_path, &account).ok();
                 }
                 if let Action::ApiSystems(route, profile) = &action {
                     return route.serve(&db, &db_path, &account, profile.as_deref()).ok();
