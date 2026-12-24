@@ -4,7 +4,7 @@ use super::{
     connect, device_operations, escape, page, plain, redirect, setting, Device, Draft, ErrorBox,
     Refusal, Reply,
 };
-use crate::pxe::{log_event, set_machine_status};
+use crate::pxe::{array_values, log_event, set_machine_status};
 use crate::web::ui::ConsoleSection;
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -24,6 +24,7 @@ pub(super) enum Route {
     Start,
     Cancel,
     After,
+    Repair,
 }
 
 pub(super) const TEST_MODES: &[(&str, &str)] = &[
@@ -176,6 +177,9 @@ pub(super) fn submit(
     username: &str,
     destructive: bool,
 ) -> Result<Reply, ErrorBox> {
+    if matches!(route, Route::Repair) {
+        return repair(path, id, form);
+    }
     let mut fields = BTreeMap::new();
     let mut selections = BTreeMap::new();
     for (key, value) in form_urlencoded::parse(form) {
@@ -260,6 +264,33 @@ pub(super) fn submit(
         StatusCode::SEE_OTHER,
         format!("/admin/inventaire/{id}"),
     ))
+}
+
+// « Réparer… » ouvre le formulaire avec l’écriture de toute la surface déjà choisie pour ce disque :
+// rien n’est programmé avant la confirmation saisie.
+fn repair(path: &Path, id: i64, body: &[u8]) -> Result<Reply, ErrorBox> {
+    let db = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let Some(device) = Device::get(&db, id)? else {
+        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+    };
+    let fields: Vec<_> = form_urlencoded::parse(body).collect();
+    let [(key, wanted)] = fields.as_slice() else {
+        return Ok(bad("Formulaire de diagnostic invalide\n"));
+    };
+    let found = device.serial_disks().find(|(_, serial)| key == "serial" && serial == wanted);
+    let Some((disk, serial)) = found else {
+        return Ok(bad("Ce disque ne figure plus à l’inventaire\n"));
+    };
+    let rotating = array_values(&device.inventory["disks"]).any(|report| {
+        report["rota"] == true
+            && report["name"]
+                .as_str()
+                .is_some_and(|name| disk.strip_prefix("/dev/") == Some(name.strip_prefix("/dev/").unwrap_or(name)))
+    });
+    // Le motif fixe sur un disque à plateaux, le motif aléatoire sur une mémoire flash.
+    let mode = if rotating { "badblocks_fixed_rw" } else { "badblocks_quick_rw" };
+    let draft = Draft::prefill([(format!("mode:{disk}:{serial}"), mode.to_owned())]);
+    form(&device, id, true, &draft)
 }
 
 pub(in crate::web) struct Request<'a> {
@@ -449,6 +480,31 @@ mod tests {
         assert!(page.contains(r#"<button class="button--danger disktest-erase">"#));
         assert!(page.contains(r#"<div class="field disktest-erase">"#));
         assert!(page.contains(r#"href="/admin/inventaire/7">Annuler</a>"#));
+    }
+
+    #[test]
+    fn repairing_a_disk_opens_the_form_with_a_surface_write_and_schedules_nothing() {
+        let file = DatabaseFile::new(
+            r#"INSERT INTO machines(id,mac,status,inventory_json) VALUES(7,'02:00:00:00:00:07','discovered',
+                 '{"disks":[{"name":"sda","serial":"DEMO-01","rota":true,"identity":{"kind":"serial","value":"DEMO-01","status":"valid"}},
+                            {"name":"sdb","serial":"DEMO-02","rota":false,"identity":{"kind":"serial","value":"DEMO-02","status":"valid"}}]}');"#,
+        );
+        for (serial, mode) in [("DEMO-01", "badblocks_fixed_rw"), ("DEMO-02", "badblocks_quick_rw")] {
+            let body = format!("serial={serial}");
+
+            let reply = submit(&Route::Repair, &file.0, 7, body.as_bytes(), "operator", true).unwrap();
+
+            assert_eq!(reply.status(), StatusCode::OK);
+            let page = html(reply);
+            let selected = format!(r#"<option value="{mode}" selected>"#);
+            assert_eq!(page.matches(" selected>").count(), 1, "{serial}");
+            assert!(page.contains(&selected), "{serial}");
+        }
+        let tests: i64 = file
+            .open()
+            .query_row("SELECT COUNT(*) FROM disk_tests", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tests, 0);
     }
 
     #[test]
