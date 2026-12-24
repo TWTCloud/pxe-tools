@@ -1880,7 +1880,8 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
   const initialName = hostname?.value;
   const proposed = () => preset.selectedOptions[0]?.dataset.hostname;
   // A redisplayed form, with its model already chosen, may carry a typed name.
-  let typed = !!preset.value && initialName !== proposed();
+  // The saved configuration proposes no name: a model picked afterwards still may.
+  let typed = !!preset.value && !preset.selectedOptions[0].hasAttribute('data-saved') && initialName !== proposed();
   hostname?.addEventListener('input', () => { typed = true; });
   preset.addEventListener('change', () => {
     if (hostname && !typed) hostname.value = proposed() ?? initialName;

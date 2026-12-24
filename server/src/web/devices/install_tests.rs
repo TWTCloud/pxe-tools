@@ -496,3 +496,93 @@ fn the_guided_form_keeps_the_overrides_folded_and_empty() {
     assert!(input(&page, "admin_user_password").contains(r#"type="password""#));
     assert!(page.contains(r#"<select id="override-opt_ntp" name="opt_ntp"><option value="" selected>Utiliser le modèle</option>"#));
 }
+
+// The first installation is over: the device is ready for the next one.
+fn installed(file: &DatabaseFile) {
+    file.open()
+        .execute_batch(
+            "UPDATE actions SET status='success'; DELETE FROM init_jobs;
+             UPDATE machines SET status='installed',next_action=NULL;",
+        )
+        .unwrap();
+}
+
+fn again(file: &DatabaseFile, extra: &str) -> (StatusCode, String) {
+    let form = format!("{}{extra}", GUIDED_FORM.replace("preset=1", "preset=0"));
+    let reply = schedule(&file.0, 7, form.as_bytes(), "operator", false).unwrap();
+    (reply.status(), html(reply))
+}
+
+#[test]
+fn the_last_configuration_is_reinstalled_whatever_the_model_became() {
+    debian_media();
+    let file = DatabaseFile::new(INSTALLABLE);
+    guided(&file, &[("admin_user_login", "exploitant"), ("opt_ntp", "false")]);
+    installed(&file);
+    file.open()
+        .execute_batch("UPDATE presets SET admin_user_login='remplace' WHERE id=1;")
+        .unwrap();
+
+    let (status, page) = again(&file, "");
+
+    assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+    let plan = planned(&file);
+    assert_eq!(plan["admin_user_login"], "exploitant");
+    assert_eq!(plan["advanced"]["timezone"]["ntp"], false);
+    let preset: i64 = file
+        .open()
+        .query_row("SELECT preset_id FROM machines WHERE id=7", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(preset, 1);
+}
+
+#[test]
+fn the_form_offers_the_last_configuration_first_and_prefilled() {
+    debian_media();
+    let file = DatabaseFile::new(INSTALLABLE);
+    guided(&file, &[]);
+    installed(&file);
+    let db = file.open();
+    let device = Device::get(&db, 7).unwrap().unwrap();
+
+    let page = html(install_form(&db, 7, &device, false).unwrap());
+
+    assert!(page.contains(r#"<option value="0" selected data-saved data-system="debian""#));
+    assert!(page.contains("Dernière configuration de cet appareil · Debian 13"));
+    assert!(page.contains(r#"<option value="1" selected data-system="debian" data-version="13.7.0""#));
+    assert!(page.contains(r#"<option value="/dev/sda:DEMO-01" selected>"#));
+}
+
+#[test]
+fn the_last_configuration_asks_for_the_root_password_again() {
+    debian_media();
+    let file = DatabaseFile::new(&format!(
+        "{INSTALLABLE} UPDATE presets SET root_login_mode='enabled' WHERE id=1;"
+    ));
+    let password = "phrase-root-de-demo";
+    guided(&file, &[("root_password", password), ("root_password_confirm", password)]);
+    installed(&file);
+
+    let (status, page) = again(&file, "");
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{page}");
+    let actions: i64 = file
+        .open()
+        .query_row("SELECT COUNT(*) FROM actions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(actions, 1);
+}
+
+#[test]
+fn a_device_never_installed_offers_models_only() {
+    debian_media();
+    let file = DatabaseFile::new(INSTALLABLE);
+    let db = file.open();
+    let device = Device::get(&db, 7).unwrap().unwrap();
+
+    let page = html(install_form(&db, 7, &device, false).unwrap());
+    let (status, _) = again(&file, "");
+
+    assert!(!page.contains("data-saved"));
+    assert_eq!(status, StatusCode::CONFLICT);
+}
