@@ -883,7 +883,7 @@ fn operation(db: &Connection, id: i64, kind: &Operation, fragment: bool) -> Resu
 /// Où en est le test d’un disque, d’après le dernier signal de l’appareil.
 pub(super) struct DiskMeasure {
     pub(super) disk: String,
-    pub(super) mode: &'static str,
+    pub(super) mode: String,
     pub(super) percent: Option<u64>,
     pub(super) pass: Option<u64>,
     pub(super) bad_blocks: Option<u64>,
@@ -907,7 +907,7 @@ pub(super) fn disk_measures(db: &Connection, id: i64) -> Result<Vec<DiskMeasure>
             let value = |name: &str| percent.and(measure[name].as_u64());
             Some(DiskMeasure {
                 disk: disk.to_owned(),
-                mode: super::devices::diagnostic_mode_label(job["mode"].as_str().unwrap_or_default()),
+                mode: super::devices::diagnostic_mode_label(job["mode"].as_str().unwrap_or_default()).to_owned(),
                 percent,
                 pass: value("pass").filter(|number| *number > 0),
                 bad_blocks: value("bad"),
@@ -923,7 +923,7 @@ fn disk_progress(db: &Connection, id: i64, html: &mut String) -> Result<(), Erro
         html.push_str("<li><div><strong>");
         escape(html, &measure.disk);
         html.push_str("</strong><p class=\"record-meta\">");
-        escape(html, measure.mode);
+        escape(html, &measure.mode);
         html.push_str("</p></div>");
         if let Some(percent) = measure.percent {
             write!(html, r#"<div><progress aria-label="Progression du test" value="{percent}" max="100"></progress> {percent} %"#)?;
