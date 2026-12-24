@@ -2,14 +2,17 @@
 
 pub(super) mod device_actions;
 pub(super) mod devices;
+pub(super) mod install;
 
 use super::{
     access::Account,
     admin::Action,
-    admin_origin, has_media_type,
+    admin_origin,
+    devices::systems::Library,
+    has_media_type,
     jobs::json_reply,
     oidc::SignIn,
-    profile, ui, updates, ErrorBox, Reply, Site,
+    profile, ui, updates, windows_editions, ErrorBox, Reply, Site,
 };
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::{
@@ -68,10 +71,25 @@ async fn answer(
         "me" => return Err(method_not_allowed()),
         _ => match device_actions::Route::find(route, &parts.method, data.as_ref())? {
             Some(action) => Action::ApiDeviceActions(action),
-            None => Action::ApiDevices(devices::Route::find(route, &parts.method, data)?),
+            None => match install::Route::find(route, &parts.method, data.as_ref())? {
+                Some(action) => {
+                    Action::ApiInstall(action, library(site).await, site.winpe_client)
+                }
+                None => Action::ApiDevices(devices::Route::find(route, &parts.method, data)?),
+            },
         },
     };
     Ok(authorized(site, parts, peer, action).await)
+}
+
+/// Les images et les éditions que proposent aussi les pages d’installation.
+async fn library(site: &Site) -> Library {
+    Library {
+        root: site.assets.http_root().to_owned(),
+        repositories: site.rhel_repositories.clone(),
+        editions: windows_editions(site).await,
+        windows_client: site.winpe_client.is_some(),
+    }
 }
 
 async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {

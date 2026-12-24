@@ -92,6 +92,11 @@ pub(super) enum Action {
     Me,
     ApiDevices(super::console_api::devices::Route),
     ApiDeviceActions(super::console_api::device_actions::Route),
+    ApiInstall(
+        super::console_api::install::Route,
+        super::devices::systems::Library,
+        Option<Ipv4Addr>,
+    ),
 }
 
 impl Action {
@@ -111,6 +116,7 @@ impl Action {
             Self::Register(..) => DevicesEdit,
             Self::ApiDevices(route) => route.permission(),
             Self::ApiDeviceActions(route) => route.permission(),
+            Self::ApiInstall(route, ..) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
@@ -742,6 +748,9 @@ impl Console {
                 }
                 if let Action::ApiDeviceActions(route) = &action {
                     return route.serve(&db_path, &username).ok();
+                }
+                if let Action::ApiInstall(route, library, client) = &action {
+                    return route.serve(&db, &db_path, &account, library, *client).ok();
                 }
                 if matches!(action, Action::MediaUpload) {
                     return Some(plain(StatusCode::NO_CONTENT, ""));
