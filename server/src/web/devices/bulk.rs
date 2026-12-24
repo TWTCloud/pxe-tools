@@ -565,9 +565,10 @@ fn queue_target(
             Some(selection.preset),
             plan.snapshot,
             None,
+            selection.wake,
         )?
     } else {
-        super::record_reinstall(
+        let action = super::record_reinstall(
             &tx,
             id,
             username,
@@ -575,15 +576,12 @@ fn queue_target(
             plan.snapshot,
             &plan.status,
             &plan.wipe,
-        )?
-    };
-    if selection.wake {
-        tx.execute("UPDATE machines SET next_action='reboot' WHERE id=?1", [id])?;
-        tx.execute(
-            "INSERT INTO init_jobs(job_type,status) VALUES(?1,'pending')",
-            [format!("action:reboot:{action}")],
         )?;
-    }
+        if selection.wake {
+            super::request_start(&tx, id, action)?;
+        }
+        action
+    };
     tx.commit()?;
     Ok(Ok(action))
 }

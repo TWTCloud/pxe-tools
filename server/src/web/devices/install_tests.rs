@@ -1,7 +1,109 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::*;
-use crate::web::testing::{database, html};
+use crate::web::testing::{database, debian_media, html, DatabaseFile, INSTALLABLE};
+
+const GUIDED_FORM: &str =
+    "hostname=srv-demo&disk=%2Fdev%2Fsda%3ADEMO-01&image=1&preset=1&confirm=yes";
+
+// The device's next instruction and whether the worker was asked to reboot or wake it.
+fn instruction(file: &DatabaseFile) -> (Option<String>, bool) {
+    file.open()
+        .query_row(
+            "SELECT next_action,EXISTS(SELECT 1 FROM init_jobs j JOIN actions a
+                 ON j.job_type='action:reboot:'||a.id WHERE a.machine_id=7)
+             FROM machines WHERE id=7",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_scheduled_installation_starts_now_only_when_asked() {
+    debian_media();
+    for (choice, expected) in [("&start_now=yes", (Some("reboot".to_owned()), true)), ("", (None, false))] {
+        let file = DatabaseFile::new(INSTALLABLE);
+
+        let reply = schedule(&file.0, 7, format!("{GUIDED_FORM}{choice}").as_bytes(), "operator", false).unwrap();
+
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{}", html(reply));
+        assert_eq!(instruction(&file), expected, "{choice}");
+    }
+}
+
+#[test]
+fn starting_now_during_a_diagnostic_reboots_once_the_test_succeeds() {
+    debian_media();
+    for (choice, deferred, post_action) in [("&start_now=yes", false, "poweroff"), ("", true, "wait")] {
+        let file = DatabaseFile::new(&format!(
+            "{INSTALLABLE}
+             UPDATE machines SET status='testing';
+             INSERT INTO actions(id,machine_id,type,status,token) VALUES(4,7,'disktest','running','jeton');
+             INSERT INTO disk_tests(id,machine_id,action_id,job_status,in_session,post_action,jobs_json)
+               VALUES(5,7,4,'running',1,'poweroff',
+                      '[{{\"disk\":\"/dev/sda\",\"mode\":\"smart_short\",\"identity\":{{\"kind\":\"serial\",\"value\":\"DEMO-01\"}}}}]');"
+        ));
+        let form = format!("{GUIDED_FORM}&after_diagnostic=yes{choice}");
+
+        let reply = schedule(&file.0, 7, form.as_bytes(), "operator", false).unwrap();
+
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{}", html(reply));
+        // The test is still running: its success is what triggers the reboot.
+        assert_eq!(instruction(&file), (None, false), "{choice}");
+        let db = file.open();
+        let config: String = db
+            .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&config).unwrap()["wake_now"], deferred, "{choice}");
+        let after: String = db
+            .query_row("SELECT post_action FROM disk_tests WHERE id=5", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, post_action, "{choice}");
+    }
+}
+
+#[test]
+fn starting_now_is_checked_by_default_and_a_refusal_keeps_the_choice() {
+    assert!(install_page("srv-demo")
+        .contains(r#"<input type="checkbox" name="start_now" value="yes" checked>"#));
+
+    debian_media();
+    for (choice, checked) in [("", false), ("&start_now=yes", true)] {
+        let file = DatabaseFile::new(INSTALLABLE);
+        let form = format!("{GUIDED_FORM}{choice}").replace("&confirm=yes", "");
+
+        let page = html(schedule(&file.0, 7, form.as_bytes(), "operator", false).unwrap());
+
+        assert_eq!(
+            page.contains(r#"<input type="checkbox" name="start_now" value="yes" checked>"#),
+            checked,
+            "{choice}"
+        );
+    }
+}
+
+#[test]
+fn each_model_offers_its_own_hostname() {
+    debian_media();
+    let file = DatabaseFile::new(&format!(
+        "{INSTALLABLE}
+         INSERT INTO presets(id,name,distro,codename,network_mode,partition_mode,root_login_mode,admin_user_login,admin_user_pwhash)
+           VALUES(2,'Sans nom','debian','trixie','dhcp','default','disabled','technique','$6$demo');"
+    ));
+    let db = file.open();
+    let device = Device::get(&db, 7).unwrap().unwrap();
+
+    let page = html(install_form(&db, 7, &device, false).unwrap());
+
+    let option = |name: &str| {
+        page.split("<option")
+            .find(|tag| tag.contains(&format!(">{name}</option>")))
+            .unwrap()
+    };
+    assert!(option("Debian 13").contains(r#"data-hostname="srv-web""#));
+    assert!(!option("Sans nom").contains("data-hostname"));
+}
 
 fn device(hostname: &str) -> Device {
     Device {

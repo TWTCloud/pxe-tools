@@ -92,6 +92,34 @@ pub(super) fn master_key() {
     });
 }
 
+// A device ready to receive Debian, with a model whose disk, account and network suit it.
+pub(super) const INSTALLABLE: &str = r#"
+    INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1'),('pxe_enabled','on');
+    INSERT INTO os_images(id,distro,version,version_full,arch,codename,extract_method,status,enabled)
+      VALUES(1,'debian','trixie','13.7.0','amd64','trixie','direct','downloaded',1);
+    INSERT INTO presets(id,name,distro,codename,network_mode,partition_mode,root_login_mode,admin_user_login,admin_user_pwhash,hostname_pattern)
+      VALUES(1,'Debian 13','debian','trixie','dhcp','default','disabled','technique','$6$demo','srv-web');
+    INSERT INTO machines(id,mac,hostname,status,boot_arch,inventory_json) VALUES(7,'02:00:00:00:00:07','srv-demo','discovered','amd64',
+      '{"disks":[{"name":"sda","serial":"DEMO-01","size_bytes":64000000000,"identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#;
+
+// The files that make the image of `INSTALLABLE` ready, shared by every test of the process.
+pub(super) fn debian_media() {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("pxe-tools-test-http");
+        let folder = root.join("netboot/debian/13.7.0/amd64");
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["linux", "initrd.gz"] {
+            fs::write(folder.join(name), b"x").unwrap();
+        }
+        std::env::set_var("PXE_HTTP_ROOT", &root);
+        root
+    });
+}
+
 // A prepared Windows ISO offering the given (index, EDITIONID, label) images.
 pub(super) struct WindowsMedia {
     pub(super) root: PathBuf,

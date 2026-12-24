@@ -21,7 +21,7 @@ fn schedule(file: &DatabaseFile) -> (i64, String) {
     let mut db = file.open();
     let tx = db.transaction().unwrap();
     let plan = json!({"hostname": "srv-demo", "distro": "debian", "codename": "trixie"});
-    let action = record_plan(&tx, 7, "admin", None, plan, None).unwrap();
+    let action = record_plan(&tx, 7, "admin", None, plan, None, false).unwrap();
     tx.commit().unwrap();
     let token = db
         .query_row("SELECT token FROM actions WHERE id=?1", [action], |row| row.get(0))
