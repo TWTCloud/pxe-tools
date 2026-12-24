@@ -35,6 +35,26 @@ Ordre pour la suite : 11 et 12 avant 10. Le lot 11 commence par comparer champ p
 
 Chaque lot ajoute un test qui échoue sans le correctif. Les lots 1 à 5 sont essayés sur la VM de recette avant publication en Stable.
 
+## Comparaison avec l'assistant de la bêta 12
+
+Relevé champ par champ du 24 décembre 2026 (`app/src/Views/_install/`, `machines/install.php` contre la fiche),
+par lecture du code. Ne figurent ici que les manques.
+
+| Fonction de l'assistant | Sur la fiche aujourd'hui | Reprise |
+| --- | --- | --- |
+| Partir de zéro (« Nouvelle configuration ») | Un modèle est obligatoire | Lot 11, partitionnement manuel |
+| Éditeur de partitionnement, plan LVM automatique | Absent : seul le plan du modèle s'applique | Lot 11 |
+| Pré-effacement choisi disque par disque, disques non partitionnés compris | Seul celui du modèle s'applique | Lot 11 |
+| Disques découverts avec capacité et état de l'identité | Liste réduite au chemin et au numéro de série | Lot 11 |
+| Récapitulatif : partitions, RAID, LVM, disques conservés, disque d'amorçage | Disques cibles et disques effacés seulement | Lot 11 |
+| Enregistrer la configuration d'une installation | Absent | Lot 12 |
+| Une carte réseau par interface, VLAN, agrégats | Une seule interface (avancé : réseau du modèle) | Lot 10 |
+| Nom d'hôte facultatif (nom donné par DHCP ou l'installateur) | Nom obligatoire | À trancher |
+| Nom d'hôte aléatoire proposé (`hostname_random`) | Aucun champ | À trancher |
+| Saisie du partitionnement : options de montage en cases, points de montage suggérés, unité Mo/Mio, membres RAID et LVM en cases | Éditeur partagé avec les modèles, saisie en texte | À trancher |
+| Version Debian pas encore téléchargée (dernière version du catalogue) | Images téléchargées seulement | À trancher |
+| Réglages fins, accès et provisionnement depuis une page unique | Répartis entre formulaire guidé et avancé ; « puis vérifier le matériel » absent de l'avancé | À trancher |
+
 ## Nouvelle console React
 
 Ne pas basculer : elle liste et ajoute des appareils, affiche la fiche et les notifications, sans action, installation, activité, image, modèle, réglage ni compte ([liste de parité](maquettes/console-react/PARITE.md)).
