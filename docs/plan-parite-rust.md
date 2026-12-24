@@ -11,26 +11,19 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 | Installation programmée | Perdu | L'appareil n'est plus redémarré ni réveillé (sauf après un diagnostic, ou par case à cocher en lot) | `web/devices.rs`, `web/devices/bulk.rs` |
 | Mot de passe root | Perdu | Aucun code n'écrit `root_password_hash` : les modèles qui l'exigent ne servent qu'avec une valeur héritée de PHP | `preseed.rs`, `install.rs` |
 | Nom d'hôte du modèle | Perdu | `hostname_pattern` est enregistré mais jamais appliqué ; le nom aléatoire n'a plus de champ | `web/presets/debian_fields.rs` |
-| Configuration de l'appareil | Perdu | « Restaurer la configuration enregistrée » et « Nouvelle configuration » | `web/devices.rs` |
-| Recettes multi-disques | Perdu | Le choix des disques de l'appareil : les chemins du modèle doivent correspondre exactement | `web/devices/advanced.rs` |
 | Déploiement Debian | Partiel | Par installation, le réseau reste à une interface : plusieurs cartes, VLAN et agrégats se règlent dans le modèle | `web/devices.rs`, `web/devices/advanced.rs` |
-| Éditeur de stockage | Partiel | Capacités des disques, capacité utile RAID, espace libre par VG, « Créer un plan LVM » | `web/ui/debian-configurator.js` |
-| Fiche d'inventaire | Partiel | Bloc « Accès de la configuration prévue » ; indices de démarrage local (`boot_probe` collecté, jamais affiché) | `web/devices/inventory.rs`, `discovery.rs` |
-| Images locales | Partiel | Un transfert bloqué n'est pas signalé et ne peut pas être relancé | `web/images.rs` |
-| Santé | Perdu | `/api/health` répond 404, seul `/healthz` existe | `web.rs` |
-| Divers | Perdu | Bouton « Réparer… » sur un disque en échec | `web/devices/diagnostics.rs` |
 
 ## Lots, dans cet ordre (un lot, une PR)
 
 - [x] 1. Programmation d'une installation : « démarrer maintenant » coché par défaut (guidé et avancé), nom d'hôte prérempli depuis le modèle.
 - [x] 2. Mot de passe root : saisie à l'installation, haché, jamais réaffiché ; guidé et avancé alignés.
 - [x] 3. Surcharges par installation : domaine, compte administrateur, clés SSH, connexion root, réglages fins Debian (guidé et avancé) ; un champ vide garde la valeur du modèle.
-- [ ] 4. Reprendre la dernière configuration de l'appareil.
-- [ ] 5. Disques cibles par appareil pour les recettes RAID et LVM.
-- [ ] 6. Éditeur de stockage : capacités, espace libre, plan LVM automatique.
-- [ ] 7. Fiche : accès prévu et indices de démarrage local.
-- [ ] 8. Images : signaler un transfert bloqué et permettre la relance.
-- [ ] 9. Finitions : `/api/health`, bouton « Réparer… ».
+- [x] 4. Reprendre la dernière configuration de l'appareil : proposée en premier, préremplie (image et disque), sans le mot de passe root ; « nouvelle configuration » en choisissant un modèle. La fiche doit garder son modèle.
+- [x] 5. Disques cibles par appareil pour les recettes RAID et LVM : en avancé, un disque de l’appareil par disque de la recette, préselectionné au même chemin.
+- [x] 6. Éditeur de stockage : capacités, espace libre, plan LVM automatique (capacités tirées de l’inventaire de référence du modèle).
+- [x] 7. Fiche : accès prévu (compte, root, clés publiques, sans secret) et indices de démarrage local sous le choix correspondant.
+- [x] 8. Images : signaler un transfert sans progression depuis 5 minutes et permettre la relance.
+- [x] 9. Finitions : `/api/health` (sans l’heure de la réponse), bouton « Réparer… » sur un disque noté D.
 
 - [ ] 10. Réseau par installation : plusieurs cartes, VLAN et agrégats.
 - [ ] 11. Partitionnement à l'installation : l'éditeur graphique sur la fiche, avec les disques découverts, à partir d'un
