@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+pub(super) mod accounts;
 pub(super) mod activity;
 pub(super) mod ansible;
 pub(super) mod device_actions;
@@ -99,6 +100,9 @@ async fn find(
     data: Option<Value>,
     direct: bool,
 ) -> Result<Action, Reply> {
+    if let Some(action) = accounts::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiAccounts(action));
+    }
     if let Some(action) = ansible::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiAnsible(action));
     }
@@ -232,6 +236,11 @@ fn method_not_allowed() -> Reply {
         "Cette action n’est pas possible ici.",
         None,
     )
+}
+
+/// Les refus des pages finissent par un saut de ligne, sans toujours un point.
+fn sentence(message: &str) -> String {
+    format!("{}.", message.trim_end().trim_end_matches('.'))
 }
 
 pub(super) fn me(

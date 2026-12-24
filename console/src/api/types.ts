@@ -1292,3 +1292,122 @@ export interface TacheAnsible {
   /** L’installation que rejoue un réessai. */
   action_id: string | null;
 }
+
+/** Comptes, jetons et mot de passe (A9). Aucun mot de passe ni secret ne se relit. */
+export interface DroitConnu {
+  key: string;
+  label: string;
+  /** Peut être donné à un jeton. */
+  api: boolean;
+}
+
+export interface CompteUtilisateur {
+  id: string;
+  username: string;
+  admin: boolean;
+  enabled: boolean;
+  /** Le compte qui consulte. */
+  current: boolean;
+  /** Les droits enregistrés ; un administrateur les a tous. */
+  rights: string[];
+  password: boolean;
+  break_glass: boolean;
+  /** Ses droits viennent des groupes du fournisseur. */
+  by_groups: boolean;
+  identities: { id: string; label: string; groups: string[] | null }[];
+}
+
+export interface DroitsDeGroupe {
+  id: string;
+  provider: string;
+  name: string;
+  admin: boolean;
+  rights: string[];
+}
+
+export interface Comptes {
+  /** Faux derrière Authentik tant que la gestion des comptes n’est pas activée. */
+  managed: boolean;
+  external: boolean;
+  providers: boolean;
+  rights: DroitConnu[];
+  accounts: CompteUtilisateur[];
+  group_providers: { name: string; label: string }[];
+  groups: DroitsDeGroupe[];
+}
+
+export interface Jeton {
+  id: string;
+  name: string;
+  owner: string;
+  own: boolean;
+  rights: string[];
+  state: "active" | "expired" | "revoked";
+  /** Nul : sans expiration. */
+  expires_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface Jetons {
+  rights: DroitConnu[];
+  /** Les droits que ce compte peut donner à un jeton. */
+  offered: string[];
+  tokens: Jeton[];
+}
+
+export interface SecretJeton {
+  id: string;
+  secret: string;
+}
+
+export interface SaisieJeton {
+  name: string;
+  rights: string[];
+  validity: "24h" | "7d" | "30d" | "90d" | "never" | "custom";
+  /** `AAAA-MM-JJTHH:MM` en temps universel, pour `custom`. */
+  expires_at: string;
+}
+
+export interface JournalAcces {
+  events: { at: string; actor: string; operation: string; target: string }[];
+}
+
+export interface MoyensDeConnexion {
+  password: "available" | "external" | "provider" | "reserved";
+  /** Au moins un fournisseur d’identité est réglé sur le serveur. */
+  providers: boolean;
+  methods: string[];
+  break_glass: boolean;
+  last_break_glass: boolean;
+  /** Les fournisseurs qu’il reste possible de lier. */
+  link: { name: string; label: string; groups: boolean }[];
+  link_by_password: boolean;
+}
+
+export interface MotDePasseChange {
+  /** La session n’a pas pu être rouverte : il faut se reconnecter. */
+  signed_out: boolean;
+}
+
+export interface SaisieCompte {
+  username: string;
+  password: string;
+  admin: boolean;
+  rights: string[];
+  code: string;
+}
+
+/** Un champ absent garde sa valeur. */
+export interface ChangementCompte {
+  enabled?: boolean;
+  admin?: boolean;
+  rights?: string[];
+  password?: string;
+  unlink?: string[];
+  code?: string;
+}
+
+export interface SaisieGroupe {
+  admin: boolean;
+  rights: string[];
+}

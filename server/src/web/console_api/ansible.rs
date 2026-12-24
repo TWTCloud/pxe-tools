@@ -9,7 +9,7 @@ mod tests;
 use super::{
     device_actions::{read, Nothing},
     devices::device_id,
-    error, method_not_allowed, not_found,
+    error, method_not_allowed, not_found, sentence,
     settings::{invalid, refused, write},
 };
 use crate::{
@@ -190,11 +190,6 @@ impl Route {
             )),
         }
     }
-}
-
-/// Les refus des pages finissent par un saut de ligne, sans toujours un point.
-fn sentence(message: &str) -> String {
-    format!("{}.", message.trim_end().trim_end_matches('.'))
 }
 
 /// Les noms que lit la validation commune avec les pages.

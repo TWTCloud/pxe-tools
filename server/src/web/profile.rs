@@ -24,9 +24,9 @@ enum Notice<'a> {
 
 /// How a local account signs in.
 pub(super) struct Methods {
-    password: bool,
+    pub(super) password: bool,
     pub(super) break_glass: bool,
-    last_break_glass: bool,
+    pub(super) last_break_glass: bool,
     pub(super) issuers: Vec<String>,
 }
 
@@ -219,9 +219,9 @@ pub(super) fn change_password(
     token: Option<&str>,
     sign_in: &SignIn,
 ) -> Result<Reply, ErrorBox> {
-    let Some(id) = account.id.filter(|_| !account.is_external()) else {
+    if account.id.is_none() || account.is_external() {
         return Ok(access::denied());
-    };
+    }
     let invalid = |message| password_error(db, account, sign_in, StatusCode::UNPROCESSABLE_ENTITY, message);
     let (mut current, mut password, mut confirm) = (None, None, None);
     for (name, value) in form_urlencoded::parse(body) {
@@ -238,21 +238,57 @@ pub(super) fn change_password(
     let (Some(current), Some(password), Some(confirm)) = (current, password, confirm) else {
         return invalid("Renseignez les trois champs du formulaire.");
     };
+    Ok(match update_password(db, path, account, &current, &password, &confirm, sessions, token)? {
+        PasswordChange::Denied => access::denied(),
+        PasswordChange::Refused(status, _, message) => {
+            return password_error(db, account, sign_in, status, message)
+        }
+        PasswordChange::Changed(Some(token)) => sessions::cookie(&token, UPDATED),
+        PasswordChange::Changed(None) => sessions::cookie("", "/login"),
+    })
+}
+
+pub(super) enum PasswordChange {
+    Denied,
+    /// Statut, champ en cause et message.
+    Refused(StatusCode, &'static str, &'static str),
+    /// Le jeton de la session rouverte ; absent si elle n’a pas pu l’être.
+    Changed(Option<String>),
+}
+
+/// Les règles du changement de mot de passe, communes à la page et à l’API.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn update_password(
+    db: &Connection,
+    path: &Path,
+    account: &Account,
+    current: &str,
+    password: &str,
+    confirm: &str,
+    sessions: &Sessions,
+    token: Option<&str>,
+) -> Result<PasswordChange, ErrorBox> {
+    let Some(id) = account.id.filter(|_| !account.is_external()) else {
+        return Ok(PasswordChange::Denied);
+    };
+    let invalid = |field, message| {
+        Ok(PasswordChange::Refused(StatusCode::UNPROCESSABLE_ENTITY, field, message))
+    };
     if password != confirm {
-        return invalid("Les deux saisies du nouveau mot de passe diffèrent.");
+        return invalid("confirm", "Les deux saisies du nouveau mot de passe diffèrent.");
     }
     if password.chars().count() < 12
         || password.len() > 72
         || password.contains('\0')
         || password == current
     {
-        return invalid("Choisissez un mot de passe différent, d’au moins 12 caractères et de 72 octets maximum.");
+        return invalid("password", "Choisissez un mot de passe différent, d’au moins 12 caractères et de 72 octets maximum.");
     }
     let Some((old_hash, epoch)) = sessions::credential(db, &account.username)? else {
-        return Ok(access::denied());
+        return Ok(PasswordChange::Denied);
     };
     if !bcrypt::verify(current.as_bytes(), &old_hash).unwrap_or(false) {
-        return invalid("Le mot de passe actuel est incorrect.");
+        return invalid("current", "Le mot de passe actuel est incorrect.");
     }
     let idle_minutes = sessions::idle_minutes(db)?;
     let hash = bcrypt::hash(password.as_bytes(), bcrypt::DEFAULT_COST)?;
@@ -265,20 +301,17 @@ pub(super) fn change_password(
         params![id, hash, epoch, old_hash],
     )? != 1
     {
-        return password_error(
-            db,
-            account,
-            sign_in,
+        return Ok(PasswordChange::Refused(
             StatusCode::CONFLICT,
+            "",
             "Le compte a changé. Rechargez la page et réessayez.",
-        );
+        ));
     }
     access::record(&tx, account, "account.password_change", &account.username)?;
     tx.commit()?;
-    Ok(
-        match sessions.issue(account.username.clone(), &hash, epoch + 1, idle_minutes, token) {
-            Ok(token) => sessions::cookie(&token, UPDATED),
-            Err(_) => sessions::cookie("", "/login"),
-        },
-    )
+    Ok(PasswordChange::Changed(
+        sessions
+            .issue(account.username.clone(), &hash, epoch + 1, idle_minutes, token)
+            .ok(),
+    ))
 }

@@ -5,6 +5,8 @@ import { expect, test } from "vitest";
 const CONTRATS: Record<string, string> = {
   "action-cancel.json": "AnnulationSuivi",
   "action-close.json": "ClotureSuivi",
+  "access-events.json": "JournalAcces",
+  "accounts.json": "Comptes",
   "action.json": "SuiviAction",
   "activity.json": "ListeActivite",
   "ansible-secret.json": "SecretWebhook",
@@ -30,6 +32,7 @@ const CONTRATS: Record<string, string> = {
   "jobs.json": "ListeTaches",
   "me.json": "Me",
   "notifications.json": "Notifications",
+  "password-change.json": "MotDePasseChange",
   "preset-deployment.json": "ReglagesDebian",
   "preset-options.json": "ChoixModeles",
   "preset.json": "FicheModele",
@@ -41,7 +44,10 @@ const CONTRATS: Record<string, string> = {
   "settings-port.json": "PortConsole",
   "settings-services.json": "ServicesServeur",
   "settings.json": "ReglagesGeneraux",
+  "sign-in.json": "MoyensDeConnexion",
   "systems.json": "Systemes",
+  "token-secret.json": "SecretJeton",
+  "tokens.json": "Jetons",
   "windows-assignment.json": "AffectationWindows",
   "wipe-request.json": "Effacement",
 };

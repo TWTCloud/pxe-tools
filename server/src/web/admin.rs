@@ -106,6 +106,7 @@ pub(super) enum Action {
     ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
     ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
     ApiAnsible(super::console_api::ansible::Route),
+    ApiAccounts(super::console_api::accounts::Route),
     ApiHome(
         Option<Ipv4Addr>,
         Option<Vec<crate::boot_networks::Network>>,
@@ -137,6 +138,7 @@ impl Action {
             Self::ApiPresets(route, _) => route.permission(),
             Self::ApiSettings(route, _) => route.permission(),
             Self::ApiAnsible(route) => route.permission(),
+            Self::ApiAccounts(route) => return route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
@@ -651,7 +653,8 @@ impl Console {
         let Ok(_permit) = limit.try_acquire() else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
-        let changing_password = matches!(&action, Action::Profile(Some(_)));
+        let changing_password = matches!(&action, Action::Profile(Some(_)))
+            || matches!(&action, Action::ApiAccounts(route) if route.changes_password());
         let window = if changing_password || matches!(identity, Identity::Basic(..)) {
             let Some(window) = self.reserve_attempt(peer) else {
                 return rate_limited();
@@ -785,6 +788,11 @@ impl Console {
                 if let Action::ApiAnsible(route) = &action {
                     return route.serve(&db, &db_path).ok();
                 }
+                if let Action::ApiAccounts(route) = &action {
+                    return route
+                        .serve(&db, &db_path, &account, &sign_in, &sessions, profile_token.as_deref(), &query)
+                        .ok();
+                }
                 if let Action::ApiPresets(route, root) = &action {
                     return route.serve(&db, &db_path, &account, root).ok();
                 }
@@ -914,7 +922,9 @@ impl Console {
                     && (!changing_password
                         || reply
                             .as_ref()
-                            .is_some_and(|page| page.status() == StatusCode::SEE_OTHER))
+                            .is_some_and(|page| {
+                                page.status() == StatusCode::SEE_OTHER || page.status().is_success()
+                            }))
                 {
                     if let Some(window) = window {
                         self.refund_attempt(peer, window);

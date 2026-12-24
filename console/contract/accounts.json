@@ -1,0 +1,22 @@
+{
+  "managed": true,
+  "external": false,
+  "providers": true,
+  "rights": [{ "key": "devices.read", "label": "Consulter l’inventaire", "api": true }],
+  "accounts": [
+    {
+      "id": "7",
+      "username": "atelier",
+      "admin": false,
+      "enabled": true,
+      "current": false,
+      "rights": ["devices.read"],
+      "password": true,
+      "break_glass": false,
+      "by_groups": false,
+      "identities": [{ "id": "1", "label": "Fournisseur de test", "groups": null }]
+    }
+  ],
+  "group_providers": [],
+  "groups": []
+}
