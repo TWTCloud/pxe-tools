@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{enqueue, invalid, repository_configured, valid_password, valid_profile_name, ROUTE};
+use super::{
+    forbidden, invalid, name_taken, repository_configured, unknown_model, valid_password, valid_profile_name, Outcome,
+    ROUTE,
+};
 use crate::{
     connect, deployment_model,
     linux_install::valid_email,
@@ -202,6 +205,20 @@ fn refused(
 
 const ACCOUNT_RULE: &str = "Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.";
 
+/// Les champs d’un modèle des familles autres que Debian. `role` et `extra` absents : rien ne change.
+pub(in crate::web) struct Native<'a> {
+    pub(in crate::web) system: &'a str,
+    pub(in crate::web) name: &'a str,
+    pub(in crate::web) version: &'a str,
+    pub(in crate::web) login: &'a str,
+    /// Vide : le mot de passe enregistré reste.
+    pub(in crate::web) password: &'a str,
+    pub(in crate::web) confirm: &'a str,
+    pub(in crate::web) email: &'a str,
+    pub(in crate::web) role: Option<&'a str>,
+    pub(in crate::web) extra: Option<&'a str>,
+}
+
 pub(super) fn save(
     db: &Connection,
     path: &Path,
@@ -227,26 +244,61 @@ pub(super) fn save(
     {
         return Ok(invalid());
     }
-    let role = fields.get("ansible_role").map(|value| value.trim());
-    let extra = fields.get("ansible_extra_vars").map(|value| value.trim());
-    if (role.is_some() || extra.is_some()) && !ansible {
-        return Ok(super::plain(
-            StatusCode::FORBIDDEN,
-            "La configuration Ansible requiert le droit d’exécuter Ansible\n",
-        ));
+    let input = Native {
+        system,
+        name: field("name"),
+        version: field("version"),
+        login: field("login"),
+        password: field("password"),
+        confirm: field("confirm"),
+        email: field("email"),
+        role: fields.get("ansible_role").map(|value| value.as_ref()),
+        extra: fields.get("ansible_extra_vars").map(|value| value.as_ref()),
+    };
+    match store(path, id, &input, root, ansible)? {
+        Ok(id) => Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}"))),
+        Err(refusal) if refusal.status == StatusCode::FORBIDDEN => {
+            Ok(super::plain(StatusCode::FORBIDDEN, &format!("{}\n", refusal.message)))
+        }
+        Err(refusal) if refusal.status == StatusCode::NOT_FOUND => Ok(super::not_found()),
+        Err(refusal) => refused(db, id, system, root, &Draft::new(form, refusal), ansible),
     }
-    let refuse = |refusal| refused(db, id, system, root, &Draft::new(form, refusal), ansible);
-    let name = field("name").trim();
-    let version = field("version").trim();
-    let password = field("password");
+}
+
+/// Crée ou modifie un modèle non Debian ; la demande de publication Git suit dans la même transaction.
+pub(in crate::web) fn store(
+    path: &Path,
+    id: Option<i64>,
+    input: &Native<'_>,
+    root: &Path,
+    ansible: bool,
+) -> Outcome<i64> {
+    let system = input.system;
+    if deployment_model::system(system).is_none() || system == "debian" {
+        return Ok(Err(Refusal::invalid("family", "Choisissez une famille de la liste.")));
+    }
+    if system == "windows" && [input.login, input.password, input.email].iter().any(|value| !value.is_empty()) {
+        return Ok(Err(Refusal::invalid("", "Un modèle Windows ne porte ni compte ni mot de passe.")));
+    }
+    let role = input.role.map(str::trim);
+    let extra = input.extra.map(str::trim);
+    if (role.is_some() || extra.is_some()) && !ansible {
+        return Ok(Err(forbidden("La configuration Ansible requiert le droit d’exécuter Ansible")));
+    }
+    if system != "windows" && (role.is_some() || extra.is_some()) {
+        return Ok(Err(Refusal::invalid("ansible_role", "Un playbook Ansible ne s’applique qu’à une édition Windows Server.")));
+    }
+    let name = input.name.trim();
+    let version = input.version.trim();
+    let password = input.password;
     if !valid_profile_name(name) {
-        return refuse(Refusal::invalid("name", "Indiquez un nom de modèle de 100 caractères au plus."));
+        return Ok(Err(Refusal::invalid("name", "Indiquez un nom de modèle de 100 caractères au plus.")));
     }
     if !password.is_empty() && !valid_password(password) {
-        return refuse(Refusal::invalid("password", "Le mot de passe doit compter entre 12 et 128 caractères."));
+        return Ok(Err(Refusal::invalid("password", "Le mot de passe doit compter entre 12 et 128 caractères.")));
     }
-    if password != field("confirm") {
-        return refuse(Refusal::invalid("confirm", "Les deux mots de passe sont différents."));
+    if password != input.confirm {
+        return Ok(Err(Refusal::invalid("confirm", "Les deux mots de passe sont différents.")));
     }
 
     let mut db = connect(
@@ -256,12 +308,12 @@ pub(super) fn save(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = id.map(|id| Model::find(&tx, id)).transpose()?.flatten();
     if id.is_some() && current.as_ref().is_none_or(|model| model.system != system) {
-        return Ok(super::not_found());
+        return Ok(Err(unknown_model()));
     }
     let login = if system == "proxmox" {
         "root"
     } else {
-        field("login").trim()
+        input.login.trim()
     };
     let hash = if password.is_empty() {
         current
@@ -271,7 +323,7 @@ pub(super) fn save(
     } else {
         preseed::hash_installation_password(password)?
     };
-    let email = field("email").trim();
+    let email = input.email.trim();
     let advanced = if system == "proxmox" {
         json!({"deployment":{"proxmox_email":email}})
     } else {
@@ -282,19 +334,19 @@ pub(super) fn save(
             || !current.as_ref().is_some_and(|model| model.version == version)
                 && !editions(root).contains(version)
         {
-            return refuse(Refusal::invalid("version", "Choisissez une édition Windows de la liste."));
+            return Ok(Err(Refusal::invalid("version", "Choisissez une édition Windows de la liste.")));
         }
         if role.is_some_and(|role| !role.is_empty()) && !editions(root).server(version) {
-            return refuse(Refusal::invalid("ansible_role", "Un playbook Ansible ne s’applique qu’à une édition Windows Server."));
+            return Ok(Err(Refusal::invalid("ansible_role", "Un playbook Ansible ne s’applique qu’à une édition Windows Server.")));
         }
         let previous = |field: fn(&Model) -> &str| current.as_ref().map(field).unwrap_or_default().trim().to_owned();
         if let Some(role) = role.filter(|role| *role != previous(|model| &model.role)) {
             if !Choices::read(&tx)?.allows(role) {
-                return refuse(Refusal::invalid("ansible_role", "Ce playbook ne figure pas dans le profil validé."));
+                return Ok(Err(Refusal::invalid("ansible_role", "Ce playbook ne figure pas dans le profil validé.")));
             }
         }
         if extra.is_some_and(|extra| extra != previous(|model| &model.vars) && preset_ansible::extra_json(extra).is_none()) {
-            return refuse(Refusal::invalid("ansible_role", "Les variables Ansible doivent former un objet JSON."));
+            return Ok(Err(Refusal::invalid("ansible_role", "Les variables Ansible doivent former un objet JSON.")));
         }
     } else if !deployment_model::valid(system, login, &hash, version, &advanced) {
         let refusal = if !deployment_model::valid(system, login, &hash, "", &advanced) {
@@ -308,7 +360,7 @@ pub(super) fn save(
         } else {
             Refusal::invalid("version", "Indiquez des chiffres séparés par des points ou des tirets, par exemple 24.04, ou laissez le champ vide.")
         };
-        return refuse(refusal);
+        return Ok(Err(refusal));
     }
     let collision: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM presets WHERE name=?1 AND id IS NOT ?2)",
@@ -316,7 +368,7 @@ pub(super) fn save(
         |row| row.get(0),
     )?;
     if collision {
-        return refuse(Refusal::conflict("name", "Ce nom de modèle est déjà utilisé. Choisissez un autre nom."));
+        return Ok(Err(name_taken()));
     }
     let advanced = (!advanced.is_null()).then(|| advanced.to_string());
     let extra_vars = extra.and_then(preset_ansible::extra_json).map(Option::unwrap_or_default);
@@ -345,12 +397,8 @@ pub(super) fn save(
         tx.last_insert_rowid()
     };
     if repository_configured(&tx)? {
-        enqueue(
-            &tx,
-            &format!("preset:push_github:{id}"),
-            "Synchronisation du modèle demandée",
-        )?;
+        super::push_job(&tx, id)?;
     }
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))
+    Ok(Ok(id))
 }

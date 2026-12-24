@@ -4,6 +4,10 @@ mod debian_fields;
 mod native;
 mod options;
 
+pub(super) use debian_fields::SERIES;
+pub(super) use native::{store as store_native, Native};
+pub(super) use options::{accepts as accepts_option, apply as apply_options, values as option_values, Fields};
+
 use super::{
     access::{Account, Permission},
     admin::escape,
@@ -161,27 +165,9 @@ pub(super) fn item(
         Route::Detail(id) | Route::Snapshot(id) | Route::Push(id) | Route::ResolveGit(id) => id,
     };
     if matches!(route, Route::Snapshot(_)) {
-        let snapshot = crate::migrations::snapshot_for_preset(db, id)?;
-        let (code, data) = if let Some(mut payload) = snapshot {
-            let raw: (Option<String>, Option<String>) = db.query_row(
-                "SELECT description,advanced_config_json FROM presets WHERE id=?1", [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            payload["description"] = json!(raw.0);
-            payload["advanced_config_json"] = json!(raw.1);
-            for key in ["partition_custom_json", "pre_wipe_mode"] {
-                if let Some(decoded) = payload[key]
-                    .as_str()
-                    .filter(|raw| key != "pre_wipe_mode" || raw.trim_start().starts_with('{'))
-                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                    .filter(crate::pxe::is_php_array)
-                {
-                    payload[key] = decoded;
-                }
-            }
-            (StatusCode::OK, payload)
-        } else {
-            (StatusCode::NOT_FOUND, json!({"error":"preset not found"}))
+        let (code, data) = match snapshot(db, id)? {
+            Some(payload) => (StatusCode::OK, payload),
+            None => (StatusCode::NOT_FOUND, json!({"error":"preset not found"})),
         };
         return Ok(Response::builder()
             .status(code)
@@ -312,6 +298,57 @@ fn system_choices() -> Result<String, ErrorBox> {
     Ok(html)
 }
 
+/// Le JSON complet d’un modèle, **secrets compris** : empreinte et mot de passe chiffré. Seule
+/// l’ancienne console le rend tel quel ; la nouvelle retire les secrets avant de le donner.
+pub(super) fn snapshot(db: &Connection, id: i64) -> Result<Option<Value>, ErrorBox> {
+    let Some(mut payload) = crate::migrations::snapshot_for_preset(db, id)? else {
+        return Ok(None);
+    };
+    let raw: (Option<String>, Option<String>) = db.query_row(
+        "SELECT description,advanced_config_json FROM presets WHERE id=?1", [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    payload["description"] = json!(raw.0);
+    payload["advanced_config_json"] = json!(raw.1);
+    for key in ["partition_custom_json", "pre_wipe_mode"] {
+        if let Some(decoded) = payload[key]
+            .as_str()
+            .filter(|raw| key != "pre_wipe_mode" || raw.trim_start().starts_with('{'))
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .filter(crate::pxe::is_php_array)
+        {
+            payload[key] = decoded;
+        }
+    }
+    Ok(Some(payload))
+}
+
+/// Une écriture faite, ou la phrase et le champ du refus, pour les deux consoles.
+pub(super) type Outcome<T> = Result<Result<T, Refusal>, ErrorBox>;
+
+pub(super) fn name_taken() -> Refusal {
+    Refusal {
+        code: "name_taken",
+        ..Refusal::conflict("name", "Ce nom de modèle est déjà utilisé. Choisissez un autre nom.")
+    }
+}
+
+pub(super) fn unknown_model() -> Refusal {
+    Refusal {
+        status: StatusCode::NOT_FOUND,
+        code: "not_found",
+        ..Refusal::invalid("", "Ce modèle n’existe plus.")
+    }
+}
+
+pub(super) fn forbidden(message: &'static str) -> Refusal {
+    Refusal {
+        status: StatusCode::FORBIDDEN,
+        code: "forbidden",
+        ..Refusal::invalid("", message)
+    }
+}
+
 fn fields(form: &[u8]) -> Option<std::collections::HashMap<std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>>> {
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
@@ -378,33 +415,50 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
     let Some(payload) = payload else {
         return Ok(import_form(Some("Modèle JSON invalide ou trop volumineux")));
     };
-    let name = payload["name"].as_str().unwrap_or_default().trim();
-    if !valid_profile_name(name) {
-        return Ok(import_form(Some("Le nom du modèle est requis")));
-    }
     let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !manage_ansible && ["ansible_role", "ansible_extra_vars"].iter().any(|key| crate::php_truthy(&payload[*key])) {
-        return Ok(plain(StatusCode::FORBIDDEN, "Le droit d’exécuter Ansible est requis pour importer un playbook.\n"));
+    match ingest_in(&tx, &payload, manage_ansible)? {
+        Ok(id) => {
+            tx.commit()?;
+            Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))
+        }
+        Err(refusal) if refusal.status == StatusCode::FORBIDDEN => {
+            Ok(plain(StatusCode::FORBIDDEN, &format!("{}\n", refusal.message)))
+        }
+        Err(refusal) => Ok(import_form(Some(&refusal.message))),
     }
-    let choices = Choices::read(&tx)?;
-    let id = match crate::preset_import::ingest(&tx, &payload, choices.roles()) {
+}
+
+/// Le fichier demande à choisir un playbook ou ses variables.
+pub(super) fn needs_ansible(payload: &Value) -> bool {
+    ["ansible_role", "ansible_extra_vars"].iter().any(|key| crate::php_truthy(&payload[*key]))
+}
+
+/// Ajoute ou met à jour le modèle décrit par `payload`, dans la transaction de l’appelant.
+pub(super) fn ingest_in(tx: &Connection, payload: &Value, manage_ansible: bool) -> Outcome<i64> {
+    if !valid_profile_name(payload["name"].as_str().unwrap_or_default().trim()) {
+        return Ok(Err(Refusal::invalid("name", "Le nom du modèle est requis")));
+    }
+    if !manage_ansible && needs_ansible(payload) {
+        return Ok(Err(forbidden("Le droit d’exécuter Ansible est requis pour importer un playbook.")));
+    }
+    let choices = Choices::read(tx)?;
+    let id = match crate::preset_import::ingest(tx, payload, choices.roles()) {
         Ok((id, _, _)) => id,
         Err(error) if error.is::<rusqlite::Error>() => return Err(error),
-        Err(error) => return Ok(import_form(Some(&error.to_string()))),
+        Err(error) => return Ok(Err(Refusal::invalid("", error.to_string()))),
     };
-    if repository_configured(&tx)? {
+    if repository_configured(tx)? {
         enqueue(
-            &tx,
+            tx,
             &format!("preset:push_github:{id}"),
             "Synchronisation du modèle demandée",
         )?;
     }
-    tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))
+    Ok(Ok(id))
 }
 
 fn detail(db: &Connection, id: i64, account: &Account, winpe_root: &Path) -> Result<Reply, ErrorBox> {
@@ -696,52 +750,32 @@ fn change(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let old: Option<(String, String, Option<String>)> = tx
+    let old: Option<(String, String)> = tx
         .query_row(
-            "SELECT name,variant,admin_user_password_cipher FROM presets WHERE id=?1",
+            "SELECT name,variant FROM presets WHERE id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some((old_name, variant, cipher)) = old else {
+    let Some((old_name, variant)) = old else {
         return Ok(not_found());
     };
     let synchronize = repository_configured(&tx)?;
     let target = match (route, method) {
         (Route::Push(_), Method::POST) if fields.is_empty() && synchronize => {
-            format!(
-                "/jobs/{}",
-                enqueue(
-                    &tx,
-                    &format!("preset:push_github:{id}"),
-                    "Synchronisation du modèle demandée"
-                )?
-            )
+            format!("/jobs/{}", push_job(&tx, id)?)
         }
         (Route::ResolveGit(_), Method::POST) if fields.len() == 2 && synchronize => {
-            let Some((document, Some(expected))) = git_conflict(&tx, id)? else {
-                return Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")));
-            };
-            if fields.get("conflict").and_then(|value| value.parse::<i64>().ok()) != Some(expected) {
-                return Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")));
+            let expected = fields.get("conflict").and_then(|value| value.parse::<i64>().ok());
+            let choice = fields.get("choice").map(|value| value.as_ref());
+            match resolve_conflict(&tx, id, expected, choice)? {
+                Resolved::Queued(job) => format!("/jobs/{job}"),
+                Resolved::Stale => return Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}"))),
+                Resolved::Busy => {
+                    return Ok(plain(StatusCode::CONFLICT, "Une synchronisation de ce modèle est déjà en cours\n"))
+                }
+                Resolved::Invalid => return Ok(invalid()),
             }
-            let push = format!("preset:push_github:{id}");
-            let pull = format!("preset:pull_github:{id}");
-            if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type IN (?1,?2)
-                  AND status IN ('pending','running'))", params![push, pull], |row| row.get::<_, bool>(0),
-            )? {
-                return Ok(plain(StatusCode::CONFLICT, "Une synchronisation de ce modèle est déjà en cours\n"));
-            }
-            let (kind, message) = match fields.get("choice").map(|value| value.as_ref()) {
-                Some("overwrite") => (push, "Écrasement de la version Git confirmé"),
-                Some("keep") => (pull, "Récupération de la version Git demandée"),
-                _ => return Ok(invalid()),
-            };
-            let job = enqueue(&tx, &kind, message)?;
-            tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)",
-                params![format!("preset_git_decision:{job}"), document])?;
-            format!("/jobs/{job}")
         }
         (Route::Detail(_), Method::DELETE) if fields.is_empty() => {
             if !remove(&tx, id, &old_name, synchronize)? {
@@ -760,94 +794,37 @@ fn change(
             let login = get("login").trim();
             let description = get("description").trim();
             let password = get("password");
-            let reject = |message| rejected_edit(id, name, description, login, message);
-            let role = fields.get("ansible_role").map(|value| value.trim());
-            let extra = fields.get("ansible_extra_vars").map(|value| value.trim());
-            if (role.is_some() || extra.is_some()) && !manage_ansible {
-                return Ok(plain(
-                    StatusCode::FORBIDDEN,
-                    "La configuration Ansible requiert le droit d’exécuter Ansible\n",
-                ));
-            }
-            let (previous_role, previous_extra): (String, String) = tx.query_row(
-                "SELECT COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,'') FROM presets WHERE id=?1",
-                [id], |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            if let Some(role) = role.filter(|role| *role != previous_role.trim()) {
-                if !Choices::read(&tx)?.allows(role) {
-                    return reject("Ce playbook ne figure pas dans le profil validé.");
-                }
-            }
-            let extra = match extra.filter(|extra| *extra != previous_extra.trim()).map(preset_ansible::extra_json) {
-                Some(None) => return reject("Les variables Ansible doivent former un objet JSON."),
-                Some(Some(extra)) => Some(extra.unwrap_or_default()),
-                None => None,
+            let edit = DebianEdit {
+                name,
+                description,
+                login,
+                password,
+                confirm: get("confirm"),
+                role: fields.get("ansible_role").map(|value| value.trim()),
+                extra: fields.get("ansible_extra_vars").map(|value| value.trim()),
             };
-            if fields.keys().any(|name| {
-                !matches!(
+            let known = fields.keys().all(|name| {
+                matches!(
                     name.as_ref(),
                     "name" | "login" | "description" | "password" | "confirm" | "ansible_role" | "ansible_extra_vars"
                 )
-            }) || !valid_profile_name(name)
-                || !preseed::technical_account(login)
-                || description.len() > 5000
-                || description.contains('\0')
-                || (!password.is_empty() && !valid_password(password))
-                || get("confirm") != password
-            {
-                return reject("Vérifiez le nom, le compte, la description et la confirmation du mot de passe.");
-            }
-            if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM presets WHERE name=?2 AND id<>?1)",
-                params![id, name],
-                |row| row.get::<_, bool>(0),
-            )? {
-                let mut reply = reject("Ce nom de modèle est déjà utilisé. Choisissez un autre nom.")?;
-                *reply.status_mut() = StatusCode::CONFLICT;
-                return Ok(reply);
-            }
-            let generated = if password.is_empty() {
-                None
+            });
+            let outcome = if known {
+                update_debian(&tx, id, &edit, manage_ansible)?
             } else {
-                Some(preseed::hash_installation_password(&password)?)
+                Err(Refusal::invalid("", EDIT_PROBLEM))
             };
-            let cipher =
-                if generated.is_some() && cipher.as_deref().is_some_and(|raw| !raw.is_empty()) {
-                    Some(crate::instance_secrets::seal(password.as_bytes())?)
-                } else {
-                    cipher
-                };
-            tx.execute(
-                "UPDATE presets SET name=?2,description=NULLIF(?3,''),admin_user_login=?4,
-                 admin_user_pwhash=COALESCE(?5,admin_user_pwhash),admin_user_password_cipher=?6,
-                 ansible_role=CASE WHEN ?7 IS NULL THEN ansible_role ELSE NULLIF(?7,'') END,
-                 ansible_extra_vars=CASE WHEN ?8 IS NULL THEN ansible_extra_vars ELSE NULLIF(?8,'') END,
-                 updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-                params![
-                    id,
-                    name,
-                    description,
-                    login,
-                    generated.as_ref().map(|hash| hash.as_str()),
-                    cipher,
-                    role,
-                    extra,
-                ],
-            )?;
-            if synchronize {
-                if name != old_name
-                    && crate::worker::schedule::preset_slug(name)
-                        != crate::worker::schedule::preset_slug(&old_name)
-                {
-                    enqueue_removal(&tx, &old_name)?;
+            match outcome {
+                Ok(()) => format!("{ROUTE}/{id}"),
+                Err(refusal) if refusal.status == StatusCode::FORBIDDEN => {
+                    return Ok(plain(StatusCode::FORBIDDEN, &format!("{}\n", refusal.message)))
                 }
-                enqueue(
-                    &tx,
-                    &format!("preset:push_github:{id}"),
-                    "Synchronisation du modèle demandée",
-                )?;
+                Err(refusal) => {
+                    let mut reply = rejected_edit(id, name, description, login, &refusal.message)?;
+                    *reply.status_mut() = refusal.status;
+                    return Ok(reply);
+                }
             }
-            format!("{ROUTE}/{id}")
         }
         (Route::Push(_), _) => {
             return Ok(plain(StatusCode::CONFLICT, "Dépôt Ansible indisponible\n"))
@@ -856,6 +833,161 @@ fn change(
     };
     tx.commit()?;
     Ok(redirect(StatusCode::SEE_OTHER, target))
+}
+
+const EDIT_PROBLEM: &str = "Vérifiez le nom, le compte, la description et la confirmation du mot de passe.";
+
+/// Les champs d’un modèle Debian ordinaire. `role` et `extra` absents : le playbook ne change pas.
+pub(super) struct DebianEdit<'a> {
+    pub(super) name: &'a str,
+    pub(super) description: &'a str,
+    pub(super) login: &'a str,
+    /// Vide : le mot de passe enregistré reste.
+    pub(super) password: &'a str,
+    pub(super) confirm: &'a str,
+    pub(super) role: Option<&'a str>,
+    pub(super) extra: Option<&'a str>,
+}
+
+pub(super) fn update_debian(
+    tx: &Connection,
+    id: i64,
+    edit: &DebianEdit<'_>,
+    manage_ansible: bool,
+) -> Outcome<()> {
+    let DebianEdit { name, description, login, password, confirm, role, extra } = *edit;
+    let old: Option<(String, String, Option<String>, String, String)> = tx
+        .query_row(
+            "SELECT name,variant,admin_user_password_cipher,COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,'')
+               FROM presets WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional()?;
+    let Some((old_name, variant, cipher, previous_role, previous_extra)) = old else {
+        return Ok(Err(unknown_model()));
+    };
+    if matches!(variant.as_str(), "proxmox-ve" | deployment_model::VARIANT) {
+        return Ok(Err(Refusal::conflict("", "Ce modèle ne se modifie pas de cette façon.")));
+    }
+    if (role.is_some() || extra.is_some()) && !manage_ansible {
+        return Ok(Err(forbidden("La configuration Ansible requiert le droit d’exécuter Ansible")));
+    }
+    if let Some(role) = role.filter(|role| *role != previous_role.trim()) {
+        if !Choices::read(tx)?.allows(role) {
+            return Ok(Err(Refusal::invalid("ansible_role", "Ce playbook ne figure pas dans le profil validé.")));
+        }
+    }
+    let extra = match extra.filter(|extra| *extra != previous_extra.trim()).map(preset_ansible::extra_json) {
+        Some(None) => {
+            return Ok(Err(Refusal::invalid("ansible_extra_vars", "Les variables Ansible doivent former un objet JSON.")))
+        }
+        Some(Some(extra)) => Some(extra.unwrap_or_default()),
+        None => None,
+    };
+    let invalid_field = if !valid_profile_name(name) {
+        Some("name")
+    } else if !preseed::technical_account(login) {
+        Some("login")
+    } else if description.len() > 5000 || description.contains('\0') {
+        Some("description")
+    } else if !password.is_empty() && !valid_password(password) {
+        Some("password")
+    } else if confirm != password {
+        Some("confirm")
+    } else {
+        None
+    };
+    if let Some(field) = invalid_field {
+        return Ok(Err(Refusal::invalid(field, EDIT_PROBLEM)));
+    }
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM presets WHERE name=?2 AND id<>?1)",
+        params![id, name],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(Err(name_taken()));
+    }
+    let generated = if password.is_empty() {
+        None
+    } else {
+        Some(preseed::hash_installation_password(password)?)
+    };
+    let cipher = if generated.is_some() && cipher.as_deref().is_some_and(|raw| !raw.is_empty()) {
+        Some(crate::instance_secrets::seal(password.as_bytes())?)
+    } else {
+        cipher
+    };
+    tx.execute(
+        "UPDATE presets SET name=?2,description=NULLIF(?3,''),admin_user_login=?4,
+         admin_user_pwhash=COALESCE(?5,admin_user_pwhash),admin_user_password_cipher=?6,
+         ansible_role=CASE WHEN ?7 IS NULL THEN ansible_role ELSE NULLIF(?7,'') END,
+         ansible_extra_vars=CASE WHEN ?8 IS NULL THEN ansible_extra_vars ELSE NULLIF(?8,'') END,
+         updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+        params![
+            id,
+            name,
+            description,
+            login,
+            generated.as_ref().map(|hash| hash.as_str()),
+            cipher,
+            role,
+            extra,
+        ],
+    )?;
+    if repository_configured(tx)? {
+        if name != old_name
+            && crate::worker::schedule::preset_slug(name) != crate::worker::schedule::preset_slug(&old_name)
+        {
+            enqueue_removal(tx, &old_name)?;
+        }
+        push_job(tx, id)?;
+    }
+    Ok(Ok(()))
+}
+
+pub(super) fn push_job(tx: &Connection, id: i64) -> rusqlite::Result<i64> {
+    enqueue(tx, &format!("preset:push_github:{id}"), "Synchronisation du modèle demandée")
+}
+
+pub(super) enum Resolved {
+    Queued(i64),
+    /// Le conflit montré n’est plus celui du serveur.
+    Stale,
+    Busy,
+    Invalid,
+}
+
+/// Retient la version à garder, `overwrite` (celle d’ici) ou `keep` (celle de Git).
+pub(super) fn resolve_conflict(
+    tx: &Connection,
+    id: i64,
+    expected: Option<i64>,
+    choice: Option<&str>,
+) -> rusqlite::Result<Resolved> {
+    let Some((document, Some(current))) = git_conflict(tx, id)? else {
+        return Ok(Resolved::Stale);
+    };
+    if expected != Some(current) {
+        return Ok(Resolved::Stale);
+    }
+    let push = format!("preset:push_github:{id}");
+    let pull = format!("preset:pull_github:{id}");
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type IN (?1,?2)
+          AND status IN ('pending','running'))", params![push, pull], |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(Resolved::Busy);
+    }
+    let (kind, message) = match choice {
+        Some("overwrite") => (push, "Écrasement de la version Git confirmé"),
+        Some("keep") => (pull, "Récupération de la version Git demandée"),
+        _ => return Ok(Resolved::Invalid),
+    };
+    let job = enqueue(tx, &kind, message)?;
+    tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)",
+        params![format!("preset_git_decision:{job}"), document])?;
+    Ok(Resolved::Queued(job))
 }
 
 pub(super) use options::option as playbook_option;
@@ -929,7 +1061,7 @@ pub(super) fn valid_profile_name(name: &str) -> bool {
     !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control)
 }
 
-fn valid_password(password: &str) -> bool {
+pub(super) fn valid_password(password: &str) -> bool {
     (12..=128).contains(&password.len()) && !password.chars().any(char::is_control)
 }
 
@@ -945,6 +1077,13 @@ pub(super) fn pull(path: &Path) -> Result<Reply, ErrorBox> {
             "Aucun dépôt Git actif pour les modèles\n",
         ));
     }
+    let id = pull_job(&tx)?;
+    tx.commit()?;
+    Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
+}
+
+/// La synchronisation depuis Git déjà prévue, ou une nouvelle.
+pub(super) fn pull_job(tx: &Connection) -> rusqlite::Result<i64> {
     let existing: Option<i64> = tx
         .query_row(
             "SELECT id FROM init_jobs
@@ -954,18 +1093,15 @@ pub(super) fn pull(path: &Path) -> Result<Reply, ErrorBox> {
             |row| row.get(0),
         )
         .optional()?;
-    let id = if let Some(id) = existing {
-        id
-    } else {
-        tx.execute(
-            "INSERT INTO init_jobs(job_type,status,message)
-             VALUES('preset:pull_github','pending','Synchronisation des modèles depuis GitHub')",
-            [],
-        )?;
-        tx.last_insert_rowid()
-    };
-    tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    tx.execute(
+        "INSERT INTO init_jobs(job_type,status,message)
+         VALUES('preset:pull_github','pending','Synchronisation des modèles depuis GitHub')",
+        [],
+    )?;
+    Ok(tx.last_insert_rowid())
 }
 
 fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
@@ -977,26 +1113,49 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     let login = get("login").trim();
     let password = get("password");
     let codename = fields.get("codename").map_or("trixie", |value| value.as_ref());
-    let problem = if fields.keys().any(|key| !matches!(
+    if fields.keys().any(|key| !matches!(
         key.as_ref(), "system" | "codename" | "name" | "login" | "password" | "confirm"
     )) || (fields.contains_key("system") && get("system") != "debian")
     {
-        Some("Le formulaire n’a pas pu être lu. Reprenez votre saisie.")
-    } else if !valid_profile_name(name) {
-        Some("Indiquez un nom de modèle de 100 caractères au plus.")
+        return rejected_create(name, login, codename, "Le formulaire n’a pas pu être lu. Reprenez votre saisie.");
+    }
+    let new = NewDebian { name, codename, login, password, confirm: get("confirm") };
+    match create_debian(path, &new)? {
+        Ok(_) => Ok(redirect(StatusCode::SEE_OTHER, ROUTE)),
+        Err(refusal) => {
+            let mut reply = rejected_create(name, login, codename, &refusal.message)?;
+            *reply.status_mut() = refusal.status;
+            Ok(reply)
+        }
+    }
+}
+
+pub(super) struct NewDebian<'a> {
+    pub(super) name: &'a str,
+    pub(super) codename: &'a str,
+    pub(super) login: &'a str,
+    pub(super) password: &'a str,
+    pub(super) confirm: &'a str,
+}
+
+/// Un modèle Debian simple : DHCP, LVM guidé, root fermé. Le reste se règle ensuite.
+pub(super) fn create_debian(path: &Path, new: &NewDebian<'_>) -> Outcome<i64> {
+    let NewDebian { name, codename, login, password, confirm } = *new;
+    let problem = if !valid_profile_name(name) {
+        Some(("name", "Indiquez un nom de modèle de 100 caractères au plus."))
     } else if !debian_fields::SERIES.iter().any(|(series, _)| *series == codename) {
-        Some("Choisissez une série Debian de la liste.")
+        Some(("codename", "Choisissez une série Debian de la liste."))
     } else if !preseed::technical_account(login) {
-        Some("Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.")
+        Some(("login", "Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root."))
     } else if !valid_password(password) {
-        Some("Le mot de passe doit compter entre 12 et 128 caractères.")
-    } else if password != get("confirm") {
-        Some("Les deux mots de passe sont différents.")
+        Some(("password", "Le mot de passe doit compter entre 12 et 128 caractères."))
+    } else if password != confirm {
+        Some(("confirm", "Les deux mots de passe sont différents."))
     } else {
         None
     };
-    if let Some(problem) = problem {
-        return rejected_create(name, login, codename, problem);
+    if let Some((field, message)) = problem {
+        return Ok(Err(Refusal::invalid(field, message)));
     }
 
     let hash = preseed::hash_installation_password(password)?;
@@ -1012,20 +1171,14 @@ fn create(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
         params![name, codename, login, hash.as_str()],
     )?;
     if created == 0 {
-        let mut reply = rejected_create(name, login, codename, "Ce nom de modèle est déjà utilisé. Choisissez un autre nom.")?;
-        *reply.status_mut() = StatusCode::CONFLICT;
-        return Ok(reply);
+        return Ok(Err(name_taken()));
     }
+    let id = tx.last_insert_rowid();
     if repository_configured(&tx)? {
-        let id = tx.last_insert_rowid();
-        enqueue(
-            &tx,
-            &format!("preset:push_github:{id}"),
-            "Synchronisation du modèle demandée",
-        )?;
+        push_job(&tx, id)?;
     }
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
+    Ok(Ok(id))
 }
 
 fn rejected_create(name: &str, login: &str, codename: &str, problem: &str) -> Result<Reply, ErrorBox> {

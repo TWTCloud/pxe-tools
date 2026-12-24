@@ -2,10 +2,10 @@
 
 use crate::web::{admin::escape, ErrorBox};
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, fmt::Write, net::Ipv4Addr};
 
-pub(super) const SERIES: &[(&str, &str)] = &[
+pub(in crate::web) const SERIES: &[(&str, &str)] = &[
     ("bullseye", "Debian 11 · Bullseye"),
     ("bookworm", "Debian 12 · Bookworm"),
     ("trixie", "Debian 13 · Trixie"),
@@ -27,6 +27,56 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("static_gateway", "Passerelle IPv4", 15),
     ("static_dns", "Serveurs DNS IPv4", 256),
 ];
+
+const PUBKEYS_HELP: &str = "Une clé publique par ligne. Le mot de passe se règle depuis la fiche du modèle.";
+
+// The entries of a list to choose from, with an unknown saved value kept selectable.
+fn listed<'a>(key: &str, current: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+    let choices: &[(&str, &str)] = match key {
+        "codename" => SERIES,
+        "network_mode" => &[("dhcp", "DHCP"), ("static", "IPv4 statique")],
+        "root_login_mode" => &[
+            ("disabled", "Désactivée"),
+            ("enabled", "Autorisée avec le mot de passe de l’appareil"),
+        ],
+        _ => return None,
+    };
+    let mut entries = Vec::new();
+    if key == "codename" {
+        entries.push(("", "Choisir selon le média"));
+    }
+    if !current.is_empty() && !choices.iter().any(|&(choice, _)| choice == current) {
+        entries.push((current, current));
+    }
+    entries.extend_from_slice(choices);
+    Some(entries)
+}
+
+/// Les deux premiers groupes de réglages, tels que la nouvelle console les reçoit.
+pub(super) fn described(db: &Connection, id: i64) -> rusqlite::Result<Vec<Value>> {
+    let values = current(db, id)?;
+    let split = FIELDS.iter().position(|&(key, _, _)| key == "network_mode").unwrap_or(FIELDS.len());
+    let describe = |&(key, label, _): &(&str, &str, usize)| {
+        let value = shown(key, &values[key]);
+        let choices: Vec<Value> = listed(key, &value)
+            .into_iter()
+            .flatten()
+            .map(|(value, label)| json!({"value":value,"label":label}))
+            .collect();
+        let (kind, help) = if key == "admin_user_pubkeys" {
+            ("lines", PUBKEYS_HELP)
+        } else if choices.is_empty() {
+            ("text", "")
+        } else {
+            ("choice", "")
+        };
+        json!({"key":key,"label":label,"type":kind,"value":value,"help":help,"choices":choices})
+    };
+    Ok(vec![
+        json!({"id":"system","title":"Système et compte installé","fields":FIELDS[..split].iter().map(describe).collect::<Vec<_>>()}),
+        json!({"id":"network","title":"Réseau du système installé","fields":FIELDS[split..].iter().map(describe).collect::<Vec<_>>()}),
+    ])
+}
 
 pub(super) fn accepts(name: &str) -> bool {
     FIELDS.iter().any(|&(key, _, _)| name == key)
@@ -90,22 +140,8 @@ pub(super) fn render(
         )?;
         match key {
             "codename" | "network_mode" | "root_login_mode" => {
-                let choices = match key {
-                    "codename" => SERIES,
-                    "network_mode" => &[("dhcp", "DHCP"), ("static", "IPv4 statique")][..],
-                    _ => &[
-                        ("disabled", "Désactivée"),
-                        ("enabled", "Autorisée avec le mot de passe de l’appareil"),
-                    ][..],
-                };
                 write!(html, r#"<select id="debian-{key}" name="{key}">"#)?;
-                if key == "codename" {
-                    super::options::option(html, &value, "", "Choisir selon le média")?;
-                }
-                if !value.is_empty() && !choices.iter().any(|&(choice, _)| choice == value) {
-                    super::options::option(html, &value, &value, &value)?;
-                }
-                for &(choice, title) in choices {
+                for (choice, title) in listed(key, &value).into_iter().flatten() {
                     super::options::option(html, &value, choice, title)?;
                 }
                 html.push_str("</select>");
@@ -116,7 +152,7 @@ pub(super) fn render(
                     r#"<textarea id="debian-{key}" name="{key}" rows="3" maxlength="{limit}" spellcheck="false">"#
                 )?;
                 escape(html, &value);
-                html.push_str("</textarea><small>Une clé publique par ligne. Le mot de passe se règle depuis la fiche du modèle.</small>");
+                write!(html, "</textarea><small>{PUBKEYS_HELP}</small>")?;
             }
             _ => {
                 write!(
