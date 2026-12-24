@@ -4,6 +4,11 @@ mod debian_fields;
 mod native;
 mod options;
 
+pub(super) use debian_fields::accepted as valid_model_field;
+pub(super) use options::{
+    config_key, option as select_option, parsed_setting, within_limits, Control, GROUPS,
+};
+
 use super::{
     access::{Account, Permission},
     admin::escape,
