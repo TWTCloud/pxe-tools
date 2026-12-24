@@ -29,7 +29,7 @@ const adresseAction = (id: string) => `/admin/api/actions/${encodeURIComponent(i
 
 export const source: Source = {
   moi: () => client.lire<Moi>("/admin/api/me"),
-  notifications: () => client.lire<Notification[]>("/admin/notifications"),
+  notifications: () => client.lire<Notification[]>("/admin/notifications?app"),
   lues: {
     lire: lues,
     marquer(cles) {

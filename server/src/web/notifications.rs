@@ -41,10 +41,10 @@ WITH recent(kind,id,machine,task,status,at) AS (
     AND ended_at >= datetime('now','-7 days')
   UNION ALL
   SELECT 'wipe',id,machine_id,action_id,wipe_status,ended_at FROM wipes
-  WHERE ?2 AND wipe_status IN ('success','failed') AND ended_at >= datetime('now','-7 days')
+  WHERE ?2 AND ?6 AND wipe_status IN ('success','failed') AND ended_at >= datetime('now','-7 days')
   UNION ALL
   SELECT 'cancelled',id,machine_id,id,CASE WHEN {closed} THEN 'closed' ELSE status END,ended_at FROM actions
-  WHERE ?2 AND status='cancelled' AND ended_at >= datetime('now','-7 days')
+  WHERE ?2 AND ?6 AND status='cancelled' AND ended_at >= datetime('now','-7 days')
   UNION ALL
   SELECT 'network_request',id,NULL,id,status,created_at FROM init_jobs
   WHERE ?4 AND job_type=?5 AND created_at >= datetime('now','-7 days')
@@ -83,7 +83,8 @@ pub(super) fn updates_for(account: &Account) -> bool {
     account.admin && apt_updates::enabled()
 }
 
-pub(super) fn feed(db: &Connection, account: &Account) -> Result<Reply, ErrorBox> {
+// La cloche des pages HTML ne change pas : effacements et annulations ne sont que pour la nouvelle console.
+pub(super) fn feed(db: &Connection, account: &Account, new_console: bool) -> Result<Reply, ErrorBox> {
     let mut notices = Vec::new();
     if updates_for(account) {
         if let Some(notice) = update(&State::read(db)?) {
@@ -107,6 +108,7 @@ pub(super) fn feed(db: &Connection, account: &Account) -> Result<Reply, ErrorBox
         account.allows(Permission::DevicesRead),
         account.allows(Permission::ActivityRead),
         account.admin,
+        new_console,
     )?);
     json_reply(StatusCode::OK, notices)
 }
@@ -141,10 +143,16 @@ fn update(state: &State) -> Option<Notice> {
     })
 }
 
-fn recent(db: &Connection, devices: bool, activity: bool, admin: bool) -> rusqlite::Result<Vec<Notice>> {
+fn recent(
+    db: &Connection,
+    devices: bool,
+    activity: bool,
+    admin: bool,
+    new_console: bool,
+) -> rusqlite::Result<Vec<Notice>> {
     let closed = super::activity::closed_sql("actions.id", "actions.machine_id");
     let mut statement = db.prepare(&RECENT.replace("{closed}", &closed))?;
-    let rows = statement.query_map(params![devices, activity, LIMIT, admin, APPLY_NETWORK], |row| {
+    let rows = statement.query_map(params![devices, activity, LIMIT, admin, APPLY_NETWORK, new_console], |row| {
         let kind: String = row.get(0)?;
         let id: i64 = row.get(1)?;
         let task: Option<i64> = row.get(3)?;

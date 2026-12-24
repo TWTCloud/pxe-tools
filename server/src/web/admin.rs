@@ -751,7 +751,7 @@ impl Console {
                     return access::users(&db, &db_path, &account, form.as_deref(), &sign_in).ok();
                 }
                 if matches!(action, Action::Notifications) {
-                    return super::notifications::feed(&db, &account).ok();
+                    return super::notifications::feed(&db, &account, query == "app").ok();
                 }
                 if matches!(action, Action::Me) {
                     return super::console_api::me(&db, &account, &sign_in).ok();
