@@ -44,6 +44,10 @@ struct Selection {
     erase: String,
     #[serde(default)]
     start_now: String,
+    #[serde(default)]
+    root_password: String,
+    #[serde(default)]
+    root_password_confirm: String,
 }
 
 pub(super) fn form(
@@ -173,7 +177,9 @@ pub(super) fn submit(
             && (!selection.confirm.is_empty()
                 || !selection.review.is_empty()
                 || !selection.erase.is_empty()
-                || !selection.start_now.is_empty())
+                || !selection.start_now.is_empty()
+                || !selection.root_password.is_empty()
+                || !selection.root_password_confirm.is_empty())
     {
         return refuse(Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez de nouveau l’installation."));
     }
@@ -230,13 +236,9 @@ pub(super) fn submit(
         return refuse(Refusal::conflict("preset", "Les disques à effacer de ce modèle ou leurs identités ne correspondent pas à l’appareil."));
     };
     let candidate = install::machine(&tx, &device.mac, false)?.ok_or("Missing device for plan")?;
-    if snapshot["root_login_mode"] != "disabled"
-        && !candidate
-            .root_hash
-            .as_deref()
-            .is_some_and(|hash| hash.starts_with('$') && preseed::sanitized_hash(hash).is_some())
-    {
-        return refuse(Refusal::invalid("preset", "Ce modèle autorise root, mais aucun mot de passe root n’est enregistré pour cet appareil. Désactivez l’accès root dans le modèle pour installer avec le compte administrateur."));
+    // Root stays closed in the reviewed plan until the confirmation brings its password.
+    if snapshot["root_login_mode"] != "disabled" {
+        snapshot["root_password_hash"] = Value::Null;
     }
     snapshot["hostname"] = json!(hostname);
     snapshot["codename"] = json!(series);
@@ -322,6 +324,9 @@ pub(super) fn submit(
 <input type="hidden" name="preset" value="{preset}"><input type="hidden" name="image" value="{image}">
 <input type="hidden" name="review" value="{fingerprint}"><input type="hidden" name="hostname" value="{hostname}">"#
         )?;
+        if snapshot["root_login_mode"] != "disabled" {
+            super::root_password_fields(&mut html, draft)?;
+        }
         super::start_now_choice(&mut html, draft, "Démarrer maintenant : redémarrer l’appareil, ou le réveiller par le réseau");
         super::erasure_consent(&mut html, &device, "des disques indiqués", draft);
         if selection.replace_image == "yes" {
@@ -372,6 +377,11 @@ pub(super) fn submit(
                     "Saisissez EFFACER en majuscules pour confirmer le pré-effacement des disques affichés.",
                 )));
             }
+            match super::root_password_hash(&snapshot, &selection.root_password, &selection.root_password_confirm)? {
+                Ok(Some(hash)) => snapshot["root_password_hash"] = json!(hash),
+                Ok(None) => {}
+                Err(refusal) => return summary(&Draft::new(data, refusal)),
+            }
             let start_now = selection.start_now == "yes";
             let action = if wipe.is_empty() {
                 record_plan(&tx, id, username, Some(selection.preset), snapshot, None, start_now)?
@@ -401,7 +411,8 @@ fn selection(data: &[u8]) -> Option<Selection> {
     for (name, value) in form_urlencoded::parse(data) {
         let value = match name.as_ref() {
             "preset" | "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
-            "hostname" | "review" | "confirm" | "erase" | "disk" | "replace_image" | "start_now" => json!(value),
+            "hostname" | "review" | "confirm" | "erase" | "disk" | "replace_image" | "start_now"
+            | "root_password" | "root_password_confirm" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
         };
@@ -684,6 +695,7 @@ pub(super) fn network_review(plan: &Value, html: &mut String) {
 mod tests {
     use super::*;
     use crate::web::testing::{debian_media, html, DatabaseFile, INSTALLABLE};
+    use sha_crypt::{PasswordVerifier, ShaCrypt};
 
     const SEED: &str = r#"
         INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1'),('pxe_enabled','on');
@@ -805,6 +817,74 @@ mod tests {
                 assert_eq!(found, expected, "{seed} {extra:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_root_password_is_typed_on_the_confirmation_page_and_stored_hashed() {
+        // A hash inherited by the device never stands in for the password of this installation.
+        const ROOT_MODEL: &str = "UPDATE presets SET root_login_mode='enabled' WHERE id=1;
+            UPDATE machines SET root_password_hash='$6$heritee$empreinteheritee' WHERE id=7;";
+        let typed = [("root_password", "phrase-root-de-demo"), ("root_password_confirm", "phrase-root-de-demo")];
+
+        // With a disk to wipe first, the plan travels with the wipe.
+        for (seed, extra, plan) in [
+            ("", &[][..], "SELECT json_extract(install_config_json,'$.root_password_hash') FROM machines WHERE id=7"),
+            (
+                "UPDATE presets SET pre_wipe_mode='partial' WHERE id=1;",
+                &[("erase", "EFFACER")][..],
+                "SELECT json_extract(chain_install_config_json,'$.install_config.root_password_hash') FROM wipes",
+            ),
+        ] {
+            let (file, review) = confirm(&format!("{ROOT_MODEL}{seed}"), &[&typed[..], extra].concat());
+
+            assert!(field(&review, "root_password").contains(r#"type="password""#));
+            assert!(field(&review, "root_password_confirm").contains(r#"type="password""#));
+            assert!(!review.contains("empreinteheritee"));
+            let hash: String = file.open().query_row(plan, [], |row| row.get(0)).unwrap();
+            ShaCrypt::SHA512.verify_password(b"phrase-root-de-demo", hash.as_str()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_confirmation_without_the_root_password_is_refused_without_echoing_it() {
+        debian_media();
+        let file = DatabaseFile::new(&format!(
+            "{INSTALLABLE} UPDATE presets SET root_login_mode='enabled' WHERE id=1;
+             UPDATE machines SET root_password_hash='$6$heritee$empreinteheritee' WHERE id=7;"
+        ));
+        let base = [("hostname", "srv-demo"), ("image", "1"), ("preset", "1"), ("disk", "/dev/sda:DEMO-01")];
+        let post = |route: Route, fields: &[(&str, &str)]| {
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(base.iter().chain(fields))
+                .finish();
+            let reply = submit(&route, &file.0, 7, body.as_bytes(), "operator", false).unwrap();
+            (reply.status(), html(reply))
+        };
+        let review = post(Route::Review, &[]).1;
+        let fingerprint = field(&review, "review")
+            .split(r#"value=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_owned();
+        let confirmation = [("review", fingerprint.as_str()), ("confirm", "yes")];
+
+        for (typed, name) in [
+            (&[][..], "root_password"),
+            (&[("root_password", "phrase-root-de-demo")][..], "root_password_confirm"),
+        ] {
+            let (status, page) = post(Route::Form, &[&confirmation[..], typed].concat());
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+            assert!(field(&page, name).contains(r#"aria-invalid="true""#), "{name}");
+            assert!(!page.contains("phrase-root"), "{name}");
+        }
+        // The review page asks for nothing yet, so the first step refuses a password.
+        let (status, page) = post(Route::Review, &[("root_password", "phrase-root-de-demo")]);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!page.contains("phrase-root"));
+        let actions: i64 = file.open().query_row("SELECT COUNT(*) FROM actions", [], |row| row.get(0)).unwrap();
+        assert_eq!(actions, 0);
     }
 
     #[test]

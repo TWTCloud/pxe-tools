@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::web::testing::{database, debian_media, html, DatabaseFile, INSTALLABLE};
+use sha_crypt::{PasswordVerifier, ShaCrypt};
 
 const GUIDED_FORM: &str =
     "hostname=srv-demo&disk=%2Fdev%2Fsda%3ADEMO-01&image=1&preset=1&confirm=yes";
@@ -150,6 +151,91 @@ fn each_model_offers_its_own_hostname() {
     };
     assert!(option("Debian 13").contains(r#"data-hostname="srv-web""#));
     assert!(!option("Sans nom").contains("data-hostname"));
+}
+
+// A model that opens root: the password is typed for this installation, never taken from the device.
+const ROOT_MODEL: &str = "UPDATE presets SET root_login_mode='enabled' WHERE id=1;
+    UPDATE machines SET root_password_hash='$6$heritee$empreinteheritee' WHERE id=7;";
+const ROOT_PASSWORD: &str = "phrase-root-de-demo";
+
+fn planned_root_hash(file: &DatabaseFile) -> Option<String> {
+    let config: Option<String> = file
+        .open()
+        .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+        .unwrap();
+    let config: Value = serde_json::from_str(&config?).unwrap();
+    config["root_password_hash"].as_str().map(str::to_owned)
+}
+
+#[test]
+fn the_typed_root_password_is_stored_hashed_only() {
+    debian_media();
+    let file = DatabaseFile::new(&format!("{INSTALLABLE}{ROOT_MODEL}"));
+    let form = format!("{GUIDED_FORM}&root_password={ROOT_PASSWORD}&root_password_confirm={ROOT_PASSWORD}");
+
+    let reply = schedule(&file.0, 7, form.as_bytes(), "operator", false).unwrap();
+
+    assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{}", html(reply));
+    let hash = planned_root_hash(&file).expect("root hash in the plan");
+    ShaCrypt::SHA512.verify_password(ROOT_PASSWORD.as_bytes(), hash.as_str()).unwrap();
+    let config: String = file
+        .open()
+        .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+        .unwrap();
+    assert!(!config.contains(ROOT_PASSWORD));
+}
+
+#[test]
+fn a_model_that_opens_root_requires_a_confirmed_password_and_never_echoes_it() {
+    debian_media();
+    for (fields, field) in [
+        ("", "root_password"),
+        ("&root_password=trop-court&root_password_confirm=trop-court", "root_password"),
+        ("&root_password=phrase-root-de-demo&root_password_confirm=phrase-root-differente", "root_password_confirm"),
+    ] {
+        let file = DatabaseFile::new(&format!("{INSTALLABLE}{ROOT_MODEL}"));
+
+        let reply = schedule(&file.0, 7, format!("{GUIDED_FORM}{fields}").as_bytes(), "operator", false).unwrap();
+
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY, "{fields}");
+        let page = html(reply);
+        let input = page
+            .split("<input")
+            .find(|tag| tag.contains(&format!(r#"name="{field}""#)))
+            .expect("password field");
+        assert!(input.contains(r#"aria-invalid="true""#), "{fields}: {input}");
+        assert!(!page.contains("phrase-root") && !page.contains("trop-court"), "{fields}");
+        assert_eq!(planned_root_hash(&file), None, "{fields}");
+    }
+}
+
+#[test]
+fn a_model_without_root_ignores_a_typed_password() {
+    debian_media();
+    let file = DatabaseFile::new(INSTALLABLE);
+    let form = format!("{GUIDED_FORM}&root_password={ROOT_PASSWORD}&root_password_confirm={ROOT_PASSWORD}");
+
+    let reply = schedule(&file.0, 7, form.as_bytes(), "operator", false).unwrap();
+
+    assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{}", html(reply));
+    assert_eq!(planned_root_hash(&file), None);
+}
+
+#[test]
+fn the_guided_form_offers_root_models_with_empty_password_fields() {
+    debian_media();
+    for (seed, offered) in [(ROOT_MODEL, true), ("", false)] {
+        let file = DatabaseFile::new(&format!("{INSTALLABLE}{seed}"));
+        let db = file.open();
+        let device = Device::get(&db, 7).unwrap().unwrap();
+
+        let page = html(install_form(&db, 7, &device, false).unwrap());
+
+        assert!(page.contains(">Debian 13</option>"), "{offered}");
+        assert_eq!(page.contains(r#" data-root="yes""#), offered);
+        assert_eq!(page.contains(r#"name="root_password" type="password""#), offered);
+        assert!(!page.contains("empreinteheritee"));
+    }
 }
 
 fn device(hostname: &str) -> Device {
