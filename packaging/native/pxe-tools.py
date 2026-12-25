@@ -8,6 +8,7 @@ from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -70,9 +71,23 @@ def setup_route(address, port):
     return None
 
 
+def firewall_hint(ports):
+    """Enterprise Linux runs firewalld: the console is unreachable until its ports are open."""
+    firewall = shutil.which('firewall-cmd')
+    # Exit status 1 means firewalld runs and the packaged service is not enabled.
+    if not firewall or subprocess.run([firewall, '--quiet', '--query-service=pxe-tools'], timeout=10).returncode != 1:
+        return
+    print('Pare-feu actif. Pour ouvrir les ports de PXE Tools :')
+    print('  sudo firewall-cmd --permanent --add-service=pxe-tools')
+    for port in sorted(ports - {80, 443}):
+        print(f'  sudo firewall-cmd --permanent --add-port={port}/tcp')
+    print('  sudo firewall-cmd --reload')
+
+
 def show_setup():
     endpoints = []
-    for address, port in listeners():
+    sockets = listeners()
+    for address, port in sockets:
         if route := setup_route(address, port):
             authority = str(address) if port == 443 else f'{address}:{port}'
             endpoints.append((address, route, f'https://{authority}{route}'))
@@ -103,6 +118,7 @@ def show_setup():
         print(f'  {url}{fragment}')
     if code is not None:
         print(f'Code de configuration\n  {code}')
+    firewall_hint({port for _, port in sockets})
 
 
 def configure_web_port(port):
