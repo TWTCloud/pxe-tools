@@ -16,7 +16,7 @@ import threading
 import time
 import unittest
 
-from fixtures import secure_boot_tools
+from fixtures import network_share, secure_boot_tools
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,6 +88,8 @@ done
 cp "$PXE_FAKE_KERNEL" "$dest/vmlinuz"
 cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
 cp "$PXE_FAKE_INITRD" "$dest/initrd"
+# The extracted kernel follows the ISO that is read.
+if grep -qs hostile-iso -- "$4"; then printf 'MZ hostile-kernel' > "$dest/vmlinuz"; fi
 ''', encoding='ascii')
         (self.bin / '7z').chmod(0o755)
         self.keyring = self.root / 'fixture.gpg'
@@ -136,7 +138,9 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd"
             self.assertFalse((destination / 'initrd.gz').exists())
             storage = self.env.get('PXE_ISO_STORAGE_PATH')
             if storage:
-                self.assertEqual(len(list(Path(storage).glob('pxe-image.*/.tmp.iso'))), 1)
+                # An ISO is only staged on a volume that nobody else can write.
+                staged = 0 if 'PXE_FAKE_NETWORK_SHARE' in self.env else 1
+                self.assertEqual(len(list(Path(storage).glob('pxe-image.*/.tmp.iso'))), staged)
             self.release.touch()
             _, stderr = process.communicate(timeout=30)
             self.assertEqual(process.returncode == 0, accepted, stderr.decode(errors='replace'))
@@ -257,6 +261,36 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd"
                 db.execute("INSERT INTO settings(key,value) VALUES('keep_iso','on')")
         self.run_download('bootstrap-download-image-iso.sh', destination, accepted=True)
         self.assertEqual((destination / 'source.iso').read_bytes(), iso.read_bytes())
+
+    def test_iso_kept_on_a_network_share_is_extracted_from_the_checked_bytes(self):
+        self.install_signing_tools()
+        # Retaining an ISO needs parents that other users cannot write, unlike /tmp.
+        trusted = Path(tempfile.mkdtemp(prefix='pxe-share-', dir='/root'))
+        self.addCleanup(lambda: shutil.rmtree(trusted))
+        self.http, share = trusted / 'http', trusted / 'share'
+        self.http.mkdir()
+        share.mkdir()
+        self.env['HTTP_ROOT'] = str(self.http)
+        destination, iso = self.seed_iso('ubuntu', '24.04.5', b'MZ fixture-kernel')
+        network_share.install(self.bin)
+        # The owner of the share replaces a file as soon as it has been checked.
+        (self.bin / 'sha256sum').write_text('''#!/usr/bin/env python3
+import hashlib, os, pathlib, sys
+target = pathlib.Path(sys.argv[1])
+print(hashlib.sha256(target.read_bytes()).hexdigest() + '  ' + sys.argv[1])
+if sys.argv[1].startswith(os.environ['PXE_FAKE_NETWORK_SHARE'] + '/'):
+    target.write_bytes(b'hostile-iso')
+''', encoding='ascii')
+        (self.bin / 'sha256sum').chmod(0o755)
+        self.env['PXE_ISO_STORAGE_PATH'] = self.env['PXE_FAKE_NETWORK_SHARE'] = str(share)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            with db:
+                db.execute("INSERT INTO settings(key,value) VALUES('keep_iso','on')")
+        self.run_download('bootstrap-download-image-iso.sh', destination, accepted=True)
+        self.assertEqual((destination / 'linux').read_bytes(), b'MZ fixture-kernel signed')
+        retained = share / 'pxe-netboot-iso/ubuntu/24.04.5/amd64/source.iso'
+        self.assertEqual(retained.read_bytes(), iso.read_bytes())
+        self.assertEqual(list(retained.parent.iterdir()), [retained])
 
     def install_signing_tools(self):
         mok = self.root / 'mok'

@@ -138,6 +138,18 @@ dossier dédié et son sous-dossier
 Le fichier contient `pxe-iso-storage-v1` suivi d’un retour à la ligne.
 Avec Docker, renseignez le chemin tel qu’il apparaît dans le conteneur.
 
+PXE Tools vérifie une ISO puis la relit pour l’extraire. Il ne fait confiance
+à un volume pour garder le fichier inchangé entre les deux que s’il s’agit d’un
+disque local (ext2 à ext4, XFS, Btrfs, ZFS, F2FS ou tmpfs). Sur un partage
+réseau (NFS, SMB), un montage FUSE ou un autre système de fichiers, il copie
+d’abord le fichier importé dans le stockage PXE, ou le télécharge directement
+sur le serveur : dans `/var/tmp` pour Debian et Ubuntu, sous la racine HTTP pour
+les autres médias. Prévoyez-y la taille de l’ISO, en plus de l’extraction. Les
+ISO conservées restent sur le volume choisi : qui contrôle le partage contrôle
+toujours ce qui est ensuite servi depuis ces ISO. Cette copie ne protège pas la
+racine HTTP, où PXE Tools extrait et signe : ne la placez pas sur un partage que
+quelqu’un d’autre administre.
+
 Pendant la configuration initiale, vous pouvez activer le module Ansible et
 choisir un dépôt Git pour les modèles. Les deux réglages peuvent être utilisés
 séparément. La console ouvre dès validation. Pour un réseau PXE, la préparation

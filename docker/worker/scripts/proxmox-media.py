@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from local_disk import on_local_disk
 from retained_iso import RECORD, retain, volume_path
 
 LEGACY_VERSION = "9.2-1"
@@ -60,13 +61,16 @@ def prepare(request, root, download, fingerprint, directory, sign_kernel, error,
         if not marker.is_file() or marker.is_symlink():
             raise error("Ce média Proxmox existe déjà. Retirez le média préparé manuellement avant de réessayer.")
     expected_size = 8 * 1024**3
-    if shutil.disk_usage(parent if iso_storage is None else iso_storage).free < expected_size:
+    # The assistant reads the ISO again after its check, so a share never holds it in between.
+    shared = iso_storage is not None and not on_local_disk(iso_storage)
+    volumes = [parent] if iso_storage is None else [iso_storage, parent] if shared else [iso_storage]
+    if any(shutil.disk_usage(volume).free < expected_size for volume in volumes):
         raise error("Prévoyez au moins 8 Gio libres pour préparer l’installateur Proxmox.")
     # Stage privately on the same filesystem as the serving tree.
     with ExitStack() as temporary:
         stage = Path(temporary.enter_context(TemporaryDirectory(prefix=".proxmox-", dir=parent)))
         download_stage = stage
-        if iso_storage is not None:
+        if iso_storage is not None and not shared:
             download_stage = Path(temporary.enter_context(
                 TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
             ))

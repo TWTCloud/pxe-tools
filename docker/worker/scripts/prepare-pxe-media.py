@@ -37,6 +37,7 @@ def load(name, filename):
 native = load("native_media", "validate-native-runtime.py")
 windows = load("windows_media", "cache-windows-image.py")
 windows_netboot = load("windows_netboot", "windows-netboot.py")
+local_disk = load("local_disk", "local_disk.py")
 SHA256 = windows.SHA256
 CHUNK = 1024 * 1024
 MAX_MEDIA = 64 * 1024**3
@@ -144,10 +145,10 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url
             if length is not None and (not length.isdecimal() or int(length) > limit):
                 raise MediaError("La taille annoncée du média dépasse la limite de préparation.")
             length = int(length) if length is not None else None
+            if length and length > shutil.disk_usage(target.parent).free:
+                raise MediaError("Espace insuffisant pour télécharger le média.")
             report = None
             if progress is not None and length:
-                if length > shutil.disk_usage(target.parent).free:
-                    raise MediaError("Espace insuffisant pour télécharger le média.")
                 last = 15
 
                 def report(written):
@@ -261,6 +262,19 @@ def local_file(inbox, name):
             or info.st_mode & 0o022 or not 0 < info.st_size <= MAX_MEDIA):
         raise MediaError("Le média local doit être un fichier ordinaire protégé appartenant à root.")
     return source
+
+
+def private_copy(source, stage):
+    """Copy a medium off a share, whose owner could change it between its check and its extraction."""
+    size = source.stat().st_size
+    if size > shutil.disk_usage(stage).free:
+        needed = f"{size / 1024**3:.2f}".replace(".", ",")
+        raise MediaError("Le dossier ISO n’est pas sur un disque local : le média doit d’abord être copié dans le "
+                         f"stockage PXE, qui n’a pas les {needed} Gio libres nécessaires.")
+    copy = stage / "private-copy"
+    with source.open("rb") as stream, copy.open("xb") as output:
+        copy_bounded(stream, output, size)
+    return copy
 
 
 def claim_upload(directory, name, target):
@@ -475,15 +489,20 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
     with (media / ".import-lock").open("a+b") as lock, ExitStack() as temporary:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stage = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix=".prepare-", dir=media)))
+        # A medium is checked, then read again. Only a local disk may hold it in between.
+        volume = iso_storage if iso_storage is not None and local_disk.on_local_disk(iso_storage) else None
+
+        def scratch():
+            if volume is None:
+                return stage
+            return Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=volume)))
+
         uploaded = request.get("uploaded", False)
         source = None
         if uploaded:
             if uploads is None or kind == "rhel9" or offline_token is not None or request["remote"]:
                 raise MediaError("Envoi de média invalide.")
-            workspace = stage if iso_storage is None else Path(temporary.enter_context(
-                tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
-            ))
-            source = claim_upload(uploads, request["source"], workspace / "uploaded-media")
+            source = claim_upload(uploads, request["source"], scratch() / "uploaded-media")
             if kind != "rhel9":
                 progress(85)
             if windows.fingerprint(source) != sha:
@@ -536,11 +555,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             if marker.is_file() and marker.read_text(encoding="ascii").strip() == sha:
                 return f"Édition Windows {profile} déjà prête."
             raise MediaError("Cet identifiant Windows est déjà utilisé. Choisissez un autre identifiant.")
-        download_stage = stage
-        if iso_storage is not None and (offline_token is not None or request["remote"]):
-            download_stage = Path(temporary.enter_context(
-                tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
-            ))
+        download_stage = scratch() if offline_token is not None or request["remote"] else stage
         if offline_token is not None:
             progress(10)
             url = redhat_download_url(sha, offline_token)
@@ -564,6 +579,9 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
                 source = download(url, download_stage / "download", hosts)
         elif source is None:
             source = local_file(inbox, request["source"])
+            # A WIM or ESD file needs no copy here: prepare_image checks the copy that it publishes.
+            if name is None and not local_disk.on_local_disk(source):
+                source = private_copy(source, stage)
         if kind != "rhel9" and not uploaded:
             progress(85)
         if computed:

@@ -73,7 +73,10 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-if [ -n "${PXE_ISO_STORAGE_PATH:-}" ]; then
+# L’ISO est vérifiée, puis relue pour l’extraction. Un partage réseau pourrait la changer
+# entre les deux : elle n’y est alors déposée qu’au moment de sa conservation.
+if [ -n "${PXE_ISO_STORAGE_PATH:-}" ] \
+   && python3 "$(dirname "${BASH_SOURCE[0]}")/local_disk.py" "$PXE_ISO_STORAGE_PATH"; then
     iso_stage_dir=$(mktemp -d "$PXE_ISO_STORAGE_PATH/pxe-image.XXXXXXXX")
 fi
 iso_path="$iso_stage_dir/.tmp.iso"
@@ -151,6 +154,10 @@ if [ -z "$iso_size" ] || [ "$iso_size" = "0" ]; then
 fi
 iso_size=${iso_size:-0}
 echo "[download-image-iso]   taille upstream : $(human_size "$iso_size")"
+if [ "$iso_size" -gt "$(( $(stat -f -c '%a*%S' "$iso_stage_dir") ))" ]; then
+    publish_error "Espace insuffisant pour télécharger l’image ($(human_size "$iso_size") nécessaires)"
+    exit 1
+fi
 
 # ------------------------------------------------------------------------
 # 2. Download avec progress live (50% du job)
@@ -315,8 +322,11 @@ retained_iso_bytes=0
 if [ "$keep_iso" = "on" ]; then
     mv "$iso_path" "$iso_stage_dir/source.iso"
     if [ "$distro" = ubuntu ] && [ -n "${PXE_ISO_STORAGE_PATH:-}" ]; then
-        python3 "$(dirname "$publisher")/retained_iso.py" \
-            "$iso_stage_dir/source.iso" "$HTTP_ROOT" "$distro" "$version_full" "$arch"
+        if ! python3 "$(dirname "$publisher")/retained_iso.py" \
+            "$iso_stage_dir/source.iso" "$HTTP_ROOT" "$distro" "$version_full" "$arch"; then
+            publish_error "L’ISO n’a pas pu être conservée sur le stockage choisi. Vérifiez ses droits et son espace libre."
+            exit 1
+        fi
         echo '[download-image-iso]   ISO conservée sur le volume configuré.'
     else
         python3 "$publisher" "$iso_stage_dir/source.iso" "$dest_dir/source.iso"
