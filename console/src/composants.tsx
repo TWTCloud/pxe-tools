@@ -103,32 +103,40 @@ function useCopie(texte: string, retour?: RefObject<HTMLElement | null>) {
       type: "button" as const,
       onPointerDown: (e: PointerEvent) => { appui.current = { x: e.clientX, y: e.clientY }; },
       onClick: (e: MouseEvent<HTMLButtonElement>) => void cliquer(e),
+      // La sélection d’un mot dans un bouton diffère d’un navigateur à l’autre : la poser nous-mêmes.
+      onDoubleClick: (e: MouseEvent<HTMLButtonElement>) => getSelection()?.selectAllChildren(e.currentTarget),
     },
   };
 }
 
-/** Donnée technique à recopier : jamais coupée, copiable d’un clic. */
-export function Copiable({ valeur }: { valeur: string }) {
+/** Donnée technique à recopier : jamais coupée, copiable d’un clic. `encadre` : en champ, marque toujours visible. */
+export function Copiable({ valeur, nom = `Copier ${valeur}`, encadre = false }: { valeur: string; nom?: string; encadre?: boolean }) {
   const { copie, bouton } = useCopie(valeur);
   const Marque = copie ? CheckIcon : CopySimpleIcon;
   return (
-    // Pas l’`InlineCopyText` de Kumo : il n’appelle que `navigator.clipboard`, absent en HTTP.
-    // `select-all` : Chrome ne démarre pas toujours une sélection dans un bouton.
-    <button
-      {...bouton}
-      aria-label={copie ? "Copié" : `Copier ${valeur}`}
-      className="donnee group/copie flex min-w-0 max-w-full cursor-pointer select-all items-center gap-1 rounded-xs border-0 bg-transparent p-0 focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
-    >
-      <Text variant="mono" as="span" truncate>
-        {valeur}
-      </Text>
-      <Marque
-        aria-hidden="true"
-        size={14}
-        className={cn("shrink-0", !copie && "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 group-hover/copie:opacity-100 group-focus-visible/copie:opacity-100 motion-reduce:transition-none")}
-      />
+    // Pas les composants de copie de Kumo : sans `navigator.clipboard` ou sur un refus, ils ne copient pas toujours.
+    <span className="contents">
+      {/* `select-all` : Chrome ne démarre pas toujours une sélection dans un bouton. */}
+      <button
+        {...bouton}
+        aria-label={copie ? "Copié" : nom}
+        className={cn(
+          "donnee group/copie flex min-w-0 max-w-full cursor-pointer select-all items-center gap-1 focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none",
+          encadre ? "justify-between rounded-lg border border-kumo-line bg-kumo-base px-4 py-2" : "rounded-xs border-0 bg-transparent p-0",
+        )}
+      >
+        <Text variant="mono" as="span" truncate>
+          {valeur}
+        </Text>
+        <Marque
+          aria-hidden="true"
+          size={14}
+          className={cn("shrink-0", !encadre && !copie && "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 group-hover/copie:opacity-100 group-focus-visible/copie:opacity-100 motion-reduce:transition-none")}
+        />
+      </button>
+      {/* Hors du bouton : `select-all` emporterait « Copié » avec la valeur. */}
       <span className="sr-only" aria-live="polite">{copie ? "Copié" : ""}</span>
-    </button>
+    </span>
   );
 }
 

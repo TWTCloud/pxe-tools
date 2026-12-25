@@ -1,7 +1,14 @@
 import { Table } from "@cloudflare/kumo";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import { CaseEntete, CaseLigne } from "./composants.tsx";
+import { CaseEntete, CaseLigne, Copiable } from "./composants.tsx";
+
+test("copiable_ne_selectionne_que_la_valeur", () => {
+  const html = renderToStaticMarkup(<Copiable valeur="10.0.0.12" />);
+  // Dans le bouton `select-all`, le « Copié » annoncé partirait avec la valeur.
+  expect(html.slice(html.indexOf("<button"), html.indexOf("</button>"))).not.toContain("aria-live");
+  expect(html).toContain("aria-live");
+});
 
 test("cases_annoncees_en_francais", () => {
   const html = renderToStaticMarkup(
