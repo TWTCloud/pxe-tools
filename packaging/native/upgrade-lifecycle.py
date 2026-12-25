@@ -646,7 +646,7 @@ class Lifecycle:
             active = self.busy(connection) if connection is not None else []
             if active:
                 raise RuntimeError('PXE Tools operations are still active or require reconciliation (' + ', '.join(active)
-                                   + '); let them finish or inspect/cancel them in the application, then retry APT')
+                                   + '); let them finish or inspect/cancel them in the application, then retry the upgrade')
             self.stop(state, frozen)
         finally:
             try:
