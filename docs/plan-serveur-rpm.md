@@ -216,7 +216,7 @@ Aucun comportement ne doit changer sur Debian, Ubuntu ou dans l'image Docker.
 - [x] `prepare-debian-shim.py` : version amont de `grub2-tools` sur un hôte RPM.
 - [x] `pxe-tools.py` : `ss` sous `/usr/sbin`.
 - [x] `windows-netboot.py` : lecture du bloc XML sans `wimlib`.
-- [ ] CI AlmaLinux 10, x86_64 et arm64 : les vrais scripts construisent et signent
+- [x] CI AlmaLinux 10, x86_64 et arm64 : les vrais scripts construisent et signent
   le GRUB avec une clé jetable. Cela ne prouve pas que le client démarre.
 
 Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
@@ -228,11 +228,11 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
   pièces APT, avec le compte `www-data` (`sysusers.d`) et le service `firewalld`.
 - [x] Scriptlets : initialisation d'une instance neuve, instantané avant mise à
   niveau, données conservées à la suppression.
-- [ ] `pxe-tools setup` affiche les commandes `firewalld` sans rien ouvrir.
-- [ ] Console : `sudo dnf upgrade pxe-tools`, messages sans « dans Debian », `ip`
+- [x] `pxe-tools setup` affiche les commandes `firewalld` sans rien ouvrir.
+- [x] Console : `sudo dnf upgrade pxe-tools`, messages sans « dans Debian », `ip`
   sous `/usr/sbin`.
-- [ ] Entrée iPXE du menu BIOS masquée (pas d'`ipxe.lkrn`).
-- [ ] CI : construction dans AlmaLinux 10, installation, mise à niveau et
+- [x] Entrée iPXE du menu BIOS masquée (pas d'`ipxe.lkrn`).
+- [x] CI : construction dans AlmaLinux 10, installation, mise à niveau et
   suppression sous systemd, x86_64 et arm64.
 
 ### Lot 3
@@ -241,9 +241,16 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 - [x] ARM64, VM AlmaLinux 10 avec son noyau, SELinux `enforcing` et `firewalld`
   actifs : installation, ouverture du pare-feu, DHCP, TFTP, HTTP et mise à niveau
   sans refus (`tests/integration/test_el10_selinux.sh`).
-- [ ] Le même essai en x86_64 sous Hyper-V.
-- [ ] Client BIOS installé jusqu'à la connexion.
-- [ ] Client UEFI Secure Boot installé jusqu'à la connexion.
+- [x] Le même essai en x86_64 sous Hyper-V. Il a révélé le chargeur ARM64 publié avec
+  `mv`, qui gardait l'étiquette de son dossier de travail : un fichier servi par
+  TFTP se copie, il ne se déplace pas.
+- [x] Client BIOS, Debian 13 installé depuis la console, jusqu'à la connexion.
+- [x] Client UEFI Secure Boot, clé de l'instance inscrite avec MokManager, Debian 13
+  installé jusqu'à la connexion.
+
+Ces deux clients sont des VM Hyper-V, avec PXE Tools comme serveur DHCP. Restent à
+essayer : une machine physique, un client derrière le DHCP d'un routeur (mode proxy)
+et la lecture des éditions sur une vraie ISO Windows.
 
 ## Essais
 
@@ -261,8 +268,6 @@ RPM ARM64 reste un essai réel à faire.
 
 ## Reprise
 
-Lot 1 codé ; la chaîne de chargeurs a été construite sous AlmaLinux 10 en ARM64
-natif, x86_64 attend la CI (`.github/workflows/el10-ci.yml`). Lot 2 codé ; en
-ARM64 natif, sous systemd dans un conteneur, le RPM s'installe neuf, se met à
-niveau et se supprime en gardant les données. x86_64, tests Rust et rendu du menu
-BIOS attendent la CI. Ensuite : lot 3 (SELinux et démarrages réels).
+Lots 1 à 3 codés et essayés, en trois PR empilées et en brouillon. Rien n'est publié.
+Ensuite : lot 4, le dépôt DNF signé. Il demande une clé RPM et un accord explicite
+avant toute publication.
