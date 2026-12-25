@@ -2,15 +2,62 @@
 
 [Read in English](README.md) · [Site du projet](https://www.pxetools.com/)
 
-PXE Tools fournit une console web pour découvrir des machines et installer
-Debian par le réseau. L’appliance réunit les services PXE, la console et un
-worker. Ansible est disponible sous forme de module facultatif.
+PXE Tools est un serveur d’installation par le réseau. Les machines démarrent
+par le réseau, apparaissent dans une console web et s’installent depuis
+celle-ci. Le serveur réunit les services PXE, la console et un worker. Ansible
+est un module facultatif. La console est en français.
 
-**Statut · Bêta.** Les paquets serveur sont testés sur Debian 13 amd64 et
-arm64. Les images Docker sont construites et testées pour Linux amd64 et
-arm64. Sur un banc isolé, un serveur arm64 a installé Debian 13 sur un client
-BIOS amd64. Le [guide d’installation native](docs/native-preparation.md) indique
-le périmètre testé et les prérequis de Secure Boot.
+**Statut · Bêta.** Le serveur fonctionne sur Debian 13, amd64 et arm64, avec un
+paquet APT. Une image Docker est aussi publiée, mais elle est plus ancienne que
+le paquet. Les installations ont été essayées sur des machines virtuelles
+seulement. Aucun essai sur une machine physique n’est encore consigné.
+
+## Systèmes installables
+
+| Système | Versions | Installé et démarré sur une machine virtuelle |
+| --- | --- | --- |
+| Debian | 12, 13 et testing | Debian 13 sur amd64 (BIOS, et UEFI avec Secure Boot) et arm64 (UEFI) |
+| Ubuntu Server | 22.04, 24.04, 26.04 | 24.04 sur amd64, avec une bêta antérieure |
+| Red Hat Enterprise Linux | 9 | 9.9 sur amd64, avec une bêta antérieure |
+| Windows | 10 et 11, x86-64 | Windows 11 Pro, avec une bêta antérieure |
+| Windows Server | 2022 et 2025, x86-64 | Non essayé |
+| AlmaLinux, Rocky Linux | 8, 9, 10 | Non essayé |
+| CentOS Stream | 9, 10 | Non essayé |
+| Fedora Server | 43 et suivantes | Non essayé |
+| Proxmox VE | 9.2 et suivantes | Non essayé |
+
+« Non essayé » signifie que la fonction est dans la console, mais qu’aucune
+installation complète n’est consignée.
+
+- Debian s’installe en mode BIOS ou UEFI. Les autres systèmes demandent un
+  client en mode UEFI et un disque qui indique un numéro de série.
+- Pour Secure Boot avec Debian, enrôlez d’abord la clé de votre serveur sur
+  chaque client x86. Désactivez Secure Boot sur les clients arm64, et sur les
+  clients qui installent un autre système Linux.
+- Pour RHEL, fournissez le DVD ou un jeton Red Hat. Pour Windows 10 et 11,
+  fournissez l’ISO ou un lien Microsoft. Pour Windows Server, PXE Tools peut
+  télécharger l’ISO d’évaluation.
+- Une installation efface le disque choisi. Avec la version v0.1.0-beta71 et les
+  précédentes, débranchez les disques à conserver avant une installation
+  automatique de Proxmox VE. Son installateur peut prendre le mauvais disque si
+  les noms des disques ont changé.
+
+Les détails sont dans le [guide des installateurs Linux](docs/installateurs-linux-pxe.md)
+et le [guide Windows Server](docs/windows-server.md).
+
+## Fonctions
+
+- Découverte des machines et inventaire du matériel.
+- Modèles d’installation réutilisables, qui peuvent être synchronisés avec un
+  dépôt Git.
+- Installation de plusieurs machines Debian à la fois.
+- Test et effacement des disques, mode secours, redémarrage et Wake-on-LAN.
+- Démarrage réseau à côté de votre serveur DHCP, ou avec le serveur DHCP IPv4
+  inclus dans PXE Tools.
+- Comptes avec droits, jetons d’API et connexion OpenID Connect. OpenID Connect
+  est essayé avec Keycloak seulement.
+- Avec le module Ansible, un playbook peut s’exécuter après une installation de
+  Debian ou de Windows Server.
 
 ## Installation
 
@@ -39,7 +86,8 @@ Empreinte attendue
 ```
 
 Après vérification de l’empreinte, ajoutez le dépôt signé et installez le
-paquet. Stable est le canal par défaut et distribue actuellement des bêtas.
+paquet. Ces commandes installent la dernière version du canal Stable, qui
+distribue actuellement des bêtas.
 
 ```sh
 sudo install -m 0644 pxe-tools-archive-keyring.gpg /usr/share/keyrings/pxe-tools-archive-keyring.gpg
@@ -56,30 +104,33 @@ configuration. Après l’installation du socle, vous pouvez ajouter le
 
 ### Canal APT Test
 
-Une fois le canal Test ouvert, sélectionnez-le sur un serveur de validation
-dans **Paramètres → Mises à jour → Canal de mise à jour** si votre version
-de la console propose ce réglage. En ligne de commande, remplacez `stable main` par `test main`
-dans la source PXE Tools existante, ou indiquez `Suites: test` dans un fichier
-`.sources`. Conservez l’URL et le trousseau `signed-by`, puis lancez
-`sudo apt update`. Déclarez une seule suite PXE Tools dans les sources APT
-système. Le retour à Stable dans la console conserve la version installée
-jusqu’à ce qu’une version Stable plus récente soit disponible.
-
-Pour valider un candidat, installez sa version Debian exacte avec
-`sudo apt install "pxe-tools=VERSION"`. Si vous utilisez Ansible, ajoutez
-`"pxe-tools-ansible=VERSION"` à la commande. Après validation, William lance
-**Promote APT version** sur `main` avec ce numéro. Le workflow publie les
-paquets testés dans Stable et crée la release GitHub.
-[Guide d’exploitation](docs/operations.md#canaux-apt-et-promotion)
+Le canal Test reçoit un paquet à chaque changement fusionné dans `main`, avant
+sa validation. Utilisez-le sur un serveur d’essai seulement. Dans la source PXE
+Tools existante, remplacez `stable main` par `test main` (ou indiquez
+`Suites: test` dans un fichier `.sources`), puis lancez `sudo apt update`. Gardez
+l’URL du dépôt et la clé `signed-by`, et une seule source PXE Tools. Si votre
+console affiche **Paramètres → Mises à jour → Canal de mise à jour**, utilisez
+plutôt ce réglage. Le retour à Stable conserve la version installée jusqu’à ce
+qu’une version Stable plus récente soit disponible.
+[Guide des canaux APT](docs/operations.md#canaux-apt-et-promotion)
 
 ### Docker Compose sur Linux
 
-Utilisez le fichier Compose et l’image de la même version bêta.
+L’image Docker n’est pas publiée à chaque version. La dernière image est
+v0.1.0-beta59. Elle ne contient pas le serveur DHCP, la connexion OpenID Connect
+ni l’installation de Windows Server décrits plus haut. Utilisez APT pour les
+obtenir.
+
+Utilisez le fichier Compose et l’image de la même version. Vérifiez dans les
+[images publiées](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools)
+s’il en existe une plus récente, et changez la version sur la première ligne
+seulement.
 
 ```sh
-git clone --branch v0.1.0-beta49 --depth 1 https://github.com/TWTCloud/pxe-tools.git
+export PXE_TOOLS_VERSION=v0.1.0-beta59
+git clone --branch "$PXE_TOOLS_VERSION" --depth 1 https://github.com/TWTCloud/pxe-tools.git
 cd pxe-tools
-export PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:v0.1.0-beta49
+export PXE_TOOLS_IMAGE="ghcr.io/twtcloud/pxe-tools:$PXE_TOOLS_VERSION"
 docker pull "$PXE_TOOLS_IMAGE"
 docker compose -f compose/docker-compose.yml up -d
 ```
@@ -87,22 +138,34 @@ docker compose -f compose/docker-compose.yml up -d
 Une fois le conteneur initialisé, lisez son code de configuration.
 
 ```sh
-docker compose -f compose/docker-compose.yml exec pxe-tools cat /run/pxe-tools-guided/setup-code
+docker compose -f compose/docker-compose.yml exec pxe-tools sh -c 'cat /run/pxe-tools*guided/setup-code'
 ```
 
 Ouvrez `https://<IPv4-du-serveur>/admin/` et saisissez le code de
-configuration. Sauvegardez ensemble la base de données, la clé de chiffrement
-et les fichiers persistants. [Guide de sauvegarde et de restauration](docs/backup-restore.md)
+configuration.
+
+### Mises à jour et sauvegardes
+
+PXE Tools recherche les mises à jour au démarrage. Avec APT, un administrateur
+peut les installer depuis la console, ou avec `sudo apt update` et
+`sudo apt upgrade`. Avec Docker, la console indique comment mettre à jour le
+service Compose depuis l’hôte.
+
+Sauvegardez ensemble la base de données, la clé de chiffrement et les fichiers
+persistants. [Guide de sauvegarde et de restauration](docs/backup-restore.md)
 
 ## Versions et sources
 
 - [Dernière version APT](https://github.com/TWTCloud/pxe-tools/releases/latest) avec notes de version, paquets et empreintes.
-- [Offres de sources Docker pour v0.1.0-beta49](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta49) pour les images publiées.
+- [Toutes les versions](https://github.com/TWTCloud/pxe-tools/releases). La version de même numéro qu’une image Docker contient les offres de sources de cette image.
 - [GitHub Container Registry](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools) avec les images publiées.
 - [Sources et matériaux de reliage des utilitaires embarqués](https://github.com/TWTCloud/pxe-tools/releases/tag/sources-2026-11-12) pour les outils statiques inclus dans les distributions.
 
 ## Documentation et assistance
 
+La plupart des guides sont en français.
+
+- [Guide d’installation native](docs/native-preparation.md) pour le paquet Debian, ses chemins et ses limites.
 - [Guide d’exploitation](docs/operations.md) pour la configuration initiale, le réseau, les mises à jour, le stockage des médias et le secours.
 - [Guide des accès et de l’API](docs/access-api.md) pour les comptes, les droits et les jetons d’API.
 - [Guide de connexion OpenID Connect](docs/connexion-oidc.md) pour la connexion par Keycloak, Authentik, Authelia ou Cloudflare Access, et le compte de secours.
