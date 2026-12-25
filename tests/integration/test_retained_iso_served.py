@@ -53,9 +53,10 @@ def overwrite(path, offset, content):
         iso.write(content)
 
 
-def check(volume):
+def check(volume, record):
     retained = volume / 'pxe-netboot-iso/ubuntu/24.04.5/amd64/source.iso'
-    assert fetch() == (200, APPROVED, True)
+    status, body, complete = fetch()
+    assert (status, body, complete) == (200, APPROVED, True), f'HTTP {status}, {len(body)} bytes, {complete}'
     assert fetch({'Range': 'bytes=1048574-1048577'}) == (206, b'AABB', True)
     assert fetch(method='HEAD')[0] == 200
 
@@ -72,6 +73,12 @@ def check(volume):
         iso.write(HOSTILE)
     assert fetch()[0] == 404
 
+    # A record written before the digests existed cannot vouch for the file.
+    retained.write_bytes(APPROVED)
+    assert fetch() == (200, APPROVED, True)
+    record.write_text(f'{volume}\n')
+    assert fetch()[0] == 404
+
 
 def main(binary):
     os.umask(0o022)
@@ -83,12 +90,16 @@ def main(binary):
         source = root / 'verified.iso'
         source.write_bytes(APPROVED)
         image = directory(http, 'netboot/ubuntu/24.04.5/amd64')
-        retain(source, volume, ('ubuntu', '24.04.5', 'amd64'), image / '.pxe-retained-iso-v1', directory)
+        record = image / '.pxe-retained-iso-v1'
+        retain(source, volume, ('ubuntu', '24.04.5', 'amd64'), record, directory)
 
         database = root / 'fixture.sqlite'
         with sqlite3.connect(database) as db:
             db.executescript((ROOT / 'app/db/schema.sqlite.sql').read_text())
-            db.execute("INSERT INTO settings(key,value) VALUES('wizard_completed','1')")
+            # Boot files are only served once PXE has an address.
+            db.executemany('INSERT INTO settings(key,value) VALUES(?,?)', [
+                ('wizard_completed', '1'), ('pxe_enabled', 'on'), ('pxe_ip', '127.0.0.1'),
+            ])
         config = root / 'db.conf'
         config.write_text(json.dumps({'driver': 'sqlite', 'path': str(database)}))
         subprocess.run([
@@ -112,7 +123,7 @@ def main(binary):
                         time.sleep(.2)
                 else:
                     raise RuntimeError('the server did not start')
-                check(volume)
+                check(volume, record)
             finally:
                 service.terminate()
     print('A retained ISO that was changed on its volume is no longer served.')
