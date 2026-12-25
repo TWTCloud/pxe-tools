@@ -24,7 +24,7 @@ RAID 1 et RAID 1 + LVM en UEFI, Secure Boot compris : une partition EFI sur chaq
 4. **Déclencheurs** : `DPkg::Post-Invoke` (après toute opération APT) et un service au démarrage.
 5. **Disque absent** : `/boot/efi` passe en `nofail` ; le script monte à sa place la première partition EFI présente, pour que les mises à jour suivantes fonctionnent.
 6. **Secure Boot** : rien de propre à PXE Tools, `grub-install` pose la chaîne signée de Debian (`shim`, GRUB).
-7. **Sans entrées NVRAM en plus** : le chargeur de repli `EFI/BOOT/BOOTX64.EFI` de chaque disque suffit par la norme UEFI. À confirmer sur machine.
+7. **Sans entrées NVRAM en plus** : le chargeur de repli `EFI/BOOT/BOOTX64.EFI` de chaque disque suffit par la norme UEFI.
 
 ## Fichiers
 
@@ -36,14 +36,19 @@ RAID 1 et RAID 1 + LVM en UEFI, Secure Boot compris : une partition EFI sur chaq
 
 ## Essais sur machine (Hyper-V, génération 2, Secure Boot actif)
 
-RAID 1 puis RAID 1 + LVM, deux disques :
+RAID 1 puis RAID 1 + LVM, deux disques. Faits le 25 décembre 2026, Debian 13.8 :
 
-- [ ] installation sans question, `lsblk` : une partition EFI (type `c12a7328-…`) par disque ;
-- [ ] les deux partitions contiennent `EFI/debian` et `EFI/BOOT` ;
-- [ ] démarrage avec les deux disques, sans le premier, sans le second ;
-- [ ] réinstallation de `grub-efi-amd64-signed` : les deux témoins suivent ;
-- [ ] même chose disque absent, puis disque revenu ;
-- [ ] remplacement d’un disque selon `docs/operations.md`.
+- [x] installation sans question, une partition EFI (type `c12a7328-…`) par disque ;
+- [x] les deux partitions contiennent `EFI/debian` et `EFI/BOOT`, mêmes `shim` et GRUB ;
+- [x] démarrage avec les deux disques, sans le premier, sans le second ;
+- [x] réinstallation de `grub-efi-amd64-signed` : les deux témoins suivent (RAID 1) ;
+- [x] disque revenu en retard : écarté de la grappe, puis rajouté (RAID 1) ;
+- [ ] mise à jour de GRUB pendant qu’un disque manque, puis retour du disque : non rejouée, faute de version plus récente hors ligne ;
+- [x] remplacement par un disque vierge selon `docs/operations.md`, puis démarrage sur lui seul (RAID 1).
+
+Sans le premier disque, le micrologiciel passe par `EFI/BOOT/BOOTX64.EFI` de l’autre : le choix 7 tient sur Hyper-V.
+
+L’essai installe Debian avec une réponse reprenant les directives du générateur et le vrai script, depuis l’ISO et sans miroir. Le parcours complet depuis un serveur PXE Tools reste à faire.
 
 ## Limites
 
@@ -54,5 +59,6 @@ RAID 1 puis RAID 1 + LVM, deux disques :
 ## État
 
 - [x] Lecture des sources Debian et plan.
-- [ ] Code et tests.
-- [ ] Essais sur machine.
+- [x] Code et tests.
+- [x] Essais sur machine (Hyper-V).
+- [ ] Parcours complet depuis un serveur PXE Tools.

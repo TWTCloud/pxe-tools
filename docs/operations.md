@@ -113,9 +113,7 @@ moins. Après l’échange du disque, sur la machine, avec `/dev/sda` le disque 
 `/dev/sdb` le disque neuf (vérifiez avec `lsblk` avant d’écrire) :
 
 ```sh
-sudo apt install gdisk
-sudo sgdisk -R=/dev/sdb /dev/sda
-sudo sgdisk -G /dev/sdb
+sudo sfdisk -d /dev/sda | sed '/^label-id/d; s/, uuid=[0-9A-F-]*//' | sudo sfdisk /dev/sdb
 sudo mkfs.vfat -F 32 /dev/sdb1
 sudo mdadm --manage /dev/md0 --add /dev/sdb2
 sudo pxe-tools-esp-sync
@@ -123,6 +121,10 @@ sudo pxe-tools-esp-sync
 
 Ajoutez aussi les autres membres (`/dev/md1` et `/dev/sdb3` avec LVM) et suivez la
 reconstruction avec `cat /proc/mdstat`.
+
+Si la partition inscrite dans `/etc/fstab` était sur le disque retiré, remplacez-y
+son UUID par celui de la nouvelle (`sudo blkid /dev/sdb1`). Sans cela, la machine
+démarre quand même, mais attend dix secondes le disque disparu à chaque démarrage.
 
 ## Données et limites
 
