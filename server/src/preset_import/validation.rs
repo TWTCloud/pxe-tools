@@ -313,18 +313,20 @@ fn string_or_default<'a>(value: &'a Value, default: &'a str) -> &'a str {
     }
 }
 
-pub(crate) fn validate_advanced(value: &Value) -> Result<(), ErrorBox> {
-    let zone = value["timezone"]["zone"].as_str().unwrap_or_default();
-    if !zone.is_empty()
-        && zone != "UTC"
-        && !fs::read_to_string("/usr/share/zoneinfo/zone.tab")
+pub(crate) fn zone_valid(zone: &str) -> bool {
+    zone == "UTC"
+        || fs::read_to_string("/usr/share/zoneinfo/zone.tab")
             .ok()
             .is_some_and(|zones| {
                 zones
                     .lines()
                     .any(|row| !row.starts_with('#') && row.split('\t').nth(2) == Some(zone))
             })
-    {
+}
+
+pub(crate) fn validate_advanced(value: &Value) -> Result<(), ErrorBox> {
+    let zone = value["timezone"]["zone"].as_str().unwrap_or_default();
+    if !zone.is_empty() && !zone_valid(zone) {
         return Err("Fuseau horaire IANA invalide".into());
     }
     let bootdev = value["bootloader"]["bootdev"].as_str().unwrap_or_default();

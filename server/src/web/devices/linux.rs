@@ -4,7 +4,7 @@ use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RU
 use crate::{
     catalog, connect, deployment_model,
     disk_identity::SOLE_DISK,
-    linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Source},
+    linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Regional, Source, KEYMAPS, LOCALES},
     preseed, pxe,
     web::{
         admin::escape,
@@ -100,6 +100,42 @@ fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
             "{} demande un processeur x86-64-v{required}. Celui de cet appareil est de niveau x86-64-v{level} : choisissez une version plus ancienne.",
             entry.title
         ))
+}
+
+/// Langue, clavier et fuseau d’une installation par Kickstart, sur la fiche et dans un modèle.
+pub(in crate::web) fn regional_fields(
+    html: &mut String,
+    draft: &Draft,
+    saved: &Regional,
+) -> Result<(), ErrorBox> {
+    for (name, label, choices, saved, default) in [
+        ("locale", "Langue", LOCALES, &saved.locale, "Anglais (États-Unis), par défaut"),
+        ("keymap", "Clavier", KEYMAPS, &saved.keymap, "Américain, par défaut"),
+    ] {
+        write!(
+            html,
+            r#"<div class="field"><label for="install-{name}">{label}</label><select id="install-{name}" name="{name}"{}><option value="">{default}</option>"#,
+            draft.attributes(name, "")
+        )?;
+        let chosen = draft.value(name, saved);
+        for (value, label) in choices {
+            let selected = if *value == chosen { " selected" } else { "" };
+            write!(html, r#"<option value="{value}"{selected}>{label}</option>"#)?;
+        }
+        html.push_str("</select>");
+        draft.problem(html, name);
+        html.push_str("</div>");
+    }
+    write!(
+        html,
+        r#"<div class="field"><label for="install-zone">Fuseau horaire</label><input id="install-zone" name="zone" maxlength="64" autocapitalize="none" spellcheck="false"{} value=""#,
+        draft.attributes("zone", "install-zone-help")
+    )?;
+    escape(html, draft.value("zone", &saved.zone));
+    html.push_str(r#""><small id="install-zone-help">Exemple : Europe/Paris. Si vide : UTC.</small>"#);
+    draft.problem(html, "zone");
+    html.push_str("</div>");
+    Ok(())
 }
 
 fn form(
@@ -266,6 +302,12 @@ fn form(
         draft.attributes("password_confirm", "")
     )?;
     draft.problem(&mut html, "password_confirm");
+    if system.is_empty() {
+        html.push_str("<p>Langue, clavier et fuseau horaire : pour Fedora, CentOS Stream, AlmaLinux, Rocky Linux et Red Hat Enterprise Linux seulement.</p>");
+    }
+    if system.is_empty() || deployment_model::kickstart(system) {
+        regional_fields(&mut html, draft, &Regional::proposed())?;
+    }
     html.push_str("</fieldset>");
     super::erasure_consent(&mut html, device, "du disque cible", draft);
     write!(
@@ -332,6 +374,12 @@ struct Selection {
     password: String,
     #[serde(default)]
     password_confirm: String,
+    #[serde(default)]
+    locale: String,
+    #[serde(default)]
+    keymap: String,
+    #[serde(default)]
+    zone: String,
     confirm: String,
     #[serde(default)]
     replace_image: String,
@@ -481,7 +529,7 @@ pub(in crate::web) fn schedule(
     if distro != "proxmox" && !valid_hostname(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
-    let (login, hash, email) = if let Some(preset) = preset {
+    let (login, hash, email, regional) = if let Some(preset) = preset {
         let record = tx.query_row(
             "SELECT distro,COALESCE(version_full,''),admin_user_login,COALESCE(admin_user_pwhash,''),advanced_config_json
              FROM presets WHERE id=?1 AND variant=?2",
@@ -511,6 +559,7 @@ pub(in crate::web) fn schedule(
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
+            Regional::saved(&advanced),
         )
     } else {
         let email = input.proxmox_email.trim().to_ascii_lowercase();
@@ -526,13 +575,21 @@ pub(in crate::web) fn schedule(
         if input.password != input.password_confirm {
             return Ok(Err(Refusal::invalid("password_confirm", "Les deux mots de passe sont différents.")));
         }
+        let regional = Regional {
+            locale: input.locale,
+            keymap: input.keymap,
+            zone: input.zone.trim().into(),
+        };
+        if let Some((field, message)) = regional.refusal() {
+            return Ok(Err(Refusal::invalid(field, message)));
+        }
         let login = if distro == "proxmox" {
             "root".into()
         } else {
             input.login
         };
         let hash = preseed::hash_installation_password(&input.password)?;
-        (login, hash, email)
+        (login, hash, email, regional)
     };
     let plan = Plan {
         source: entry.source.clone(),
@@ -546,6 +603,8 @@ pub(in crate::web) fn schedule(
         login,
         password_hash: hash,
         proxmox_email: email,
+        // Ubuntu et Proxmox VE ne passent pas par un Kickstart : leur réponse ignore ces choix.
+        regional: if deployment_model::kickstart(distro) { regional } else { Regional::default() },
     };
     if !plan.valid() {
         return Ok(Err(Refusal::invalid("", "Ces paramètres d’installation ne conviennent pas. Vérifiez l’image, le disque et le modèle.")));
@@ -692,6 +751,57 @@ mod tests {
     }
 
     #[test]
+    fn language_keyboard_and_time_zone_come_from_the_form_or_from_the_model() {
+        let hash = preseed::hash_installation_password("phrase-de-demo").unwrap();
+        let model = |advanced: &str| {
+            format!(
+                "INSERT INTO presets(id,name,distro,variant,admin_user_login,admin_user_pwhash,advanced_config_json)
+                 VALUES(5,'RHEL','rhel','netboot','exploitant','{}',{advanced});",
+                hash.as_str()
+            )
+        };
+        let manual: &[(&str, &str)] = &[
+            ("login", "exploitant"),
+            ("password", "phrase-de-demo"),
+            ("password_confirm", "phrase-de-demo"),
+        ];
+        let choices: &[(&str, &str)] = &[
+            ("locale", "fr_FR.UTF-8"),
+            ("keymap", "fr(latin9)"),
+            ("zone", "Europe/Paris"),
+        ];
+        let french = json!({"locale": "fr_FR.UTF-8", "keymap": "fr(latin9)", "zone": "Europe/Paris"});
+        let saved = r#"'{"localization":{"locale":"fr_FR.UTF-8","keymap":"fr(latin9)"},"timezone":{"zone":"Europe/Paris"}}'"#;
+        for (case, seed, fields, expected) in [
+            ("form", String::new(), [manual, choices].concat(), &french),
+            ("older form", String::new(), manual.to_vec(), &Value::Null),
+            ("model", model(saved), vec![("preset", "5")], &french),
+            ("older model", model("NULL"), vec![("preset", "5")], &Value::Null),
+        ] {
+            let file = DatabaseFile::new(&format!("{SEED}{seed}"));
+            let media = Media::new();
+            let image = format!("rhel9-{}", "a".repeat(64));
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("image", image.as_str()),
+                    ("disk", "/dev/sda:DEMO-01"),
+                    ("hostname", "srv-demo"),
+                    ("confirm", "yes"),
+                ])
+                .extend_pairs(fields)
+                .finish();
+            let scheduled = schedule(&file.0, 7, &media.0, &RhelRepositories::default(), body.as_bytes(), "operator");
+            assert!(scheduled.unwrap().is_ok(), "{case}");
+            let stored: String = file
+                .open()
+                .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+                .unwrap();
+            let plan = &serde_json::from_str::<Value>(&stored).unwrap()["linux_deployment"];
+            assert_eq!(&plan["regional"], expected, "{case}");
+        }
+    }
+
+    #[test]
     fn a_refused_entry_comes_back_in_the_console_form() {
         let (status, page) = install("", &[("hostname", "Srv-Demo"), ("password_confirm", "autre-phrase-de-demo")]);
 
@@ -718,6 +828,9 @@ mod tests {
             (("password", "courte"), 422, "password"),
             (("preset", "x"), 422, "preset"),
             (("confirm", "-"), 422, "confirm"),
+            (("locale", "xx_YY.UTF-8"), 422, "locale"),
+            (("keymap", "clavier"), 422, "keymap"),
+            (("zone", "Europe/Paris\nreboot"), 422, "zone"),
         ] {
             let (found, page) = install("", &[change]);
             assert_eq!(found.as_u16(), status, "{change:?}");
