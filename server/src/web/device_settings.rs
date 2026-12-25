@@ -8,16 +8,17 @@ use super::{
     setup::redirect,
     ErrorBox, Reply,
 };
-use crate::connect;
+use crate::{connect, pxe::array_values};
 use hyper::{Method, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
+use serde_json::Value;
 use std::{fmt::Write, path::Path};
 
 pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft) -> Result<(), ErrorBox> {
-    let (notes, boot, local, status): (Option<String>, String, String, String) = db.query_row(
-        "SELECT notes,boot_mode,local_boot_source,status FROM machines WHERE id=?1",
+    let (notes, boot, local, status, inventory): (Option<String>, String, String, String, Option<String>) = db.query_row(
+        "SELECT notes,boot_mode,local_boot_source,status,inventory_json FROM machines WHERE id=?1",
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     )?;
     write!(output, "<h2>Notes</h2><form method=\"post\" action=\"/admin/inventaire/{id}\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"><label>Notes <textarea name=\"notes\"{}>", draft.attributes("notes", ""))?;
     escape(output, draft.value("notes", notes.as_deref().unwrap_or_default()));
@@ -38,6 +39,11 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft)
         option(output, "pxe", "Activé après installation PXE", local_choice)?;
     }
     output.push_str("</select></label>");
+    if let Some(hint) = inventory.as_deref().and_then(boot_hint) {
+        output.push_str("<small>");
+        escape(output, &hint);
+        output.push_str("</small>");
+    }
     draft.problem(output, "local_boot_source");
     output.push_str("<button>Enregistrer le démarrage</button></form>");
     let open = if draft.attributes("status", "").is_empty() { "" } else { " open" };
@@ -50,6 +56,32 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft)
     draft.problem(output, "status");
     output.push_str("<button>Corriger le suivi</button></form></details>");
     Ok(())
+}
+
+// Ce que l’inventaire a aperçu sur les disques : une aide à la décision, jamais une activation.
+fn boot_hint(inventory: &str) -> Option<String> {
+    let inventory: Value = serde_json::from_str(inventory).ok()?;
+    let probe = &inventory["boot_probe"];
+    let found: Vec<_> = array_values(&probe["candidates"])
+        .filter_map(|candidate| {
+            let kind = match candidate["kind"].as_str()? {
+                "linux-os" => "système Linux",
+                "windows-os" => "Windows",
+                "efi-loader" => "chargeur EFI",
+                "grub-config" => "configuration GRUB",
+                other => other,
+            };
+            Some(format!("{} ({kind})", candidate["device"].as_str()?))
+        })
+        .take(8)
+        .collect();
+    Some(if !found.is_empty() {
+        format!("Repéré au dernier inventaire : {}.", found.join(", "))
+    } else if probe["available"] == true {
+        "Rien repéré au dernier inventaire ; cela ne garantit pas qu’aucun système n’est installé.".into()
+    } else {
+        "Les partitions n’ont pas été examinées au dernier inventaire.".into()
+    })
 }
 
 fn option(output: &mut String, value: &str, label: &str, current: &str) -> std::fmt::Result {
@@ -362,6 +394,22 @@ mod tests {
     fn select<'a>(page: &'a str, name: &str) -> &'a str {
         let start = page.find(&format!(r#"<select name="{name}""#)).expect("select");
         page[start..].split("</select>").next().unwrap()
+    }
+
+    #[test]
+    fn the_local_boot_choice_shows_what_the_inventory_saw() {
+        for (probe, expected) in [
+            (
+                r#"{"available":true,"candidates":[{"device":"/dev/sda2","kind":"linux-os"}]}"#,
+                "Repéré au dernier inventaire : /dev/sda2 (système Linux).",
+            ),
+            (r#"{"available":true,"candidates":[]}"#, "Rien repéré au dernier inventaire"),
+            (r#"{"available":false}"#, "Les partitions n’ont pas été examinées"),
+        ] {
+            let found = boot_hint(&format!(r#"{{"boot_probe":{probe}}}"#)).unwrap();
+
+            assert!(found.starts_with(expected), "{found}");
+        }
     }
 
     #[test]

@@ -11,8 +11,13 @@ pub(super) mod diagnostics;
 pub(super) mod command_status;
 pub(super) mod disk_history;
 mod inventory;
+mod manual;
+mod model;
+mod overrides;
 pub(super) mod readiness;
+mod recipe;
 mod refusal;
+mod saved;
 #[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]
@@ -41,6 +46,8 @@ use super::{
     ErrorBox, Reply,
 };
 use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
+use overrides::Overrides;
+use saved::Saved;
 pub(super) use refusal::{Draft, Refusal, DISK_CHANGED};
 use hyper::StatusCode;
 use rusqlite::{
@@ -124,6 +131,8 @@ enum Section {
     Command(Operation),
     Ansible(device_ansible::Action),
     Advanced(advanced::Route),
+    Partition,
+    Model,
     Diagnostics(diagnostics::Route),
     Wipe,
 }
@@ -139,11 +148,14 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
         "install" => Section::Install,
         "dhcp-reservation/remove" => Section::RemoveReservation,
         "install/advanced" => Section::Advanced(advanced::Route::Form),
+        "install/partition" => Section::Partition,
+        "install/model" => Section::Model,
         "install-preview" => Section::Advanced(advanced::Route::Review),
         "disktest" => Section::Diagnostics(diagnostics::Route::Start),
         "wipe" | "wipe-disks" => Section::Wipe,
         "disktest-cancel" => Section::Diagnostics(diagnostics::Route::Cancel),
         "disktest-post-action" => Section::Diagnostics(diagnostics::Route::After),
+        "disktest-repair" => Section::Diagnostics(diagnostics::Route::Repair),
         "status" => Section::Status,
         "hardware-context.json" => Section::HardwareContext,
         "rediscover" => Section::Command(Operation::Rediscover),
@@ -176,7 +188,12 @@ impl DeviceRoute {
             Section::Detail | Section::Live | Section::Status | Section::HardwareContext => {
                 DevicesRead
             }
-            Section::DeployChoice | Section::Install | Section::RemoveReservation | Section::Advanced(_) => Deploy,
+            Section::DeployChoice
+            | Section::Install
+            | Section::RemoveReservation
+            | Section::Partition
+            | Section::Advanced(_) => Deploy,
+            Section::Model => PresetsEdit,
             Section::Command(Operation::Rescue | Operation::ExitRescue) => Admin,
             Section::Command(_) => Power,
             Section::Ansible(_) => Ansible,
@@ -186,6 +203,7 @@ impl DeviceRoute {
             {
                 Wipe
             }
+            Section::Diagnostics(diagnostics::Route::Repair) => Wipe,
             Section::Diagnostics(_) => Disks,
         }
     }
@@ -197,10 +215,11 @@ impl DeviceRoute {
     pub(super) fn form_limit(&self, method: &hyper::Method) -> Option<usize> {
         match (&self.section, method) {
             (Section::Diagnostics(diagnostics::Route::Start), &hyper::Method::POST) => Some(24 * 1024),
+            // SSH keys, key addresses and playbook variables, once URL encoded.
             (
-                Section::Install | Section::Advanced(_),
+                Section::Install | Section::Advanced(_) | Section::Model,
                 &hyper::Method::POST,
-            ) => Some(28 * 1024),
+            ) => Some(96 * 1024),
             (
                 Section::Status
                 | Section::Command(_)
@@ -242,8 +261,12 @@ impl DeviceRoute {
                 }
                 Section::Advanced(route) => advanced::submit(route, path, self.id, form, username, can_ansible),
                 Section::Command(operation) => operation.run(path, self.id, form),
+                Section::Model => model::save(path, self.id, form),
                 Section::Ansible(action) => action.run(path, self.id, form),
-                Section::Live | Section::DeployChoice | Section::HardwareContext => Ok(plain(
+                Section::Live
+                | Section::DeployChoice
+                | Section::Partition
+                | Section::HardwareContext => Ok(plain(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Méthode non autorisée\n",
                 )),
@@ -286,6 +309,8 @@ impl DeviceRoute {
             Section::Wipe => wipe::form(&device, self.id),
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
             Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible, &Draft::default()),
+            Section::Partition => manual::form(db, self.id, &device, can_ansible, &Draft::default()),
+            Section::Model => model::form(db, self.id, &device, &Draft::default()),
             Section::Detail => detail(db, self.id, &device, account, &Draft::default()),
             Section::Live => {
                 let (summary, history) = inventory::live(db, self.id, &device, account)?;
@@ -341,7 +366,7 @@ impl Device {
         }
     }
 
-    fn disks(&self) -> impl Iterator<Item = (String, String, Value)> {
+    pub(super) fn disks(&self) -> impl Iterator<Item = (String, String, Value)> {
         // Normalize identities again when reading older saved inventories.
         disk_identity::normalize_inventory(&self.inventory["disks"])
             .into_iter()
@@ -358,11 +383,23 @@ impl Device {
             })
     }
 
-    // Seuls disques que les pages d’effacement et de test proposent.
-    pub(super) fn serial_disks(&self) -> impl Iterator<Item = (String, String)> {
+    // Un modèle peut exiger un numéro de série : les autres identités n’y répondent pas.
+    fn serial_disks(&self) -> impl Iterator<Item = (String, String)> {
         self.disks()
             .filter(|(_, _, identity)| identity["kind"] == "serial")
             .map(|(path, serial, _)| (path, serial))
+    }
+
+    // Ce que lit l’utilisateur à la place de l’identité : la taille d’un disque seul n’en dit rien.
+    fn identity_label<'a>(&self, value: &'a str) -> &'a str {
+        let alone = self.disks().any(|(_, found, proof)| {
+            found == value && proof["kind"] == disk_identity::SOLE_DISK
+        });
+        if alone {
+            "sans identifiant, seul disque de la machine"
+        } else {
+            value
+        }
     }
 
     // Display label only: the option value stays `path:serial`, which the POST handler matches.
@@ -387,14 +424,14 @@ impl Device {
                 parts.push(model.to_owned());
             }
         }
-        parts.push(serial.to_owned());
+        parts.push(self.identity_label(serial).to_owned());
         parts.join(" · ")
     }
 
-    fn serial_target(&self, selected: &str) -> Option<(&str, Value)> {
-        let mut candidates = self.disks().filter(|(path, value, proof)| {
-            selected == format!("{path}:{value}") && proof["kind"] == "serial"
-        });
+    fn target(&self, selected: &str) -> Option<(&str, Value)> {
+        let mut candidates = self
+            .disks()
+            .filter(|(path, value, _)| selected == format!("{path}:{value}"));
         let (disk, _, proof) = candidates.next()?;
         if candidates.next().is_some() {
             return None;
@@ -421,7 +458,15 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
     if account.allows(Permission::ActivityRead) {
         write!(output, r#"<a class="button button--quiet" href="/activity?appareil={id}">Activité</a>"#)?;
     }
-    output.push_str(r##"<a class="button button--quiet" href="/admin/inventaire">Retour à l’inventaire</a></nav><nav class="device-sections" aria-label="Sur cette fiche"><a href="#suivi">Suivi</a><a href="#materiel">Matériel</a>"##);
+    if account.allows(Permission::PresetsEdit) && model::reusable(&inventory::planned(db, id)?) {
+        write!(output, r#"<a class="button button--quiet" href="/admin/inventaire/{id}/install/model">Enregistrer comme modèle</a>"#)?;
+    }
+    let access = inventory::access(db, id)?;
+    output.push_str(r##"<a class="button button--quiet" href="/admin/inventaire">Retour à l’inventaire</a></nav><nav class="device-sections" aria-label="Sur cette fiche"><a href="#suivi">Suivi</a>"##);
+    if !access.is_empty() {
+        output.push_str(r##"<a href="#acces">Accès</a>"##);
+    }
+    output.push_str(r##"<a href="#materiel">Matériel</a>"##);
     if !device.inventory.is_null() {
         output.push_str(r##"<a href="#stockage">Stockage</a>"##);
     }
@@ -432,6 +477,7 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
     output.push_str(r#"</nav><div class="panel-stack device-detail">"#);
     let (summary, history) = inventory::live(db, id, device, account)?;
     output.push_str(&summary);
+    output.push_str(&access);
     inventory::render(&mut output, device, account.admin)?;
     let reservation: Option<(String, String)> = db.query_row(
         "SELECT address,subnet FROM dhcp_reservations WHERE machine_id=?1", [id],
@@ -446,7 +492,8 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
         }
         output.push_str("</section>");
     }
-    disk_history::render(db, &mut output, device, account.allows(Permission::Logs))?;
+    let repair = account.allows(Permission::Wipe).then_some(id);
+    disk_history::render(db, &mut output, device, account.allows(Permission::Logs), repair)?;
     let title = if device.hostname.is_empty() {
         &device.mac
     } else {
@@ -591,6 +638,15 @@ fn install_form_with(
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(readiness::refused(id, &[readiness::architecture(id)])?);
     };
+    let saved = Saved::get(db, id)?.filter(Saved::guided);
+    let prefilled;
+    let draft = match &saved {
+        Some(saved) if draft.first_opening() => {
+            prefilled = saved.prefill(db, device, arch)?;
+            &prefilled
+        }
+        _ => draft,
+    };
     let mut blockers = install_blockers(db, id, device)?;
     let mut images = String::new();
     image_options(db, &mut images, arch)?;
@@ -598,8 +654,8 @@ fn install_form_with(
     if images.is_empty() {
         blockers.push(readiness::debian_image(arch));
     }
-    let mut models = String::new();
-    debian_model_options(db, &mut models, GUIDED)?;
+    let mut models = saved.as_ref().map(Saved::option).unwrap_or_default();
+    debian_model_options(db, &mut models, GUIDED, |_, _| Ok(()))?;
     draft.select(&mut models, "preset");
     if models.is_empty() {
         blockers.push(readiness::debian_model(true));
@@ -619,9 +675,11 @@ fn install_form_with(
     escape(&mut output, draft.value("hostname", &device.hostname));
     output.push_str(r#"">"#);
     draft.problem(&mut output, "hostname");
+    output.push_str(r#"<small id="install-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small></div>"#);
+    overrides::domain_field(&mut output, draft, device.domain.as_deref().unwrap_or_default())?;
     write!(
         output,
-        r#"<small id="install-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small></div>
+        r#"
 <div class="field"><label for="install-disk">Disque cible</label><select id="install-disk" name="disk" data-erase-disk{} required><option value="">Sélectionner</option>"#,
         draft.attributes("disk", "install-disk-help")
     )?;
@@ -637,7 +695,7 @@ fn install_form_with(
     draft.problem(&mut output, "disk");
     write!(
         output,
-        r#"<small id="install-disk-help">Le disque est reconnu par son numéro de série ou son identifiant matériel, relevé pendant l’inventaire.</small></div>
+        r#"<small id="install-disk-help">Le disque est reconnu par son numéro de série ou son WWID, relevé pendant l’inventaire. Sans l’un ni l’autre, il doit être le seul de la machine.</small></div>
 <div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image{} required><option value="">Sélectionner</option>{images}</select>"#,
         draft.attributes("image", "")
     )?;
@@ -649,11 +707,18 @@ fn install_form_with(
         draft.attributes("preset", "")
     )?;
     draft.problem(&mut output, "preset");
+    if saved.is_some() {
+        output.push_str(saved::HELP);
+    }
     output.push_str(r#"<small><a href="/presets">Gérer les modèles</a></small></div>"#);
     image_recovery(&mut output, "debian")?;
-    if models.contains(r#" data-root="yes""#) {
-        root_password_fields(&mut output, draft)?;
-    }
+    // The override of this installation may open root for a model that keeps it closed.
+    let root = match draft.value("root_login_mode", "") {
+        "enabled" => true,
+        "disabled" => false,
+        _ => models.contains(r#" data-root="yes""#),
+    };
+    root_password_fields(&mut output, draft, root)?;
     let reservations = dhcp_server::configured(db)?.is_some();
     let mut modes = String::from(r#"<option value="">Utiliser le modèle</option><option value="dhcp">DHCP automatique</option><option value="static">IPv4 fixe dans Debian</option>"#);
     if reservations {
@@ -700,6 +765,7 @@ fn install_form_with(
         output.push_str("</p>");
     }
     output.push_str("</details>");
+    overrides::fields(&mut output, draft, true, false)?;
     if can_ansible {
         preset_ansible::deployment(db, &mut output, |field| draft.value(field, ""))?;
     }
@@ -715,7 +781,7 @@ fn install_form_with(
     write!(
         output,
         r#"<div class="form-actions"><button class="button--danger"{}>Programmer l’installation</button><a class="button button--quiet" href="/admin/inventaire/{id}">Annuler</a></div></form>
-<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a></p>"#,
+<p><a href="/admin/inventaire/{id}/install/advanced">Ouvrir le configurateur Debian avancé</a> · <a href="/admin/inventaire/{id}/install/partition">Partitionner à la main</a></p>"#,
         readiness::disabled(&blockers)
     )?;
     let mut reply = page(
@@ -737,8 +803,9 @@ fn start_now_choice(html: &mut String, draft: &Draft, label: &str) {
 }
 
 // Neither field ever carries a value: a refused password is typed again.
-fn root_password_fields(html: &mut String, draft: &Draft) -> std::fmt::Result {
-    html.push_str(r#"<fieldset class="form-stack" data-root-password><legend>Compte root</legend>"#);
+fn root_password_fields(html: &mut String, draft: &Draft, open: bool) -> std::fmt::Result {
+    let closed = if open { "" } else { " hidden disabled" };
+    write!(html, r#"<fieldset class="form-stack" data-root-password{closed}><legend>Compte root</legend>"#)?;
     for (name, label, help) in [
         ("root_password", "Mot de passe root", "root-password-help"),
         ("root_password_confirm", "Confirmer le mot de passe root", ""),
@@ -750,12 +817,28 @@ fn root_password_fields(html: &mut String, draft: &Draft) -> std::fmt::Result {
         )?;
         draft.problem(html, name);
         if !help.is_empty() {
-            write!(html, r#"<small id="{help}">Demandé quand le modèle autorise root : 12 à 128 caractères. Il ne sera plus affiché.</small>"#)?;
+            write!(html, r#"<small id="{help}">Demandé quand l’installation autorise root : 12 à 128 caractères. Il ne sera plus affiché.</small>"#)?;
         }
         html.push_str("</div>");
     }
     html.push_str("</fieldset>");
     Ok(())
+}
+
+// A password typed for this installation: 12 to 128 characters, confirmed, hashed.
+fn typed_password_hash(
+    password: &str,
+    confirmation: &str,
+    [field, confirm_field]: [&'static str; 2],
+    rule: &'static str,
+) -> Result<Result<String, Refusal>, ErrorBox> {
+    if !(12..=128).contains(&password.len()) || password.chars().any(char::is_control) {
+        return Ok(Err(Refusal::invalid(field, rule)));
+    }
+    if password != confirmation {
+        return Ok(Err(Refusal::invalid(confirm_field, "Les deux mots de passe sont différents.")));
+    }
+    Ok(Ok(preseed::hash_installation_password(password)?))
 }
 
 // Root opens only with the password typed for this installation, never with one the device already had.
@@ -767,13 +850,13 @@ fn root_password_hash(
     if snapshot["root_login_mode"] == "disabled" {
         return Ok(Ok(None));
     }
-    if !(12..=128).contains(&password.len()) || password.chars().any(char::is_control) {
-        return Ok(Err(Refusal::invalid("root_password", "Ce modèle autorise root : saisissez un mot de passe root de 12 à 128 caractères.")));
-    }
-    if password != confirmation {
-        return Ok(Err(Refusal::invalid("root_password_confirm", "Les deux mots de passe sont différents.")));
-    }
-    Ok(Ok(Some(preseed::hash_installation_password(password)?)))
+    Ok(typed_password_hash(
+        password,
+        confirmation,
+        ["root_password", "root_password_confirm"],
+        "Cette installation autorise root : saisissez un mot de passe root de 12 à 128 caractères.",
+    )?
+    .map(Some))
 }
 
 // Installing always replaces the partition table, so the consent states the loss, not the method.
@@ -820,6 +903,8 @@ struct Selection {
     root_password_confirm: String,
     #[serde(flatten)]
     ansible: preset_ansible::Override,
+    #[serde(skip)]
+    overrides: Overrides,
 }
 
 impl Selection {
@@ -897,9 +982,17 @@ fn static_pxe_address(
 
 fn selection(form: &[u8]) -> Option<Selection> {
     let mut fields = serde_json::Map::new();
+    let mut overrides = Overrides::default();
     for (key, value) in form_urlencoded::parse(form) {
+        if Overrides::accepts(&key) {
+            if !overrides.insert(key.into_owned(), value.into_owned()) {
+                return None;
+            }
+            continue;
+        }
         let value = match key.as_ref() {
-            "image" | "preset" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "preset" => json!(value.parse::<i64>().ok().filter(|id| *id >= saved::CHOICE)?),
             "hostname" | "disk" | "confirm" | "replace_image" | "after_diagnostic" | "start_now" | "network_mode" | "static_ip" | "reserved_ip"
             | "static_cidr" | "static_dns" | "static_gateway" | "root_password" | "root_password_confirm" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
@@ -909,7 +1002,9 @@ fn selection(form: &[u8]) -> Option<Selection> {
             return None;
         }
     }
-    serde_json::from_value(Value::Object(fields)).ok()
+    let mut selection: Selection = serde_json::from_value(Value::Object(fields)).ok()?;
+    selection.overrides = overrides;
+    Some(selection)
 }
 
 fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool) -> Result<Reply, ErrorBox> {
@@ -940,8 +1035,12 @@ fn unreadable(form: &[u8]) -> Refusal {
         ("confirm", CONSENT),
     ] {
         let value = draft.get(field).map(|value| value.trim()).unwrap_or_default();
-        let number = matches!(field, "image" | "preset");
-        if value.is_empty() || number && !value.parse::<i64>().is_ok_and(|id| id > 0) {
+        let lowest = match field {
+            "image" => Some(1),
+            "preset" => Some(saved::CHOICE),
+            _ => None,
+        };
+        if value.is_empty() || lowest.is_some_and(|lowest| !value.parse::<i64>().is_ok_and(|id| id >= lowest)) {
             return Refusal::invalid(field, message);
         }
     }
@@ -999,12 +1098,41 @@ fn plan_installation(
     let Some((series, version)) = image_version(tx, selection.image, arch)? else {
         return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
     };
-    if !debian_model_matches(tx, selection.preset, GUIDED, &series, &version, arch, selection.replace_image == "yes")? {
+    let replace = selection.replace_image == "yes";
+    let saved = if selection.preset == saved::CHOICE {
+        let Some(saved) = Saved::get(tx, id)?.filter(Saved::guided) else {
+            return Ok(Err(Refusal::conflict("preset", "La dernière configuration de cet appareil ne peut plus être reprise ici. Choisissez un modèle.")));
+        };
+        Some(saved)
+    } else {
+        None
+    };
+    let matches = match &saved {
+        Some(saved) => image_matches(tx, (saved.series(), ""), (&series, &version), arch, replace)?,
+        None => debian_model_matches(tx, selection.preset, GUIDED, &series, &version, arch, replace)?,
+    };
+    if !matches {
         return Ok(Err(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible.")));
     }
-    let Some(mut snapshot) = crate::migrations::snapshot_for_preset(tx, selection.preset)? else {
+    let preset = saved.as_ref().map_or(selection.preset, |saved| saved.preset);
+    let snapshot = match &saved {
+        Some(saved) => Some(saved.config.clone()),
+        None => crate::migrations::snapshot_for_preset(tx, preset)?,
+    };
+    let Some(mut snapshot) = snapshot else {
         return Ok(Err(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle.")));
     };
+    // Overrides come first: the account and root rules below judge their result.
+    if let Err(refusal) = selection.overrides.apply(&mut snapshot, device.domain.as_deref()) {
+        return Ok(Err(refusal));
+    }
+    if let Err(refusal) = selection.overrides.set_password(&mut snapshot)? {
+        return Ok(Err(refusal));
+    }
+    let blank = |key: &str| snapshot[key].as_str().unwrap_or_default().trim().is_empty();
+    if blank("admin_user_pwhash") && blank("admin_user_pubkeys") {
+        return Ok(Err(Refusal::invalid("admin_user_password", "Ce modèle n’a ni mot de passe ni clé SSH : saisissez le mot de passe du compte.")));
+    }
     if !valid_install_account(&snapshot) {
         return Ok(Err(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre.")));
     }
@@ -1057,23 +1185,24 @@ fn plan_installation(
     } else {
         None
     };
-    let advanced: Option<String> = tx.query_row(
-        "SELECT advanced_config_json FROM presets WHERE id=?1", [selection.preset], |row| row.get(0),
-    )?;
-    if let Some(raw) = advanced.filter(|raw| !matches!(raw.as_str(), "" | "{}" | "[]")) {
-        snapshot["advanced_config_json"] = json!(raw);
+    // A saved configuration keeps its own copy of the model's sections.
+    if saved.is_none() {
+        let advanced: Option<String> = tx.query_row(
+            "SELECT advanced_config_json FROM presets WHERE id=?1", [preset], |row| row.get(0),
+        )?;
+        if let Some(raw) = advanced.filter(|raw| !matches!(raw.as_str(), "" | "{}" | "[]")) {
+            snapshot["advanced_config_json"] = json!(raw);
+        }
     }
     snapshot["codename"] = json!(series);
     snapshot["version_full"] = json!(version);
     snapshot["hostname"] = json!(hostname);
-    if let Some(domain) = device.domain.as_ref() {
-        snapshot["domain"] = json!(domain);
-    }
     snapshot["system_disk_path"] = json!(disk);
     snapshot["system_disk_identity"] = proof;
     if !selection.network_mode.is_empty() {
         // A single-interface override takes precedence over the saved plan.
         snapshot["network"] = Value::Null;
+        snapshot.as_object_mut().expect("installation object").remove("dhcp_reserved_ip");
         snapshot.as_object_mut().expect("installation object")
             .extend(network.as_object().expect("network object").clone());
     } else if snapshot["network_mode"] == "static" && !advanced::bind_network(tx, device, &mut snapshot["network"])? {
@@ -1105,16 +1234,28 @@ fn plan_installation(
     } else if selection.network_mode == "dhcp" || snapshot["network_mode"] == "static" {
         tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
     }
-    record_plan(
+    let action = record_plan(
         tx,
         id,
         username,
-        Some(selection.preset),
+        Some(preset),
         snapshot,
         diagnostic,
         selection.start_now == "yes",
-    )
-    .map(Ok)
+    )?;
+    save_domain(tx, id, &selection.overrides)?;
+    Ok(Ok(action))
+}
+
+// After the plan, which keeps the previous domain for a cancellation.
+fn save_domain(tx: &Transaction<'_>, id: i64, overrides: &Overrides) -> rusqlite::Result<()> {
+    if let Some(domain) = overrides.domain() {
+        tx.execute(
+            "UPDATE machines SET domain=NULLIF(?2,'') WHERE id=?1",
+            params![id, domain],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn reservation_refusal(
@@ -1187,7 +1328,13 @@ fn image_options(db: &Connection, html: &mut String, arch: &str) -> Result<(), E
     Ok(())
 }
 
-fn debian_model_options(db: &Connection, html: &mut String, models: &str) -> Result<(), ErrorBox> {
+// `extra` ajoute des attributs à l’option d’un modèle.
+fn debian_model_options(
+    db: &Connection,
+    html: &mut String,
+    models: &str,
+    mut extra: impl FnMut(i64, &mut String) -> Result<(), ErrorBox>,
+) -> Result<(), ErrorBox> {
     let mut query = db.prepare(&format!(
         "SELECT id,name,COALESCE(version_full,''),COALESCE(codename,''),COALESCE(hostname_pattern,''),
                 COALESCE(root_login_mode,'enabled')<>'disabled'
@@ -1207,6 +1354,7 @@ fn debian_model_options(db: &Connection, html: &mut String, models: &str) -> Res
         if row.get::<_, bool>(5)? {
             html.push_str(r#"" data-root="yes"#);
         }
+        extra(row.get(0)?, html)?;
         html.push_str(r#"">"#);
         escape(html, &row.get::<_, String>(1)?);
         html.push_str("</option>");
@@ -1223,6 +1371,17 @@ fn debian_model_matches(
         [id], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()?;
     let Some((pinned_series, pinned_version)) = pins else { return Ok(false) };
+    image_matches(db, (&pinned_series, &pinned_version), (series, version), arch, replace)
+}
+
+// An image of the wanted series and version, or a replacement asked for when none is ready.
+fn image_matches(
+    db: &Connection,
+    (pinned_series, pinned_version): (&str, &str),
+    (series, version): (&str, &str),
+    arch: &str,
+    replace: bool,
+) -> Result<bool, ErrorBox> {
     if (pinned_series.is_empty() || pinned_series == series)
         && (pinned_version.is_empty() || pinned_version == version)
     {
@@ -1313,6 +1472,8 @@ fn active_disk_diagnostic(
     serial: &str,
     proof: &Value,
 ) -> rusqlite::Result<Option<(i64, i64)>> {
+    // Sans numéro de série, aucun relevé SMART n’est rattaché au disque : l’installation en attente
+    // serait annulée à la fin du test, faute de qualification.
     if proof["kind"] != "serial" {
         return Ok(None);
     }
@@ -1324,7 +1485,7 @@ fn active_disk_diagnostic(
         job["disk"]
             .as_str()
             .is_some_and(|disk| disk == path || path.strip_prefix("/dev/") == Some(disk))
-            && pxe::disk_test::job_serial(job).as_deref() == Some(serial)
+            && pxe::disk_test::job_identity(job).as_deref() == Some(serial)
     });
     Ok(matches_disk.then_some((test, action)))
 }
@@ -1375,7 +1536,8 @@ fn record_plan(
     };
     tx.execute("UPDATE machines SET status=?1,hostname=?2,install_config_json=?3,preset_id=?4,next_action=NULL WHERE id=?5",
                params![state, hostname, snapshot.to_string(), preset, id])?;
-    if preset.is_some() {
+    // Un plan Debian partitionné à la main n’a pas forcément de modèle, mais toujours un premier démarrage.
+    if preset.is_some() || snapshot["linux_deployment"].is_null() {
         tx.execute(
             "INSERT INTO init_jobs(job_type,status) VALUES(?,'pending'),('bootstrap:render_templates','pending')",
             [format!("action:render_postboot:{action}")],
@@ -1420,7 +1582,7 @@ fn record_reinstall(
     tx: &Transaction<'_>,
     id: i64,
     username: &str,
-    preset: i64,
+    preset: Option<i64>,
     mut snapshot: Value,
     current_status: &str,
     wipe: &[Value],
@@ -1471,6 +1633,26 @@ mod tests {
             rescue: false,
             inventory,
         }
+    }
+
+    #[test]
+    fn the_planned_access_names_the_account_and_no_secret() {
+        let db = crate::web::testing::database();
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,install_config_json) VALUES(7,'02:00:00:00:00:07',
+                 '{"admin_user_login":"technique","admin_user_pwhash":"$6$secret","root_login_mode":"disabled",
+                   "admin_user_pubkeys":"ssh-ed25519 AAAA demo"}');
+               INSERT INTO machines(id,mac) VALUES(8,'02:00:00:00:00:08');"#,
+        )
+        .unwrap();
+
+        let section = inventory::access(&db, 7).unwrap();
+
+        for shown in ["technique", "Désactivée", "Clés SSH publiques (1)", "ssh-ed25519 AAAA demo"] {
+            assert!(section.contains(shown), "{shown}");
+        }
+        assert!(!section.contains("$6$"));
+        assert!(inventory::access(&db, 8).unwrap().is_empty());
     }
 
     #[test]
