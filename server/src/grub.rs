@@ -311,11 +311,13 @@ pub fn serve(
         "wipe" => body.push_str(&render(WIPE, menu, machine.as_ref())),
         "local" => {
             let local = render(LOCAL, menu, machine.as_ref());
-            if arch == "arm64" {
-                body.push_str(&local.replace("shimx64.efi", "grubaa64.efi"));
-            } else {
-                body.push_str(&local);
-            }
+            let loader = match (config["distro"].as_str().and_then(rpm_efi_folder), arch) {
+                (Some(folder), "arm64") => format!("/EFI/{folder}/shimaa64.efi"),
+                (Some(folder), _) => format!("/EFI/{folder}/shimx64.efi"),
+                (None, "arm64") => "/EFI/debian/grubaa64.efi".into(),
+                (None, _) => "/EFI/debian/shimx64.efi".into(),
+            };
+            body.push_str(&local.replace("/EFI/debian/shimx64.efi", &loader));
         }
         _ => body.push_str(&render(DISCOVERY, menu, machine.as_ref())),
     }
@@ -325,6 +327,17 @@ pub fn serve(
     ));
     tx.commit()?;
     Ok(reply(200, body))
+}
+
+fn rpm_efi_folder(distro: &str) -> Option<&'static str> {
+    match distro {
+        "almalinux" => Some("almalinux"),
+        "centos" => Some("centos"),
+        "fedora" => Some("fedora"),
+        "rhel" => Some("redhat"),
+        "rocky" => Some("rocky"),
+        _ => None,
+    }
 }
 
 fn architecture(raw: &str) -> Option<&'static str> {
@@ -589,5 +602,36 @@ mod tests {
             })
             .unwrap();
         assert_eq!(menu, "discovery");
+    }
+
+    #[test]
+    fn the_local_menu_starts_the_loader_of_the_installed_system() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO settings(key,value) VALUES
+             ('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1');
+             INSERT INTO machines(mac,status,local_boot_source) VALUES('02:00:00:00:00:44','installed','pxe');",
+        )
+        .unwrap();
+        for (distro, arch, loader) in [
+            ("almalinux", "amd64", "/EFI/almalinux/shimx64.efi"),
+            ("rocky", "arm64", "/EFI/rocky/shimaa64.efi"),
+            ("debian", "amd64", "/EFI/debian/shimx64.efi"),
+            ("debian", "arm64", "/EFI/debian/grubaa64.efi"),
+        ] {
+            db.execute(
+                "UPDATE machines SET boot_arch=?1,install_config_json=json_object('distro',?2)",
+                [arch, distro],
+            )
+            .unwrap();
+            let client = Ipv4Addr::new(192, 0, 2, 23);
+            let response =
+                serve(&mut db, Some(client.into()), "02:00:00:00:00:44", arch, None).unwrap();
+            let body = String::from_utf8(response.into_reader().into_inner()).unwrap();
+            assert!(body.contains(&format!("if chainloader {loader}; then")), "{body}");
+            assert_eq!(body.matches("/EFI/").count(), body.matches(loader).count(), "{body}");
+        }
     }
 }
