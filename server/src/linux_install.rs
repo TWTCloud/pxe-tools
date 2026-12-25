@@ -127,6 +127,12 @@ impl Plan {
                 } else {
                     ""
                 };
+                // Fedora Server ne publie plus d’environnement minimal ; celui-ci n’installe que « core ».
+                let environment = match &self.source {
+                    Source::Rpm { distro, .. } if distro == "fedora" => "custom-environment",
+                    _ => "minimal-environment",
+                };
+                let signals = kickstart_signals(&authority, &machine_mac, token);
                 let repo = match &self.source {
                     Source::Rhel9(repo) if repo.starts_with(crate::media::RHEL_PREFIX) => {
                         format!("http://{authority}{repo}")
@@ -146,10 +152,20 @@ impl Plan {
                      user --name={} --groups=wheel --iscrypted --password={}\n\
                      cmdline\nreboot\nignoredisk --only-use={disk}\n\
                      clearpart --all --initlabel --drives={disk}\nautopart --type=lvm --nohome\n\
-                     %pre --erroronfail --log=/tmp/pxe-tools-guard.log\n{guard}\n%end\n\
-                     %packages\n@^minimal-environment\ncurl\n%end\n\
-                     %post --erroronfail\nset -eu\n{save}\nrestorecon {target}\n{end}\n%end\n",
-                    self.hostname, repo, self.login, self.password_hash
+                     %pre --erroronfail --log=/tmp/pxe-tools-guard.log\n\
+                     {signals}\nstep=partitioning_started\n{guard}\n\
+                     phase disk-guard success\ncheckpoint info ''\n%end\n\
+                     %onerror\n{signals}\nstep=partitioning_started\n{}\nfailed\n%end\n\
+                     %packages\n@^{environment}\ncurl\n%end\n\
+                     %post --erroronfail\n{signals}\nstep=late_command_started\n{}\nset -eu\n\
+                     phase late-command running\ncheckpoint info ''\n\
+                     {save}\nrestorecon {target}\n{end}\n%end\n",
+                    self.hostname,
+                    repo,
+                    self.login,
+                    self.password_hash,
+                    reason("Erreur de l’installateur, détaillée à l’écran de l’appareil"),
+                    reason("La configuration finale n’a pas abouti"),
                 ))
             }
         }
@@ -163,15 +179,55 @@ impl Plan {
         };
         format!(
             "set -eu\nexport LC_ALL=C\n\
-             test -d /sys/firmware/efi\ntest \"$(uname -m)\" = {arch}\n\
+             {}\ntest -d /sys/firmware/efi\n\
+             {}\ntest \"$(uname -m)\" = {arch}\n\
              udevadm settle\n\
-             grep -Fiqx -- '{boot_mac}' /sys/class/net/*/address\n\
-             disks=$(lsblk -dnpo NAME,TYPE,SERIAL)\n\
+             {}\ngrep -Fiqx -- '{boot_mac}' /sys/class/net/*/address\n\
+             {}\ndisks=$(lsblk -dnpo NAME,TYPE,SERIAL)\n\
              actual=$(printf '%s\\n' \"$disks\" | awk -v serial='{}' '$2 == \"disk\" && toupper($3) == toupper(serial) && NF == 3 {{ print $1 }}')\n\
              test \"$actual\" = '{}'\ntest -b '{}'\n",
-            self.serial, self.disk, self.disk
+            reason("L’appareil n’a pas démarré en UEFI"),
+            reason("L’architecture ne correspond pas à l’inventaire"),
+            reason("La carte réseau de démarrage est absente"),
+            reason("Le nom ou le numéro de série du disque cible ne correspond pas à l’inventaire"),
+            self.serial,
+            self.disk,
+            self.disk
         )
     }
+}
+
+/// Chaîne JSON sans caractère accentué : dracut relit le Kickstart avant toute locale UTF-8.
+fn reason(text: &str) -> String {
+    let escaped: String = text
+        .chars()
+        .map(|character| {
+            if character.is_ascii() {
+                character.to_string()
+            } else {
+                format!("\\u{:04x}", character as u32)
+            }
+        })
+        .collect();
+    format!("reason='{escaped}'")
+}
+
+/// Anaconda n’exécute pas `%onerror` quand `%pre` ou `%post` échoue : chaque script signale
+/// donc lui-même son échec.
+fn kickstart_signals(authority: &str, mac: &str, token: &str) -> String {
+    format!(
+        r#"send() {{ curl -fsS --connect-timeout 5 --max-time 15 -o /dev/null "$@" || true; }}
+phase() {{ send "http://{authority}/api/task-phase?task=install&mac={mac}&phase=$1&status=$2"; }}
+checkpoint() {{
+    send -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json' --data-raw "$2" \
+        "http://{authority}/api/internal/checkpoint?mac={mac}&code=$step&level=$1"
+}}
+failed() {{
+    checkpoint error "{{\"raison\":\"$reason\"}}"
+    send -H 'Authorization: Bearer {token}' --data '' 'http://{authority}/api/install-end?mac={mac}&status=failed'
+}}
+trap 'code=$?; [ "$code" = 0 ] || failed; exit "$code"' EXIT"#
+    )
 }
 
 pub fn valid_fqdn(value: &str) -> bool {
@@ -329,5 +385,83 @@ mod reusable_linux_model {
     #[test]
     fn rhel_kickstart() {
         characterize(Source::Rhel9("https://repo.example.invalid/rhel9".into()));
+    }
+}
+
+#[cfg(test)]
+mod kickstart {
+    use super::*;
+    use std::process::Command;
+
+    const MAC: &str = "02:00:00:00:00:01";
+
+    fn answer(distro: &str, version: &str) -> String {
+        Plan {
+            source: Source::Rpm {
+                distro: distro.into(),
+                version: version.into(),
+            },
+            arch: "amd64".into(),
+            boot_mac: MAC.into(),
+            client: Ipv4Addr::new(192, 0, 2, 10),
+            disk: "/dev/sda".into(),
+            serial: "FIXTURE-A".into(),
+            hostname: "node-a".into(),
+            login: "fixtureadmin".into(),
+            password_hash: preseed::hash_installation_password("offline-fixture-only")
+                .unwrap()
+                .to_string(),
+            proxmox_email: String::new(),
+        }
+        .configuration(MAC, &"a".repeat(64), Ipv4Addr::new(192, 0, 2, 1), 80)
+        .unwrap()
+    }
+
+    #[test]
+    fn each_distribution_gets_an_environment_that_it_publishes() {
+        for (distro, version, environment) in [
+            ("almalinux", "10", "@^minimal-environment"),
+            ("rocky", "9", "@^minimal-environment"),
+            ("fedora", "45", "@^custom-environment"),
+        ] {
+            let answer = answer(distro, version);
+            assert!(answer.lines().any(|line| line == environment), "{distro}");
+            assert!(answer.is_ascii(), "{distro}");
+            for section in ["%pre --erroronfail", "%onerror", "%post --erroronfail"] {
+                let (_, script) = answer.split_once(section).unwrap();
+                let (script, _) = script.split_once("%end").unwrap();
+                assert!(script.contains("&status=failed"), "{distro}: {section}");
+            }
+        }
+    }
+
+    // Only the signals run, with curl replaced: no installer command is executed.
+    fn signals(ending: &str) -> (Option<i32>, String) {
+        let script = format!(
+            "curl() {{ printf '%s\\n' \"$*\"; }}\n{}\nstep=partitioning_started\n{}\nset -eu\n{ending}\n",
+            kickstart_signals("192.0.2.1", MAC, "jeton"),
+            reason("Disque différent"),
+        );
+        let output = Command::new("bash").args(["-c", &script]).output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_script_that_stops_reports_its_reason_then_closes_the_installation() {
+        let (code, calls) = signals("false\ncheckpoint info ''");
+        let calls: Vec<_> = calls.lines().collect();
+        assert_eq!(code, Some(1));
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].contains(r#"{"raison":"Disque diff\u00e9rent"}"#), "{calls:?}");
+        assert!(calls[0].ends_with("code=partitioning_started&level=error"), "{calls:?}");
+        assert!(calls[1].ends_with(&format!("/api/install-end?mac={MAC}&status=failed")), "{calls:?}");
+
+        let (code, calls) = signals("checkpoint info ''");
+        assert_eq!(code, Some(0));
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert!(calls.trim_end().ends_with("code=partitioning_started&level=info"), "{calls}");
     }
 }

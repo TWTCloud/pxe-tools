@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{bytes, escape, label, plain, ErrorBox, Reply, STATUSES};
+use crate::deployment_model;
 use hyper::{Response, StatusCode};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{collections::HashMap, fmt::Write};
@@ -25,6 +26,13 @@ const INSTALL: &[(&str, &str)] = &[
     ("bootloader", "Installation de GRUB"),
     ("late-command", "Configuration finale"),
     ("finished", "Installation terminée"),
+];
+
+// Les phases que signalent les installateurs autres que Debian.
+const NETBOOT: &[(&str, &str)] = &[
+    ("preseed-loaded", "Fichier de réponse chargé"),
+    ("disk-guard", "Vérification de l’identité du disque"),
+    ("late-command", "Configuration finale"),
 ];
 
 pub(super) fn fragment(db: &Connection, machine: i64) -> Result<Reply, ErrorBox> {
@@ -74,10 +82,22 @@ pub(in crate::web) fn render(db: &Connection, machine: i64) -> Result<Option<Str
     let Some((kind, id, action, started)) = active else {
         return Ok(None);
     };
-    let (title, declared, section) = if kind == "wipe" {
-        ("Effacement des disques", WIPE, "wipes")
-    } else {
-        ("Installation Debian", INSTALL, "installations")
+    let netboot: Option<String> = db.query_row(
+        "SELECT CASE WHEN json_valid(install_config_json) THEN
+                    CASE WHEN json_type(install_config_json,'$.linux_deployment')='object'
+                         THEN json_extract(install_config_json,'$.distro') END END
+         FROM machines WHERE id=?1",
+        [machine],
+        |row| row.get(0),
+    )?;
+    let (title, declared, section) = match (kind.as_str(), netboot) {
+        ("wipe", _) => ("Effacement des disques".to_owned(), WIPE, "wipes"),
+        (_, Some(system)) => (
+            format!("Installation {}", deployment_model::label(&system)),
+            NETBOOT,
+            "installations",
+        ),
+        (_, None) => ("Installation Debian".to_owned(), INSTALL, "installations"),
     };
     let mut query = db.prepare(
         "SELECT phase_key,status,message,unixepoch(ended_at)-unixepoch(started_at)
@@ -138,4 +158,30 @@ pub(in crate::web) fn render(db: &Connection, machine: i64) -> Result<Option<Str
         "</ol><p><a href=\"/admin/inventaire/{machine}#task-progress\">Actualiser</a></p></section>"
     )?;
     Ok(Some(html))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::database;
+
+    #[test]
+    fn the_progress_names_the_installed_system_and_its_own_steps() {
+        let db = database();
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,status,install_config_json)
+               VALUES(7,'02:00:00:00:00:07','installing','{"distro":"rocky","linux_deployment":{}}');
+               INSERT INTO installations(id,machine_id,install_status) VALUES(3,7,'in_progress');
+               INSERT INTO task_phases(task_type,task_id,phase_key,status) VALUES('install',3,'disk-guard','success');"#,
+        )
+        .unwrap();
+
+        let page = render(&db, 7).unwrap().unwrap();
+        assert!(page.contains("Installation Rocky Linux") && !page.contains("Debian"), "{page}");
+        assert!(page.contains("1/3 étapes"), "{page}");
+
+        db.execute("UPDATE machines SET install_config_json='{\"distro\":\"debian\"}'", [])
+            .unwrap();
+        assert!(render(&db, 7).unwrap().unwrap().contains("Installation Debian"));
+    }
 }
