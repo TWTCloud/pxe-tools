@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use crate::pxe::{array_values, is_php_array};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+
+/// Le seul disque d’une machine, sans numéro de série ni WWID : sa taille en octets tient lieu
+/// d’identité. Les scripts le refusent si la machine présente alors un autre disque.
+pub const SOLE_DISK: &str = "single";
 
 pub fn serial(value: &Value) -> Option<String> {
     let value = crate::php_trim(value.as_str()?).to_ascii_uppercase();
@@ -19,6 +24,30 @@ pub fn valid_wwid(value: &str) -> bool {
             && suffix.bytes().all(|b| b.is_ascii_hexdigit())
             && suffix != "00000000000000000000000000000000"
     })
+}
+
+/// Une identité enregistrée, telle que les scripts de la machine l’attendent.
+pub fn encoded(proof: &Value) -> Option<String> {
+    let value = serial(&proof["value"])?;
+    match proof["kind"].as_str()? {
+        "serial" => Some(STANDARD.encode(value)),
+        "wwid" if proof["source"] == "sysfs-wwid" && valid_wwid(&value) => {
+            Some(format!("wwid={}", STANDARD.encode(value)))
+        }
+        SOLE_DISK if value.bytes().all(|byte| byte.is_ascii_digit()) => {
+            Some(format!("{SOLE_DISK}={}", STANDARD.encode(value)))
+        }
+        _ => None,
+    }
+}
+
+// Un numéro relevé mais écarté (lecteur de cartes USB) n’est pas une absence de numéro : le script
+// le relirait et refuserait le disque.
+fn sole_disk(disk: &Value) -> Option<(&'static str, String, String)> {
+    let size = nonnegative(&disk["size_bytes"]).filter(|size| *size > 0)?;
+    serial(&disk["serial"])
+        .is_none()
+        .then(|| (SOLE_DISK, size.to_string(), "sole-disk".to_owned()))
 }
 
 fn identity(disk: &Value) -> Option<(&'static str, String, String)> {
@@ -61,9 +90,13 @@ fn identity(disk: &Value) -> Option<(&'static str, String, String)> {
 }
 
 pub fn normalize_inventory(disks: &Value) -> Vec<Value> {
+    let alone = array_values(disks).count() == 1;
     let disks: Vec<_> = array_values(disks)
         .filter(|disk| is_php_array(disk))
-        .map(|disk| (disk, identity(disk)))
+        .map(|disk| {
+            let identity = identity(disk).or_else(|| sole_disk(disk).filter(|_| alone));
+            (disk, identity)
+        })
         .collect();
     let mut counts = HashMap::new();
     for (_, identity) in &disks {
@@ -247,4 +280,113 @@ fn filesystem(value: &Value) -> Map<String, Value> {
         .into_iter()
         .map(|name| (name.to_owned(), json!(metadata_text(&value[name]))))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WWID: &str = "naa.00112233445566778899aabbccddeeff";
+
+    fn identities(disks: Value) -> Vec<(String, String, String)> {
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        normalize_inventory(&disks)
+            .iter()
+            .map(|disk| &disk["identity"])
+            .map(|proof| {
+                (
+                    text(&proof["kind"]),
+                    text(&proof["value"]),
+                    text(&proof["status"]),
+                )
+            })
+            .collect()
+    }
+
+    fn found(kind: &str, value: &str, status: &str) -> (String, String, String) {
+        (kind.into(), value.into(), status.into())
+    }
+
+    #[test]
+    fn a_disk_without_identifier_is_accepted_only_when_it_is_alone() {
+        let bare = json!({"name":"/dev/vda","size_bytes":64_000_000_000_i64,"serial":"",
+                          "identity":{"kind":"serial","value":"","source":"none","status":"missing"}});
+        let missing = found("serial", "", "missing");
+        assert_eq!(
+            identities(json!([bare])),
+            [found("single", "64000000000", "valid")]
+        );
+        assert_eq!(
+            identities(json!([bare, bare])),
+            [missing.clone(), missing.clone()]
+        );
+        let named = json!({"name":"/dev/sda","size_bytes":64_000_000_000_i64,"serial":"DEMO-01"});
+        assert_eq!(
+            identities(json!([bare, named])),
+            [missing.clone(), found("serial", "DEMO-01", "valid")]
+        );
+        // Une entrée illisible est peut-être un autre disque.
+        assert_eq!(identities(json!([bare, "illisible"])), [missing.clone()]);
+        for (field, value) in [
+            ("size_bytes", Value::Null),
+            ("size_bytes", json!(0)),
+            ("serial", json!("LECTEUR-DEMO")),
+        ] {
+            let mut disk = bare.clone();
+            disk[field] = value;
+            assert_eq!(identities(json!([disk])), [missing.clone()], "{field}");
+        }
+        // Le mot du relevé ne suffit pas : la règle est recalculée ici.
+        let mut claimed = bare.clone();
+        claimed["identity"] = json!({"kind":"single","value":"1","status":"valid"});
+        assert_eq!(
+            identities(json!([claimed])),
+            [found("single", "64000000000", "valid")]
+        );
+        assert_eq!(
+            identities(json!([claimed, bare])),
+            [missing.clone(), missing]
+        );
+    }
+
+    #[test]
+    fn a_wwid_or_a_serial_always_comes_before_the_size() {
+        let disk = json!({"name":"sda","vendor":"Msft","model":"Virtual Disk","size_bytes":64_000_000_000_i64,
+                          "identity":{"kind":"wwid","value":WWID,"source":"sysfs-wwid"}});
+        assert_eq!(
+            identities(json!([disk])),
+            [found("wwid", &WWID.to_ascii_uppercase(), "valid")]
+        );
+        assert_eq!(
+            identities(json!([{"name":"sda","serial":"demo-01","size_bytes":64_000_000_000_i64}])),
+            [found("serial", "DEMO-01", "valid")]
+        );
+    }
+
+    #[test]
+    fn scripts_receive_the_kind_of_each_identity() {
+        let sent = |proof: Value| encoded(&proof);
+        assert_eq!(
+            sent(json!({"kind":"serial","value":"demo"})).unwrap(),
+            STANDARD.encode("DEMO")
+        );
+        assert_eq!(
+            sent(json!({"kind":"wwid","value":WWID,"source":"sysfs-wwid"})).unwrap(),
+            format!("wwid={}", STANDARD.encode(WWID.to_ascii_uppercase()))
+        );
+        assert_eq!(
+            sent(json!({"kind":"single","value":"64000000000"})).unwrap(),
+            format!("single={}", STANDARD.encode("64000000000"))
+        );
+        for refused in [
+            json!({"kind":"wwid","value":WWID}),
+            json!({"kind":"wwid","value":"naa.court","source":"sysfs-wwid"}),
+            json!({"kind":"single","value":"64 Go"}),
+            json!({"kind":"single","value":""}),
+            json!({"kind":"chemin","value":"DEMO"}),
+            json!({"value":"DEMO"}),
+        ] {
+            assert_eq!(encoded(&refused), None, "{refused}");
+        }
+    }
 }
