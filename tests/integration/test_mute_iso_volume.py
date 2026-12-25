@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from functools import partial
 from http.client import HTTPConnection
 import json
 import os
@@ -54,15 +55,17 @@ def share(root):
         daemon.wait(timeout=10)
 
 
-def ubuntu_image(root, volume):
-    """The boot files of an Ubuntu image whose ISO is retained on the volume."""
+def installer_image(root, volume, distro='ubuntu', version='24.04.5', on_volume=True):
+    """The boot files of an image whose installer starts from its whole ISO, kept on the volume
+    or, without ISO storage, beside them."""
     http = directory(root, 'http')
-    image = directory(http, 'netboot/ubuntu/24.04.5/amd64')
+    image = directory(http, f'netboot/{distro}/{version}/amd64')
     (image / 'linux').write_bytes(b'kernel')
     (image / 'initrd.gz').write_bytes(b'initrd')
-    source = root / 'verified.iso'
+    source = root / 'verified.iso' if on_volume else image / 'source.iso'
     source.write_bytes(b'verified installer')
-    retain(source, volume, ('ubuntu', '24.04.5', 'amd64'), image / '.pxe-retained-iso-v1', directory)
+    if on_volume:
+        retain(source, volume, (distro, version, 'amd64'), image / '.pxe-retained-iso-v1', directory)
     return http, image
 
 
@@ -81,7 +84,7 @@ def get(path, patience, method='GET'):
 def serving(binary, root):
     """Requests for the ISO of a mute volume leave the rest of the server answering."""
     with share(root) as (volume, daemon):
-        http, _ = ubuntu_image(root, volume)
+        http, _ = installer_image(root, volume)
         with served(binary, root, http, [('pxe_subnet', '127.0.0.0/8')]) as database:
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute(IMAGE)
@@ -107,23 +110,30 @@ def serving(binary, root):
     print('A mute ISO volume did not stop the server from answering.')
 
 
-def deleting(binary, root):
-    """A volume that stops answering during a deletion does not keep SQLite locked."""
+def deleting(binary, root, distro='ubuntu', release='noble', version='24.04.5', on_volume=True):
+    """A deletion leaves no ISO behind, and a volume that stops answering during it
+    does not keep SQLite locked."""
     native = Path('/var/lib/pxe-tools-native')
     assert not native.exists(), 'PXE Tools is installed here: use a disposable machine'
     with share(root) as (volume, daemon):
-        http, image = ubuntu_image(root, volume)
-        retained = volume / 'pxe-netboot-iso/ubuntu/24.04.5/amd64/source.iso'
+        http, image = installer_image(root, volume, distro, version, on_volume)
+        retained = volume / f'pxe-netboot-iso/{distro}/{version}/amd64/source.iso'
+        kept = []
+        if distro == 'proxmox':
+            # Preparing the same version again needs this marker: a deletion leaves it.
+            (image / '.managed-answer').write_text('{}')
+            kept = ['.managed-answer']
         state, tftp = directory(root, 'state'), directory(root, 'tftp')
         for loader in ('grubx64.efi', 'lpxelinux.0'):
             (tftp / loader).write_bytes(b'present, so that nothing else is queued')
         database = state / 'database.sqlite'
         with closing(sqlite3.connect(database)) as db, db:
             db.executescript((ROOT / 'app/db/schema.sqlite.sql').read_text())
-            db.execute(IMAGE)
+            db.execute("""INSERT INTO os_images(id,distro,version,version_full,arch,enabled,status)
+                VALUES(1,?,?,?,'amd64',1,'downloaded')""", (distro, release, version))
             db.execute("INSERT INTO init_jobs(id,job_type,status,log) VALUES(1,'image:delete:1','pending',?)",
-                       (json.dumps({'id': 1, 'distro': 'ubuntu', 'version': 'noble',
-                                    'version_full': '24.04.5', 'arch': 'amd64'}),))
+                       (json.dumps({'id': 1, 'distro': distro, 'version': release,
+                                    'version_full': version, 'arch': 'amd64'}),))
         # The reservation that holds the write lock runs as the web account.
         account = pwd.getpwnam('www-data')
         for path in (state, database):
@@ -172,15 +182,17 @@ def deleting(binary, root):
                     daemon.send_signal(signal.SIGCONT)
                 wait_for(lambda: rows('SELECT status FROM init_jobs WHERE id=1') == [('success',)], 30,
                          'the deletion did not finish once the volume answered again')
-                assert not retained.exists() and not list(retained.parent.iterdir())
-                assert not list(image.iterdir()), list(image.iterdir())
+                left = sorted(path.name for path in image.iterdir())
+                on_share = [path.name for path in retained.parent.iterdir()] if on_volume else []
+                assert (left, on_share) == (kept, []), f'left beside the boot files: {left}, on the volume: {on_share}'
             finally:
                 os.killpg(worker.pid, signal.SIGKILL)
                 worker.wait(timeout=10)
         finally:
             subprocess.run(['umount', '/usr/bin/setpriv'], check=False)
             shutil.rmtree(native)
-    print('A mute ISO volume did not keep SQLite locked during a deletion.')
+    print(f'Deleting a {distro} image ({"ISO volume" if on_volume else "local ISO"}) left no ISO '
+          'and never kept SQLite locked.')
 
 
 def main(binary):
@@ -189,7 +201,8 @@ def main(binary):
     os.unshare(os.CLONE_NEWNS)
     subprocess.run(['mount', '--make-rprivate', '/'], check=True)
     failures = 0
-    for scenario in (serving, deleting):
+    proxmox = partial(deleting, distro='proxmox', release='9.2-1', version='9.2-1')
+    for scenario in (serving, deleting, proxmox, partial(proxmox, on_volume=False)):
         # Root-owned and closed to other users, like a real volume; /run would forbid execution.
         with tempfile.TemporaryDirectory(prefix='pxe-mute-', dir='/var/lib') as temporary:
             root = Path(temporary)
