@@ -1,7 +1,7 @@
 import { ErreurApi, ErreurCoupure, SessionTerminee } from "./client.ts";
 
 /** La part de `document` qui dit si l’onglet est regardé. */
-interface Onglet {
+export interface Onglet {
   readonly hidden: boolean;
   addEventListener(type: "visibilitychange", ecouteur: () => void): void;
   removeEventListener(type: "visibilitychange", ecouteur: () => void): void;
