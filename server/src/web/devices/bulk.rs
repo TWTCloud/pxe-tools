@@ -591,7 +591,7 @@ fn queue_target(
             &tx,
             id,
             username,
-            selection.preset,
+            Some(selection.preset),
             plan.snapshot,
             &plan.status,
             &plan.wipe,

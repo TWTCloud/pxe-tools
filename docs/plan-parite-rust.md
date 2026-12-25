@@ -26,14 +26,34 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 - [x] 9. Finitions : `/api/health` (sans l’heure de la réponse), bouton « Réparer… » sur un disque noté D.
 
 - [ ] 10. Réseau par installation : plusieurs cartes, VLAN et agrégats.
-- [ ] 11. Partitionnement à l'installation : l'éditeur graphique sur la fiche, avec les disques découverts, à partir d'un
-  modèle ou de zéro.
+- [x] 11. Partitionnement à l'installation : « Partitionner à la main » sur la fiche, avec les disques découverts, à partir
+  d'un modèle ou de zéro ; pré-effacement choisi disque par disque ; récapitulatif détaillé.
 - [ ] 12. Enregistrer une installation comme modèle, pour réinstaller à l'identique.
 
 Ordre pour la suite : 11 et 12 avant 10. Le lot 11 commence par comparer champ par champ l'assistant de la bêta 12
 (`app/src/Views/_install/`) avec la fiche actuelle, et complète ce plan.
 
 Chaque lot ajoute un test qui échoue sans le correctif. Les lots 1 à 5 sont essayés sur la VM de recette avant publication en Stable.
+
+## Comparaison avec l'assistant de la bêta 12
+
+Relevé champ par champ du 24 décembre 2026 (`app/src/Views/_install/`, `machines/install.php` contre la fiche),
+par lecture du code. Ne figurent ici que les manques.
+
+| Fonction de l'assistant | Sur la fiche aujourd'hui | Reprise |
+| --- | --- | --- |
+| Partir de zéro (« Nouvelle configuration ») | Un modèle est obligatoire | Lot 11, partitionnement manuel |
+| Éditeur de partitionnement, plan LVM automatique | Absent : seul le plan du modèle s'applique | Lot 11 |
+| Pré-effacement choisi disque par disque, disques non partitionnés compris | Seul celui du modèle s'applique | Lot 11 |
+| Disques découverts avec capacité et état de l'identité | Liste réduite au chemin et au numéro de série | Lot 11 |
+| Récapitulatif : partitions, RAID, LVM, disques conservés, disque d'amorçage | Disques cibles et disques effacés seulement | Lot 11 |
+| Enregistrer la configuration d'une installation | Absent | Lot 12 |
+| Une carte réseau par interface, VLAN, agrégats | Une seule interface (avancé : réseau du modèle) | Lot 10 |
+| Nom d'hôte facultatif (nom donné par DHCP ou l'installateur) | Nom obligatoire | À trancher |
+| Nom d'hôte aléatoire proposé (`hostname_random`) | Aucun champ | À trancher |
+| Saisie du partitionnement : options de montage en cases, points de montage suggérés, unité Mo/Mio, membres RAID et LVM en cases | Éditeur partagé avec les modèles, saisie en texte | À trancher |
+| Version Debian pas encore téléchargée (dernière version du catalogue) | Images téléchargées seulement | À trancher |
+| Réglages fins, accès et provisionnement depuis une page unique | Répartis entre formulaire guidé et avancé ; « puis vérifier le matériel » absent de l'avancé | À trancher |
 
 ## Nouvelle console React
 
