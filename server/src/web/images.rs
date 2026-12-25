@@ -1099,7 +1099,7 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
         escape(&mut html, &iso_storage::inbox(&configured).to_string_lossy());
         html.push_str("</code></dd><dt>Téléchargements temporaires des ISO</dt><dd><code>");
         escape(&mut html, &configured);
-        html.push_str("</code></dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
+        html.push_str("</code> · disque local seulement</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
         escape(&mut html, &Path::new(&configured).join("pxe-netboot-iso").to_string_lossy());
         html.push_str("</code> · nouvelles préparations</dd>");
     }

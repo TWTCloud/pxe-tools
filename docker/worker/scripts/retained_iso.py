@@ -5,8 +5,10 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import sys
+from tempfile import TemporaryDirectory
 
 from atomic_publish import publish
 
@@ -26,13 +28,16 @@ def volume_path(volume, identity, directory):
 def retain(source, volume, identity, record, directory):
     target = volume_path(volume, identity, directory)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(source, flags), 'rb') as iso:
-        info = os.fstat(iso.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or not info.st_size:
-            raise ValueError('invalid staged ISO')
-        os.fchmod(iso.fileno(), 0o644)
-        os.fsync(iso.fileno())
-    os.replace(source, target)
+    with TemporaryDirectory(prefix='.pxe-iso-', dir=target.parent) as staging:
+        # An ISO verified on a local disk is copied beside its destination, then renamed into place.
+        staged = Path(shutil.move(source, Path(staging) / target.name))
+        with os.fdopen(os.open(staged, flags), 'rb') as iso:
+            info = os.fstat(iso.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or not info.st_size:
+                raise ValueError('invalid staged ISO')
+            os.fchmod(iso.fileno(), 0o644)
+            os.fsync(iso.fileno())
+        os.replace(staged, target)
     parent = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(parent)
