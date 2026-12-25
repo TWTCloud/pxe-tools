@@ -2019,13 +2019,9 @@ def run_ansible_redeploy_job(job: dict) -> None:
                         ended_at=now(), updated_at=now())
         return
 
-    cfg = {}
-    try:
-        cfg = json.loads(row["install_config_json"] or "") or {}
-    except (json.JSONDecodeError, TypeError):
-        cfg = {}
-    role = (cfg.get("ansible_role") or "").strip() if isinstance(cfg, dict) else ""
-    if role == "proxmox_ve" or (isinstance(cfg, dict) and cfg.get("variant") == "proxmox-ve"):
+    cfg = _json_dict(row["install_config_json"])
+    role = (cfg.get("ansible_role") or "").strip()
+    if role == "proxmox_ve" or cfg.get("variant") == "proxmox-ve":
         update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
                         message="Cette configuration n'est pas disponible dans cette édition.")
         return
@@ -2071,12 +2067,9 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, status="failed", message="Nom du compte technique invalide dans les paramètres Ansible.",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         return
-    # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
-    cmd = [ansible_executable, playbook_relpath, "--limit", hostname, "-u", target_user]
-    ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
-    if os.path.exists(ansible_key):
-        cmd += ["--private-key", ansible_key]
-    _log(f"[worker] $ {' '.join(cmd)}\n[worker] cwd={WORKDIR}\n\n")
+    cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user,
+                                        cfg.get("ansible_extra_vars"))
+    _log(f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={WORKDIR}\n\n")
 
     # Flush incrémental du log en DB toutes les ~1s pour permettre le suivi
     # live côté UI (page /jobs/{id} qui poll toutes les 2s).
@@ -2381,6 +2374,24 @@ def git_pull_workdir(log_callback) -> tuple[bool, str]:
     message = "[worker] Échec de synchronisation Git ; le clone est conservé.\n"
     log_callback(message)
     return (False, message)
+
+
+def playbook_command(executable: str, playbook: str, hostname: str, target_user: str,
+                     extra_vars: str | None) -> tuple[list[str], list[str]]:
+    """The command of an installation and of its redeploy, with the copy fit for the logs."""
+    # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
+    cmd = [executable, playbook, "--limit", hostname, "-u", target_user]
+    # --private-key : surcharge ansible_ssh_private_key_file (~/.ssh/ansible_automation
+    # qui s'expanse en /root/.ssh/... car le worker tourne en root, alors que la clé
+    # est dans /home/ansible/.ssh/...). La CLI ansible-playbook a priorité sur les
+    # group_vars/host_vars, contrairement à la var d'env ANSIBLE_PRIVATE_KEY_FILE.
+    ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
+    if os.path.exists(ansible_key):
+        cmd += ["--private-key", ansible_key]
+    extra = (extra_vars or "").strip()
+    if not extra:
+        return cmd, list(cmd)
+    return cmd + ["-e", extra], cmd + ["-e", "[valeurs masquées]"]
 
 
 def ensure_ansible_repository_current(log_callback) -> bool:
@@ -3470,22 +3481,8 @@ def run_playbook(job: dict) -> None:
         update_install(install_id, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
-    # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
-    cmd = [ansible_executable, playbook, "--limit", hostname, "-u", target_user]
-
-    # --private-key : surcharge ansible_ssh_private_key_file (~/.ssh/ansible_automation
-    # qui s'expanse en /root/.ssh/... car le worker tourne en root, alors que la clé
-    # est dans /home/ansible/.ssh/...). La CLI ansible-playbook a priorité sur les
-    # group_vars/host_vars, contrairement à la var d'env ANSIBLE_PRIVATE_KEY_FILE.
-    ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
-    if os.path.exists(ansible_key):
-        cmd += ["--private-key", ansible_key]
-
-    extra = (job.get("ansible_extra_vars") or "").strip()
-    display_cmd = list(cmd)
-    if extra:
-        cmd += ["-e", extra]
-        display_cmd += ["-e", "[valeurs masquées]"]
+    cmd, display_cmd = playbook_command(ansible_executable, playbook, hostname, target_user,
+                                        job.get("ansible_extra_vars"))
     # La préparation des variables fait partie de la configuration. Émettre
     # ce jalon avant les contrôles Proxmox permet de rattacher leur erreur à
     # une tentative démarrée, sans cocher une étape jamais lancée.
