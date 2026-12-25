@@ -248,6 +248,57 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
     Ok(redirect(StatusCode::SEE_OTHER, destination))
 }
 
+pub(super) fn import_form(
+    html: &mut String,
+    rejected: Option<(&media::Import, &str)>,
+) -> std::fmt::Result {
+    html.push_str(
+        r#"<form class="panel panel--form form-stack" method="post" action="/settings/images/media?kind=rhel9">
+<h2>DVD RHEL 9 hors catalogue</h2>"#,
+    );
+    let (source, sha256) = rejected.map_or(("", ""), |(request, _)| {
+        (request.source.as_str(), request.sha256.as_str())
+    });
+    if let Some((_, error)) = rejected {
+        html.push_str(r#"<p class="wizard-error" role="alert">"#);
+        escape(html, error);
+        html.push_str("</p>");
+    }
+    html.push_str(
+        r#"<input type="hidden" name="kind" value="rhel9">
+<div class="field"><label for="media-source">Source du DVD</label>
+<input id="media-source" name="source" maxlength="4096" aria-describedby="media-source-help" required value=""#,
+    );
+    escape(html, source);
+    let open = if sha256.is_empty() { "" } else { " open" };
+    write!(
+        html,
+        r#""><small id="media-source-help">Nom du fichier sur le serveur ou URL HTTPS autorisée. PXE Tools compare le DVD aux empreintes publiées par Red Hat avant de signer son noyau.</small></div>
+<details{open}><summary>Saisir l’empreinte d’une version que Red Hat ne publie plus</summary>
+<div class="field"><label for="media-sha">Empreinte SHA-256</label>
+<input id="media-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false" aria-describedby="media-sha-help" value=""#
+    )?;
+    escape(html, sha256);
+    html.push_str(
+        r#""><small id="media-sha-help">Copiez-la depuis le <a href="https://access.redhat.com/downloads/content/rhel/">portail Red Hat</a>, jamais depuis le site qui a fourni le fichier.</small></div>
+<label class="check-label"><input type="checkbox" name="confirm" value="yes"> <span>Cette empreinte vient du site de Red Hat. PXE Tools signera ce DVD avec la clé Secure Boot du serveur.</span></label></details>
+<div class="form-actions"><button>Préparer le DVD</button></div></form>"#,
+    );
+    Ok(())
+}
+
+pub(super) fn import_error(request: &media::Import, confirmed: bool) -> Option<&'static str> {
+    if !request.sha256.is_empty() && !media::digest(&request.sha256) {
+        Some("L’empreinte SHA-256 doit comporter 64 caractères hexadécimaux.")
+    } else if !request.valid() {
+        Some("Saisissez le nom du DVD dans le dossier d’import ou un lien HTTPS autorisé.")
+    } else if !request.sha256.is_empty() && !confirmed {
+        Some("Confirmez que l’empreinte saisie vient du site de Red Hat, ou videz ce champ.")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +359,63 @@ mod tests {
             )
             .unwrap();
         assert_eq!(pending, 0);
+    }
+
+    #[test]
+    fn a_typed_checksum_needs_a_confirmation_before_the_dvd_is_signed() {
+        let database = testing::DatabaseFile::new("");
+        let db = database.open();
+        let account = access::account(&db, "fixture", true).unwrap().unwrap();
+        let import = |method: &Method, form: Option<&[u8]>| {
+            images::serve(
+                Route::Media(Some("rhel9"), None),
+                method,
+                &db,
+                &database.0,
+                1,
+                form,
+                &account,
+                None,
+            )
+        };
+        let page = testing::html(import(&Method::GET, None));
+        assert!(page.contains(r#"<input type="checkbox" name="confirm" value="yes">"#));
+        assert!(page.contains("<details><summary>Saisir l’empreinte"));
+
+        let digest = "a".repeat(64);
+        for (fields, refusal) in [
+            (format!("&sha256={digest}"), "Confirmez que l’empreinte"),
+            (
+                format!("&sha256={digest}&confirm=no"),
+                "Confirmez que l’empreinte",
+            ),
+            (
+                "&sha256=abc&confirm=yes".into(),
+                "64 caractères hexadécimaux",
+            ),
+        ] {
+            let form = format!("kind=rhel9&source=rhel-9.5.iso{fields}");
+            let reply = import(&Method::POST, Some(form.as_bytes()));
+            assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY, "{fields}");
+            let page = testing::html(reply);
+            assert!(page.contains(refusal), "{fields}: {page}");
+            assert!(page.contains(r#"value="rhel-9.5.iso""#) && page.contains("<details open>"));
+        }
+        let reply = import(&Method::POST, Some(b"kind=rhel9&source=../rhel.iso"));
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        for (id, sha256) in [(1, ""), (2, digest.as_str())] {
+            let form = format!("kind=rhel9&source=rhel-9.5.iso&sha256={sha256}&confirm=yes");
+            let reply = import(&Method::POST, Some(form.as_bytes()));
+            assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                reply.headers()[hyper::header::LOCATION],
+                format!("/jobs/{id}")
+            );
+            let stored = crate::setting(&db, &format!("media_import_request_{id}")).unwrap();
+            let request: media::Import = serde_json::from_str(&stored).unwrap();
+            assert_eq!(request.sha256, sha256);
+        }
     }
 
     #[test]

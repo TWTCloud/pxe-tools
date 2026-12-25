@@ -37,17 +37,27 @@ régénération de la clé :
   signe le noyau déjà préparé. Il télécharge de nouveau l’ISO seulement si elle a été
   préparée pour d’autres réglages, ou par une version qui n’enregistrait pas encore
   l’empreinte de l’ISO ;
-- DVD RHEL : le catalogue affiche « Échec ». Sélectionnez de nouveau le DVD, ou refaites
-  l’import avec la même empreinte s’il est hors catalogue. PXE Tools signe le noyau déjà
-  préparé, sans relire le DVD ni utiliser le jeton ou le fichier demandé par le formulaire ;
+- DVD RHEL : le catalogue affiche « Échec ». Sélectionnez de nouveau le DVD. PXE Tools
+  signe le noyau déjà préparé, sans relire le DVD ni utiliser le jeton ou le fichier
+  demandé par le formulaire. Si le DVD est hors catalogue, refaites son import ;
 - dépôt RHEL externe : son noyau vient d’un autre serveur et ne peut pas être signé.
   Préparez le DVD RHEL depuis le catalogue.
 
 Sans Secure Boot, ces images restent utilisables telles quelles.
 
-Pour un DVD RHEL hors catalogue, PXE Tools vérifie seulement l’empreinte que vous
-saisissez, puis signe le noyau du DVD. Copiez cette empreinte depuis le portail Red Hat :
-un appareil qui a enrôlé la clé du serveur acceptera ce noyau.
+## DVD RHEL 9 hors catalogue
+
+Dans **Images → Ajouter des images → Red Hat Enterprise Linux**, ouvrez **Importer un
+DVD RHEL 9 hors catalogue** et indiquez le fichier. PXE Tools lit les empreintes SHA-256
+des DVD RHEL 9 sur la [page de téléchargement de Red Hat](https://developers.redhat.com/products/rhel/download),
+sans compte, et les compare à celle du fichier. Le DVD est préparé et signé seulement si
+son empreinte y figure. Le serveur doit pouvoir joindre `developers.redhat.com` en HTTPS.
+
+Si la page est injoignable ou illisible, ou si Red Hat n’y publie pas cette version
+(9.1 ou 9.5, par exemple), l’import échoue. Recommencez-le en saisissant l’empreinte
+affichée sur le portail Red Hat et en confirmant son origine. PXE Tools vérifie alors
+seulement que le fichier correspond à cette empreinte, puis signe son noyau : un appareil
+qui a enrôlé la clé du serveur l’acceptera.
 
 ## AlmaLinux, Rocky Linux, CentOS Stream et Fedora
 

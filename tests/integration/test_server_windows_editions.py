@@ -1053,6 +1053,9 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
     inbox.mkdir(mode=0o700, parents=True)
     def submit(kind, source, digest, profile='', expected='success', expected_progress=None):
         form = {'kind': kind, 'source': source, 'sha256': digest, 'profile': profile}
+        if kind == 'rhel9':
+            assert request(MEDIA, tls=tls, form=form, headers=headers)[0] == 422
+            form['confirm'] = 'yes'
         status, location, _ = request(MEDIA, tls=tls, form=form, headers=headers)
         assert status == 303 and location.startswith('/jobs/')
         job = location.rsplit('/', 1)[1]

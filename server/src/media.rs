@@ -463,10 +463,10 @@ impl Import {
                     .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b));
         }
         // Microsoft publishes no digest for Evaluation Center ISOs; the worker computes it.
+        // For RHEL, the worker compares it with those published by Red Hat.
         let computed_digest = self.sha256.is_empty()
-            && self.kind == "windows-iso"
-            && self.remote
-            && evaluation_link(&self.source);
+            && (self.kind == "rhel9"
+                || self.kind == "windows-iso" && self.remote && evaluation_link(&self.source));
         matches!(
             self.kind.as_str(),
             "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe"
@@ -1111,6 +1111,18 @@ mod tests {
         assert!(!evaluation_link(WINDOWS11_LINK));
         assert!(!import("windows-iso", WINDOWS11_LINK, "").valid());
         assert!(import("windows-iso", WINDOWS11_LINK, &"a".repeat(64)).valid());
+    }
+
+    #[test]
+    fn only_an_imported_rhel_dvd_may_omit_its_checksum() {
+        let request = |kind: &str, token: Option<&str>| Import {
+            remote: false,
+            redhat_token: token.map(Into::into),
+            ..import(kind, if token.is_some() { "" } else { "rhel.iso" }, "")
+        };
+        assert!(request("rhel9", None).valid());
+        assert!(!request("rhel9", Some("token-fictif")).valid());
+        assert!(!request("windows-wim", None).valid());
     }
 
     #[test]

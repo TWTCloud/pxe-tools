@@ -176,7 +176,7 @@ pub(super) fn serve(
         (Route::Storage, Some(form)) => save_storage(path, form),
         (Route::StorageCreate, Some(form)) => create_storage(db, path, form),
         (Route::ImageUsage(id), None) => image_usage(db, id, account),
-        (Route::Media(kind, source), None) => media_form(db, kind, source),
+        (Route::Media(kind, source), None) => media_form(db, kind, source, None),
         (Route::Media(kind, source), Some(form)) => queue_media(db, path, kind, source, form),
         (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(db, path, form, proxmox),
         (Route::RedHat, None) if can_edit => Ok(redirect(StatusCode::SEE_OTHER, rhel::PANEL)),
@@ -200,33 +200,26 @@ pub(super) fn serve(
     })
 }
 
-fn media_form(db: &Connection, selected_kind: Option<&str>, source: Option<WindowsSource>) -> Result<Reply, ErrorBox> {
+fn media_form(
+    db: &Connection, selected_kind: Option<&str>, source: Option<WindowsSource>,
+    rejected_rhel: Option<(&media::Import, &str)>,
+) -> Result<Reply, ErrorBox> {
     if let Some(kind) = selected_kind.filter(|kind| media::windows_kind(kind)) {
         return windows_media_form(db, kind, source, None);
     }
     let mut html = String::from(
-        r#"<nav class="page-links" aria-label="Images PXE"><a href="/settings/images">Images PXE</a></nav>
-<form class="panel panel--form form-stack" method="post" action="/settings/images/media">
-<div class="field"><label for="media-kind">Type de média</label><select id="media-kind" name="kind" required>"#,
+        r#"<nav class="page-links" aria-label="Images PXE"><a href="/settings/images">Images PXE</a></nav>"#,
     );
-    for (kind, label) in [
-        ("rhel9", "DVD RHEL 9"),
-        ("windows-iso", "ISO Windows"),
-        ("windows-wim", "Fichier install.wim"),
-        ("windows-esd", "Fichier install.esd"),
-        ("winpe", "Archive WinPE préparée"),
-    ] {
-        if selected_kind == Some("rhel9") && kind != "rhel9" {
-            continue;
-        }
-        let selected = if selected_kind == Some(kind) {
-            " selected"
-        } else {
-            ""
-        };
-        write!(html, r#"<option value="{kind}"{selected}>{label}</option>"#)?;
-    }
-    html.push_str(r#"</select></div>
+    let rhel_dvd = selected_kind == Some("rhel9");
+    if rhel_dvd {
+        rhel::import_form(&mut html, rejected_rhel)?;
+    } else {
+        html.push_str(r#"<form class="panel panel--form form-stack" method="post" action="/settings/images/media">
+<div class="field"><label for="media-kind">Type de média</label><select id="media-kind" name="kind" required>
+<option value="windows-iso">ISO Windows</option>
+<option value="windows-wim">Fichier install.wim</option>
+<option value="windows-esd">Fichier install.esd</option>
+<option value="winpe">Archive WinPE préparée</option></select></div>
 <div class="field"><label for="media-source">Source du média</label>
 <input id="media-source" name="source" maxlength="4096" aria-describedby="media-source-help" required>
 <small id="media-source-help">Nom du fichier sur le serveur ou URL HTTPS autorisée.</small></div>
@@ -236,14 +229,18 @@ fn media_form(db: &Connection, selected_kind: Option<&str>, source: Option<Windo
 <input id="media-profile" name="profile" pattern="[a-z0-9-]{1,40}" aria-describedby="media-profile-help">
 <small id="media-profile-help">Pour une archive WinPE uniquement.</small></div>
 <div class="form-actions"><button>Préparer le média</button></div>
-</form>
-<p>Placez les fichiers locaux dans le dossier privé <code>"#,
-    );
+</form>"#);
+    }
+    html.push_str("<p>Placez les fichiers locaux dans le dossier privé <code>");
     escape(
         &mut html,
         &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy(),
     );
-    html.push_str("</code>. Importez le fichier Windows avant l’archive WinPE de l’édition.</p>");
+    html.push_str(if rhel_dvd {
+        "</code>.</p>"
+    } else {
+        "</code>. Importez le fichier Windows avant l’archive WinPE de l’édition.</p>"
+    });
     let hosts = crate::media::download_hosts();
     if !hosts.is_empty() {
         html.push_str("<p>Hôtes de téléchargement autorisés&nbsp;: ");
@@ -422,7 +419,7 @@ fn queue_media(
     }
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
-        if !matches!(name.as_ref(), "kind" | "source" | "sha256" | "profile")
+        if !matches!(name.as_ref(), "kind" | "source" | "sha256" | "profile" | "confirm")
             || fields.insert(name, value).is_some()
         {
             return Ok(invalid());
@@ -454,6 +451,13 @@ fn queue_media(
         let error = windows_source_error(mode, &request);
         if error.is_some() {
             return windows_media_form(db, "windows-iso", Some(mode), error);
+        }
+    }
+    if request.kind == "rhel9" && expected_kind.is_none_or(|kind| kind == "rhel9") {
+        if let Some(error) = rhel::import_error(&request, value("confirm") == "yes") {
+            let mut reply = media_form(db, Some("rhel9"), None, Some((&request, error)))?;
+            *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+            return Ok(reply);
         }
     }
     if request.kind == "proxmox"
