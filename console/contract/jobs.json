@@ -1,0 +1,19 @@
+{
+  "items": [
+    {
+      "id": "12",
+      "title": "Mise à jour de la liste des systèmes",
+      "status": "pending",
+      "message": null,
+      "progress": 0,
+      "updated_at": "2026-12-22T09:00:00Z"
+    }
+  ],
+  "page": 1,
+  "has_more": false,
+  "worker": {
+    "kind": "silent",
+    "title": "Le service de traitement ne répond pas",
+    "text": "Vérifiez le service pxe-tools-worker sur le serveur."
+  }
+}

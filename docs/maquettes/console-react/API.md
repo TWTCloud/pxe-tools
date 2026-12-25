@@ -45,7 +45,7 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
 | `GET me` | identité, droits, mode de connexion, rubriques visibles, version formatée | connecté | `access::account`, `profile` | S3 |
-| `GET /admin/notifications` (existe) | ajouter effacement et annulation ; liens vers les nouvelles adresses | connecté | `web/notifications.rs` | A4 |
+| `GET /admin/notifications` (existe) | ajoute effacements et annulations ; `app` donne l’écran de la nouvelle console | connecté | `web/notifications.rs` | A4 |
 
 ### Appareils et installation
 
@@ -74,13 +74,13 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
-| `GET actions/{id}` | type, état, étapes datées (dont « supposée »), dernier signal, événements, progression, cause d'échec, `cancellable`, `closable` | activity.read | `activity::task`, `steps` | A4 |
+| `GET actions/{id}` | type, issue, étapes datées (dont « supposée »), dernier signal, événements, disques, journal d’effacement ou de test, cause d’échec, actions permises | activity.read ; logs.read pour le journal | `activity`, `steps`, `web/failure.rs` | A4 |
 | `POST actions/{id}/cancel` | → `{device_status}` (état **précédent** restauré) | deployments.write | `cancel_scheduled` | A4 |
 | `POST actions/{id}/close` | `{confirm:true}` → `{device_status,outcome_unknown}` ; l'événement de clôture est toujours journalisé | activity.close | `activity::close` | A4 |
 | `GET /actions/{id}/log/{install\|ansible}` (existe) | journal | logs.read | tel quel | A4 |
-| `GET jobs?filter&page`, `GET jobs/{id}`, `POST jobs/{id}/retry` | tâches du serveur : liste, détail avec journal, relance (jeton Red Hat à ressaisir) | jobs.read ; logs.read ; administrateur | `web/jobs.rs` | A4 |
+| `GET jobs?filter&page`, `GET jobs/{id}`, `POST jobs/{id}/retry` | tâches du serveur : liste avec l’alerte du service, détail avec journal, relance (jeton Red Hat à ressaisir) | jobs.read ; logs.read ; administrateur | `web/jobs.rs`, `worker_status` | A4 |
 | `GET activity?type&status&device&q&page` | activité, **inventaires compris** ; distingue annulation et clôture | activity.read | CTE `ACTIVITY` + `discoveries` | A4 |
-| `GET home` | PXE, service de traitement, compteurs, appareils prêts et à suivre, images, activité récente ; chaque partie selon les droits | par partie | `web/overview.rs`, `worker_status` | A4 |
+| `GET home` | réseau PXE, service de traitement, étape suivante, images ; les appareils et l’activité viennent de leurs listes ; chaque partie selon les droits | par partie | `web/overview.rs`, `worker_status` | A4 |
 
 ### Systèmes, catalogue, médias
 

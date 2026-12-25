@@ -10,6 +10,9 @@ import { aller, analyser } from "../route.ts";
 import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
+import {
+  accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
+} from "./suivi.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -150,6 +153,18 @@ export const source: Source = {
       return { id: t.id, ok: true };
     });
     return { results, started_count: 0 };
+  },
+  accueil: async () => accueilDemo(etat.parc === "vide", etat.traitementArrete),
+  activite: async (requete) => activiteDemo(tous(), requete),
+  suivi: async (action) => suiviDemo(tous(), action),
+  annulerSuivi: async (action) => annulerSuiviDemo(tous(), action),
+  cloturerSuivi: async (action) => cloturerSuiviDemo(tous(), action),
+  telechargerJournal: () => annoncer("Maquette", "Le journal serait téléchargé.", "info"),
+  taches: async (requete) => tachesDemo(requete, etat.traitementArrete),
+  tache: async (id) => detailTacheDemo(id),
+  relancerTache: async (id) => {
+    relancerDemo(id);
+    invalider();
   },
   telechargerReleve: () => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info"),
   systemes: async () => (etat.parc === "vide" ? SYSTEMES.slice(0, 1) : SYSTEMES),

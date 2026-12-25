@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 pub(super) mod progress;
-mod steps;
+pub(super) mod steps;
 
 use super::{
     access::{Account, Permission},
@@ -41,8 +41,8 @@ const STATUSES: &[(&str, &str)] = &[
     ("aborted", "Interrompue"),
 ];
 
-const ACTIVITY: &str = "
-WITH activity(id,source,kind,status,machine_id,target,author,updated_at,message) AS (
+// Every operation once: the ones without a parent action are listed on their own.
+const SOURCES: &str = "
  SELECT a.id,'action',a.type,a.status,a.machine_id,COALESCE(m.hostname,m.mac),a.created_by,
         COALESCE(a.ended_at,(SELECT MAX(e.created_at) FROM machine_events e WHERE e.action_id=a.id),a.created_at),
         (SELECT e.message FROM machine_events e WHERE e.action_id=a.id ORDER BY e.id DESC LIMIT 1)
@@ -62,8 +62,9 @@ WITH activity(id,source,kind,status,machine_id,target,author,updated_at,message)
  UNION ALL
  SELECT d.id,'disktest','disktest',d.job_status,d.machine_id,COALESCE(m.hostname,m.mac),NULL,
         COALESCE(d.ended_at,d.started_at,d.created_at),NULL
- FROM disk_tests d JOIN machines m ON m.id=d.machine_id WHERE d.action_id IS NULL
-)
+ FROM disk_tests d JOIN machines m ON m.id=d.machine_id WHERE d.action_id IS NULL";
+
+const SELECTED: &str = "
 SELECT * FROM activity
 WHERE (?1='' OR status=?1)
   AND (?2='' OR (?2='job' AND source='job') OR (?2='install' AND kind IN ('install','install_only','reinstall'))
@@ -71,6 +72,67 @@ WHERE (?1='' OR status=?1)
   AND (?3=0 OR machine_id=?3)
   AND (?4='' OR target LIKE ?4 ESCAPE '!' OR author LIKE ?4 ESCAPE '!' OR message LIKE ?4 ESCAPE '!')
 ORDER BY updated_at DESC,source,id DESC LIMIT ?5 OFFSET ?6";
+
+/// La table `activity` des opérations. `others` ajoute des sources à celles des pages HTML.
+pub(super) fn sources(others: &str) -> String {
+    format!(
+        "WITH activity(id,source,kind,status,machine_id,target,author,updated_at,message) AS ({SOURCES}{others})"
+    )
+}
+
+/// Vrai quand le suivi d’une action annulée a été clôturé sans connaître son résultat. La
+/// configuration garde la marque des clôtures antérieures à l’événement.
+pub(super) fn closed_sql(action: &str, machine: &str) -> String {
+    let marker = crate::install::CLOSED;
+    format!(
+        "(EXISTS(SELECT 1 FROM machine_events WHERE action_id={action} AND checkpoint='{CLOSING_EVENT}')
+          OR EXISTS(SELECT 1 FROM machines WHERE id={machine} AND
+                    CASE WHEN json_valid(install_config_json)
+                    THEN json_extract(install_config_json,'$.{marker}')={action} ELSE 0 END))"
+    )
+}
+
+/// Le point de passage de l’événement qui note une clôture.
+pub(super) const CLOSING_EVENT: &str = "tracking_closed";
+
+/// Ce qu’une demande de clôture a fait.
+pub(super) enum Closing {
+    /// L’installation n’avait pas commencé : l’appareil retrouve son état précédent.
+    Cancelled,
+    /// Le suivi est fermé sans que le résultat soit connu.
+    Closed,
+    /// L’opération était déjà terminée.
+    Finished,
+}
+
+/// Ferme le suivi d’une action et le note dans ses événements. Rend l’appareil ; `None` quand
+/// l’action n’existe pas.
+pub(super) fn close_tracking(tx: &Connection, id: i64) -> rusqlite::Result<Option<(i64, Closing)>> {
+    let Some(machine) = tx
+        .query_row("SELECT machine_id FROM actions WHERE id=?", [id], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let closing = if crate::install::cancel_scheduled(tx, id)? {
+        Closing::Cancelled
+    } else if crate::install::force_complete(tx, id)? {
+        crate::pxe::log_event(
+            tx,
+            machine,
+            "action",
+            &format!("Admin a clôturé le suivi de l’action #{id}. Aucun arrêt distant garanti."),
+            Some(CLOSING_EVENT),
+            Some(id),
+        )?;
+        Closing::Closed
+    } else {
+        Closing::Finished
+    };
+    Ok(Some((machine, closing)))
+}
 
 pub(super) enum View {
     List,
@@ -268,11 +330,17 @@ fn close(path: &Path, id: i64, installation: bool) -> Result<Reply, ErrorBox> {
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let target = if installation {
-        let Some((action, state)) = tx
+        let Some((action, state, machine)) = tx
             .query_row(
-                "SELECT action_id,COALESCE(install_status,'') FROM installations WHERE id=?",
+                "SELECT action_id,COALESCE(install_status,''),machine_id FROM installations WHERE id=?",
                 [id],
-                |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
             )
             .optional()?
         else {
@@ -280,36 +348,27 @@ fn close(path: &Path, id: i64, installation: bool) -> Result<Reply, ErrorBox> {
         };
         if state == "in_progress" {
             if let Some(action) = action {
-                crate::install::force_complete(&tx, action)?;
+                close_tracking(&tx, action)?;
             } else {
                 tx.execute(
                     "UPDATE installations SET install_status='aborted',ended_at=CURRENT_TIMESTAMP WHERE id=?",
                     [id],
                 )?;
+                crate::pxe::log_event(
+                    &tx,
+                    machine,
+                    "action",
+                    &format!("Admin a clôturé le suivi de l’installation #{id}. Aucun arrêt distant garanti."),
+                    Some(CLOSING_EVENT),
+                    None,
+                )?;
             }
         }
         format!("/installations/{id}")
     } else {
-        let Some(machine) = tx
-            .query_row("SELECT machine_id FROM actions WHERE id=?", [id], |row| {
-                row.get::<_, i64>(0)
-            })
-            .optional()?
-        else {
+        let Some((machine, _)) = close_tracking(&tx, id)? else {
             return Ok(plain(StatusCode::NOT_FOUND, "Tâche introuvable\n"));
         };
-        if !crate::install::cancel_scheduled(&tx, id)? && crate::install::force_complete(&tx, id)? {
-            crate::pxe::log_event(
-                &tx,
-                machine,
-                "action",
-                &format!(
-                    "Admin a clôturé le suivi de l’action #{id}. Aucun arrêt distant garanti."
-                ),
-                None,
-                Some(id),
-            )?;
-        }
         format!("/admin/inventaire/{machine}")
     };
     tx.commit()?;
@@ -472,7 +531,7 @@ fn entry_route(source: &str) -> &'static str {
     }
 }
 
-fn entry_title<'a>(source: &str, kind: &'a str) -> &'a str {
+pub(super) fn entry_title<'a>(source: &str, kind: &'a str) -> &'a str {
     match (source, kind) {
         ("job", _) => super::jobs::title(kind),
         (_, "install_only" | "reinstall") => "Installation",
@@ -483,7 +542,7 @@ fn entry_title<'a>(source: &str, kind: &'a str) -> &'a str {
 }
 
 pub(super) fn recent(db: &Connection, html: &mut String, can_logs: bool) -> Result<(), ErrorBox> {
-    let mut stmt = db.prepare(ACTIVITY)?;
+    let mut stmt = db.prepare(&format!("{}{SELECTED}", sources("")))?;
     let mut rows = stmt.query(params!["", "", 0, "", 5, 0])?;
     let Some(first) = rows.next()? else {
         html.push_str(
@@ -546,7 +605,7 @@ fn list(db: &Connection, filter: &Filter, number: u32, fragment: bool) -> Result
                 .replace('_', "!_")
         )
     };
-    let mut stmt = db.prepare(ACTIVITY)?;
+    let mut stmt = db.prepare(&format!("{}{SELECTED}", sources("")))?;
     let mut rows = stmt.query(params![
         filter.status,
         filter.kind,
@@ -677,6 +736,25 @@ fn list(db: &Connection, filter: &Filter, number: u32, fragment: bool) -> Result
     Ok(page(ConsoleSection::Activity, "Activité", &form))
 }
 
+/// Le système est installé, mais sa configuration a échoué.
+pub(super) fn ansible_failed(db: &Connection, action: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND install_status='success' AND ansible_status='failed')",
+        [action],
+        |row| row.get(0),
+    )
+}
+
+/// Les journaux d’installation et de post-installation reçus pour une action.
+pub(super) fn journals(db: &Connection, action: i64) -> rusqlite::Result<(bool, bool)> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND install_log NOT IN ('','0')),
+                EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND ansible_log NOT IN ('','0'))",
+        [action],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
 fn task(
     db: &Connection,
     id: i64,
@@ -701,23 +779,13 @@ fn task(
     output.push_str("</p>");
     let steps = catalog.get(&kind).map_or(&[][..], Vec::as_slice);
     let progress = steps::Progress::read(db, id, steps, &state)?;
-    let ansible_failed = state == "failed"
-        && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND install_status='success' AND ansible_status='failed')",
-            [id],
-            |row| row.get(0),
-        )?;
+    let ansible_failed = state == "failed" && ansible_failed(db, id)?;
     progress.summary(&mut output, &kind, ended.as_deref(), ansible_failed);
     if state == "failed" {
         steps::retry(&mut output, machine, &kind, ansible_failed, allows)?;
     }
     progress.render(&mut output)?;
-    let (install, ansible): (bool, bool) = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND install_log NOT IN ('','0')),
-                EXISTS(SELECT 1 FROM installations WHERE action_id=?1 AND ansible_log NOT IN ('','0'))",
-        [id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let (install, ansible) = journals(db, id)?;
     for (available, kind, title) in [
         (install, "install", "Journal d’installation"),
         (ansible, "ansible", "Journal de post-installation"),
@@ -812,32 +880,60 @@ fn operation(db: &Connection, id: i64, kind: &Operation, fragment: bool) -> Resu
     Ok(page(ConsoleSection::Activity, title, &output))
 }
 
-fn disk_progress(db: &Connection, id: i64, html: &mut String) -> Result<(), ErrorBox> {
+/// Où en est le test d’un disque, d’après le dernier signal de l’appareil.
+pub(super) struct DiskMeasure {
+    pub(super) disk: String,
+    pub(super) mode: String,
+    pub(super) percent: Option<u64>,
+    pub(super) pass: Option<u64>,
+    pub(super) bad_blocks: Option<u64>,
+    pub(super) eta_seconds: Option<u64>,
+}
+
+pub(super) fn disk_measures(db: &Connection, id: i64) -> Result<Vec<DiskMeasure>, ErrorBox> {
     let (jobs, progress): (String, Option<String>) = db.query_row(
         "SELECT jobs_json,progress_json FROM disk_tests WHERE id=?1", [id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let jobs: serde_json::Value = serde_json::from_str(&jobs).unwrap_or_default();
     let progress: serde_json::Value = progress.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    Ok(crate::pxe::array_values(&jobs)
+        .into_iter()
+        .filter_map(|job| {
+            let disk = job["disk"].as_str()?;
+            let measure = &progress[disk];
+            let percent = measure["pct"].as_u64().map(|percent| percent.min(100));
+            // Sans pourcentage, le reste du signal n’a rien à montrer.
+            let value = |name: &str| percent.and(measure[name].as_u64());
+            Some(DiskMeasure {
+                disk: disk.to_owned(),
+                mode: super::devices::diagnostic_mode_label(job["mode"].as_str().unwrap_or_default()).to_owned(),
+                percent,
+                pass: value("pass").filter(|number| *number > 0),
+                bad_blocks: value("bad"),
+                eta_seconds: value("eta_s"),
+            })
+        })
+        .collect())
+}
+
+fn disk_progress(db: &Connection, id: i64, html: &mut String) -> Result<(), ErrorBox> {
     html.push_str(r#"<h2>Progression par disque</h2><ul class="overview-list">"#);
-    for job in crate::pxe::array_values(&jobs) {
-        let Some(disk) = job["disk"].as_str() else { continue };
-        let measure = &progress[disk];
+    for measure in disk_measures(db, id)? {
         html.push_str("<li><div><strong>");
-        escape(html, disk);
+        escape(html, &measure.disk);
         html.push_str("</strong><p class=\"record-meta\">");
-        escape(html, super::devices::diagnostic_mode_label(job["mode"].as_str().unwrap_or_default()));
+        escape(html, &measure.mode);
         html.push_str("</p></div>");
-        if let Some(percent) = measure["pct"].as_u64() {
-            let percent = percent.min(100);
+        if let Some(percent) = measure.percent {
             write!(html, r#"<div><progress aria-label="Progression du test" value="{percent}" max="100"></progress> {percent} %"#)?;
-            if let Some(pass) = measure["pass"].as_u64().filter(|number| *number > 0) {
+            if let Some(pass) = measure.pass {
                 write!(html, " · Passe {pass}")?;
             }
-            if let Some(bad) = measure["bad"].as_u64() {
+            if let Some(bad) = measure.bad_blocks {
                 write!(html, " · {bad} bloc(s) défectueux")?;
             }
-            if let Some(eta) = measure["eta_s"].as_u64() {
+            if let Some(eta) = measure.eta_seconds {
                 write!(html, "<small class=\"record-meta\">Temps restant estimé {} min {} s</small>", eta / 60, eta % 60)?;
             }
             html.push_str("</div>");
@@ -917,6 +1013,26 @@ mod tests {
         assert_eq!(reply.status(), StatusCode::CONFLICT);
         assert!(html(reply).contains("Rien n’a été annulé"));
         assert_eq!(cancel(&file.0, 99).unwrap().status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn cloture_journalisee_des_deux_routes() {
+        const RUNNING: &str = "INSERT INTO machines(id,mac,hostname,status) VALUES(7,'02:00:00:00:00:07','srv-demo','installing');
+             INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'install_only','running','jeton');
+             INSERT INTO installations(id,machine_id,action_id,install_status) VALUES(5,7,3,'in_progress');";
+        for (id, installation) in [(3, false), (5, true)] {
+            let file = DatabaseFile::new(RUNNING);
+            close(&file.0, id, installation).unwrap();
+            let logged: i64 = file
+                .open()
+                .query_row(
+                    "SELECT COUNT(*) FROM machine_events WHERE action_id=3 AND checkpoint=?1",
+                    [CLOSING_EVENT],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(logged, 1, "route de l’installation : {installation}");
+        }
     }
 
     #[test]

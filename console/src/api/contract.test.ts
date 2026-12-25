@@ -3,6 +3,10 @@ import { expect, test } from "vitest";
 
 /** Le type que chaque exemple de `console/contract/` doit respecter. Le moteur compare les siens aux mêmes fichiers. */
 const CONTRATS: Record<string, string> = {
+  "action-cancel.json": "AnnulationSuivi",
+  "action-close.json": "ClotureSuivi",
+  "action.json": "SuiviAction",
+  "activity.json": "ListeActivite",
   "bulk-install.json": "ResultatGroupe",
   "bulk-models.json": "ModelesGroupes",
   "bulk-preflight.json": "VerificationGroupee",
@@ -16,9 +20,13 @@ const CONTRATS: Record<string, string> = {
   "devices-delete.json": "AppareilsSupprimes",
   "devices.json": "ListeAppareils",
   "disktest-request.json": "TestDisques",
+  "home.json": "Accueil",
   "install-debian-request.json": "InstallationDebian",
   "install-options.json": "OptionsInstallation",
+  "job.json": "DetailTache",
+  "jobs.json": "ListeTaches",
   "me.json": "Me",
+  "notifications.json": "Notifications",
   "windows-assignment.json": "AffectationWindows",
   "wipe-request.json": "Effacement",
 };
