@@ -367,14 +367,68 @@ class MediaKernelSignature(unittest.TestCase):
 
     def separate_filesystems(self, share):
         """A share is another filesystem: the kernel refuses to rename a file across its boundary."""
+        def on_share(path, folder):
+            if folder is None:
+                return str(path).startswith(str(share))
+            return any(os.path.samestat(os.fstat(folder), known.stat())
+                       for known in (share, *share.rglob('*')) if known.is_dir() and not known.is_symlink())
+
         def refusing(rename):
             def bounded(source, target, **options):
-                if str(source).startswith(str(share)) != str(target).startswith(str(share)):
+                if on_share(source, options.get('src_dir_fd')) != on_share(target, options.get('dst_dir_fd')):
                     raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
                 return rename(source, target, **options)
             return bounded
 
         return patch.multiple(os, rename=refusing(os.rename), replace=refusing(os.replace))
+
+    def retain_on(self, share):
+        """Keep an ISO prepared on the local disk on the share, as a Proxmox import does."""
+        source = self.root / 'prepared.iso'
+        source.write_bytes(b'iso')
+        record = self.http / '.pxe-retained-iso-v1'
+        with self.separate_filesystems(share):
+            PROXMOX.retain(source, share, ('proxmox', '9.2-1', 'arm64'), record, directory)
+        self.assertFalse(source.exists())
+        self.assertEqual(record.read_text(), f'{share}\n')
+
+    def test_iso_kept_on_a_network_share_is_never_written_through_a_link_planted_there(self):
+        share = self.share()
+        victim = self.root / 'victim'
+        victim.write_bytes(b'victim')
+        retained = directory(share, 'pxe-netboot-iso/proxmox/9.2-1/arm64') / 'source.iso'
+        retained.symlink_to(victim)
+        make = os.mkdir
+
+        def planted_in_every_new_folder(path, *arguments, **options):
+            make(path, *arguments, **options)
+            if str(path).startswith(str(share)):
+                os.symlink(victim, os.path.join(path, 'source.iso'))
+
+        with patch.object(os, 'mkdir', planted_in_every_new_folder):
+            self.retain_on(share)
+        self.assertEqual(victim.read_bytes(), b'victim')
+        self.assertFalse(retained.is_symlink())
+        self.assertEqual(retained.read_bytes(), b'iso')
+        self.assertEqual(list(retained.parent.iterdir()), [retained])
+
+    def test_iso_is_not_kept_in_a_folder_that_the_share_turned_into_a_link(self):
+        share = self.share()
+        elsewhere = directory(self.root, 'elsewhere')
+        folder = directory(share, 'pxe-netboot-iso/proxmox/9.2-1')
+        (folder / 'arm64').symlink_to(elsewhere)
+        with self.assertRaises(OSError):
+            self.retain_on(share)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_share_is_not_taken_for_a_local_disk_through_its_own_links(self):
+        share = self.share()
+        (share / 'file.iso').symlink_to(self.kernel)
+        (share / 'folder').symlink_to(directory(self.root, 'elsewhere'))
+        for path in (share / 'file.iso', share / 'folder', share / 'folder/rhel.iso'):
+            with self.subTest(path=path.name):
+                self.assertFalse(MEDIA.local_disk.on_local_disk(path))
+        self.assertTrue(MEDIA.local_disk.on_local_disk(self.root))
 
     def test_proxmox_iso_kept_on_a_network_share_is_prepared_from_the_checked_bytes(self):
         share = self.share()
@@ -417,6 +471,13 @@ class MediaKernelSignature(unittest.TestCase):
                 self.import_from(share, 'rhel9', digest, 'rhel.iso')
         self.assertFalse((self.http / 'media/rhel9' / digest).exists())
         self.assert_nothing_left_behind(share)
+
+
+class MountTable(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('findmnt'), 'the mount table is read with findmnt, on Linux')
+    def test_mount_table_of_this_system_is_understood(self):
+        self.assertTrue(MEDIA.local_disk.on_local_disk('/dev/shm'))
+        self.assertFalse(MEDIA.local_disk.on_local_disk('/proc/self'))
 
 
 if __name__ == '__main__':
