@@ -2,7 +2,9 @@ import { client } from "./client.ts";
 import { surveillerSession } from "./session.ts";
 import { invalider } from "./signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
-import type { AppareilCree, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, Notification, RequeteListe } from "./types.ts";
+import type {
+  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, Notification, OperationCreee, RequeteListe,
+} from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
 
@@ -40,6 +42,14 @@ export const source: Source = {
   fiche: (id) => client.lire<FicheAppareil>(adresseAppareil(id)),
   historique: (id) => client.lire<HistoriqueAppareil>(`${adresseAppareil(id)}/history`),
   ajouterAppareil: (nouveau) => client.ecrire<AppareilCree>("POST", "/admin/api/devices", nouveau),
+  changerReglages: (id, reglages) => client.ecrire<void>("PATCH", adresseAppareil(id), reglages),
+  corrigerEtat: (id, correction) => client.ecrire<void>("POST", `${adresseAppareil(id)}/status`, correction),
+  supprimerAppareils: (ids) => client.ecrire<AppareilsSupprimes>("POST", "/admin/api/devices/delete", { ids, confirm: "SUPPRIMER" }),
+  commander: (id, commande) => client.ecrire<DemandeAcceptee>("POST", `${adresseAppareil(id)}/actions/${commande}`),
+  annulerDemande: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/pending-command`),
+  testerDisques: (id, test) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/disktests`, test),
+  annulerTest: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/disktests/current`),
+  effacerDisques: (id, effacement) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/wipes`, effacement),
   // Le serveur répond par un fichier joint : la page reste en place.
   telechargerReleve: (id) => window.location.assign(`${adresseAppareil(id)}/inventory.json`),
   systemes: async () => null,

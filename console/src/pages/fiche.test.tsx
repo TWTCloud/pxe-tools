@@ -71,3 +71,20 @@ test("un_disque_dit_le_nom_court_du_systeme", () => {
   expect(systemes.map(([family, version]) => nomCourt({ family, version, installed_at: null })))
     .toEqual(["Debian 13", "Ubuntu 24.04", "Windows 11", "Red Hat 9", "Proxmox"]);
 });
+
+test("les_actions_suivent_les_droits_calcules_par_le_serveur", () => {
+  const sans = Object.fromEntries(Object.keys(calme.actions).map((nom) => [nom, null])) as unknown as FicheAppareil["actions"];
+
+  expect(rendre(calme)).toContain(">Actions<");
+  expect(rendre({ ...calme, actions: sans })).not.toContain(">Actions<");
+});
+
+test("l_onglet_reglages_ne_propose_que_ce_que_le_compte_peut_faire", () => {
+  const ecriture = rendre(calme, { onglet: "reglages" });
+  expect(ecriture).toContain("Démarrage sur son disque");
+  expect(ecriture).toContain("Supprimer l’appareil");
+
+  const sansSuppression = rendre({ ...calme, actions: { ...calme.actions, delete: null } }, { onglet: "reglages", moi: compte("devices.read", "deployments.write") });
+  expect(sansSuppression).not.toContain("Démarrage sur son disque");
+  expect(sansSuppression).not.toContain("Supprimer l’appareil");
+});

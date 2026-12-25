@@ -480,6 +480,8 @@ export interface AppareilsSupprimes {
   missing: number;
 }
 
+export type Commande = "reboot" | "shutdown" | "rediscover" | "rescue" | "rescue-exit";
+
 /**
  * Réponse 202 de `POST /admin/api/devices/{id}/actions/{reboot|shutdown|rediscover|rescue|rescue-exit}`.
  * `device` : l’appareil attend et prendra la consigne à son prochain contact ; `server` : une tâche du serveur
@@ -534,4 +536,179 @@ export interface SystemeResume {
   id: string;
   family: Famille;
   version: string;
+}
+
+/*
+ * Installation (A3). Les champs d’une demande portent les noms des formulaires des pages : une case absente ou
+ * fausse n’est pas cochée. Les images, les disques (`chemin:identité`) et les modèles viennent de
+ * `GET /admin/api/devices/{id}/install-options`.
+ */
+
+export interface ImageDebian {
+  id: string;
+  version: string;
+  series: string;
+}
+
+export interface ModeleDebian {
+  id: string;
+  name: string;
+  /** Série imposée par le modèle ; vide : toutes. */
+  series: string;
+  /** Version imposée par le modèle ; vide : toutes. */
+  version: string;
+  account: string;
+  hostname_pattern: string;
+  /** Ce modèle ouvre root : un mot de passe root est demandé. */
+  root_login: boolean;
+}
+
+export interface ImageLinux {
+  id: string;
+  family: Famille;
+  version: string;
+}
+
+export interface ModeleLinux {
+  id: string;
+  name: string;
+  family: Famille;
+  /** Vide : toutes les versions. */
+  version: string;
+  account: string;
+}
+
+export interface ModeleWindows {
+  id: string;
+  name: string;
+  /** Édition que le modèle installe. */
+  label: string;
+  server: boolean;
+  /** Une ISO d’évaluation n’accepte pas de clé de produit. */
+  evaluation: boolean;
+  /** Installation depuis une ISO : disque, confirmation et configuration initiale. */
+  iso: boolean;
+}
+
+export interface ChoixWindows {
+  models: ModeleWindows[];
+  languages: { code: string; label: string }[];
+  /** Appareil dont l’affectation attend encore : elle serait remplacée. */
+  replaces: { id: string; name: string } | null;
+}
+
+export interface OptionsInstallation {
+  debian: { images: ImageDebian[]; models: ModeleDebian[] };
+  /** Nul sans démarrage UEFI. */
+  linux: { images: ImageLinux[]; models: ModeleLinux[] } | null;
+  /** Nul hors UEFI amd64 vu sur le réseau PXE. */
+  windows: ChoixWindows | null;
+  disks: string[];
+  /** Pendant un test de disque, les seuls disques qui peuvent recevoir Debian. */
+  tested_disks: string[] | null;
+  network: { reservations: boolean; reserved_ip: string | null; dns: string[] };
+  /** Nul sans le droit ou sans le module. `local` : le nom du playbook se saisit. */
+  ansible: { mode: "local" | "pending" | "profile"; playbooks: string[] } | null;
+}
+
+export type ModeAnsible = "" | "off" | "override";
+
+export interface InstallationDebian {
+  hostname: string;
+  disk: string;
+  image: string;
+  preset: string;
+  confirm: boolean;
+  replace_image?: boolean;
+  after_diagnostic?: boolean;
+  start_now?: boolean;
+  network_mode?: "" | "dhcp" | "reservation" | "static";
+  reserved_ip?: string;
+  static_ip?: string;
+  static_cidr?: string;
+  static_gateway?: string;
+  static_dns?: string;
+  root_password?: string;
+  root_password_confirm?: string;
+  ansible_mode?: ModeAnsible;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
+}
+
+export interface InstallationLinux {
+  system?: string;
+  preset?: string;
+  image: string;
+  disk: string;
+  hostname: string;
+  login?: string;
+  proxmox_email?: string;
+  password?: string;
+  password_confirm?: string;
+  confirm: boolean;
+  replace_image?: boolean;
+}
+
+export interface InstallationWindows {
+  preset: string;
+  disk?: string;
+  confirm?: boolean;
+  setup_mode?: "interactive" | "unattended";
+  username?: string;
+  computer_name?: string;
+  locale?: string;
+  password?: string;
+  product_key?: string;
+  ansible_mode?: ModeAnsible;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
+}
+
+/** `GET /admin/api/devices/{id}/windows-assignment`. `DELETE` (204) la retire. */
+export interface AffectationWindows {
+  assignment: {
+    label: string;
+    unattended: boolean;
+    playbook: string | null;
+    served: boolean;
+    applied: boolean;
+    first_boot: boolean;
+    expires_at: string | null;
+  } | null;
+}
+
+/** `GET /admin/api/bulk/models`. */
+export interface ModelesGroupes {
+  models: { id: string; name: string; series: string; version: string }[];
+}
+
+/** `POST /admin/api/bulk/preflight` et `bulk/install`, avec les empreintes de la vérification. */
+export interface SelectionGroupee {
+  preset_id: string;
+  machine_ids: string[];
+  fingerprints?: Record<string, string>;
+  wake_now?: boolean;
+  erase?: "EFFACER";
+}
+
+/** Les identifiants de ces deux réponses sont les nombres de l’installation groupée des pages. */
+export interface VerificationGroupee {
+  targets: {
+    id: number;
+    label: string;
+    state: "ready" | "blocked" | "adapt";
+    reasons: string[];
+    disks: { path: string; serial: string; size_mb: number }[];
+    pre_wipe: { name?: string; mode?: string }[];
+    /** Réseau du modèle, tel que le moteur l’appliquera. */
+    network?: unknown;
+    fingerprint?: string;
+  }[];
+  ready_count: number;
+  total: number;
+}
+
+export interface ResultatGroupe {
+  results: { id: number; ok: boolean; action_id?: number; reason?: string }[];
+  started_count: number;
 }
