@@ -1,14 +1,14 @@
 # Serveur PXE Tools sur AlmaLinux, Rocky Linux et Fedora
 
-État au 25 décembre 2026, `main` (`3dc4dcf`) : **proposition, rien n'est codé**. Il
-s'agit du système qui héberge PXE Tools, pas des systèmes installés sur les clients.
+Plan validé le 25 décembre 2026 sur `main` (`3dc4dcf`). Il s'agit du système qui
+héberge PXE Tools, pas des systèmes installés sur les clients.
 
-## Proposition
+## Décisions
 
-1. **Conteneur d'abord.** L'image Docker existante tourne en principe déjà sur ces
-   trois distributions. Il manque un essai, le pare-feu et un guide.
-2. **RPM natif pour EL10** ensuite : un même paquet pour AlmaLinux 10 et Rocky
-   Linux 10, x86_64 et aarch64.
+1. **RPM natif directement**, sans guide conteneur préalable : un même paquet pour
+   AlmaLinux 10 et Rocky Linux 10, x86_64 et aarch64.
+2. **Windows dès le premier RPM.** `wimlib` manque dans EPEL 10 : les éditions sont
+   lues directement dans `install.wim` ou `install.esd`, sans paquet à construire.
 3. **Dépôt DNF signé** seulement quand le paquet a passé les essais réels.
 4. **Fedora** après EL10. **EL9 écarté** : Python 3.9 (le paquet exige 3.11) et
    GRUB 2.06.
@@ -29,7 +29,8 @@ tout dans ses dépôts, mais change de version tous les six mois.
 Stable des mêmes octets n'y existe pas, et il faudrait construire depuis les sources
 avec toutes les dépendances Rust et Node embarquées.
 
-Retenu : **A, puis B en passant par C** (à valider).
+Retenu : **B, en passant par C**. L'image Docker actuelle reste utilisable sur ces
+systèmes, sans avoir été essayée.
 
 ## Ce que les dépôts fournissent
 
@@ -51,7 +52,7 @@ renvoyé les paquets de base x86_64.
 | `sbsigntool` | `sbsigntools` (EPEL) | `sbsigntools` |
 | `dpkg`, `apt` (système) | `dpkg`, `apt` (EPEL) | `dpkg`, `apt` |
 | `7zip` | `7zip` (EPEL) | `7zip` |
-| `wimtools` | **absent** | `wimlib-utils` |
+| `wimtools` | **absent**, remplacé (voir Windows) | `wimlib-utils` |
 
 Les autres dépendances portent le même nom. EPEL devient un prérequis sur EL10.
 
@@ -144,10 +145,11 @@ comparable à l'assistant APT actuel (environ 500 lignes).
 
 ### Windows
 
-`wimlib` n'existe pas dans EPEL 10, donc la préparation des images Windows ne peut
-pas fonctionner sur EL10. Proposition : le dire clairement dans la console au premier
-RPM. Le fournir nous-mêmes (RPM ou binaire statique avec ses sources) est possible
-ensuite.
+Le serveur n'utilise `wimlib` que pour une commande : `wimlib-imagex info
+--extract-xml`, qui donne la liste des éditions. Ce bloc XML n'est pas compressé et
+son emplacement figure dans l'en-tête du fichier. `windows-netboot.py` le lit
+lui-même quand `wimlib-imagex` est absent ; Debian garde `wimlib`. La CI compare les
+deux lectures sur un WIM et un ESD ; une vraie ISO Windows reste à essayer.
 
 ### Construction
 
@@ -164,7 +166,8 @@ ensuite.
 - Un constructeur, un `.spec` et ses scriptlets, `sysusers.d`, `firewalld`, SELinux :
   environ 400 à 600 lignes, en partageant la préparation des fichiers avec le
   paquet Debian.
-- Environ 150 lignes d'adaptation dans le code existant, sans changement sur Debian.
+- Environ 150 lignes d'adaptation dans le code existant, sans changement sur Debian,
+  lecture du WIM comprise.
 - Deux constructions et un essai d'installation en conteneur de plus dans la CI.
 
 ### Dépôt DNF signé
@@ -189,15 +192,31 @@ Fedora une nouvelle version tous les six mois.
 
 | Lot | Contenu | Terminé quand |
 | --- | --- | --- |
-| 1 | Conteneur sur AlmaLinux, Rocky et Fedora : ports, guide | Installation et démarrage d'un client essayés |
-| 2 | Code portable : shim Debian, `grub2-mkimage`, chemins, écrans sans APT | CI Debian verte, aucun changement sur Debian |
-| 3 | RPM EL10 : constructeur, scriptlets, compte, `firewalld`, CI | Installation neuve et mise à niveau en conteneur |
-| 4 | SELinux et essais réels, corrections | Client BIOS et client Secure Boot installés, SELinux `enforcing` |
-| 5 | Dépôt DNF signé, canal Test puis Stable | `dnf install` depuis le dépôt ; publication sur accord explicite |
-| 6 | Fedora 44 et 45 | Mêmes essais que le lot 4 |
-| Plus tard | Mise à jour DNF depuis la console, module Ansible, Windows sur EL10 | Décidé au cas par cas |
+| 1 | Code portable : détection EL10, chargeurs, chemins, lecture du WIM | CI Debian verte et chaîne de chargeurs construite sous AlmaLinux 10 |
+| 2 | RPM EL10 : constructeur, scriptlets, compte, `firewalld`, écrans sans APT, CI | Installation neuve et mise à niveau en conteneur |
+| 3 | SELinux et essais réels, corrections | Client BIOS et client Secure Boot installés, SELinux `enforcing` |
+| 4 | Dépôt DNF signé, canal Test puis Stable | `dnf install` depuis le dépôt ; publication sur accord explicite |
+| 5 | Fedora 44 et 45 | Mêmes essais que le lot 3 |
+| Plus tard | Mise à jour DNF depuis la console, module Ansible | Décidé au cas par cas |
 
 Chaque lot fait l'objet d'une PR en brouillon. Rien n'est publié sans accord.
+
+### Lot 1
+
+Aucun comportement ne doit changer sur Debian, Ubuntu ou dans l'image Docker.
+
+- [ ] `host-base.sh` reconnaît `rpm:el10` (`almalinux` et `rocky` 10).
+- [ ] `bootstrap-build-grub.sh` : modules GRUB, shim et SBAT de l'archive Debian
+  sur un hôte RPM ; `grub2-mkimage` à défaut de `grub-mkimage`.
+- [ ] `bootstrap-install-pxe-bins.sh` : `/tftpboot` et `/usr/share/ipxe` sur EL10.
+- [ ] `prepare-debian-shim.py` : version amont de `grub2-tools` sur un hôte RPM.
+- [ ] `pxe-tools.py` : `ss` sous `/usr/sbin`.
+- [ ] `windows-netboot.py` : lecture du bloc XML sans `wimlib`.
+- [ ] CI AlmaLinux 10, x86_64 et arm64 : les vrais scripts construisent et signent
+  le GRUB avec une clé jetable. Cela ne prouve pas que le client démarre.
+
+Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
+(option désactivée par défaut). Le RPM devra aussi dépendre de `diffutils`.
 
 ## Essais
 
@@ -215,4 +234,4 @@ RPM ARM64 reste un essai réel à faire.
 
 ## Reprise
 
-Prochaine étape : validation de ce plan, puis le lot 1.
+Prochaine étape : lot 1.
