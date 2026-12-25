@@ -3,10 +3,13 @@ import { useLecture } from "./api/lecture.ts";
 import { Coquille, TITRES, useTheme } from "./coquille.tsx";
 import { MoiContexte } from "./droits.ts";
 import { AVenir } from "./pages/a-venir.tsx";
+import { Accueil } from "./pages/accueil.tsx";
+import { Activite } from "./pages/activite.tsx";
 import { Appareils } from "./pages/appareils.tsx";
 import { Fiche, estOnglet } from "./pages/fiche.tsx";
 import { ChoisirAppareil, Installer } from "./pages/installer.tsx";
 import { Introuvable } from "./pages/introuvable.tsx";
+import { Suivi } from "./pages/suivi.tsx";
 import { RechercheRapide } from "./recherche.tsx";
 import { useRoute } from "./route.ts";
 
@@ -31,22 +34,20 @@ export function App() {
   );
 }
 
-// Sans prototype : une adresse comme « #/appareils/x/constructor » n’a pas de titre.
-const SUITES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
-  suivi: "Suivi de l’installation", operation: "Suivi de l’opération",
-});
-
 function Ecran() {
   const { segments } = useRoute();
   const [racine, identifiant, sous = "", reste] = segments;
 
-  if (!racine) return <AVenir titre="Accueil" />;
+  if (!racine) return <Accueil />;
+  if (racine === "activite") {
+    const valide = identifiant === undefined || (identifiant === "serveur" && reste === undefined);
+    return valide ? <Activite /> : <Introuvable />;
+  }
   if (racine === "appareils") {
     if (identifiant === undefined) return <Appareils />;
     if (reste !== undefined) return <Introuvable />;
     if (estOnglet(sous)) return <Fiche key={identifiant} id={identifiant} />;
-    const suite = SUITES[sous];
-    return suite ? <AVenir titre={suite} /> : <Introuvable />;
+    return sous === "suivi" || sous === "operation" ? <Suivi key={identifiant} id={identifiant} /> : <Introuvable />;
   }
   const titre = TITRES[racine === "systemes" && identifiant && identifiant in TITRES ? identifiant : racine];
   return titre ? <AVenir titre={titre} /> : <Introuvable />;
