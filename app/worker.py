@@ -1864,6 +1864,11 @@ def run_ansible_retry_job(job: dict) -> None:
     print(f"[worker] action:ansible_retry:{action_id} → success (install_id={install_id})", flush=True)
 
 
+PLAYBOOK_TIMEOUT_S = 30 * 60  # shared by the installation and the redeploy
+PLAYBOOK_STOP_GRACE_S = 10
+PLAYBOOK_TIMED_OUT = f"playbook arrêté, car toujours en cours après {PLAYBOOK_TIMEOUT_S // 60} minutes"
+
+
 def run_subprocess_streaming(
     cmd: list[str],
     cwd: str,
@@ -2135,7 +2140,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
                 cmd, cwd=execution_dir,
                 env=target_receipt_env(execution_env, hostname, receipt,
                                        ansible_executable, execution_dir, ansible_options),
-                timeout_sec=30 * 60,  # 30 min hard cap
+                timeout_sec=PLAYBOOK_TIMEOUT_S,
                 on_line=_log,
                 on_flush=_flush_log,
                 flush_interval_sec=1.0,
@@ -3441,6 +3446,62 @@ def trust_windows_host_key(hostname: str, address: str, host_key: str, options: 
     )
 
 
+def run_limited_playbook(cmd: list[str], on_line: Callable[[str], None], **popen_options) -> int | None:
+    """Exit code of ansible-playbook, or None when it was stopped at PLAYBOOK_TIMEOUT_S.
+
+    The output is polled, not read line by line: neither a silent playbook nor a process
+    that outlives it with the output open can postpone the limit."""
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               start_new_session=True, **popen_options)
+    pending = b""
+
+    def signal_group(number: int) -> None:
+        try:
+            os.killpg(process.pid, number)
+        except (ProcessLookupError, PermissionError):  # macOS refuses a group of ended processes.
+            pass
+
+    def follow(selector: selectors.BaseSelector, seconds: float) -> bool:
+        """Copy the output until the process ends; False when `seconds` ran out first."""
+        nonlocal pending
+        deadline = time.monotonic() + seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            # Asked before the output is: what an ended process wrote is then already readable.
+            ended = process.poll() is not None
+            if not selector.select(0 if ended else min(remaining, 1)):
+                if ended:
+                    return True
+                continue
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                try:
+                    process.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    return False
+                return True
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                on_line(line.decode("utf-8", "replace") + "\n")
+        return False
+
+    finished = False
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            finished = follow(selector, PLAYBOOK_TIMEOUT_S)
+            if not finished:
+                signal_group(signal.SIGTERM)
+                follow(selector, PLAYBOOK_STOP_GRACE_S)
+    finally:
+        if not finished:
+            signal_group(signal.SIGKILL)
+        process.stdout.close()
+        process.wait()
+    if pending:
+        on_line(pending.decode("utf-8", "replace"))
+    return process.returncode if finished else None
+
+
 def run_playbook(job: dict) -> None:
     install_id = job["install_id"]
     role = (job.get("ansible_role") or "").strip()
@@ -3648,22 +3709,15 @@ def run_playbook(job: dict) -> None:
                                   ansible_options, vault_fd)
             append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
             cmd[1] = selected_playbook
-            proc = subprocess.Popen(
+            rc = run_limited_playbook(
                 cmd,
+                lambda line: append_install_log(install_id, line),
                 cwd=execution_dir,
                 env=target_receipt_env(execution_env, hostname, receipt,
                                        ansible_executable, execution_dir, ansible_options),
                 pass_fds=(vault_fd, receipt),
                 **ansible_options,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
             )
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                append_install_log(install_id, line)
-            rc = proc.wait()
             untouched = target_untouched(hostname, receipt) if rc == 0 else None
     except VaultLocked:
         append_install_log(install_id, "[worker] Mot de passe Vault absent : exécution reportée.\n")
@@ -3681,7 +3735,12 @@ def run_playbook(job: dict) -> None:
     succeeded = rc == 0 and untouched is None
     final = "success" if succeeded else "failed"
     machine_final = "provisioned" if succeeded else "failed"
-    append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
+    if rc is None:
+        append_install_log(install_id, f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
+        _log_machine_event(job["machine_id"], action_id, "warning",
+                           f"Configuration Ansible en échec : {PLAYBOOK_TIMED_OUT}.")
+    else:
+        append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
     if untouched:
         append_install_log(install_id, f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
 
@@ -3691,9 +3750,10 @@ def run_playbook(job: dict) -> None:
     # Option A : self-block déterministe sinon, badge phase Post-installation
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
     # succès/échec, level=error en cas d'échec.
-    finished = {"returncode": rc}
-    if untouched:
-        finished["error"] = untouched
+    finished = {"returncode": -1 if rc is None else rc}
+    problem = PLAYBOOK_TIMED_OUT if rc is None else untouched
+    if problem:
+        finished["error"] = problem
     send_install_checkpoint(job, "ansible_finished", finished, level=None if succeeded else "error")
 
     update_install(install_id, ansible_status=final)

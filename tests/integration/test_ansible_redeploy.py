@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """A redeploy runs a playbook as the installation did: same variables, same source approval."""
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -31,6 +33,29 @@ import json, os, sys
 with open({record!r}, "w") as record:
     json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "playbook": open(sys.argv[1]).read(),
                "environment": {{k: v for k, v in os.environ.items() if k.startswith("ANSIBLE_")}}}}, record)
+'''
+# Stands for a playbook that hangs without a word. Its child shares the output, ignores the polite
+# stop and locks the record for as long as it lives.
+STUCK = '''#!{python}
+import fcntl, os, signal, time
+record = open({record!r}, "w")
+fcntl.flock(record, fcntl.LOCK_EX)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.fork() == 0:
+    time.sleep(60)
+    os._exit(0)
+def stop(*_):
+    os.write(1, b", STOPPED POLITELY")
+    os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+os.write(1, b"FIRST TASK\\nUNFINISHED LINE")
+time.sleep(60)
+'''
+# Stands for a playbook that ends well but leaves a detached process holding its output.
+DETACHED = '''#!{python}
+import subprocess
+subprocess.Popen(["sleep", "30"], start_new_session=True)
+print("LAST TASK", flush=True)
 '''
 # Stands for ansible-inventory: the machines sit in one group of their own.
 LISTER = '''#!{python}
@@ -171,7 +196,7 @@ class Redeploy(unittest.TestCase):
                'ansible_extra_vars': config['ansible_extra_vars'], 'install_config_json': json.dumps(config)}
         if first_boot is not None:
             job.update(action_token='fixture-token', mac='02:00:00:00:00:05')
-        log, updates, self.checkpoints = [], [], []
+        log, updates, self.checkpoints, self.events = [], [], [], []
 
         def update_install(_id, **fields):
             updates.append(fields)
@@ -181,6 +206,7 @@ class Redeploy(unittest.TestCase):
                 worker, is_ansible_enabled=lambda: True, update_install=update_install,
                 append_install_log=lambda _id, line: log.append(line), update_machine_status=lambda *_: None,
                 send_install_checkpoint=lambda _job, code, *_, **__: self.checkpoints.append(code),
+                _log_machine_event=lambda *event: self.events.append(event),
                 wait_for_os_first_boot=first_boot):
             worker.run_playbook(job)
         return updates[-1], ''.join(log)
@@ -318,6 +344,43 @@ class Redeploy(unittest.TestCase):
         self.assertFalse(self.record.exists(), 'ansible-playbook ran')
         self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
         self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+
+    def test_a_stuck_playbook_is_stopped_with_everything_it_started(self):
+        self.executable.write_text(STUCK.format(python=sys.executable, record=str(self.record)))
+        started = time.monotonic()
+        with patch.multiple(worker, PLAYBOOK_TIMEOUT_S=3, PLAYBOOK_STOP_GRACE_S=5):
+            updated, log = self.install(self.pending_installation(None), first_boot=lambda *_, **__: True)
+        with open(self.record) as record:
+            fcntl.flock(record, fcntl.LOCK_EX)  # Granted once the child is gone too.
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertIn('FIRST TASK\nUNFINISHED LINE, STOPPED POLITELY', log)
+        self.assertIn(worker.PLAYBOOK_TIMED_OUT, log)
+        self.assertNotIn('exit code', log)
+        self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+        (machine, action, _level, message), = self.events
+        self.assertEqual((machine, action), (5, 7))
+        self.assertIn(worker.PLAYBOOK_TIMED_OUT, message)
+
+    def test_a_process_left_behind_does_not_hold_a_finished_playbook(self):
+        self.executable.write_text(DETACHED.format(python=sys.executable))
+        started = time.monotonic()
+        updated, log = self.install(self.pending_installation(None))
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(updated, {'ansible_status': 'success'}, log)
+        self.assertIn('LAST TASK\n', log)
+        self.assertEqual(self.events, [])
+
+    def test_the_redeploy_uses_the_limit_of_the_installation(self):
+        limits = []
+
+        def streaming(*_, timeout_sec, **__):
+            limits.append(timeout_sec)
+            return 0
+
+        with patch.multiple(worker, PLAYBOOK_TIMEOUT_S=42, run_subprocess_streaming=streaming):
+            self.redeploy()
+        self.assertEqual(limits, [42])
 
     def test_ansible_receives_the_approved_object_written_again(self):
         expected = json.dumps(json.loads(DISGUISED))
