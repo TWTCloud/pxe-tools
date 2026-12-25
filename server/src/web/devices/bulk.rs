@@ -380,6 +380,9 @@ fn make_plan(
     if let Err(reason) = preseed::validate_plan(db, &machine, &snapshot)? {
         return Ok(Err(Rejection::adapt(reason)));
     }
+    if !super::approved_sources::variables_approved(db, &snapshot)? {
+        return Ok(Err(Rejection::block(super::approved_sources::VARIABLES_REFUSED)));
+    }
     let fingerprint = super::review_fingerprint(json!({
             "machine":id,"model":selection.preset,"image":image_id,"snapshot":snapshot,
             "targets":disks,"wipe":wipe,"wake":selection.wake,

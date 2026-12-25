@@ -2055,8 +2055,9 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, status="failed", message="Actualisation du dépôt Ansible impossible",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         return
-    from ansible_approved_sources import (approval_required, approved_environment,
-                                          explicit_inventory, materialize, standing_workspace)
+    from ansible_approved_sources import (UnapprovedVariables, approval_required, approved_environment,
+                                          executed_variables, explicit_inventory, materialize,
+                                          standing_workspace)
 
     def _refuse(message: str) -> None:
         _log(f"[worker] {message}\n")
@@ -2072,7 +2073,10 @@ def run_ansible_redeploy_job(job: dict) -> None:
             current = _repository_scope_module().approved_sources(
                 WORKDIR, db_setting("ansible_repo_profile", "").strip())
             with db_connect() as db:
-                approved = standing_workspace(db, role, current)
+                approved = standing_workspace(db, role, current, cfg.get("ansible_extra_vars"))
+    except UnapprovedVariables:
+        _refuse("Variables Ansible non approuvées. Approuvez-les dans les réglages Ansible, puis relancez.")
+        return
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError, sqlite3.Error):
         _refuse("Les sources ne sont pas approuvées, ou ont changé depuis leur approbation. "
                 "Approuvez les fichiers dans les réglages Ansible, puis relancez.")
@@ -2101,8 +2105,10 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, status="failed", message="Nom du compte technique invalide dans les paramètres Ansible.",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         return
-    cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user,
-                                        cfg.get("ansible_extra_vars"))
+    extra_vars = cfg.get("ansible_extra_vars")
+    if approved is not None:
+        extra_vars = executed_variables(extra_vars)
+    cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user, extra_vars)
 
     # Flush incrémental du log en DB toutes les ~1s pour permettre le suivi
     # live côté UI (page /jobs/{id} qui poll toutes les 2s).
@@ -3410,11 +3416,16 @@ def run_playbook(job: dict) -> None:
         append_install_log(install_id, "[worker] Hostname manquant, abort.\n")
         return
 
-    from ansible_approved_sources import (approved_environment, approved_workspace,
-                                          explicit_inventory, materialize)
+    from ansible_approved_sources import (UnapprovedVariables, approved_environment, approved_workspace,
+                                          executed_variables, explicit_inventory, materialize)
     try:
         with db_connect() as db:
             approved = approved_workspace(db, job, config, role)
+    except UnapprovedVariables:
+        append_install_log(install_id, "[worker] Variables Ansible non approuvées : approuvez-les "
+                                       "dans les réglages Ansible, puis relancez Ansible.\n")
+        update_install(install_id, ansible_status="failed")
+        return
     except (OSError, ValueError, RecursionError, sqlite3.Error):
         append_install_log(install_id, "[worker] Reçu des sources Ansible refusé ou indisponible.\n")
         update_install(install_id, ansible_status="failed")
@@ -3520,8 +3531,10 @@ def run_playbook(job: dict) -> None:
         update_install(install_id, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
-    cmd, display_cmd = playbook_command(ansible_executable, playbook, hostname, target_user,
-                                        job.get("ansible_extra_vars"))
+    extra_vars = job.get("ansible_extra_vars")
+    if approved is not None:
+        extra_vars = executed_variables(extra_vars)
+    cmd, display_cmd = playbook_command(ansible_executable, playbook, hostname, target_user, extra_vars)
     # La préparation des variables fait partie de la configuration. Émettre
     # ce jalon avant les contrôles Proxmox permet de rattacher leur erreur à
     # une tentative démarrée, sans cocher une étape jamais lancée.
@@ -3543,16 +3556,19 @@ def run_playbook(job: dict) -> None:
         if pxe_ip_setting:
             render_postboot_for_action(int(action_id), str(action_token), str(mac), pxe_ip_setting)
 
-    if approved is not None:
-        try:
-            with db_connect() as db:
-                current = approved_workspace(db, job, config, role, install_status="running")
-            if current != approved:
-                raise ValueError("Approved source changed")
-        except (OSError, ValueError, RecursionError, sqlite3.Error):
-            append_install_log(install_id, "[worker] Reçu des sources Ansible refusé avant lancement.\n")
-            update_install(install_id, ansible_status="failed")
-            return
+    # Asked again in every case: approval may have been required since the run started,
+    # during the wait for the first boot.
+    try:
+        with db_connect() as db:
+            current = approved_workspace(db, job, config, role, install_status="running")
+        if current != approved:
+            raise ValueError("Approved source changed")
+    except (OSError, ValueError, RecursionError, sqlite3.Error):
+        append_install_log(install_id, "[worker] Reçu des sources Ansible refusé avant lancement.\n")
+        # The phase was announced as started: close it, before the action turns terminal.
+        send_install_checkpoint(job, "ansible_finished", {"returncode": -1, "error": "approval"}, level="error")
+        update_install(install_id, ansible_status="failed")
+        return
 
     try:
         workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None

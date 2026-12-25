@@ -60,7 +60,49 @@ def approval_required(db):
     return setting is not None and setting[0] == 'on'
 
 
-def standing_workspace(db, role, current):
+class UnapprovedVariables(ValueError):
+    """Extra variables Ansible would receive without an administrator's approval."""
+
+
+def _no_ansible_type(fields):
+    if any(key.startswith('__ansible') for key in fields):
+        raise UnapprovedVariables('Unapproved variables')
+    return fields
+
+
+def executed_variables(variables):
+    """What -e receives in an approved run: the approved JSON object, written again.
+
+    Ansible reads a text with its own JSON types (the `__ansible*` keys) and reads it as YAML
+    when they fail, so the same bytes can mean something else than what the administrator read.
+    A plain JSON object in ASCII has one meaning."""
+    variables = (variables or '').strip()
+    if not variables:
+        return ''
+    data = json.loads(variables)
+    if not isinstance(data, dict):
+        raise UnapprovedVariables('Unapproved variables')
+    text = json.dumps(data)
+    json.loads(text, object_hook=_no_ansible_type)
+    return text
+
+
+def require_approved_variables(db, role, variables):
+    """Extra variables reach Ansible next to the approved files and can change what runs:
+    an administrator approves their exact text, role by role. The console writes the setting."""
+    variables = variables.strip() if isinstance(variables, str) else variables
+    if not variables:
+        return
+    if not isinstance(variables, str):
+        raise UnapprovedVariables('Unapproved variables')
+    key = 'ansible_approved_variables:' + _digest(f'{role}\0{variables}'.encode('utf-8'))
+    row = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+    if row is None or row[0] != variables:
+        raise UnapprovedVariables('Unapproved variables')
+    executed_variables(variables)  # refuse now what could not be handed to -e
+
+
+def standing_workspace(db, role, current, variables):
     """Approved files of a run bound to no installation, such as a redeploy.
 
     The rule of scheduling an installation applies: the administrator's approval of
@@ -75,6 +117,7 @@ def standing_workspace(db, role, current):
     if (receipt['revisions'] != {'Config': current['revision']} or receipt['files'] != current['files']
             or playbook != current['playbooks'].get(role)):
         raise ValueError('Approval no longer matches the repository')
+    require_approved_variables(db, role, variables)
     return playbook, content
 
 
@@ -131,6 +174,7 @@ def approved_workspace(db, job, plan, role, *, install_status="pending"):
     if (not isinstance(raw, str) or len(raw.encode('utf-8')) > MAX_RECEIPT_BYTES
             or digest != plan.get(MARKER) or _digest(raw.encode('utf-8')) != digest):
         raise ValueError('Approved receipt digest mismatch')
+    require_approved_variables(db, role, job.get('ansible_extra_vars'))
     return _receipt(raw, role)
 
 

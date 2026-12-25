@@ -1220,6 +1220,9 @@ fn plan_installation(
     if let Err(reason) = selection.ansible.apply(tx, &mut snapshot, can_ansible) {
         return Ok(Err(Refusal::invalid("", reason.to_string())));
     }
+    if !approved_sources::variables_approved(tx, &snapshot)? {
+        return Ok(Err(Refusal::conflict("", approved_sources::VARIABLES_REFUSED)));
+    }
     let candidate =
         crate::install::machine(tx, &device.mac, false)?.ok_or("Missing device for plan")?;
     if let Err(reason) = preseed::validate_plan(tx, &candidate, &snapshot)? {
