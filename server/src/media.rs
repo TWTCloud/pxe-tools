@@ -87,6 +87,9 @@ pub struct Import {
     pub redhat_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxmox_version: Option<String>,
+    /// The person vouched for a typed RHEL digest. Requests saved by earlier versions did not ask.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 pub fn windows_kind(value: &str) -> bool {
@@ -467,10 +470,15 @@ impl Import {
         let computed_digest = self.sha256.is_empty()
             && (self.kind == "rhel9"
                 || self.kind == "windows-iso" && self.remote && evaluation_link(&self.source));
+        let vouched = self.kind != "rhel9"
+            || self.confirmed
+            || computed_digest
+            || RHEL_DVDS.iter().any(|dvd| dvd.sha256 == self.sha256);
         matches!(
             self.kind.as_str(),
             "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe"
         ) && (digest(&self.sha256) || computed_digest)
+            && vouched
             && (if self.kind == "winpe" {
                 profile_id(&self.profile)
             } else {
@@ -1097,6 +1105,7 @@ mod tests {
             uploaded: false,
             redhat_token: None,
             proxmox_version: None,
+            confirmed: false,
         }
     }
 
@@ -1123,6 +1132,21 @@ mod tests {
         assert!(request("rhel9", None).valid());
         assert!(!request("rhel9", Some("token-fictif")).valid());
         assert!(!request("windows-wim", None).valid());
+    }
+
+    #[test]
+    fn a_typed_rhel_checksum_saved_without_confirmation_is_refused_by_the_worker() {
+        let saved = |sha256: &str, confirmed: &str| {
+            let request = format!(
+                r#"{{"kind":"rhel9","source":"rhel.iso","sha256":"{sha256}","profile":"","remote":false{confirmed}}}"#
+            );
+            serde_json::from_str::<Import>(&request).unwrap().valid()
+        };
+        let typed = "a".repeat(64);
+        assert!(!saved(&typed, ""));
+        assert!(!saved(&typed, r#","confirmed":false"#));
+        assert!(saved(&typed, r#","confirmed":true"#));
+        assert!(saved(RHEL_DVDS[0].sha256, ""));
     }
 
     #[test]

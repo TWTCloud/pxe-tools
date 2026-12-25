@@ -217,6 +217,7 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
             redhat_token: token.clone(),
             uploaded: false,
             proxmox_version: None,
+            confirmed: false,
         })
         .collect::<Vec<_>>();
     if requests.iter().any(|request| !request.valid()) {
@@ -287,13 +288,13 @@ pub(super) fn import_form(
     Ok(())
 }
 
-pub(super) fn import_error(request: &media::Import, confirmed: bool) -> Option<&'static str> {
+pub(super) fn import_error(request: &media::Import) -> Option<&'static str> {
     if !request.sha256.is_empty() && !media::digest(&request.sha256) {
         Some("L’empreinte SHA-256 doit comporter 64 caractères hexadécimaux.")
+    } else if !request.sha256.is_empty() && !request.confirmed {
+        Some("Confirmez que l’empreinte saisie vient du site de Red Hat, ou videz ce champ.")
     } else if !request.valid() {
         Some("Saisissez le nom du DVD dans le dossier d’import ou un lien HTTPS autorisé.")
-    } else if !request.sha256.is_empty() && !confirmed {
-        Some("Confirmez que l’empreinte saisie vient du site de Red Hat, ou videz ce champ.")
     } else {
         None
     }

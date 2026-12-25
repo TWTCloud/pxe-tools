@@ -441,6 +441,7 @@ fn queue_media(
         redhat_token: None,
         uploaded: false,
         proxmox_version: None,
+        confirmed: value("confirm") == "yes",
     };
     if expected_kind == Some("windows-iso") && request.kind == "windows-iso" {
         let source_mode = if request.remote { WindowsSource::Microsoft } else { WindowsSource::Server };
@@ -454,7 +455,7 @@ fn queue_media(
         }
     }
     if request.kind == "rhel9" && expected_kind.is_none_or(|kind| kind == "rhel9") {
-        if let Some(error) = rhel::import_error(&request, value("confirm") == "yes") {
+        if let Some(error) = rhel::import_error(&request) {
             let mut reply = media_form(db, Some("rhel9"), None, Some((&request, error)))?;
             *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
             return Ok(reply);
@@ -558,6 +559,7 @@ fn proxmox_request(image: &proxmox::Image, configuration: &str) -> media::Import
         redhat_token: None,
         uploaded: false,
         proxmox_version: Some(image.version.clone()),
+        confirmed: false,
     }
 }
 
@@ -2482,6 +2484,7 @@ mod tests {
             uploaded: false,
             redhat_token: None,
             proxmox_version: None,
+            confirmed: false,
         };
         let microsoft = WindowsSource::Microsoft;
         let windows11 = "https://software.download.prss.microsoft.com/dbazure/Win11_25H2_French_x64.iso";
