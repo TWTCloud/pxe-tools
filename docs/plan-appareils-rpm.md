@@ -54,7 +54,10 @@ la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au b
 - `%pre` et `%post` signalent leur début et leur échec. `%onerror` signale les autres
   erreurs : Anaconda ne l'exécute pas quand `%pre` échoue.
 - Paquets : environnement minimal, ou `custom-environment` pour Fedora.
-- Fixé dans ce lot : anglais, clavier US, UTC, DHCP, un compte `wheel`, `root` verrouillé.
+- Langue, clavier et fuseau : choisis sur la fiche de l'appareil ou dans le modèle, sous les
+  clés de la recette Debian (`localization.locale`, `localization.keymap`, `timezone.zone`).
+  Un champ vide, ou une recette plus ancienne, garde l'anglais, le clavier US et UTC.
+- Fixé : DHCP, un compte `wheel`, `root` verrouillé.
 
 ## Partitionnement
 
@@ -82,7 +85,8 @@ recette non traduite sera refusée à la programmation, avant tout effacement.
 
 - [x] 1. AlmaLinux et Rocky Linux de bout en bout : les six constats ci-dessus. Les
   corrections communes profitent à Fedora, CentOS Stream et au Kickstart RHEL.
-- [ ] 2. Langue, clavier, fuseau et clés SSH ; journal d'installation dans la console.
+- [ ] 2. Langue, clavier et fuseau : codés, à essayer. Restent les clés SSH, le journal
+  d'installation dans la console et ces trois champs dans la console React.
 - [ ] 3. Partitionnement : LVM choisi, puis RAID et plusieurs disques. Retrouver aussi le
   disque par son numéro de série quand son nom a changé : aujourd'hui, l'installation s'arrête.
 - [ ] 4. Playbook Ansible après le premier démarrage.
@@ -102,3 +106,5 @@ Hyper-V. Pas d'émulation.
 6. SELinux sur le système installé : `ausearch -m avc` ne montre aucun refus pour le
    signal de premier démarrage.
 7. AlmaLinux 8 arm64 : le noyau décompressé puis signé démarre.
+8. Français, clavier `fr(latin9)`, Europe/Paris : `localectl` et `timedatectl` donnent ces
+   valeurs sur le système installé, et la console locale écrit bien en AZERTY.

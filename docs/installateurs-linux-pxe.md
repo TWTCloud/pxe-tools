@@ -65,9 +65,14 @@ qui a enrôlé la clé du serveur l’acceptera.
 ## AlmaLinux, Rocky Linux, CentOS Stream et Fedora
 
 L’installation programmée efface un seul disque, en entier, et y crée un LVM
-automatique. Elle installe le système minimal en anglais (clavier US, UTC), avec
-une adresse DHCP, un compte administrateur du groupe `wheel` et `root` verrouillé.
-Le partitionnement choisi, le RAID et le démarrage BIOS ne sont pas proposés.
+automatique. Elle installe le système minimal avec une adresse DHCP, un compte
+administrateur du groupe `wheel` et `root` verrouillé. Le partitionnement choisi, le
+RAID et le démarrage BIOS ne sont pas proposés.
+
+La langue, le clavier et le fuseau horaire se choisissent sur la fiche de l’appareil ou
+dans le modèle, comme pour RHEL. Un nouveau formulaire propose le français, le clavier
+`fr(latin9)` et Europe/Paris. Un champ vide, ou un modèle créé avant ces choix, installe
+en anglais, avec le clavier américain et l’heure UTC.
 
 La programmation est refusée avant tout effacement dans deux cas :
 

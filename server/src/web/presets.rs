@@ -1116,6 +1116,64 @@ mod tests {
     }
 
     #[test]
+    fn a_kickstart_model_keeps_its_language_keyboard_and_time_zone() {
+        let file = DatabaseFile::new("");
+        let db = file.open();
+        let root = Path::new("/nonexistent");
+        let page = native::form(&db, None, "almalinux", root, &Draft::default(), false).unwrap();
+        for selected in [
+            r#"<option value="fr_FR.UTF-8" selected>"#,
+            r#"<option value="fr(latin9)" selected>"#,
+        ] {
+            assert!(page.contains(selected), "{selected}");
+        }
+        assert!(tag(&page, "zone").contains(r#"value="Europe/Paris""#));
+
+        let account = [
+            ("system", "almalinux"),
+            ("name", "AlmaLinux"),
+            ("login", "exploitant"),
+            ("password", "phrase-de-demo"),
+            ("confirm", "phrase-de-demo"),
+        ];
+        let save = |id: Option<i64>, choices: &[(&str, &str)]| {
+            let fields = [&account[..], choices].concat();
+            native::save(&db, &file.0, id, form(&fields).as_bytes(), root, false).unwrap()
+        };
+        for (field, value) in [
+            ("locale", "xx_YY.UTF-8"),
+            ("keymap", "clavier"),
+            ("zone", "Europe/Paris\nreboot"),
+        ] {
+            let reply = save(None, &[(field, value)]);
+            assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY, "{field}");
+            assert!(tag(&html(reply), field).contains(r#"aria-invalid="true""#), "{field}");
+        }
+
+        let choices = [("locale", "de_DE.UTF-8"), ("keymap", "de"), ("zone", "Europe/Berlin")];
+        assert_eq!(save(None, &choices).status(), StatusCode::SEE_OTHER);
+        let stored = || -> (i64, Option<String>) {
+            db.query_row("SELECT id,advanced_config_json FROM presets", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+        };
+        let (id, advanced) = stored();
+        assert_eq!(
+            serde_json::from_str::<Value>(&advanced.unwrap()).unwrap(),
+            json!({"localization": {"locale": "de_DE.UTF-8", "keymap": "de"}, "timezone": {"zone": "Europe/Berlin"}})
+        );
+        let page = native::form(&db, Some(id), "almalinux", root, &Draft::default(), false).unwrap();
+        assert!(page.contains(r#"<option value="de_DE.UTF-8" selected>"#));
+        assert!(tag(&page, "zone").contains(r#"value="Europe/Berlin""#));
+
+        assert_eq!(save(Some(id), &[("locale", ""), ("keymap", ""), ("zone", "")]).status(), StatusCode::SEE_OTHER);
+        assert_eq!(stored(), (id, None));
+        let page = native::form(&db, Some(id), "almalinux", root, &Draft::default(), false).unwrap();
+        assert!(!page.contains(" selected>") && tag(&page, "zone").contains(r#"value="""#));
+
+        let page = native::form(&db, None, "ubuntu", root, &Draft::default(), false).unwrap();
+        assert!(!page.contains(r#"name="locale""#));
+    }
+
+    #[test]
     fn a_refused_copy_keeps_its_name_in_the_console() {
         let file = DatabaseFile::new(EXISTING);
         let db = file.open();

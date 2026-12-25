@@ -3,11 +3,11 @@
 use super::{enqueue, invalid, repository_configured, valid_password, valid_profile_name, ROUTE};
 use crate::{
     connect, deployment_model,
-    linux_install::valid_email,
+    linux_install::{valid_email, Regional},
     preseed,
     web::{
         admin::escape,
-        devices::{Draft, Refusal},
+        devices::{linux::regional_fields, Draft, Refusal},
         preset_ansible::{self, Choices},
         setup::redirect,
         ui::{page, ConsoleSection},
@@ -27,6 +27,7 @@ struct Model {
     login: String,
     hash: String,
     email: String,
+    regional: Regional,
     role: String,
     vars: String,
 }
@@ -55,6 +56,7 @@ impl Model {
                             .as_str()
                             .unwrap_or_default()
                             .to_owned(),
+                        regional: Regional::saved(&advanced),
                         role: row.get(6)?,
                         vars: row.get(7)?,
                     })
@@ -152,6 +154,10 @@ pub(super) fn form(
             draft.problem(&mut html, "login");
             html.push_str("</div>");
         }
+        if deployment_model::kickstart(system) {
+            let regional = model.as_ref().map_or_else(Regional::proposed, |model| model.regional.clone());
+            regional_fields(&mut html, draft, &regional)?;
+        }
         let required = if id.is_none() { " required" } else { "" };
         write!(
             html,
@@ -220,6 +226,7 @@ pub(super) fn save(
             key.as_ref(),
             "system" | "name" | "version" | "login" | "password" | "confirm" | "email"
         ) && !(system == "windows" && matches!(key.as_ref(), "ansible_role" | "ansible_extra_vars"))
+            && !(deployment_model::kickstart(system) && matches!(key.as_ref(), "locale" | "keymap" | "zone"))
     }) || deployment_model::system(system).is_none()
         || system == "debian"
         || (system == "windows"
@@ -248,6 +255,14 @@ pub(super) fn save(
     if password != field("confirm") {
         return refuse(Refusal::invalid("confirm", "Les deux mots de passe sont différents."));
     }
+    let regional = Regional {
+        locale: field("locale").into(),
+        keymap: field("keymap").into(),
+        zone: field("zone").trim().into(),
+    };
+    if let Some((field, message)) = regional.refusal() {
+        return refuse(Refusal::invalid(field, message));
+    }
 
     let mut db = connect(
         path,
@@ -275,7 +290,7 @@ pub(super) fn save(
     let advanced = if system == "proxmox" {
         json!({"deployment":{"proxmox_email":email}})
     } else {
-        Value::Null
+        regional.advanced()
     };
     if system == "windows" {
         if !deployment_model::valid(system, login, &hash, version, &advanced)
