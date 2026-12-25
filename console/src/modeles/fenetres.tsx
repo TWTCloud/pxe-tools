@@ -2,11 +2,12 @@
 import { source } from "@donnees";
 import { Banner, Button, Input, InputArea, LayerDialog, Loader, Select, SensitiveInput } from "@cloudflare/kumo";
 import { CopyIcon, FileArrowUpIcon } from "@phosphor-icons/react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type MouseEvent } from "react";
 import { ErreurApi, SessionTerminee } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { Modele } from "../api/types.ts";
+import { copier } from "../copie.ts";
 import { creerGarde, messageDEchec } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { aller } from "../route.ts";
@@ -132,6 +133,14 @@ export function Importer({ modeles, fermer }: { modeles: Modele[]; fermer: () =>
 export function Exporter({ id, nom }: { id: string; nom: string }) {
   const { donnees, erreur } = useLecture(useCallback(() => source.exporterModele(id), [id]));
   const texte = donnees ? JSON.stringify(donnees, null, 2) : "";
+  const contenu = useRef<HTMLPreElement>(null);
+  const copierLeTexte = async (e: MouseEvent<HTMLButtonElement>) => {
+    const bouton = e.currentTarget;
+    const reussie = await copier(texte, bouton.parentElement ?? bouton);
+    bouton.focus({ preventScroll: true });
+    if (reussie) annoncer("Modèle copié");
+    else if (contenu.current) getSelection()?.selectAllChildren(contenu.current);
+  };
   const enregistrer = () => {
     const adresse = URL.createObjectURL(new Blob([texte], { type: "application/json" }));
     const a = document.createElement("a");
@@ -147,8 +156,8 @@ export function Exporter({ id, nom }: { id: string; nom: string }) {
       <LayerDialog.Body>
         {erreur ? <Echec message={erreur.message} /> : !donnees ? <Loader aria-label="Chargement" /> : (
           <>
-            <pre tabIndex={0} aria-label="Contenu du modèle" className="m-0 max-h-80 overflow-y-auto rounded-lg bg-kumo-elevated p-3 font-mono text-xs leading-5 break-all whitespace-pre-wrap ring ring-kumo-hairline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">{texte}</pre>
-            <div className="mt-3"><Button size="sm" variant="secondary" icon={CopyIcon} onClick={() => void navigator.clipboard.writeText(texte).then(() => annoncer("Modèle copié"))}>Copier</Button></div>
+            <pre ref={contenu} tabIndex={0} aria-label="Contenu du modèle" className="m-0 max-h-80 overflow-y-auto rounded-lg bg-kumo-elevated p-3 font-mono text-xs leading-5 break-all whitespace-pre-wrap ring ring-kumo-hairline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">{texte}</pre>
+            <div className="mt-3"><Button size="sm" variant="secondary" icon={CopyIcon} onClick={(e) => void copierLeTexte(e)}>Copier</Button></div>
           </>
         )}
       </LayerDialog.Body>
