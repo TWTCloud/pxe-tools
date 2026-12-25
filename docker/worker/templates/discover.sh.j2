@@ -181,6 +181,22 @@ elif grep -qE '^flags.*\bsvm\b' /proc/cpuinfo 2>/dev/null; then
     CPU_VIRT='"svm"'
 fi
 
+# Niveau x86-64 (v1 à v3) : EL9 exige v2 et EL10 v3. null si les drapeaux sont illisibles.
+CPU_LEVEL="null"
+CPU_FLAGS=$(sed -n 's/^flags[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null | head -1)
+cpu_has() {
+    for flag in "$@"; do
+        case " $CPU_FLAGS " in *" $flag "*) ;; *) return 1 ;; esac
+    done
+}
+if [ "$CPU_ARCH" = "x86_64" ] && [ -n "$CPU_FLAGS" ]; then
+    CPU_LEVEL=1
+    if cpu_has cx16 lahf_lm pni popcnt sse4_1 sse4_2 ssse3; then
+        CPU_LEVEL=2
+        cpu_has abm avx avx2 bmi1 bmi2 f16c fma movbe xsave && CPU_LEVEL=3
+    fi
+fi
+
 # TPM : présent ? quelle version ? (tpm_version_major retourne 1 ou 2)
 TPM_PRESENT="false"
 TPM_VERSION="null"
@@ -1021,6 +1037,7 @@ cat > "$JSON_FILE" <<EOF
     "cpu_max_mhz": $CPU_MAX_MHZ,
     "cpu_current_mhz": $CPU_CURRENT_MHZ,
     "cpu_virt": $CPU_VIRT,
+    "cpu_level": $CPU_LEVEL,
     "memory_kb": $MEMORY_KB,
     "kernel": "$KERNEL",
     "boot_mode": "$BOOT_MODE",

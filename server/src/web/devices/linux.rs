@@ -2,7 +2,7 @@
 
 use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
 use crate::{
-    connect, deployment_model,
+    catalog, connect, deployment_model,
     linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Source},
     preseed, pxe,
     web::{
@@ -72,6 +72,29 @@ pub(super) fn identity(entry: &Entry) -> (&str, &str) {
 fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
     let (entry_system, entry_version) = identity(entry);
     entry_system == system && (version.is_empty() || version == entry_version)
+}
+
+/// Ce que l’inventaire suffit à exclure : l’installateur s’arrêterait avant de pouvoir
+/// signaler quoi que ce soit.
+fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
+    let hardware = &device.inventory["inventory"];
+    if entry.unsigned && hardware["secure_boot"] == true {
+        return Some(format!(
+            "Secure Boot est actif sur cet appareil et refuserait cette image {}, préparée par une ancienne version de PXE Tools. Relancez son téléchargement.",
+            entry.title
+        ));
+    }
+    let Source::Rpm { distro, version } = &entry.source else {
+        return None;
+    };
+    let required = catalog::rpm_cpu_level(distro, version);
+    hardware["cpu_level"]
+        .as_u64()
+        .filter(|level| *level < required)
+        .map(|level| format!(
+            "{} demande un processeur x86-64-v{required}. Celui de cet appareil est de niveau x86-64-v{level} : choisissez une version plus ancienne.",
+            entry.title
+        ))
 }
 
 fn form(
@@ -433,6 +456,9 @@ pub(in crate::web) fn schedule(
     if !input.system.is_empty() && input.system != distro {
         return Ok(Err(Refusal::invalid("image", "Choisissez une image du système demandé.")));
     }
+    if let Some(reason) = unbootable(&device, entry) {
+        return Ok(Err(Refusal::conflict("image", reason)));
+    }
     let hostname = input.hostname.trim().to_ascii_lowercase();
     if distro == "proxmox" && !valid_fqdn(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", "Proxmox VE demande un nom DNS complet : lettres sans accent, chiffres et tirets, avec des points entre les parties. Exemple : pve-01.example.test")));
@@ -539,6 +565,22 @@ mod tests {
             std::fs::write(image.join(".pxe-media.json"), r#"{"arch":"amd64","version":"9.6"}"#).unwrap();
             Self(root)
         }
+
+        fn rpm(self, distro: &str, version: &str, signed: bool) -> Self {
+            let folder = self.0.join("netboot").join(distro).join(version).join("amd64");
+            std::fs::create_dir_all(&folder).unwrap();
+            for name in ["linux", "initrd.gz"] {
+                std::fs::write(folder.join(name), b"fixture").unwrap();
+            }
+            let mut marker = catalog::rpm_repository(distro, version, "amd64").unwrap() + "\n";
+            if signed {
+                for name in ["vmlinuz", "initrd.img"] {
+                    marker += &format!("{}  images/pxeboot/{name}\n", "a".repeat(64));
+                }
+            }
+            std::fs::write(folder.join(".rpm-verified"), marker).unwrap();
+            self
+        }
     }
 
     impl Drop for Media {
@@ -548,8 +590,11 @@ mod tests {
     }
 
     fn install(seed: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+        install_from(Media::new(), seed, fields)
+    }
+
+    fn install_from(media: Media, seed: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
         let file = DatabaseFile::new(&format!("{SEED}{seed}"));
-        let media = Media::new();
         let image = format!("rhel9-{}", "a".repeat(64));
         let mut values = vec![
             ("image", image.as_str()),
@@ -626,5 +671,44 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(page.contains(r#"role="alert" tabindex="-1" autofocus>Relancez l’inventaire sur le sous-réseau PXE"#));
         assert!(page.contains(r#"value="srv-autre""#));
+    }
+
+    #[test]
+    fn an_image_that_the_device_cannot_start_is_refused_before_scheduling() {
+        let scheduled = |distro: &str, version: &str, signed: bool, hardware: &str| {
+            let image = format!("{distro}-{version}");
+            install_from(
+                Media::new().rpm(distro, version, signed),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,enabled,status)
+                     VALUES('{distro}','{version}','{version}','amd64',1,'downloaded');
+                     UPDATE machines SET inventory_json=json_patch(inventory_json,'{{\"inventory\":{hardware}}}');"
+                ),
+                &[("image", image.as_str())],
+            )
+        };
+        for (version, signed, hardware, refusal) in [
+            ("9", false, r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
+            ("9", true, r#"{"secure_boot":true}"#, None),
+            ("9", false, r#"{"secure_boot":false}"#, None),
+            ("10", true, r#"{"cpu_level":2}"#, Some("demande un processeur x86-64-v3")),
+            ("9", true, r#"{"cpu_level":2}"#, None),
+            ("10", true, r#"{"cpu_level":3}"#, None),
+            ("10", true, "{}", None),
+        ] {
+            for distro in ["almalinux", "rocky"] {
+                let (status, page) = scheduled(distro, version, signed, hardware);
+                let case = format!("{distro} {version}, signed={signed}, {hardware}");
+                let Some(refusal) = refusal else {
+                    assert_eq!(status, StatusCode::SEE_OTHER, "{case}: {page}");
+                    continue;
+                };
+                assert_eq!(status, StatusCode::CONFLICT, "{case}");
+                assert!(page.contains(refusal), "{case}: {page}");
+                assert!(field(&page, "image").contains(r#"aria-invalid="true""#), "{case}");
+            }
+        }
+        // Fedora still runs on every 64-bit processor.
+        assert_eq!(scheduled("fedora", "45", true, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
     }
 }
