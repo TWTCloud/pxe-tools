@@ -229,8 +229,10 @@ impl Profile {
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default()
         };
-        let bootdev = fallback(&advanced["bootloader"]["bootdev"], "default");
-        if bootdev != "default" && !partitions.contains_disk(&bootdev) {
+        let mut bootdev = fallback(&advanced["bootloader"]["bootdev"], "default");
+        if bootdev == "default" {
+            bootdev.clone_from(&partitions.default_bootdev);
+        } else if !partitions.contains_disk(&bootdev) {
             return Err(invalid(
                 "la cible GRUB doit correspondre au disque vérifié.",
             ));

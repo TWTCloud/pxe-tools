@@ -23,6 +23,8 @@ pub(super) struct Layout {
     strict: bool,
     pub(super) firmware: &'static str,
     pub(super) directives: String,
+    /// Valeur de GRUB quand l'utilisateur ne désigne aucun disque.
+    pub(super) default_bootdev: String,
     reserved: Vec<(String, u8)>,
 }
 
@@ -40,6 +42,7 @@ impl Layout {
                     strict: false,
                     firmware: "",
                     directives: ATOMIC.to_owned(),
+                    default_bootdev: "default".to_owned(),
                     reserved: Vec::new(),
                 })
             }
@@ -271,6 +274,13 @@ d-i partman-basicfilesystems/no_swap boolean false"
             strict: multi || !arrays.is_empty(),
             firmware,
             directives,
+            // Chaque disque d'une grappe reçoit GRUB, pour démarrer quel que soit le membre lu
+            // par le firmware. La garde stricte refuse tout renommage entre Discovery et D-I.
+            default_bootdev: if raid_layout {
+                disk
+            } else {
+                "default".to_owned()
+            },
             reserved,
         })
     }
