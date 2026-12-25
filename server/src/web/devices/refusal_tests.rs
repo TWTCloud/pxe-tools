@@ -143,7 +143,7 @@ fn a_name_ansible_reads_as_other_hosts_is_neither_scheduled_nor_registered() {
     }
 
     let file = DatabaseFile::new(
-        r#"INSERT INTO settings(key,value) VALUES('ansible_inventory_groups','["serveurs-web"]');"#,
+        r#"INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),('ansible_inventory_groups','["serveurs-web"]');"#,
     );
     // Le formulaire d’ajout, que l’API publique emprunte aussi, n’a pas d’autre contrôle du nom.
     for name in ["all", "web*", "a,b", "serveurs-web"] {

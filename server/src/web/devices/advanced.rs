@@ -943,7 +943,7 @@ mod tests {
     fn a_name_ansible_reads_as_other_hosts_is_refused_before_the_review() {
         for (seed, name) in [
             ("", "all"),
-            ("INSERT INTO settings(key,value) VALUES('ansible_inventory_groups','[\"serveurs-web\"]');", "Serveurs-Web"),
+            ("INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),('ansible_inventory_groups','[\"serveurs-web\"]');", "Serveurs-Web"),
         ] {
             let (status, page) = send(Route::Review, seed, &[("hostname", name)]);
 

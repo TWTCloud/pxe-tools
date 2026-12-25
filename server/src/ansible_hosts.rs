@@ -7,10 +7,14 @@ use rusqlite::Connection;
 pub(crate) const RULE: &str =
     "Ansible lirait ce nom comme un groupe, un motif ou le serveur lui-même : choisissez-en un autre.";
 
-/// Vrai pour un nom réservé par Ansible ou porté par un groupe de l’inventaire.
+/// Vrai pour un nom réservé par Ansible ou, Ansible activé, porté par un groupe de l’inventaire.
 pub(crate) fn taken(db: &Connection, name: &str) -> rusqlite::Result<bool> {
     if matches!(name, "all" | "ungrouped" | "localhost" | "127.0.0.1") {
         return Ok(true);
+    }
+    // Ansible désactivé, un groupe noté à un ancien lancement n’a plus rien à protéger.
+    if crate::setting(db, "ansible_enabled")? != "on" {
+        return Ok(false);
     }
     // La console ne lit pas l’inventaire : le worker y note les groupes à chaque lancement.
     let groups: Vec<String> =
@@ -68,12 +72,26 @@ mod tests {
         ] {
             assert!(!names_other_hosts(&db, name).unwrap(), "{name}");
         }
-        db.execute(
-            "INSERT INTO settings VALUES('ansible_inventory_groups','[\"all\",\"web\"]')",
-            [],
+    }
+
+    #[test]
+    fn an_inventory_group_is_reserved_only_while_ansible_is_enabled() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+             INSERT INTO settings VALUES('ansible_inventory_groups','[\"all\",\"web\"]');
+             INSERT INTO settings VALUES('ansible_enabled','on');",
         )
         .unwrap();
         assert!(names_other_hosts(&db, "web").unwrap());
         assert!(!names_other_hosts(&db, "web-01").unwrap());
+
+        db.execute(
+            "UPDATE settings SET value='off' WHERE key='ansible_enabled'",
+            [],
+        )
+        .unwrap();
+        assert!(!names_other_hosts(&db, "web").unwrap());
+        assert!(names_other_hosts(&db, "all").unwrap());
     }
 }

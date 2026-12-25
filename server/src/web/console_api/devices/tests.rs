@@ -468,7 +468,7 @@ async fn ajout_refuse() {
         .open()
         .execute_batch(
             "INSERT INTO machines(mac) VALUES('02:00:00:00:00:99');
-             INSERT INTO settings(key,value) VALUES('ansible_inventory_groups','[\"serveurs-web\"]');",
+             INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),('ansible_inventory_groups','[\"serveurs-web\"]');",
         )
         .unwrap();
     let mac = "02:00:00:00:00:01";
