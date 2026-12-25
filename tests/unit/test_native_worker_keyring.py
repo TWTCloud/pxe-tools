@@ -24,6 +24,9 @@ class NativeWorkerKeyring(unittest.TestCase):
             ({'ID': 'example', 'ID_LIKE': 'ubuntu'}, ''),
             ({'ID': 'example', 'ID_LIKE': 'notubuntu', 'UBUNTU_CODENAME': 'noble'}, ''),
             ({'ID': 'ubuntu', 'VERSION_ID': '24.04', 'VERSION_CODENAME': 'resolute'}, ''),
+            ({'ID': 'almalinux', 'ID_LIKE': 'rhel centos fedora', 'VERSION_ID': '10.3'}, 'rpm:el10'),
+            ({'ID': 'rocky', 'ID_LIKE': 'rhel centos fedora', 'VERSION_ID': '10'}, 'rpm:el10'),
+            ({'ID': 'almalinux', 'ID_LIKE': 'rhel centos fedora', 'VERSION_ID': '9.9'}, ''),
         ]
         for release, expected in cases:
             result = subprocess.run(['/bin/sh', '-c', '. "$1"; pxe_tools_detect_base',

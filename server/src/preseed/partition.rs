@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::valid_disk;
-use crate::disk_identity::{serial, valid_wwid};
+use crate::disk_identity::{encoded, serial};
 use crate::{php_string, php_truthy};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -603,20 +602,14 @@ fn filesystem_directives<'a>(
 }
 
 fn identity(proof: &Value) -> Result<String, &'static str> {
-    let value = serial(&proof["value"]).ok_or("identité du disque système absente ou invalide.")?;
+    serial(&proof["value"]).ok_or("identité du disque système absente ou invalide.")?;
     if proof["status"]
         .as_str()
         .is_some_and(|status| status != "valid")
     {
         return Err("identité du disque système non vérifiée.");
     }
-    match proof["kind"].as_str() {
-        Some("serial") => Ok(STANDARD.encode(value)),
-        Some("wwid") if proof["source"] == "sysfs-wwid" && valid_wwid(&value) => {
-            Ok(format!("wwid={}", STANDARD.encode(value)))
-        }
-        _ => Err("type d'identité du disque système non pris en charge."),
-    }
+    encoded(proof).ok_or("type d'identité du disque système non pris en charge.")
 }
 
 fn empty_collection(value: &Value) -> bool {

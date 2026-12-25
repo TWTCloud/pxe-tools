@@ -68,6 +68,7 @@ python3 tests/unit/test_debian_shim_acquisition.py
 python3 tests/unit/test_windows_pxe_evidence.py
 python3 tests/unit/test_windows_netboot.py
 python3 tests/unit/test_esp_sync.py
+python3 tests/unit/test_rpm_package.py
 echo '::endgroup::'
 
 echo '::group::Signed Debian netboot freshness and integrity'
