@@ -25,9 +25,10 @@ pub(crate) fn names_other_hosts(db: &Connection, name: &str) -> rusqlite::Result
     if name.is_empty() {
         return Ok(false);
     }
+    // Une lettre d’un autre alphabet n’a pas de sens dans un motif.
     let literal = name
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte));
+        .chars()
+        .all(|character| character.is_alphanumeric() || "_.-".contains(character));
     Ok(!literal || taken(db, name)?)
 }
 
@@ -56,7 +57,15 @@ mod tests {
         ] {
             assert!(names_other_hosts(&db, name).unwrap(), "{name}");
         }
-        for name in ["", "srv-01", "SRV-01", "pve_01.example.test", "All", "web"] {
+        for name in [
+            "",
+            "srv-01",
+            "SRV-01",
+            "pve_01.example.test",
+            "All",
+            "web",
+            "café",
+        ] {
             assert!(!names_other_hosts(&db, name).unwrap(), "{name}");
         }
         db.execute(

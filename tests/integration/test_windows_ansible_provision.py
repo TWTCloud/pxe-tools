@@ -82,7 +82,7 @@ class WindowsProvision(unittest.TestCase):
         executable.write_text(FAKE_PLAYBOOK)
         executable.chmod(0o700)
         lister = self.home / 'ansible-inventory'
-        lister.write_text("#!/usr/bin/env python3\nprint('{}')\n")
+        lister.write_text('#!/usr/bin/env python3\nprint(\'{"ungrouped": {"hosts": ["PXE-SRV-01"]}}\')\n')
         lister.chmod(0o700)
         (self.home / 'playbooks').mkdir()
         (self.home / 'playbooks/baseline.yml').write_text('- hosts: PXE-SRV-01\n')

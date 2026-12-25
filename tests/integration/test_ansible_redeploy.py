@@ -32,11 +32,11 @@ with open({record!r}, "w") as record:
     json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "playbook": open(sys.argv[1]).read(),
                "environment": {{k: v for k, v in os.environ.items() if k.startswith("ANSIBLE_")}}}}, record)
 '''
-# Stands for ansible-inventory: the machine sits in one group of its own.
+# Stands for ansible-inventory: the machines sit in one group of their own.
 LISTER = '''#!{python}
 import json
 print(json.dumps({{"_meta": {{"hostvars": {{}}}}, "all": {{"children": ["ungrouped", "servers"]}},
-                  "servers": {{"hosts": ["target"]}}}}))
+                  "servers": {{"hosts": ["target", "SRV-01", "pve_01.example.test", "All", "café"]}}}}))
 '''
 
 
@@ -394,7 +394,7 @@ class Redeploy(unittest.TestCase):
         self.assertFalse(self.vault_opened)
 
     def test_an_ordinary_name_of_any_case_still_runs(self):
-        for name in ('target', 'SRV-01', 'pve_01.example.test', 'All'):
+        for name in ('target', 'SRV-01', 'pve_01.example.test', 'All', 'café'):
             with self.subTest(name):
                 self.hostname = name
                 self.configure({'ansible_role': 'web'})
@@ -408,8 +408,29 @@ class Redeploy(unittest.TestCase):
         self.assertIn('broken inventory', done['log'])
         self.assertFalse(self.record.exists(), 'ansible-playbook ran')
 
-    def grouped_fleet(self) -> Path:
-        """A real inventory where `web-servers` holds two machines; each one acted on leaves a file."""
+    def test_a_name_the_inventory_does_not_list_is_never_launched(self):
+        # A source Ansible could not read leaves a partial listing: what is missing may be a group.
+        self.hostname = 'absent'
+        self.configure({'ansible_role': 'web'})
+        done = self.redeploy()
+        self.assert_never_launched(done)
+        self.assertIn('Aucune machine nommée', done['message'])
+
+    def test_an_inventory_that_takes_too_long_to_list_stops_the_launch(self):
+        def expire(command, *args, **kwargs):
+            # CPython keeps the captured output as bytes, even in text mode.
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'], stderr=b'still reading the cloud')
+
+        run = subprocess.run
+        with patch.object(worker.subprocess, 'run', lambda command, *args, **kwargs: (
+                expire if command[0].endswith('ansible-inventory') else run)(command, *args, **kwargs)):
+            done = self.redeploy()
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn('Inventaire Ansible illisible', done['message'])
+        self.assertIn('still reading the cloud', done['log'])
+
+    def real_machines(self, inventory: str) -> Path:
+        """A real inventory, listed by the real ansible-inventory; each machine acted on leaves a file."""
         touched = self.home / 'touched'
         touched.mkdir()
         (self.repo / 'playbooks/web.yml').write_text(
@@ -417,8 +438,32 @@ class Redeploy(unittest.TestCase):
             f'    - ansible.builtin.command: /usr/bin/touch {touched}/{{{{ inventory_hostname }}}}\n')
         self.commit()
         local = f'ansible_connection=local ansible_python_interpreter={sys.executable}'
-        (self.home / 'inventory').write_text(f'[web-servers]\ntarget {local}\nneighbour {local}\n')
+        (self.home / 'inventory').write_text(inventory.format(local=local))
         self.executable = Path(shutil.which('ansible-playbook'))
+        return touched
+
+    def published_groups(self) -> list:
+        row = self.db.execute("SELECT value FROM settings WHERE key='ansible_inventory_groups'").fetchone()
+        return json.loads(row[0])
+
+    def test_real_ansible_runs_the_machine_that_shares_its_name_with_a_group(self):
+        # Ansible prefers the machine to the group: a common shape, `[pihole]` holding `pihole`.
+        touched = self.real_machines('[target]\ntarget {local}\nneighbour {local}\n')
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'success', done.get('log'))
+        self.assertEqual(os.listdir(touched), ['target'])
+        self.assertNotIn('target', self.published_groups())
+
+    def test_ansible_messages_do_not_hide_the_inventory(self):
+        touched = self.real_machines('target {local}\n')
+        self.environment = {'ANSIBLE_VERBOSITY': '1'}
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'success', done.get('log'))
+        self.assertEqual(os.listdir(touched), ['target'])
+
+    def grouped_fleet(self) -> Path:
+        """`web-servers` is a group of two machines, and the name the device bears."""
+        touched = self.real_machines('[web-servers]\ntarget {local}\nneighbour {local}\n')
         self.hostname = 'web-servers'
         self.configure({'ansible_role': 'web'})
         return touched
@@ -429,8 +474,7 @@ class Redeploy(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(touched)), [], done.get('log'))
         self.assertEqual(done['status'], 'failed', done)
         self.assertIn('« web-servers »', done['message'])
-        published = self.db.execute("SELECT value FROM settings WHERE key='ansible_inventory_groups'").fetchone()
-        self.assertIn('web-servers', json.loads(published[0]))
+        self.assertIn('web-servers', self.published_groups())
 
     def test_real_ansible_installs_no_machine_of_the_group_named_like_the_device(self):
         touched = self.grouped_fleet()

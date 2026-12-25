@@ -2452,10 +2452,13 @@ def playbook_command(executable: str, playbook: str, hostname: str, target_user:
 # `--limit` takes a pattern, not a name: these select other machines, or this server.
 # server/src/ansible_hosts.rs holds the same rule for what the console accepts.
 _ANSIBLE_NAMES = frozenset({"all", "ungrouped", "localhost", "127.0.0.1"})
-_LITERAL_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+# Letters of any alphabet: none of them means anything in a pattern.
+_LITERAL_NAME = re.compile(r"[\w.-]+")
 TARGET_REFUSED = ("Ansible lirait le nom « {} » comme un groupe, un motif ou le serveur lui-même : le playbook "
                   "n’est pas lancé. Reprogrammez l’installation sous un autre nom, ou renommez le groupe "
                   "de l’inventaire.")
+TARGET_UNKNOWN = ("Aucune machine nommée « {} » dans l’inventaire Ansible : le playbook n’est pas lancé. "
+                  "Ajoutez-la à l’inventaire sous ce nom, puis relancez.")
 
 
 class TargetRefused(RuntimeError):
@@ -2468,27 +2471,32 @@ def names_other_hosts(hostname: str) -> bool:
 
 def require_single_target(hostname: str, executable: str, cwd: str, env: dict, options: dict,
                           vault_fd: int) -> None:
-    """Refuse a name that the inventory of this run gives to a group, before anything runs.
+    """Refuse a name that the inventory of this run does not give to a machine, before anything runs.
 
-    Ansible prefers the group: `--limit` would select its members."""
+    Ansible would read it as a group, or find nothing. A machine wins over a group of the same name."""
     try:
         listing = subprocess.run(
             [os.path.join(os.path.dirname(executable), "ansible-inventory"), "--list"],
-            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            check=True, timeout=300, pass_fds=(vault_fd,), **options,
+            # Ansible writes its verbose and debug messages on stdout, before the listing.
+            cwd=cwd, env={**env, "ANSIBLE_VERBOSITY": "0", "ANSIBLE_DEBUG": "0"}, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, check=True, timeout=300, pass_fds=(vault_fd,), **options,
         )
         document = json.loads(listing.stdout)
         document.pop("_meta", None)
         # An empty group has no entry of its own: its parent still names it.
         groups = set(document).union(*(group.get("children", []) for group in document.values()))
+        hosts = set().union(*(group.get("hosts", []) for group in document.values()))
     except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError) as error:
-        detail = (getattr(error, "stderr", None) or "").strip()[-2000:]
+        detail = getattr(error, "stderr", None) or ""
+        if isinstance(detail, bytes):  # A timeout keeps the output undecoded.
+            detail = detail.decode("utf-8", "replace")
+        detail = detail.strip()[-2000:]
         raise TargetRefused("Inventaire Ansible illisible : le nom de la cible ne peut pas être vérifié, "
                             f"le playbook n’est pas lancé.{chr(10) + detail if detail else ''}") from error
     # The console cannot read the inventory: it refuses these names from what was last seen here.
-    db_set_setting("ansible_inventory_groups", json.dumps(sorted(groups)))
-    if hostname in groups:
-        raise TargetRefused(TARGET_REFUSED.format(hostname))
+    db_set_setting("ansible_inventory_groups", json.dumps(sorted(groups - hosts)))
+    if hostname not in hosts:
+        raise TargetRefused((TARGET_REFUSED if hostname in groups else TARGET_UNKNOWN).format(hostname))
 
 
 def ensure_ansible_repository_current(log_callback) -> bool:
