@@ -236,7 +236,8 @@ async fn les_choix_d_installation_suivent_le_contrat() {
         .open()
         .execute_batch(
             r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.boot_mac','02:00:00:00:00:07',
-                 '$.discovery_ip','192.0.2.50','$.inventory',json('{"boot_mode":"UEFI"}')) WHERE id=7;
+                 '$.discovery_ip','192.0.2.50','$.inventory',json('{"boot_mode":"UEFI"}'),
+                 '$.interfaces',json('[{"name":"eno1","mac":"02:00:00:00:00:07","speed_mbps":1000}]')) WHERE id=7;
                INSERT INTO presets(id,name,distro,variant,version_full,admin_user_login)
                  VALUES(2,'Ubuntu','ubuntu','netboot','24.04','admin');"#,
         )
@@ -346,6 +347,49 @@ fn action_types(bench: &Bench) -> Vec<String> {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     types
+}
+
+#[tokio::test]
+async fn le_reseau_se_regle_carte_par_carte() {
+    let bench = manual_bench();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.boot_mac','02:00:00:00:00:07','$.interfaces',
+                 json('[{"name":"eno1","mac":"02:00:00:00:00:07","speed_mbps":1000},{"name":"eno2","mac":"02:00:00:00:00:08"}]'))
+               WHERE id=7;"#,
+        )
+        .unwrap();
+    let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
+    assert_eq!(
+        options["debian"]["cards"],
+        json!([
+            {"mac": "02:00:00:00:00:07", "name": "eno1", "speed_mbps": 1000, "boot": true},
+            {"mac": "02:00:00:00:00:08", "name": "eno2", "speed_mbps": null, "boot": false},
+        ])
+    );
+
+    let mut body = to_review(partition());
+    for (field, value) in [
+        ("network_scope", "cards"),
+        ("net_020000000008_mode", "dhcp"),
+        ("net_020000000008_vlan", "20"),
+    ] {
+        body = with(body, field, json!(value));
+    }
+    let review = accepted(&bench, "POST", "/devices/7/partition-review", body.clone(), 200).await;
+    assert_eq!(
+        review["network"],
+        json!(["02:00:00:00:00:07 · DHCP · principale", "02:00:00:00:00:08 · DHCP · VLAN 20"])
+    );
+    assert_eq!(review["network_notes"], json!(["Les cartes qui n’y figurent pas ne sont pas configurées."]));
+
+    let refused = with(body, "net_020000000008_vlan", json!("5000"));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/partition-review", &refused).await;
+    assert_error(&reply, 422, "invalid_request");
+    let error: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(error["field"], "network_scope");
 }
 
 #[tokio::test]

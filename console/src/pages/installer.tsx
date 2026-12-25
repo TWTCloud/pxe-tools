@@ -18,6 +18,7 @@ import { famille } from "../systemes.ts";
 import { ChampLibre } from "../modeles/champs.tsx";
 import { CarteChoix, Resume, Retour } from "./pieces-assistant.tsx";
 import { FenetreAction, disquesVisables, type DemandeAction } from "./actions.tsx";
+import { ReseauDeLInstallation } from "./reseau-installation.tsx";
 import {
   REPRISE, apresRefus, choisitSonDisque, choixDebian, demandeDe, disquesDe, erreursDe, estServeurWindows, modeleRetenu, modelesDe, prepareWindows, reglagesInitiaux, surchargesDites, systemesDe,
   type Choix as Saisie, type DisquePropose, type Etape, type ModeleChoix, type Reglages, type Systeme,
@@ -474,7 +475,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
 }) {
   const { systeme, modele, reglages: r } = saisie;
   const [essaye, setEssaye] = useState(false);
-  const [avance, setAvance] = useState(r.reseau !== "");
+  const [avance, setAvance] = useState(r.reseau !== "" || r.parCarte);
   const [expert, setExpert] = useState(r.ansible !== "");
   const manuel = saisie.manuel ?? false;
   // Le compte reste à saisir : la partie qui le porte s’ouvre d’elle-même.
@@ -577,6 +578,11 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
         )}
         {debian && !r.racine && modele?.root && motDePasseRoot}
         {!debian && <p className="m-0 text-sm text-pretty text-kumo-subtle">L’adresse de l’appareil est donnée automatiquement par le réseau (DHCP).</p>}
+        {debian && manuel && options.debian.cards.length > 0 && (
+          <Repli ouvert={avance} ouvrir={setAvance} titre="Réglages du réseau">
+            <ReseauDeLInstallation cartes={options.debian.cards} dns={options.network.dns} parCarte={r.parCarte} champs={r.cartes} changer={changer} />
+          </Repli>
+        )}
         {debian && !manuel && (
           <Repli ouvert={avance} ouvrir={setAvance} titre="Réglages du réseau">
             <Radio.Group legend="Adresse de l’appareil" value={r.reseau || "modele"} onValueChange={(v) => changer({ reseau: v === "modele" ? "" : (v as Reglages["reseau"]) })}>

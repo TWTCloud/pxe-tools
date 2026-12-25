@@ -61,13 +61,15 @@ proprement (401, déconnexion).
 
 - [ ] Debian : version, architecture (amd64, arm64), autre image que celle du modèle (`devices.rs`) — partiel
 - [ ] Réseau : préfixe, DNS, réservation DHCP (`devices.rs`) — partiel
+- [ ] Réseau par installation, carte par carte : carte principale, adresse fixe, VLAN, agrégats, avertissements
+      à la revue (`devices/network.rs`) — codé dans « Partitionner à la main », à rejouer
 - [ ] Surcharge Ansible pour une installation (`preset_ansible.rs`)
 - [ ] Domaine, compte et réglages Debian propres à une installation (`devices/overrides.rs`) — codé, à rejouer
 - [ ] Dernière configuration de l'appareil proposée à la réinstallation (`devices/saved.rs`) — codé en guidé, à
       rejouer
 - [ ] Installer après le diagnostic en cours (`devices.rs`)
 - [ ] Configurateur avancé puis revue : partitions, RAID, LVM, VLAN, agrégation, pré-effacement, sources
-      approuvées (`devices/advanced.rs`) — partiel : pas de VLAN ni d’agrégation
+      approuvées (`devices/advanced.rs`) — partiel : VLAN et agrégats par la ligne « carte par carte »
 - [ ] Partitionnement à la main à l’installation, avec ou sans modèle, et pré-effacement disque par disque
       (`devices/manual.rs`) — codé, à rejouer
 - [ ] Enregistrer la configuration d’une installation comme modèle, depuis la fiche (`devices/model.rs`,
