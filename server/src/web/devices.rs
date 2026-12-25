@@ -366,7 +366,7 @@ impl Device {
         }
     }
 
-    fn disks(&self) -> impl Iterator<Item = (String, String, Value)> {
+    pub(super) fn disks(&self) -> impl Iterator<Item = (String, String, Value)> {
         // Normalize identities again when reading older saved inventories.
         disk_identity::normalize_inventory(&self.inventory["disks"])
             .into_iter()
