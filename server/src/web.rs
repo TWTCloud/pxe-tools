@@ -19,6 +19,7 @@ mod device_ansible;
 mod device_operations;
 mod device_settings;
 mod devices;
+mod failure;
 mod fleet;
 mod groups;
 mod hardware_context;
@@ -283,7 +284,7 @@ pub(crate) fn admin_addresses() -> Result<Vec<Ipv4Addr>, ErrorBox> {
     }
     #[cfg(target_os = "linux")]
     {
-        let output = std::process::Command::new("/usr/bin/ip")
+        let output = std::process::Command::new(crate::boot_networks::ip_command())
             .args(["-j", "-4", "address", "show", "up", "scope", "global"])
             .output()
             .map_err(|error| format!("LAN address inspection: {error}"))?;
@@ -370,7 +371,7 @@ fn validate_interface(ip: Ipv4Addr, interface: &str) -> Result<(), ErrorBox> {
     {
         return Err("Invalid PXE interface or address".into());
     }
-    let output = Command::new("/usr/bin/ip")
+    let output = Command::new(crate::boot_networks::ip_command())
         .args(["-j", "-4", "addr", "show", "up", "dev", interface])
         .output()
         .map_err(|error| format!("PXE interface inspection: {error}"))?;

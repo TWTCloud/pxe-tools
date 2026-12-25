@@ -162,7 +162,7 @@ function MenuLateral() {
 // Sans prototype : une adresse comme « #/constructor » n’a pas de titre.
 export const TITRES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
   appareils: "Appareils", activite: "Activité", systemes: "Systèmes", catalogue: "Catalogue", modeles: "Modèles d’installation",
-  reglages: "Réglages", compte: "Mon compte", suivi: "Suivi de l’installation", installer: "Installer un système",
+  reglages: "Réglages", compte: "Mon compte", suivi: "Suivi de l’installation", installer: "Installer un système", serveur: "Serveur",
 });
 
 /** Le nom vient de la fiche ; la liste ne sert qu’à passer d’un appareil à l’autre. */
@@ -275,7 +275,7 @@ function Notifications() {
               return (
                 <li key={n.key}>
                   <a
-                    href={n.href}
+                    href={lien(n.app)}
                     onClick={() => {
                       marquer([n.key]);
                       setOuvert(false);

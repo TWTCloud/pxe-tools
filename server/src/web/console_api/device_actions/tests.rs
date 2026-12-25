@@ -576,6 +576,32 @@ async fn effacement_programme() {
     }
 }
 
+// Ce que la programmation enregistre, le suivi doit le relire.
+#[tokio::test]
+async fn le_suivi_nomme_les_disques_vises() {
+    async fn followed(path: &str, body: Value) -> Vec<(String, String)> {
+        let bench = bench();
+        let reply = accepted(&bench, "POST", path, body, 201).await;
+        let action = reply["action_id"].as_str().unwrap();
+        let tracked = get(&bench, ROOT, &format!("/admin/api/actions/{action}")).await;
+        tracked["disks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|disk| (disk["disk"].as_str().unwrap().into(), disk["mode"].as_str().unwrap().into()))
+            .collect()
+    }
+
+    // La réparation d’un disque passe par ce même test.
+    let tested: Vec<_> = followed("/4/disktests", writing_test()).await.into_iter().map(|(disk, _)| disk).collect();
+    assert_eq!(tested, ["/dev/sdb", "sda"]);
+
+    let wiped = json!({"targets": [{"disk": DISK, "mode": "full"}, {"disk": OTHER_DISK, "mode": "partial"}], "confirm": "EFFACER"});
+    let expected = [("sda", "Effacement complet"), ("/dev/sdb", "Effacement rapide")]
+        .map(|(disk, mode)| (disk.to_owned(), mode.to_owned()));
+    assert_eq!(followed("/4/wipes", wiped).await, expected);
+}
+
 /// Une machine virtuelle : des WWID, ou un seul disque sans aucun identifiant.
 #[tokio::test]
 async fn effacement_et_test_sans_numero_de_serie() {
