@@ -1947,7 +1947,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .catalog-choice > input[type="checkbox"] { margin: 0; }
 .catalog-choice:hover { color: var(--ink); }
 .catalog-choice:has(input:checked) { color: var(--accent-ink); }
-.deploy-media-notice[hidden], [data-deploy-replace][hidden], [data-root-password][hidden] { display: none; }
+.deploy-media-notice[hidden], [data-deploy-replace][hidden], [data-root-password][hidden], [data-recipe][hidden] { display: none; }
 .deploy-media-notice {
   display: grid;
   gap: var(--space-2);
