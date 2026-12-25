@@ -123,6 +123,10 @@ fn retained(root: &Path, image: &Path, record: &str) -> io::Result<Option<(File,
     Ok(Some((directory, verification.to_owned())))
 }
 
+fn changed_iso() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "L’ISO conservée diffère de celle qui a été vérifiée")
+}
+
 /// An ISO kept on a volume whose owner may change it: only bytes that are still those
 /// that were verified come out of it.
 pub(crate) struct RetainedIso {
@@ -138,8 +142,11 @@ impl RetainedIso {
         let mut lines = verification.lines();
         let size: u64 = lines.next().and_then(|line| line.parse().ok()).ok_or_else(invalid)?;
         let digests: Vec<_> = lines.map(str::to_owned).collect();
-        if size == 0 || digests.len() as u64 != size.div_ceil(BLOCK) || file.metadata()?.len() != size {
+        if size == 0 || digests.len() as u64 != size.div_ceil(BLOCK) {
             return Err(invalid());
+        }
+        if file.metadata()?.len() != size {
+            return Err(changed_iso());
         }
         Ok(Self { file, size, digests })
     }
@@ -155,10 +162,7 @@ impl RetainedIso {
         self.file.read_exact_at(&mut data, offset)?;
         let digest: String = Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect();
         if digest != self.digests[index as usize] {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "L’ISO conservée diffère de celle qui a été vérifiée",
-            ));
+            return Err(changed_iso());
         }
         Ok(data)
     }
