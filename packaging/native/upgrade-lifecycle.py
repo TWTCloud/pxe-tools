@@ -26,6 +26,9 @@ import time
 import uuid
 
 
+# The command that configures the package again on this host.
+RETRY = ('sudo dnf reinstall pxe-tools' if Path('/etc/redhat-release').exists()
+         else 'sudo dpkg --configure pxe-tools')
 MONITOR_UNIT = 'pxe-tools-monitor.service'
 LEGACY_MONITOR_UNIT = 'pxe-tools-rust-monitor.service'
 MONITOR_UNITS = {MONITOR_UNIT, LEGACY_MONITOR_UNIT}
@@ -560,12 +563,12 @@ class Lifecycle:
                 if self.systemctl('is-active', '--quiet', unit, check=False).returncode == 0:
                     failures.append(unit + ' unexpectedly active')
         if failures:
-            raise RuntimeError('previous PXE Tools roles did not resume; inspect systemd status and retry sudo dpkg --configure pxe-tools')
+            raise RuntimeError(f'previous PXE Tools roles did not resume; inspect systemd status and retry {RETRY}')
         worker = 'pxe-tools-worker.service'
         if worker in active:
             self.systemctl('start', '--job-mode=ignore-dependencies', worker)
             if self.systemctl('is-active', '--quiet', worker, check=False).returncode:
-                raise RuntimeError('worker did not resume; inspect systemd and retry sudo dpkg --configure pxe-tools')
+                raise RuntimeError(f'worker did not resume; inspect systemd and retry {RETRY}')
         return sorted(skipped)
 
     def refuse_unfinished_uninstall(self):
@@ -605,7 +608,7 @@ class Lifecycle:
         prior = self.load()
         if prior is not None:
             if prior['version'] != version:
-                raise RuntimeError('an earlier PXE Tools upgrade is unfinished; finish its package operation or run sudo dpkg --configure pxe-tools first')
+                raise RuntimeError(f'an earlier PXE Tools upgrade is unfinished; finish its package operation or run {RETRY} first')
             if prior['phase'] in ('prepared', 'configuring'):
                 # A configure retry may have started services before failing.
                 # Do not overwrite the pre-migration snapshot with changed DB.
@@ -685,7 +688,7 @@ class Lifecycle:
         if skipped:
             state['network_stayed_stopped'] = skipped
             self.save(state)
-            raise RuntimeError('boot network could not resume; administration is available. Correct its interface/IP or service error, then run sudo dpkg --configure pxe-tools')
+            raise RuntimeError(f'boot network could not resume; administration is available. Correct its interface/IP or service error, then run {RETRY}')
         if (state['units'].get(MONITOR_UNIT, ABSENT_UNIT) == ABSENT_UNIT
                 and self.optional_unit_state(MONITOR_UNIT) != 'not-found'):
             self.systemctl('enable', '--now', MONITOR_UNIT)
