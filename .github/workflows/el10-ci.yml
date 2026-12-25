@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: LGPL-3.0-only
+# Kept apart from the application CI: Enterprise Linux is not a supported host
+# yet, so this check must not block releases.
+name: Enterprise Linux 10 boot chain
+
+on:
+  pull_request:
+    paths:
+      - 'docker/worker/scripts/**'
+      - 'docker/worker/templates/**'
+      - 'tests/integration/test_el10_boot_chain.sh'
+      - '.github/workflows/el10-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: el10-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  boot-chain:
+    name: AlmaLinux 10 (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and sign the boot loaders with a throwaway key
+        run: >-
+          docker run --rm -v "$GITHUB_WORKSPACE:/source:ro"
+          almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
+          bash /source/tests/integration/test_el10_boot_chain.sh
