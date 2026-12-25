@@ -14,6 +14,7 @@ mod inventory;
 pub(super) use inventory::planned_access;
 mod manual;
 mod model;
+mod network;
 mod overrides;
 pub(super) mod readiness;
 mod recipe;

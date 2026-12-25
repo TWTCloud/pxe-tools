@@ -178,7 +178,8 @@ fn ipv4(value: &Value) -> bool {
         .is_some_and(|ip| ip.parse::<Ipv4Addr>().is_ok())
 }
 
-fn validated_static_address(data: &Value) -> bool {
+// `routed` : la carte qui porte la route par défaut. Les autres peuvent se passer de passerelle.
+fn validated_static_address(data: &Value, routed: bool) -> bool {
     let ip = data["ip"]
         .as_str()
         .and_then(|ip| ip.parse::<Ipv4Addr>().ok());
@@ -186,16 +187,20 @@ fn validated_static_address(data: &Value) -> bool {
         .as_str()
         .and_then(|ip| ip.parse::<Ipv4Addr>().ok());
     let cidr = integer(&data["cidr"]).filter(|cidr| (1..=32).contains(cidr));
-    let (Some(ip), Some(gateway), Some(cidr)) = (ip, gateway, cidr) else {
+    let (Some(ip), Some(cidr)) = (ip, cidr) else {
         return false;
     };
+    let omitted = !routed && (data["gateway"].is_null() || data["gateway"] == "");
+    if gateway.is_none() && !omitted {
+        return false;
+    }
     let mask = u32::MAX << (32 - cidr);
     let dns = if is_php_array(&data["dns"]) {
         array_values(&data["dns"]).map(php_string).collect()
     } else {
         dns_list(&data["dns"])
     };
-    (u32::from(ip) & mask) == (u32::from(gateway) & mask)
+    gateway.is_none_or(|gateway| (u32::from(ip) & mask) == (u32::from(gateway) & mask))
         && !dns.is_empty()
         && dns
             .iter()
@@ -220,6 +225,9 @@ pub(crate) fn network(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> {
     {
         return Err("L’interface primaire doit désigner une carte active".into());
     }
+    let boot = inventory["boot_mac"].as_str().and_then(normalize_mac);
+    let group = |nic: &Value| php_trim(&php_string(&nic["bond"]["name"])).to_owned();
+    let primary_group = group(&interfaces[primary as usize]);
     let known: HashSet<_> = array_values(&inventory["interfaces"])
         .filter_map(|nic| nic["mac"].as_str())
         .map(|mac| php_trim(mac).to_ascii_lowercase())
@@ -245,7 +253,12 @@ pub(crate) fn network(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> {
         {
             return Err("Mode, sélecteur ou adresse MAC d’une interface invalide".into());
         }
-        if mode == "static" && !validated_static_address(&nic["static"]) {
+        // La principale, ou le maître de son agrégat.
+        let routed = index == primary as usize
+            || (!primary_group.is_empty()
+                && group(nic) == primary_group
+                && nic["bond"]["role"] == "master");
+        if mode == "static" && !validated_static_address(&nic["static"], routed) {
             return Err("Configuration IPv4 statique d’une interface invalide".into());
         }
         let vlan = &nic["vlan"]["id"];
@@ -253,7 +266,10 @@ pub(crate) fn network(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> {
             && (!integer(vlan).is_some_and(|value| {
                 (1..=4094).contains(&value)
                     && php_trim(&php_string(vlan)).parse::<f64>().ok() == Some(value as f64)
-            }) || (mode != "disabled" && index == primary as usize))
+            }) || (mode != "disabled"
+                && index == primary as usize
+                // La carte de démarrage PXE ne porte pas de VLAN tant qu’elle est la principale.
+                && boot.as_ref().is_none_or(|boot| mac.is_empty() || mac == *boot)))
         {
             return Err("VLAN hors plage ou activé sur le port PXE primaire".into());
         }
