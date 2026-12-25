@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 const BASE: &str = include_str!("../../docker/worker/templates/preseed-base.cfg.j2");
-const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
+pub(crate) const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
 const FIRST_BOOT: &str = include_str!("../assets/pxe/first-boot.sh").trim_ascii_end();
 const INSTALL_LOG: &str = include_str!("../assets/pxe/install-log.sh").trim_ascii_end();
 const TARGET_HOSTNAME: &str = include_str!("../assets/pxe/target-hostname.sh").trim_ascii_end();

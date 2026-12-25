@@ -48,6 +48,32 @@ static int serial_matches(const char *detected, size_t length, const wchar_t *ex
     return 1;
 }
 
+/* The placeholders that the inventory ignores: they name no disk. */
+static int serial_blank(const char *detected, size_t length)
+{
+    static const char *const placeholders[] = {
+        "", "0", "UNKNOWN", "N/A", "NA", "NONE", "NULL", "DEFAULT", "NOT AVAILABLE"};
+    const char *end = memchr(detected, '\0', length);
+    if (end == NULL)
+        return 0;
+    while (detected < end && *detected == ' ')
+        ++detected;
+    while (detected < end && end[-1] == ' ')
+        --end;
+    for (size_t index = 0; index < sizeof(placeholders) / sizeof(*placeholders); ++index) {
+        const char *word = placeholders[index];
+        const char *character = detected;
+        while (*word && character < end &&
+               upper_ascii((unsigned char)*character) == (unsigned int)(unsigned char)*word) {
+            ++word;
+            ++character;
+        }
+        if (!*word && character == end)
+            return 1;
+    }
+    return 0;
+}
+
 static int parse_hex(const wchar_t *input, unsigned char *expected, size_t length)
 {
     if (wcslen(input) != length * 2)
@@ -69,7 +95,8 @@ static int parse_hex(const wchar_t *input, unsigned char *expected, size_t lengt
     return 1;
 }
 
-static int naa_matches(HANDLE disk, const unsigned char expected[16])
+/* With no expected value: whether the disk carries a unique identifier of its own. */
+static int naa_matches(HANDLE disk, const unsigned char *expected)
 {
     union {
         STORAGE_DEVICE_ID_DESCRIPTOR descriptor;
@@ -92,9 +119,12 @@ static int naa_matches(HANDLE disk, const unsigned char expected[16])
         if (identifier.IdentifierSize > size - offset - header)
             return 0;
         if (identifier.Association == StorageIdAssocDevice &&
-            identifier.Type == StorageIdTypeFCPHName && identifier.CodeSet == StorageIdCodeSetBinary &&
-            identifier.IdentifierSize == 16 &&
-            memcmp(result.bytes + offset + header, expected, 16) == 0)
+            (expected == NULL
+                 ? identifier.Type == StorageIdTypeEUI64 || identifier.Type == StorageIdTypeFCPHName ||
+                       (int)identifier.Type == 8 /* SCSI name string */
+                 : identifier.Type == StorageIdTypeFCPHName &&
+                       identifier.CodeSet == StorageIdCodeSetBinary && identifier.IdentifierSize == 16 &&
+                       memcmp(result.bytes + offset + header, expected, 16) == 0))
             return 1;
         if (identifier.NextOffset < header + identifier.IdentifierSize ||
             identifier.NextOffset > size - offset)
@@ -102,6 +132,20 @@ static int naa_matches(HANDLE disk, const unsigned char expected[16])
         offset += identifier.NextOffset;
     }
     return 0;
+}
+
+/* Bytes of a fixed and writable disk, zero otherwise. */
+static uint64_t writable_capacity(HANDLE disk, const STORAGE_DEVICE_DESCRIPTOR *descriptor)
+{
+    DWORD unused = 0;
+    GET_LENGTH_INFORMATION capacity;
+    if (descriptor->RemovableMedia ||
+        !DeviceIoControl(disk, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0, &unused, NULL) ||
+        !DeviceIoControl(disk, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &capacity, sizeof(capacity),
+                         &unused, NULL) ||
+        unused != sizeof(capacity) || capacity.Length.QuadPart <= 0)
+        return 0;
+    return (uint64_t)capacity.Length.QuadPart;
 }
 
 static int locate_disk(const wchar_t *expected, uint64_t minimum)
@@ -139,21 +183,59 @@ static int locate_disk(const wchar_t *expected, uint64_t minimum)
             ((offset >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) && offset < size &&
               serial_matches((const char *)result.bytes + offset, size - offset, expected)) ||
              (has_naa && naa_matches(disk, naa)))) {
-            DWORD unused = 0;
-            BOOL writable = !result.descriptor.RemovableMedia &&
-                            DeviceIoControl(disk, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0, &unused, NULL);
-            GET_LENGTH_INFORMATION capacity;
-            BOOL large_enough = DeviceIoControl(disk, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &capacity,
-                                                sizeof(capacity), &unused, NULL) &&
-                                unused == sizeof(capacity) && capacity.Length.QuadPart > 0 &&
-                                (uint64_t)capacity.Length.QuadPart >= minimum;
+            uint64_t capacity = writable_capacity(disk, &result.descriptor);
             CloseHandle(disk);
-            if (found >= 0 || !writable || !large_enough)
+            if (found >= 0 || capacity == 0 || capacity < minimum)
                 return 1;
             found = (int)number;
         } else {
             CloseHandle(disk);
         }
+    }
+    if (found < 0)
+        return 1;
+    printf("%d\n", found);
+    return 0;
+}
+
+/* The inventory found neither serial number nor identifier: only a disk that is still alone, of
+ * the same size and still without either may be erased. Anything unreadable is a refusal. */
+static int locate_sole_disk(uint64_t expected, uint64_t minimum)
+{
+    int found = -1;
+    for (unsigned int number = 0; number < 256; ++number) {
+        wchar_t path[64];
+        swprintf(path, sizeof(path) / sizeof(*path), L"\\\\.\\PhysicalDrive%u", number);
+        HANDLE disk = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (disk == INVALID_HANDLE_VALUE) {
+            /* A disk that cannot be opened may be a second one. */
+            if (GetLastError() != ERROR_FILE_NOT_FOUND)
+                return 1;
+            continue;
+        }
+        union {
+            STORAGE_DEVICE_DESCRIPTOR descriptor;
+            unsigned char bytes[4096];
+        } result = {0};
+        STORAGE_PROPERTY_QUERY query = { StorageDeviceProperty, PropertyStandardQuery, {0} };
+        DWORD size = 0;
+        BOOL queried = DeviceIoControl(disk, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
+                                       result.bytes, sizeof(result.bytes), &size, NULL);
+        DWORD offset = result.descriptor.SerialNumberOffset;
+        int accepted = found < 0 && queried &&
+                       size >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) &&
+                       size <= sizeof(result.bytes) &&
+                       (offset == 0 ||
+                        (offset >= FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) &&
+                         offset < size &&
+                         serial_blank((const char *)result.bytes + offset, size - offset))) &&
+                       !naa_matches(disk, NULL) && expected >= minimum &&
+                       writable_capacity(disk, &result.descriptor) == expected;
+        CloseHandle(disk);
+        if (!accepted)
+            return 1;
+        found = (int)number;
     }
     if (found < 0)
         return 1;
@@ -180,18 +262,23 @@ static int volume_on_disk(wchar_t drive, unsigned int disk_number)
            extents.Extents[0].DiskNumber == disk_number ? 0 : 1;
 }
 
-static int parse_size(const wchar_t *input, uint64_t *value)
+static int parse_digits(const wchar_t *input, size_t limit, uint64_t *value)
 {
     *value = 0;
     size_t digits = wcslen(input);
-    if (digits == 0 || digits > 11)
+    if (digits == 0 || digits > limit)
         return 0;
     for (; *input; ++input) {
         if (*input < L'0' || *input > L'9')
             return 0;
         *value = *value * 10 + (uint64_t)(*input - L'0');
     }
-    return *value > 0 && *value <= UINT64_C(68719476736);
+    return *value > 0;
+}
+
+static int parse_size(const wchar_t *input, uint64_t *value)
+{
+    return parse_digits(input, 11, value) && *value <= UINT64_C(68719476736);
 }
 
 static int matches_certificate(HINTERNET request, const unsigned char *pin)
@@ -399,6 +486,12 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 4 && wcscmp(argv[1], L"locate") == 0) {
         uint64_t minimum;
         return parse_size(argv[3], &minimum) ? locate_disk(argv[2], minimum) : 1;
+    }
+    if (argc == 4 && wcscmp(argv[1], L"sole") == 0) {
+        uint64_t expected, minimum;
+        return parse_digits(argv[2], 18, &expected) && parse_size(argv[3], &minimum)
+                   ? locate_sole_disk(expected, minimum)
+                   : 1;
     }
     if (argc == 4 && wcscmp(argv[1], L"volume") == 0 && wcslen(argv[2]) == 1) {
         unsigned int number = 0;

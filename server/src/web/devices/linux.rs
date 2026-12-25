@@ -3,6 +3,7 @@
 use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
 use crate::{
     catalog, connect, deployment_model,
+    disk_identity::SOLE_DISK,
     linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Source},
     preseed, pxe,
     web::{
@@ -33,15 +34,9 @@ pub(super) fn supports(device: &Device) -> bool {
         && device.inventory["inventory"]["boot_mode"] == "UEFI"
 }
 
-fn serial_disks(device: &Device) -> impl Iterator<Item = (String, String)> {
-    device.disks().filter_map(|(path, serial, identity)| {
-        (identity["kind"] == "serial"
-            && serial
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-        .then_some((path, serial))
-    })
-}
+// La réponse automatique de Proxmox VE désigne un disque par une propriété udev : elle ne sait ni
+// compter les disques ni lire leur taille.
+const PROXMOX_SOLE_DISK: &str = "Proxmox VE demande un disque avec un numéro de série ou un WWID : son installateur ne peut pas vérifier qu’un disque sans identifiant est toujours le seul de la machine.";
 
 fn selector(entry: &Entry) -> String {
     match &entry.source {
@@ -119,7 +114,10 @@ fn form(
         "127.0.0.1",
     )?;
     entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
-    let disks: Vec<_> = serial_disks(device).collect();
+    let disks: Vec<_> = device
+        .install_disks()
+        .filter(|(_, _, identity)| system != "proxmox" || identity != SOLE_DISK)
+        .collect();
     let mut blockers = readiness::device(db, id, device, None)?;
     if disks.is_empty() {
         blockers.push(readiness::disk(id));
@@ -198,17 +196,20 @@ fn form(
         draft.attributes("disk", "")
     )?;
     options.clear();
-    for (path, serial) in disks {
+    for (path, serial, _) in disks {
         options.push_str("<option value=\"");
         escape(&mut options, &format!("{path}:{serial}"));
         options.push_str("\">");
-        escape(&mut options, &format!("{path} · {serial}"));
+        escape(&mut options, &format!("{path} · {}", device.identity_label(&serial)));
         options.push_str("</option>");
     }
     draft.select(&mut options, "disk");
     html.push_str(&options);
     html.push_str("</select></label>");
     draft.problem(&mut html, "disk");
+    if system == "proxmox" && device.install_disks().any(|(_, _, identity)| identity == SOLE_DISK) {
+        write!(html, "<p>{PROXMOX_SOLE_DISK}</p>")?;
+    }
     let rule = if system == "proxmox" { "linux-hostname-fqdn" } else { "linux-hostname-help" };
     write!(
         html,
@@ -443,8 +444,9 @@ pub(in crate::web) fn schedule(
     else {
         return Ok(Err(Refusal::conflict("", "Relancez l’inventaire sur le sous-réseau PXE avant de programmer l’installation.")));
     };
-    let Some((disk, serial)) =
-        serial_disks(&device).find(|(path, serial)| input.disk == format!("{path}:{serial}"))
+    let Some((disk, serial, disk_identity)) = device
+        .install_disks()
+        .find(|(path, serial, _)| input.disk == format!("{path}:{serial}"))
     else {
         return Ok(Err(Refusal::conflict("disk", "Ce disque ne correspond plus à l’inventaire. Choisissez à nouveau le disque cible.")));
     };
@@ -458,6 +460,9 @@ pub(in crate::web) fn schedule(
     }
     if let Some(reason) = unbootable(&device, entry) {
         return Ok(Err(Refusal::conflict("image", reason)));
+    }
+    if distro == "proxmox" && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
     }
     let hostname = input.hostname.trim().to_ascii_lowercase();
     if distro == "proxmox" && !valid_fqdn(&hostname) {
@@ -526,6 +531,7 @@ pub(in crate::web) fn schedule(
         client,
         disk,
         serial,
+        identity: disk_identity,
         hostname,
         login,
         password_hash: hash,
@@ -622,6 +628,52 @@ mod tests {
         page.split('<')
             .find(|tag| (tag.starts_with("input") || tag.starts_with("select")) && tag.contains(&name))
             .expect("form field")
+    }
+
+    #[test]
+    fn a_disk_without_serial_number_is_scheduled_with_its_identity() {
+        let wwid = "NAA.60022480112233445566778899AABBCC";
+        let bare = r#"{"name":"sda","size_bytes":137438953472}"#;
+        let hyperv = format!(
+            r#"{{"name":"sda","vendor":"Msft","model":"Virtual Disk","size_bytes":137438953472,
+                 "identity":{{"kind":"wwid","value":"{wwid}","source":"sysfs-wwid"}}}}"#
+        );
+        let seed = |disks: &str| {
+            format!("UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json('[{disks}]'));")
+        };
+        for (disk, value, identity) in [
+            (bare, "137438953472", "single"),
+            (hyperv.as_str(), wwid, "wwid"),
+        ] {
+            let file = DatabaseFile::new(&format!("{SEED}{}", seed(disk)));
+            let media = Media::new();
+            let image = format!("rhel9-{}", "a".repeat(64));
+            let target = format!("/dev/sda:{value}");
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("image", image.as_str()),
+                    ("disk", target.as_str()),
+                    ("hostname", "srv-demo"),
+                    ("login", "exploitant"),
+                    ("password", "phrase-de-demo"),
+                    ("password_confirm", "phrase-de-demo"),
+                    ("confirm", "yes"),
+                ])
+                .finish();
+            let scheduled = schedule(&file.0, 7, &media.0, &RhelRepositories::default(), body.as_bytes(), "operator");
+            assert!(scheduled.unwrap().is_ok(), "{identity}");
+            let stored: String = file
+                .open()
+                .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+                .unwrap();
+            let plan = &serde_json::from_str::<Value>(&stored).unwrap()["linux_deployment"];
+            assert_eq!((&plan["identity"], &plan["serial"]), (&json!(identity), &json!(value)));
+        }
+        let (status, page) = install(
+            &seed(&format!("{bare},{}", bare.replace("sda", "sdb"))),
+            &[("disk", "/dev/sda:137438953472")],
+        );
+        assert_eq!(status, StatusCode::CONFLICT, "{page}");
     }
 
     #[test]

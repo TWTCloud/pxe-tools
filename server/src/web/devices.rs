@@ -390,6 +390,21 @@ impl Device {
             .map(|(path, serial, _)| (path, serial))
     }
 
+    // Les disques qu’un installateur Linux ou Windows peut viser : chemin, identité, et sa nature,
+    // vide pour un numéro de série, sinon `wwid` ou `single`.
+    fn install_disks(&self) -> impl Iterator<Item = (String, String, String)> + '_ {
+        self.disks().filter_map(|(path, value, proof)| {
+            let kind = match proof["kind"].as_str()? {
+                "serial" => "",
+                kind => kind,
+            };
+            value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                .then(|| (path, value.clone(), kind.to_owned()))
+        })
+    }
+
     // Ce que lit l’utilisateur à la place de l’identité : la taille d’un disque seul n’en dit rien.
     fn identity_label<'a>(&self, value: &'a str) -> &'a str {
         let alone = self.disks().any(|(_, found, proof)| {

@@ -25,8 +25,11 @@ Core ou avec l'Expérience de bureau. Créez un modèle Windows par édition vou
 ## Installation sans écran
 
 Sur la fiche d'une machine, ouvrez **Windows**, choisissez le modèle, le disque à
-effacer (par son numéro de série) et **Configurer Windows automatiquement**.
-Renseignez :
+effacer et **Configurer Windows automatiquement**. Le disque est reconnu par son
+numéro de série ou, pour un disque virtuel Hyper-V, par son WWID. Un disque sans
+l'un ni l'autre n'est proposé que s'il est le seul de la machine : WinPE refuse
+alors de l'effacer s'il voit un autre disque (clé USB comprise), une autre taille
+ou un identifiant. Renseignez :
 
 - le nom du serveur (15 caractères au plus : lettres, chiffres et tirets) ;
 - le mot de passe du compte Administrator, que la stratégie de Windows Server
