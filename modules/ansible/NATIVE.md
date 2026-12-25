@@ -55,6 +55,12 @@ déléguées à un autre hôte, de collecte de faits (`setup`) ou locales (`debu
 pour cela son greffon `pxe_provision_receipt` devant les chemins de greffons
 que donne `ansible-config` : ceux de l’`ansible.cfg` du dépôt restent chargés.
 
+Un redéploiement reçoit les mêmes variables que l’installation. Quand
+l’approbation des sources est activée, il n’exécute que les fichiers approuvés
+pour le rôle, avec un inventaire explicite (`ANSIBLE_INVENTORY`). Il est refusé
+tant que le dépôt a avancé depuis l’approbation, y compris après un envoi reçu
+par le webhook : approuvez les fichiers, puis relancez.
+
 Le paquet refuse un compte préexistant dont le groupe principal n’est pas le
 groupe dédié ou qui possède des groupes supplémentaires ; il ne modifie pas
 ce compte. Cette vérification ne détecte pas tous les droits accordés par des

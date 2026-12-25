@@ -1983,12 +1983,17 @@ def run_ansible_redeploy_job(job: dict) -> None:
     dans init_jobs.log. Pas de mise à jour des tables installations/actions —
     c'est un job autonome.
 
+    Quand l'approbation des sources est exigée, seuls les fichiers approuvés du
+    rôle s'exécutent, et seulement s'ils sont toujours ceux du dépôt.
+
     Refus :
       - machine introuvable
       - hostname vide (machine non encore inventoriée)
       - ansible_role manquant dans install_config_json (machine pas encore
         configurée pour Ansible)
       - playbook fichier introuvable
+      - approbation exigée et absente, altérée ou dépassée par le dépôt, ou
+        sans inventaire explicite
     """
     job_id = job["id"]
     job_type = job["job_type"]
@@ -2050,17 +2055,46 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, status="failed", message="Actualisation du dépôt Ansible impossible",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         return
+    from ansible_approved_sources import (approval_required, approved_environment,
+                                          explicit_inventory, materialize, standing_workspace)
+
+    def _refuse(message: str) -> None:
+        _log(f"[worker] {message}\n")
+        update_init_job(job_id, status="failed", message=message,
+                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        _log_machine_event(machine_id, None, "warning", f"Redéploiement Ansible refusé : {message}")
+
+    approved = None
     try:
-        playbook_relpath = _repository_playbook(role)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        update_init_job(job_id, status="failed", message=str(error),
-                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        with db_connect() as db:
+            required = approval_required(db)
+        if required:
+            current = _repository_scope_module().approved_sources(
+                WORKDIR, db_setting("ansible_repo_profile", "").strip())
+            with db_connect() as db:
+                approved = standing_workspace(db, role, current)
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError, sqlite3.Error):
+        _refuse("Les sources ne sont pas approuvées, ou ont changé depuis leur approbation. "
+                "Approuvez les fichiers dans les réglages Ansible, puis relancez.")
         return
-    playbook_full = os.path.join(WORKDIR, playbook_relpath)
-    if not os.path.isfile(playbook_full):
-        update_init_job(job_id, status="failed", message=f"Playbook non trouvé : {playbook_full}",
-                        log="".join(log_buffer), ended_at=now(), updated_at=now())
-        return
+
+    if approved is not None:
+        if not explicit_inventory():
+            _refuse("Un inventaire Ansible explicite est requis pour les sources approuvées.")
+            return
+        playbook_relpath = approved[0]
+    else:
+        try:
+            playbook_relpath = _repository_playbook(role)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            update_init_job(job_id, status="failed", message=str(error),
+                            log="".join(log_buffer), ended_at=now(), updated_at=now())
+            return
+        playbook_full = os.path.join(WORKDIR, playbook_relpath)
+        if not os.path.isfile(playbook_full):
+            update_init_job(job_id, status="failed", message=f"Playbook non trouvé : {playbook_full}",
+                            log="".join(log_buffer), ended_at=now(), updated_at=now())
+            return
 
     target_user = ansible_target_user()
     if target_user is None:
@@ -2069,7 +2103,6 @@ def run_ansible_redeploy_job(job: dict) -> None:
         return
     cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user,
                                         cfg.get("ansible_extra_vars"))
-    _log(f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={WORKDIR}\n\n")
 
     # Flush incrémental du log en DB toutes les ~1s pour permettre le suivi
     # live côté UI (page /jobs/{id} qui poll toutes les 2s).
@@ -2077,12 +2110,19 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, log="".join(log_buffer), updated_at=now())
 
     try:
-        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
+        workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
+                     else nullcontext((WORKDIR, playbook_relpath)))
+        with workspace as (execution_dir, _), \
+                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
                 target_receipt() as receipt:
+            execution_env = ansible_subprocess_env(vault_path)
+            if approved is not None:
+                execution_env = approved_environment(execution_env, execution_dir)
+            _log(f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
             returncode = run_subprocess_streaming(
-                cmd, cwd=WORKDIR,
-                env=target_receipt_env(ansible_subprocess_env(vault_path), hostname, receipt,
-                                       ansible_executable, WORKDIR, ansible_options),
+                cmd, cwd=execution_dir,
+                env=target_receipt_env(execution_env, hostname, receipt,
+                                       ansible_executable, execution_dir, ansible_options),
                 timeout_sec=30 * 60,  # 30 min hard cap
                 on_line=_log,
                 on_flush=_flush_log,
@@ -3370,7 +3410,8 @@ def run_playbook(job: dict) -> None:
         append_install_log(install_id, "[worker] Hostname manquant, abort.\n")
         return
 
-    from ansible_approved_sources import approved_workspace, materialize
+    from ansible_approved_sources import (approved_environment, approved_workspace,
+                                          explicit_inventory, materialize)
     try:
         with db_connect() as db:
             approved = approved_workspace(db, job, config, role)
@@ -3379,12 +3420,10 @@ def run_playbook(job: dict) -> None:
         update_install(install_id, ansible_status="failed")
         return
 
-    if approved is not None:
-        inventory = os.environ.get("ANSIBLE_INVENTORY", "")
-        if not os.path.isabs(inventory) or not os.path.isfile(inventory):
-            append_install_log(install_id, "[worker] Un inventaire Ansible explicite est requis pour les sources approuvées.\n")
-            update_install(install_id, ansible_status="failed")
-            return
+    if approved is not None and not explicit_inventory():
+        append_install_log(install_id, "[worker] Un inventaire Ansible explicite est requis pour les sources approuvées.\n")
+        update_install(install_id, ansible_status="failed")
+        return
 
     try:
         ansible_executable, ansible_uid, ansible_gid, ansible_options = resolve_ansible_runtime()
@@ -3523,14 +3562,7 @@ def run_playbook(job: dict) -> None:
                 target_receipt() as receipt:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
-                # The inventory is deployment configuration. Do not inherit
-                # repository paths, plug-in paths or a mutable Ansible config.
-                execution_env = {key: value for key, value in execution_env.items()
-                                 if not key.startswith('ANSIBLE_') or key in {
-                                     'ANSIBLE_INVENTORY', 'ANSIBLE_HOST_KEY_CHECKING',
-                                     'ANSIBLE_VAULT_PASSWORD_FILE'}}
-                execution_env.update(ANSIBLE_CONFIG=os.path.join(execution_dir, ".pxe-ansible.cfg"),
-                                     ANSIBLE_ROLES_PATH=os.path.join(execution_dir, 'roles'))
+                execution_env = approved_environment(execution_env, execution_dir)
             append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
             cmd[1] = selected_playbook
             proc = subprocess.Popen(

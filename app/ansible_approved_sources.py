@@ -55,10 +55,49 @@ def _receipt(raw, role):
     return playbook, content
 
 
+def approval_required(db):
+    setting = db.execute("SELECT value FROM settings WHERE key='ansible_approved_sources'").fetchone()
+    return setting is not None and setting[0] == 'on'
+
+
+def standing_workspace(db, role, current):
+    """Approved files of a run bound to no installation, such as a redeploy.
+
+    The rule of scheduling an installation applies: the administrator's approval of
+    the role must still be what the repository holds (`current`, from
+    repository_scope.approved_sources)."""
+    row = db.execute("SELECT value FROM settings WHERE key=?", (f'ansible_approved_source:{role}',)).fetchone()
+    raw = row[0] if row else None
+    if not isinstance(raw, str) or len(raw.encode('utf-8')) > MAX_RECEIPT_BYTES:
+        raise ValueError('Approval missing')
+    playbook, content = _receipt(raw, role)
+    receipt = json.loads(raw)
+    if (receipt['revisions'] != {'Config': current['revision']} or receipt['files'] != current['files']
+            or playbook != current['playbooks'].get(role)):
+        raise ValueError('Approval no longer matches the repository')
+    return playbook, content
+
+
+def explicit_inventory():
+    """Approved files carry no inventory: the deployment has to name one."""
+    inventory = os.environ.get('ANSIBLE_INVENTORY', '')
+    return os.path.isabs(inventory) and os.path.isfile(inventory)
+
+
+def approved_environment(env, directory):
+    """The inventory is deployment configuration. Do not inherit repository
+    paths, plug-in paths or a mutable Ansible config."""
+    env = {key: value for key, value in env.items()
+           if not key.startswith('ANSIBLE_') or key in {
+               'ANSIBLE_INVENTORY', 'ANSIBLE_HOST_KEY_CHECKING', 'ANSIBLE_VAULT_PASSWORD_FILE'}}
+    env.update(ANSIBLE_CONFIG=os.path.join(directory, '.pxe-ansible.cfg'),
+               ANSIBLE_ROLES_PATH=os.path.join(directory, 'roles'))
+    return env
+
+
 def approved_workspace(db, job, plan, role, *, install_status="pending"):
     """Return None only for a job with no approved-source requirement."""
-    setting = db.execute("SELECT value FROM settings WHERE key='ansible_approved_sources'").fetchone()
-    required = setting is not None and setting[0] == 'on'
+    required = approval_required(db)
     action = job.get('action_id')
     table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ansible_action_sources'").fetchone()
     row = None
