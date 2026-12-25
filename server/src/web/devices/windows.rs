@@ -40,6 +40,9 @@ struct Binding {
 #[derive(Deserialize, Serialize)]
 struct StockPlan {
     serial: String,
+    // Nature de `serial` : vide pour un numéro de série, sinon `wwid` ou `single`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    identity: String,
     key: String,
     expires: i64,
     #[serde(default)]
@@ -127,6 +130,7 @@ fn open_installation(
 pub(in crate::web) struct LaunchPlan {
     pub edition: String,
     pub serial: String,
+    pub identity: String,
     pub first_boot_key: Option<String>,
     pub unattended: Option<Unattended>,
     pub provisioning: bool,
@@ -138,15 +142,18 @@ pub(in crate::web) enum Report {
     FirstBoot,
 }
 
-fn disks(device: &Device) -> impl Iterator<Item = (String, String)> {
-    device.disks().filter_map(|(path, serial, identity)| {
-        (identity["kind"] == "serial"
-            && (1..=128).contains(&serial.len())
-            && serial
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)))
-        .then_some((path, serial))
+fn disks(device: &Device) -> impl Iterator<Item = (String, String, String)> + '_ {
+    device.install_disks().filter(|(_, value, identity)| match identity.as_str() {
+        "" => !value.is_empty(),
+        // WinPE ne compare que les identifiants NAA de type 6, ceux des disques Hyper-V.
+        "wwid" => value.starts_with("NAA.6"),
+        _ => true,
     })
+}
+
+// Le disque programmé est-il toujours dans l’inventaire, avec la même identité ?
+fn holds(device: &Device, plan: &StockPlan) -> bool {
+    disks(device).any(|(_, value, identity)| value == plan.serial && identity == plan.identity)
 }
 
 // Once the image is applied, the installation's own action keeps the target
@@ -192,7 +199,7 @@ fn active_binding(
         .is_some_and(|(_, current)| current == binding.boot_mac)
         && still_scheduled(db, &binding, &device)?
         && crate::boot_networks::contains_client(db, binding.client)?
-        && disks(&device).any(|(_, serial)| serial == plan.serial))
+        && holds(&device, plan))
     .then_some(binding))
 }
 
@@ -206,6 +213,7 @@ pub(in crate::web) fn launcher(
         (!plan.applied).then_some(LaunchPlan {
             edition: binding.edition,
             serial: plan.serial,
+            identity: plan.identity,
             first_boot_key: plan.first_boot_key,
             unattended: plan.unattended,
             provisioning: plan.provisioning.is_some(),
@@ -387,7 +395,7 @@ pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<(Ipv4Addr, S
     };
     Ok((mac == binding.boot_mac
         && still_scheduled(db, &binding, &device)?
-        && disks(&device).any(|(_, serial)| serial == plan.serial))
+        && holds(&device, plan))
     .then_some((client, mac)))
 }
 
@@ -462,9 +470,11 @@ pub(in crate::web) fn selected(
             }));
     }
     let selection = if deployment_model::windows_iso_edition(&binding.edition).is_some() {
-        let Some(plan) = binding.plan.as_ref().filter(|plan| {
-            plan.expires >= crate::now() && disks(&device).any(|(_, serial)| serial == plan.serial)
-        }) else {
+        let Some(plan) = binding
+            .plan
+            .as_ref()
+            .filter(|plan| plan.expires >= crate::now() && holds(&device, plan))
+        else {
             return Ok(None);
         };
         BootEdition::Stock {
@@ -599,7 +609,7 @@ pub(in crate::web) fn assign(
             return Ok(Err(Refusal::conflict("preset", "Le média WinPE de ce modèle est indisponible.")));
         };
         let mut plan = if deployment_model::windows_iso_edition(&edition).is_some() {
-            let Some((_, serial)) = disks(&device).find(|(path, serial)| {
+            let Some((_, serial, identity)) = disks(&device).find(|(path, serial, _)| {
                 disk.as_deref() == Some(format!("{path}:{serial}").as_str())
             }) else {
                 return Ok(Err(invalid()));
@@ -644,6 +654,7 @@ pub(in crate::web) fn assign(
             };
             Some(StockPlan {
                 serial,
+                identity,
                 key: crate::random_token()?,
                 expires: crate::now() + 3600,
                 applied: false,
@@ -802,14 +813,15 @@ pub(in crate::web) fn serve(
 <fieldset data-winpe-disk><legend>Disque Windows</legend>
 <label>Disque à partitionner <select name="disk"><option value="">Sélectionner un disque</option>"#
         )?;
-        for (path, serial) in disks(&device) {
+        for (path, serial, _) in disks(&device) {
             write!(
                 html,
-                r#"<option value="{path}:{serial}">{path} · {serial}</option>"#
+                r#"<option value="{path}:{serial}">{path} · {}</option>"#,
+                device.identity_label(&serial)
             )?;
         }
         html.push_str(r#"</select></label>
-<p>WinPE vérifiera le numéro de série avant d’effacer le disque sélectionné.</p>
+<p>WinPE vérifiera l’identité du disque avant de l’effacer : numéro de série, WWID ou, à défaut, qu’il est le seul présent et de la même taille.</p>
 <label class="check-label"><input type="checkbox" name="confirm" value="yes"> Confirmer l’effacement de ce disque</label></fieldset>
 <fieldset hidden disabled data-winpe-setup><legend>Configuration initiale de Windows</legend>
 <label class="check-label"><input type="radio" name="setup_mode" value="interactive" checked> Laisser l’assistant Windows configurer le poste</label>
