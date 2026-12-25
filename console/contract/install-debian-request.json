@@ -1,0 +1,8 @@
+{
+  "hostname": "srv-demo",
+  "disk": "/dev/sda:DEMO-01",
+  "image": "1",
+  "preset": "1",
+  "confirm": true,
+  "start_now": false
+}

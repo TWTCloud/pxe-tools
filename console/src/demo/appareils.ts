@@ -341,6 +341,36 @@ export function declarerDemo(tous: FicheAppareil[], { mac, hostname }: NouvelApp
   return { id };
 }
 
+/* ----------------------------------------------------------------- Écritures */
+
+/** La démonstration change ses exemples sur place : les écrans les relisent ensuite. */
+export function modifierDemo(id: string, changement: (appareil: FicheAppareil) => Partial<FicheAppareil>) {
+  const appareil = [...APPAREILS, ...DECLARES].find((a) => a.id === id);
+  if (!appareil) throw new ErreurApi(404, "Cet appareil n’existe pas.", "not_found");
+  Object.assign(appareil, changement(appareil));
+}
+
+export function supprimerDemo(ids: string[]): number {
+  let retires = 0;
+  for (const liste of [APPAREILS, DECLARES])
+    for (let i = liste.length - 1; i >= 0; i -= 1)
+      if (ids.includes(liste[i]!.id)) {
+        liste.splice(i, 1);
+        retires += 1;
+      }
+  return retires;
+}
+
+/** Un test ou un effacement demandé : l’appareil passe dans l’état correspondant. */
+export function operationDemo(id: string, kind: "wipe" | "disktest"): string {
+  const action = `op-${kind}-${Date.now()}`;
+  modifierDemo(id, () => ({
+    display_state: kind === "wipe" ? "effacement" : "diagnostic",
+    last_operation: { id: action, kind, outcome: "pending", at: new Date().toISOString() },
+  }));
+  return action;
+}
+
 /* --------------------------------------------------------------- Historique */
 
 type Demarrage = [quand: string, menu: string, lance: string | null];

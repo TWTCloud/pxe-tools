@@ -68,7 +68,7 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `POST devices/{id}/install/{debian\|linux\|windows}` | 201 `{action_id?}` | deployments.write | `plan_installation`, `linux`, `windows` | A3 |
 | `POST devices/{id}/install/debian-advanced/{review\|start}` | empreinte de revue, confirmations | deployments.write | `devices/advanced.rs` | A3 |
 | `GET`/`DELETE devices/{id}/windows-assignment`, `DELETE …/reservation` | suivi de l'affectation (servie, appliquée, premier démarrage) ; 204 | deployments.write | `windows`, `RemoveReservation` | A3 |
-| `POST bulk/preflight`, `bulk/install` | JSON existant, entrée passée en JSON | deployments.write | `devices/bulk.rs` | A3 |
+| `GET bulk/models`, `POST bulk/preflight`, `bulk/install` | modèles admis ; JSON existant, entrée passée en JSON | deployments.write | `devices/bulk.rs` | A3 |
 
 ### Suivi et activité
 
