@@ -1,7 +1,9 @@
-import { Badge, Button, InlineCopyText, LayerCard, Loader, Table, Tooltip, cn } from "@cloudflare/kumo";
+import { Badge, Button, InlineCopyText, LayerCard, LayerDialog, Loader, Table, Tooltip, cn } from "@cloudflare/kumo";
 import { DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
+import { SessionTerminee } from "./api/client.ts";
 import type { AppareilResume, DerniereOperation, EtatAppareil, Famille } from "./api/types.ts";
+import { creerGarde, messageDEchec } from "./envoi.ts";
 import { famille } from "./systemes.ts";
 
 /* -------------------------------------------------------------------- Mise en page */
@@ -193,5 +195,68 @@ export function BadgeIssue({ issue }: { issue: DerniereOperation["outcome"] }) {
     <Pastille ton={e.ton} actif={e.actif}>
       {e.libelle}
     </Pastille>
+  );
+}
+
+/* ------------------------------------------------------------------- Confirmation */
+
+export interface PropsConfirmation {
+  /** Libellé du bouton qui ferme sans rien faire. */
+  retour?: string;
+  ouvert: boolean;
+  fermer: () => void;
+  titre: string;
+  texte: ReactNode;
+  action: string;
+  danger?: boolean;
+  bloque?: boolean;
+  /** La fenêtre reste ouverte pendant l’envoi, et affiche le refus s’il y en a un. */
+  surAction: () => Promise<unknown>;
+  children?: ReactNode;
+}
+
+export function Confirmation({ ouvert, fermer, titre, texte, action, danger, bloque, surAction, children, retour = "Annuler" }: PropsConfirmation) {
+  const [garde] = useState(creerGarde);
+  const [etat, setEtat] = useState<{ envoi: boolean; refus?: string }>({ envoi: false });
+  // Rouverte, la fenêtre ne garde pas l’ancien refus ; ajusté pendant le rendu, sans effet.
+  const [etaitOuvert, setEtaitOuvert] = useState(ouvert);
+  if (ouvert !== etaitOuvert) {
+    setEtaitOuvert(ouvert);
+    if (ouvert) setEtat({ envoi: false });
+  }
+
+  const envoyer = () => {
+    const envoye = garde(surAction);
+    if (!envoye) return;
+    setEtat({ envoi: true });
+    envoye.then(
+      () => {
+        setEtat({ envoi: false });
+        fermer();
+      },
+      (erreur: Error) => {
+        if (erreur instanceof SessionTerminee) return;
+        setEtat({ envoi: false, refus: messageDEchec(erreur) });
+      },
+    );
+  };
+
+  return (
+    // Fermer pendant l’envoi laisserait croire que rien n’est parti.
+    <LayerDialog.Alert open={ouvert} onOpenChange={(o) => !o && !etat.envoi && fermer()}>
+      <LayerDialog.Content>
+        <LayerDialog.Title>{titre}</LayerDialog.Title>
+        {children ? <LayerDialog.Description>{texte}</LayerDialog.Description> : null}
+        <LayerDialog.Body>
+          {children ?? <p className="m-0 text-base text-pretty text-kumo-default">{texte}</p>}
+          {etat.refus && <p role="alert" className="mt-4 mb-0 text-base text-pretty text-kumo-danger">{etat.refus}</p>}
+        </LayerDialog.Body>
+        <LayerDialog.Actions dismissLabel={retour}>
+          <LayerDialog.Action {...(danger ? { variant: "destructive" as const } : {})} disabled={(bloque ?? false) || etat.envoi} onClick={envoyer}>
+            {action}
+          </LayerDialog.Action>
+        </LayerDialog.Actions>
+      </LayerDialog.Content>
+    </LayerDialog.Alert>
   );
 }

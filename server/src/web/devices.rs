@@ -29,6 +29,7 @@ pub(super) mod linux;
 pub(super) mod systems;
 pub(super) mod windows;
 pub(super) mod removal;
+pub(super) mod scheduling;
 pub(super) mod wipe;
 
 pub(super) use diagnostics::mode_label as diagnostic_mode_label;
@@ -1254,15 +1255,23 @@ pub(super) fn reservation_refusal(
         .then_some("Attendez la fin de l’opération en cours sur cet appareil.\n"))
 }
 
-fn remove_reservation(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
+// Partagé avec l’API de la nouvelle console : `Some` porte la phrase du refus.
+pub(super) fn release_reservation(path: &Path, id: i64) -> Result<Option<&'static str>, ErrorBox> {
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(refusal) = reservation_refusal(&tx, id)? {
-        return Ok(plain(StatusCode::CONFLICT, refusal));
+        return Ok(Some(refusal));
     }
     tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}")))
+    Ok(None)
+}
+
+fn remove_reservation(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
+    Ok(match release_reservation(path, id)? {
+        Some(refusal) => plain(StatusCode::CONFLICT, refusal),
+        None => redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}")),
+    })
 }
 
 pub(super) fn valid_hostname(name: &str) -> bool {

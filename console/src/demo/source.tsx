@@ -7,7 +7,7 @@ import { invalider } from "../api/signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "../api/source.ts";
 import { annoncer } from "../messages.ts";
 import { aller, analyser } from "../route.ts";
-import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo } from "./appareils.ts";
+import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 
 type Parc = "exemple" | "vide";
@@ -82,6 +82,8 @@ function Commandes() {
 
 const tous = () => appareilsDemo(etat.parc === "vide");
 
+const ETAT_CORRIGE = { discovered: "pret", installed: "installe", failed: "echec", unknown: "aInventorier" } as const;
+
 function connu(id: string) {
   const appareil = tous().find((a) => a.id === id);
   if (!appareil) throw new ErreurApi(404, "Cet appareil n’existe pas.", "not_found");
@@ -106,6 +108,28 @@ export const source: Source = {
     invalider();
     return cree;
   },
+  changerReglages: async (id, { notes, boot_mode, local_boot_source }) =>
+    modifierDemo(id, () => ({
+      ...(notes === undefined ? {} : { notes: notes || null }),
+      ...(boot_mode ? { boot_mode } : {}),
+      ...(local_boot_source ? { local_boot_source } : {}),
+    })),
+  corrigerEtat: async (id, { status }) => modifierDemo(id, () => ({ display_state: ETAT_CORRIGE[status], pending_request: null })),
+  supprimerAppareils: async (ids) => ({ deleted: supprimerDemo(ids), in_progress: 0, missing: 0 }),
+  commander: async (id, commande) => {
+    modifierDemo(id, () =>
+      commande === "rescue-exit"
+        ? { presence: null, pending_request: null }
+        : {
+            pending_request: { kind: commande, phase: "queued", job_id: null, cancellable: commande !== "rediscover" },
+            ...(commande === "rescue" ? { presence: { kind: "rescue" as const } } : {}),
+          });
+    return { queued_for: commande === "rescue-exit" ? null : "server" };
+  },
+  annulerDemande: async (id) => modifierDemo(id, () => ({ pending_request: null })),
+  testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
+  annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
+  effacerDisques: async (id) => ({ action_id: operationDemo(id, "wipe") }),
   telechargerReleve: () => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info"),
   systemes: async () => (etat.parc === "vide" ? SYSTEMES.slice(0, 1) : SYSTEMES),
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),

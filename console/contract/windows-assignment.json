@@ -1,0 +1,11 @@
+{
+  "assignment": {
+    "label": "Windows 11 Professionnel",
+    "unattended": false,
+    "playbook": null,
+    "served": false,
+    "applied": false,
+    "first_boot": false,
+    "expires_at": null
+  }
+}

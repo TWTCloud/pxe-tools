@@ -1,0 +1,15 @@
+{
+  "targets": [
+    {
+      "id": 7,
+      "label": "srv-demo",
+      "state": "ready",
+      "reasons": [],
+      "disks": [{"path": "/dev/sda", "serial": "DEMO-01", "size_mb": 64000}],
+      "pre_wipe": [],
+      "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "ready_count": 1,
+  "total": 1
+}
