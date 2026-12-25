@@ -114,3 +114,20 @@ test("un_disque_note_D_propose_sa_reparation_a_qui_peut_effacer", () => {
   expect([true, false, null].map((rotational) => modeReparation({ rotational })))
     .toEqual(["badblocks_fixed_rw", "badblocks_quick_rw", "badblocks_quick_rw"]);
 });
+
+test("la_reservation_se_retire_quand_le_serveur_l_accorde", () => {
+  const bouton = (remove_reservation: FicheAppareil["actions"]["remove_reservation"]) =>
+    rendre({ ...calme, actions: { ...calme.actions, remove_reservation } }, { onglet: "reglages" }).match(/<button[^>]*><span class="contents">Retirer</)?.[0];
+
+  expect(bouton({ allowed: true, reason: null })).not.toContain('disabled=""');
+  expect(bouton({ allowed: false, reason: "Attendez la fin." })).toContain('disabled=""');
+  expect(bouton(null)).toBeUndefined();
+});
+
+test("l_activite_mene_au_suivi_de_chaque_installation_a_qui_peut_le_lire", () => {
+  const passee = HISTORIQUE.installations?.find((i) => i.action_id);
+  const adresse = `/suivi?action=${passee!.action_id}`;
+  expect(rendre(calme, { onglet: "activite" })).toContain(adresse);
+  expect(rendre(calme, { onglet: "activite" })).toContain(`/activite?appareil=${calme.id}`);
+  expect(rendre(calme, { onglet: "activite", moi: LECTEUR })).not.toContain(adresse);
+});

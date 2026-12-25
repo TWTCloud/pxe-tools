@@ -234,7 +234,8 @@ function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { apparei
   const vise = disques.find((d) => d.disque.path === reparer);
   const [operation, setOperation] = useState<"effacer" | "ecrire">(vise ? "ecrire" : "effacer");
   const [choix, setChoix] = useState<Record<string, string>>(() => (vise ? { [vise.valeur]: modeReparation(vise.disque) } : {}));
-  const [apres, setApres] = useState<NonNullable<Effacement["post_action"]>>("poweroff");
+  const [apres, setApres] = useState<NonNullable<TestDisques["post_action"]>>("poweroff");
+  const [ensemble, setEnsemble] = useState(false);
   const [saisie, setSaisie] = useState("");
   const methodes: Record<string, string> = operation === "effacer" ? EFFACEMENTS : ECRITURES;
   const parDefaut = Object.keys(methodes)[0]!;
@@ -248,6 +249,7 @@ function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { apparei
     setOperation(suivante);
     setChoix((c) => Object.fromEntries(Object.keys(c).map((disque) => [disque, premiere])));
     setSaisie("");
+    if (suivante === "effacer" && apres === "wait") setApres("poweroff");
   };
   const cocher = (disque: string, coche: boolean) =>
     setChoix((c) => {
@@ -259,13 +261,14 @@ function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { apparei
     if (operation === "effacer") {
       await source.effacerDisques(appareil.id, {
         targets: choisis.map((d) => ({ disk: d.valeur, mode: choix[d.valeur] as "partial" | "full" })),
-        post_action: apres,
+        post_action: apres as NonNullable<Effacement["post_action"]>,
         confirm: "EFFACER",
       });
       annoncer("Effacement demandé", `${nomAppareil(appareil)}. Il ne s’annule pas.`);
     } else {
       await source.testerDisques(appareil.id, {
         disks: choisis.map((d) => ({ disk: d.valeur, mode: choix[d.valeur] as ModeTest })),
+        parallel: ensemble && choisis.length > 1,
         post_action: apres,
         confirm: "DETRUIRE",
       });
@@ -300,7 +303,9 @@ function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { apparei
             );
           })}
         </fieldset>
-        <Select label="Quand c’est fini" className="w-full" value={apres} onValueChange={(v) => setApres(v as typeof apres)} items={{ poweroff: "Éteindre l’appareil", reboot: "Le redémarrer" }} />
+        {operation === "ecrire" && choisis.length > 1 && <Switch label="Tester tous les disques en même temps" checked={ensemble} onCheckedChange={setEnsemble} />}
+        <Select label="Quand c’est fini" className="w-full" value={apres} onValueChange={(v) => setApres(v as typeof apres)}
+          items={{ poweroff: "Éteindre l’appareil", reboot: "Le redémarrer", ...(operation === "ecrire" && appareil.presence?.kind === "waiting" ? { wait: "Le laisser allumé, en attente" } : {}) }} />
         <Input label={`Saisissez ${mot} pour confirmer`} value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
       </div>
     </Confirmation>
