@@ -276,7 +276,9 @@ def exercise(root, binary, fault):
             (checkout / 'playbooks').mkdir(parents=True)
             (checkout / 'playbooks/base.yml').write_text(
                 '- hosts: all\n  gather_facts: false\n  tasks:\n'
-                '    - ansible.builtin.debug:\n        msg: LOCAL_WORKSPACE_BYTES\n')
+                '    - ansible.builtin.debug:\n        msg: LOCAL_WORKSPACE_BYTES\n'
+                # A run that only debugs counts as having done nothing on the machine.
+                '    - ansible.builtin.command: /bin/true\n')
         env = {
             'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1',
             'PXE_DB_PATH': str(database), 'PXE_RUST_GUIDED': '1', 'PXE_ANSIBLE_MODE': 'system',
