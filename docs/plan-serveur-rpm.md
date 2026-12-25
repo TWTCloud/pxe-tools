@@ -106,7 +106,9 @@ Hat avec les modules Debian, signé par le MOK, chargé par le shim Debian.
 `firewalld` est actif par défaut sur une installation serveur. Ports à ouvrir :
 TCP 80 et 443 (ou le port choisi), UDP 67, 69 et 4011. Le paquet livre un service
 `firewalld` « pxe-tools » sans l'activer. `pxe-tools setup` affiche la commande,
-car sans le port 443 l'assistant reste inaccessible.
+car sans le port 443 l'assistant reste inaccessible. Le paquet recharge `firewalld`
+à l'installation : sans cela, le service livré lui reste inconnu et la commande
+affichée échoue.
 
 ### SELinux
 
@@ -118,9 +120,11 @@ Actif en mode `enforcing` par défaut, sans équivalent sur Debian. À prévoir 
 - le binaire Rust sous `/usr/lib/pxe-tools` demande un contexte exécutable ;
 - les fichiers déplacés vers la racine TFTP gardent leur ancien contexte.
 
-Solution visée : contextes de fichiers posés à l'installation, puis un petit module
-de politique seulement pour les refus restants. Les règles exactes se mesurent sur
-une machine réelle (`ausearch -m avc`). Le mode `permissive` n'est pas une réponse.
+Solution retenue : `packaging/rpm/pxe-tools.cil`, un module chargé par le paquet. Il
+étiquette quatre chemins et ajoute trois règles, mesurées sur une machine réelle
+(`ausearch -m avc`) : `dnsmasq` parcourt le dossier de son journal, lit les listes
+d'hôtes publiées dans `/run`, et le serveur lance `ip` sans nouveaux privilèges. Le
+mode `permissive` n'est pas une réponse.
 
 ### nginx
 
@@ -230,6 +234,16 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 - [ ] Entrée iPXE du menu BIOS masquée (pas d'`ipxe.lkrn`).
 - [ ] CI : construction dans AlmaLinux 10, installation, mise à niveau et
   suppression sous systemd, x86_64 et arm64.
+
+### Lot 3
+
+- [x] `firewalld` rechargé, module SELinux, message de mise à niveau sans APT.
+- [x] ARM64, VM AlmaLinux 10 avec son noyau, SELinux `enforcing` et `firewalld`
+  actifs : installation, ouverture du pare-feu, DHCP, TFTP, HTTP et mise à niveau
+  sans refus (`tests/integration/test_el10_selinux.sh`).
+- [ ] Le même essai en x86_64 sous Hyper-V.
+- [ ] Client BIOS installé jusqu'à la connexion.
+- [ ] Client UEFI Secure Boot installé jusqu'à la connexion.
 
 ## Essais
 
