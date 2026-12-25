@@ -122,7 +122,9 @@ build_one_arch() {
             echo "[bootstrap-grub] Verifying signature $out_name..."
             sbverify --cert "$MOK_DIR/MOK.pem" "$out_path"
         else
-            mv "$unsigned" "$out_path"
+            # A move would keep the work directory's SELinux type, unreadable by dnsmasq.
+            cp "$unsigned" "$out_path.new"
+            mv -f "$out_path.new" "$out_path"
             echo "[bootstrap-grub] $out_name livré non signé (Secure Boot ARM non géré)"
         fi
         rm -f "$unsigned"

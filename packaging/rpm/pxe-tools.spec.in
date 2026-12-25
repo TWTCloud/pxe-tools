@@ -15,6 +15,7 @@ AutoReqProv:    no
 Requires:       @@REQUIRES@@
 Requires(pre):  python3
 Requires(post): python3, systemd
+Requires:       (policycoreutils if selinux-policy-targeted)
 
 %description
 Web administration and PXE services. Experimental: this host is not supported yet.
@@ -33,6 +34,12 @@ fi
 %post
 set -eu
 systemd-sysusers /usr/lib/sysusers.d/pxe-tools.conf
+if [ -d /etc/selinux/targeted/policy ]; then
+    semodule -s targeted -X 200 -i /usr/share/selinux/packages/targeted/pxe-tools.cil
+    if selinuxenabled; then restorecon -R /usr/lib/pxe-tools; fi
+fi
+# firewalld ignores a new service until it reloads.
+if firewall-cmd --quiet --state 2>/dev/null; then firewall-cmd --quiet --reload; fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     recovered=$(python3 /usr/lib/pxe-tools/native/ownership-provenance.py recover-initialization)
@@ -50,6 +57,10 @@ if [ -d /run/systemd/system ]; then
         && [ ! -e /etc/pxe-tools ] && [ ! -L /etc/pxe-tools ]; then
         python3 /usr/lib/pxe-tools/native/configure-secure-tftp.py --initialize-instance
     fi
+fi
+# These directories exist now; files published later inherit their type.
+if selinuxenabled 2>/dev/null; then
+    restorecon -R /var/lib/pxe-tools-native /var/lib/pxe-tools-tftp
 fi
 
 %posttrans
@@ -76,6 +87,7 @@ fi
 %postun
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
 if [ "$1" = 0 ]; then
+    if [ -d /etc/selinux/targeted/policy ]; then semodule -s targeted -X 200 -r pxe-tools || :; fi
     echo 'PXE Tools: instance data and configuration were kept.' >&2
 fi
 
@@ -87,4 +99,5 @@ fi
 /usr/share/doc/pxe-tools
 /usr/lib/sysusers.d/pxe-tools.conf
 /usr/lib/firewalld/services/pxe-tools.xml
+/usr/share/selinux/packages/targeted/pxe-tools.cil
 @@UNITS@@

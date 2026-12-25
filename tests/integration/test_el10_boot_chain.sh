@@ -8,6 +8,11 @@ set -euo pipefail
 source=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
 dnf -q -y install epel-release
+# EPEL mirrors lag behind the announced index for some minutes after each push.
+for _ in {1..10}; do
+    if dnf -q makecache >/dev/null 2>&1; then break; fi
+    sleep 30
+done
 dnf -q -y install apt debian-keyring diffutils dpkg gnupg2 grub2-efi-aa64-modules \
     grub2-efi-x64-modules grub2-tools ipxe-bootimgs-x86 openssl python3 python3-jinja2 \
     sbsigntools sqlite syslinux-tftpboot xz

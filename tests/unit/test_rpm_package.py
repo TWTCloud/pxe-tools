@@ -73,6 +73,7 @@ class RpmPackage(unittest.TestCase):
         self.assertNotIn('DEBIAN', seen['files'])
         listed = spec.split('\n%files\n', 1)[1].split()
         for name in ('usr/lib/sysusers.d/pxe-tools.conf', 'usr/lib/firewalld/services/pxe-tools.xml',
+                     'usr/share/selinux/packages/targeted/pxe-tools.cil',
                      'usr/lib/systemd/system/pxe-tools-pxe-http.service'):
             self.assertIn(name, seen['files'])
             self.assertIn('/' + name, listed)

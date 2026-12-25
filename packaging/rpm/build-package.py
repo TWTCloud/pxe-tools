@@ -37,6 +37,7 @@ APT_ONLY = (
 ADDED = (
     ('pxe-tools.sysusers', 'usr/lib/sysusers.d/pxe-tools.conf'),
     ('pxe-tools.firewalld.xml', 'usr/lib/firewalld/services/pxe-tools.xml'),
+    ('pxe-tools.cil', 'usr/share/selinux/packages/targeted/pxe-tools.cil'),
 )
 
 

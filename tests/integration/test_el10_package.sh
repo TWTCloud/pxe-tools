@@ -21,7 +21,7 @@ trap cleanup EXIT
 
 docker build --quiet --tag "$image" - >/dev/null <<'DOCKERFILE'
 FROM almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
-RUN dnf -y install epel-release && dnf -y install systemd && dnf clean all
+RUN dnf -y install systemd epel-release && dnf clean all
 DOCKERFILE
 docker run -d --name "$container" --privileged --cgroupns private \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
@@ -45,6 +45,8 @@ output=$(pxe-tools setup)
 [[ "$output" == *https://* ]]'
 
 echo '== Installation neuve'
+# EPEL mirrors lag behind the announced index for some minutes after each push.
+guest 'for _ in {1..10}; do if dnf -q makecache >/dev/null 2>&1; then break; fi; sleep 30; done'
 guest 'dnf -y -q install /var/tmp/old.rpm'
 guest "$administration"
 guest 'test "$(id -u www-data)" != 0; test -f /usr/lib/firewalld/services/pxe-tools.xml'
