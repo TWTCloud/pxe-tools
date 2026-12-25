@@ -109,8 +109,14 @@ export function resumeDisque(d: DisqueAppareil, disques: DisqueAppareil[], insta
 
 type TestDisque = HistoriqueAppareil["disk_history"][number]["tests"][number];
 
-/** Les tests d’un disque. Le moteur les range sous le numéro de série en majuscules ; le relevé garde sa casse. */
+export const SANS_IDENTIFIANT = "sans identifiant, seul disque de l’appareil";
+
+/** L’identité à montrer pour un disque nommé par le moteur : jamais la taille qui en tient lieu. */
+export const identiteDite = (cible: { path: string; serial: string }, disques: DisqueAppareil[]): string =>
+  disques.find((d) => d.path === cible.path)?.identity.kind === "single" ? SANS_IDENTIFIANT : cible.serial;
+
+/** Les tests d’un disque. Le moteur les range sous son identité en majuscules ; le relevé garde sa casse. */
 export function testsDe({ disk_history }: HistoriqueAppareil, d: DisqueAppareil): TestDisque[] {
-  const serie = ((d.identity.kind === "serial" ? d.identity.value : null) ?? d.serial)?.trim().toUpperCase();
+  const serie = (d.identity.kind === "single" ? null : (d.identity.value ?? d.serial))?.trim().toUpperCase();
   return disk_history.find((h) => h.serial === serie)?.tests ?? [];
 }

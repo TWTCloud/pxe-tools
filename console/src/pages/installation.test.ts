@@ -3,7 +3,7 @@ import fiche from "../../contract/device.json";
 import options from "../../contract/install-options.json";
 import { ErreurApi, ErreurCoupure } from "../api/client.ts";
 import type { FicheAppareil, OptionsInstallation } from "../api/types.ts";
-import { REPRISE, apresRefus, demandeDe, disquesDe, erreursDe, modeleRetenu, modelesDe, reglagesInitiaux, surchargesDites, systemesDe, type Choix } from "./installation.ts";
+import { REPRISE, apresRefus, demandeDe, disquesDe, erreursDe, modeleRetenu, modelesDe, reglagesInitiaux, surchargesDites, systemesDe, type Choix, type Systeme } from "./installation.ts";
 
 const EXEMPLE = options as OptionsInstallation;
 /** Un appareil jamais installé : l’exemple du contrat, sans sa configuration enregistrée. */
@@ -46,6 +46,18 @@ test("un_disque_que_le_moteur_ne_vise_pas_est_refuse", () => {
   expect(propose!.refus).toBeUndefined();
   expect(inconnu!.refus).toContain("identité");
   expect(disquesDe([{ ...DISQUE, path: "/dev/sda" }], { ...OPTIONS, tested_disks: [] }, DEBIAN)[0]!.refus).toContain("test");
+});
+
+test("sans_numero_de_serie_seul_debian_accepte_le_disque", () => {
+  const image = { id: "7", family: "ubuntu", version: "24.04.4" } as unknown as Extract<Systeme, { type: "linux" }>["image"];
+  const ubuntu = { ...DEBIAN, type: "linux", image } as unknown as Systeme;
+  for (const [kind, value] of [["wwid", "NAA.00112233445566778899AABBCCDDEEFF"], ["single", "64000000000"]] as const) {
+    const disque = { ...DISQUE, path: "/dev/sda", serial: null, identity: { kind, value, status: "valid" as const } };
+    const options = { ...OPTIONS, disks: [`/dev/sda:${value}`] };
+
+    expect(disquesDe([disque], options, DEBIAN)[0]).toEqual({ valeur: `/dev/sda:${value}`, disque });
+    expect(disquesDe([disque], options, ubuntu)[0]!.refus).toContain("Sans numéro de série");
+  }
 });
 
 test("un_modele_sans_image_de_sa_version_se_remplace_avec_accord", () => {

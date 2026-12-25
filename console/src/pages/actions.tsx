@@ -36,10 +36,10 @@ export function actionsRefusees(a: { display_state: EtatAppareil; presence: Pres
 /** « de labo-01 », « d’atelier-03 ». */
 export const de = (nom: string): string => (/^[aeiouyàâéèêîïôûh]/i.test(nom) ? `d’${nom}` : `de ${nom}`);
 
-/** Le moteur vise un disque par son chemin et son numéro de série : les autres ne peuvent pas être désignés. */
+/** Le moteur vise un disque par son chemin et son identité : sans identité valide, il ne peut pas être désigné. */
 export function disquesVisables(a: Pick<FicheAppareil, "inventory">): { valeur: string; disque: DisqueAppareil }[] {
   return (a.inventory?.disks ?? []).flatMap((disque) =>
-    disque.identity.kind === "serial" && disque.identity.status === "valid" && disque.identity.value
+    disque.identity.status === "valid" && disque.identity.value
       ? [{ valeur: `${disque.path}:${disque.identity.value}`, disque }]
       : [],
   );
@@ -152,7 +152,7 @@ const EFFACEMENTS = { partial: "Rapide : début et fin du disque", full: "Comple
 
 type Lecture = keyof typeof LECTURES;
 
-const SANS_DISQUE = "Aucun disque de cet appareil ne porte un numéro de série qui permette de le désigner sans se tromper.";
+const SANS_DISQUE = "Aucun disque de cet appareil ne peut être désigné sans se tromper : sans numéro de série ni WWID, un disque doit être le seul de l’appareil.";
 
 function Test({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppareil }) {
   const disques = disquesVisables(appareil);
