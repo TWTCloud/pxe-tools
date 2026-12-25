@@ -14,7 +14,7 @@ use serde::Deserialize;
 use std::{
     fmt::Write,
     fs,
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     net::{IpAddr, Ipv4Addr},
     os::unix::fs::OpenOptionsExt,
     path::Path,
@@ -45,8 +45,8 @@ pub(super) fn route(path: &str) -> Option<(&'static str, Loader)> {
 
 #[derive(Clone, Default)]
 pub(super) struct RhelRepositories {
-    amd64: Option<Uri>,
-    arm64: Option<Uri>,
+    pub(super) amd64: Option<Uri>,
+    pub(super) arm64: Option<Uri>,
 }
 
 impl RhelRepositories {
@@ -110,7 +110,7 @@ pub(super) struct Entry {
     kernel: String,
     initrd: String,
     arguments: String,
-    /// Image RPM préparée avant la signature du noyau : Secure Boot la refuserait.
+    /// Noyau sans la signature de ce serveur : Secure Boot le refuserait.
     pub(super) unsigned: bool,
 }
 
@@ -126,6 +126,26 @@ fn ready(root: &Path, folder: &Path, names: &[&str]) -> bool {
         let file = folder.join(name);
         file.canonicalize().is_ok_and(|file| file.starts_with(root))
             && fs::symlink_metadata(file).is_ok_and(|file| file.is_file() && file.len() > 0)
+    })
+}
+
+/// `sign-kernel.sh` ajoute en fin de noyau une signature qui contient le certificat du serveur.
+fn signed(root: &Path, kernel: &Path) -> bool {
+    const SIGNATURES: u64 = 64 * 1024;
+    let tail = || -> io::Result<Vec<u8>> {
+        let mut file = fs::File::open(kernel)?;
+        let start = file.metadata()?.len().saturating_sub(SIGNATURES);
+        file.seek(SeekFrom::Start(start))?;
+        let mut tail = Vec::new();
+        file.take(SIGNATURES).read_to_end(&mut tail)?;
+        Ok(tail)
+    };
+    fs::read(root.join("MOK.der")).is_ok_and(|certificate| {
+        !certificate.is_empty()
+            && tail().is_ok_and(|tail| {
+                tail.windows(certificate.len())
+                    .any(|part| part == certificate)
+            })
     })
 }
 
@@ -186,7 +206,7 @@ fn ubuntu(
                 kernel: format!("{base}/linux"),
                 initrd: format!("{base}/initrd.gz"),
                 arguments: format!("root=/dev/ram0 ip=dhcp cloud-config-url=/dev/null url=http://{authority}{base}/source.iso"),
-                unsigned: false,
+                unsigned: !signed(root, &folder.join("linux")),
             });
         }
     }
@@ -350,8 +370,9 @@ pub(super) fn proxmox_catalog_state(
     if !fs::symlink_metadata(&marker).is_ok_and(|info| info.is_file()) {
         return Ok(complete.then_some("downloaded"));
     }
-    let current =
-        complete && super::proxmox::catalog_media_matches(&marker, configuration, &image.sha256);
+    let current = complete
+        && signed(&root, &folder.join("linux"))
+        && super::proxmox::catalog_media_matches(&marker, configuration, &image.sha256);
     Ok(Some(if current { "downloaded" } else { "failed" }))
 }
 
@@ -382,16 +403,17 @@ pub(super) fn available(
         )? {
             continue;
         }
+        let kernel = format!("{}/linux", media.base);
         entries.push(Entry {
             title: format!("Proxmox VE {}", media.version),
             version: media.version.clone(),
             source: Source::Proxmox(media.version),
             authority: authority.into(),
-            kernel: format!("{}/linux", media.base),
+            unsigned: !signed(root, &root.join(kernel.trim_start_matches('/'))),
+            kernel,
             initrd: format!("{}/initrd.gz", media.base),
             arguments: "ramdisk_size=16777216 rw quiet splash=silent proxmox-start-auto-installer"
                 .into(),
-            unsigned: false,
         });
     }
     Ok(entries)
@@ -404,9 +426,9 @@ fn rhel_entry(version: &str, authority: &str, base: &str, url: String) -> Entry 
         version: version.to_owned(),
         source: Source::Rhel9(url),
         authority: authority.to_owned(),
-        kernel: format!("{base}/images/pxeboot/vmlinuz"),
+        kernel: format!("{base}/{RHEL_KERNEL}"),
         initrd: format!("{base}/images/pxeboot/initrd.img"),
-        unsigned: false,
+        unsigned: true,
     }
 }
 
@@ -416,10 +438,11 @@ struct RhelMedia {
     version: String,
 }
 
+const RHEL_KERNEL: &str = "images/pxeboot/vmlinuz";
 const RHEL_DVD_FILES: &[&str] = &[
     ".treeinfo",
     "images/install.img",
-    "images/pxeboot/vmlinuz",
+    RHEL_KERNEL,
     "images/pxeboot/initrd.img",
     "BaseOS/repodata/repomd.xml",
     "AppStream/repodata/repomd.xml",
@@ -466,6 +489,7 @@ pub(super) fn rhel_catalog_ready(root: &Path, dvd: &RhelDvd) -> bool {
             media.is_some_and(|media| media.version == dvd.version && media.arch == dvd.arch)
         })
         && ready(&folder, &folder, RHEL_DVD_FILES)
+        && signed(&root, &folder.join(RHEL_KERNEL))
 }
 
 fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>, ErrorBox> {
@@ -500,6 +524,7 @@ fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>,
             format!("http://{authority}{base}/"),
         );
         entry.source = Source::Rhel9(format!("{base}/"));
+        entry.unsigned = !signed(root, &item.path().join(RHEL_KERNEL));
         entries.push(entry);
     }
     entries.sort_by(|a, b| a.title.cmp(&b.title).then(a.kernel.cmp(&b.kernel)));
@@ -743,19 +768,31 @@ fn render(
 mod tests {
     use super::*;
 
+    const CERTIFICATE: &str = "certificat-du-serveur";
+
+    struct TestRoot(std::path::PathBuf);
+
+    impl TestRoot {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "pxe-linux-boot-test-{}",
+                crate::random_hex::<16>().unwrap()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("MOK.der"), CERTIFICATE).unwrap();
+            Self(root)
+        }
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn rhel_catalog_checks_the_exact_dvd_and_boot_files() {
-        struct TestRoot(std::path::PathBuf);
-        impl Drop for TestRoot {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let root = TestRoot(std::env::temp_dir().join(format!(
-            "pxe-rhel-test-{}",
-            crate::random_hex::<16>().unwrap()
-        )));
+        let root = TestRoot::new();
         let dvd = crate::media::rhel_dvd("9.9-arm64").unwrap();
         let folder = root.0.join("media/rhel9").join(dvd.sha256);
         for path in RHEL_DVD_FILES {
@@ -767,8 +804,51 @@ mod tests {
         fs::write(&marker, br#"{"version":"9.9","arch":"amd64"}"#).unwrap();
         assert!(!rhel_catalog_ready(&root.0, dvd));
         fs::write(&marker, br#"{"version":"9.9","arch":"arm64"}"#).unwrap();
+        assert!(!rhel_catalog_ready(&root.0, dvd));
+        fs::write(folder.join(RHEL_KERNEL), format!("noyau {CERTIFICATE}")).unwrap();
         assert!(rhel_catalog_ready(&root.0, dvd));
         fs::remove_file(folder.join("images/install.img")).unwrap();
         assert!(!rhel_catalog_ready(&root.0, dvd));
+    }
+
+    #[test]
+    fn proxmox_catalog_prepares_again_a_kernel_without_the_server_signature() {
+        let root = TestRoot::new();
+        let image = crate::catalog::proxmox::Image {
+            version: "9.2-1".into(),
+            arch: "arm64".into(),
+            sha256: "b".repeat(64),
+        };
+        let folder = root.0.join("netboot/proxmox/9.2-1/arm64");
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["linux", "initrd.gz", "source.iso"] {
+            fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let marker = r#"{"authority":"192.0.2.1:443","pin":"fixture"}"#;
+        fs::write(folder.join(".managed-answer"), marker).unwrap();
+        let state = || proxmox_catalog_state(&root.0, &image, None).unwrap();
+        assert_eq!(state(), Some("failed"));
+        fs::write(folder.join("linux"), format!("noyau {CERTIFICATE}")).unwrap();
+        assert_eq!(state(), Some("downloaded"));
+    }
+
+    #[test]
+    fn the_server_signature_is_read_at_the_end_of_the_kernel() {
+        let root = TestRoot::new();
+        let kernel = root.0.join("linux");
+        assert!(!signed(&root.0, &kernel));
+        let padding = "0".repeat(100_000);
+        for (content, expected) in [
+            (format!("{padding}{CERTIFICATE} fin"), true),
+            (format!("{CERTIFICATE}{padding}"), false),
+            (format!("{padding}autre-certificat"), false),
+        ] {
+            fs::write(&kernel, content).unwrap();
+            assert_eq!(signed(&root.0, &kernel), expected);
+        }
+        fs::write(&kernel, CERTIFICATE).unwrap();
+        assert!(signed(&root.0, &kernel));
+        fs::write(root.0.join("MOK.der"), b"").unwrap();
+        assert!(!signed(&root.0, &kernel));
     }
 }

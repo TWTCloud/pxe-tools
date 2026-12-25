@@ -5,7 +5,8 @@ secours. Ubuntu Server, CentOS Stream, Fedora Server, AlmaLinux et Rocky Linux
 peuvent être préparés en parallèle. Les images supplémentaires apparaissent
 dans le menu **Installateurs Linux** après leur téléchargement.
 
-Ubuntu utilise l’ISO officielle et Autoinstall. Les distributions RPM utilisent
+Ubuntu utilise l’ISO officielle et Autoinstall. PXE Tools vérifie la signature et
+l’empreinte de cette ISO, puis signe le noyau. Les distributions RPM utilisent
 le noyau et l’initrd de l’arbre d’installation officiel. PXE Tools vérifie les
 empreintes de ces deux fichiers dans le `.treeinfo` publié en HTTPS par le
 miroir, puis signe le noyau avec la clé Secure Boot du serveur. L’installateur
@@ -19,6 +20,27 @@ d’abord le client en UEFI. Le formulaire d’installation Linux demande un dis
 identifié par son numéro de série, puis l’installateur vérifie ce disque et la
 carte réseau avant le partitionnement.
 
+## Secure Boot
+
+Le menu PXE reconnaît les noyaux signés par Debian ou par ce serveur. PXE Tools
+signe donc avec la clé Secure Boot du serveur les noyaux d’installation d’Ubuntu,
+de Proxmox VE, du DVD RHEL et des distributions RPM, après la vérification de leur
+source. L’appareil doit avoir enrôlé cette clé.
+
+Quand l’inventaire indique que Secure Boot est actif, la programmation refuse une
+image dont le noyau n’est pas signé par ce serveur, avant tout effacement. C’est le
+cas des images d’une ancienne version de PXE Tools et, sauf pour les distributions
+RPM, de celles préparées avant une régénération de la clé :
+
+- Ubuntu et distributions RPM : relancez le téléchargement de l’image ;
+- Proxmox VE et DVD RHEL : le catalogue affiche « Échec » pour l’image. Sélectionnez-la
+  de nouveau ; PXE Tools signe le noyau déjà préparé, sans refaire le téléchargement.
+  Le formulaire RHEL demande tout de même un jeton ou un nom de fichier ;
+- dépôt RHEL externe : son noyau vient d’un autre serveur et ne peut pas être signé.
+  Préparez le DVD RHEL depuis le catalogue.
+
+Sans Secure Boot, ces images restent utilisables telles quelles.
+
 ## AlmaLinux, Rocky Linux, CentOS Stream et Fedora
 
 L’installation programmée efface un seul disque, en entier, et y crée un LVM
@@ -31,7 +53,7 @@ La programmation est refusée avant tout effacement dans deux cas :
 - le processeur est trop ancien : la version 9 d’AlmaLinux, de Rocky Linux et de
   CentOS Stream demande x86-64-v2, la version 10 x86-64-v3. Le contrôle s’appuie sur
   l’inventaire : refaites-le pour un appareil inventorié par une ancienne version ;
-- Secure Boot est actif et l’image date d’une ancienne version de PXE Tools.
+- Secure Boot est actif et l’image n’est pas signée (voir plus haut).
 
 Si le contrôle du disque ou l’installateur échoue, l’installation passe en échec
 dans la console et ses événements donnent la raison transmise par l’appareil.
