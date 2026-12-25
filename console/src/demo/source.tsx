@@ -28,6 +28,7 @@ import {
 import {
   activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
 } from "./systemes.ts";
+import { choisirStockageDemo, creationDemo, creerDossierDemo, dossiersDemo, stockageDemo } from "./stockage.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -183,7 +184,7 @@ export const source: Source = {
   cloturerSuivi: async (action) => cloturerSuiviDemo(tous(), action),
   telechargerJournal: () => annoncer("Maquette", "Le journal serait téléchargé.", "info"),
   taches: async (requete) => tachesDemo(requete, etat.traitementArrete),
-  tache: async (id) => detailTacheDemo(id),
+  tache: async (id) => creationDemo(id) ?? detailTacheDemo(id),
   relancerTache: async (id) => {
     relancerDemo(id);
     invalider();
@@ -205,6 +206,10 @@ export const source: Source = {
   offresMedias: async () => offresDemo(),
   telechargerRedHat: async () => {},
   telechargerEvaluation: async () => {},
+  stockage: async () => stockageDemo(),
+  choisirStockage: async (directory) => choisirStockageDemo(directory),
+  dossiers: async (chemin) => dossiersDemo(chemin),
+  creerDossier: async (parent, nom) => creerDossierDemo(parent, nom),
   modeles: async () => modelesDemo(etat.parc === "vide"),
   dupliquerModele: async (id, nom) => {
     dupliquerModeleDemo(id, nom);

@@ -16,6 +16,7 @@ import { annoncer } from "../messages.ts";
 import { taille } from "../releve.ts";
 import { aller, lien } from "../route.ts";
 import { depuis } from "../temps.ts";
+import { FenetreStockage } from "./stockage.tsx";
 
 export function Systemes() {
   const moi = useMoi();
@@ -325,6 +326,7 @@ function Entretien({ service }: { service: Bibliotheque["service"] }) {
   const moi = useMoi();
   const { donnees: catalogue } = useLecture(source.catalogue);
   const modifiable = peut(moi, "images.write");
+  const [stockage, setStockage] = useState(false);
   const regler = (auto: Catalogue["auto"]) => executer(source.automatiserCatalogue(auto), "Actualisation du catalogue enregistrée");
   return (
     <aside aria-label="Entretien des systèmes" className="flex shrink-0 flex-col gap-3.5 border-kumo-hairline px-4 pb-8 max-xl:border-t max-xl:pt-6 md:px-8 xl:w-[360px] xl:border-l xl:px-6 xl:pt-8">
@@ -340,9 +342,10 @@ function Entretien({ service }: { service: Bibliotheque["service"] }) {
       {moi?.admin && (
         <Bloc titre="Dossier d’import">
           Vous avez déjà un fichier ISO ? Déposez-le dans le dossier d’import du serveur, puis ajoutez-le depuis le catalogue.
-          <a href="/settings/images/storage" className="mt-3 block text-sm text-kumo-link">Choisir le dossier (console actuelle)</a>
+          <div className="mt-3"><Button size="sm" variant="secondary" onClick={() => setStockage(true)}>Choisir le dossier</Button></div>
         </Bloc>
       )}
+      {stockage && <FenetreStockage fermer={() => setStockage(false)} />}
       {service && (
         <Bloc titre="Système de service" fin={<Etat {...ETATS_SERVICE[service.state]} />}>
           Un petit Alpine Linux {service.version}, envoyé aux appareils pour lire leur matériel, les dépanner ou effacer un disque. PXE Tools s’en occupe seul.

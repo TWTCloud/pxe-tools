@@ -1138,6 +1138,41 @@ export interface Catalogue {
   pxe_ready: boolean;
 }
 
+/** Le stockage des ISO (administrateurs). `directory` vide : le dossier par défaut. */
+export interface Stockage {
+  directory: string;
+  http_root: string;
+  default_inbox: string;
+  inbox: string;
+  /** ISO gardées pour Ubuntu et Proxmox VE ; nul avec le dossier par défaut. */
+  isos: string | null;
+}
+
+export interface Dossier {
+  name: string;
+  path: string;
+  /** Raison pour laquelle le dossier ne s’ouvre pas. */
+  unavailable: string | null;
+  note: string | null;
+}
+
+/** Ce que le sélecteur montre : `path` nul pour la liste des emplacements. */
+export interface Dossiers {
+  path: string | null;
+  parent: string | null;
+  selectable: boolean;
+  can_create: boolean;
+  selection_reason: string | null;
+  directories: Dossier[];
+  truncated: boolean;
+}
+
+/** La tâche qui crée le dossier demandé. */
+export interface DossierDemande {
+  job: string;
+  path: string;
+}
+
 /** Ce que Red Hat et Microsoft mettent à disposition, à télécharger depuis le serveur. */
 export interface OffresMedias {
   redhat: { key: string; version: string; arch: string; size: string | null; state: EtatCatalogue }[];

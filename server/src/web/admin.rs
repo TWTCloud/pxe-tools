@@ -103,6 +103,7 @@ pub(super) enum Action {
     ),
     ApiJobs(super::console_api::server_jobs::Route),
     ApiSystems(super::console_api::systems::Route, Option<String>),
+    ApiStorage(super::console_api::storage::Route),
     ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
     ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
     ApiAnsible(super::console_api::ansible::Route),
@@ -135,6 +136,7 @@ impl Action {
             Self::ApiActivity(route, _) => route.permission(),
             Self::ApiJobs(route) => route.permission(),
             Self::ApiSystems(route, _) => route.permission(),
+            Self::ApiStorage(route) => route.permission(),
             Self::ApiPresets(route, _) => route.permission(),
             Self::ApiSettings(route, _) => route.permission(),
             Self::ApiAnsible(route) => route.permission(),
@@ -800,6 +802,9 @@ impl Console {
                 }
                 if let Action::ApiSystems(route, profile) = &action {
                     return route.serve(&db, &db_path, &account, profile.as_deref()).ok();
+                }
+                if let Action::ApiStorage(route) = &action {
+                    return route.serve(&db, &db_path, &query).ok();
                 }
                 if let Action::ApiHome(address, networks, http_root) = &action {
                     return super::console_api::home::serve(
