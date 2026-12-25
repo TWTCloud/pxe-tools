@@ -33,6 +33,8 @@ fi
 %post
 set -eu
 systemd-sysusers /usr/lib/sysusers.d/pxe-tools.conf
+# firewalld ignores a new service until it reloads.
+if firewall-cmd --quiet --state 2>/dev/null; then firewall-cmd --quiet --reload; fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     recovered=$(python3 /usr/lib/pxe-tools/native/ownership-provenance.py recover-initialization)
