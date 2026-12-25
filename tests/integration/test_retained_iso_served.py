@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / 'docker/worker/scripts'))
 from retained_iso import retain  # noqa: E402
 
 HTTP, HTTPS = 8089, 8449
+PXE = '192.0.2.1'
 # Three blocks, so that a change in the middle of the file is not at either end.
 APPROVED = b'A' * (1 << 20) + b'B' * (1 << 20) + b'C' * 4096
 HOSTILE = b'hostile installer'
@@ -81,6 +82,11 @@ def check(volume, record):
 
 
 def main(binary):
+    # Boot files are only served once PXE has an address on an interface: give it one
+    # in a network of its own, which disappears with this process.
+    os.unshare(os.CLONE_NEWNET)
+    subprocess.run(['ip', 'link', 'set', 'lo', 'up'], check=True)
+    subprocess.run(['ip', '-4', 'address', 'add', PXE + '/32', 'dev', 'lo'], check=True)
     os.umask(0o022)
     # The volume and every parent have to be root-owned and closed to other users, unlike /tmp.
     with tempfile.TemporaryDirectory(prefix='pxe-retained-', dir='/run') as temporary:
@@ -96,9 +102,8 @@ def main(binary):
         database = root / 'fixture.sqlite'
         with sqlite3.connect(database) as db:
             db.executescript((ROOT / 'app/db/schema.sqlite.sql').read_text())
-            # Boot files are only served once PXE has an address.
             db.executemany('INSERT INTO settings(key,value) VALUES(?,?)', [
-                ('wizard_completed', '1'), ('pxe_enabled', 'on'), ('pxe_ip', '127.0.0.1'),
+                ('wizard_completed', '1'), ('pxe_enabled', 'on'), ('pxe_ip', PXE), ('pxe_interface', 'lo'),
             ])
         config = root / 'db.conf'
         config.write_text(json.dumps({'driver': 'sqlite', 'path': str(database)}))
