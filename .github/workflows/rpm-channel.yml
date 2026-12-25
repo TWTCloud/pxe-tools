@@ -102,7 +102,8 @@ jobs:
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -e APT_SIGNING_KEY -e APT_SIGNING_PASSPHRASE -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$GITHUB_WORKSPACE:/source:ro" -v "$RUNNER_TEMP/rpm:/work" pxe-rpm-repository \
-            python3 /source/packaging/rpm/build-repository.py /work/signed --sign /work/new --keep /work/keep \
+            python3 /source/packaging/rpm/build-repository.py /work/signed --channel "$CHANNEL" \
+            --sign /work/new --keep /work/keep \
             --primary-fingerprint 17410C3B457E574257281551CFC35C536A61C3CF \
             --signing-fingerprint A807812C7D83085301C630CD1DC963B9AF9C6908
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

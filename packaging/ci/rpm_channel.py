@@ -49,14 +49,17 @@ def check_file(path, checksum):
         raise ValueError(f'file differs from the signed DNF index: {path.name}')
 
 
-def metadata(root, keys):
-    """List the metadata files of one architecture, once its signature is verified."""
+def metadata(root, name, keys):
+    """List the metadata files of one architecture, once its signature and channel are verified."""
     keyring, primary, signing = keys
     index = root / 'repodata/repomd.xml'
     proof = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
     proof['verify_signature'](keyring, index.with_name('repomd.xml.asc'), signing, primary, index)
+    document = ElementTree.parse(index)
+    if [tag.text for tag in document.iter(REPO + 'repo')] != [name]:
+        raise ValueError(f'the signed DNF index does not describe {name}')
     return {data.get('type'): described(data, REPO, r'repodata/{}-[a-z]+\.xml\.gz')
-            for data in ElementTree.parse(index).iter(REPO + 'data')}
+            for data in document.iter(REPO + 'data')}
 
 
 def packages(root, files):
@@ -69,12 +72,12 @@ def packages(root, files):
                                     package.findtext(COMMON + 'arch'), int(package.find(COMMON + 'time').get('build')))
 
 
-def verify(root, keys=KEYS):
+def verify(root, name, keys=KEYS):
     """Refuse a channel unless its signed indexes name exactly its files."""
     found, expected = [], set()
     for architecture in ARCHITECTURES:
         base = root / architecture
-        files = metadata(base, keys)
+        files = metadata(base, name, keys)
         for href, checksum in files.values():
             check_file(base / href, checksum)
             expected.add(base / href)
@@ -104,12 +107,12 @@ def recover(name, destination, keys=KEYS):
                     return None
                 raise ValueError(f'the public DNF channel {name} is incomplete')
         base = destination / architecture
-        files = metadata(base, keys)
+        files = metadata(base, name, keys)
         for href, _ in files.values():
             fetch(architecture, href)
         for _, package in packages(base, files):
             fetch(architecture, package.path.relative_to(base).as_posix())
-    verify(destination, keys)
+    verify(destination, name, keys)
     return destination
 
 
@@ -119,7 +122,7 @@ def prepare(work, name, version, keys=KEYS):
     served = {}
     for source in {name, 'test'}:
         snapshot = recover(source, work / source, keys)
-        served[source] = [] if snapshot is None else verify(snapshot, keys)
+        served[source] = [] if snapshot is None else verify(snapshot, source, keys)
     if any(package.version == version for package in served[name]):
         raise ValueError(f'{version} is already published in {name}')
     promoted = []
@@ -145,7 +148,7 @@ def add(assets, name, source, keys=KEYS):
     """Copy a verified channel into the Worker assets, with its .repo file and the public key."""
     root = assets / 'rpm'
     shutil.copytree(source, root / SYSTEM / name, symlinks=True)
-    verify(root / SYSTEM / name, keys)
+    verify(root / SYSTEM / name, name, keys)
     (root / SYSTEM / f'{CHANNELS[name][0]}.repo').write_text(repository_file(name))
     keyring, primary, _ = keys
     with tempfile.TemporaryDirectory(prefix='pxe-rpm-key-') as home:

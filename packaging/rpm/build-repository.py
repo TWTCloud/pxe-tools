@@ -39,7 +39,7 @@ def architectures(packages: list[Path]) -> dict[Path, str]:
     return found
 
 
-def build(output: Path, new: list[Path], kept: list[Path], primary: str, signing: str) -> None:
+def build(output: Path, channel: str, new: list[Path], kept: list[Path], primary: str, signing: str) -> None:
     with signer.signing_home(primary, signing) as (home, password_file), \
             tempfile.TemporaryDirectory(prefix='.pxe-dnf-', dir=output.parent) as temporary:
         gpg = signer.gpg_command(home)
@@ -70,7 +70,9 @@ def build(output: Path, new: list[Path], kept: list[Path], primary: str, signing
 
         for architecture in sorted(ARCHITECTURES):
             # gzip, because the publication checks read the index with the standard library.
-            run('createrepo_c', '--quiet', '--no-database', '--general-compress-type', 'gz', stage/architecture)
+            # Both channels share a key: the signed index says which one it is.
+            run('createrepo_c', '--quiet', '--no-database', '--general-compress-type', 'gz',
+                '--repo', channel, stage/architecture)
             run(*gpg, *unlock, '--local-user', f'{signing}!', '--armor', '--detach-sign',
                 stage/architecture/'repodata/repomd.xml')
         os.rename(stage, output)
@@ -79,6 +81,7 @@ def build(output: Path, new: list[Path], kept: list[Path], primary: str, signing
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, help='new directory')
+    parser.add_argument('--channel', choices=('test', 'stable'), required=True)
     parser.add_argument('--sign', type=Path, help='directory of unsigned packages to add')
     parser.add_argument('--keep', type=Path, help='directory of already signed packages to keep')
     parser.add_argument('--primary-fingerprint', required=True)
@@ -88,7 +91,7 @@ def main() -> None:
         parser.error('the output already exists')
     os.umask(0o022)
     new, kept = (sorted(folder.glob('*.rpm')) if folder else [] for folder in (args.sign, args.keep))
-    build(args.output.absolute(), new, kept, args.primary_fingerprint, args.signing_fingerprint)
+    build(args.output.absolute(), args.channel, new, kept, args.primary_fingerprint, args.signing_fingerprint)
     print('Signed DNF repository built locally; no publication performed.')
 
 

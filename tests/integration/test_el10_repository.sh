@@ -56,20 +56,20 @@ echo '== Test : première version, puis la suivante ; Stable : la même, promue'
 mkdir "$work/new-1" "$work/new-2" "$work/keep-test" "$work/keep-stable"
 cp "$packages"/pxe-tools-0.0.1~ci1.*.rpm "$work/new-1/"
 cp "$packages"/pxe-tools-0.0.1~ci2.*.rpm "$work/new-2/"
-build test-1 --sign /work/new-1
+build test-1 --channel test --sign /work/new-1
 cp "$work"/test-1/*/Packages/*.rpm "$work/keep-test/"
-build test-2 --sign /work/new-2 --keep /work/keep-test
+build test-2 --channel test --sign /work/new-2 --keep /work/keep-test
 for package in "$work"/test-2/*/Packages/*.rpm; do
     if [[ ! -e "$work/keep-test/${package##*/}" ]]; then cp "$package" "$work/keep-stable/"; fi
 done
-build stable --keep /work/keep-stable
+build stable --channel stable --keep /work/keep-stable
 site "$work/first" test "$work/test-1"
 site "$work/second" test "$work/test-2"
 site "$work/second" stable "$work/stable"
 for package in "$work"/stable/*/Packages/*.rpm; do
     cmp "$package" "$work/test-2/${package#"$work/stable/"}"
 done
-refusal=$(build unsigned --keep /work/new-1 2>&1 || true)
+refusal=$(build unsigned --channel test --keep /work/new-1 2>&1 || true)
 [[ "$refusal" == *'not signed by the expected key'* ]]
 
 docker build --quiet --tag "$name-client" - >/dev/null <<'DOCKERFILE'
@@ -93,7 +93,10 @@ add='curl -fsS "http://packages.pxetools.com/rpm/el10/$1.repo" | sed "s|https://
 guest "set -- pxe-tools-test; $add; cat /etc/yum.repos.d/pxe-tools-test.repo"
 # EPEL mirrors lag behind the announced index for some minutes after each push.
 guest 'for _ in {1..10}; do if dnf -y -q makecache >/dev/null 2>&1; then break; fi; sleep 30; done'
-guest 'dnf -y -q install pxe-tools'
+output=$(guest 'dnf -y install pxe-tools' 2>&1) || { printf '%s\n' "$output" >&2; exit 1; }
+# The administrator compares this fingerprint before accepting the key.
+grep -E 'Userid|Fingerprint' <<<"$output"
+[[ "${output// /}" == *"Fingerprint:$primary"* ]]
 installed '0.0.1~ci1'
 signature=$(guest 'rpm -q --qf "%{RSAHEADER:pgpsig}" pxe-tools')
 echo "$signature"

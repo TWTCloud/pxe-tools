@@ -183,7 +183,7 @@ C'est la part la plus sensible : elle partage la clé et le Worker du dépôt AP
 - `packaging/ci/rpm_channel.py` vérifie, récupère et assemble les canaux. Le fichier
   `.repo` impose `gpgcheck=1` et `repo_gpgcheck=1`.
 - Un RPM est signé une seule fois, à son entrée dans Test. Stable reprend ces mêmes
-  octets et ne signe que son propre index.
+  octets et ne signe que son propre index, qui porte le nom du canal.
 - Chaque canal garde ses huit dernières versions, soit environ 160 Mo.
 - Pas de nouvelle infrastructure : même Worker, même clé (RSA 4096).
 
@@ -299,9 +299,9 @@ ensuite à la main, par William, sur `main`.
    gh variable set RPM_CHANNEL --body true --repo TWTCloud/pxe-tools
    ```
 
-4. **Publier dans Test** une version déjà servie par APT Test. Le workflow retrouve son
-   commit dans l'index APT signé, reconstruit le RPM, passe toute la CI EL10, signe puis
-   déploie :
+4. **Publier dans Test** une version qu'APT Test sert encore (les huit dernières). Le
+   workflow retrouve son commit dans l'index APT signé, reconstruit le RPM, passe toute
+   la CI EL10, signe puis déploie :
 
    ```bash
    gh workflow run rpm-channel.yml --repo TWTCloud/pxe-tools -f channel=test -f version=VERSION
@@ -316,8 +316,9 @@ ensuite à la main, par William, sur `main`.
    sudo dnf install pxe-tools
    ```
 
-6. **Promouvoir dans Stable** la même version, numérotée, avec `-f channel=stable`. Le
-   fichier `pxe-tools.repo` n'existe qu'à partir de cette étape.
+6. **Promouvoir dans Stable** avec `-f channel=stable`. Stable n'accepte qu'une version
+   numérotée, sans `+git`, déjà publiée dans DNF Test. Le fichier `pxe-tools.repo`
+   n'existe qu'à partir de cette étape.
 7. **Annoncer** la prise en charge dans le README et sur le site.
 
 Supprimer `RPM_CHANNEL` arrête les publications suivantes. Les canaux déjà publics

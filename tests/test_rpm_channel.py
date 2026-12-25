@@ -54,7 +54,7 @@ class DnfChannels(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def repository(self, name, versions, keys=None):
+    def repository(self, name, versions, channel_name='test'):
         """Write what createrepo_c and the signer produce, reduced to the fields that are read."""
         root = self.root / name
         for architecture in rpm.ARCHITECTURES:
@@ -74,10 +74,11 @@ class DnfChannels(unittest.TestCase):
             (base / f'repodata/{sha256(primary)}-primary.xml.gz').write_bytes(primary)
             index = base / 'repodata/repomd.xml'
             index.write_text(
-                '<repomd xmlns="http://linux.duke.edu/metadata/repo"><data type="primary">'
+                '<repomd xmlns="http://linux.duke.edu/metadata/repo">'
+                f'<tags><repo>{channel_name}</repo></tags><data type="primary">'
                 f'<checksum type="sha256">{sha256(primary)}</checksum>'
                 f'<location href="repodata/{sha256(primary)}-primary.xml.gz"/></data></repomd>')
-            self.gpg('--local-user', (keys or self.keys)[2] + '!', '--armor', '--detach-sign', str(index))
+            self.gpg('--local-user', self.keys[2] + '!', '--armor', '--detach-sign', str(index))
         return root
 
     def serve(self, channels):
@@ -97,9 +98,11 @@ class DnfChannels(unittest.TestCase):
 
     def test_only_the_files_named_by_the_expected_signature_are_accepted(self):
         good = self.repository('good', ['1', '2'])
-        self.assertEqual(len(rpm.verify(good, self.keys)), 4)
+        self.assertEqual(len(rpm.verify(good, 'test', self.keys)), 4)
         with self.assertRaisesRegex(ValueError, 'signature'):
-            rpm.verify(good, self.other_keys)
+            rpm.verify(good, 'test', self.other_keys)
+        with self.assertRaisesRegex(ValueError, 'does not describe stable'):
+            rpm.verify(good, 'stable', self.keys)
 
         def alter_package(root):
             next(root.glob('aarch64/Packages/*.rpm')).write_bytes(b'altered')
@@ -124,7 +127,7 @@ class DnfChannels(unittest.TestCase):
                 shutil.copytree(good, altered)
                 alter(altered)
                 with self.assertRaisesRegex(ValueError, message):
-                    rpm.verify(altered, self.keys)
+                    rpm.verify(altered, 'test', self.keys)
 
     def test_recovery_is_exact_and_absence_needs_an_explicit_404(self):
         good = self.repository('good', ['1'])
@@ -162,7 +165,7 @@ class DnfChannels(unittest.TestCase):
     def test_promotion_takes_the_exact_test_files(self):
         snapshot = '2+git.7.abcdef'
         channels = {'test': self.repository('test-tree', ['1', '2', snapshot, '3']),
-                    'stable': self.repository('stable-tree', ['1'])}
+                    'stable': self.repository('stable-tree', ['1'], 'stable')}
         with self.serve(channels):
             rpm.prepare(self.root / 'promoted', 'stable', '2', self.keys)
             for refused in (snapshot, '4', '1'):
@@ -182,12 +185,12 @@ class DnfChannels(unittest.TestCase):
 
         assets = self.root / 'assets'
         assets.mkdir()
-        channels = {'test': self.repository('old-test', ['1', '2']), 'stable': self.repository('stable', ['1'])}
+        channels = {'test': self.repository('old-test', ['1', '2']), 'stable': self.repository('stable', ['1'], 'stable')}
         candidate = self.repository('new-test', ['1', '2', '3'])
         with self.serve(channels):
             rpm.stage(assets, {'test': candidate}, self.keys)
-        self.assertEqual(len(rpm.verify(assets / 'rpm/el10/test', self.keys)), 6)
-        self.assertEqual(len(rpm.verify(assets / 'rpm/el10/stable', self.keys)), 2)
+        self.assertEqual(len(rpm.verify(assets / 'rpm/el10/test', 'test', self.keys)), 6)
+        self.assertEqual(len(rpm.verify(assets / 'rpm/el10/stable', 'stable', self.keys)), 2)
         self.assertTrue((assets / 'rpm/RPM-GPG-KEY-pxe-tools').read_text()
                         .startswith('-----BEGIN PGP PUBLIC KEY BLOCK-----'))
         settings = (assets / 'rpm/el10/pxe-tools-test.repo').read_text().splitlines()
