@@ -121,6 +121,12 @@ jobs:
         run: |
           cargo +1.96.0 build --locked --manifest-path server/Cargo.toml
           sudo python3 -B tests/integration/test_retained_iso_served.py --binary server/target/debug/pxe-tools-server
+      # A share that stops answering is played by a FUSE mirror of a directory, then suspended.
+      - name: Keep answering and writing while an ISO volume is mute
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bindfs
+          sudo python3 -B tests/integration/test_mute_iso_volume.py --binary server/target/debug/pxe-tools-server
 
   oidc-keycloak:
     name: OIDC sign-in with Keycloak

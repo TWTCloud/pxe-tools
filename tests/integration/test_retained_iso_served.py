@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """An ISO kept on a volume is served to installers only as long as it is the one that was verified."""
 import argparse
+from contextlib import contextmanager
 from http.client import HTTPConnection, IncompleteRead
 import json
 import os
@@ -81,13 +82,59 @@ def check(volume, record):
     assert fetch()[0] == 404
 
 
-def main(binary):
-    # Boot files are only served once PXE has an address on an interface: give it one
-    # in a network of its own, which disappears with this process.
+def network():
+    """Boot files are only served once PXE has an address on an interface: give it one
+    in a network of its own, which disappears with this process."""
     os.unshare(os.CLONE_NEWNET)
     subprocess.run(['ip', 'link', 'set', 'lo', 'up'], check=True)
     subprocess.run(['ip', '-4', 'address', 'add', PXE + '/32', 'dev', 'lo'], check=True)
     os.umask(0o022)
+
+
+@contextmanager
+def served(binary, root, http, settings=()):
+    """A server that answers PXE clients from this HTTP root; yields its database."""
+    database = root / 'fixture.sqlite'
+    with sqlite3.connect(database) as db:
+        db.executescript((ROOT / 'app/db/schema.sqlite.sql').read_text())
+        db.executemany('INSERT INTO settings(key,value) VALUES(?,?)', [
+            ('wizard_completed', '1'), ('pxe_enabled', 'on'), ('pxe_ip', PXE), ('pxe_interface', 'lo'),
+            *settings,
+        ])
+    config = root / 'db.conf'
+    config.write_text(json.dumps({'driver': 'sqlite', 'path': str(database)}))
+    subprocess.run([
+        'openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=127.0.0.1',
+        '-days', '1', '-keyout', str(root / 'key.pem'), '-out', str(root / 'cert.pem'),
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    master = root / 'master.key'
+    master.write_bytes(b'x' * 32)
+    master.chmod(0o600)
+    environment = {**os.environ, 'HTTP_ROOT': str(http), 'TLS_DIR': str(root), 'PXE_MASTER_KEY_PATH': str(master),
+                   'PXE_HTTP_PORT': str(HTTP), 'PXE_HTTPS_PORT': str(HTTPS), 'PXE_ADMIN_BIND': '127.0.0.1'}
+    with subprocess.Popen([binary, '--serve-guided', config], env=environment) as service:
+        try:
+            for _ in range(80):
+                if service.poll() is not None:
+                    raise RuntimeError('the server stopped during startup')
+                try:
+                    fetch(method='HEAD')
+                    break
+                except OSError:
+                    time.sleep(.2)
+            else:
+                raise RuntimeError('the server did not start')
+            yield database
+        finally:
+            service.terminate()
+            try:
+                service.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                service.kill()
+
+
+def main(binary):
+    network()
     # The volume and every parent have to be root-owned and closed to other users, unlike /tmp.
     with tempfile.TemporaryDirectory(prefix='pxe-retained-', dir='/run') as temporary:
         root = Path(temporary)
@@ -98,39 +145,8 @@ def main(binary):
         image = directory(http, 'netboot/ubuntu/24.04.5/amd64')
         record = image / '.pxe-retained-iso-v1'
         retain(source, volume, ('ubuntu', '24.04.5', 'amd64'), record, directory)
-
-        database = root / 'fixture.sqlite'
-        with sqlite3.connect(database) as db:
-            db.executescript((ROOT / 'app/db/schema.sqlite.sql').read_text())
-            db.executemany('INSERT INTO settings(key,value) VALUES(?,?)', [
-                ('wizard_completed', '1'), ('pxe_enabled', 'on'), ('pxe_ip', PXE), ('pxe_interface', 'lo'),
-            ])
-        config = root / 'db.conf'
-        config.write_text(json.dumps({'driver': 'sqlite', 'path': str(database)}))
-        subprocess.run([
-            'openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=127.0.0.1',
-            '-days', '1', '-keyout', str(root / 'key.pem'), '-out', str(root / 'cert.pem'),
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        master = root / 'master.key'
-        master.write_bytes(b'x' * 32)
-        master.chmod(0o600)
-        environment = {**os.environ, 'HTTP_ROOT': str(http), 'TLS_DIR': str(root), 'PXE_MASTER_KEY_PATH': str(master),
-                       'PXE_HTTP_PORT': str(HTTP), 'PXE_HTTPS_PORT': str(HTTPS), 'PXE_ADMIN_BIND': '127.0.0.1'}
-        with subprocess.Popen([binary, '--serve-guided', config], env=environment) as service:
-            try:
-                for _ in range(80):
-                    if service.poll() is not None:
-                        raise RuntimeError('the server stopped during startup')
-                    try:
-                        fetch(method='HEAD')
-                        break
-                    except OSError:
-                        time.sleep(.2)
-                else:
-                    raise RuntimeError('the server did not start')
-                check(volume, record)
-            finally:
-                service.terminate()
+        with served(binary, root, http):
+            check(volume, record)
     print('A retained ISO that was changed on its volume is no longer served.')
 
 
