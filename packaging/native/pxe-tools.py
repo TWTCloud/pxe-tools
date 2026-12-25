@@ -18,6 +18,8 @@ BINARY = '/usr/lib/pxe-tools/pxe-tools-server'
 DB_CONF = '/etc/pxe-tools/db.conf'
 SETUP_CODE = Path('/run/pxe-tools-guided/setup-code')
 SETUP_ROUTES = {'/init/welcome', '/init/admin'}
+# Debian installs ss in /usr/bin, Enterprise Linux only in /usr/sbin.
+SS = '/usr/bin/ss' if os.path.exists('/usr/bin/ss') else '/usr/sbin/ss'
 
 
 def listeners():
@@ -29,7 +31,7 @@ def listeners():
         raise RuntimeError(f'La console PXE Tools est arrêtée. Vérifiez systemctl status {SERVICE}.')
 
     output = subprocess.check_output(
-        ['/usr/bin/ss', '-H', '-ltnp', '-4'], text=True, timeout=5,
+        [SS, '-H', '-ltnp', '-4'], text=True, timeout=5,
     )
     owned = re.compile(r'\bpid=' + pid + r'[,)]')
     sockets = set()
