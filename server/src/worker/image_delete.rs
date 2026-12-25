@@ -228,8 +228,11 @@ fn wait(child: &mut Child) -> Result<(), ErrorBox> {
 
 struct ImageFiles<'a> {
     directory: &'a File,
-    retained: Option<&'a File>,
+    /// Kept on the server's own disk: renamed while the reservation holds SQLite's write lock.
     files: Vec<(PathBuf, PathBuf)>,
+    /// The ISO on its volume, and its name while staged. A share may stop answering at any
+    /// time: it is never touched while SQLite is locked.
+    iso: Option<(&'a File, (PathBuf, PathBuf))>,
 }
 
 fn staged_name(name: &str, job: i64) -> String {
@@ -244,35 +247,27 @@ impl<'a> ImageFiles<'a> {
         if ubuntu {
             files.push(pair(&root, "source.iso"));
         }
-        if let Some(retained) = retained {
-            files.push(pair(&storage::descriptor_path(retained), "source.iso"));
+        let iso = retained.map(|retained| {
+            // The record is what makes the ISO reachable: staging it is enough.
             files.push(pair(&root, iso_storage::RETAINED));
-        }
-        Self { directory, retained, files }
-    }
-
-    fn sync(&self) -> io::Result<()> {
-        if let Some(retained) = self.retained {
-            retained.sync_all()?;
-        }
-        self.directory.sync_all()
+            (retained, pair(&storage::descriptor_path(retained), "source.iso"))
+        });
+        Self { directory, files, iso }
     }
 
     fn restore(&self) -> io::Result<()> {
-        let entries = self.entries()?;
-        if entries.contains(&(true, true)) {
-            return Err(storage::invalid("Fichier et réserve présents ensemble"));
+        restore(&self.files)?;
+        self.directory.sync_all()?;
+        // A deletion interrupted before this version may have renamed the ISO too.
+        if let Some((volume, iso)) = &self.iso {
+            restore(std::slice::from_ref(iso))?;
+            volume.sync_all()?;
         }
-        for ((target, staged), (_, reserved)) in self.files.iter().zip(entries) {
-            if reserved {
-                fs::rename(staged, target)?;
-            }
-        }
-        self.sync()
+        Ok(())
     }
 
     fn stage(&self) -> io::Result<()> {
-        let entries = self.entries()?;
+        let entries = entries(&self.files)?;
         if entries.iter().any(|(_, staged)| *staged) {
             return Err(storage::invalid("Une réserve existe déjà pour cette image"));
         }
@@ -281,24 +276,51 @@ impl<'a> ImageFiles<'a> {
                 fs::rename(target, staged)?;
             }
         }
-        self.sync()
+        self.directory.sync_all()
     }
 
+    /// Only once SQLite has confirmed the deletion.
     fn cleanup(&self) -> io::Result<()> {
-        for ((_, staged), (_, reserved)) in self.files.iter().zip(self.entries()?) {
+        let local = entries(&self.files)?;
+        // The volume first: the staged record is what lets a retry find it again.
+        if let Some((volume, (iso, staged))) = &self.iso {
+            // The same version may have been prepared again since: its record is then back,
+            // and the ISO belongs to it.
+            if local.last() == Some(&(false, true)) && exists(iso)? {
+                fs::remove_file(iso)?;
+            }
+            if exists(staged)? {
+                fs::remove_file(staged)?;
+            }
+            volume.sync_all()?;
+        }
+        for ((_, staged), (_, reserved)) in self.files.iter().zip(local) {
             if reserved {
                 fs::remove_file(staged)?;
             }
         }
-        self.sync()
+        self.directory.sync_all()
     }
+}
 
-    fn entries(&self) -> io::Result<Vec<(bool, bool)>> {
-        self.files
-            .iter()
-            .map(|(original, staged)| Ok((exists(original)?, exists(staged)?)))
-            .collect()
+fn entries(files: &[(PathBuf, PathBuf)]) -> io::Result<Vec<(bool, bool)>> {
+    files
+        .iter()
+        .map(|(original, staged)| Ok((exists(original)?, exists(staged)?)))
+        .collect()
+}
+
+fn restore(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    let entries = entries(files)?;
+    if entries.contains(&(true, true)) {
+        return Err(storage::invalid("Fichier et réserve présents ensemble"));
     }
+    for ((target, staged), (_, reserved)) in files.iter().zip(entries) {
+        if reserved {
+            fs::rename(staged, target)?;
+        }
+    }
+    Ok(())
 }
 
 fn exists(path: &Path) -> io::Result<bool> {
