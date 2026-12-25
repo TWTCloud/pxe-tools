@@ -345,6 +345,28 @@ class Redeploy(unittest.TestCase):
         self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
         self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
 
+    def test_an_approval_changed_during_the_first_boot_wait_stops_the_installation(self):
+        for label, change in (
+                ('requirement lifted', "UPDATE settings SET value='off' WHERE key='ansible_approved_sources'"),
+                ('variables no longer approved',
+                 "DELETE FROM settings WHERE key LIKE 'ansible_approved_variables:%'"),
+                ('bound files altered',
+                 "UPDATE ansible_action_sources SET receipt=replace(receipt, 'APPROVED_BYTES', 'OTHER_BYTES')")):
+            with self.subTest(label):
+                for table in ('actions', 'installations', 'ansible_action_sources'):
+                    self.db.execute(f'DELETE FROM {table}')
+
+                def alter(*_, **__):
+                    self.assertEqual(self.db.execute(change).rowcount, 1)
+                    return True
+
+                updated, log = self.install(self.pending_installation(self.approve()), first_boot=alter)
+                self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+                self.assertIn('refusé avant lancement', log)
+                self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+                self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
+                self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+
     def test_a_stuck_playbook_is_stopped_with_everything_it_started(self):
         self.executable.write_text(STUCK.format(python=sys.executable, record=str(self.record)))
         started = time.monotonic()
