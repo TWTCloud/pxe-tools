@@ -4,6 +4,7 @@ import { invalider } from "./signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
 import type {
   AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, Notification, OperationCreee, RequeteListe,
+  ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -50,6 +51,11 @@ export const source: Source = {
   testerDisques: (id, test) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/disktests`, test),
   annulerTest: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/disktests/current`),
   effacerDisques: (id, effacement) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/wipes`, effacement),
+  optionsInstallation: (id) => client.lire<OptionsInstallation>(`${adresseAppareil(id)}/install-options`),
+  installer: (id, { systeme, corps }) => client.ecrire<void>("POST", `${adresseAppareil(id)}/install/${systeme}`, corps),
+  modelesGroupes: () => client.lire<ModelesGroupes>("/admin/api/bulk/models"),
+  verifierGroupee: (selection) => client.ecrire<VerificationGroupee>("POST", "/admin/api/bulk/preflight", selection),
+  installerGroupee: (selection) => client.ecrire<ResultatGroupe>("POST", "/admin/api/bulk/install", selection),
   // Le serveur répond par un fichier joint : la page reste en place.
   telechargerReleve: (id) => window.location.assign(`${adresseAppareil(id)}/inventory.json`),
   systemes: async () => null,
