@@ -30,8 +30,6 @@ export function Suivi({ id }: { id: string }) {
 
   if (erreur instanceof ErreurApi && erreur.statut === 404) return <Introuvable />;
   if (!fiche) return <Attente erreur={erreur} />;
-  // Windows est réservé à l’appareil sans créer d’opération : la dernière en date est autre chose.
-  if (!parametres.has("action") && fiche.display_state === "programmee" && fiche.planned_system?.family === "windows") return <Reserve a={fiche} />;
   if (!action) return <Rien a={fiche} />;
   return <Operation key={action} action={action} fiche={fiche} />;
 }
@@ -53,15 +51,6 @@ function Attente({ erreur }: { erreur: Error | undefined }) {
   return (
     <Page>
       {erreur ? <p role="alert" className="m-0 text-base text-kumo-default">{erreur.message}</p> : <div className="flex justify-center py-14"><Loader aria-label="Chargement du suivi" /></div>}
-    </Page>
-  );
-}
-
-function Reserve({ a }: { a: FicheAppareil }) {
-  return (
-    <Page>
-      <EnTete titre="Windows est réservé à cet appareil" texte={`Démarrez ${nomAppareil(a)} par le réseau pour commencer. Le démarrage et la copie doivent tenir dans l’heure.`}
-        actions={<LinkButton href={lien(`/appareils/${a.id}`)} variant="secondary">Voir la fiche</LinkButton>} />
     </Page>
   );
 }

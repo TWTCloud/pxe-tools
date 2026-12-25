@@ -5,7 +5,7 @@ import { envoyerFichier } from "./televersement.ts";
 import { invalider } from "./signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
 import type {
-  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi, Notification, OperationCreee, RequeteListe,
+  AffectationWindows, AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi, Notification, OperationCreee, RequeteListe,
   ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache, ListeActivite,
   ListeTaches, SuiviAction, Catalogue, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian,
@@ -61,6 +61,8 @@ export const source: Source = {
   commander: (id, commande) => client.ecrire<DemandeAcceptee>("POST", `${adresseAppareil(id)}/actions/${commande}`),
   annulerDemande: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/pending-command`),
   retirerReservation: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/reservation`),
+  affectationWindows: (id) => client.lire<AffectationWindows>(`${adresseAppareil(id)}/windows-assignment`),
+  retirerWindows: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/windows-assignment`),
   testerDisques: (id, test) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/disktests`, test),
   annulerTest: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/disktests/current`),
   effacerDisques: (id, effacement) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/wipes`, effacement),
