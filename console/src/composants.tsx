@@ -1,8 +1,9 @@
-import { Badge, Button, InlineCopyText, LayerCard, LayerDialog, Loader, Table, Tooltip, cn } from "@cloudflare/kumo";
-import { DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { Badge, Button, InlineCopyText, Input, LayerCard, LayerDialog, Loader, Table, Tooltip, cn } from "@cloudflare/kumo";
+import { CopyIcon, DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
+import { useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import { SessionTerminee } from "./api/client.ts";
 import type { AppareilResume, EtatAppareil, Famille, GenreOperation, Issue } from "./api/types.ts";
+import { copier } from "./copie.ts";
 import { creerGarde, messageDEchec } from "./envoi.ts";
 import { famille } from "./systemes.ts";
 
@@ -272,5 +273,66 @@ export function Confirmation({ ouvert, fermer, titre, texte, action, danger, blo
         </LayerDialog.Actions>
       </LayerDialog.Content>
     </LayerDialog.Alert>
+  );
+}
+
+/**
+ * Toute confirmation par saisie passe par ce champ : le mot attendu s’affiche dans une pastille
+ * qui le copie et rend la main au champ. Le champ n’est jamais prérempli.
+ */
+export function ChampConfirmation({ mot, suite = "pour confirmer", valeur, surSaisie }: { mot: string; suite?: string; valeur: string; surSaisie: (valeur: string) => void }) {
+  const champ = useRef<HTMLInputElement>(null);
+  const appui = useRef({ x: 0, y: 0 });
+  const retrait = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [copie, setCopie] = useState(false);
+
+  const cliquer = async (e: MouseEvent<HTMLButtonElement>) => {
+    // Un glissé à la souris et un double-clic sélectionnent le mot : ne pas déplacer le focus.
+    const glisse = Math.hypot(e.clientX - appui.current.x, e.clientY - appui.current.y) > 4;
+    if (e.detail > 1 || (e.detail === 1 && glisse)) return;
+    const bouton = e.currentTarget;
+    const reussie = await copier(mot, bouton.parentElement ?? bouton);
+    clearTimeout(retrait.current);
+    setCopie(reussie);
+    if (!reussie) {
+      bouton.focus({ preventScroll: true });
+      getSelection()?.selectAllChildren(bouton);
+      return;
+    }
+    retrait.current = setTimeout(() => setCopie(false), 2000);
+    champ.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <Input
+      ref={champ}
+      label={
+        <span>
+          Saisissez{" "}
+          <span className="relative inline-block">
+            {/* `select-all` : Chrome ne démarre pas toujours une sélection dans un bouton, et le libellé est `select-none`. */}
+            <button
+              type="button"
+              title="Copier"
+              onPointerDown={(e) => { appui.current = { x: e.clientX, y: e.clientY }; }}
+              onClick={(e) => void cliquer(e)}
+              className="inline-flex cursor-pointer select-all items-center gap-1 rounded border-0 bg-kumo-tint px-1.5 py-0 font-mono text-[0.9em] text-kumo-default hover:bg-kumo-fill focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
+            >
+              {mot}
+              <CopyIcon aria-hidden="true" className="size-3 shrink-0 text-kumo-subtle" />
+            </button>
+            {/* Posé sur la pastille : au-dessus, le corps défilant de la fenêtre le rognerait. */}
+            <span role="status" className={copie ? "pointer-events-none absolute inset-0 flex select-none items-center justify-center overflow-hidden rounded bg-kumo-tint text-sm whitespace-nowrap text-kumo-default" : "sr-only"}>
+              {copie ? "Copié" : ""}
+            </span>
+          </span>{" "}
+          {suite}
+        </span>
+      }
+      value={valeur}
+      onChange={(e) => surSaisie(e.target.value)}
+      autoComplete="off"
+      spellCheck={false}
+    />
   );
 }
