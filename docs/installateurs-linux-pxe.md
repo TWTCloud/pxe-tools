@@ -33,13 +33,21 @@ cas des images d’une ancienne version de PXE Tools et, sauf pour les distribut
 RPM, de celles préparées avant une régénération de la clé :
 
 - Ubuntu et distributions RPM : relancez le téléchargement de l’image ;
-- Proxmox VE et DVD RHEL : le catalogue affiche « Échec » pour l’image. Sélectionnez-la
-  de nouveau ; PXE Tools signe le noyau déjà préparé, sans refaire le téléchargement.
-  Le formulaire RHEL demande tout de même un jeton ou un nom de fichier ;
+- Proxmox VE : le catalogue affiche « Échec ». Sélectionnez de nouveau l’image. PXE Tools
+  signe le noyau déjà préparé. Il télécharge de nouveau l’ISO seulement si elle a été
+  préparée pour d’autres réglages, ou par une version qui n’enregistrait pas encore
+  l’empreinte de l’ISO ;
+- DVD RHEL : le catalogue affiche « Échec ». Sélectionnez de nouveau le DVD, ou refaites
+  l’import avec la même empreinte s’il est hors catalogue. PXE Tools signe le noyau déjà
+  préparé, sans relire le DVD ni utiliser le jeton ou le fichier demandé par le formulaire ;
 - dépôt RHEL externe : son noyau vient d’un autre serveur et ne peut pas être signé.
   Préparez le DVD RHEL depuis le catalogue.
 
 Sans Secure Boot, ces images restent utilisables telles quelles.
+
+Pour un DVD RHEL hors catalogue, PXE Tools vérifie seulement l’empreinte que vous
+saisissez, puis signe le noyau du DVD. Copiez cette empreinte depuis le portail Red Hat :
+un appareil qui a enrôlé la clé du serveur acceptera ce noyau.
 
 ## AlmaLinux, Rocky Linux, CentOS Stream et Fedora
 

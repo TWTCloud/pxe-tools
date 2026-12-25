@@ -84,7 +84,8 @@ fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
             Source::Rhel9(url) if url.starts_with("http://") => {
                 "Il vient d’un dépôt externe : préparez plutôt le DVD RHEL depuis le catalogue."
             }
-            Source::Proxmox(_) | Source::Rhel9(_) => {
+            Source::Rhel9(_) => "Préparez de nouveau ce DVD pour le signer.",
+            Source::Proxmox(_) => {
                 "Sélectionnez de nouveau cette image dans le catalogue pour le signer."
             }
         };
@@ -746,7 +747,7 @@ mod tests {
         for (image, kernel, fields, remedy) in [
             ("ubuntu-24.04.4", "netboot/ubuntu/24.04.4/amd64/linux", account, "Relancez son téléchargement"),
             ("proxmox-9.2-1", "netboot/proxmox/9.2-1/amd64/linux", root, "Sélectionnez de nouveau"),
-            (rhel.as_str(), rhel_kernel.as_str(), account, "Sélectionnez de nouveau"),
+            (rhel.as_str(), rhel_kernel.as_str(), account, "Préparez de nouveau ce DVD"),
         ] {
             for (signature, accepted) in [("", false), ("autre-certificat", false), (CERTIFICATE, true)] {
                 let media = Media::new();
