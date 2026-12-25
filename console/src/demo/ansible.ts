@@ -22,6 +22,7 @@ let reglages: ReglagesAnsible = {
         { name: "base", digest: "demo-base", approved: false, changes: { added: [], modified: ["roles/base/tasks/main.yml"], removed: [] } },
       ],
     },
+    variables: [],
   },
   vault_pending: false,
 };
@@ -41,11 +42,12 @@ export function moduleDemo(saisie: SaisieModule) {
 }
 
 export function approuverDemo(nom: string) {
-  const candidate = reglages.approval?.candidate;
-  if (!candidate) return;
+  const { approval } = reglages;
+  if (!approval?.candidate) return;
+  const candidate = approval.candidate;
   reglages = {
     ...reglages,
-    approval: { candidate: { ...candidate, playbooks: candidate.playbooks.map((p) => (p.name === nom ? { ...p, approved: true, changes: null } : p)) } },
+    approval: { ...approval, candidate: { ...candidate, playbooks: candidate.playbooks.map((p) => (p.name === nom ? { ...p, approved: true, changes: null } : p)) } },
   };
 }
 

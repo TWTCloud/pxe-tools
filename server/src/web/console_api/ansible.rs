@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! Ansible pour la nouvelle console : réglages, approbation des sources, coffre et commandes d’un
-//! appareil. Les règles sont celles des pages HTML.
+//! Ansible pour la nouvelle console : réglages, approbation des sources et des variables, coffre et
+//! commandes d’un appareil. Les règles sont celles des pages HTML.
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +35,8 @@ use std::{borrow::Cow, path::Path};
 
 const CHANGED_SOURCES: &str =
     "Les sources ont changé. Relisez les fichiers avant de les approuver.";
+const CHANGED_VARIABLES: &str =
+    "Les variables ont changé. Relisez-les avant de les approuver.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +77,12 @@ pub(in crate::web) struct Approval {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(in crate::web) struct VariablesApproval {
+    digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::web) struct Vault {
     password: String,
 }
@@ -97,6 +105,7 @@ pub(in crate::web) enum Route {
     Module(Option<Box<Module>>),
     WebhookSecret(Option<Nothing>),
     Approve(Option<Approval>),
+    ApproveVariables(Option<VariablesApproval>),
     Vault(Option<Vault>),
     Device(i64, Command, Option<Nothing>),
     AutoDeploy(i64, Option<AutoDeploy>),
@@ -122,6 +131,9 @@ impl Route {
                 Self::WebhookSecret(read(body))
             }
             (["settings", "ansible", "approve"], &Method::POST) => Self::Approve(read(body)),
+            (["settings", "ansible", "approve-variables"], &Method::POST) => {
+                Self::ApproveVariables(read(body))
+            }
             (["settings", "ansible", "vault"], &Method::POST) => Self::Vault(read(body)),
             (["devices", id, "ansible", "auto-deploy"], &Method::PUT) => match device_id(id) {
                 Some(id) => Self::AutoDeploy(id, read(body)),
@@ -143,7 +155,11 @@ impl Route {
             }
             (
                 ["settings", "ansible"]
-                | ["settings", "ansible", "git" | "module" | "webhook-secret" | "approve" | "vault"]
+                | [
+                    "settings",
+                    "ansible",
+                    "git" | "module" | "webhook-secret" | "approve" | "approve-variables" | "vault",
+                ]
                 | ["devices", _, "ansible", "pull" | "redeploy" | "retry" | "auto-deploy"],
                 _,
             ) => return Err(method_not_allowed()),
@@ -167,6 +183,7 @@ impl Route {
             Self::Module(Some(body)) => save_module(path, body),
             Self::WebhookSecret(Some(_)) => new_secret(path),
             Self::Approve(Some(body)) => approve(path, body),
+            Self::ApproveVariables(Some(body)) => approve_variables(path, &body.digest),
             Self::Vault(Some(body)) => vault(db, &body.password),
             Self::Device(id, command, Some(_)) => run(path, *id, command),
             Self::AutoDeploy(id, Some(body)) => Ok(
@@ -180,6 +197,7 @@ impl Route {
             | Self::Module(None)
             | Self::WebhookSecret(None)
             | Self::Approve(None)
+            | Self::ApproveVariables(None)
             | Self::Vault(None)
             | Self::Device(_, _, None)
             | Self::AutoDeploy(_, None) => Ok(error(
@@ -315,6 +333,15 @@ fn approve(path: &Path, body: &Approval) -> Result<Reply, ErrorBox> {
     })
 }
 
+fn approve_variables(path: &Path, digest: &str) -> Result<Reply, ErrorBox> {
+    write(path, |db| {
+        if !ansible_settings::approve_variables(db, digest)? {
+            return Ok(refused(StatusCode::CONFLICT, CHANGED_VARIABLES));
+        }
+        saved(db)
+    })
+}
+
 fn vault(db: &Connection, password: &str) -> Result<Reply, ErrorBox> {
     if !ansible_settings::module_available(db)? {
         return Ok(module_required());
@@ -411,20 +438,41 @@ fn view(db: &Connection) -> Result<Value, ErrorBox> {
     }))
 }
 
-/// Nul si aucune approbation n’est exigée ; sans candidat tant que le profil Git n’est pas vérifié.
+/// Nul si aucune approbation n’est exigée. Les variables viennent des modèles et des appareils :
+/// elles se relisent même sans candidat.
 fn approval(db: &Connection) -> Result<Value, ErrorBox> {
     if setting(db, "ansible_approved_sources")? != "on" {
         return Ok(Value::Null);
     }
-    let waiting = json!({ "candidate": null });
+    Ok(json!({ "candidate": candidate(db)?, "variables": variables(db)? }))
+}
+
+fn variables(db: &Connection) -> Result<Vec<Value>, ErrorBox> {
+    Ok(ansible_settings::reviewed_variables(db)?
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "playbook": entry.role,
+                "used_by": entry.used_by,
+                "text": entry.text,
+                "digest": entry.digest,
+                "approvable": entry.approvable,
+                "approved": entry.approved,
+            })
+        })
+        .collect())
+}
+
+/// Nul tant que le profil Git n’est pas vérifié.
+fn candidate(db: &Connection) -> Result<Value, ErrorBox> {
     let Some(candidate) = approved_sources::candidate(db)? else {
-        return Ok(waiting);
+        return Ok(Value::Null);
     };
     let (Some(playbooks), Some(files)) = (
         candidate["playbooks"].as_object(),
         candidate["files"].as_object(),
     ) else {
-        return Ok(waiting);
+        return Ok(Value::Null);
     };
     let listed: Vec<_> = files
         .iter()
@@ -446,11 +494,11 @@ fn approval(db: &Connection) -> Result<Value, ErrorBox> {
             "changes": (!approved).then(|| changes(&previous, files)).flatten(),
         }));
     }
-    Ok(json!({ "candidate": {
+    Ok(json!({
         "revision": candidate["revision"].as_str().unwrap_or_default(),
         "files": listed,
         "playbooks": roles,
-    } }))
+    }))
 }
 
 /// Ce qui diffère des fichiers approuvés la dernière fois ; rien à comparer la première fois.
