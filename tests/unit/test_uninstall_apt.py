@@ -1308,6 +1308,23 @@ class AptSourceTests(unittest.TestCase):
         self.assertEqual(uninstall.apt_cleanup_plan(self.root, owner=None, apt_config=self.standard),
                          (False, False))
 
+    def test_one_line_source_is_the_installer_one_only_with_its_witness(self):
+        from hashlib import sha256
+
+        self.source_anchor.unlink()
+        self.source.unlink()
+        one_line = self.source.with_suffix('.list')
+        one_line.write_text('deb [arch=amd64 signed-by=/etc/apt/keyrings/pxe-tools-archive-keyring.gpg] '
+                            'https://packages.pxetools.com/apt stable main\n')
+        self.prove_created_key()
+        self.assertEqual(uninstall.apt_cleanup_plan(self.root, owner=None, apt_config=self.standard),
+                         (False, False))
+        digest = sha256(one_line.read_bytes()).hexdigest()
+        os.link(one_line, one_line.parent / f'.pxe-tools-sources.{digest}.created')
+        self.assertEqual(uninstall.apt_cleanup_plan(self.root, owner=None, apt_config=self.standard),
+                         (True, True))
+        self.assertEqual(uninstall.remaining_apt_resources(self.root, source_removed=True, key_removed=True), ())
+
     def test_effective_config_query_uses_clean_environment_and_does_not_eval_shell(self):
         from types import SimpleNamespace
         lines = "SOURCE='/etc/apt/sources.list'\nPARTS='/etc/apt/sources.list.d/'\nTRUSTEDPARTS='/etc/apt/trusted.gpg.d/'\n"
