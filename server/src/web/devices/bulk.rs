@@ -362,7 +362,7 @@ fn make_plan(
             migrations::integer(&reported[0]["size_bytes"]).unwrap_or_default() / 1_000_000;
         snapshot["system_disk_path"] = json!(path);
         snapshot["system_disk_identity"] = identity.clone();
-        vec![(path.clone(), serial.clone(), capacity)]
+        vec![(path.clone(), device.identity_label(serial).to_owned(), capacity)]
     };
     let Some(wipe) = advanced::wipe_targets(device, &snapshot) else {
         return Ok(Err(Rejection::adapt(
@@ -379,6 +379,9 @@ fn make_plan(
     snapshot["review_boot_mode"] = device.inventory["inventory"]["boot_mode"].clone();
     if let Err(reason) = preseed::validate_plan(db, &machine, &snapshot)? {
         return Ok(Err(Rejection::adapt(reason)));
+    }
+    if !super::approved_sources::variables_approved(db, &snapshot)? {
+        return Ok(Err(Rejection::block(super::approved_sources::VARIABLES_REFUSED)));
     }
     let fingerprint = super::review_fingerprint(json!({
             "machine":id,"model":selection.preset,"image":image_id,"snapshot":snapshot,

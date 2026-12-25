@@ -368,7 +368,7 @@ impl Device {
         }
     }
 
-    fn disks(&self) -> impl Iterator<Item = (String, String, Value)> {
+    pub(super) fn disks(&self) -> impl Iterator<Item = (String, String, Value)> {
         // Normalize identities again when reading older saved inventories.
         disk_identity::normalize_inventory(&self.inventory["disks"])
             .into_iter()
@@ -385,11 +385,23 @@ impl Device {
             })
     }
 
-    // Seuls disques que les pages d’effacement et de test proposent.
-    pub(super) fn serial_disks(&self) -> impl Iterator<Item = (String, String)> {
+    // Un modèle peut exiger un numéro de série : les autres identités n’y répondent pas.
+    fn serial_disks(&self) -> impl Iterator<Item = (String, String)> {
         self.disks()
             .filter(|(_, _, identity)| identity["kind"] == "serial")
             .map(|(path, serial, _)| (path, serial))
+    }
+
+    // Ce que lit l’utilisateur à la place de l’identité : la taille d’un disque seul n’en dit rien.
+    fn identity_label<'a>(&self, value: &'a str) -> &'a str {
+        let alone = self.disks().any(|(_, found, proof)| {
+            found == value && proof["kind"] == disk_identity::SOLE_DISK
+        });
+        if alone {
+            "sans identifiant, seul disque de la machine"
+        } else {
+            value
+        }
     }
 
     // Display label only: the option value stays `path:serial`, which the POST handler matches.
@@ -414,14 +426,14 @@ impl Device {
                 parts.push(model.to_owned());
             }
         }
-        parts.push(serial.to_owned());
+        parts.push(self.identity_label(serial).to_owned());
         parts.join(" · ")
     }
 
-    fn serial_target(&self, selected: &str) -> Option<(&str, Value)> {
-        let mut candidates = self.disks().filter(|(path, value, proof)| {
-            selected == format!("{path}:{value}") && proof["kind"] == "serial"
-        });
+    fn target(&self, selected: &str) -> Option<(&str, Value)> {
+        let mut candidates = self
+            .disks()
+            .filter(|(path, value, _)| selected == format!("{path}:{value}"));
         let (disk, _, proof) = candidates.next()?;
         if candidates.next().is_some() {
             return None;
@@ -685,7 +697,7 @@ fn install_form_with(
     draft.problem(&mut output, "disk");
     write!(
         output,
-        r#"<small id="install-disk-help">Le disque est reconnu par son numéro de série ou son identifiant matériel, relevé pendant l’inventaire.</small></div>
+        r#"<small id="install-disk-help">Le disque est reconnu par son numéro de série ou son WWID, relevé pendant l’inventaire. Sans l’un ni l’autre, il doit être le seul de la machine.</small></div>
 <div class="field"><label for="install-image">Image Debian</label><select id="install-image" name="image" data-deploy-image{} required><option value="">Sélectionner</option>{images}</select>"#,
         draft.attributes("image", "")
     )?;
@@ -1210,6 +1222,9 @@ fn plan_installation(
     if let Err(reason) = selection.ansible.apply(tx, &mut snapshot, can_ansible) {
         return Ok(Err(Refusal::invalid("", reason.to_string())));
     }
+    if !approved_sources::variables_approved(tx, &snapshot)? {
+        return Ok(Err(Refusal::conflict("", approved_sources::VARIABLES_REFUSED)));
+    }
     let candidate =
         crate::install::machine(tx, &device.mac, false)?.ok_or("Missing device for plan")?;
     if let Err(reason) = preseed::validate_plan(tx, &candidate, &snapshot)? {
@@ -1462,6 +1477,8 @@ fn active_disk_diagnostic(
     serial: &str,
     proof: &Value,
 ) -> rusqlite::Result<Option<(i64, i64)>> {
+    // Sans numéro de série, aucun relevé SMART n’est rattaché au disque : l’installation en attente
+    // serait annulée à la fin du test, faute de qualification.
     if proof["kind"] != "serial" {
         return Ok(None);
     }
@@ -1473,7 +1490,7 @@ fn active_disk_diagnostic(
         job["disk"]
             .as_str()
             .is_some_and(|disk| disk == path || path.strip_prefix("/dev/") == Some(disk))
-            && pxe::disk_test::job_serial(job).as_deref() == Some(serial)
+            && pxe::disk_test::job_identity(job).as_deref() == Some(serial)
     });
     Ok(matches_disk.then_some((test, action)))
 }
