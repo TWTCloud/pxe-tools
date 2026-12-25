@@ -5,7 +5,7 @@ use super::{
     DISK_CHANGED,
 };
 use crate::pxe::{log_event, set_machine_status};
-use crate::web::ui::ConsoleSection;
+use crate::web::ui::{copy_word, ConsoleSection};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
@@ -148,9 +148,10 @@ fn render(
             r#"</fieldset>
 <div class="field"><label for="wipe-after">Après l’effacement</label><select id="wipe-after" name="post_action">
 <option value="poweroff">Arrêter</option><option value="reboot"{reboot}>Redémarrer</option></select></div>
-<div class="field"><label for="wipe-confirm">Saisissez EFFACER pour confirmer</label>
+<div class="field"><label for="wipe-confirm">Saisissez {} pour confirmer</label>
 <input id="wipe-confirm" name="confirm" autocomplete="off" spellcheck="false" required></div>
-<div class="form-actions"><button type="submit" class="button--danger">Programmer l’effacement</button></div></form>"#
+<div class="form-actions"><button type="submit" class="button--danger">Programmer l’effacement</button></div></form>"#,
+            copy_word("EFFACER")
         )?;
     } else {
         write!(html, "<p>{NO_DISK}</p>")?;

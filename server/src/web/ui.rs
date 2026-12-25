@@ -31,13 +31,14 @@ const SETUP_ACCOUNT_SCRIPT: &str = include_str!("ui/setup-account.js");
 const STARTUP_UPDATES_SCRIPT: &str = include_str!("ui/startup-updates.js");
 const RESET_PROGRESS_SCRIPT: &str = include_str!("ui/reset-progress.js");
 const DEBIAN_CONFIGURATOR: &str = include_str!("ui/debian-configurator.js");
+const COPY_WORD_SCRIPT: &str = include_str!("ui/copy-word.js");
 const THEME_SCRIPT: &str = include_str!("ui/theme.js");
 const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 static GUEST_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| PageScript::new(None, false));
 static CONSOLE_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(
         format!(
-            "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}\n{TOKEN_EXPIRY_SCRIPT}\n{NETWORK_FORM_SCRIPT}\n{RESET_PROGRESS_SCRIPT}"
+            "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{ISO_STORAGE_BROWSER}\n{TOKEN_EXPIRY_SCRIPT}\n{NETWORK_FORM_SCRIPT}\n{RESET_PROGRESS_SCRIPT}\n{COPY_WORD_SCRIPT}"
         ),
         true,
     )
@@ -50,7 +51,7 @@ static OPTIONS_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
 });
 static DEBIAN_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
     PageScript::with_source(format!(
-        "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\ndocument.addEventListener('DOMContentLoaded', () => {{\n{DEBIAN_CONFIGURATOR}\n}}, {{once: true}});"
+        "{THEME_SCRIPT}\n{CONSOLE_REQUEST}\n{NAVIGATION_SCRIPT}\n{COPY_WORD_SCRIPT}\ndocument.addEventListener('DOMContentLoaded', () => {{\n{DEBIAN_CONFIGURATOR}\n}}, {{once: true}});"
     ), true)
 });
 static SETUP_SCRIPT: LazyLock<PageScript> = LazyLock::new(|| {
@@ -105,6 +106,7 @@ const PERSON: &str = "M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M14 7a4 4 0 1 1-8
 const KEY: &str = "M21 7a5 5 0 0 1-6.4 4.8L7 19H3v-4l7.2-7.6A5 5 0 1 1 21 7zm-5 0h.01";
 const LOGOUT: &str = "M10 4H4v16h6m-1-8h11m-4-4 4 4-4 4";
 const CHEVRON: &str = "m6 9 6 6 6-6";
+const COPY: &str = "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2";
 pub(super) const ARROW_LEFT: &str = "M19 12H5m7-7-7 7 7 7";
 const BELL: &str = "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0";
 const SIDEBAR: &str =
@@ -331,6 +333,15 @@ pub(super) fn wizard_error(
 pub(super) fn icon(path: &str) -> String {
     format!(
         r#"<svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{path}"/></svg>"#
+    )
+}
+
+// Toute confirmation par saisie affiche son mot avec ceci, dans le `<label for>` du champ :
+// un clic le copie et rend la main au champ (ui/copy-word.js).
+pub(super) fn copy_word(word: &'static str) -> String {
+    format!(
+        r#"<span class="copy-word"><button type="button" class="copy-word-button" title="Copier" data-copy-word="{word}">{word}{}</button><span class="copy-word-status" role="status"></span></span>"#,
+        icon(COPY)
     )
 }
 
