@@ -205,13 +205,13 @@ Chaque lot fait l'objet d'une PR en brouillon. Rien n'est publié sans accord.
 
 Aucun comportement ne doit changer sur Debian, Ubuntu ou dans l'image Docker.
 
-- [ ] `host-base.sh` reconnaît `rpm:el10` (`almalinux` et `rocky` 10).
+- [x] `host-base.sh` reconnaît `rpm:el10` (`almalinux` et `rocky` 10).
 - [ ] `bootstrap-build-grub.sh` : modules GRUB, shim et SBAT de l'archive Debian
   sur un hôte RPM ; `grub2-mkimage` à défaut de `grub-mkimage`.
 - [ ] `bootstrap-install-pxe-bins.sh` : `/tftpboot` et `/usr/share/ipxe` sur EL10.
-- [ ] `prepare-debian-shim.py` : version amont de `grub2-tools` sur un hôte RPM.
+- [x] `prepare-debian-shim.py` : version amont de `grub2-tools` sur un hôte RPM.
 - [ ] `pxe-tools.py` : `ss` sous `/usr/sbin`.
-- [ ] `windows-netboot.py` : lecture du bloc XML sans `wimlib`.
+- [x] `windows-netboot.py` : lecture du bloc XML sans `wimlib`.
 - [ ] CI AlmaLinux 10, x86_64 et arm64 : les vrais scripts construisent et signent
   le GRUB avec une clé jetable. Cela ne prouve pas que le client démarre.
 
@@ -234,4 +234,5 @@ RPM ARM64 reste un essai réel à faire.
 
 ## Reprise
 
-Prochaine étape : lot 1.
+Lot 1 codé. Les cases cochées sont prouvées par les tests unitaires ; les autres
+attendent la CI EL10 (`.github/workflows/el10-ci.yml`). Prochaine étape : lot 2.
