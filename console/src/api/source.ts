@@ -5,7 +5,8 @@
 import type { ComponentType } from "react";
 import type {
   AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi,
-  NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques,
+  NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
+  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -31,6 +32,13 @@ export interface Source {
   testerDisques(id: string, test: TestDisques): Promise<OperationCreee>;
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
+  /** Les images, modèles et disques proposés à cet appareil. */
+  optionsInstallation(id: string): Promise<OptionsInstallation>;
+  /** Programme seulement : rien ne redémarre sans `start_now`. */
+  installer(id: string, demande: DemandeInstallation): Promise<void>;
+  modelesGroupes(): Promise<ModelesGroupes>;
+  verifierGroupee(selection: SelectionGroupee): Promise<VerificationGroupee>;
+  installerGroupee(selection: SelectionGroupee): Promise<ResultatGroupe>;
   /** Le relevé complet, en fichier ; réservé aux administrateurs. */
   telechargerReleve(id: string): void;
   /** `null` : le moteur ne sert pas encore cette lecture (A5). */
