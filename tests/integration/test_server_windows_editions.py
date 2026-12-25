@@ -1053,11 +1053,12 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
         form = {'kind': kind, 'source': source, 'sha256': digest, 'profile': profile}
         status, location, _ = request(MEDIA, tls=tls, form=form, headers=headers)
         assert status == 303 and location.startswith('/jobs/')
-        job = location.rsplit('/', 1)[1]
+        # Windows media add a query that keeps the images navigation open.
+        job = location.rsplit('/', 1)[1].partition('?')[0]
         if kind == 'windows-iso':
             page = request(location, tls=tls, headers=auth)[2]
             assert b'Journal de la pr' in page and 'Tâche ajoutée à la file'.encode() in page
-            assert request(location+'/status', tls=tls, headers=auth)[0] == 200
+            assert request(f'/jobs/{job}/status', tls=tls, headers=auth)[0] == 200
         if source.startswith('https://'):
             with sqlite3.connect(database) as db:
                 saved = db.execute('SELECT value FROM settings WHERE key=?', (f'media_import_request_{job}',)).fetchone()[0]
@@ -1634,7 +1635,7 @@ def check_lan(binary, root, tls, env):
                 assert b'class="wizard-main"' in document
                 if phase:
                     current = document.split(b'aria-current="step">', 1)[1].split(b'</li>', 1)[0]
-                    assert b'<span>' + phase.encode() + b'</span>' in current
+                    assert b'<div>' + phase.encode() + b'</div>' in current
                 link = re.search(rb'<link rel="stylesheet" href="([^"]+)">', document)
                 assert link and link[1].startswith(b'/console-assets/style.css')
                 return link[1].decode(), document
@@ -1685,7 +1686,7 @@ def check_lan(binary, root, tls, env):
                 assert request(path, **secure, headers=setup_headers)[:2] == (302, '/init/admin')
             assert request('/init/db', **secure, headers=headers,
                            form={'code':'a'*48})[:2] == (303, '/init/admin')
-            assert request('/init/network', **secure, headers=stale)[:2] == (302, '/init/code')
+            assert request('/init/network', **secure, headers=stale)[:2] == (302, '/init/welcome')
             assert request('/init/network', **secure, headers=setup_headers)[:2] == (302, '/init/admin')
             credentials = {'username':'lan-admin', 'password':'fixture-lan-password'}
             assert request('/init/admin', **secure, headers=setup_headers,
@@ -1803,14 +1804,16 @@ def verify_restored_console(secure, private, admin, database, plan, http_root):
     assert b'data-state="pending"' in image_status[2] and b'data-state="downloaded"' in image_status[2]
     with sqlite3.connect(database) as db:
         db.execute("UPDATE os_images SET status='downloading',progress_percent=37 WHERE distro='ubuntu'")
-    download = request('/api/images-status', **secure, headers=admin)[2]
+    download = request('/api/images-status?view=transfers', **secure, headers=admin)[2]
     assert b'<progress value="37" max="100"' in download and b'37 %' in download
     with sqlite3.connect(database) as db:
         db.execute("UPDATE os_images SET status='pending',progress_percent=0 WHERE distro='ubuntu'")
     images = request('/settings/images', **secure, headers=admin)[2]
-    assert b'/console-assets/debian.svg' in images and b'/console-assets/ubuntu.svg' in images
-    assert b'/settings/images/media?kind=windows-iso' in images
+    assert b'/console-assets/debian.svg' in images
     assert 'Dernière image de découverte et de secours'.encode() in images
+    catalogue = request('/settings/images/add', **secure, headers=admin)[2]
+    assert b'/console-assets/debian.svg' in catalogue and b'/console-assets/ubuntu.svg' in catalogue
+    assert b'/settings/images/media?kind=windows-iso' in catalogue
     windows_media = request('/settings/images/media?kind=windows-iso&source=computer', **secure, headers=admin)[2]
     assert b'<input name="kind" type="hidden" value="windows-iso">' in windows_media
     assert b'type="file" accept=".iso"' in windows_media and b'DVD RHEL' not in windows_media
