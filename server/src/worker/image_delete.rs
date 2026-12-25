@@ -60,8 +60,10 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
         return Err("Chemin de l’image trop long".into());
     }
     let directory = storage::directory(&image, false)?;
-    let ubuntu = image.strip_prefix(http)?.starts_with("netboot/ubuntu");
-    let retained = if ubuntu {
+    // Their installer starts from its whole ISO, kept with the image or on the ISO volume.
+    let netboot = image.strip_prefix(http)?;
+    let keeps_iso = netboot.starts_with("netboot/ubuntu") || netboot.starts_with("netboot/proxmox");
+    let retained = if keeps_iso {
         match iso_storage::retained_directory(http, &image)? {
             Some(directory) => Some(directory),
             None => iso_storage::retained_directory_for(http, &image, &staged_name(iso_storage::RETAINED, job))?,
@@ -71,7 +73,7 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
     };
     let files = directory
         .as_ref()
-        .map(|directory| ImageFiles::new(directory, job, ubuntu, retained.as_ref()));
+        .map(|directory| ImageFiles::new(directory, job, keeps_iso, retained.as_ref()));
     if let Err(error) = remove_image(&db, database, id, job, http, &key, files.as_ref()) {
         if key.current(&db).is_ok_and(|matched| matched.is_some()) {
             if let Some(files) = files.as_ref() {
@@ -240,11 +242,11 @@ fn staged_name(name: &str, job: i64) -> String {
 }
 
 impl<'a> ImageFiles<'a> {
-    fn new(directory: &'a File, job: i64, ubuntu: bool, retained: Option<&'a File>) -> Self {
+    fn new(directory: &'a File, job: i64, keeps_iso: bool, retained: Option<&'a File>) -> Self {
         let root = storage::descriptor_path(directory);
         let pair = |root: &Path, name| (root.join(name), root.join(staged_name(name, job)));
         let mut files: Vec<_> = FILES.into_iter().map(|name| pair(&root, name)).collect();
-        if ubuntu {
+        if keeps_iso {
             files.push(pair(&root, "source.iso"));
         }
         let iso = retained.map(|retained| {
