@@ -3,6 +3,7 @@
 use crate::{connect, setting, worker::storage};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -10,7 +11,7 @@ use std::{
     io::{self, Write},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
 };
@@ -23,6 +24,10 @@ const READ_ONLY: &str = "Volume monté en lecture seule.";
 const DIRECTORY_ACCESS: &str = "La console ne peut pas ouvrir ce dossier.";
 pub(crate) const RETAINED: &str = ".pxe-retained-iso-v1";
 pub(crate) const CREATE_JOB: &str = "image:create_iso_directory";
+/// Size of the blocks whose digests the record of a retained ISO lists, as retained_iso.py writes them.
+pub(crate) const BLOCK: u64 = 1 << 20;
+// The largest medium, 64 GiB, has 65 536 digests of 65 bytes.
+const RECORD_LIMIT: u64 = 8 << 20;
 const STORAGE_ROOTS: [&str; 4] = ["/mnt", "/media", "/srv", "/run/media"];
 
 pub(crate) fn validate(value: &str) -> io::Result<Option<&Path>> {
@@ -90,6 +95,11 @@ pub(crate) fn retained_directory(root: &Path, image: &Path) -> io::Result<Option
 }
 
 pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) -> io::Result<Option<File>> {
+    Ok(retained(root, image, record)?.map(|(directory, _)| directory))
+}
+
+/// The directory that keeps the ISO, and what its record says after the volume.
+fn retained(root: &Path, image: &Path, record: &str) -> io::Result<Option<(File, String)>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Emplacement de l’ISO invalide");
     let relative = image.strip_prefix(root.join("netboot")).map_err(|_| invalid())?;
     let mut components = relative.iter().map(|part| part.to_str().unwrap_or(""));
@@ -104,27 +114,68 @@ pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) ->
         other => { other?; }
     }
     let image_directory = storage::directory(image, false)?.ok_or_else(invalid)?;
-    let marker = storage::marker(&image_directory, record)?;
-    let volume = std::str::from_utf8(&marker).map_err(|_| invalid())?;
-    let volume = validate(volume.strip_suffix('\n').ok_or_else(invalid)?)?.ok_or_else(invalid)?;
-    storage::directory(&volume.join("pxe-netboot-iso").join(relative), false)?
-        .map(Some)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ISO indisponible sur son volume"))
+    let content = storage::protected_content(&image_directory, record, RECORD_LIMIT)?;
+    let content = String::from_utf8(content).map_err(|_| invalid())?;
+    let (volume, verification) = content.split_once('\n').ok_or_else(invalid)?;
+    let volume = validate(volume)?.ok_or_else(invalid)?;
+    let directory = storage::directory(&volume.join("pxe-netboot-iso").join(relative), false)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ISO indisponible sur son volume"))?;
+    Ok(Some((directory, verification.to_owned())))
 }
 
-pub(crate) fn open_retained(root: &Path, image: &Path) -> io::Result<Option<File>> {
-    let Some(directory) = retained_directory(root, image)? else {
+/// An ISO kept on a volume whose owner may change it: only bytes that are still those
+/// that were verified come out of it.
+pub(crate) struct RetainedIso {
+    file: File,
+    size: u64,
+    digests: Vec<String>,
+}
+
+impl RetainedIso {
+    /// `verification` holds the size of the verified ISO, then the digest of each block.
+    fn new(file: File, verification: &str) -> io::Result<Self> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "ISO conservée sans empreintes valides");
+        let mut lines = verification.lines();
+        let size: u64 = lines.next().and_then(|line| line.parse().ok()).ok_or_else(invalid)?;
+        let digests: Vec<_> = lines.map(str::to_owned).collect();
+        if size == 0 || digests.len() as u64 != size.div_ceil(BLOCK) || file.metadata()?.len() != size {
+            return Err(invalid());
+        }
+        Ok(Self { file, size, digests })
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.size
+    }
+
+    /// Read one block once, and return those same bytes only if they match its digest.
+    pub(crate) fn block(&self, index: u64) -> io::Result<Vec<u8>> {
+        let offset = index * BLOCK;
+        let mut data = vec![0; (self.size - offset).min(BLOCK) as usize];
+        self.file.read_exact_at(&mut data, offset)?;
+        let digest: String = Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect();
+        if digest != self.digests[index as usize] {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "L’ISO conservée diffère de celle qui a été vérifiée",
+            ));
+        }
+        Ok(data)
+    }
+}
+
+pub(crate) fn open_retained(root: &Path, image: &Path) -> io::Result<Option<RetainedIso>> {
+    let Some((directory, verification)) = retained(root, image, RETAINED)? else {
         return Ok(None);
     };
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(storage::descriptor_path(&directory).join("source.iso"))?;
-    let info = file.metadata()?;
-    if !storage::protected_file(&info) || info.len() == 0 {
+    if !storage::protected_file(&file.metadata()?) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "ISO conservée invalide"));
     }
-    Ok(Some(file))
+    RetainedIso::new(file, &verification).map(Some)
 }
 
 /// The mount namespace used by the console, including Docker bind mounts.

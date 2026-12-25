@@ -51,16 +51,20 @@ pub(crate) fn directory(path: &Path, allow_pxe_shared: bool) -> io::Result<Optio
 }
 
 pub(crate) fn marker(directory: &File, name: &str) -> io::Result<Vec<u8>> {
+    protected_content(directory, name, 4096)
+}
+
+pub(crate) fn protected_content(directory: &File, name: &str, limit: u64) -> io::Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(descriptor_path(directory).join(name))?;
     let info = file.metadata()?;
-    if !protected_file(&info) || info.len() > 4096 {
+    if !protected_file(&info) || info.len() > limit {
         return Err(invalid("Marqueur PXE invalide"));
     }
     let mut content = Vec::new();
-    file.take(4097).read_to_end(&mut content)?;
+    file.take(limit + 1).read_to_end(&mut content)?;
     if content.len() as u64 != info.len() {
         return Err(invalid("Le marqueur PXE a changé pendant la lecture"));
     }

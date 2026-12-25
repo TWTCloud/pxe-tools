@@ -13,7 +13,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from local_disk import on_local_disk
-from retained_iso import RECORD, retain, volume_path
+from retained_iso import RECORD, matches, retain, volume_path
 
 LEGACY_VERSION = "9.2-1"
 ASSISTANT = "9.2.13"
@@ -48,13 +48,12 @@ def prepare(request, root, download, fingerprint, directory, sign_kernel, error,
                   else volume_path(iso_storage, identity, directory))
     if target.is_dir() and not target.is_symlink():
         record = target / RECORD
-        on_selected_volume = (not record.exists() and not record.is_symlink() if iso_storage is None
-                              else record.is_file() and not record.is_symlink()
-                              and record.read_bytes() == os.fsencode(iso_storage) + b"\n")
         if (marker.is_file() and not marker.is_symlink() and marker.read_text() == metadata
-                and on_selected_volume
                 and all(asset.is_file() and not asset.is_symlink() and asset.stat().st_size
-                        for asset in (target / "linux", target / "initrd.gz", cached_iso))):
+                        for asset in (target / "linux", target / "initrd.gz", cached_iso))
+                # An ISO changed on its volume is not served any more: prepare it again.
+                and (not record.exists() and not record.is_symlink() if iso_storage is None
+                     else matches(record, iso_storage, cached_iso))):
             sign_kernel(target / "linux")
             return f"Proxmox VE {version} {arch} est déjà prêt."
         # Do not overwrite externally prepared media under the same version and architecture.

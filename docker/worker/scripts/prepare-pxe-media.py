@@ -38,6 +38,7 @@ native = load("native_media", "validate-native-runtime.py")
 windows = load("windows_media", "cache-windows-image.py")
 windows_netboot = load("windows_netboot", "windows-netboot.py")
 local_disk = load("local_disk", "local_disk.py")
+atomic_publish = load("atomic_publish", "atomic_publish.py")
 SHA256 = windows.SHA256
 CHUNK = 1024 * 1024
 MAX_MEDIA = 64 * 1024**3
@@ -251,6 +252,15 @@ def redhat_rhel_digests():
         raise MediaError("Les empreintes publiées par Red Hat sont indisponibles. Réessayez, ou "
                          "recommencez l’import en saisissant l’empreinte du DVD.")
     return digests
+
+
+def make_private(folder):
+    """A share's owner chooses where its links lead: change the mode of a folder reached without following any."""
+    descriptor, _ = atomic_publish._open_parent(folder / "entry")
+    try:
+        os.fchmod(descriptor, 0o700)
+    finally:
+        os.close(descriptor)
 
 
 def local_file(inbox, name):
@@ -485,7 +495,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
         raise MediaError("Le jeton API Red Hat est invalide.")
     media = directory(root, "media")
     inbox = directory(root, "media/inbox") if iso_storage is None else directory(iso_storage, "inbox")
-    inbox.chmod(0o700)
+    make_private(inbox)
     with (media / ".import-lock").open("a+b") as lock, ExitStack() as temporary:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stage = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix=".prepare-", dir=media)))

@@ -291,6 +291,8 @@ if sys.argv[1].startswith(os.environ['PXE_FAKE_NETWORK_SHARE'] + '/'):
         retained = share / 'pxe-netboot-iso/ubuntu/24.04.5/amd64/source.iso'
         self.assertEqual(retained.read_bytes(), iso.read_bytes())
         self.assertEqual(list(retained.parent.iterdir()), [retained])
+        self.assertEqual((destination / '.pxe-retained-iso-v1').read_text(),
+                         f'{share}\n{iso.stat().st_size}\n{hashlib.sha256(iso.read_bytes()).hexdigest()}\n')
 
     def install_signing_tools(self):
         mok = self.root / 'mok'
