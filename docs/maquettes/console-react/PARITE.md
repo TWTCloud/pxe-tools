@@ -85,22 +85,19 @@ Droit pour toute la partie : deployments.write.
 
 - [x] Tâches du serveur : liste filtrée, détail, journal, relance (`jobs.rs`, jobs.read, logs.read, administrateur)
       — nouvel écran sous « Activité »
-- [ ] Résultat de l'application réseau et retour aux réglages (`jobs.rs`, administrateur) — manque le retour aux
-      réglages
-- [ ] Activité : auteur, dernier message, tous les statuts, filtre par appareil, pagination (`activity.rs`,
-      activity.read) — manquent les statuts « ignorée », « à confirmer » et « interrompue », et le filtre sur
-      téléphone
-- [ ] Suivi d'un effacement : avancement par disque, à extraire du journal en texte ; le moteur n'a ni blocs
-      défectueux ni fin estimée, réservés aux tests (`activity.rs`) — manque l'avancement par disque
+- [x] Résultat de l'application réseau et retour aux réglages (`jobs.rs`, administrateur)
+- [x] Activité : auteur, dernier message, tous les statuts, filtre par appareil, pagination (`activity.rs`,
+      activity.read)
+- [x] Suivi d'un effacement : avancement par disque, à extraire du journal en texte ; le moteur n'a ni blocs
+      défectueux ni fin estimée, réservés aux tests (`activity.rs`)
 - [x] Suivi d'un test de disque (`activity.rs`)
-- [ ] Journaux : installation et post-installation à télécharger, effacement et test à l'écran (`activity.rs`,
-      logs.read) — manquent les journaux d'une opération en cours, annulée ou clôturée
+- [x] Journaux : installation et post-installation à télécharger, effacement et test à l'écran (`activity.rs`,
+      logs.read)
 - [x] Annuler ou clôturer un effacement ou un test (`activity.rs`, deployments.write, activity.close)
-- [ ] Reprogrammer après un échec d'effacement ou de test (`activity/steps.rs`) — manque la reprise d'une
-      configuration Ansible en échec
+- [x] Reprogrammer après un échec d'effacement ou de test (`activity/steps.rs`)
 - [x] Étapes « supposée », « non signalée », « non atteinte » (`activity/steps.rs`)
-- [ ] Accueil : réseaux écoutés, fichiers de démarrage, tâche en attente depuis 5 min, prochaine étape
-      (`overview.rs`, settings.read) — manquent la liste des réseaux et le rôle
+- [x] Accueil : réseaux écoutés, fichiers de démarrage, tâche en attente depuis 5 min, prochaine étape
+      (`overview.rs`, settings.read)
 
 ## Systèmes, catalogue et modèles (tranches 5 et 6)
 

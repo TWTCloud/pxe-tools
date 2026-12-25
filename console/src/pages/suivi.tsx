@@ -199,7 +199,7 @@ function Maintenant({ s, a, systeme, agir }: { s: SuiviAction; a: FicheAppareil;
   if (s.outcome === "running") {
     const rang = s.steps.findIndex((e) => e.state === "current" || e.state === "waiting");
     return (
-      <Bloc titre={rang < 0 ? `${GENRES[s.kind]} en cours` : `Étape ${rang + 1} sur ${s.steps.length} : ${s.steps[rang]!.label.toLowerCase()}`}>
+      <Bloc actions={journaux.length > 0 && !s.actions.close && journaux} titre={rang < 0 ? `${GENRES[s.kind]} en cours` : `Étape ${rang + 1} sur ${s.steps.length} : ${s.steps[rang]!.label.toLowerCase()}`}>
         <p className="m-0">Laissez l’appareil allumé et branché. Vous pouvez quitter cette page.{s.kind === "wipe" && " Un effacement ne s’annule pas."}</p>
         <p className="mt-1 mb-0 text-sm text-kumo-subtle">{s.last_signal_at && `Dernier signal reçu ${depuis(s.last_signal_at)}. `}Cette page s’actualise seule.</p>
       </Bloc>
@@ -233,6 +233,7 @@ function Maintenant({ s, a, systeme, agir }: { s: SuiviAction; a: FicheAppareil;
     return (
       <Bloc ton="echec" titre={<span className="flex items-center gap-2.5"><XCircleIcon size={24} weight="fill" className="shrink-0 text-kumo-danger" />{echec?.message ?? "L’opération s’est arrêtée."}</span>}
         actions={<>
+          {reprise === "ansible" && <LinkButton href={lien(`${fiche}/reglages`)} variant="primary">Ouvrir l’automatisation Ansible</LinkButton>}
           {reprise === "install" && <LinkButton href={lien(`${fiche}/installer`)} variant="primary">Réinstaller…</LinkButton>}
           {(reprise === "wipe" || reprise === "disktest") && (
             <Button variant="primary" onClick={() => agir({ nom: reprise === "wipe" ? "effacer" : "tester", appareil: a })}>{reprise === "wipe" ? "Reprogrammer l’effacement…" : "Reprogrammer le test…"}</Button>
@@ -270,6 +271,7 @@ function Maintenant({ s, a, systeme, agir }: { s: SuiviAction; a: FicheAppareil;
           </>
         )}
         <LinkButton href={lien(fiche)} variant="ghost">Voir la fiche</LinkButton>
+        {journaux}
       </>}>
         <p className="m-0">PXE Tools ne sait pas comment l’opération s’est terminée. Regardez l’écran {de(nom)}. Si l’appareil annonce lui-même la fin, elle sera enregistrée.</p>
       </Bloc>
@@ -277,7 +279,7 @@ function Maintenant({ s, a, systeme, agir }: { s: SuiviAction; a: FicheAppareil;
   }
 
   return (
-    <Bloc titre="Opération annulée" actions={<LinkButton href={lien(fiche)} variant="secondary">Voir la fiche</LinkButton>}>
+    <Bloc titre="Opération annulée" actions={<><LinkButton href={lien(fiche)} variant="secondary">Voir la fiche</LinkButton>{journaux}</>}>
       <p className="m-0">PXE Tools n’attend plus de signal de l’appareil.</p>
     </Bloc>
   );

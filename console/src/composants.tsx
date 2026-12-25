@@ -187,7 +187,7 @@ export const ISSUES: Record<Issue, { libelle: string; ton: Ton; actif?: boolean 
   failed: { libelle: "Échec", ton: "error" },
   cancelled: { libelle: "Annulée", ton: "neutral" },
   closed: { libelle: "Suivi clôturé", ton: "neutral" },
-  aborted: { libelle: "Annulée", ton: "neutral" },
+  aborted: { libelle: "Interrompue", ton: "neutral" },
   skipped: { libelle: "Ignorée", ton: "neutral" },
   needs_confirmation: { libelle: "Confirmation requise", ton: "warning" },
 };
