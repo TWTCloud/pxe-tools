@@ -1028,6 +1028,8 @@ export interface DetailTache extends Tache {
   network: { title: string; detail: string; failure: string | null } | null;
   retryable: boolean;
   redhat_token: boolean;
+  /** Le modèle dont la version attend un choix entre PXE Tools et Git. */
+  preset: string | null;
 }
 
 /** `GET /admin/api/home` : chaque partie est nulle sans le droit qui l’ouvre. */
@@ -1134,6 +1136,15 @@ export interface Catalogue {
   auto: { enabled: boolean; interval_hours: number };
   proxmox_unavailable: boolean;
   pxe_ready: boolean;
+}
+
+/** Ce que Red Hat et Microsoft mettent à disposition, à télécharger depuis le serveur. */
+export interface OffresMedias {
+  redhat: { key: string; version: string; arch: string; size: string | null; state: EtatCatalogue }[];
+  evaluation: {
+    versions: { version: string; state: EtatCatalogue; languages: string[] }[];
+    languages: { code: string; label: string }[];
+  };
 }
 
 export interface ImportMedia {
@@ -1352,7 +1363,8 @@ export interface EtatMisesAJour {
   phase: PhaseMiseAJour;
   available: boolean;
   message: string;
-  blockers: { title: string; href: string; detail: string | null }[];
+  /** `app` : la route de la nouvelle console ; `href` sert aux pages du serveur. */
+  blockers: { title: string; href: string; app: string; detail: string | null }[];
   progress: number | null;
   reboot_required: boolean;
   release_notes: string;

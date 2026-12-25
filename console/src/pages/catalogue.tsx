@@ -11,6 +11,7 @@ import type { CaseCatalogue, Catalogue as DonneesCatalogue, FamilleCatalogue, Ve
 import { Cadre, EnTete, LogoFamille, Page } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
+import { aller, useRoute } from "../route.ts";
 import { famille } from "../systemes.ts";
 import { FenetreMedia, type Editeur } from "./media.tsx";
 
@@ -26,7 +27,13 @@ export function Catalogue() {
   if (enCours !== actif) setActif(enCours);
   const [processeur, setProcesseur] = useState<"amd64" | "arm64">("amd64");
   const [choisies, setChoisies] = useState<string[] | null>(null);
-  const [editeur, setEditeur] = useState<Editeur | null>(null);
+  // Une tâche Red Hat en échec renvoie ici : la fenêtre s’ouvre aussitôt.
+  const demande = useRoute().parametres.get("media") === "rhel" ? "rhel" : null;
+  const [editeur, setEditeur] = useState<Editeur | null>(demande);
+  const fermerEditeur = () => {
+    setEditeur(null);
+    if (demande) aller("/systemes/catalogue");
+  };
 
   const selection: Selection = choisies && {
     valeurs: choisies,
@@ -91,7 +98,7 @@ export function Catalogue() {
           )}
         </LayerCard>
       )}
-      {editeur && <FenetreMedia editeur={editeur} fermer={() => setEditeur(null)} />}
+      {editeur && modifiable && <FenetreMedia editeur={editeur} fermer={fermerEditeur} />}
     </Page>
   );
 }

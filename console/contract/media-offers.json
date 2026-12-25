@@ -1,0 +1,14 @@
+{
+  "redhat": [
+    { "key": "9.9-amd64", "version": "9.9", "arch": "amd64", "size": "15,1 Go", "state": "available" }
+  ],
+  "evaluation": {
+    "versions": [
+      { "version": "2025", "state": "available", "languages": ["fr-fr", "en-us"] }
+    ],
+    "languages": [
+      { "code": "fr-fr", "label": "Français" },
+      { "code": "en-us", "label": "Anglais (États-Unis)" }
+    ]
+  }
+}

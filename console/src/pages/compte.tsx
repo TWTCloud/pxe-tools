@@ -1,6 +1,6 @@
 /** « Mon compte » : le mot de passe, les fournisseurs d’identité et les jetons d’accès. */
 import { source } from "@donnees";
-import { Button, SensitiveInput } from "@cloudflare/kumo";
+import { Banner, Button, SensitiveInput } from "@cloudflare/kumo";
 import { useEffect, useState, type FormEvent } from "react";
 import { useLecture } from "../api/lecture.ts";
 import type { MoyensDeConnexion } from "../api/types.ts";
@@ -13,9 +13,21 @@ import { Echec, useEnvoi } from "../modeles/fenetres.tsx";
 import { Attente } from "../reglages/communs.tsx";
 import { useRoute } from "../route.ts";
 
+/** Ce que dit le serveur au retour d’une liaison ; les mêmes phrases que sur ses pages. */
+const LIAISONS: Record<string, { texte: string; echec: boolean }> = {
+  linked: { texte: "Identité liée. Vous pouvez désormais vous connecter avec ce fournisseur.", echec: false },
+  "linked-elsewhere": { texte: "Cette identité est déjà liée à un autre compte PXE Tools.", echec: true },
+  "last-break-glass": { texte: "Votre compte est le dernier compte de secours : il doit garder son mot de passe et aucune identité liée. Créez d’abord un autre administrateur avec mot de passe, puis liez votre fournisseur d’identité à un compte personnel.", echec: true },
+  "wrong-password": { texte: "Mot de passe incorrect : aucune identité n’a été liée.", echec: true },
+};
+
 export function Compte() {
   const moi = useMoi();
-  const cible = useRoute().segments[1];
+  const { segments, parametres } = useRoute();
+  const cible = segments[1];
+  const code = parametres.get("identity");
+  // Le code vient de l’adresse : seuls ceux de la table sont montrés.
+  const liaison = code && Object.hasOwn(LIAISONS, code) ? LIAISONS[code] : undefined;
   const { donnees: moyens, erreur } = useLecture(source.connexion);
   const charge = moyens !== undefined;
   // Le défilement agit sur le document après l’affichage ; aucun événement ne correspond à l’arrivée par un lien direct.
@@ -26,6 +38,7 @@ export function Compte() {
     <Page className="max-w-[856px]">
       <EnTete titre="Mon compte" {...(moi ? { texte: `Compte « ${moi.username} », ${moi.admin ? "administrateur de PXE Tools" : "accès personnalisé"}.` } : {})} />
       <div className="flex flex-col gap-7">
+        {liaison && <Banner variant={liaison.echec ? "error" : "default"} title={liaison.texte} />}
         {moyens ? <Connexion moyens={moyens} /> : <Attente erreur={erreur} />}
         {moi && moi.id !== null && (
           <div id="jetons" className="scroll-mt-6">
@@ -95,7 +108,8 @@ function Fournisseurs({ moyens }: { moyens: MoyensDeConnexion }) {
           // Un vrai formulaire : la liaison quitte la console pour le fournisseur.
           <form method="post" className="flex flex-col gap-4">
             <input type="hidden" name="current" value={current} />
-            <SensitiveInput label="Mot de passe actuel" autoComplete="current-password" value={current} onValueChange={setCurrent} description="La liaison vous envoie vers le fournisseur, puis vous ramène à l’ancienne console." />
+            <input type="hidden" name="retour" value="app" />
+            <SensitiveInput label="Mot de passe actuel" autoComplete="current-password" value={current} onValueChange={setCurrent} description="La liaison vous envoie vers le fournisseur, puis vous ramène ici." />
             {moyens.link.map((f) => (
               <Button key={f.name} type="submit" variant="secondary" className="self-start" disabled={!current} formAction={`/admin/profile/oidc/${f.name}`}>Lier mon compte {f.label}</Button>
             ))}

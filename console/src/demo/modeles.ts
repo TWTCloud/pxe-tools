@@ -5,7 +5,7 @@ const actions = (devices: number): Modele["actions"] => ({ duplicate: true, dele
 
 let modeles: Modele[] = [
   { id: "1", name: "Poste atelier", description: "Bureau, comptes et imprimantes.", family: "debian", version: "trixie", method: "debian_guided", devices: 0, git_conflict: false, actions: actions(0) },
-  { id: "2", name: "Serveur sur mesure", description: "Disques en miroir et réseau fixe.", family: "debian", version: "bookworm", method: "debian_advanced", devices: 0, git_conflict: false, actions: actions(0) },
+  { id: "2", name: "Serveur sur mesure", description: "Disques en miroir et réseau fixe.", family: "debian", version: "bookworm", method: "debian_advanced", devices: 0, git_conflict: true, actions: actions(0) },
   { id: "3", name: "Poste Windows", description: "", family: "windows", version: "Windows 11 Pro", method: "winpe", devices: 0, git_conflict: false, actions: actions(0) },
   { id: "4", name: "Ancien serveur", description: "", family: "debian", version: "bullseye", method: "legacy", devices: 2, git_conflict: false, actions: actions(2) },
 ];
@@ -41,8 +41,14 @@ export function ficheModeleDemo(id: string): FicheModele {
     id, name: m.name, description: m.description, method: m.method, family: m.family, editable: true, version: m.version,
     login: windows ? "" : "atelier", has_password: !windows, email: "",
     edition: windows ? { label: m.version, server: m.version.includes("Server"), available: true } : null,
-    playbook: "", ansible: { role: "", vars: "" }, git: { configured: true, conflict: null }, devices: m.devices,
+    playbook: "", ansible: { role: "", vars: "" }, git: { configured: true, conflict: m.git_conflict ? "15" : null }, devices: m.devices,
   };
+}
+
+export function resoudreModeleDemo(id: string): { job_id: string } {
+  trouve(id);
+  modeles = modeles.map((m) => (m.id === id ? { ...m, git_conflict: false } : m));
+  return { job_id: "1" };
 }
 
 export function creerModeleDemo({ family = "debian", name, codename, version }: SaisieModele): { id: string } {

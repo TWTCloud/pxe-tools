@@ -32,6 +32,8 @@ use std::{
 };
 
 pub(super) use super::ui::components::architecture;
+pub(super) use rhel::download as download_redhat;
+pub(super) use windows_catalog::download as download_evaluation;
 
 pub(super) const ROUTE: &str = "/settings/images";
 pub(super) const CATALOG: &str = "/settings/images/add";
@@ -1972,17 +1974,21 @@ fn catalog(
     Ok(html)
 }
 
-/// Les versions proposées pour une distribution ou Proxmox VE, pour la nouvelle console.
+/// Les versions proposées par une famille du catalogue, pour la nouvelle console.
 pub(super) fn catalog_series(
     db: &Connection,
     code: &str,
     configuration: Option<&str>,
 ) -> Result<Vec<CatalogSeries>, ErrorBox> {
-    if code == "proxmox" {
-        let images = proxmox::snapshot(db)?.images;
-        return proxmox_catalog_series(db, &iso_storage::http_root(), configuration, &images);
+    match code {
+        "proxmox" => {
+            let images = proxmox::snapshot(db)?.images;
+            proxmox_catalog_series(db, &iso_storage::http_root(), configuration, &images)
+        }
+        "rhel9" => rhel::series(db),
+        "windows" => windows_catalog::series(db, &iso_storage::http_root()),
+        _ => distribution_catalog_series(db, &mut db.prepare(&catalog_query())?, code),
     }
-    distribution_catalog_series(db, &mut db.prepare(&catalog_query())?, code)
 }
 
 fn catalog_query() -> String {

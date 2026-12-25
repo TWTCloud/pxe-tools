@@ -184,6 +184,12 @@ fn detail(db: &Connection, account: &Account, id: i64) -> Result<Reply, ErrorBox
     else {
         return Ok(not_found());
     };
+    // Un conflit Git se tranche sur la fiche du modèle, avec le droit de le modifier.
+    let preset = kind
+        .strip_prefix("preset:push_github:")
+        .and_then(|preset| preset.parse::<i64>().ok())
+        .filter(|_| status == "needs_confirmation" && account.allows(Permission::PresetsEdit))
+        .map(|preset| preset.to_string());
     let network = (kind == APPLY_NETWORK).then(|| {
         let (title, detail, failure) = jobs::network_phase(&status, &log);
         json!({"title": title, "detail": detail, "failure": failure})
@@ -205,6 +211,7 @@ fn detail(db: &Connection, account: &Account, id: i64) -> Result<Reply, ErrorBox
             "redhat_token": kind == media::REDHAT_JOB
                 && status == "failed"
                 && account.allows(Permission::ImagesEdit),
+            "preset": preset,
         }),
     )
 }

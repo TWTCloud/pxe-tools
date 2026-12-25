@@ -1,6 +1,6 @@
 /** Les systèmes de la maquette : ce qui se télécharge ou se supprime ici ne dure que le temps de la page. */
 import { ErreurApi } from "../api/client.ts";
-import type { Catalogue, EtatCatalogue, EtatSysteme, Systeme, Systemes, UsagesSysteme } from "../api/types.ts";
+import type { Catalogue, EtatCatalogue, EtatSysteme, OffresMedias, Systeme, Systemes, UsagesSysteme } from "../api/types.ts";
 
 const LIBRE = { allowed: true, reason: null };
 
@@ -78,6 +78,19 @@ export function catalogueDemo(): Catalogue {
     pxe_ready: true,
   };
 }
+
+const LANGUES = [["fr-fr", "Français"], ["en-us", "Anglais (États-Unis)"], ["de-de", "Allemand"]] as const;
+
+export const offresDemo = (): OffresMedias => ({
+  redhat: ["9.9", "9.8"].flatMap((version) => ["amd64", "arm64"].map((arch) => ({
+    key: `${version}-${arch}`, version, arch, size: arch === "amd64" ? "15 Go" : "13 Go",
+    state: version === "9.8" && arch === "amd64" ? "downloaded" as const : "available" as const,
+  }))),
+  evaluation: {
+    versions: ["2025", "2022"].map((version) => ({ version, state: "available" as const, languages: LANGUES.map(([code]) => code) })),
+    languages: LANGUES.map(([code, label]) => ({ code, label })),
+  },
+});
 
 export function choisirDemo(valeurs: string[]) {
   for (const valeur of valeurs) {

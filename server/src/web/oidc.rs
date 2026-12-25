@@ -55,6 +55,8 @@ pub(super) enum Purpose {
         user_id: i64,
         epoch: i64,
         session: String,
+        /// Demandée depuis la nouvelle console, qui retrouve son écran « Mon compte ».
+        app: bool,
     },
 }
 

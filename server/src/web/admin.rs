@@ -433,9 +433,12 @@ impl Console {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let mut password = None;
+        let mut app = false;
         for (key, value) in form_urlencoded::parse(&form) {
-            if key != "current" || password.replace(value.into_owned()).is_some() {
-                return plain(StatusCode::BAD_REQUEST, "Invalid form\n");
+            match key.as_ref() {
+                "current" if password.is_none() => password = Some(value.into_owned()),
+                "retour" if !app && value == "app" => app = true,
+                _ => return plain(StatusCode::BAD_REQUEST, "Invalid form\n"),
             }
         }
         let password = password.unwrap_or_default();
@@ -478,10 +481,7 @@ impl Console {
         .await;
         drop(permit);
         let notice = |notice: &str| {
-            super::setup::redirect(
-                StatusCode::SEE_OTHER,
-                format!("{}?identity={notice}", super::profile::ROUTE),
-            )
+            super::setup::redirect(StatusCode::SEE_OTHER, identity_return(app, notice))
         };
         match checked.ok().flatten() {
             None => auth_unavailable(),
@@ -494,6 +494,7 @@ impl Console {
                     user_id: id,
                     epoch,
                     session: token,
+                    app,
                 };
                 self.sign_in.start_from_form(provider, origin, purpose).await
             }
@@ -556,6 +557,7 @@ impl Console {
                     user_id,
                     epoch,
                     session,
+                    app,
                 } => {
                     if !matches!(
                         sessions.check(&db, &session, false).ok()?,
@@ -585,7 +587,7 @@ impl Console {
                     let mut reply = ui::guest_continue(
                         "Mon profil",
                         "<p>Retour à votre profil.</p>",
-                        &format!("{}?identity={notice}", super::profile::ROUTE),
+                        &identity_return(app, notice),
                     );
                     oidc::forget_pending(&mut reply);
                     Some(reply)
@@ -981,6 +983,12 @@ enum LinkCheck {
     Verified { id: i64, epoch: i64 },
     WrongPassword,
     LastBreakGlass,
+}
+
+/// Le retour après la liaison d’une identité : deux adresses fixes, jamais une adresse reçue.
+fn identity_return(app: bool, notice: &str) -> String {
+    let screen = if app { "/app/#/compte" } else { super::profile::ROUTE };
+    format!("{screen}?identity={notice}")
 }
 
 /// OIDC works with local sessions: the Authentik proxy mode keeps its own sign-in.

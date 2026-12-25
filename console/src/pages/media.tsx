@@ -1,13 +1,15 @@
 /** La fenêtre qui reçoit un fichier Windows ou Red Hat : envoyé d’ici, lié, ou déjà sur le serveur. */
 import { source } from "@donnees";
-import { Banner, Button, Input, LayerDialog, Meter, Radio, Select } from "@cloudflare/kumo";
+import { Banner, Button, Input, LayerDialog, Loader, Meter, Radio, Select } from "@cloudflare/kumo";
 import { useEffect, useRef, useState } from "react";
 import { SessionTerminee } from "../api/client.ts";
+import { useLecture } from "../api/lecture.ts";
 import { mediaPret, somme, sommeFacultative, type SaisieMedia } from "../api/media.ts";
 import { invalider } from "../api/signal.ts";
 import { messageDEchec } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { aller } from "../route.ts";
+import { ChoixEvaluation, ChoixRedHat } from "./editeur.tsx";
 
 export type Editeur = "windows" | "rhel";
 
@@ -15,8 +17,9 @@ const TYPES = { "windows-iso": "Fichier ISO (conseillé)", "windows-wim": "Image
 
 const vide = (editeur: Editeur): SaisieMedia => ({
   kind: editeur === "rhel" ? "rhel9" : "windows-iso",
-  origine: editeur === "rhel" ? "serveur" : "envoi",
+  origine: editeur === "rhel" ? "editeur" : "envoi",
   fichier: false, nom: "", lien: "", sha256: "", profile: "",
+  dvds: [], jeton: "", versions: [], langue: "fr-fr",
 });
 
 export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: () => void }) {
@@ -26,6 +29,8 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
   const arret = useRef<AbortController | null>(null);
   const changer = (c: Partial<SaisieMedia>) => setSaisie((s) => ({ ...s, ...c }));
   const transfert = etat.envoi && saisie.origine === "envoi";
+  const chezEditeur = saisie.origine === "editeur";
+  const { donnees: offres, erreur: offresPerdues } = useLecture(chezEditeur ? source.offresMedias : null);
 
   // Fermer l’onglet interromprait le transfert : seul un écouteur sur la fenêtre peut le faire confirmer.
   useEffect(() => {
@@ -38,14 +43,16 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
   const valider = () => {
     setEtat({ envoi: true, part: 0 });
     arret.current = new AbortController();
-    const { kind, origine, nom, lien, sha256, profile } = saisie;
+    const { kind, origine, nom, lien, sha256, profile, dvds, jeton, versions, langue } = saisie;
     const champs = { kind, profile: kind === "winpe" ? profile : "", sha256: sha256.trim() };
-    const envoi = origine === "envoi" && fichier.current
-      ? source.envoyerMedia(fichier.current, champs, (part) => setEtat({ envoi: true, part }), arret.current.signal)
-      : source.importerMedia({ ...champs, source: origine === "lien" ? lien : nom });
+    const envoi = origine === "editeur"
+      ? editeur === "rhel" ? source.telechargerRedHat(dvds, jeton.trim()) : source.telechargerEvaluation(versions, langue)
+      : origine === "envoi" && fichier.current
+        ? source.envoyerMedia(fichier.current, champs, (part) => setEtat({ envoi: true, part }), arret.current.signal)
+        : source.importerMedia({ ...champs, source: origine === "lien" ? lien : nom });
     envoi.then(
       () => {
-        annoncer(origine === "envoi" ? "Fichier envoyé" : "Import demandé", "Le serveur prépare le média. Vous pouvez quitter cette page.", "info");
+        annoncer(origine === "envoi" ? "Fichier envoyé" : origine === "editeur" ? "Téléchargement demandé" : "Import demandé", "Le serveur prépare le média. Vous pouvez quitter cette page.", "info");
         invalider();
         fermer();
         aller("/systemes");
@@ -65,7 +72,11 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
         <LayerDialog.Description>
           {transfert
             ? "Gardez cette page ouverte : la fermer interrompt l’envoi, et il faudrait tout recommencer."
-            : `${editeur === "rhel" ? "Red Hat" : "Microsoft"} demande de récupérer le fichier sur son site. Donnez-le ensuite à PXE Tools.`}
+            : chezEditeur
+              ? editeur === "rhel"
+                ? "PXE Tools télécharge le DVD chez Red Hat avec votre jeton, le vérifie et prépare le démarrage réseau."
+                : "PXE Tools télécharge les ISO officielles de l’Evaluation Center et calcule leurs empreintes."
+              : `${editeur === "rhel" ? "Red Hat" : "Microsoft"} demande de récupérer le fichier sur son site. Donnez-le ensuite à PXE Tools.`}
         </LayerDialog.Description>
         <LayerDialog.Body>
           {transfert ? (
@@ -76,6 +87,7 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
           ) : (
             <div className="flex flex-col gap-5">
               <Radio.Group legend="Où est le fichier ?" value={saisie.origine} onValueChange={(v) => { fichier.current = null; changer({ origine: v as SaisieMedia["origine"], fichier: false, nom: "", lien: "" }); }}>
+                <Radio.Item value="editeur" label={editeur === "rhel" ? "Chez Red Hat, avec mon jeton" : "Évaluation de Windows Server, chez Microsoft"} />
                 {/* Le serveur ne reçoit d’un navigateur que les médias Windows. */}
                 {editeur === "windows" && <Radio.Item value="envoi" label="Sur cet ordinateur" />}
                 <Radio.Item value="lien" label="Derrière un lien autorisé sur ce serveur" />
@@ -94,28 +106,32 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
               {saisie.origine === "serveur" && (
                 <Input label="Nom du fichier dans le dossier d’import" className="font-mono" value={saisie.nom} onChange={(e) => changer({ nom: e.target.value.trim() })} spellCheck={false} autoCapitalize="none" description="Le nom seul, sans dossier." />
               )}
-              <Input
-                label={sommeFacultative(saisie) ? "Empreinte SHA-256 (facultatif)" : "Empreinte SHA-256"} className="font-mono" value={saisie.sha256} onChange={(e) => changer({ sha256: e.target.value })} spellCheck={false} autoComplete="off"
-                {...(saisie.sha256 && !somme(saisie.sha256) ? { error: "64 caractères, de 0 à 9 et de a à f.", "aria-invalid": true } : { description: "La suite de 64 caractères publiée par l’éditeur. Elle prouve que le fichier est intact." })}
-              />
-              {editeur === "windows" && (
+              {chezEditeur && (
+                offresPerdues && !offres ? <p role="alert" className="m-0 text-base text-kumo-danger">{offresPerdues.message}</p>
+                  : !offres ? <Loader aria-label="Chargement" />
+                    : editeur === "rhel" ? <ChoixRedHat offres={offres} saisie={saisie} changer={changer} />
+                      : <ChoixEvaluation offres={offres} saisie={saisie} changer={changer} />
+              )}
+              {!chezEditeur && (
+                <Input
+                  label={sommeFacultative(saisie) ? "Empreinte SHA-256 (facultatif)" : "Empreinte SHA-256"} className="font-mono" value={saisie.sha256} onChange={(e) => changer({ sha256: e.target.value })} spellCheck={false} autoComplete="off"
+                  {...(saisie.sha256 && !somme(saisie.sha256) ? { error: "64 caractères, de 0 à 9 et de a à f.", "aria-invalid": true } : { description: "La suite de 64 caractères publiée par l’éditeur. Elle prouve que le fichier est intact." })}
+                />
+              )}
+              {!chezEditeur && editeur === "windows" && (
                 <Select label="Type de fichier" className="w-full" value={saisie.kind} onValueChange={(v) => changer({ kind: v as SaisieMedia["kind"] })} items={TYPES} />
               )}
-              {saisie.kind === "winpe" && (
+              {!chezEditeur && saisie.kind === "winpe" && (
                 <Input label="Nom court de cette édition" className="font-mono" value={saisie.profile} onChange={(e) => changer({ profile: e.target.value.trim() })} spellCheck={false} autoCapitalize="none" description="40 caractères au plus : minuscules, chiffres et tirets." />
               )}
-              {editeur === "windows" && <Banner size="sm" title="Une licence Windows reste nécessaire pour chaque appareil." />}
-              <p className="m-0 text-sm text-pretty text-kumo-subtle">
-                {editeur === "rhel" ? "Pour télécharger un DVD avec votre jeton Red Hat : " : "Pour une version d’évaluation de Windows Server : "}
-                <a href="/settings/images/add" className="text-kumo-link">ouvrez le catalogue de la console actuelle</a>.
-              </p>
+              {!chezEditeur && editeur === "windows" && <Banner size="sm" title="Une licence Windows reste nécessaire pour chaque appareil." />}
               {etat.refus && <p role="alert" className="m-0 text-base text-pretty text-kumo-danger">{etat.refus}</p>}
             </div>
           )}
         </LayerDialog.Body>
         {!transfert && (
           <LayerDialog.Actions dismissLabel="Annuler">
-            <LayerDialog.Action disabled={etat.envoi || !mediaPret(saisie)} onClick={valider}>{saisie.origine === "envoi" ? "Envoyer" : "Ajouter"}</LayerDialog.Action>
+            <LayerDialog.Action disabled={etat.envoi || !mediaPret(saisie)} onClick={valider}>{saisie.origine === "envoi" ? "Envoyer" : chezEditeur ? "Télécharger et préparer" : "Ajouter"}</LayerDialog.Action>
           </LayerDialog.Actions>
         )}
       </LayerDialog.Content>

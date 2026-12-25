@@ -66,3 +66,19 @@ async fn seule_une_tache_relancable_repart() {
         .unwrap();
     assert_eq!(status, "pending");
 }
+
+#[tokio::test]
+async fn un_conflit_git_mene_au_modele() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            "INSERT INTO init_jobs(id,job_type,status) VALUES(14,'preset:push_github:3','needs_confirmation');",
+        )
+        .unwrap();
+    assert_eq!(get(&bench, ROOT, "/admin/api/jobs/14").await["preset"], "3");
+    account(&bench, "journaux", &[Permission::Logs]);
+    let detail = get(&bench, "journaux", "/admin/api/jobs/14").await;
+    assert_eq!(detail["preset"], serde_json::Value::Null);
+}

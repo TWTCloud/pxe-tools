@@ -147,3 +147,58 @@ async fn le_catalogue_se_lit_et_se_choisit() {
     .await;
     assert_error(&media, 422, "invalid_media");
 }
+
+#[tokio::test]
+async fn les_telechargements_chez_l_editeur_suivent_les_refus_des_pages() {
+    crate::web::testing::master_key();
+    let bench = bench();
+    let offers = get(&bench, ROOT, "/admin/api/media/offers").await;
+    assert_same_keys(&offers, include_str!("../../../../../console/contract/media-offers.json"));
+    assert_eq!(offers["redhat"].as_array().unwrap().len(), 4);
+    let refused = bench.send("GET", "/admin/api/media/offers", &bench.cookie(ATELIER), "").await;
+    assert_error(&refused, 403, "forbidden");
+
+    let count = |sql: &str| -> i64 {
+        bench.database.open().query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    let before = count("SELECT COUNT(*) FROM init_jobs");
+    for (path, body) in [
+        ("/admin/api/media/rhel", r#"{"images":[],"token":"jeton-fictif"}"#),
+        ("/admin/api/media/rhel", r#"{"images":["9.9-ppc64"],"token":"jeton-fictif"}"#),
+        ("/admin/api/media/rhel", r#"{"images":["9.9-amd64","9.9-amd64"],"token":"jeton-fictif"}"#),
+        ("/admin/api/media/rhel", r#"{"images":["9.9-amd64"],"token":""}"#),
+        ("/admin/api/media/rhel", r#"{"images":["9.9-amd64"],"token":"jeton avec espaces"}"#),
+        ("/admin/api/media/windows-evaluation", r#"{"versions":[],"language":"fr-fr"}"#),
+        ("/admin/api/media/windows-evaluation", r#"{"versions":["1999"],"language":"fr-fr"}"#),
+        ("/admin/api/media/windows-evaluation", r#"{"versions":["2025"],"language":"xx-xx"}"#),
+        ("/admin/api/media/windows-evaluation", r#"{"versions":["2025","2025"],"language":"fr-fr"}"#),
+    ] {
+        let reply = send(&bench, ROOT, "POST", path, body).await;
+        assert_error(&reply, 422, "invalid_media");
+    }
+    for (path, body) in [
+        ("/admin/api/media/rhel", r#"{"images":["9.9-amd64"]}"#),
+        ("/admin/api/media/rhel", r#"{"images":["9.9-amd64"],"token":"t","source":"x.iso"}"#),
+        ("/admin/api/media/windows-evaluation", r#"{"versions":"2025","language":"fr-fr"}"#),
+    ] {
+        let reply = send(&bench, ROOT, "POST", path, body).await;
+        assert_error(&reply, 422, "invalid_request");
+    }
+    let refused = send(&bench, ATELIER, "POST", "/admin/api/media/rhel", "{}").await;
+    assert_error(&refused, 403, "forbidden");
+    assert_eq!(count("SELECT COUNT(*) FROM init_jobs"), before);
+
+    let body = r#"{"images":["9.9-amd64","9.9-arm64"],"token":"jeton-fictif"}"#;
+    for _ in 0..2 {
+        let reply = send(&bench, ROOT, "POST", "/admin/api/media/rhel", body).await;
+        assert_eq!(reply.status, 202, "{}", reply.body);
+    }
+    let body = r#"{"versions":["2025"],"language":"fr-fr"}"#;
+    for _ in 0..2 {
+        let reply = send(&bench, ROOT, "POST", "/admin/api/media/windows-evaluation", body).await;
+        assert_eq!(reply.status, 202, "{}", reply.body);
+    }
+    // Deux DVD et une évaluation, sans doublon, et jamais le jeton en clair.
+    assert_eq!(count("SELECT COUNT(*) FROM init_jobs"), before + 3);
+    assert_eq!(count("SELECT COUNT(*) FROM settings WHERE value LIKE '%jeton-fictif%'"), 0);
+}

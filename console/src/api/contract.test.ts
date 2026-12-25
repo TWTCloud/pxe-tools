@@ -31,6 +31,7 @@ const CONTRATS: Record<string, string> = {
   "job.json": "DetailTache",
   "jobs.json": "ListeTaches",
   "me.json": "Me",
+  "media-offers.json": "OffresMedias",
   "model-proposal.json": "ModelePropose",
   "notifications.json": "Notifications",
   "partition-request.json": "ConfirmationPartition",

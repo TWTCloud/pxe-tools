@@ -20,6 +20,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::{collections::BTreeSet, fmt::Write, path::Path};
 
 pub(super) const PANEL: &str = "/settings/images/add#catalog-panel-rhel9";
+const UNAVAILABLE: &str = "Choisissez un DVD de la liste du catalogue RHEL.";
 
 pub(super) fn series(db: &Connection) -> Result<Vec<CatalogSeries>, ErrorBox> {
     let root = iso_storage::http_root();
@@ -183,27 +184,52 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
         }
     }
     let Some(dvds) = selection(&choices) else {
-        return Ok(catalog_rejection(
-            "Choisissez un DVD de la liste du catalogue RHEL.",
-        ));
+        return Ok(catalog_rejection(UNAVAILABLE));
     };
     let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    let last_job = match enqueue(&mut db, &dvds, token, source)? {
+        Ok(last_job) => last_job,
+        Err(message) => return form(&db, &dvds, Some(message)),
+    };
+    let destination = last_job
+        .filter(|_| dvds.len() == 1)
+        .map_or_else(|| TRANSFERS.to_owned(), |id| format!("/jobs/{id}"));
+    Ok(redirect(StatusCode::SEE_OTHER, destination))
+}
+
+/// Le téléchargement avec un jeton, demandé par la nouvelle console : mêmes choix, mêmes refus.
+pub(in crate::web) fn download(
+    path: &Path,
+    images: &[String],
+    token: &str,
+) -> Result<Result<(), &'static str>, ErrorBox> {
+    let choices: BTreeSet<String> = images.iter().cloned().collect();
+    let Some(dvds) = selection(&choices).filter(|_| choices.len() == images.len()) else {
+        return Ok(Err(UNAVAILABLE));
+    };
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    Ok(enqueue(&mut db, &dvds, Some(token.trim().to_owned()), None)?.map(|_| ()))
+}
+
+/// Met en file les DVD choisis sans doubler une préparation en cours. Rend la dernière tâche, ou
+/// le refus à montrer.
+fn enqueue(
+    db: &mut Connection,
+    dvds: &[&RhelDvd],
+    token: Option<String>,
+    source: Option<String>,
+) -> Result<Result<Option<i64>, &'static str>, ErrorBox> {
     if !matches!((&token, &source), (Some(_), None) | (None, Some(_))) {
-        return form(
-            &db,
-            &dvds,
-            Some("Choisissez le téléchargement Red Hat ou l’import d’un DVD."),
-        );
+        return Ok(Err("Choisissez le téléchargement Red Hat ou l’import d’un DVD."));
     }
     if source.is_some() && dvds.len() != 1 {
-        return form(
-            &db,
-            &dvds,
-            Some("Indiquez une source pour un seul DVD à la fois."),
-        );
+        return Ok(Err("Indiquez une source pour un seul DVD à la fois."));
     }
     let source = source.unwrap_or_default();
     let requests = dvds
@@ -220,12 +246,11 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
         })
         .collect::<Vec<_>>();
     if requests.iter().any(|request| !request.valid()) {
-        let message = if token.is_some() {
+        return Ok(Err(if token.is_some() {
             "Collez le jeton complet généré dans le portail Red Hat."
         } else {
             "Saisissez le nom du DVD dans le dossier d’import ou un lien HTTPS autorisé."
-        };
-        return form(&db, &dvds, Some(message));
+        }));
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let jobs = media::rhel_job_states(&tx)?;
@@ -242,10 +267,7 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
         }
     }
     tx.commit()?;
-    let destination = last_job
-        .filter(|_| dvds.len() == 1)
-        .map_or_else(|| TRANSFERS.to_owned(), |id| format!("/jobs/{id}"));
-    Ok(redirect(StatusCode::SEE_OTHER, destination))
+    Ok(Ok(last_job))
 }
 
 #[cfg(test)]

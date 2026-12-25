@@ -117,8 +117,10 @@ export const alerteDemo = (arrete: boolean): AlerteService | null =>
 const ilYA = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 const taches = (): DetailTache[] => [
-  { id: "14", title: "Mise à jour de la liste des systèmes", status: "success", message: null, progress: 100, updated_at: ilYA(50), started_at: ilYA(52), ended_at: ilYA(50), log: "Liste à jour.\n", network: null, retryable: false, redhat_token: false },
-  { id: "13", title: "Téléchargement de Debian 13.8", status: "failed", message: "Le miroir de téléchargement n’a pas répondu.", progress: 40, updated_at: ilYA(130), started_at: ilYA(140), ended_at: ilYA(130), log: "curl : délai dépassé\n", network: null, retryable: true, redhat_token: false },
+  { id: "16", title: "Préparation d’un DVD Red Hat", status: "failed", message: "Red Hat a refusé le jeton.", progress: 0, updated_at: ilYA(20), started_at: ilYA(21), ended_at: ilYA(20), log: "Jeton refusé.\n", network: null, retryable: false, redhat_token: true, preset: null },
+  { id: "15", title: "Synchronisation du modèle « Serveur sur mesure »", status: "needs_confirmation", message: "Le modèle a été modifié dans Git depuis la dernière synchronisation", progress: 0, updated_at: ilYA(35), started_at: ilYA(36), ended_at: ilYA(35), log: "Conflit détecté.\n", network: null, retryable: false, redhat_token: false, preset: "2" },
+  { id: "14", title: "Mise à jour de la liste des systèmes", status: "success", message: null, progress: 100, updated_at: ilYA(50), started_at: ilYA(52), ended_at: ilYA(50), log: "Liste à jour.\n", network: null, retryable: false, redhat_token: false, preset: null },
+  { id: "13", title: "Téléchargement de Debian 13.8", status: "failed", message: "Le miroir de téléchargement n’a pas répondu.", progress: 40, updated_at: ilYA(130), started_at: ilYA(140), ended_at: ilYA(130), log: "curl : délai dépassé\n", network: null, retryable: true, redhat_token: false, preset: null },
 ];
 
 const relancees = new Set<string>();

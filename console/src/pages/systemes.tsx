@@ -14,7 +14,7 @@ import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { taille } from "../releve.ts";
-import { lien } from "../route.ts";
+import { aller, lien } from "../route.ts";
 import { depuis } from "../temps.ts";
 
 export function Systemes() {
@@ -214,8 +214,7 @@ function CarteWindows({ titre, editions }: { titre: string; editions: string[] }
         menu={(
           <Menu nom={titre}>
             <DropdownMenu.Item icon={EyeIcon} onClick={() => setOuvert(true)}>Voir les éditions</DropdownMenu.Item>
-            {/* L’éditeur de modèles reste dans la console actuelle jusqu’à la tranche 6. */}
-            {peut(moi, "presets.write") && <DropdownMenu.Item icon={PlusIcon} onClick={() => window.location.assign("/presets/new/windows")}>Créer un modèle Windows</DropdownMenu.Item>}
+            {peut(moi, "presets.write") && <DropdownMenu.Item icon={PlusIcon} onClick={() => aller("/systemes/modeles?creer=windows")}>Créer un modèle Windows</DropdownMenu.Item>}
           </Menu>
         )}
         pied={<span>{editions.length > 1 ? `${editions.length} éditions` : editions[0]}</span>}
@@ -267,7 +266,7 @@ function FenetreUsages({ id, nom, fermer }: { id: string; nom: string; fermer: (
   const [lire] = useState(() => () => source.usagesSysteme(id));
   const { donnees, erreur } = useLecture<UsagesSysteme>(lire);
   const groupes = [
-    { titre: "Modèles d’installation", lignes: donnees?.models?.map((m) => ({ id: m.id, nom: m.name, vers: `/presets/${m.id}`, fin: "" })) ?? [] },
+    { titre: "Modèles d’installation", lignes: donnees?.models?.map((m) => ({ id: m.id, nom: m.name, vers: lien(`/systemes/modeles/${m.id}`), fin: "" })) ?? [] },
     { titre: "Appareils", lignes: donnees?.devices?.map((a) => ({ id: a.id, nom: a.label, vers: lien(`/appareils/${a.id}`), fin: a.reason })) ?? [] },
   ].filter((g) => g.lignes.length > 0);
   return (

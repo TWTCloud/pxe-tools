@@ -36,9 +36,9 @@ export function useEnvoi() {
 export const Echec = ({ message }: { message: string | undefined }) =>
   message ? <p role="alert" className="m-0 text-base text-pretty text-kumo-danger">{message}</p> : null;
 
-export function Creer({ fermer }: { fermer: () => void }) {
+export function Creer({ fermer, systeme }: { fermer: () => void; systeme?: string | undefined }) {
   const { donnees: choix, erreur } = useLecture(source.choixModeles);
-  const [saisie, setSaisie] = useState<Saisie>(SAISIE_VIDE);
+  const [saisie, setSaisie] = useState<Saisie>(() => ({ ...SAISIE_VIDE, ...(systeme ? { famille: systeme } : {}) }));
   const { envoi, refus, message, envoyer, refuser } = useEnvoi();
   const changer = (c: Partial<Saisie>) => setSaisie((x) => ({ ...x, ...c }));
   const { famille } = saisie;

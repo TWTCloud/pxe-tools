@@ -12,7 +12,7 @@ import type {
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, ServicesServeur, TachesLancees,
   ReglagesAnsible, SecretWebhook, TacheAnsible,
   Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SecretJeton,
-  ModelePropose, VerificationPartition,
+  ModelePropose, VerificationPartition, OffresMedias,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -95,6 +95,9 @@ export const source: Source = {
   actualiserCatalogue: () => client.ecrire<void>("POST", "/admin/api/catalog/refresh"),
   automatiserCatalogue: (reglage) => client.ecrire<void>("PUT", "/admin/api/catalog/auto", reglage),
   importerMedia: (media) => client.ecrire<void>("POST", "/admin/api/media", media),
+  offresMedias: () => client.lire<OffresMedias>("/admin/api/media/offers"),
+  telechargerRedHat: (images, token) => client.ecrire<void>("POST", "/admin/api/media/rhel", { images, token }),
+  telechargerEvaluation: (versions, language) => client.ecrire<void>("POST", "/admin/api/media/windows-evaluation", { versions, language }),
   envoyerMedia: (fichier, champs, progression, signal) => envoyerFichier(new XMLHttpRequest(), fichier, champs, progression, signal),
   modeles: () => client.lire<Modeles>("/admin/api/presets"),
   choixModeles: () => client.lire<ChoixModeles>("/admin/api/presets/options"),
