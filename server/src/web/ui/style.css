@@ -2436,12 +2436,17 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
 .wizard-steps {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: var(--space-2);
+  gap: 0 var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .wizard-steps li {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: subgrid;
+  grid-row: span 2;
   border-block-start: 3px solid var(--line);
   color: var(--muted);
   font-size: clamp(.75rem, 2.6vw, .875rem);
@@ -2450,15 +2455,17 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
   overflow-wrap: anywhere;
 }
 .wizard-steps li > :is(a, div) {
-  display: block;
-  min-height: var(--control-height);
   padding-block-start: var(--space-2);
   color: inherit;
 }
+.wizard-steps li > a::after { content: ""; position: absolute; inset: 0; min-height: var(--control-height); }
 .wizard-steps li > a:hover { color: var(--link); }
 .wizard-steps li > a { text-decoration: none; }
+.wizard-steps [data-stage="done"] { border-color: var(--success-ink); color: var(--ink); }
 .wizard-steps [aria-current] { border-color: var(--focus); color: var(--accent-ink); font-weight: 740; }
-.wizard-steps .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.wizard-step-state { display: flex; flex-wrap: wrap; align-items: center; align-content: start; gap: 0 .2rem; font-weight: 500; }
+[data-stage="done"] > .wizard-step-state { color: var(--success-ink); }
+.wizard-step-state .nav-icon { width: .875rem; height: .875rem; stroke-width: 3; }
 .wizard-panel { min-width: 0; padding: clamp(var(--space-4), 3vw, var(--space-6)); }
 .wizard-panel h1 { margin-bottom: var(--space-4); font-size: clamp(1.5rem, 3vw, 1.875rem); text-wrap: wrap; }
 .wizard-panel #setup-code { width: min(100%, 19rem); }
@@ -2657,7 +2664,7 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
   .wizard-summary dd { margin-block-end: var(--space-2); }
 }
 @media (max-width: 26rem) {
-  .wizard-steps { gap: var(--space-1); }
+  .wizard-steps { column-gap: var(--space-1); }
   .wizard-steps li { letter-spacing: -.015em; }
 }
 
