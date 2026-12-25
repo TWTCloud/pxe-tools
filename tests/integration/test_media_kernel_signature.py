@@ -422,6 +422,23 @@ class MediaKernelSignature(unittest.TestCase):
             self.retain_on(share)
         self.assertEqual(list(elsewhere.iterdir()), [])
 
+    def test_server_folder_keeps_its_mode_when_the_share_turns_the_inbox_into_a_link(self):
+        share = self.share()
+        victim = directory(self.root, 'victim')
+        victim.chmod(0o755)
+
+        def swapped_after_its_check(root, relative):
+            path = directory(root, relative)
+            if relative == 'inbox':
+                path.rmdir()
+                path.symlink_to(victim)
+            return path
+
+        request = {'kind': 'rhel9', 'sha256': 'a' * 64, 'profile': '', 'source': 'rhel.iso', 'remote': False}
+        with patch.object(MEDIA, 'directory', swapped_after_its_check), self.assertRaises(OSError):
+            MEDIA.prepare(request, self.http, lambda percent: None, share)
+        self.assertEqual(victim.stat().st_mode & 0o777, 0o755)
+
     def test_share_is_not_taken_for_a_local_disk_through_its_own_links(self):
         share = self.share()
         (share / 'file.iso').symlink_to(self.kernel)

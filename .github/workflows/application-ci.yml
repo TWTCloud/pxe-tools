@@ -116,6 +116,11 @@ jobs:
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           cargo +1.96.0 test --locked --manifest-path server/Cargo.toml
+      # A volume is trusted only when root owns it, which the unit tests cannot arrange.
+      - name: Serve an ISO that was changed on its volume
+        run: |
+          cargo +1.96.0 build --locked --manifest-path server/Cargo.toml
+          sudo python3 -B tests/integration/test_retained_iso_served.py --binary server/target/debug/pxe-tools-server
 
   oidc-keycloak:
     name: OIDC sign-in with Keycloak
