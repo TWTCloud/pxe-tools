@@ -126,6 +126,16 @@ class EspSync(unittest.TestCase):
         self.assertEqual(self.sync().returncode, 0)
         self.assertEqual(self.installed(), ["/dev/sda1", "/dev/sdb1"])
 
+    def test_a_package_dpkg_only_knows_by_name_does_not_change_the_stamp(self):
+        self.disk("sda")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.installed(), ["/dev/sda1"])
+
+        (self.state / "packages").write_text("grub-efi-amd64-signed 1\ngrub-xen \n")
+
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.installed(), [])
+
     def test_a_missing_first_disk_leaves_the_next_partition_on_boot_efi(self):
         self.disk("sdb")
 

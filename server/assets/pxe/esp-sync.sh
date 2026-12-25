@@ -37,7 +37,8 @@ if ! mountpoint -q "$ESP_MOUNT"; then
     done
 fi
 
-packages=$(dpkg-query -W -f='${Package} ${Version}\n' 'grub*' 'shim*' 2>/dev/null)
+# dpkg connaît des noms de paquets sans version : ils ne disent rien de ce qui est installé.
+packages=$(dpkg-query -W -f='${Package} ${Version}\n' 'grub*' 'shim*' 2>/dev/null | grep ' .')
 status=0
 for partition; do
     directory=$(findmnt -rno TARGET --source "$partition" | head -n 1)
