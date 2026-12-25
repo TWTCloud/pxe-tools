@@ -62,8 +62,7 @@ pub(super) const GUIDED: &str = "distro='debian' AND variant='debian' AND networ
                  )
                )
            )
-         ELSE 0 END
-     AND (COALESCE(admin_user_pwhash,'')<>'' OR COALESCE(admin_user_pubkeys,'')<>'')";
+         ELSE 0 END";
 
 #[derive(Clone, Copy)]
 pub(super) enum Route {
@@ -832,7 +831,7 @@ fn not_found() -> Reply {
     plain(StatusCode::NOT_FOUND, "Modèle introuvable\n")
 }
 
-fn repository_configured(db: &Connection) -> rusqlite::Result<bool> {
+pub(super) fn repository_configured(db: &Connection) -> rusqlite::Result<bool> {
     crate::worker::schedule::git_sync_enabled(db)
 }
 
@@ -844,7 +843,7 @@ fn git_conflict(db: &Connection, id: i64) -> rusqlite::Result<Option<(String, Op
     ).optional()
 }
 
-fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {
+pub(super) fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {
     if let Some(existing) = db
         .query_row(
             "SELECT id FROM init_jobs WHERE job_type=?1 AND status='pending' ORDER BY id LIMIT 1",
@@ -882,7 +881,7 @@ fn enqueue_removal(db: &Connection, name: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn valid_profile_name(name: &str) -> bool {
+pub(super) fn valid_profile_name(name: &str) -> bool {
     !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control)
 }
 
