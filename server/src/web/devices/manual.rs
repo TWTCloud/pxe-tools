@@ -390,8 +390,15 @@ pub(super) fn review(
         html.push_str("</p>");
     }
     html.push_str("<p>Disque d’amorçage (GRUB) : ");
+    let mirrored = pxe::array_values(&plan["raid_arrays"]).next().is_some();
+    // En UEFI, chaque disque d’une grappe reçoit sa partition EFI, quel que soit le choix.
+    let efi = pxe::array_values(&plan["disks"])
+        .any(|disk| pxe::array_values(&disk["partitions"]).any(|part| part["fs"] == "efi"));
     match snapshot["advanced"]["bootloader"]["bootdev"].as_str() {
-        Some(disk) if !disk.is_empty() && disk != "default" => escape(html, disk),
+        Some(disk) if !disk.is_empty() && disk != "default" && !(mirrored && efi) => {
+            escape(html, disk)
+        }
+        _ if mirrored => html.push_str("tous les disques de la grappe"),
         _ => html.push_str("choisi par le programme d’installation"),
     }
     html.push_str("</p>");
@@ -504,6 +511,34 @@ mod tests {
         assert!(snapshot["admin_user_pwhash"].as_str().unwrap().starts_with("$6$"));
         assert_eq!(snapshot["pre_wipe_mode_json"], Value::Null);
         assert!(!raw.contains("phrase-de-compte"));
+    }
+
+    #[test]
+    fn a_uefi_array_is_reviewed_with_grub_on_every_one_of_its_disks() {
+        const MIRROR: &str = r#"{"target_disks":["/dev/sda","/dev/sdb"],"disks":[
+            {"path":"/dev/sda","partitions":[
+                {"id":"a1","fs":"efi","mount":"/boot/efi","size_mb":512},
+                {"id":"a2","fs":"raid-member","fill":true}]},
+            {"path":"/dev/sdb","partitions":[
+                {"id":"b1","fs":"efi","mount":"/boot/efi","size_mb":512},
+                {"id":"b2","fs":"raid-member","fill":true}]}],
+            "raid_arrays":[{"name":"md0","level":1,"members":["a2","b2"]}]}"#;
+        let file = database(
+            r#"UPDATE machines SET inventory_json=replace(inventory_json,'"BIOS"','"UEFI"') WHERE id=7;"#,
+        );
+
+        let (status, review) = post(
+            &file,
+            advanced::Route::Review,
+            &[("partition_recipe", MIRROR)],
+        );
+
+        assert_eq!(status, StatusCode::OK, "{review}");
+        assert!(
+            review.contains("/dev/sdb · b1 · efi · /boot/efi · 512 Mo"),
+            "{review}"
+        );
+        assert!(review.contains("Disque d’amorçage (GRUB) : tous les disques de la grappe"));
     }
 
     #[test]

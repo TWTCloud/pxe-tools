@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 const BASE: &str = include_str!("../../docker/worker/templates/preseed-base.cfg.j2");
+const ESP_SYNC: &str = include_str!("../assets/pxe/esp-sync.sh");
 const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
 const FIRST_BOOT: &str = include_str!("../assets/pxe/first-boot.sh").trim_ascii_end();
 const INSTALL_LOG: &str = include_str!("../assets/pxe/install-log.sh").trim_ascii_end();
@@ -403,6 +404,9 @@ impl Profile {
         late.push("in-target /bin/sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config".into());
         if let Some(command) = self.partitions.reserve_blocks() {
             late.push(command);
+        }
+        if self.partitions.esp_per_disk {
+            late.extend(esp_sync_commands());
         }
         if let Some((_, token)) = action {
             let script = first_boot_script(pxe, 80, mac, token);
@@ -878,6 +882,28 @@ pub(crate) fn public_key(key: &str) -> bool {
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             }))
+}
+
+// Debian n’entretient que la partition EFI montée : ce script tient celles de tous les disques de
+// la grappe, après chaque opération APT et à chaque démarrage.
+fn esp_sync_commands() -> [String; 7] {
+    const SCRIPT: &str = "/usr/local/sbin/pxe-tools-esp-sync";
+    let hook = format!(
+        "DPkg::Post-Invoke {{ \"if [ -x {SCRIPT} ]; then {SCRIPT} || echo 'PXE Tools : partitions EFI à vérifier.' >&2; fi\"; }};\n"
+    );
+    let unit = format!(
+        "[Unit]\nDescription=PXE Tools : partitions EFI de la grappe\nAfter=boot-efi.mount\n\n[Service]\nType=oneshot\nExecStart={SCRIPT}\n\n[Install]\nWantedBy=multi-user.target\n"
+    );
+    [
+        write_target(SCRIPT, ESP_SYNC),
+        write_target("/etc/apt/apt.conf.d/99pxe-tools-esp-sync", hook),
+        write_target("/etc/systemd/system/pxe-tools-esp-sync.service", unit),
+        format!("in-target /bin/chmod 0755 {SCRIPT}"),
+        "in-target /bin/systemctl enable pxe-tools-esp-sync.service || exit 1".to_owned(),
+        // Disque absent : le démarrage continue sans sa partition EFI.
+        "in-target /bin/sed -i '/[[:space:]].boot.efi[[:space:]]/s/umask=0077/&,nofail,x-systemd.device-timeout=10s/' /etc/fstab && in-target /bin/grep -q '.boot.efi.*nofail' /etc/fstab || exit 1".to_owned(),
+        format!("in-target {SCRIPT} || exit 1"),
+    ]
 }
 
 fn write_target(file: &str, text: impl AsRef<[u8]>) -> String {

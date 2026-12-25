@@ -104,6 +104,26 @@ accessible aux clients. Le mode secours fournit un terminal local sans monter
 les disques. Les opérations disque lancées depuis la console ciblent toujours
 les disques sélectionnés par leur identité.
 
+## Grappe RAID en UEFI : remplacer un disque
+
+Une grappe RAID 1 installée en UEFI porte une partition EFI sur chaque disque, hors
+de la grappe. `pxe-tools-esp-sync`, posé sur la machine installée, les refait après
+chaque opération APT et à chaque démarrage. La machine démarre avec un disque en
+moins. Après l’échange du disque, sur la machine, avec `/dev/sda` le disque resté et
+`/dev/sdb` le disque neuf (vérifiez avec `lsblk` avant d’écrire) :
+
+```sh
+sudo apt install gdisk
+sudo sgdisk -R=/dev/sdb /dev/sda
+sudo sgdisk -G /dev/sdb
+sudo mkfs.vfat -F 32 /dev/sdb1
+sudo mdadm --manage /dev/md0 --add /dev/sdb2
+sudo pxe-tools-esp-sync
+```
+
+Ajoutez aussi les autres membres (`/dev/md1` et `/dev/sdb3` avec LVM) et suivez la
+reconstruction avec `cat /proc/mdstat`.
+
 ## Données et limites
 
 La base SQLite, la clé de chiffrement et les fichiers persistants doivent être
