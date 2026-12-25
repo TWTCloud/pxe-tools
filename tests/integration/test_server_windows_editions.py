@@ -873,8 +873,10 @@ def check_proxmox(binary, root, public, database, tls, auth, headers, env):
     assert status == 200 and cache == 'no-store' and b'fixture-proxmox-password' not in body
     parsed = tomllib.loads(body.decode())
     assert parsed['global']['fqdn'] == 'pve01.example.test'
-    assert parsed['disk-setup']['filter'] == {'DEVNAME':'/dev/vda','ID_SERIAL_SHORT':'PVE-PXE'}
-    assert parsed['disk-setup']['filter-match'] == 'all'
+    serial = '[Pp][Vv][Ee]-[Pp][Xx][Ee]'
+    assert parsed['disk-setup']['filter'] == {
+        'ID_SERIAL_SHORT': serial, 'ID_SCSI_SERIAL': serial, 'ID_SERIAL': serial}
+    assert parsed['disk-setup']['filter-match'] == 'any'
     hook = f'/pxe/proxmox/hook/{boot}/{key}'
     assert parsed['first-boot']['url'] == f'https://{address}{hook}'
     assert parsed['first-boot']['cert-fingerprint'] == pin
