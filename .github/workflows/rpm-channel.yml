@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: LGPL-3.0-only
+# Inactive until the RPM_CHANNEL repository variable is "true", and then only
+# started by hand. Activation: docs/plan-serveur-rpm.md.
+name: Publish DNF channel
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Test builds the version; Stable takes the files that DNF Test serves
+        required: true
+        type: choice
+        options: [test, stable]
+      version:
+        description: Exact version already served by APT Test (test) or DNF Test (stable)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'TWTCloud/pxe-tools' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && vars.RPM_CHANNEL == 'true' &&
+      github.actor == 'williamboglietti' && github.triggering_actor == 'williamboglietti'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Find the main commit of this version in the signed APT Test index
+        id: source
+        if: inputs.channel == 'test'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          commit=$(python3 packaging/ci/rpm_channel.py source "$VERSION")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: inputs.channel == 'test'
+    uses: ./.github/workflows/el10-ci.yml
+    with:
+      source: ${{ needs.plan.outputs.source }}
+      version: ${{ inputs.version }}
+
+  publish:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.build.result == 'success' || (inputs.channel == 'stable' && needs.build.result == 'skipped'))
+    # Shared with the APT publications: they deploy the same Worker.
+    concurrency:
+      group: pxe-apt-publication
+      queue: max
+    environment: prod
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install repository verification tools
+        run: sudo apt-get update && sudo apt-get install -y apt-utils dpkg-dev gnupg gpgv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.channel == 'test'
+        with:
+          pattern: pxe-el10-*
+          path: ${{ runner.temp }}/built
+          merge-multiple: true
+      - name: Recover what is public and choose the packages to index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 packaging/ci/rpm_channel.py prepare "$RUNNER_TEMP/rpm" "$CHANNEL" "$VERSION"
+          mkdir "$RUNNER_TEMP/rpm/new"
+          if [[ "$CHANNEL" == test ]]; then
+            cp -- "$RUNNER_TEMP/built/pxe-tools-$VERSION."{x86_64,aarch64}.rpm "$RUNNER_TEMP/rpm/new/"
+          fi
+          python3 packaging/ci/apt_channel_publish.py recover-stable "$RUNNER_TEMP/apt-stable"
+          python3 packaging/ci/apt_channel_publish.py recover-test "$RUNNER_TEMP/apt-test"
+      - name: Verify the public corresponding-source offer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/ci/verify-apt-source-offer.sh "$RUNNER_TEMP/source-offer"
+      - name: Prepare the signing tools before they meet the key
+        run: docker build --tag pxe-rpm-repository -f packaging/rpm/repository.Dockerfile packaging/rpm
+      - name: Sign in the protected environment, without network
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -e APT_SIGNING_KEY -e APT_SIGNING_PASSPHRASE -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$GITHUB_WORKSPACE:/source:ro" -v "$RUNNER_TEMP/rpm:/work" pxe-rpm-repository \
+            python3 /source/packaging/rpm/build-repository.py /work/signed --sign /work/new --keep /work/keep \
+            --primary-fingerprint 17410C3B457E574257281551CFC35C536A61C3CF \
+            --signing-fingerprint A807812C7D83085301C630CD1DC963B9AF9C6908
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Verify the Worker bundle with every other channel preserved
+        run: |
+          args=(--rpm-channel "$CHANNEL" --rpm-snapshot "$RUNNER_TEMP/rpm/signed")
+          if [[ -d "$RUNNER_TEMP/apt-test/snapshot" ]]; then args+=(--test "$RUNNER_TEMP/apt-test/snapshot"); fi
+          python3 packaging/ci/apt_channel_publish.py stage "$RUNNER_TEMP/apt-stable/snapshot" "$RUNNER_TEMP/assets" "${args[@]}"
+          npm ci --prefix packaging/cloudflare
+          packaging/cloudflare/node_modules/.bin/wrangler versions upload --config packaging/cloudflare/wrangler.jsonc \
+            --assets "$RUNNER_TEMP/assets" --dry-run
+      - name: Deploy with the existing Worker configuration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PACKAGES_PXETOOLS_COM }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash packaging/ci/deploy-worker-version.sh packaging/cloudflare/node_modules/.bin/wrangler "$RUNNER_TEMP/assets"
+      - name: Confirm the signed indexes are public
+        run: |
+          args=()
+          if [[ -d "$RUNNER_TEMP/apt-test/snapshot" ]]; then args=(--test "$RUNNER_TEMP/apt-test/snapshot"); fi
+          python3 packaging/ci/apt_channel_publish.py confirm "$RUNNER_TEMP/apt-stable/snapshot" "${args[@]}"
+          python3 packaging/ci/rpm_channel.py confirm "$CHANNEL" "$RUNNER_TEMP/rpm/signed"

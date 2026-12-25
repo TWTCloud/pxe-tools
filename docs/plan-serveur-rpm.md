@@ -176,16 +176,36 @@ deux lectures sur un WIM et un ESD ; une vraie ISO Windows reste à essayer.
 
 ### Dépôt DNF signé
 
-C'est la part la plus lourde et la plus sensible.
+C'est la part la plus sensible : elle partage la clé et le Worker du dépôt APT.
 
-- `createrepo_c`, RPM signés, `repomd.xml.asc`, fichier `.repo` avec `gpgcheck=1` et
-  `repo_gpgcheck=1`.
-- La clé OpenPGP actuelle (RSA 4096) convient ; la procédure de rotation devra
-  couvrir les clients RPM.
-- La chaîne Test puis Stable, avec promotion des mêmes octets, est à étendre
-  (`packaging/ci/apt_*.py`, environ 1 300 lignes, et trois workflows).
-- Pas de nouvelle infrastructure : même Worker, environ 10 Mo par paquet et par
-  architecture.
+- `packaging/rpm/build-repository.py` signe les RPM, les indexe avec `createrepo_c`
+  et signe `repomd.xml`. Il tourne dans AlmaLinux 10, sans réseau.
+- `packaging/ci/rpm_channel.py` vérifie, récupère et assemble les canaux. Le fichier
+  `.repo` impose `gpgcheck=1` et `repo_gpgcheck=1`.
+- Un RPM est signé une seule fois, à son entrée dans Test. Stable reprend ces mêmes
+  octets et ne signe que son propre index.
+- Chaque canal garde ses huit dernières versions, soit environ 160 Mo.
+- Pas de nouvelle infrastructure : même Worker, même clé (RSA 4096).
+
+| Adresse sous `https://packages.pxetools.com/rpm/` | Contenu |
+| --- | --- |
+| `el10/pxe-tools.repo`, `el10/pxe-tools-test.repo` | Configuration DNF de Stable et de Test |
+| `el10/stable/`, `el10/test/` | Un dépôt par architecture : `x86_64` et `aarch64` |
+| `RPM-GPG-KEY-pxe-tools` | Clé publique au format que `rpm` importe |
+
+Un déploiement remplace tous les fichiers du Worker. Les publications APT recopient
+donc les canaux DNF déjà publics, après contrôle de leur signature. Tant que rien
+n'est publié, elles reçoivent une réponse 404 et ne changent rien.
+
+Limites connues :
+
+- L'index DNF n'expire pas, contrairement à l'index APT. Il n'y a rien à renouveler,
+  mais un ancien index signé reste valide pour un client.
+- Le dépôt public est la seule copie des RPM signés. S'il disparaît, il faut
+  reconstruire les paquets.
+- Rotation : `rpm` peut garder l'ancienne version d'une clé déjà importée, donc
+  ignorer une nouvelle sous-clé. À essayer avec des clés jetables avant le
+  20 novembre 2028, date d'expiration de la sous-clé actuelle.
 
 ### Ensuite, à chaque version
 
@@ -252,13 +272,65 @@ Ces deux clients sont des VM Hyper-V, avec PXE Tools comme serveur DHCP. Restent
 essayer : une machine physique, un client derrière le DHCP d'un routeur (mode proxy)
 et la lecture des éditions sur une vraie ISO Windows.
 
+### Lot 4
+
+- [x] Dépôt signé, amd64 et arm64, avec ses deux fichiers `.repo`.
+- [x] CI dans AlmaLinux 10, sur les deux architectures, avec une clé jetable :
+  installation, mise à niveau, promotion des mêmes octets, refus d'un paquet altéré,
+  d'un index altéré, d'un index sans signature et d'un paquet non signé
+  (`tests/integration/test_el10_repository.sh`).
+- [x] Workflow **Publish DNF channel** (`rpm-channel.yml`), inactif.
+- [ ] Activation, sur accord explicite.
+
+## Activer la publication DNF
+
+Rien n'est publié tant que la variable `RPM_CHANNEL` est absente. Le workflow se lance
+ensuite à la main, par William, sur `main`.
+
+1. **Accord.** L'activation signe avec la clé de production et publie. Elle demande un
+   accord explicite, comme la première promotion dans Stable.
+2. **Clé et secrets.** Rien à créer : l'environnement `prod` porte déjà
+   `APT_SIGNING_KEY`, `APT_SIGNING_PASSPHRASE`, `PACKAGES_PXETOOLS_COM` et
+   `CLOUDFLARE_ACCOUNT_ID`. Une clé propre au RPM demanderait deux secrets de plus et
+   de nouvelles empreintes dans `rpm_channel.py` et `rpm-channel.yml`.
+3. **Ouvrir la publication :**
+
+   ```bash
+   gh variable set RPM_CHANNEL --body true --repo TWTCloud/pxe-tools
+   ```
+
+4. **Publier dans Test** une version déjà servie par APT Test. Le workflow retrouve son
+   commit dans l'index APT signé, reconstruit le RPM, passe toute la CI EL10, signe puis
+   déploie :
+
+   ```bash
+   gh workflow run rpm-channel.yml --repo TWTCloud/pxe-tools -f channel=test -f version=VERSION
+   ```
+
+5. **Essayer** sur une machine AlmaLinux ou Rocky 10 neuve. À l'import de la clé, DNF
+   affiche son empreinte : `17410C3B457E574257281551CFC35C536A61C3CF`.
+
+   ```bash
+   sudo dnf install epel-release
+   sudo curl -fsSLo /etc/yum.repos.d/pxe-tools-test.repo https://packages.pxetools.com/rpm/el10/pxe-tools-test.repo
+   sudo dnf install pxe-tools
+   ```
+
+6. **Promouvoir dans Stable** la même version, numérotée, avec `-f channel=stable`. Le
+   fichier `pxe-tools.repo` n'existe qu'à partir de cette étape.
+7. **Annoncer** la prise en charge dans le README et sur le site.
+
+Supprimer `RPM_CHANNEL` arrête les publications suivantes. Les canaux déjà publics
+restent servis. Pour publier dans Test à chaque fusion, comme APT, il faudra ajouter un
+déclencheur au workflow : à décider après les premiers essais.
+
 ## Essais
 
 Jamais d'émulation.
 
 | Banc | Ce qu'il prouve |
 | --- | --- |
-| CI en conteneur | Construction, installation, services. Ni SELinux ni démarrage PXE |
+| CI en conteneur | Construction, installation, services, dépôt signé. Ni SELinux ni démarrage PXE |
 | VM AMD64 sous Hyper-V | SELinux et `firewalld` actifs, proxy DHCP et TFTP, clients BIOS et UEFI Secure Boot jusqu'à la connexion |
 | VM ARM64 en virtualisation native sur Apple silicon | Installation, services, SELinux, construction des chargeurs |
 
@@ -268,6 +340,6 @@ RPM ARM64 reste un essai réel à faire.
 
 ## Reprise
 
-Lots 1 à 3 codés et essayés, en trois PR empilées et en brouillon. Rien n'est publié.
-Ensuite : lot 4, le dépôt DNF signé. Il demande une clé RPM et un accord explicite
-avant toute publication.
+Lots 1 à 3 fusionnés dans `main` le 25 décembre 2026 (PR 439, 441 et 445). Lot 4 codé
+et essayé avec une clé jetable. Aucun RPM n'est publié et aucune prise en charge n'est
+annoncée. Ensuite : l'activation ci-dessus, sur accord explicite, puis le lot 5 (Fedora).
