@@ -520,7 +520,7 @@ fn actions(
     let untested = diagnostics::active(db, id)?
         .is_none()
         .then_some(diagnostics::NO_TEST);
-    let no_disk = device.serial_disks().next().is_none();
+    let no_disk = device.disks().next().is_none();
     let unreserved = (!reserved).then_some("Aucune adresse n’est réservée pour cet appareil.");
     Ok(json!({
         "install": action(Deploy, blockers.first().map(|blocker| blocker.reason)),
