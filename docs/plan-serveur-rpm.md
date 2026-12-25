@@ -52,9 +52,13 @@ renvoyé les paquets de base x86_64.
 | `sbsigntool` | `sbsigntools` (EPEL) | `sbsigntools` |
 | `dpkg`, `apt` (système) | `dpkg`, `apt` (EPEL) | `dpkg`, `apt` |
 | `7zip` | `7zip` (EPEL) | `7zip` |
-| `wimtools` | **absent**, remplacé (voir Windows) | `wimlib-utils` |
+| `wimtools` | **absent**, remplacé (voir Windows) | `wimlib-utils`, non requis |
+| `wget` | `wget` | `wget2-wget`, qui fournit `wget` |
 
 Les autres dépendances portent le même nom. EPEL devient un prérequis sur EL10.
+
+Fedora 44 et 45 gardent GRUB 2.12, la version amont de Debian 13. Fedora 45 apporte
+Python 3.15 et OpenSSL 4.0.
 
 ## Ce qui dépend de Debian
 
@@ -82,8 +86,8 @@ Hat avec les modules Debian, signé par le MOK, chargé par le shim Debian.
 | Aujourd'hui | Sur EL10 et Fedora |
 | --- | --- |
 | `/usr/lib/PXELINUX/`, `/usr/lib/syslinux/modules/bios/` | `/tftpboot/` ; sinon le démarrage BIOS est cassé sans erreur bloquante |
-| `/usr/lib/ipxe/` | `/usr/share/ipxe/` ; `ipxe.lkrn` manque sur EL10 et Fedora 45 (entrée iPXE facultative) |
-| `/usr/bin/ss` (`pxe-tools setup`), `/usr/bin/ip` (console) | `/usr/sbin/ss` et `/usr/sbin/ip` sur EL10 |
+| `/usr/lib/ipxe/` | `/usr/share/ipxe/` ; `ipxe.lkrn` n'existe que sur Fedora 44 (entrée iPXE facultative) |
+| `/usr/bin/ss` (`pxe-tools setup`), `/usr/bin/ip` (console) | `/usr/sbin/ss` et `/usr/sbin/ip` sur EL10, inchangés sur Fedora |
 | `/usr/share/keyrings/debian-archive-keyring.gpg` | inchangé avec `debian-keyring` |
 | `/usr/lib/grub/<arch>-efi` | inchangé |
 | `dpkg --print-architecture`, `dpkg-deb` (Proxmox) | inchangés, `dpkg` devient une dépendance |
@@ -282,6 +286,47 @@ et la lecture des éditions sur une vraie ISO Windows.
 - [x] Workflow **Publish DNF channel** (`rpm-channel.yml`), inactif.
 - [ ] Activation, sur accord explicite.
 
+### Lot 5
+
+Un seul paquet : le RPM construit sur AlmaLinux 10 s'installe aussi sur Fedora. Toutes
+ses dépendances y existent sous le même nom, et sa glibc (2.39) est plus ancienne que
+celles de Fedora (2.43 et 2.44). Une construction par version de Fedora n'apporterait
+rien et serait à refaire tous les six mois. Chemins, `gnupg2-verify` compris, relevés
+le 25 décembre 2026 dans les métadonnées des paquets.
+
+Écrit, sans aucun essai :
+
+- [x] `host-base.sh` reconnaît `rpm:fedora44` et `rpm:fedora45`. Les autres versions et
+  les dérivées restent inconnues.
+- [x] Chargeurs, `/tftpboot`, `/usr/share/ipxe`, `grub2-mkimage`, `ss` et `ip` : le code
+  des lots 1 et 2 convient sans changement.
+- [x] Entrée iPXE du menu BIOS affichée si `ipxe.lkrn` a été copié dans la racine TFTP,
+  donc sur Fedora 44 seulement.
+- [x] Téléchargements : `wget -L` retiré. `wget2` refuse cette option, qui ne servait à
+  rien avec GNU `wget` (elle ne concerne que la récursion).
+- [x] Python 3.15 : aucun module ni appel retiré par cette version n'a été trouvé dans
+  les scripts livrés, par simple recherche dans le code.
+- [x] CI des PR : chaîne de chargeurs, installation, mise à niveau et suppression du RPM
+  EL10 dans Fedora 44 et 45, x86_64 et arm64. La publication DNF n'en dépend pas.
+
+À essayer :
+
+- [ ] Cette CI Fedora.
+- [ ] RPM 6 et DNF 5 : scriptlets, `sysusers.d`, installation d'un fichier non signé.
+- [ ] Module SELinux avec la politique de Fedora, en `enforcing`, `firewalld` actif
+  (`tests/integration/test_el10_selinux.sh`, ARM64 et x86_64).
+- [ ] Scripts sous Python 3.15 et certificats créés avec OpenSSL 4.0 (Fedora 45).
+- [ ] Téléchargement d'une image par `wget2`, avec sa progression.
+- [ ] Journal de `dnsmasq` 2.92 et 2.93 lu par le suivi.
+- [ ] Clients BIOS et UEFI Secure Boot installés jusqu'à la connexion.
+- [ ] Mise à niveau du système de Fedora 44 vers 45 avec PXE Tools installé.
+
+Reste à décider avant une publication : l'adresse du dépôt pour Fedora. Le fichier
+`.repo` actuel se nomme « Enterprise Linux 10 », mais ses paquets conviennent.
+
+Si Fedora passe à une version amont de GRUB différente de Debian 13, la préparation des
+chargeurs s'arrête avec une erreur (`prepare-debian-shim.py`) au lieu de les mélanger.
+
 ## Activer la publication DNF
 
 Rien n'est publié tant que la variable `RPM_CHANNEL` est absente. Le workflow se lance
@@ -342,5 +387,6 @@ RPM ARM64 reste un essai réel à faire.
 ## Reprise
 
 Lots 1 à 3 fusionnés dans `main` le 25 décembre 2026 (PR 439, 441 et 445). Lot 4 codé
-et essayé avec une clé jetable. Aucun RPM n'est publié et aucune prise en charge n'est
-annoncée. Ensuite : l'activation ci-dessus, sur accord explicite, puis le lot 5 (Fedora).
+et essayé avec une clé jetable. Lot 5 (Fedora) écrit, sans essai. Aucun RPM n'est publié
+et aucune prise en charge n'est annoncée. Ensuite : les essais du lot 5, et l'activation
+ci-dessus sur accord explicite.
