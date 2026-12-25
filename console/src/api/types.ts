@@ -79,11 +79,16 @@ export interface Notification {
   key: string;
   title: string;
   detail: string;
+  /** Adresse dans les pages HTML. */
   href: string;
+  /** Écran de la nouvelle console, à passer à `lien`. */
+  app: string;
   tone: "info" | "success" | "error";
   /** Secondes depuis 1970, ou rien quand le moteur ne date pas l’élément. */
   at: number | null;
 }
+
+export type Notifications = Notification[];
 
 /** L’état affiché, calculé par le serveur. */
 export type EtatAppareil =
@@ -718,3 +723,166 @@ export interface ResultatGroupe {
   results: { id: number; ok: boolean; action_id?: number; reason?: string }[];
   started_count: number;
 }
+
+/*
+ * Suivi, activité, tâches du serveur et accueil.
+ */
+
+export type Issue = "pending" | "running" | "success" | "failed" | "cancelled" | "closed" | "skipped" | "aborted" | "needs_confirmation";
+
+export type GenreOperation = "install" | "wipe" | "disktest" | "inventory" | "other";
+
+export interface AppareilVise {
+  id: string;
+  name: string;
+}
+
+export interface Activite {
+  /** `action` s’ouvre par son identifiant ; les autres viennent d’opérations sans action. */
+  source: "action" | "installation" | "wipe" | "disktest" | "inventory";
+  id: string;
+  kind: GenreOperation;
+  outcome: Issue;
+  device: AppareilVise;
+  author: string | null;
+  message: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  ended_at: string | null;
+}
+
+/** `GET /admin/api/activity` */
+export interface ListeActivite {
+  items: Activite[];
+  page: number;
+  has_more: boolean;
+}
+
+export interface RequeteActivite {
+  type?: "install" | "wipe" | "disktest" | "inventory";
+  status?: Issue;
+  device?: string;
+  q?: string;
+  page: number;
+}
+
+export type EtatEtape = "done" | "current" | "waiting" | "failed" | "unreported" | "upcoming" | "unreached";
+
+export interface Etape {
+  code: string;
+  label: string;
+  state: EtatEtape;
+  /** Le signal ouvre une étape longue au lieu d’en fermer une courte. */
+  long: boolean;
+  /** Supposée par le serveur, sans signal de l’appareil. */
+  assumed: boolean;
+  at: string | null;
+}
+
+export interface Echec {
+  step: string | null;
+  message: string;
+  explanation: string;
+  remedies: string[];
+  /** Le dernier message d’erreur reçu de l’appareil. */
+  reported: string | null;
+  /** L’ancien système n’existe plus. */
+  disk_erased: boolean;
+}
+
+export interface DisqueSuivi {
+  disk: string;
+  mode: string;
+  percent: number | null;
+  pass: number | null;
+  bad_blocks: number | null;
+  eta_seconds: number | null;
+}
+
+/** `GET /admin/api/actions/{id}` */
+export interface SuiviAction {
+  id: string;
+  kind: GenreOperation;
+  outcome: Issue;
+  device: AppareilVise;
+  author: string | null;
+  created_at: string | null;
+  ended_at: string | null;
+  last_signal_at: string | null;
+  steps: Etape[];
+  failure: Echec | null;
+  ansible_failed: boolean;
+  events: { at: string | null; level: string; message: string }[];
+  disks: DisqueSuivi[];
+  /** Effacement et test de disques seulement, avec le droit `logs.read`. */
+  log: string | null;
+  downloads: ("install" | "ansible")[];
+  actions: {
+    cancel: boolean;
+    close: boolean;
+    reschedule: "install" | "wipe" | "disktest" | "ansible" | null;
+  };
+}
+
+/** `POST /admin/api/actions/{id}/cancel` */
+export interface AnnulationSuivi {
+  device_status: string;
+}
+
+/** `POST /admin/api/actions/{id}/close` */
+export interface ClotureSuivi {
+  device_status: string;
+  outcome_unknown: boolean;
+}
+
+export interface Tache {
+  id: string;
+  title: string;
+  status: string;
+  message: string | null;
+  progress: number;
+  updated_at: string | null;
+}
+
+export interface AlerteService {
+  /** `delayed` : le service répond, mais n’a pas commencé une tâche. */
+  kind: "silent" | "delayed";
+  title: string;
+  text: string;
+}
+
+/** `GET /admin/api/jobs` */
+export interface ListeTaches {
+  items: Tache[];
+  page: number;
+  has_more: boolean;
+  worker: AlerteService | null;
+}
+
+/** `GET /admin/api/jobs/{id}` */
+export interface DetailTache extends Tache {
+  started_at: string | null;
+  ended_at: string | null;
+  log: string;
+  network: { title: string; detail: string; failure: string | null } | null;
+  retryable: boolean;
+  redhat_token: boolean;
+}
+
+/** `GET /admin/api/home` : chaque partie est nulle sans le droit qui l’ouvre. */
+export interface Accueil {
+  network: {
+    active: boolean;
+    ready: boolean;
+    tone: string;
+    state: string;
+    summary: string;
+    role: string;
+    role_details: string;
+    networks: { interface: string; address: string; subnet: string; tone: string; status: string }[];
+  } | null;
+  worker: AlerteService | null;
+  setup: { message: string; action: string; page: string } | null;
+  images: { family: string; name: string; version: string; arch: string; tone: string; status: string }[] | null;
+}
+

@@ -19,6 +19,7 @@ mod device_ansible;
 mod device_operations;
 mod device_settings;
 mod devices;
+mod failure;
 mod fleet;
 mod groups;
 mod hardware_context;

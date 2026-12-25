@@ -1,0 +1,23 @@
+{
+  "network": {
+    "active": true,
+    "ready": false,
+    "tone": "failed",
+    "state": "Suspendu",
+    "summary": "Suspendu",
+    "role": "PXE avec DHCP externe",
+    "role_details": "Le DHCP transmet aussi les paramètres de démarrage.",
+    "networks": [{ "interface": "eth0", "address": "192.0.2.1", "subnet": "192.0.2.0/24", "tone": "failed", "status": "Suspendu" }]
+  },
+  "worker": {
+    "kind": "silent",
+    "title": "Le service de traitement ne répond pas",
+    "text": "Vérifiez le service pxe-tools-worker sur le serveur."
+  },
+  "setup": {
+    "message": "Le démarrage réseau ne répond pas encore sur tous les réseaux configurés.",
+    "action": "Vérifier le réseau",
+    "page": "/reglages/demarrage-reseau"
+  },
+  "images": [{ "family": "debian", "name": "Debian", "version": "13.7.0", "arch": "amd64", "tone": "success", "status": "Disponible" }]
+}
