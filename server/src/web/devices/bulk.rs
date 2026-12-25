@@ -362,7 +362,7 @@ fn make_plan(
             migrations::integer(&reported[0]["size_bytes"]).unwrap_or_default() / 1_000_000;
         snapshot["system_disk_path"] = json!(path);
         snapshot["system_disk_identity"] = identity.clone();
-        vec![(path.clone(), serial.clone(), capacity)]
+        vec![(path.clone(), device.identity_label(serial).to_owned(), capacity)]
     };
     let Some(wipe) = advanced::wipe_targets(device, &snapshot) else {
         return Ok(Err(Rejection::adapt(
