@@ -48,7 +48,8 @@ RHEL_FILES = {".treeinfo", ".discinfo", "media.repo", "RPM-GPG-KEY-redhat-releas
 RHEL_PREFIXES = ("BaseOS/", "AppStream/")
 REDHAT_CDN_HOSTS = {"access.cdn.redhat.com", "cdn.redhat.com"}
 REDHAT_JSON_LIMIT = 64 * 1024
-RHEL_BOOT = ("images/install.img", "images/pxeboot/vmlinuz", "images/pxeboot/initrd.img")
+RHEL_KERNEL = "images/pxeboot/vmlinuz"
+RHEL_BOOT = ("images/install.img", RHEL_KERNEL, "images/pxeboot/initrd.img")
 
 
 class MediaError(Exception):
@@ -307,6 +308,12 @@ def rhel_info(tree):
     return {"version": version, "arch": architecture}
 
 
+def sign_kernel(kernel):
+    script = Path(__file__).with_name("sign-kernel.sh")
+    if subprocess.run(["bash", script, kernel], stdout=subprocess.DEVNULL).returncode:
+        raise MediaError("Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur.")
+
+
 def prepare_rhel(iso, stage, location):
     selected, size = rhel_members(iso)
     if shutil.disk_usage(stage).free < size:
@@ -331,6 +338,7 @@ def prepare_rhel(iso, stage, location):
     if extracted != selected.keys():
         raise MediaError("Il manque des fichiers dans les dépôts extraits du DVD.")
     details = rhel_info(tree)
+    sign_kernel(tree / RHEL_KERNEL)
     (tree / ".pxe-media.json").write_text(json.dumps(details), encoding="utf-8")
     (tree / ".pxe-media.json").chmod(0o444)
     tree.chmod(0o755)
@@ -421,7 +429,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return load("proxmox_media", "proxmox-media.py").prepare(
-                request, root, download, windows.fingerprint, directory, MediaError, progress, iso_storage,
+                request, root, download, windows.fingerprint, directory, sign_kernel, MediaError, progress, iso_storage,
             )
     if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
             or not (computed or SHA256.fullmatch(sha))
@@ -453,6 +461,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
         cache = directory(root, "media/windows-cache")
         rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" else None
         if rhel is not None and (rhel / ".pxe-media.json").is_file():
+            sign_kernel(rhel / RHEL_KERNEL)
             return "DVD RHEL déjà préparé dans le cache PXE."
 
         def done(message):
