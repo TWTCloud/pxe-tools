@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -474,6 +475,21 @@ class MediaKernelSignature(unittest.TestCase):
 
 
 class MountTable(unittest.TestCase):
+    def test_order_of_the_table_does_not_make_a_share_local(self):
+        def mounted(*mounts):
+            table = {'filesystems': [{'target': target, 'fstype': kind} for target, kind in mounts]}
+            answer = SimpleNamespace(returncode=0, stdout=json.dumps(table))
+            return patch.object(subprocess, 'run', return_value=answer)
+
+        # A share mounted from the initramfs, or moved under a later disk, precedes the root.
+        with mounted(('/proc', 'proc'), ('/mnt/nas', 'nfs4'), ('/', 'ext4')):
+            self.assertFalse(MEDIA.local_disk.on_local_disk('/mnt/nas/inbox/rhel.iso'))
+            self.assertFalse(MEDIA.local_disk.on_local_disk('/proc/self'))
+            self.assertTrue(MEDIA.local_disk.on_local_disk('/srv/iso'))
+        # A later, shallower mount hides the deeper ones.
+        with mounted(('/', 'ext4'), ('/mnt/nas/disk', 'xfs'), ('/mnt/nas', 'nfs4')):
+            self.assertFalse(MEDIA.local_disk.on_local_disk('/mnt/nas/disk/rhel.iso'))
+
     @unittest.skipUnless(shutil.which('findmnt'), 'the mount table is read with findmnt, on Linux')
     def test_mount_table_of_this_system_is_understood(self):
         self.assertTrue(MEDIA.local_disk.on_local_disk('/dev/shm'))

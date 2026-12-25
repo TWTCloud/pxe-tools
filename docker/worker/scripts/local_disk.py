@@ -18,12 +18,14 @@ def on_local_disk(path):
                             capture_output=True, text=True)
     if result.returncode:
         return False
-    path, kind = Path(os.path.abspath(path)), None
-    for mount in json.loads(result.stdout)['filesystems']:
-        # Of the mounts listed over a path, the last one serves it.
-        if path.is_relative_to(mount['target']):
-            kind = mount['fstype']
-    return kind in LOCAL
+    path = Path(os.path.abspath(path))
+    mounts = [mount for mount in json.loads(result.stdout)['filesystems'] if path.is_relative_to(mount['target'])]
+    if not mounts:
+        return False
+    # The table is not sorted by depth, and a later mount can hide a deeper one:
+    # both the last and the deepest mount listed over the path have to be local.
+    deepest = max(reversed(mounts), key=lambda mount: len(Path(mount['target']).parts))
+    return {mounts[-1]['fstype'], deepest['fstype']} <= LOCAL
 
 
 if __name__ == '__main__':
