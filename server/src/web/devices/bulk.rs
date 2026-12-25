@@ -426,10 +426,10 @@ fn preview(db: &Connection, selection: &Selection) -> Result<Reply, ErrorBox> {
                 let disks: Vec<_> = plan.disks.iter().map(|(path, serial, capacity)|
                     json!({"path":path,"serial":serial,"size_mb":capacity})).collect();
                 json!({"id":id,"label":name,"state":"ready","reasons":[],"network":plan.snapshot["network"],
-                       "disks":disks,"pre_wipe":plan.wipe,"fingerprint":plan.fingerprint})
+                       "disks":disks,"pre_wipe":plan.wipe,"network_lines":own_network(&plan.snapshot["network"]),"fingerprint":plan.fingerprint})
             }
             Err(error) => json!({"id":id,"label":name,"state":error.state,"reasons":[error.reason],
-                                "network":[],"disks":[],"pre_wipe":[]}),
+                                "network":[],"disks":[],"pre_wipe":[],"network_lines":[]}),
         });
     }
     tx.commit()?;
@@ -440,6 +440,14 @@ fn preview(db: &Connection, selection: &Selection) -> Result<Reply, ErrorBox> {
         );
     }
     preview_page(selection, &targets, ready)
+}
+
+/// Ce que le modèle règle lui-même : le DHCP simple ne demande pas de vérification.
+fn own_network(plan: &Value) -> Vec<String> {
+    let chosen = pxe::array_values(&plan["interfaces"]).any(|nic| {
+        nic["mode"] == "static" || !nic["vlan"].is_null() || !nic["bond"].is_null()
+    });
+    if chosen { advanced::network_lines(plan) } else { Vec::new() }
 }
 
 fn preview_page(selection: &Selection, targets: &[Value], ready: usize) -> Result<Reply, ErrorBox> {
@@ -478,9 +486,7 @@ fn preview_page(selection: &Selection, targets: &[Value], ready: usize) -> Resul
                 });
             }
             html.push_str("</ul>");
-            if pxe::array_values(&target["network"]["interfaces"]).any(|nic| {
-                nic["mode"] == "static" || !nic["vlan"].is_null() || !nic["bond"].is_null()
-            }) {
+            if !own_network(&target["network"]).is_empty() {
                 advanced::network_review(&target["network"], &mut html);
             }
         } else {

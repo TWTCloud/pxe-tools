@@ -76,10 +76,8 @@ proprement (401, déconnexion).
       connus (`ui/debian-configurator.js`)
 - [x] Autres Linux : modèle facultatif, architecture, mot de passe confirmé (`devices/linux.rs`)
 - [x] Windows : édition, langue, clé de produit, règles Server, playbook (`devices/windows.rs`)
-- [ ] Affectation Windows : suivi, retrait, unicité, expiration (`devices/windows.rs`) — manquent le suivi et le
-      retrait à l'écran
-- [ ] Groupée : revue par appareil, pré-effacement, réseau, résultats (`devices/bulk.rs`) — manquent le réseau, le
-      détail du pré-effacement et le lien vers chaque suivi
+- [x] Affectation Windows : suivi, retrait, unicité, expiration (`devices/windows.rs`)
+- [x] Groupée : revue par appareil, pré-effacement, réseau, résultats (`devices/bulk.rs`)
 
 Droit pour toute la partie : deployments.write.
 
