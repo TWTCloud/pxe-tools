@@ -90,6 +90,7 @@ export const offresDemo = (): OffresMedias => ({
     versions: ["2025", "2022"].map((version) => ({ version, state: "available" as const, languages: LANGUES.map(([code]) => code) })),
     languages: LANGUES.map(([code, label]) => ({ code, label })),
   },
+  hosts: [],
 });
 
 export function choisirDemo(valeurs: string[]) {

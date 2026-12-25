@@ -10,5 +10,6 @@
       { "code": "fr-fr", "label": "Français" },
       { "code": "en-us", "label": "Anglais (États-Unis)" }
     ]
-  }
+  },
+  "hosts": []
 }

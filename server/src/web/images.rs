@@ -1812,13 +1812,21 @@ pub(super) fn queue_image(db: &Connection, id: i64, resume: bool) -> rusqlite::R
     .optional()
 }
 
-pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit: bool) -> Result<(), ErrorBox> {
+/// Les images du système d’un modèle : rien quand il n’en a pas besoin, ou quand il ne manque rien.
+pub(super) struct ModelMedia {
+    pub(super) ready: bool,
+    /// Entrée du catalogue, version et architecture à télécharger.
+    pub(super) missing: Vec<(i64, String, &'static str)>,
+    system: String,
+}
+
+pub(super) fn missing_media(db: &Connection, id: i64) -> Result<Option<ModelMedia>, ErrorBox> {
     let (system, series, version): (String, String, String) = db.query_row(
         "SELECT distro,COALESCE(codename,''),COALESCE(version_full,'') FROM presets WHERE id=?1",
         [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     if !DISTRIBUTIONS.iter().any(|(code, _)| *code == system) || (series.is_empty() && version.is_empty()) {
-        return Ok(());
+        return Ok(None);
     }
     let mut missing = Vec::new();
     let mut any_ready = false;
@@ -1852,17 +1860,24 @@ pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit:
         }
     }
     if any_ready && missing.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
+    Ok(Some(ModelMedia { ready: any_ready, missing, system }))
+}
+
+pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit: bool) -> Result<(), ErrorBox> {
+    let Some(media) = missing_media(db, id)? else {
+        return Ok(());
+    };
     html.push_str(r#"<section class="panel panel--form"><h2>Image d’installation</h2><p>"#);
-    if any_ready {
+    if media.ready {
         html.push_str("L’image du modèle est indisponible pour les architectures ci-dessous.");
     } else {
         html.push_str("Aucune image du modèle n’est prête sur le serveur.");
     }
-    write!(html, r##"</p><div class="form-actions"><a class="button button--quiet" href="{CATALOG}#catalog-panel-{system}">Ouvrir le catalogue</a>"##)?;
+    write!(html, r##"</p><div class="form-actions"><a class="button button--quiet" href="{CATALOG}#catalog-panel-{}">Ouvrir le catalogue</a>"##, media.system)?;
     if can_edit {
-        for (catalog_id, release, arch) in missing {
+        for (catalog_id, release, arch) in media.missing {
             write!(html, r#"<form method="post" action="{ROUTE}/add"><button name="image" value="{catalog_id}">Télécharger "#)?;
             escape(html, &format!("{release} · {arch}"));
             html.push_str("</button></form>");

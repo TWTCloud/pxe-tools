@@ -119,6 +119,12 @@ async fn le_detail_et_les_reglages_respectent_le_contrat() {
         assert!(!debian.to_string().contains(secret), "{debian}");
     }
 
+    assert_eq!(debian["media"], json!({"ready": false, "missing": []}));
+    seed(&bench, "INSERT INTO catalog_entries(id,distro,version_full,major,arch,extract_method)
+                    VALUES(4,'debian','13.7.0',13,'arm64','direct');");
+    let offered = get(&bench, ROOT, "/admin/api/presets/1").await;
+    assert_eq!(offered["media"]["missing"], json!([{"image": "4", "version": "13.7.0", "arch": "arm64"}]));
+
     let deployment = get(&bench, ROOT, "/admin/api/presets/1/deployment").await;
     assert_same_keys(&deployment, include_str!("../../../../../console/contract/preset-deployment.json"));
     assert_eq!(deployment["reference"]["disks"][0]["path"], "/dev/sda");

@@ -108,15 +108,14 @@ Droit pour toute la partie : deployments.write.
 - [x] Préparation du système de service (`images.rs`)
 - [x] Sélection multiple au catalogue (`images.rs`, images.write)
 - [x] arm64, canaux, versions archivées (`images.rs`)
-- [ ] Windows : lien Microsoft, Server d'évaluation et langues (`images/windows_catalog.rs`, images.write) — manque
-      la marche à suivre pour obtenir le lien
+- [x] Windows : lien Microsoft, Server d'évaluation et langues (`images/windows_catalog.rs`, images.write)
 - [x] Import WIM, ESD, WinPE ; empreinte ; préparations récentes (`images.rs`, images.write)
 - [x] Red Hat : plusieurs DVD, import par lien (`images/rhel.rs`, images.write)
 - [x] Proxmox : états, média à repréparer après un changement de port (`proxmox.rs`)
 - [x] Envoi depuis le navigateur avec progression (`media_upload.rs`, images.write)
 - [x] Dossier d'import : parcourir et créer (`images.rs`, administrateur)
 - [x] Édition WinPE du client Windows (`winpe.rs`) — abandonnée le 24 décembre 2026
-- [ ] Modèle sans média : avertissement et téléchargement (`images.rs`) — absent
+- [x] Modèle sans média : avertissement et téléchargement (`images.rs`)
 - [x] Voir, exporter et importer le JSON d'un modèle, sans secret (`presets.rs`, presets.write)
 - [x] Git : synchroniser, résoudre un conflit, publier (`presets.rs`, presets.write)
 - [x] Modèles des neuf familles, dont l'édition Windows (`presets/native.rs`)

@@ -430,6 +430,7 @@ fn offers(db: &Connection) -> Result<Reply, ErrorBox> {
         json!({
             "redhat": redhat,
             "evaluation": { "versions": versions, "languages": languages },
+            "hosts": media::download_hosts(),
         }),
     )?)
 }
