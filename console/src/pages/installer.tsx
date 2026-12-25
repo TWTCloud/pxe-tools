@@ -2,7 +2,7 @@
 import { source } from "@donnees";
 import { Banner, Button, Checkbox, Collapsible, Input, InputArea, LinkButton, Loader, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
 import { CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
-import { useCallback, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { SessionTerminee } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
@@ -230,6 +230,8 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const [manuel, setManuel] = useState<Partitionnement | null>(null);
   const [revue, setRevue] = useState<{ demande: DemandePartition; verification: VerificationPartition } | null>(null);
   const [garde] = useState(creerGarde);
+  // Une vérification partie avant un changement de saisie ne doit plus pouvoir être confirmée.
+  const version = useRef(0);
   const moi = useMoi();
 
   const enTest = fiche.display_state === "diagnostic";
@@ -254,10 +256,12 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
     : (etape === "reglages" || etape === "verification") && choisitSonDisque(systeme) && !choisi ? "disque" : etape;
   const index = ETAPES.findIndex((e) => e.id === montree);
   const changer = (choix: Partial<Reglages>) => {
+    version.current += 1;
     setRevue(null);
     setReglages((avant) => ({ ...avant, ...choix }));
   };
   const partitionner = (plan: Partitionnement | null) => {
+    version.current += 1;
     setRevue(null);
     setRefus("");
     setManuel(plan);
@@ -318,8 +322,10 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const verifier = () => {
     if (!debian || !manuel) return;
     const demande = demandePartition(debian, depart, reglages, manuel);
+    const envoyee = version.current;
     envoyerPartition(async () => {
       const verification = await source.verifierPartition(fiche.id, demande);
+      if (envoyee !== version.current) return;
       setRevue({ demande, verification });
       setEtape("verification");
     });
