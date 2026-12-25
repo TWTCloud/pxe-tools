@@ -118,12 +118,10 @@ is_ssd_or_nvme() {
     [ "$rota" = "0" ] && [ -n "$disc" ] && [ "$disc" -gt 0 ] 2>/dev/null
 }
 
-get_size_mb() {
-    blk_name=$(basename "$1")
-    blocks=$(cat "/sys/block/$blk_name/size" 2>/dev/null)
-    [ -z "$blocks" ] && { echo 0; return; }
-    # blocks de 512 octets → MB
-    echo $((blocks / 2 / 1024))
+# Taille en secteurs de 512 octets (unité de /sys/block/*/size) ; 0 si illisible.
+get_sectors() {
+    sectors=$(cat "/sys/block/$(basename "$1")/size" 2>/dev/null)
+    case "$sectors" in ''|*[!0-9]*) echo 0 ;; *) echo "$sectors" ;; esac
 }
 
 # ---- Wipe progress monitor : lit /proc/$PID/io (wchar) toutes les 10s -----
@@ -149,6 +147,29 @@ monitor_dd() {
             fi
         fi
     done
+}
+
+# Zéros sur $DISK : taille de bloc $1, position $2, nombre de blocs $3, libellé $4,
+# Mo à suivre $5 (0 = passe trop courte pour être suivie). La longueur est
+# toujours exacte : dd ne bute jamais sur la fin du disque, donc tout code non
+# nul est une vraie erreur d'écriture.
+write_zeros() {
+    [ "$3" -gt 0 ] || return 0
+    dd if=/dev/zero of="$DISK" bs="$1" seek="$2" count="$3" conv=fsync 2>/tmp/dd.err &
+    DDPID=$!
+    [ "$5" -gt 0 ] && monitor_dd $DDPID "  $4 ($DISK)" "$5"
+    wait $DDPID
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        log_line "  [ERREUR] $4 sur $DISK : dd rc=$rc : $(head -3 /tmp/dd.err 2>/dev/null)"
+        disk_ok=0
+    fi
+}
+
+# Le disque entier, jusqu'au dernier secteur.
+write_zeros_full() {
+    write_zeros 1M 0 "$SIZE_MB" full "$SIZE_MB"
+    write_zeros 512 $((SIZE_MB * 2048)) $((SECTORS % 2048)) full-end 0
 }
 
 # ---- Wipe principal --------------------------------------------------------
@@ -242,8 +263,14 @@ while IFS='|' read -r DISK DISK_MODE DISK_SERIAL_B64; do
         DISK="/dev/$MATCH"
     fi
 
-    SIZE_MB=$(get_size_mb "$DISK")
+    SECTORS=$(get_sectors "$DISK")
+    SIZE_MB=$((SECTORS / 2048))
     log_line "Disque $DISK (mode=$DISK_MODE) : ${SIZE_MB} MB"
+    if [ "$SECTORS" -eq 0 ]; then
+        log_line "[BLOCKED] $DISK : taille illisible"
+        overall_status="failed"
+        continue
+    fi
 
     if is_ssd_or_nvme "$DISK"; then
         DISK_TYPE="SSD/NVMe (TRIM-capable)"
@@ -252,32 +279,19 @@ while IFS='|' read -r DISK DISK_MODE DISK_SERIAL_B64; do
     fi
     log_line "  Type : $DISK_TYPE"
 
+    disk_ok=1
     case "$DISK_MODE:$DISK_TYPE" in
         partial:*)
             # 10 GB début + 4 GB fin (casse GPT primary + secondary)
             log_line "  Wipe partiel : 10 GB début + 4 GB fin"
-            dd if=/dev/zero of="$DISK" bs=1M count=10240 conv=fsync 2>/tmp/dd.err &
-            DDPID=$!
-            monitor_dd $DDPID "  partial-start ($DISK)" 10240
-            wait $DDPID
-            rc=$?
-            if [ $rc -ne 0 ]; then
-                log_line "  [WARN] dd début rc=$rc : $(head -3 /tmp/dd.err 2>/dev/null)"
-            fi
-
-            if [ "$SIZE_MB" -gt 4096 ]; then
-                SKIP_MB=$((SIZE_MB - 4096))
-                log_line "  Wipe fin : 4 GB à partir de ${SKIP_MB} MB"
-                dd if=/dev/zero of="$DISK" bs=1M seek=$SKIP_MB count=4096 conv=fsync 2>/tmp/dd.err &
-                DDPID=$!
-                monitor_dd $DDPID "  partial-end ($DISK)" 4096
-                wait $DDPID
-                rc=$?
-                if [ $rc -ne 0 ]; then
-                    log_line "  [WARN] dd fin rc=$rc : $(head -3 /tmp/dd.err 2>/dev/null)"
-                fi
-            fi
-            log_line "  ✓ Wipe partiel terminé sur $DISK"
+            HEAD_MB=10240
+            [ "$SIZE_MB" -lt "$HEAD_MB" ] && HEAD_MB=$SIZE_MB
+            TAIL_MB=4096
+            [ "$SIZE_MB" -lt "$TAIL_MB" ] && TAIL_MB=$SIZE_MB
+            write_zeros 1M 0 "$HEAD_MB" partial-start "$HEAD_MB"
+            write_zeros 1M $((SIZE_MB - TAIL_MB)) "$TAIL_MB" partial-end "$TAIL_MB"
+            # Reste de moins de 1 Mo : c'est là que se trouve le GPT de secours.
+            write_zeros 512 $((SIZE_MB * 2048)) $((SECTORS % 2048)) last-sectors 0
             ;;
 
         "full:SSD/NVMe (TRIM-capable)")
@@ -287,36 +301,25 @@ while IFS='|' read -r DISK DISK_MODE DISK_SERIAL_B64; do
             else
                 log_line "  [WARN] blkdiscard a échoué : $(head -2 /tmp/bd.err 2>/dev/null)"
                 log_line "  Fallback dd zeros sur tout le disque"
-                dd if=/dev/zero of="$DISK" bs=1M conv=fsync 2>/tmp/dd.err &
-                DDPID=$!
-                monitor_dd $DDPID "  full-fallback ($DISK)" "$SIZE_MB"
-                wait $DDPID
+                write_zeros_full
             fi
             ;;
 
         full:HDD)
             log_line "  Wipe complet via dd zeros (HDD : peut être très long)"
-            dd if=/dev/zero of="$DISK" bs=1M conv=fsync 2>/tmp/dd.err &
-            DDPID=$!
-            monitor_dd $DDPID "  full ($DISK)" "$SIZE_MB"
-            wait $DDPID
-            rc=$?
-            if [ $rc -ne 0 ]; then
-                # rc=1 quand dd atteint la fin du device (ENOSPC) — c'est normal
-                if [ $rc -eq 1 ]; then
-                    log_line "  ✓ dd terminé sur $DISK (fin du disque atteinte)"
-                else
-                    log_line "  [WARN] dd rc=$rc : $(head -3 /tmp/dd.err 2>/dev/null)"
-                fi
-            else
-                log_line "  ✓ Wipe complet terminé sur $DISK"
-            fi
+            write_zeros_full
             ;;
         *)
             log_line "  [SKIP] mode='$DISK_MODE' inconnu pour $DISK ($DISK_TYPE)"
-            overall_status="failed"
+            disk_ok=0
             ;;
     esac
+    if [ "$disk_ok" = 1 ]; then
+        log_line "  ✓ Effacement terminé sur $DISK"
+    else
+        log_line "  [ERREUR] Effacement incomplet sur $DISK"
+        overall_status="failed"
+    fi
 done <<HEREDOC_DISKS
 $DISKS_PARSED
 HEREDOC_DISKS
