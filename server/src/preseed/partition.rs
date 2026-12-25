@@ -784,6 +784,63 @@ mod tests {
         }
     }
 
+    // En UEFI, chaque disque commence par sa partition EFI à la place de l’amorçage BIOS.
+    fn uefi(mut recipe: Value) -> Value {
+        for (disk, id) in ["a1", "b1"].iter().enumerate() {
+            recipe["disks"][disk]["partitions"][0] =
+                json!({"id":id,"fs":"efi","mount":"/boot/efi","size_mb":512});
+        }
+        recipe
+    }
+
+    // D-I reproduit la recette sur chaque disque et refuse deux montages sur /boot/efi.
+    #[test]
+    fn each_disk_of_a_uefi_array_gets_an_efi_partition_without_mount_point() {
+        let plain = "512 512 512 fat32 $primary{ } $bootable{ } method{ efi } format{ } .";
+        let lvm = "512 512 512 fat32 $lvmignore{ } $primary{ } $bootable{ } method{ efi } format{ } .";
+
+        for (recipe, efi) in [(raid1(), plain), (raid1_lvm(), lvm)] {
+            let directives = preseed(&uefi(recipe)).unwrap();
+
+            assert_eq!(directives.matches(efi).count(), 1, "{directives}");
+            assert!(!directives.contains("mountpoint{ /boot/efi }"));
+            assert!(!directives.contains("biosgrub"));
+            assert!(directives.contains("default_label string gpt"));
+            assert!(directives.contains("/dev/sda2#/dev/sdb2"));
+        }
+    }
+
+    #[test]
+    fn saving_refuses_a_uefi_array_that_would_not_boot_from_every_disk() {
+        let mut efi_on_one_disk = uefi(raid1());
+        efi_on_one_disk["disks"][1]["partitions"][0] =
+            json!({"id":"b1","fs":"biosgrub","size_mb":1});
+        let mut efi_after_the_member = uefi(raid1());
+        let mut efi_twice = uefi(raid1());
+        for (disk, id) in ["a", "b"].iter().enumerate() {
+            efi_after_the_member["disks"][disk]["partitions"]
+                .as_array_mut()
+                .unwrap()
+                .reverse();
+            efi_twice["disks"][disk]["partitions"]
+                .as_array_mut()
+                .unwrap()
+                .insert(1, json!({"id":format!("{id}9"),"fs":"efi","mount":"/boot/efi","size_mb":512}));
+        }
+
+        for (case, recipe) in [
+            ("EFI sur un seul disque", efi_on_one_disk),
+            ("EFI après le membre", efi_after_the_member),
+            ("deux EFI par disque", efi_twice),
+        ] {
+            let error = preseed(&recipe).expect_err(case);
+            assert!(
+                error.starts_with("Recette RAID non installable"),
+                "{case} : {error}"
+            );
+        }
+    }
+
     // Saving a preset against the disks of a reference device.
     fn save_on(recipe: &Value, gigabytes: &[u64]) -> Result<(), String> {
         let disks: Vec<_> = ["sda", "sdb", "sdc", "sdd"]

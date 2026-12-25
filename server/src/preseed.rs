@@ -923,9 +923,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // GRUB on a single member leaves a mirror that does not boot from the other disk.
-    #[test]
-    fn every_raid_disk_receives_grub_unless_one_is_chosen() {
+    // Two mirrored disks, each starting with its BIOS or EFI boot partition.
+    fn raid_seed(uefi: bool, bootdev: &str) -> String {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
             .unwrap();
@@ -939,8 +938,13 @@ mod tests {
             root_hash: None,
         };
         let member = |path: &str, id: &str| {
+            let boot = if uefi {
+                json!({"id":format!("{id}1"),"fs":"efi","mount":"/boot/efi","size_mb":512})
+            } else {
+                json!({"id":format!("{id}1"),"fs":"biosgrub","size_mb":1})
+            };
             json!({"path":path,"partitions":[
-                {"id":format!("{id}1"),"fs":"biosgrub","size_mb":1},
+                boot,
                 {"id":format!("{id}2"),"fs":"raid-member","fill":true},
             ]})
         };
@@ -953,21 +957,45 @@ mod tests {
             "disks": [member("/dev/sda", "a"), member("/dev/sdb", "b")],
             "raid_arrays": [{"name":"md0","level":1,"members":["a2","b2"]}],
         });
-        let seed = |bootdev: &str| {
-            let config = json!({
-                "partition_mode": "custom",
-                "partition_custom_json": plan.to_string(),
-                "advanced": {"bootloader": {"bootdev": bootdev}},
-            });
-            let Ok(profile) = Profile::new(&db, &machine, &config) else {
-                panic!("RAID profile refused");
-            };
-            profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)
+        let config = json!({
+            "partition_mode": "custom",
+            "partition_custom_json": plan.to_string(),
+            "advanced": {"bootloader": {"bootdev": bootdev}},
+        });
+        let Ok(profile) = Profile::new(&db, &machine, &config) else {
+            panic!("RAID profile refused");
         };
+        profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)
+    }
+
+    // GRUB on a single member leaves a mirror that does not boot from the other disk.
+    #[test]
+    fn every_raid_disk_receives_grub_unless_one_is_chosen() {
+        let seed = |bootdev: &str| raid_seed(false, bootdev);
 
         let everywhere = seed("default");
         assert!(everywhere.contains("d-i grub-installer/bootdev string /dev/sda /dev/sdb\n"));
         assert!(everywhere.contains(" '/dev/sda /dev/sdb' "));
         assert!(seed("/dev/sdb").contains("d-i grub-installer/bootdev string /dev/sdb\n"));
+        assert!(!everywhere.contains("pxe-tools-esp-sync"));
+    }
+
+    // Debian n’entretient qu’une partition EFI : la machine installée doit tenir les autres.
+    #[test]
+    fn a_uefi_array_keeps_an_efi_partition_on_every_disk() {
+        let seed = raid_seed(true, "default");
+
+        // En UEFI, grub-install ignore le disque : la liste des deux ne sert à rien.
+        assert!(seed.contains("d-i grub-installer/bootdev string default\n"));
+        for command in [
+            "> /usr/local/sbin/pxe-tools-esp-sync'",
+            "> /etc/apt/apt.conf.d/99pxe-tools-esp-sync'",
+            "> /etc/systemd/system/pxe-tools-esp-sync.service'",
+            "in-target /bin/systemctl enable pxe-tools-esp-sync.service || exit 1",
+            "in-target /usr/local/sbin/pxe-tools-esp-sync || exit 1",
+            "nofail,x-systemd.device-timeout=10s",
+        ] {
+            assert!(seed.contains(command), "{command}");
+        }
     }
 }
