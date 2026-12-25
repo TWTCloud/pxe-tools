@@ -2079,8 +2079,8 @@ def run_ansible_redeploy_job(job: dict) -> None:
         return
 
     if approved is not None:
-        if not explicit_inventory():
-            _refuse("Un inventaire Ansible explicite est requis pour les sources approuvées.")
+        if not explicit_inventory(WORKDIR):
+            _refuse("Un inventaire Ansible explicite, hors du dépôt, est requis pour les sources approuvées.")
             return
         playbook_relpath = approved[0]
     else:
@@ -3420,8 +3420,8 @@ def run_playbook(job: dict) -> None:
         update_install(install_id, ansible_status="failed")
         return
 
-    if approved is not None and not explicit_inventory():
-        append_install_log(install_id, "[worker] Un inventaire Ansible explicite est requis pour les sources approuvées.\n")
+    if approved is not None and not explicit_inventory(WORKDIR):
+        append_install_log(install_id, "[worker] Un inventaire Ansible explicite, hors du dépôt, est requis pour les sources approuvées.\n")
         update_install(install_id, ansible_status="failed")
         return
 

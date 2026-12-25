@@ -50,6 +50,7 @@ class Redeploy(unittest.TestCase):
         (self.home / 'vault').write_text('fixture-only\n')
         (self.home / 'inventory').write_text('target\n')
         self.pull = lambda: None
+        self.environment = {}
         self.vault_opened = False
         self.db = sqlite3.connect(':memory:')
         self.db.row_factory = sqlite3.Row
@@ -116,6 +117,7 @@ class Redeploy(unittest.TestCase):
 
         runtime = (str(self.executable), os.getuid(), os.getgid(), {})
         environment = {'ANSIBLE_INVENTORY': str(self.home / 'inventory'), 'ANSIBLE_ROLES_PATH': '/mutable/roles'}
+        environment.update(self.environment)
         with patch.dict(os.environ, environment), patch.multiple(
                 worker, WORKDIR=str(self.repo), db_connect=lambda: self.db, ansible_home=lambda: str(self.home),
                 resolve_ansible_runtime=lambda: runtime, ensure_ansible_repository_current=pull,
@@ -191,6 +193,20 @@ class Redeploy(unittest.TestCase):
         self.assertEqual(done['status'], 'failed', done)
         self.assertIn('inventaire', done['message'])
         self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+
+    def test_an_inventory_from_the_checkout_is_refused(self):
+        # Ansible loads the variables next to an inventory and runs an executable one: none of it is approved.
+        self.approve()
+        (self.repo / 'inventory').write_text('target\n')
+        (self.home / 'link').symlink_to(self.repo / 'inventory')
+        (self.repo / 'outward').symlink_to(self.home / 'inventory')
+        for inventory in (self.repo / 'inventory', self.home / 'link', self.repo / 'outward'):
+            with self.subTest(inventory=inventory.name):
+                self.environment = {'ANSIBLE_INVENTORY': str(inventory)}
+                done = self.redeploy()
+                self.assertEqual(done['status'], 'failed', done)
+                self.assertIn('hors du dépôt', done['message'])
+                self.assertFalse(self.record.exists(), 'ansible-playbook ran')
 
     def test_an_installation_and_its_redeploy_run_the_same_command(self):
         raw = self.approve()

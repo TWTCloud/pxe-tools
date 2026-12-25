@@ -78,10 +78,18 @@ def standing_workspace(db, role, current):
     return playbook, content
 
 
-def explicit_inventory():
-    """Approved files carry no inventory: the deployment has to name one."""
+def explicit_inventory(checkout):
+    """Approved files carry no inventory: the deployment names one, outside the checkout.
+
+    Ansible loads the group_vars and host_vars next to an inventory and runs an
+    executable one: taken from the repository, none of it would be approved."""
     inventory = os.environ.get('ANSIBLE_INVENTORY', '')
-    return os.path.isabs(inventory) and os.path.isfile(inventory)
+    if not os.path.isabs(inventory) or not os.path.isfile(inventory):
+        return False
+    root = os.path.realpath(checkout)
+    # The directory named and the file reached: either one inside the checkout is enough.
+    return all(os.path.commonpath((root, os.path.realpath(path))) != root
+               for path in (inventory, os.path.dirname(inventory)))
 
 
 def approved_environment(env, directory):
