@@ -120,8 +120,10 @@ impl Selection {
     }
 }
 
+// En groupe, aucun mot de passe ne peut être demandé : le modèle doit porter son accès.
 const MODELS: &str = "distro='debian' AND variant='debian' AND root_login_mode='disabled'
-    AND partition_mode IN ('default','custom')";
+    AND partition_mode IN ('default','custom')
+    AND (COALESCE(admin_user_pwhash,'')<>'' OR COALESCE(admin_user_pubkeys,'')<>'')";
 
 fn selection_form(db: &Connection, number: u32, query: &str) -> Result<Reply, ErrorBox> {
     let mut html = String::from(
@@ -603,4 +605,27 @@ fn queue_target(
     };
     tx.commit()?;
     Ok(Ok(action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{database, html};
+
+    #[test]
+    fn a_batch_offers_only_models_that_carry_their_access() {
+        let db = database();
+        db.execute_batch(
+            "INSERT INTO presets(id,name,distro,codename,admin_user_login,admin_user_pwhash)
+               VALUES(1,'Avec accès','debian','trixie','technique','$6$demo');
+             INSERT INTO presets(id,name,distro,codename,admin_user_login)
+               VALUES(2,'Sans accès','debian','trixie','technique');",
+        )
+        .unwrap();
+
+        let page = html(selection_form(&db, 1, "").unwrap());
+
+        assert!(page.contains("Avec accès"), "{page}");
+        assert!(!page.contains("Sans accès"), "{page}");
+    }
 }

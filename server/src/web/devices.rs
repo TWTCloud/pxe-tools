@@ -12,6 +12,7 @@ pub(super) mod command_status;
 pub(super) mod disk_history;
 mod inventory;
 mod manual;
+mod model;
 mod overrides;
 pub(super) mod readiness;
 mod recipe;
@@ -131,6 +132,7 @@ enum Section {
     Ansible(device_ansible::Action),
     Advanced(advanced::Route),
     Partition,
+    Model,
     Diagnostics(diagnostics::Route),
     Wipe,
 }
@@ -147,6 +149,7 @@ pub(super) fn route(path: &str) -> Option<DeviceRoute> {
         "dhcp-reservation/remove" => Section::RemoveReservation,
         "install/advanced" => Section::Advanced(advanced::Route::Form),
         "install/partition" => Section::Partition,
+        "install/model" => Section::Model,
         "install-preview" => Section::Advanced(advanced::Route::Review),
         "disktest" => Section::Diagnostics(diagnostics::Route::Start),
         "wipe" | "wipe-disks" => Section::Wipe,
@@ -190,6 +193,7 @@ impl DeviceRoute {
             | Section::RemoveReservation
             | Section::Partition
             | Section::Advanced(_) => Deploy,
+            Section::Model => PresetsEdit,
             Section::Command(Operation::Rescue | Operation::ExitRescue) => Admin,
             Section::Command(_) => Power,
             Section::Ansible(_) => Ansible,
@@ -213,7 +217,7 @@ impl DeviceRoute {
             (Section::Diagnostics(diagnostics::Route::Start), &hyper::Method::POST) => Some(24 * 1024),
             // SSH keys, key addresses and playbook variables, once URL encoded.
             (
-                Section::Install | Section::Advanced(_),
+                Section::Install | Section::Advanced(_) | Section::Model,
                 &hyper::Method::POST,
             ) => Some(96 * 1024),
             (
@@ -257,6 +261,7 @@ impl DeviceRoute {
                 }
                 Section::Advanced(route) => advanced::submit(route, path, self.id, form, username, can_ansible),
                 Section::Command(operation) => operation.run(path, self.id, form),
+                Section::Model => model::save(path, self.id, form),
                 Section::Ansible(action) => action.run(path, self.id, form),
                 Section::Live
                 | Section::DeployChoice
@@ -305,6 +310,7 @@ impl DeviceRoute {
             Section::Diagnostics(diagnostics::Route::Start) => diagnostics::form(&device, self.id, account.allows(Permission::Wipe), &Draft::default()),
             Section::Advanced(advanced::Route::Form) => advanced::form(db, self.id, &device, can_ansible, &Draft::default()),
             Section::Partition => manual::form(db, self.id, &device, can_ansible, &Draft::default()),
+            Section::Model => model::form(db, self.id, &device, &Draft::default()),
             Section::Detail => detail(db, self.id, &device, account, &Draft::default()),
             Section::Live => {
                 let (summary, history) = inventory::live(db, self.id, &device, account)?;
@@ -439,6 +445,9 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
     }
     if account.allows(Permission::ActivityRead) {
         write!(output, r#"<a class="button button--quiet" href="/activity?appareil={id}">Activité</a>"#)?;
+    }
+    if account.allows(Permission::PresetsEdit) && model::reusable(&inventory::planned(db, id)?) {
+        write!(output, r#"<a class="button button--quiet" href="/admin/inventaire/{id}/install/model">Enregistrer comme modèle</a>"#)?;
     }
     let access = inventory::access(db, id)?;
     output.push_str(r##"<a class="button button--quiet" href="/admin/inventaire">Retour à l’inventaire</a></nav><nav class="device-sections" aria-label="Sur cette fiche"><a href="#suivi">Suivi</a>"##);
@@ -1107,6 +1116,10 @@ fn plan_installation(
     }
     if let Err(refusal) = selection.overrides.set_password(&mut snapshot)? {
         return Ok(Err(refusal));
+    }
+    let blank = |key: &str| snapshot[key].as_str().unwrap_or_default().trim().is_empty();
+    if blank("admin_user_pwhash") && blank("admin_user_pubkeys") {
+        return Ok(Err(Refusal::invalid("admin_user_password", "Ce modèle n’a ni mot de passe ni clé SSH : saisissez le mot de passe du compte.")));
     }
     if !valid_install_account(&snapshot) {
         return Ok(Err(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre.")));

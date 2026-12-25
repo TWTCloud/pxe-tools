@@ -83,14 +83,6 @@ pub(super) fn preset(
             ));
         }
     }
-    if payload["root_login_mode"] == "disabled"
-        && !php_truthy(&payload["admin_user_pwhash"])
-        && !php_truthy(&payload["admin_user_pubkeys"])
-    {
-        return Err(fail(
-            "Compte root désactivé : accès administrateur par mot de passe ou clé SSH requis",
-        ));
-    }
     let inventory = if let Some(id) = payload["based_on_machine_id"].as_i64() {
         let raw: Option<Option<String>> = db
             .query_row(
