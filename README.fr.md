@@ -23,7 +23,6 @@ seulement. Aucun essai sur une machine physique n’est encore consigné.
 | Windows Server | 2022 et 2025, x86-64 | Non essayé |
 | AlmaLinux, Rocky Linux | 8, 9, 10 | Non essayé |
 | CentOS Stream | 9, 10 | Non essayé |
-| Fedora Server | 43 et suivantes | Non essayé |
 | Proxmox VE | 9.2 et suivantes | Non essayé |
 
 « Non essayé » signifie que la fonction est dans la console, mais qu’aucune

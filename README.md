@@ -23,7 +23,6 @@ machine is recorded yet.
 | Windows Server | 2022 and 2025, x86-64 | Not tested |
 | AlmaLinux, Rocky Linux | 8, 9, 10 | Not tested |
 | CentOS Stream | 9, 10 | Not tested |
-| Fedora Server | 43 and later | Not tested |
 | Proxmox VE | 9.2 and later | Not tested |
 
 “Not tested” means that the feature is in the console, but that no complete
