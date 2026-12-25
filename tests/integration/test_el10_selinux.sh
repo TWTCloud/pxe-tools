@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LGPL-3.0-only
-# Install the package on a throwaway Enterprise Linux 10 machine with its own
-# kernel, serve DHCP, TFTP and HTTP on an isolated veth, and accept no SELinux
+# Install the package on a throwaway Enterprise Linux 10 or Fedora machine with
+# its own kernel, serve DHCP, TFTP and HTTP on an isolated veth, and accept no SELinux
 # denial. A container cannot prove this. Never run it on a machine in use.
 # Usage (root): test_el10_selinux.sh PACKAGE.rpm DHCP_CLIENT.py [NEWER.rpm]
 set -Eeuo pipefail
@@ -104,4 +104,4 @@ if [[ -n "$found" ]]; then
     printf 'Refus SELinux :\n%s\n' "$found" >&2
     exit 1
 fi
-echo 'EL10, SELinux enforcing : installation, pare-feu, DHCP, TFTP et HTTP sans refus.'
+echo "$(. /etc/os-release; echo "$PRETTY_NAME"), SELinux enforcing : installation, pare-feu, DHCP, TFTP et HTTP sans refus."
