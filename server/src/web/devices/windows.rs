@@ -611,6 +611,9 @@ pub(in crate::web) fn assign(
                 None | Some("interactive") if !has_account_fields => None,
                 Some("unattended") => {
                     let computer = computer.as_deref().unwrap_or_default();
+                    if crate::ansible_hosts::names_other_hosts(&tx, computer)? {
+                        return Ok(Err(Refusal::invalid("computer_name", crate::ansible_hosts::RULE)));
+                    }
                     let locale = locale.as_deref().unwrap_or_default();
                     let password = password.as_deref().unwrap_or_default();
                     let (settings, message) = if editions.server(&edition) {

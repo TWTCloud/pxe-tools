@@ -81,6 +81,9 @@ class WindowsProvision(unittest.TestCase):
         executable = self.home / 'ansible-playbook'
         executable.write_text(FAKE_PLAYBOOK)
         executable.chmod(0o700)
+        lister = self.home / 'ansible-inventory'
+        lister.write_text("#!/usr/bin/env python3\nprint('{}')\n")
+        lister.chmod(0o700)
         (self.home / 'playbooks').mkdir()
         (self.home / 'playbooks/baseline.yml').write_text('- hosts: PXE-SRV-01\n')
         (self.home / 'vault').write_text('fixture-only\n')
@@ -105,7 +108,7 @@ class WindowsProvision(unittest.TestCase):
                 resolve_ansible_runtime=lambda: runtime, ensure_ansible_repository_current=lambda _log: True,
                 ansible_vault_password_fd=vault, _repository_playbook=lambda role: f'playbooks/{role}.yml',
                 ansible_target_user=lambda: 'ansible', is_ansible_enabled=lambda: True,
-                db_connect=lambda: sqlite3.connect(database), db_setting=lambda _key, default='': '192.0.2.1',
+                db_connect=lambda: sqlite3.connect(database), db_setting=lambda _key, default='': '192.0.2.1', db_set_setting=lambda *_: None,
                 wait_for_os_first_boot=lambda *_, **__: self.fail('Windows has already confirmed SSH'),
                 render_postboot_for_action=lambda *args: self.seen['postboot'].append(args),
                 target_receipt=receipt, target_receipt_env=lambda env, *_: env, target_untouched=lambda *_: None,

@@ -32,6 +32,12 @@ with open({record!r}, "w") as record:
     json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "playbook": open(sys.argv[1]).read(),
                "environment": {{k: v for k, v in os.environ.items() if k.startswith("ANSIBLE_")}}}}, record)
 '''
+# Stands for ansible-inventory: the machine sits in one group of its own.
+LISTER = '''#!{python}
+import json
+print(json.dumps({{"_meta": {{"hostvars": {{}}}}, "all": {{"children": ["ungrouped", "servers"]}},
+                  "servers": {{"hosts": ["target"]}}}}))
+'''
 
 
 class Redeploy(unittest.TestCase):
@@ -50,6 +56,10 @@ class Redeploy(unittest.TestCase):
         self.executable = self.home / 'ansible-playbook'
         self.executable.write_text(RECORDER.format(python=sys.executable, record=str(self.record)))
         self.executable.chmod(0o700)
+        lister = self.home / 'ansible-inventory'
+        lister.write_text(LISTER.format(python=sys.executable))
+        lister.chmod(0o700)
+        self.hostname = 'target'
         (self.home / 'vault').write_text('fixture-only\n')
         (self.home / 'inventory').write_text('target\n')
         self.pull = lambda: None
@@ -59,7 +69,7 @@ class Redeploy(unittest.TestCase):
         self.db.row_factory = sqlite3.Row
         self.addCleanup(self.db.close)
         self.db.executescript('''
-            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
             CREATE TABLE machines (id INTEGER PRIMARY KEY, hostname TEXT, install_config_json TEXT);
             CREATE TABLE actions (id INTEGER PRIMARY KEY, machine_id INTEGER, type TEXT, status TEXT);
             CREATE TABLE installations (id INTEGER PRIMARY KEY, machine_id INTEGER, action_id INTEGER,
@@ -83,10 +93,10 @@ class Redeploy(unittest.TestCase):
         self.commit()
 
     def setting(self, key, value):
-        self.db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, value))
+        self.db.execute('INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)', (key, value))
 
     def configure(self, config):
-        self.db.execute('INSERT OR REPLACE INTO machines VALUES (5, ?, ?)', ('target', json.dumps(config)))
+        self.db.execute('INSERT OR REPLACE INTO machines VALUES (5, ?, ?)', (self.hostname, json.dumps(config)))
 
     def approve_variables(self, variables=VARIABLES, role='web'):
         """What the console stores when an administrator approves the extra variables of a role."""
@@ -157,7 +167,7 @@ class Redeploy(unittest.TestCase):
 
     def install(self, config: dict, first_boot=None) -> tuple[dict, str]:
         """run_playbook on that installation; `first_boot` stands for the wait for the installed system."""
-        job = {'install_id': 3, 'machine_id': 5, 'action_id': 7, 'hostname': 'target', 'ansible_role': 'web',
+        job = {'install_id': 3, 'machine_id': 5, 'action_id': 7, 'hostname': self.hostname, 'ansible_role': 'web',
                'ansible_extra_vars': config['ansible_extra_vars'], 'install_config_json': json.dumps(config)}
         if first_boot is not None:
             job.update(action_token='fixture-token', mac='02:00:00:00:00:05')
@@ -360,6 +370,76 @@ class Redeploy(unittest.TestCase):
         self.executable = Path(shutil.which('ansible-playbook'))
         done = self.redeploy()
         self.assertEqual(done['status'], 'success', done.get('log'))
+
+    def assert_never_launched(self, done: dict):
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn(f'« {self.hostname} »', done['message'])
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+
+    def test_a_name_ansible_reads_as_something_else_is_never_launched(self):
+        # Devices recorded before the console refused these names keep them.
+        for name in ('all', 'ungrouped', 'localhost', '127.0.0.1', 'web*', 'a,b', 'a:b', 'web 01', '~web', '!x', '@x'):
+            with self.subTest(name):
+                self.hostname = name
+                self.configure({'ansible_role': 'web'})
+                self.assert_never_launched(self.redeploy())
+                self.assertFalse(self.vault_opened, 'a refusal known in advance must not consume the Vault password')
+
+    def test_an_installation_of_a_reserved_name_is_never_launched(self):
+        self.hostname = 'all'
+        updated, log = self.install(self.pending_installation(None), first_boot=lambda *_, **__: self.fail('waited'))
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertIn('« all »', log)
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+        self.assertFalse(self.vault_opened)
+
+    def test_an_ordinary_name_of_any_case_still_runs(self):
+        for name in ('target', 'SRV-01', 'pve_01.example.test', 'All'):
+            with self.subTest(name):
+                self.hostname = name
+                self.configure({'ansible_role': 'web'})
+                self.assertEqual(self.redeploy()['status'], 'success')
+
+    def test_an_inventory_that_cannot_be_listed_stops_the_launch(self):
+        (self.home / 'ansible-inventory').write_text(f'#!{sys.executable}\nraise SystemExit("broken inventory")\n')
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn('Inventaire Ansible illisible', done['message'])
+        self.assertIn('broken inventory', done['log'])
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+
+    def grouped_fleet(self) -> Path:
+        """A real inventory where `web-servers` holds two machines; each one acted on leaves a file."""
+        touched = self.home / 'touched'
+        touched.mkdir()
+        (self.repo / 'playbooks/web.yml').write_text(
+            '- hosts: all\n  gather_facts: false\n  tasks:\n'
+            f'    - ansible.builtin.command: /usr/bin/touch {touched}/{{{{ inventory_hostname }}}}\n')
+        self.commit()
+        local = f'ansible_connection=local ansible_python_interpreter={sys.executable}'
+        (self.home / 'inventory').write_text(f'[web-servers]\ntarget {local}\nneighbour {local}\n')
+        self.executable = Path(shutil.which('ansible-playbook'))
+        self.hostname = 'web-servers'
+        self.configure({'ansible_role': 'web'})
+        return touched
+
+    def test_real_ansible_redeploys_no_machine_of_the_group_named_like_the_device(self):
+        touched = self.grouped_fleet()
+        done = self.redeploy()
+        self.assertEqual(sorted(os.listdir(touched)), [], done.get('log'))
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn('« web-servers »', done['message'])
+        published = self.db.execute("SELECT value FROM settings WHERE key='ansible_inventory_groups'").fetchone()
+        self.assertIn('web-servers', json.loads(published[0]))
+
+    def test_real_ansible_installs_no_machine_of_the_group_named_like_the_device(self):
+        touched = self.grouped_fleet()
+        updated, log = self.install(self.pending_installation(None, variables=None),
+                                    first_boot=lambda *_, **__: True)
+        self.assertEqual(sorted(os.listdir(touched)), [], log)
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertIn('« web-servers »', log)
+        self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
 
 
 if __name__ == '__main__':

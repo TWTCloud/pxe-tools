@@ -2065,6 +2065,10 @@ def run_ansible_redeploy_job(job: dict) -> None:
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         _log_machine_event(machine_id, None, "warning", f"Redéploiement Ansible refusé : {message}")
 
+    if names_other_hosts(hostname):
+        _refuse(TARGET_REFUSED.format(hostname))
+        return
+
     approved = None
     try:
         with db_connect() as db:
@@ -2124,6 +2128,8 @@ def run_ansible_redeploy_job(job: dict) -> None:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
                 execution_env = approved_environment(execution_env, execution_dir)
+            require_single_target(hostname, ansible_executable, execution_dir, execution_env,
+                                  ansible_options, vault_fd)
             _log(f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
             returncode = run_subprocess_streaming(
                 cmd, cwd=execution_dir,
@@ -2138,6 +2144,9 @@ def run_ansible_redeploy_job(job: dict) -> None:
             untouched = target_untouched(hostname, receipt) if returncode == 0 else None
     except VaultLocked:
         update_init_job(job_id, status="pending", updated_at=now())
+        return
+    except TargetRefused as e:
+        _refuse(str(e))
         return
     except Exception as e:
         _log(f"[worker] Exception lancement ansible-playbook : {e}\n")
@@ -2438,6 +2447,48 @@ def playbook_command(executable: str, playbook: str, hostname: str, target_user:
     if not extra:
         return cmd, list(cmd)
     return cmd + ["-e", extra], cmd + ["-e", "[valeurs masquées]"]
+
+
+# `--limit` takes a pattern, not a name: these select other machines, or this server.
+# server/src/ansible_hosts.rs holds the same rule for what the console accepts.
+_ANSIBLE_NAMES = frozenset({"all", "ungrouped", "localhost", "127.0.0.1"})
+_LITERAL_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+TARGET_REFUSED = ("Ansible lirait le nom « {} » comme un groupe, un motif ou le serveur lui-même : le playbook "
+                  "n’est pas lancé. Reprogrammez l’installation sous un autre nom, ou renommez le groupe "
+                  "de l’inventaire.")
+
+
+class TargetRefused(RuntimeError):
+    """`--limit` would not select the one machine that bears this name."""
+
+
+def names_other_hosts(hostname: str) -> bool:
+    return hostname in _ANSIBLE_NAMES or not _LITERAL_NAME.fullmatch(hostname)
+
+
+def require_single_target(hostname: str, executable: str, cwd: str, env: dict, options: dict,
+                          vault_fd: int) -> None:
+    """Refuse a name that the inventory of this run gives to a group, before anything runs.
+
+    Ansible prefers the group: `--limit` would select its members."""
+    try:
+        listing = subprocess.run(
+            [os.path.join(os.path.dirname(executable), "ansible-inventory"), "--list"],
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            check=True, timeout=300, pass_fds=(vault_fd,), **options,
+        )
+        document = json.loads(listing.stdout)
+        document.pop("_meta", None)
+        # An empty group has no entry of its own: its parent still names it.
+        groups = set(document).union(*(group.get("children", []) for group in document.values()))
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+        detail = (getattr(error, "stderr", None) or "").strip()[-2000:]
+        raise TargetRefused("Inventaire Ansible illisible : le nom de la cible ne peut pas être vérifié, "
+                            f"le playbook n’est pas lancé.{chr(10) + detail if detail else ''}") from error
+    # The console cannot read the inventory: it refuses these names from what was last seen here.
+    db_set_setting("ansible_inventory_groups", json.dumps(sorted(groups)))
+    if hostname in groups:
+        raise TargetRefused(TARGET_REFUSED.format(hostname))
 
 
 def ensure_ansible_repository_current(log_callback) -> bool:
@@ -3416,6 +3467,12 @@ def run_playbook(job: dict) -> None:
         append_install_log(install_id, "[worker] Hostname manquant, abort.\n")
         return
 
+    if names_other_hosts(hostname):
+        update_install(install_id, ansible_status="failed")
+        update_machine_status(job["machine_id"], "failed")
+        append_install_log(install_id, f"[worker] {TARGET_REFUSED.format(hostname)}\n")
+        return
+
     from ansible_approved_sources import (UnapprovedVariables, approved_environment, approved_workspace,
                                           executed_variables, explicit_inventory, materialize)
     try:
@@ -3579,6 +3636,8 @@ def run_playbook(job: dict) -> None:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
                 execution_env = approved_environment(execution_env, execution_dir)
+            require_single_target(hostname, ansible_executable, execution_dir, execution_env,
+                                  ansible_options, vault_fd)
             append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
             cmd[1] = selected_playbook
             proc = subprocess.Popen(

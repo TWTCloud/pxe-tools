@@ -160,6 +160,9 @@ pub(super) fn save(
         if value.len() > limit || !valid(key, value) {
             return Err(format!("Vérifiez le champ « {label} ».").into());
         }
+        if key == "hostname_pattern" && crate::ansible_hosts::taken(db, value)? {
+            return Err(crate::ansible_hosts::RULE.into());
+        }
         updates.insert(key, value);
     }
     let value = |key| updates.get(key).copied().unwrap_or(&before[key]);

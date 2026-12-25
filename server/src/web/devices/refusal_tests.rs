@@ -132,3 +132,31 @@ fn a_diagnostic_without_any_test_or_with_a_changed_disk_is_explained() {
     assert!(page.contains("Un disque sélectionné a changé"));
     assert!(page.contains(r#"action="/admin/inventaire/7/disktest""#));
 }
+
+#[test]
+fn a_name_ansible_reads_as_other_hosts_is_neither_scheduled_nor_registered() {
+    for name in ["all", "Localhost"] {
+        let (status, page) = install(&[("hostname", name)]);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+        assert!(field(&page, "hostname").contains(r#"aria-invalid="true""#), "{name}");
+        assert!(page.contains(crate::ansible_hosts::RULE), "{name}");
+    }
+
+    let file = DatabaseFile::new(
+        r#"INSERT INTO settings(key,value) VALUES('ansible_inventory_groups','["serveurs-web"]');"#,
+    );
+    // Le formulaire d’ajout, que l’API publique emprunte aussi, n’a pas d’autre contrôle du nom.
+    for name in ["all", "web*", "a,b", "serveurs-web"] {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .append_pair("mac", "02:00:00:00:00:01")
+            .append_pair("hostname", name)
+            .finish();
+        let reply = register(&file.0, Some(body.as_bytes())).unwrap();
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+    }
+    let devices: i64 = file
+        .open()
+        .query_row("SELECT COUNT(*) FROM machines", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(devices, 0);
+}
