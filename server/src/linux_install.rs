@@ -223,13 +223,20 @@ impl Plan {
         }
         // Sans numéro de série, la règle est celle de l’installation Debian, par le même script :
         // en mode strict, le disque doit aussi porter le chemin prévu.
-        let script = STANDARD.encode(preseed::DISK_GUARD.replace("__BOOTMODE__", ""));
+        // L’installateur Anaconda n’a pas `base64` : le script est écrit tel quel, sans ses
+        // commentaires accentués, et relit en clair la valeur, déjà limitée à des caractères sûrs.
+        let script = preseed::DISK_GUARD.replace("__BOOTMODE__", "");
+        let script: Vec<_> = script
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect();
         let mut check = format!(
-            "guard=$(printf '%s' '{script}' | base64 -d)\n\
-             sh -c \"$guard\" pxe-disk-guard strict '' default '' '{}:{}={}'\n",
+            "(\nset +eu\nbase64() {{ cat; }}\n\
+             set -- strict '' default '' '{}:{}={}'\n{}\n)\n",
             self.disk,
             self.identity,
-            STANDARD.encode(&self.serial)
+            self.serial,
+            script.join("\n")
         );
         if self.identity == SOLE_DISK {
             // sysfs ne donne pas le numéro des disques SATA et SCSI ; udev, présent ici, le donne.
@@ -647,8 +654,8 @@ mod disks_without_serial {
         for source in [rhel(), Source::Ubuntu("24.04".into())] {
             for (identity, value) in [(SOLE_DISK, single.as_str()), ("wwid", WWID)] {
                 let answer = configuration(&plan(source.clone(), identity, value)).unwrap();
-                assert!(answer.contains("pxe-disk-guard strict"), "{identity}");
-                assert!(answer.contains(&format!("/dev/sda:{identity}=")), "{identity}");
+                assert!(answer.contains(&format!("set -- strict '' default '' '/dev/sda:{identity}={value}'")), "{identity}");
+                assert!(answer.is_ascii(), "{identity}");
             }
         }
         for (identity, value) in [
