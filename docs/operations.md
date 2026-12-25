@@ -159,6 +159,11 @@ Une ISO conservée sur un volume par une version antérieure n’a pas d’empre
 elle n’est plus servie. Ubuntu s’affiche alors « Fichiers manquants » et Proxmox
 VE « Échec », jusqu’à ce que vous les sélectionniez de nouveau.
 
+Un volume qui ne répond pas pendant 15 secondes n’est plus attendu : ses ISO ne
+sont plus servies ni proposées dans les menus, et le reste du serveur continue de
+répondre. Elles reviennent dès que le volume répond. Une suppression d’image
+Ubuntu lancée pendant la panne échoue et se relance depuis **Tâches**.
+
 Pendant la configuration initiale, vous pouvez activer le module Ansible et
 choisir un dépôt Git pour les modèles. Les deux réglages peuvent être utilisés
 séparément. La console ouvre dès validation. Pour un réseau PXE, la préparation
