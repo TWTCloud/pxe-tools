@@ -206,9 +206,9 @@ Chaque lot fait l'objet d'une PR en brouillon. Rien n'est publié sans accord.
 Aucun comportement ne doit changer sur Debian, Ubuntu ou dans l'image Docker.
 
 - [x] `host-base.sh` reconnaît `rpm:el10` (`almalinux` et `rocky` 10).
-- [ ] `bootstrap-build-grub.sh` : modules GRUB, shim et SBAT de l'archive Debian
+- [x] `bootstrap-build-grub.sh` : modules GRUB, shim et SBAT de l'archive Debian
   sur un hôte RPM ; `grub2-mkimage` à défaut de `grub-mkimage`.
-- [ ] `bootstrap-install-pxe-bins.sh` : `/tftpboot` et `/usr/share/ipxe` sur EL10.
+- [x] `bootstrap-install-pxe-bins.sh` : `/tftpboot` et `/usr/share/ipxe` sur EL10.
 - [x] `prepare-debian-shim.py` : version amont de `grub2-tools` sur un hôte RPM.
 - [ ] `pxe-tools.py` : `ss` sous `/usr/sbin`.
 - [x] `windows-netboot.py` : lecture du bloc XML sans `wimlib`.
@@ -217,6 +217,19 @@ Aucun comportement ne doit changer sur Debian, Ubuntu ou dans l'image Docker.
 
 Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 (option désactivée par défaut). Le RPM devra aussi dépendre de `diffutils`.
+
+### Lot 2
+
+- [ ] `packaging/rpm/build-package.py` : les fichiers du paquet Debian, sans les
+  pièces APT, avec le compte `www-data` (`sysusers.d`) et le service `firewalld`.
+- [ ] Scriptlets : initialisation d'une instance neuve, instantané avant mise à
+  niveau, données conservées à la suppression.
+- [ ] `pxe-tools setup` affiche les commandes `firewalld` sans rien ouvrir.
+- [ ] Console : `sudo dnf upgrade pxe-tools`, messages sans « dans Debian », `ip`
+  sous `/usr/sbin`.
+- [ ] Entrée iPXE du menu BIOS masquée (pas d'`ipxe.lkrn`).
+- [ ] CI : construction dans AlmaLinux 10, installation, mise à niveau et
+  suppression sous systemd, x86_64 et arm64.
 
 ## Essais
 
@@ -234,5 +247,6 @@ RPM ARM64 reste un essai réel à faire.
 
 ## Reprise
 
-Lot 1 codé. Les cases cochées sont prouvées par les tests unitaires ; les autres
-attendent la CI EL10 (`.github/workflows/el10-ci.yml`). Prochaine étape : lot 2.
+Lot 1 codé ; la chaîne de chargeurs a été construite sous AlmaLinux 10 en ARM64
+natif, x86_64 attend la CI (`.github/workflows/el10-ci.yml`). Lot 2 codé, à
+vérifier. Ensuite : lot 3 (SELinux et démarrages réels).
