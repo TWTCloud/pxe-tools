@@ -13,7 +13,7 @@ const INSTALLER_CHOICE: &str = "choix de l’installateur";
 const PLAN_LIMIT: usize = 24 * 1024;
 
 #[derive(Clone, Copy)]
-enum Control {
+pub(in crate::web) enum Control {
     // The text is an example, for the settings without a default value.
     Text(&'static str),
     List(&'static str),
@@ -24,7 +24,7 @@ enum Control {
 
 use Control::*;
 
-const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
+pub(in crate::web) const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
     (
         "localization",
         "Langue et clavier",
@@ -193,7 +193,7 @@ fn help(key: &str, default: &str, example: &str) -> String {
         "supported_locales" => "aucune",
         "mirror_country" => "manual, pour utiliser l’hôte indiqué",
         "proxy" => "aucun proxy",
-        "bootdev" => "default, le disque choisi par l’installateur",
+        "bootdev" => "default, le disque choisi par l’installateur ou tous ceux d’une grappe RAID",
         _ if default.is_empty() => INSTALLER_CHOICE,
         _ => default,
     };
@@ -311,7 +311,7 @@ fn reenter_field(name: &str) -> bool {
     )
 }
 
-fn config_key(key: &str) -> &str {
+pub(in crate::web) fn config_key(key: &str) -> &str {
     if key == "mirror_country" {
         "country"
     } else {
@@ -350,6 +350,63 @@ fn remote_keys(input: &str) -> Option<Value> {
         keys.push(serde_json::json!({"url":url, "label":label.trim()}));
     }
     Some(Value::Array(keys))
+}
+
+// Bounds shared by the model form and by the settings of one installation.
+pub(in crate::web) fn within_limits(control: Control, value: &str) -> bool {
+    let wide = matches!(control, RemoteKeys);
+    value.len() <= if wide { 8192 } else { 1024 }
+        && !value
+            .chars()
+            .any(|ch| ch.is_control() && !(wide && matches!(ch, '\r' | '\n')))
+}
+
+// What the advanced configuration records for a setting that is not empty.
+pub(in crate::web) fn parsed_setting(
+    control: Control,
+    key: &str,
+    value: &str,
+) -> Result<Value, &'static str> {
+    const UNREADABLE: &str = "Vérifiez les champs du formulaire.";
+    Ok(match control {
+        RemoteKeys => remote_keys(value)
+            .ok_or("Renseignez des URL HTTPS de clés publiques valides, une par ligne.")?,
+        List(_) => {
+            let entries: Vec<_> = value
+                .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if entries.is_empty()
+                || entries.iter().any(|entry| {
+                    !entry
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                        || !entry.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || b".+-_@".contains(&byte)
+                        })
+                })
+            {
+                return Err(UNREADABLE);
+            }
+            serde_json::json!(entries)
+        }
+        Switch => Value::Bool(value.parse().map_err(|_| UNREADABLE)?),
+        Choice(options) if !options.iter().any(|(choice, _)| *choice == value) => {
+            return Err(UNREADABLE)
+        }
+        _ => {
+            if key == "directory"
+                && (!value.starts_with('/')
+                    || !value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)))
+            {
+                return Err(UNREADABLE);
+            }
+            Value::String(value.to_owned())
+        }
+    })
 }
 
 fn render(
@@ -507,7 +564,8 @@ fn render(
     option(&mut html, mode, "custom", "Recette personnalisée")?;
     html.push_str("</select></div><template>");
     let suggestions = if can_use_inventory && !correcting {
-        serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"]})
+        serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"],
+            "boot_mode": inventory["inventory"]["boot_mode"]})
     } else {
         serde_json::json!({})
     };
@@ -622,12 +680,7 @@ pub(super) fn serve(
                 continue;
             };
             let key = config_key(name);
-            let wide = matches!(control, RemoteKeys);
-            if value.len() > if wide { 8192 } else { 1024 }
-                || value
-                    .chars()
-                    .any(|ch| ch.is_control() && !(wide && matches!(ch, '\r' | '\n')))
-            {
+            if !within_limits(control, value) {
                 return reject("Vérifiez les champs du formulaire.");
             }
             if display(
@@ -646,53 +699,10 @@ pub(super) fn serve(
                 }
                 continue;
             }
-            let value =
-                match control {
-                    RemoteKeys => match remote_keys(value) {
-                        Some(keys) => keys,
-                        None => return reject(
-                            "Renseignez des URL HTTPS de clés publiques valides, une par ligne.",
-                        ),
-                    },
-                    List(_) => {
-                        let entries: Vec<_> = value
-                            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-                            .filter(|part| !part.is_empty())
-                            .collect();
-                        if entries.is_empty()
-                            || entries.iter().any(|entry| {
-                                !entry
-                                    .as_bytes()
-                                    .first()
-                                    .is_some_and(u8::is_ascii_alphanumeric)
-                                    || !entry.bytes().all(|byte| {
-                                        byte.is_ascii_alphanumeric() || b".+-_@".contains(&byte)
-                                    })
-                            })
-                        {
-                            return reject("Vérifiez les champs du formulaire.");
-                        }
-                        serde_json::json!(entries)
-                    }
-                    Switch => match value.parse::<bool>() {
-                        Ok(value) => Value::Bool(value),
-                        _ => return reject("Vérifiez les champs du formulaire."),
-                    },
-                    Choice(options) if !options.iter().any(|(key, _)| *key == value) => {
-                        return reject("Vérifiez les champs du formulaire.")
-                    }
-                    _ => {
-                        if key == "directory"
-                            && (!value.starts_with('/')
-                                || !value.bytes().all(|byte| {
-                                    byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)
-                                }))
-                        {
-                            return reject("Vérifiez les champs du formulaire.");
-                        }
-                        Value::String(value.to_owned())
-                    }
-                };
+            let value = match parsed_setting(control, key, value) {
+                Ok(value) => value,
+                Err(message) => return reject(message),
+            };
             let section = config
                 .entry(group)
                 .or_insert_with(|| Value::Object(Map::new()));

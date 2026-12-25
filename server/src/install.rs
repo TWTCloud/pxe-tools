@@ -392,7 +392,8 @@ pub(crate) fn remember_previous(
     plan[PREVIOUS] = db.query_row(
         "SELECT status,hostname,preset_id,local_boot_source,
                 CASE WHEN json_valid(install_config_json)
-                     THEN json_remove(install_config_json,'$.'||?2) ELSE install_config_json END
+                     THEN json_remove(install_config_json,'$.'||?2) ELSE install_config_json END,
+                domain
          FROM machines WHERE id=?1",
         params![machine, PREVIOUS],
         |row| {
@@ -402,6 +403,7 @@ pub(crate) fn remember_previous(
                 "preset_id": row.get::<_, Option<i64>>(2)?,
                 "local_boot_source": row.get::<_, String>(3)?,
                 "config": row.get::<_, Option<String>>(4)?,
+                "domain": row.get::<_, Option<String>>(5)?,
             }))
         },
     )?;
@@ -467,6 +469,13 @@ pub(crate) fn cancel_scheduled(db: &Connection, id: i64) -> rusqlite::Result<boo
                 previous["config"].as_str()
             ],
         )?;
+        // A plan recorded before the domain was kept here leaves the device's one.
+        if let Some(domain) = previous.get("domain") {
+            db.execute(
+                "UPDATE machines SET domain=?2 WHERE id=?1",
+                params![machine, domain.as_str()],
+            )?;
+        }
     }
     let restored = match previous["status"].as_str() {
         _ if wiped => "wiped",
