@@ -235,6 +235,22 @@ download_with_progress() {
     fi
 }
 
+# Le shim Debian ne connaît pas les clés de ces distributions : sans la clé de
+# l'instance, Secure Boot refuserait leur noyau.
+sign_rpm_kernel() {
+    local kernel="$1" mok="${MOK_DIR:-/etc/pxe-tools/mok}"
+    if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
+        python3 "$(dirname "${BASH_SOURCE[0]}")/validate-native-runtime.py" mok "$mok" || return 1
+    fi
+    # EL8 publie son noyau arm64 en gzip, que sbsign ne sait pas signer.
+    if gzip -t < "$kernel" 2>/dev/null; then
+        gzip -dc < "$kernel" > "$kernel.raw" && mv "$kernel.raw" "$kernel" || return 1
+    fi
+    sbsign --key "$mok/MOK.key" --cert "$mok/MOK.pem" --output "$kernel.signed" "$kernel" \
+        && sbverify --cert "$mok/MOK.pem" "$kernel.signed" \
+        && mv "$kernel.signed" "$kernel"
+}
+
 # ============================================================================
 # Main
 # ============================================================================
@@ -301,13 +317,19 @@ elif [ -n "$rpm_repository" ]; then
         publish_error "Le noyau et l’initrd RPM ne correspondent pas à l’arbre d’installation HTTPS."
         exit 1
     fi
+    # Empreintes amont, relues par le catalogue pour repérer une nouvelle version mineure.
+    printf '%s\n%s  images/pxeboot/vmlinuz\n%s  images/pxeboot/initrd.img\n' "$rpm_repository" \
+        "$(_iv_sha256 "$stage_dir/linux")" "$(_iv_sha256 "$stage_dir/initrd.gz")" > "$stage_dir/.rpm-verified"
+    if ! sign_rpm_kernel "$stage_dir/linux"; then
+        publish_error "Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur."
+        exit 1
+    fi
 fi
 
 # The publisher copies from root-private staging through no-follow dirfds.
 python3 "$publisher" "$stage_dir/linux" "$dest_dir/linux"
 python3 "$publisher" "$stage_dir/initrd.gz" "$dest_dir/initrd.gz"
 if [ -n "$rpm_repository" ]; then
-    printf '%s\n' "$rpm_repository" > "$stage_dir/.rpm-verified"
     python3 "$publisher" "$stage_dir/.rpm-verified" "$dest_dir/.rpm-verified"
 fi
 if [ -n "$firmware_url" ]; then
