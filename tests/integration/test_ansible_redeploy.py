@@ -51,6 +51,20 @@ signal.signal(signal.SIGTERM, stop)
 os.write(1, b"FIRST TASK\\nUNFINISHED LINE")
 time.sleep(60)
 '''
+# Stands for a playbook whose task left for a session of its own, as ansible-core 2.19 workers do,
+# and ignores the polite stop that ends the playbook.
+ESCAPED = '''#!{python}
+import fcntl, os, signal, time
+record = open({record!r}, "w")
+fcntl.flock(record, fcntl.LOCK_EX)
+if os.fork() == 0:
+    os.setsid()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.write(1, b"ESCAPED TASK\\n")
+    time.sleep(60)
+    os._exit(0)
+time.sleep(60)
+'''
 # Stands for a playbook that ends well but leaves a detached process holding its output.
 DETACHED = '''#!{python}
 import subprocess
@@ -383,6 +397,23 @@ class Redeploy(unittest.TestCase):
         (machine, action, _level, message), = self.events
         self.assertEqual((machine, action), (5, 7))
         self.assertIn(worker.PLAYBOOK_TIMED_OUT, message)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'child subreaper and /proc are Linux')
+    def test_a_stuck_playbook_is_stopped_in_other_sessions_too(self):
+        self.executable.write_text(ESCAPED.format(python=sys.executable, record=str(self.record)))
+        stranger = subprocess.Popen(['sleep', '60'], start_new_session=True)
+        self.addCleanup(stranger.wait)
+        self.addCleanup(stranger.kill)
+        started = time.monotonic()
+        with patch.multiple(worker, PLAYBOOK_TIMEOUT_S=3, PLAYBOOK_STOP_GRACE_S=5):
+            updated, log = self.install(self.pending_installation(None), first_boot=lambda *_, **__: True)
+        with open(self.record) as record:
+            fcntl.flock(record, fcntl.LOCK_EX)  # Granted once the escaped task is gone too.
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertIsNone(stranger.poll())
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertIn('ESCAPED TASK\n', log)
+        self.assertIn(worker.PLAYBOOK_TIMED_OUT, log)
 
     def test_a_process_left_behind_does_not_hold_a_finished_playbook(self):
         self.executable.write_text(DETACHED.format(python=sys.executable))
