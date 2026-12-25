@@ -58,6 +58,11 @@ pub(crate) fn snapshot_for_preset(db: &Connection, id: i64) -> Result<Option<Val
         .transpose()
 }
 
+// Une installation sans modèle : réglages par défaut, compte et disques à préciser.
+pub(crate) fn snapshot_without_preset() -> Result<Value, ErrorBox> {
+    snapshot(&json!({"partition_mode": "custom", "root_login_mode": "disabled"}))
+}
+
 fn read_preset(row: &Row<'_>, fields: &[String], offset: usize) -> Result<Value, ErrorBox> {
     let mut preset = Map::new();
     for (index, name) in fields.iter().enumerate() {
