@@ -24,12 +24,15 @@ jobs:
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           cargo +1.96.0 build --locked --manifest-path server/Cargo.toml
-      # No route out: every address the bench needs is a loopback alias.
+      # No route out: every address the bench needs is a loopback alias. The bench also runs
+      # fixture tools it writes under /run, which a host may mount noexec, so it gets its own.
       - name: Exercise the Windows, Linux and Proxmox installer menus
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends p7zip-full genisoimage
-          sudo unshare --net /bin/bash -ec '
+          sudo unshare --net --mount /bin/bash -ec '
+            findmnt -no OPTIONS --target /run
+            mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs /run
             ip link set lo up
             for address in 192.0.2.1 192.0.2.10 192.0.2.11 198.51.100.10 93.184.216.34; do
               ip addr add "$address/32" dev lo

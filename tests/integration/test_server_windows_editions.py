@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Exercise the Windows and Linux installer menus in an isolated network namespace."""
+"""Exercise the Windows and Linux installer menus in an isolated network namespace.
+
+Run as root with an executable /run, as .github/workflows/installer-menus-ci.yml sets it up.
+"""
 import base64
 from ctypes import CDLL, c_char_p
 import gzip
