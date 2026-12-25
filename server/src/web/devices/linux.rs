@@ -562,6 +562,8 @@ mod tests {
           '{"boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50","inventory":{"boot_mode":"UEFI"},
             "disks":[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#;
 
+    const CERTIFICATE: &str = "certificat-du-serveur";
+
     struct Media(std::path::PathBuf);
 
     impl Media {
@@ -573,20 +575,18 @@ mod tests {
             let image = root.join("media/rhel9").join("a".repeat(64));
             std::fs::create_dir_all(&image).unwrap();
             std::fs::write(image.join(".pxe-media.json"), r#"{"arch":"amd64","version":"9.6"}"#).unwrap();
+            std::fs::write(root.join("MOK.der"), CERTIFICATE).unwrap();
             Self(root)
         }
 
-        fn rpm(self, distro: &str, version: &str, signed: bool) -> Self {
+        fn rpm(self, distro: &str, version: &str, signature: &str) -> Self {
             let folder = self.0.join("netboot").join(distro).join(version).join("amd64");
             std::fs::create_dir_all(&folder).unwrap();
-            for name in ["linux", "initrd.gz"] {
-                std::fs::write(folder.join(name), b"fixture").unwrap();
-            }
+            std::fs::write(folder.join("linux"), format!("noyau {signature}")).unwrap();
+            std::fs::write(folder.join("initrd.gz"), b"fixture").unwrap();
             let mut marker = catalog::rpm_repository(distro, version, "amd64").unwrap() + "\n";
-            if signed {
-                for name in ["vmlinuz", "initrd.img"] {
-                    marker += &format!("{}  images/pxeboot/{name}\n", "a".repeat(64));
-                }
+            for name in ["vmlinuz", "initrd.img"] {
+                marker += &format!("{}  images/pxeboot/{name}\n", "a".repeat(64));
             }
             std::fs::write(folder.join(".rpm-verified"), marker).unwrap();
             self
@@ -690,10 +690,10 @@ mod tests {
 
     #[test]
     fn an_image_that_the_device_cannot_start_is_refused_before_scheduling() {
-        let scheduled = |distro: &str, version: &str, signed: bool, hardware: &str| {
+        let scheduled = |distro: &str, version: &str, signature: &str, hardware: &str| {
             let image = format!("{distro}-{version}");
             install_from(
-                Media::new().rpm(distro, version, signed),
+                Media::new().rpm(distro, version, signature),
                 &RhelRepositories::default(),
                 &format!(
                     "INSERT INTO os_images(distro,version,version_full,arch,enabled,status)
@@ -703,18 +703,20 @@ mod tests {
                 &[("image", image.as_str())],
             )
         };
-        for (version, signed, hardware, refusal) in [
-            ("9", false, r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
-            ("9", true, r#"{"secure_boot":true}"#, None),
-            ("9", false, r#"{"secure_boot":false}"#, None),
-            ("10", true, r#"{"cpu_level":2}"#, Some("demande un processeur x86-64-v3")),
-            ("9", true, r#"{"cpu_level":2}"#, None),
-            ("10", true, r#"{"cpu_level":3}"#, None),
-            ("10", true, "{}", None),
+        for (version, signature, hardware, refusal) in [
+            ("9", "", r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
+            ("9", "ancien-certificat", r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
+            ("9", CERTIFICATE, r#"{"secure_boot":true}"#, None),
+            ("9", "", r#"{"secure_boot":false}"#, None),
+            ("9", "ancien-certificat", r#"{"secure_boot":false}"#, None),
+            ("10", CERTIFICATE, r#"{"cpu_level":2}"#, Some("demande un processeur x86-64-v3")),
+            ("9", CERTIFICATE, r#"{"cpu_level":2}"#, None),
+            ("10", CERTIFICATE, r#"{"cpu_level":3}"#, None),
+            ("10", CERTIFICATE, "{}", None),
         ] {
             for distro in ["almalinux", "rocky"] {
-                let (status, page) = scheduled(distro, version, signed, hardware);
-                let case = format!("{distro} {version}, signed={signed}, {hardware}");
+                let (status, page) = scheduled(distro, version, signature, hardware);
+                let case = format!("{distro} {version}, signature={signature:?}, {hardware}");
                 let Some(refusal) = refusal else {
                     assert_eq!(status, StatusCode::SEE_OTHER, "{case}: {page}");
                     continue;
@@ -725,12 +727,11 @@ mod tests {
             }
         }
         // Fedora still runs on every 64-bit processor.
-        assert_eq!(scheduled("fedora", "45", true, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
+        assert_eq!(scheduled("fedora", "45", CERTIFICATE, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
     }
 
     #[test]
     fn secure_boot_only_accepts_a_kernel_signed_by_this_server() {
-        const CERTIFICATE: &str = "certificat-du-serveur";
         const SECURE_BOOT: &str = r#"
             INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
               VALUES('ubuntu','noble','24.04.4','amd64','iso_extract',1,'downloaded');
@@ -751,7 +752,6 @@ mod tests {
         ] {
             for (signature, accepted) in [("", false), ("autre-certificat", false), (CERTIFICATE, true)] {
                 let media = Media::new();
-                std::fs::write(media.0.join("MOK.der"), CERTIFICATE).unwrap();
                 let kernel = media.0.join(kernel);
                 let folder = kernel.parent().unwrap();
                 std::fs::create_dir_all(folder).unwrap();

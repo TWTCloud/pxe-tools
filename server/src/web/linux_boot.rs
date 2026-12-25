@@ -239,12 +239,12 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
         };
         let tag = format!("{distro}/{version}/{arch}");
         let folder = netboot.join(&tag);
-        let Some(marker) = crate::catalog::rpm_marker(&folder)
-            .filter(|marker| marker.lines().next() == Some(repo.as_str()))
-            .filter(|_| ready(&netboot, &folder, &["linux", "initrd.gz", ".rpm-verified"]))
-        else {
+        if !crate::catalog::rpm_marker(&folder)
+            .is_some_and(|marker| marker.lines().next() == Some(repo.as_str()))
+            || !ready(&netboot, &folder, &["linux", "initrd.gz", ".rpm-verified"])
+        {
             continue;
-        };
+        }
         let label = crate::catalog::rpm_label(&distro).expect("known RPM distribution");
         let base = format!("/netboot/{tag}");
         entries.push(Entry {
@@ -255,7 +255,7 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
             kernel: format!("{base}/linux"),
             initrd: format!("{base}/initrd.gz"),
             arguments: format!("ip=dhcp inst.repo={repo}"),
-            unsigned: !crate::catalog::rpm_signed(&marker),
+            unsigned: !signed(root, &folder.join("linux")),
         });
     }
     Ok(entries)

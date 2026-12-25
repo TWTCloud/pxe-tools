@@ -29,8 +29,8 @@ source. L’appareil doit avoir enrôlé cette clé.
 
 Quand l’inventaire indique que Secure Boot est actif, la programmation refuse une
 image dont le noyau n’est pas signé par ce serveur, avant tout effacement. C’est le
-cas des images d’une ancienne version de PXE Tools et, sauf pour les distributions
-RPM, de celles préparées avant une régénération de la clé :
+cas des images d’une ancienne version de PXE Tools et de celles préparées avant une
+régénération de la clé :
 
 - Ubuntu et distributions RPM : relancez le téléchargement de l’image ;
 - Proxmox VE : le catalogue affiche « Échec ». Sélectionnez de nouveau l’image. PXE Tools
