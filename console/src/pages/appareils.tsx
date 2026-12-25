@@ -2,7 +2,7 @@ import { source } from "@donnees";
 import { Banner, Button, Collapsible, DropdownMenu, Empty, Input, InputGroup, LayerCard, LayerDialog, LinkButton, Loader, Pagination, Select, Table, Toolbar, Tooltip, cn } from "@cloudflare/kumo";
 import {
   ArrowClockwiseIcon, ArrowsDownUpIcon, CaretRightIcon, DesktopTowerIcon, DotsThreeIcon, DownloadSimpleIcon, EyeIcon, FunnelSimpleIcon, ListMagnifyingGlassIcon,
-  MagnifyingGlassIcon, PlusIcon,
+  MagnifyingGlassIcon, PlusIcon, PowerIcon, TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { AideDemarrage, TouchesMarques } from "../aide.tsx";
@@ -10,12 +10,13 @@ import { ErreurApi, ErreurCoupure, SessionTerminee } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { AppareilListe, DerniereOperation, EtatAppareil, ListeAppareils, Moi, Presence, RequeteListe, SystemeAppareil } from "../api/types.ts";
-import { BadgeEtat, BoutonDoc, Cadre, ETATS, EnTete, LogoFamille, Page, iconeAppareil, nomAppareil } from "../composants.tsx";
+import { BadgeEtat, BoutonDoc, Cadre, CaseEntete, CaseLigne, ETATS, EnTete, LogoFamille, Page, iconeAppareil, nomAppareil } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
 import { annoncer } from "../messages.ts";
 import { aller, lien, remplacer, useRoute } from "../route.ts";
 import { famille } from "../systemes.ts";
 import { depuis, quandExact } from "../temps.ts";
+import { FenetreAction, actionsRefusees, type DemandeAction, type NomAction } from "./actions.tsx";
 
 /* ------------------------------------------------------------- Lire un appareil */
 
@@ -120,17 +121,29 @@ export function requeteDe({ texte, filtre, tri, page, parPage }: Vue): RequeteLi
 export function Appareils() {
   const moi = useMoi();
   const { parametres } = useRoute();
-  const demande = parametres.get("etat");
-  const [vue, setVue] = useState<Vue>(() => ({ texte: "", filtre: demande && estFiltre(demande) ? demande : "tous", tri: "etat", page: 1, parPage: 25 }));
+  const etatDemande = parametres.get("etat");
+  const [vue, setVue] = useState<Vue>(() => ({ texte: "", filtre: etatDemande && estFiltre(etatDemande) ? etatDemande : "tous", tri: "etat", page: 1, parPage: 25 }));
   // La recherche part au serveur un court instant après la dernière frappe.
   const [cherche, setCherche] = useState("");
   const minuteur = useRef<number>(undefined);
   const [aide, setAide] = useState(false);
+  const [choisis, setChoisis] = useState<string[]>([]);
+  const [demande, setDemande] = useState<DemandeAction | null>(null);
   const { filtre, tri, page, parPage } = vue;
   const lire = useCallback(() => source.liste(requeteDe({ texte: cherche, filtre, tri, page, parPage })), [cherche, filtre, tri, page, parPage]);
-  const { donnees, erreur } = useLecture(lire, 5000);
+  // Pendant une sélection, la liste ne bouge pas sous la souris.
+  const { donnees, erreur } = useLecture(lire, choisis.length ? undefined : 5000);
+
+  const agir = (nom: NomAction, appareils: AppareilListe[]) => {
+    const [appareil] = appareils;
+    if (!appareil) return;
+    if (nom === "supprimer") setDemande({ nom, appareils, apres: () => setChoisis([]) });
+    else if (nom !== "tester" && nom !== "effacer") setDemande({ nom, appareil });
+  };
 
   const changer = (choix: Partial<Vue>) => {
+    // La sélection ne porte que sur les lignes affichées.
+    setChoisis([]);
     // Un autre filtre, un autre tri ou une autre recherche repartent de la première page.
     setVue((avant) => ({ ...avant, page: 1, ...choix }));
     const { texte } = choix;
@@ -150,14 +163,21 @@ export function Appareils() {
 
   return (
     <>
-      <VueAppareils moi={moi} donnees={donnees} erreur={erreur} vue={vue} changer={changer} aide={() => setAide(true)} actualiser={actualiser} />
+      <VueAppareils moi={moi} donnees={donnees} erreur={erreur} vue={vue} changer={changer} aide={() => setAide(true)} actualiser={actualiser} choisis={choisis} choisir={setChoisis} agir={agir} />
+      <FenetreAction demande={demande} fermer={() => setDemande(null)} />
       <AideDemarrage ouvert={aide} fermer={() => setAide(false)} />
       <FenetreAjout ouvert={parametres.get("ajouter") === "1" && peut(moi, "devices.write")} fermer={() => remplacer("/appareils")} />
     </>
   );
 }
 
-export function VueAppareils({ moi, donnees, erreur, vue, changer, aide, actualiser }: {
+interface Selection {
+  choisis?: string[];
+  choisir?: (ids: string[]) => void;
+  agir?: (nom: NomAction, appareils: AppareilListe[]) => void;
+}
+
+export function VueAppareils({ moi, donnees, erreur, vue, changer, aide, actualiser, choisis = [], choisir = () => {}, agir = () => {} }: Selection & {
   moi: Moi | undefined;
   donnees: ListeAppareils | undefined;
   erreur: Error | undefined;
@@ -191,14 +211,17 @@ export function VueAppareils({ moi, donnees, erreur, vue, changer, aide, actuali
       ) : donnees.counts.all === 0 ? (
         <AucunAppareil surAide={aide} ajouter={ajouter} />
       ) : (
-        <Liste moi={moi} donnees={donnees} vue={vue} changer={changer} actualiser={actualiser} />
+        <Liste moi={moi} donnees={donnees} vue={vue} changer={changer} actualiser={actualiser} choisis={choisis} choisir={choisir} agir={agir} />
       )}
     </Page>
   );
 }
 
-function Liste({ moi, donnees, vue, changer, actualiser }: { moi: Moi | undefined; donnees: ListeAppareils; vue: Vue; changer: (choix: Partial<Vue>) => void; actualiser: () => void }) {
+function Liste({ moi, donnees, vue, changer, actualiser, choisis, choisir, agir }: Required<Selection> & { moi: Moi | undefined; donnees: ListeAppareils; vue: Vue; changer: (choix: Partial<Vue>) => void; actualiser: () => void }) {
   const { devices, counts, total, page, per_page } = donnees;
+  const selectionnable = peut(moi, "devices.delete");
+  const selection = devices.filter((a) => choisis.includes(a.id));
+  const basculer = (id: string) => choisir(choisis.includes(id) ? choisis.filter((x) => x !== id) : [...choisis, id]);
   const debut = (page - 1) * per_page + 1;
   const filtrer = (f: Filtre) => changer({ filtre: vue.filtre === f ? "tous" : f });
   const s = (n: number) => (n > 1 ? "s" : "");
@@ -251,13 +274,25 @@ function Liste({ moi, donnees, vue, changer, actualiser }: { moi: Moi | undefine
 
       <LayerCard>
         <LayerCard.Secondary className="flex min-h-[56px] flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 font-normal max-sm:pt-4 max-sm:pb-5">
-          <span className="chiffres flex flex-wrap gap-x-1.5 text-sm text-kumo-subtle">
-            <span>{counts.all} appareil{s(counts.all)} :</span>
-            <Compteur actif={vue.filtre === "prets"} surClic={() => filtrer("prets")}>{counts.ready} prêt{s(counts.ready)} à installer</Compteur>·
-            <Compteur actif={vue.filtre === "traiter"} surClic={() => filtrer("traiter")}>{counts.attention} à traiter</Compteur>·
-            <Compteur actif={vue.filtre === "cours"} surClic={() => filtrer("cours")}>{counts.running} en cours</Compteur>·
-            <Compteur actif={vue.filtre === "installes"} surClic={() => filtrer("installes")}>{counts.installed} installé{s(counts.installed)}</Compteur>
-          </span>
+          {selection.length > 0 ? (
+            <>
+              <span className="flex items-center gap-2 text-sm text-kumo-default">
+                <Button variant="ghost" size="xs" shape="square" icon={XIcon} aria-label="Annuler la sélection" onClick={() => choisir([])} />
+                {selection.length} appareil{s(selection.length)} sélectionné{s(selection.length)}
+              </span>
+              <span className="flex gap-2">
+                <Button size="sm" variant="secondary-destructive" onClick={() => agir("supprimer", selection)}>Supprimer…</Button>
+              </span>
+            </>
+          ) : (
+            <span className="chiffres flex flex-wrap gap-x-1.5 text-sm text-kumo-subtle">
+              <span>{counts.all} appareil{s(counts.all)} :</span>
+              <Compteur actif={vue.filtre === "prets"} surClic={() => filtrer("prets")}>{counts.ready} prêt{s(counts.ready)} à installer</Compteur>·
+              <Compteur actif={vue.filtre === "traiter"} surClic={() => filtrer("traiter")}>{counts.attention} à traiter</Compteur>·
+              <Compteur actif={vue.filtre === "cours"} surClic={() => filtrer("cours")}>{counts.running} en cours</Compteur>·
+              <Compteur actif={vue.filtre === "installes"} surClic={() => filtrer("installes")}>{counts.installed} installé{s(counts.installed)}</Compteur>
+            </span>
+          )}
         </LayerCard.Secondary>
         <LayerCard.Primary className="@container overflow-hidden p-0">
           {devices.length === 0 ? (
@@ -271,6 +306,13 @@ function Liste({ moi, donnees, vue, changer, actualiser }: { moi: Moi | undefine
                 <Table className="tableau">
                   <Table.Header variant="compact">
                     <Table.Row>
+                      {selectionnable && (
+                        <CaseEntete
+                          checked={devices.every((a) => choisis.includes(a.id))}
+                          indeterminate={selection.length > 0 && selection.length < devices.length}
+                          onCheckedChange={(v) => choisir(v ? devices.map((a) => a.id) : [])}
+                        />
+                      )}
                       <Table.Head>Appareil</Table.Head>
                       <Table.Head>État</Table.Head>
                       <Table.Head>Système</Table.Head>
@@ -280,12 +322,12 @@ function Liste({ moi, donnees, vue, changer, actualiser }: { moi: Moi | undefine
                     </Table.Row>
                   </Table.Header>
                   <Table.Body>
-                    {devices.map((a) => <LigneTableau key={a.id} appareil={a} moi={moi} />)}
+                    {devices.map((a) => <LigneTableau key={a.id} appareil={a} moi={moi} agir={agir} choisi={selectionnable ? choisis.includes(a.id) : undefined} basculer={() => basculer(a.id)} />)}
                   </Table.Body>
                 </Table>
               </div>
               <ul className="m-0 list-none p-0 @min-[820px]:hidden">
-                {devices.map((a) => <LigneMobile key={a.id} appareil={a} moi={moi} />)}
+                {devices.map((a) => <LigneMobile key={a.id} appareil={a} moi={moi} agir={agir} />)}
               </ul>
             </>
           )}
@@ -350,12 +392,26 @@ function LigneOperation({ appareil: a, moi, className }: { appareil: AppareilLis
   );
 }
 
-function MenuLigne({ a, moi }: { a: AppareilListe; moi: Moi | undefined }) {
+function MenuLigne({ a, moi, agir }: { a: AppareilListe; moi: Moi | undefined; agir: Required<Selection>["agir"] }) {
+  const refus = actionsRefusees(a);
   return (
     <DropdownMenu>
       <DropdownMenu.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label={`Actions pour ${nomAppareil(a)}`}><DotsThreeIcon size={18} weight="bold" /></Button>} />
       <DropdownMenu.Content className="min-w-60">
         {entreesLigne(a, moi).map((e) => <DropdownMenu.LinkItem key={e.vers} href={lien(e.vers)} icon={e.icone}>{e.titre}</DropdownMenu.LinkItem>)}
+        {peut(moi, "devices.power") && !refus.alimentation && (
+          <>
+            <DropdownMenu.Separator />
+            {!refus.autres && <DropdownMenu.Item icon={ArrowClockwiseIcon} onClick={() => agir("inventaire", [a])}>Refaire l’inventaire…</DropdownMenu.Item>}
+            <DropdownMenu.Item icon={PowerIcon} onClick={() => agir("redemarrer", [a])}>Redémarrer…</DropdownMenu.Item>
+          </>
+        )}
+        {peut(moi, "devices.delete") && (
+          <>
+            <DropdownMenu.Separator />
+            <DropdownMenu.Item icon={TrashIcon} variant="danger" onClick={() => agir("supprimer", [a])}>Supprimer…</DropdownMenu.Item>
+          </>
+        )}
       </DropdownMenu.Content>
     </DropdownMenu>
   );
@@ -371,17 +427,19 @@ function BoutonLigne({ a, moi, nomme }: { a: AppareilListe; moi: Moi | undefined
   return suivi ? <LinkButton href={lien(`${vers}/${suivi.vers}`)} size="sm" variant="secondary" {...libelle("Suivre")}>Suivre</LinkButton> : null;
 }
 
-function LigneTableau({ appareil: a, moi }: { appareil: AppareilListe; moi: Moi | undefined }) {
+function LigneTableau({ appareil: a, moi, agir, choisi, basculer }: { appareil: AppareilListe; moi: Moi | undefined; agir: Required<Selection>["agir"]; choisi: boolean | undefined; basculer: () => void }) {
   const Icone = iconeAppareil(a);
   const vers = `/appareils/${a.id}`;
   const presence = presenceDe(a.presence);
   return (
     <Table.Row
+      variant={choisi ? "selected" : "default"}
       className="cursor-pointer"
       onClick={(e) => {
-        if (!(e.target as HTMLElement).closest("a,button,[role=menu]")) aller(vers);
+        if (!(e.target as HTMLElement).closest("a,button,input,label,[role=checkbox],[role=menu]")) aller(vers);
       }}
     >
+      {choisi !== undefined && <CaseLigne libelle={`Sélectionner ${nomAppareil(a)}`} checked={choisi} onCheckedChange={basculer} />}
       <Table.Cell>
         <span className="flex items-center gap-3">
           <Cadre><Icone size={18} /></Cadre>
@@ -406,14 +464,14 @@ function LigneTableau({ appareil: a, moi }: { appareil: AppareilListe; moi: Moi 
       <Table.Cell>
         <span className="flex items-center justify-end gap-1">
           <BoutonLigne a={a} moi={moi} nomme />
-          <MenuLigne a={a} moi={moi} />
+          <MenuLigne a={a} moi={moi} agir={agir} />
         </span>
       </Table.Cell>
     </Table.Row>
   );
 }
 
-function LigneMobile({ appareil: a, moi }: { appareil: AppareilListe; moi: Moi | undefined }) {
+function LigneMobile({ appareil: a, moi, agir }: { appareil: AppareilListe; moi: Moi | undefined; agir: Required<Selection>["agir"] }) {
   const Icone = iconeAppareil(a);
   const presence = presenceDe(a.presence);
   return (
@@ -434,7 +492,7 @@ function LigneMobile({ appareil: a, moi }: { appareil: AppareilListe; moi: Moi |
       </div>
       <div className="relative z-1 flex items-center gap-1">
         <BoutonLigne a={a} moi={moi} />
-        <MenuLigne a={a} moi={moi} />
+        <MenuLigne a={a} moi={moi} agir={agir} />
       </div>
     </li>
   );

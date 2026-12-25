@@ -4,7 +4,8 @@
  */
 import type { ComponentType } from "react";
 import type {
-  AppareilCree, AppareilResume, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, NouvelAppareil, Notification, RequeteListe, SystemeResume,
+  AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi,
+  NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -21,6 +22,15 @@ export interface Source {
   fiche(id: string): Promise<FicheAppareil>;
   historique(id: string): Promise<HistoriqueAppareil>;
   ajouterAppareil(nouveau: NouvelAppareil): Promise<AppareilCree>;
+  changerReglages(id: string, reglages: ReglagesAppareil): Promise<void>;
+  corrigerEtat(id: string, correction: CorrectionEtat): Promise<void>;
+  supprimerAppareils(ids: string[]): Promise<AppareilsSupprimes>;
+  commander(id: string, commande: Commande): Promise<DemandeAcceptee>;
+  /** Annule la demande en attente (redémarrage, arrêt, récupération). */
+  annulerDemande(id: string): Promise<void>;
+  testerDisques(id: string, test: TestDisques): Promise<OperationCreee>;
+  annulerTest(id: string): Promise<void>;
+  effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
   /** Le relevé complet, en fichier ; réservé aux administrateurs. */
   telechargerReleve(id: string): void;
   /** `null` : le moteur ne sert pas encore cette lecture (A5). */

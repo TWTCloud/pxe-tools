@@ -251,7 +251,26 @@ impl Rejection {
     }
 }
 
-fn model(db: &Connection, id: i64) -> Result<Option<Value>, ErrorBox> {
+/// Les modèles admis par l’installation groupée.
+pub(in crate::web) fn models(db: &Connection) -> rusqlite::Result<Vec<Value>> {
+    let mut statement = db.prepare(&format!(
+        "SELECT id,name,COALESCE(codename,''),COALESCE(version_full,'') FROM presets
+         WHERE {MODELS} ORDER BY name,id"
+    ))?;
+    let models = statement
+        .query_map([], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?.to_string(),
+                "name": row.get::<_, String>(1)?,
+                "series": row.get::<_, String>(2)?,
+                "version": row.get::<_, String>(3)?,
+            }))
+        })?
+        .collect();
+    models
+}
+
+pub(in crate::web) fn model(db: &Connection, id: i64) -> Result<Option<Value>, ErrorBox> {
     let available: bool = db.query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM presets WHERE id=?1 AND {MODELS})"),
         [id],
