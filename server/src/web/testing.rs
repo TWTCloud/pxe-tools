@@ -20,7 +20,7 @@ use tokio::{
 
 const SCHEMA: &str = include_str!("../../../app/db/schema.sqlite.sql");
 
-pub(super) fn database() -> Connection {
+pub(crate) fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();
     db
@@ -70,7 +70,7 @@ pub(super) fn html(reply: Reply) -> String {
     String::from_utf8(body.to_vec()).unwrap()
 }
 
-pub(super) fn master_key() {
+pub(crate) fn master_key() {
     static KEY: OnceLock<PathBuf> = OnceLock::new();
     KEY.get_or_init(|| {
         let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
@@ -339,6 +339,7 @@ async fn console_navigation_matrix() {
         ),
         ("/nimporte-quoi", [missing, welcome], [missing; 2], missing),
         ("/healthz", [ok; 2], [ok; 2], ok),
+        ("/api/health", [ok; 2], [ok; 2], ok),
         (
             "/api/v1/devices",
             [unauthorized; 2],
@@ -408,6 +409,8 @@ async fn console_navigation_matrix() {
                             assert!(reply.body.is_empty(), "{context}");
                         } else if path == "/healthz" {
                             assert_eq!(reply.body, "ok\n", "{context}");
+                        } else if path == "/api/health" {
+                            assert_eq!(reply.body, r#"{"status":"ok"}"#, "{context}");
                         } else if expected == unauthorized && !path.starts_with("/api/") {
                             assert_eq!(reply.body, "Authentication required\n", "{context}");
                         } else if expected == missing

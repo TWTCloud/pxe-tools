@@ -92,6 +92,24 @@ pub(super) enum Action {
     Me,
     ApiDevices(super::console_api::devices::Route),
     ApiDeviceActions(super::console_api::device_actions::Route),
+    ApiInstall(
+        super::console_api::install::Route,
+        super::devices::systems::Library,
+        Option<Ipv4Addr>,
+    ),
+    ApiActivity(
+        super::console_api::activity::Route,
+        Arc<crate::monitoring::Catalog>,
+    ),
+    ApiJobs(super::console_api::server_jobs::Route),
+    ApiSystems(super::console_api::systems::Route, Option<String>),
+    ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
+    ApiAlpine(super::console_api::alpine::Route, std::path::PathBuf),
+    ApiHome(
+        Option<Ipv4Addr>,
+        Option<Vec<crate::boot_networks::Network>>,
+        std::path::PathBuf,
+    ),
 }
 
 impl Action {
@@ -111,6 +129,12 @@ impl Action {
             Self::Register(..) => DevicesEdit,
             Self::ApiDevices(route) => route.permission(),
             Self::ApiDeviceActions(route) => route.permission(),
+            Self::ApiInstall(route, ..) => route.permission(),
+            Self::ApiActivity(route, _) => route.permission(),
+            Self::ApiJobs(route) => route.permission(),
+            Self::ApiSystems(route, _) => route.permission(),
+            Self::ApiPresets(route, _) => route.permission(),
+            Self::ApiAlpine(route, _) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
@@ -175,7 +199,8 @@ impl Action {
             | Self::Profile(_)
             | Self::Notifications
             | Self::Session
-            | Self::Me => return None,
+            | Self::Me
+            | Self::ApiHome(..) => return None,
         })
     }
 }
@@ -732,7 +757,7 @@ impl Console {
                     return access::users(&db, &db_path, &account, form.as_deref(), &sign_in).ok();
                 }
                 if matches!(action, Action::Notifications) {
-                    return super::notifications::feed(&db, &account).ok();
+                    return super::notifications::feed(&db, &account, query == "app").ok();
                 }
                 if matches!(action, Action::Me) {
                     return super::console_api::me(&db, &account, &sign_in).ok();
@@ -742,6 +767,30 @@ impl Console {
                 }
                 if let Action::ApiDeviceActions(route) = &action {
                     return route.serve(&db_path, &username).ok();
+                }
+                if let Action::ApiInstall(route, library, client) = &action {
+                    return route.serve(&db, &db_path, &account, library, *client).ok();
+                }
+                if let Action::ApiActivity(route, catalog) = &action {
+                    return route.serve(&db, &db_path, &account, catalog, &query).ok();
+                }
+                if let Action::ApiJobs(route) = &action {
+                    return route.serve(&db, &db_path, &account, &query).ok();
+                }
+                if let Action::ApiPresets(route, root) = &action {
+                    return route.serve(&db, &db_path, &account, root).ok();
+                }
+                if let Action::ApiSystems(route, profile) = &action {
+                    return route.serve(&db, &db_path, &account, profile.as_deref()).ok();
+                }
+                if let Action::ApiAlpine(route, http_root) = &action {
+                    return route.serve(&db, &db_path, &account, http_root).ok();
+                }
+                if let Action::ApiHome(address, networks, http_root) = &action {
+                    return super::console_api::home::serve(
+                        &db, &account, *address, networks.as_deref(), http_root,
+                    )
+                    .ok();
                 }
                 if matches!(action, Action::MediaUpload) {
                     return Some(plain(StatusCode::NO_CONTENT, ""));

@@ -244,6 +244,42 @@ fn form(
     Ok(reply)
 }
 
+/// Les images et les modèles proposés à la nouvelle console ; rien sans démarrage UEFI.
+pub(in crate::web) fn options(
+    db: &Connection,
+    root: &Path,
+    repositories: &RhelRepositories,
+    device: &Device,
+) -> Result<Option<Value>, ErrorBox> {
+    if !supports(device) {
+        return Ok(None);
+    }
+    let arch = device.arch.as_deref().unwrap_or_default();
+    let images: Vec<_> = linux_boot::available(db, root, repositories, arch, "127.0.0.1")?
+        .iter()
+        .map(|entry| {
+            let (family, version) = identity(entry);
+            json!({"id": selector(entry), "family": family, "version": version})
+        })
+        .collect();
+    let models = db
+        .prepare(
+            "SELECT id,name,distro,COALESCE(version_full,''),COALESCE(admin_user_login,'')
+             FROM presets WHERE variant=?1 AND distro<>'windows' ORDER BY name,id",
+        )?
+        .query_map([deployment_model::VARIANT], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?.to_string(),
+                "name": row.get::<_, String>(1)?,
+                "family": row.get::<_, String>(2)?,
+                "version": row.get::<_, String>(3)?,
+                "account": row.get::<_, String>(4)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Some(json!({"images": images, "models": models})))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
@@ -336,7 +372,7 @@ fn unreadable(form: &[u8]) -> Refusal {
     Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez votre saisie.")
 }
 
-fn schedule(
+pub(in crate::web) fn schedule(
     path: &Path,
     id: i64,
     root: &Path,
@@ -403,6 +439,9 @@ fn schedule(
     }
     if distro != "proxmox" && !valid_hostname(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
+    }
+    if crate::ansible_hosts::names_other_hosts(&tx, &hostname)? {
+        return Ok(Err(Refusal::invalid("hostname", crate::ansible_hosts::RULE)));
     }
     let (login, hash, email) = if let Some(preset) = preset {
         let record = tx.query_row(

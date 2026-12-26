@@ -5,7 +5,10 @@ mod snapshots;
 
 pub(super) use netboot::legacy_image_files;
 pub(super) use snapshots::assigned_presets;
-pub(crate) use snapshots::{advanced_defaults, dns_list, integer, partition_plan, snapshot_for_preset};
+pub(crate) use snapshots::{
+    advanced_defaults, dns_list, integer, partition_plan, snapshot_for_preset,
+    snapshot_without_preset,
+};
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::Value;

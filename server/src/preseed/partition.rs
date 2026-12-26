@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::valid_disk;
-use crate::disk_identity::{serial, valid_wwid};
+use crate::disk_identity::{encoded, serial};
 use crate::{php_string, php_truthy};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -23,6 +22,10 @@ pub(super) struct Layout {
     strict: bool,
     pub(super) firmware: &'static str,
     pub(super) directives: String,
+    /// Valeur de GRUB quand l'utilisateur ne désigne aucun disque.
+    pub(super) default_bootdev: String,
+    /// Grappe en UEFI : la machine installée entretient elle-même une partition EFI par disque.
+    pub(super) esp_per_disk: bool,
     reserved: Vec<(String, u8)>,
 }
 
@@ -40,6 +43,8 @@ impl Layout {
                     strict: false,
                     firmware: "",
                     directives: ATOMIC.to_owned(),
+                    default_bootdev: "default".to_owned(),
+                    esp_per_disk: false,
                     reserved: Vec::new(),
                 })
             }
@@ -108,7 +113,7 @@ impl Layout {
             for (position, entry) in entries.iter().enumerate() {
                 let id = entry["id"].as_str().filter(|id| !id.is_empty())?;
                 let fs = entry["fs"].as_str()?;
-                if (raid_layout && !matches!(fs, "biosgrub" | "raid-member"))
+                if (raid_layout && !matches!(fs, "biosgrub" | "efi" | "raid-member"))
                     || (multi && !raid_layout && disk != targets[0].0 && fs != "lvm-pv")
                 {
                     return None;
@@ -126,14 +131,30 @@ impl Layout {
                         .ok()
                         .filter(|size| *size > 0)?
                 };
+                let ignore = if raid_lvm { "$lvmignore{ } " } else { "" };
                 if fs == "biosgrub" {
                     if position != 0 || uses_fill || size > 4 {
                         return None;
                     }
                     bios_partition = true;
-                    let ignore = if raid_lvm { "$lvmignore{ } " } else { "" };
                     disk_segments.push(format!(
                         "{size} {size} {size} free {ignore}$bios_boot{{ }} method{{ biosgrub }} ."
+                    ));
+                    continue;
+                }
+                // Une par disque, en tête. Sans point de montage : D-I en refuserait deux sur
+                // /boot/efi, et y monte de lui-même la première.
+                if raid_layout && fs == "efi" {
+                    if position != 0
+                        || uses_fill
+                        || entry["mount"] != "/boot/efi"
+                        || !empty_collection(&entry["mount_options"])
+                    {
+                        return None;
+                    }
+                    efi_partition = true;
+                    disk_segments.push(format!(
+                        "{size} {size} {size} fat32 {ignore}$primary{{ }} $bootable{{ }} method{{ efi }} format{{ }} ."
                     ));
                     continue;
                 }
@@ -218,7 +239,7 @@ impl Layout {
         }
         // The RAID recipe fixes physical partition numbers. GPT keeps those
         // numbers independent of the number of primary partitions.
-        if raid_layout && !bios_partition {
+        if raid_layout && !bios_partition && !efi_partition {
             return None;
         }
         let firmware = if efi_partition { "uefi" } else { "bios" };
@@ -271,6 +292,15 @@ d-i partman-basicfilesystems/no_swap boolean false"
             strict: multi || !arrays.is_empty(),
             firmware,
             directives,
+            // En BIOS, chaque disque d'une grappe reçoit GRUB, pour démarrer quel que soit le
+            // membre lu par le firmware. La garde stricte refuse tout renommage entre Discovery et
+            // D-I. En UEFI, grub-install ignore le disque : les partitions EFI s'en chargent.
+            default_bootdev: if raid_layout && !efi_partition {
+                disk
+            } else {
+                "default".to_owned()
+            },
+            esp_per_disk: raid_layout && efi_partition,
             reserved,
         })
     }
@@ -572,20 +602,14 @@ fn filesystem_directives<'a>(
 }
 
 fn identity(proof: &Value) -> Result<String, &'static str> {
-    let value = serial(&proof["value"]).ok_or("identité du disque système absente ou invalide.")?;
+    serial(&proof["value"]).ok_or("identité du disque système absente ou invalide.")?;
     if proof["status"]
         .as_str()
         .is_some_and(|status| status != "valid")
     {
         return Err("identité du disque système non vérifiée.");
     }
-    match proof["kind"].as_str() {
-        Some("serial") => Ok(STANDARD.encode(value)),
-        Some("wwid") if proof["source"] == "sysfs-wwid" && valid_wwid(&value) => {
-            Ok(format!("wwid={}", STANDARD.encode(value)))
-        }
-        _ => Err("type d'identité du disque système non pris en charge."),
-    }
+    encoded(proof).ok_or("type d'identité du disque système non pris en charge.")
 }
 
 fn empty_collection(value: &Value) -> bool {
@@ -765,6 +789,67 @@ mod tests {
             ("disques différents", asymmetric),
             ("LVM sans grappe /boot", lvm_without_boot_array),
             ("/boot dans LVM", boot_in_lvm),
+        ] {
+            let error = preseed(&recipe).expect_err(case);
+            assert!(
+                error.starts_with("Recette RAID non installable"),
+                "{case} : {error}"
+            );
+        }
+    }
+
+    // En UEFI, chaque disque commence par sa partition EFI à la place de l’amorçage BIOS.
+    fn uefi(mut recipe: Value) -> Value {
+        for (disk, id) in ["a1", "b1"].iter().enumerate() {
+            recipe["disks"][disk]["partitions"][0] =
+                json!({"id":id,"fs":"efi","mount":"/boot/efi","size_mb":512});
+        }
+        recipe
+    }
+
+    // D-I reproduit la recette sur chaque disque et refuse deux montages sur /boot/efi.
+    #[test]
+    fn each_disk_of_a_uefi_array_gets_an_efi_partition_without_mount_point() {
+        let plain = "512 512 512 fat32 $primary{ } $bootable{ } method{ efi } format{ } .";
+        let lvm =
+            "512 512 512 fat32 $lvmignore{ } $primary{ } $bootable{ } method{ efi } format{ } .";
+
+        for (recipe, efi) in [(raid1(), plain), (raid1_lvm(), lvm)] {
+            let directives = preseed(&uefi(recipe)).unwrap();
+
+            assert_eq!(directives.matches(efi).count(), 1, "{directives}");
+            assert!(!directives.contains("mountpoint{ /boot/efi }"));
+            assert!(!directives.contains("biosgrub"));
+            assert!(directives.contains("default_label string gpt"));
+            assert!(directives.contains("/dev/sda2#/dev/sdb2"));
+        }
+    }
+
+    #[test]
+    fn saving_refuses_a_uefi_array_that_would_not_boot_from_every_disk() {
+        let mut efi_on_one_disk = uefi(raid1());
+        efi_on_one_disk["disks"][1]["partitions"][0] =
+            json!({"id":"b1","fs":"biosgrub","size_mb":1});
+        let mut efi_after_the_member = uefi(raid1());
+        let mut efi_twice = uefi(raid1());
+        for (disk, id) in ["a", "b"].iter().enumerate() {
+            efi_after_the_member["disks"][disk]["partitions"]
+                .as_array_mut()
+                .unwrap()
+                .reverse();
+            efi_twice["disks"][disk]["partitions"]
+                .as_array_mut()
+                .unwrap()
+                .insert(
+                    1,
+                    json!({"id":format!("{id}9"),"fs":"efi","mount":"/boot/efi","size_mb":512}),
+                );
+        }
+
+        for (case, recipe) in [
+            ("EFI sur un seul disque", efi_on_one_disk),
+            ("EFI après le membre", efi_after_the_member),
+            ("deux EFI par disque", efi_twice),
         ] {
             let error = preseed(&recipe).expect_err(case);
             assert!(

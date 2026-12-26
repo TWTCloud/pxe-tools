@@ -4,11 +4,17 @@
  */
 import type { ComponentType } from "react";
 import type {
-  AppareilCree, AppareilResume, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, NouvelAppareil, Notification, RequeteListe, SystemeResume,
+  AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
+  NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
+  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
+  ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
+  ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
 export const APPAREILS_AU_PLUS = 100;
+
+import type { ChampsEnvoi } from "./televersement.ts";
 
 export interface Source {
   moi(): Promise<Moi>;
@@ -21,10 +27,67 @@ export interface Source {
   fiche(id: string): Promise<FicheAppareil>;
   historique(id: string): Promise<HistoriqueAppareil>;
   ajouterAppareil(nouveau: NouvelAppareil): Promise<AppareilCree>;
+  changerReglages(id: string, reglages: ReglagesAppareil): Promise<void>;
+  corrigerEtat(id: string, correction: CorrectionEtat): Promise<void>;
+  supprimerAppareils(ids: string[]): Promise<AppareilsSupprimes>;
+  commander(id: string, commande: Commande): Promise<DemandeAcceptee>;
+  /** Annule la demande en attente (redémarrage, arrêt, récupération). */
+  annulerDemande(id: string): Promise<void>;
+  testerDisques(id: string, test: TestDisques): Promise<OperationCreee>;
+  annulerTest(id: string): Promise<void>;
+  effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
+  /** Les images, modèles et disques proposés à cet appareil. */
+  optionsInstallation(id: string): Promise<OptionsInstallation>;
+  /** Programme seulement : rien ne redémarre sans `start_now`. */
+  installer(id: string, demande: DemandeInstallation): Promise<void>;
+  modelesGroupes(): Promise<ModelesGroupes>;
+  verifierGroupee(selection: SelectionGroupee): Promise<VerificationGroupee>;
+  installerGroupee(selection: SelectionGroupee): Promise<ResultatGroupe>;
+  accueil(): Promise<Accueil>;
+  activite(requete: RequeteActivite): Promise<ListeActivite>;
+  /** Une opération sur un appareil : ses étapes, ses disques, ce qui reste permis. */
+  suivi(action: string): Promise<SuiviAction>;
+  annulerSuivi(action: string): Promise<AnnulationSuivi>;
+  /** N’arrête rien sur l’appareil : le serveur cesse seulement d’attendre. */
+  cloturerSuivi(action: string): Promise<ClotureSuivi>;
+  telechargerJournal(action: string, journal: "install" | "ansible"): void;
+  taches(requete: RequeteTaches): Promise<ListeTaches>;
+  tache(id: string): Promise<DetailTache>;
+  relancerTache(id: string): Promise<void>;
   /** Le relevé complet, en fichier ; réservé aux administrateurs. */
   telechargerReleve(id: string): void;
-  /** `null` : le moteur ne sert pas encore cette lecture (A5). */
+  /** Les systèmes prêts, pour la recherche rapide. */
   systemes(): Promise<SystemeResume[] | null>;
+  bibliotheque(): Promise<Systemes>;
+  usagesSysteme(id: string): Promise<UsagesSysteme>;
+  activerSysteme(id: string, enabled: boolean): Promise<void>;
+  telechargerSysteme(id: string): Promise<void>;
+  supprimerSysteme(id: string): Promise<void>;
+  preparerService(): Promise<void>;
+  catalogue(): Promise<Catalogue>;
+  choisirImages(images: string[]): Promise<void>;
+  actualiserCatalogue(): Promise<void>;
+  automatiserCatalogue(reglage: Catalogue["auto"]): Promise<void>;
+  importerMedia(media: ImportMedia): Promise<void>;
+  /** `part` va de 0 à 1 ; `signal` interrompt l’envoi. */
+  envoyerMedia(fichier: File, champs: ChampsEnvoi, progression: (part: number) => void, signal: AbortSignal): Promise<void>;
+  modeles(): Promise<Modeles>;
+  choixModeles(): Promise<ChoixModeles>;
+  ficheModele(id: string): Promise<FicheModele>;
+  creerModele(saisie: SaisieModele): Promise<{ id: string }>;
+  modifierModele(id: string, saisie: SaisieModele): Promise<void>;
+  dupliquerModele(id: string, nom: string): Promise<void>;
+  supprimerModele(id: string): Promise<void>;
+  reglagesModele(id: string): Promise<ReglagesDebian>;
+  /** N’enregistre que les champs donnés. */
+  reglerModele(id: string, champs: Record<string, string>): Promise<void>;
+  /** Le modèle complet, sans empreinte ni mot de passe. */
+  exporterModele(id: string): Promise<Record<string, unknown>>;
+  importerModele(preset: Record<string, unknown>, password: string): Promise<{ id: string; replaced: boolean }>;
+  synchroniserModeles(): Promise<{ job_id: string }>;
+  publierModele(id: string): Promise<{ job_id: string }>;
+  /** `keep` garde la version de Git, `overwrite` celle d’ici. */
+  resoudreModele(id: string, choix: "keep" | "overwrite", conflit: string): Promise<{ job_id: string }>;
   deconnecter(): void;
   /** Ce qui doit tourner tant que la page est ouverte. */
   demarrer(): void;

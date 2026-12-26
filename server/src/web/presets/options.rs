@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{correction_notice, enqueue, not_found, repository_configured, unprocessable, ROUTE};
-use crate::web::{admin::escape, plain, setup::redirect, ui::debian_configurator, ErrorBox, Reply};
+use super::{
+    correction_notice, forbidden, not_found, push_job, repository_configured, unknown_model, unprocessable, Outcome,
+    ROUTE,
+};
+use crate::web::{admin::escape, devices::Refusal, setup::redirect, ui::debian_configurator, ErrorBox, Reply};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::{borrow::Cow, collections::HashMap, fmt::Write, path::Path};
 
-pub(super) type Fields<'a> = HashMap<Cow<'a, str>, Cow<'a, str>>;
+pub(in crate::web) type Fields<'a> = HashMap<Cow<'a, str>, Cow<'a, str>>;
 
 const INSTALLER_CHOICE: &str = "choix de l’installateur";
 const PLAN_LIMIT: usize = 24 * 1024;
+const REMOTE_KEYS_HELP: &str =
+    "Une URL par ligne, suivie d’un libellé facultatif. Exemple : https://example.net/keys.pub Contact technique";
 
 #[derive(Clone, Copy)]
-enum Control {
+pub(in crate::web) enum Control {
     // The text is an example, for the settings without a default value.
     Text(&'static str),
     List(&'static str),
@@ -24,7 +29,7 @@ enum Control {
 
 use Control::*;
 
-const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
+pub(in crate::web) const GROUPS: &[(&str, &str, &[(&str, &str, Control)])] = &[
     (
         "localization",
         "Langue et clavier",
@@ -193,7 +198,7 @@ fn help(key: &str, default: &str, example: &str) -> String {
         "supported_locales" => "aucune",
         "mirror_country" => "manual, pour utiliser l’hôte indiqué",
         "proxy" => "aucun proxy",
-        "bootdev" => "default, le disque choisi par l’installateur",
+        "bootdev" => "default, le disque choisi par l’installateur ou tous ceux d’une grappe RAID",
         _ if default.is_empty() => INSTALLER_CHOICE,
         _ => default,
     };
@@ -233,6 +238,46 @@ fn display(value: Option<&Value>, control: Control) -> String {
         Some(Value::String(value)) => value.clone(),
         _ => String::new(),
     }
+}
+
+// The installation keeps the empty values of three settings instead of the default ones.
+fn applied_default(defaults: &Value, group: &str, key: &str, control: Control, stored: Option<&Value>) -> String {
+    match stored {
+        Some(_) if display(stored, control).is_empty() && matches!(key, "tasksel" | "pkgsel_include" | "upgrade") => {
+            String::new()
+        }
+        _ => display(
+            defaults[group]
+                .get(config_key(key))
+                .filter(|value| !value.is_null()),
+            control,
+        ),
+    }
+}
+
+// The entries of a list to choose from: first what leaving it empty applies, then an unknown saved value.
+fn listed(key: &str, control: Control, default: &str, current: &str) -> Vec<(String, String)> {
+    let choices = match control {
+        Switch => &[("true", "Oui"), ("false", "Non")][..],
+        Choice(choices) => choices,
+        _ => return Vec::new(),
+    };
+    let applied = choices
+        .iter()
+        .find(|(value, _)| *value == default)
+        .map_or_else(
+            || match key {
+                "disable_services" => "non".to_owned(),
+                _ => INSTALLER_CHOICE.to_owned(),
+            },
+            |(_, label)| lower_first(label),
+        );
+    let mut entries = vec![(String::new(), format!("Par défaut ({applied})"))];
+    if !current.is_empty() && !choices.iter().any(|(value, _)| *value == current) {
+        entries.push((current.to_owned(), current.to_owned()));
+    }
+    entries.extend(choices.iter().map(|&(value, label)| (value.to_owned(), label.to_owned())));
+    entries
 }
 
 pub(in crate::web) fn option(
@@ -279,6 +324,33 @@ fn plans(db: &Connection, id: i64) -> rusqlite::Result<(String, String, String, 
     )
 }
 
+// The four plans as the forms show them, with the inventory of the reference device.
+struct Storage {
+    mode: String,
+    recipe: String,
+    network: String,
+    constraints: String,
+    wipe: String,
+    inventory: Value,
+}
+
+fn storage(db: &Connection, id: i64, config: &Map<String, Value>) -> Result<Storage, ErrorBox> {
+    let (mode, recipe, pre_wipe, inventory) = plans(db, id)?;
+    let recipe = serde_json::from_str::<Value>(&recipe)
+        .ok()
+        .map(|plan| plan_text(&plan))
+        .transpose()?
+        .unwrap_or(recipe);
+    Ok(Storage {
+        mode,
+        recipe,
+        network: plan_text(config.get("network").unwrap_or(&Value::Null))?,
+        constraints: plan_text(config.get("disk_target_constraints").unwrap_or(&Value::Null))?,
+        wipe: wipe_json(&pre_wipe)?,
+        inventory,
+    })
+}
+
 fn plan_field(html: &mut String, name: &str, label: &str, current: &str) -> std::fmt::Result {
     write!(
         html,
@@ -311,7 +383,7 @@ fn reenter_field(name: &str) -> bool {
     )
 }
 
-fn config_key(key: &str) -> &str {
+pub(in crate::web) fn config_key(key: &str) -> &str {
     if key == "mirror_country" {
         "country"
     } else {
@@ -352,6 +424,63 @@ fn remote_keys(input: &str) -> Option<Value> {
     Some(Value::Array(keys))
 }
 
+// Bounds shared by the model form and by the settings of one installation.
+pub(in crate::web) fn within_limits(control: Control, value: &str) -> bool {
+    let wide = matches!(control, RemoteKeys);
+    value.len() <= if wide { 8192 } else { 1024 }
+        && !value
+            .chars()
+            .any(|ch| ch.is_control() && !(wide && matches!(ch, '\r' | '\n')))
+}
+
+// What the advanced configuration records for a setting that is not empty.
+pub(in crate::web) fn parsed_setting(
+    control: Control,
+    key: &str,
+    value: &str,
+) -> Result<Value, &'static str> {
+    const UNREADABLE: &str = "Vérifiez les champs du formulaire.";
+    Ok(match control {
+        RemoteKeys => remote_keys(value)
+            .ok_or("Renseignez des URL HTTPS de clés publiques valides, une par ligne.")?,
+        List(_) => {
+            let entries: Vec<_> = value
+                .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if entries.is_empty()
+                || entries.iter().any(|entry| {
+                    !entry
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                        || !entry.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || b".+-_@".contains(&byte)
+                        })
+                })
+            {
+                return Err(UNREADABLE);
+            }
+            serde_json::json!(entries)
+        }
+        Switch => Value::Bool(value.parse().map_err(|_| UNREADABLE)?),
+        Choice(options) if !options.iter().any(|(choice, _)| *choice == value) => {
+            return Err(UNREADABLE)
+        }
+        _ => {
+            if key == "directory"
+                && (!value.starts_with('/')
+                    || !value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)))
+            {
+                return Err(UNREADABLE);
+            }
+            Value::String(value.to_owned())
+        }
+    })
+}
+
 fn render(
     db: &Connection,
     id: i64,
@@ -389,16 +518,7 @@ fn render(
                 .get(group)
                 .and_then(|group| group.get(config_key(key)));
             let saved = display(stored, control);
-            let default = match stored {
-                // The installation keeps these empty values instead of the default ones.
-                Some(_) if saved.is_empty() && matches!(key, "tasksel" | "pkgsel_include" | "upgrade") => String::new(),
-                _ => display(
-                    defaults[group]
-                        .get(config_key(key))
-                        .filter(|value| !value.is_null()),
-                    control,
-                ),
-            };
+            let default = applied_default(&defaults, group, key, control, stored);
             changed += usize::from(!saved.is_empty() && saved != default);
             let current = if correcting && reenter_field(key) {
                 ""
@@ -425,7 +545,7 @@ fn render(
                         r#"<textarea id="option-{key}" name="{key}" rows="4" maxlength="8192" aria-describedby="help-{key}">"#
                     )?;
                     escape(html, current);
-                    write!(html, r#"</textarea><small id="help-{key}">Une URL par ligne, suivie d’un libellé facultatif. Exemple : https://example.net/keys.pub Contact technique</small>"#)?;
+                    write!(html, r#"</textarea><small id="help-{key}">{REMOTE_KEYS_HELP}</small>"#)?;
                 }
                 Text(example) | List(example) => {
                     write!(html, r#"<input id="option-{key}" name="{key}" value=""#)?;
@@ -436,27 +556,8 @@ fn render(
                 }
                 Switch | Choice(_) => {
                     write!(html, r#"<select id="option-{key}" name="{key}">"#)?;
-                    let choices = match control {
-                        Switch => &[("true", "Oui"), ("false", "Non")][..],
-                        Choice(choices) => choices,
-                        _ => unreachable!(),
-                    };
-                    let applied = choices
-                        .iter()
-                        .find(|(value, _)| *value == default)
-                        .map_or_else(
-                            || match key {
-                                "disable_services" => "non".to_owned(),
-                                _ => INSTALLER_CHOICE.to_owned(),
-                            },
-                            |(_, label)| lower_first(label),
-                        );
-                    option(html, current, "", &format!("Par défaut ({applied})"))?;
-                    if !current.is_empty() && !choices.iter().any(|(value, _)| *value == current) {
-                        option(html, current, current, current)?;
-                    }
-                    for &(value, label) in choices {
-                        option(html, current, value, label)?;
+                    for (value, label) in listed(key, control, &default, current) {
+                        option(html, current, &value, &label)?;
                     }
                     html.push_str("</select>");
                 }
@@ -475,25 +576,13 @@ fn render(
             write!(html, r#"<fieldset class="panel"><legend>{name}</legend><div class="panel-grid">{section}</div></fieldset>"#)?;
         }
     }
-    let (partition_mode, recipe, pre_wipe, inventory) = plans(db, id)?;
+    let Storage { mode: partition_mode, recipe, network, constraints, wipe, inventory } = storage(db, id, &config)?;
     let mode = draft("partition_mode")
         .filter(|mode| matches!(*mode, "default" | "custom"))
         .unwrap_or(&partition_mode);
     if can_use_inventory {
         inventory_field(db, id, draft("based_on_machine_id"), &mut html)?;
     }
-    let recipe = serde_json::from_str::<Value>(&recipe)
-        .ok()
-        .map(|plan| plan_text(&plan))
-        .transpose()?
-        .unwrap_or(recipe);
-    let network = plan_text(config.get("network").unwrap_or(&Value::Null))?;
-    let constraints = plan_text(
-        config
-            .get("disk_target_constraints")
-            .unwrap_or(&Value::Null),
-    )?;
-    let wipe = wipe_json(&pre_wipe)?;
     html.push_str(r#"<div class="panel form-stack" data-debian-configurator"#);
     if correcting {
         html.push_str(" data-correction");
@@ -507,7 +596,8 @@ fn render(
     option(&mut html, mode, "custom", "Recette personnalisée")?;
     html.push_str("</select></div><template>");
     let suggestions = if can_use_inventory && !correcting {
-        serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"]})
+        serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"],
+            "boot_mode": inventory["inventory"]["boot_mode"]})
     } else {
         serde_json::json!({})
     };
@@ -557,6 +647,17 @@ fn render(
     })
 }
 
+/// Un champ que les réglages de déploiement savent enregistrer.
+pub(in crate::web) fn accepts(name: &str) -> bool {
+    matches!(
+        name,
+        "partition_mode" | "partition_recipe" | "network_plan" | "disk_constraints" | "wipe_plan" | "based_on_machine_id"
+    ) || super::debian_fields::accepts(name)
+        || GROUPS
+            .iter()
+            .any(|(_, _, choices)| choices.iter().any(|(key, _, _)| *key == name))
+}
+
 pub(super) fn serve(
     db: &Connection,
     path: &Path,
@@ -567,46 +668,55 @@ pub(super) fn serve(
     let Some(form) = form else {
         return render(db, id, can_use_inventory, None);
     };
+    let unreadable = || {
+        render(
+            db,
+            id,
+            can_use_inventory,
+            Some((&Fields::new(), "Vérifiez les champs du formulaire.")),
+        )
+    };
     let mut fields = HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
-        if (!matches!(
-            name.as_ref(),
-            "partition_mode"
-                | "partition_recipe"
-                | "network_plan"
-                | "disk_constraints"
-                | "wipe_plan"
-                | "based_on_machine_id"
-                | "retry"
-        ) && !super::debian_fields::accepts(&name)
-            && !GROUPS
-                .iter()
-                .any(|(_, _, choices)| choices.iter().any(|(key, _, _)| *key == name)))
-            || fields.insert(name, value).is_some()
-        {
-            return render(
-                db,
-                id,
-                can_use_inventory,
-                Some((&Fields::new(), "Vérifiez les champs du formulaire.")),
-            );
+        if (name != "retry" && !accepts(&name)) || fields.insert(name, value).is_some() {
+            return unreadable();
         }
     }
     if let Some(retry) = fields.remove("retry") {
         if retry != "yes" {
-            return render(
-                db,
-                id,
-                can_use_inventory,
-                Some((&Fields::new(), "Vérifiez les champs du formulaire.")),
-            );
+            return unreadable();
         }
         // Blank values on a correction page keep the previous sensitive settings.
         fields.retain(|name, value| !reenter_field(name) || !value.trim().is_empty());
     }
-    let reject = |message| render(db, id, can_use_inventory, Some((&fields, message)));
+    match apply(path, id, &fields, can_use_inventory)? {
+        Ok(()) => Ok(redirect(
+            StatusCode::SEE_OTHER,
+            format!("{ROUTE}/{id}/options"),
+        )),
+        Err(refusal) if refusal.status == StatusCode::NOT_FOUND => Ok(not_found()),
+        Err(refusal) if refusal.status == StatusCode::FORBIDDEN => {
+            Ok(super::plain_refusal(refusal))
+        }
+        Err(refusal) => {
+            let mut reply = render(db, id, can_use_inventory, Some((&fields, &refusal.message)))?;
+            if refusal.status == StatusCode::CONFLICT {
+                *reply.status_mut() = StatusCode::CONFLICT;
+            }
+            Ok(reply)
+        }
+    }
+}
+
+fn refuse(field: &'static str, message: impl Into<Cow<'static, str>>) -> Outcome<()> {
+    Ok(Err(Refusal::invalid(field, message)))
+}
+
+/// Enregistre les seuls réglages présents dans `fields` ; les autres ne changent pas.
+pub(in crate::web) fn apply(path: &Path, id: i64, fields: &Fields<'_>, can_use_inventory: bool) -> Outcome<()> {
+    const UNREADABLE: &str = "Vérifiez les champs du formulaire.";
     if fields.is_empty() {
-        return reject("Renseignez les réglages à enregistrer.");
+        return refuse("", "Renseignez les réglages à enregistrer.");
     }
     let mut target = crate::connect(
         path,
@@ -614,7 +724,7 @@ pub(super) fn serve(
     )?;
     let tx = target.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(mut config) = read(&tx, id)? else {
-        return Ok(not_found());
+        return Ok(Err(unknown_model()));
     };
     for &(group, _, choices) in GROUPS {
         for &(name, _, control) in choices {
@@ -622,13 +732,8 @@ pub(super) fn serve(
                 continue;
             };
             let key = config_key(name);
-            let wide = matches!(control, RemoteKeys);
-            if value.len() > if wide { 8192 } else { 1024 }
-                || value
-                    .chars()
-                    .any(|ch| ch.is_control() && !(wide && matches!(ch, '\r' | '\n')))
-            {
-                return reject("Vérifiez les champs du formulaire.");
+            if !within_limits(control, value) {
+                return refuse(name, UNREADABLE);
             }
             if display(
                 config.get(group).and_then(|section| section.get(key)),
@@ -646,60 +751,15 @@ pub(super) fn serve(
                 }
                 continue;
             }
-            let value =
-                match control {
-                    RemoteKeys => match remote_keys(value) {
-                        Some(keys) => keys,
-                        None => return reject(
-                            "Renseignez des URL HTTPS de clés publiques valides, une par ligne.",
-                        ),
-                    },
-                    List(_) => {
-                        let entries: Vec<_> = value
-                            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-                            .filter(|part| !part.is_empty())
-                            .collect();
-                        if entries.is_empty()
-                            || entries.iter().any(|entry| {
-                                !entry
-                                    .as_bytes()
-                                    .first()
-                                    .is_some_and(u8::is_ascii_alphanumeric)
-                                    || !entry.bytes().all(|byte| {
-                                        byte.is_ascii_alphanumeric() || b".+-_@".contains(&byte)
-                                    })
-                            })
-                        {
-                            return reject("Vérifiez les champs du formulaire.");
-                        }
-                        serde_json::json!(entries)
-                    }
-                    Switch => match value.parse::<bool>() {
-                        Ok(value) => Value::Bool(value),
-                        _ => return reject("Vérifiez les champs du formulaire."),
-                    },
-                    Choice(options) if !options.iter().any(|(key, _)| *key == value) => {
-                        return reject("Vérifiez les champs du formulaire.")
-                    }
-                    _ => {
-                        if key == "directory"
-                            && (!value.starts_with('/')
-                                || !value.bytes().all(|byte| {
-                                    byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)
-                                }))
-                        {
-                            return reject("Vérifiez les champs du formulaire.");
-                        }
-                        Value::String(value.to_owned())
-                    }
-                };
+            let value = match parsed_setting(control, key, value) {
+                Ok(value) => value,
+                Err(message) => return refuse(name, message),
+            };
             let section = config
                 .entry(group)
                 .or_insert_with(|| Value::Object(Map::new()));
             let Some(section) = section.as_object_mut() else {
-                let mut reply = reject("Ce groupe de réglages est enregistré dans un ancien format que ce formulaire ne peut pas modifier. Importez de nouveau le modèle ou créez-en un autre.")?;
-                *reply.status_mut() = StatusCode::CONFLICT;
-                return Ok(reply);
+                return Ok(Err(Refusal::conflict(name, "Ce groupe de réglages est enregistré dans un ancien format que ce formulaire ne peut pas modifier. Importez de nouveau le modèle ou créez-en un autre.")));
             };
             section.insert(key.to_owned(), value);
         }
@@ -707,10 +767,7 @@ pub(super) fn serve(
     let mut reference_changed = false;
     if let Some(reference) = fields.get("based_on_machine_id") {
         if !can_use_inventory {
-            return Ok(plain(
-                StatusCode::FORBIDDEN,
-                "Le droit de consulter l’inventaire est requis.\n",
-            ));
+            return Ok(Err(forbidden("Le droit de consulter l’inventaire est requis.")));
         }
         let current: Option<i64> = tx.query_row(
             "SELECT based_on_machine_id FROM presets WHERE id=?1",
@@ -721,7 +778,7 @@ pub(super) fn serve(
             None
         } else {
             let Some(selected) = reference.parse::<i64>().ok().filter(|id| *id > 0) else {
-                return reject("Appareil de référence invalide.");
+                return refuse("based_on_machine_id", "Appareil de référence invalide.");
             };
             Some(selected)
         };
@@ -732,7 +789,7 @@ pub(super) fn serve(
                     [selected], |row| row.get(0),
                 )?;
                 if !known {
-                    return reject("Cet appareil ne dispose plus d’un inventaire de référence.");
+                    return refuse("based_on_machine_id", "Cet appareil ne dispose plus d’un inventaire de référence.");
                 }
             }
             tx.execute(
@@ -778,20 +835,20 @@ pub(super) fn serve(
         };
         let network = match read_plan("network_plan") {
             Ok(network) => network,
-            Err(error) => return reject(error),
+            Err(error) => return refuse("network_plan", error),
         };
         let recipe = match read_plan("partition_recipe") {
             Ok(recipe) => recipe,
-            Err(error) => return reject(error),
+            Err(error) => return refuse("partition_recipe", error),
         };
         let existing = serde_json::from_str::<Value>(&raw_recipe).unwrap_or_default();
         let candidate = recipe.as_ref().unwrap_or(&existing);
         if !matches!(new_mode, "default" | "custom") {
-            return reject("Vérifiez les champs du formulaire.");
+            return refuse("partition_mode", UNREADABLE);
         }
         let constraints = match read_plan("disk_constraints") {
             Ok(value) => value,
-            Err(error) => return reject(error),
+            Err(error) => return refuse("disk_constraints", error),
         };
         let constraint_changes = constraints.as_ref().is_some_and(|next| {
             next != config
@@ -800,7 +857,7 @@ pub(super) fn serve(
         });
         let wiping = match read_plan("wipe_plan") {
             Ok(value) => value,
-            Err(error) => return reject(error),
+            Err(error) => return refuse("wipe_plan", error),
         };
         if let Some(changed) = network.filter(|new| {
             Some(new) != config.get("network")
@@ -810,14 +867,14 @@ pub(super) fn serve(
                 config.remove("network");
             } else if let Err(error) = crate::preset_import::validate_network(&changed, &inventory)
             {
-                return reject(&error.to_string());
+                return refuse("network_plan", error.to_string());
             } else {
                 config.insert("network".to_owned(), changed);
             }
         }
         if let Some(network) = config.get("network").filter(|_| reference_changed) {
             if let Err(error) = crate::preset_import::validate_network(network, &inventory) {
-                return reject(&error.to_string());
+                return refuse("network_plan", error.to_string());
             }
         }
         if new_mode == "default"
@@ -838,7 +895,7 @@ pub(super) fn serve(
                         .get("disk_target_constraints")
                         .unwrap_or(&Value::Null),
                 ) {
-                    return reject(&error.to_string());
+                    return refuse("partition_recipe", error.to_string());
                 }
                 Some(serde_json::to_string(candidate)?)
             } else {
@@ -856,7 +913,8 @@ pub(super) fn serve(
             let parsed = serde_json::from_str::<Value>(&previous).unwrap_or_default();
             if wiping != parsed {
                 let Some(wipe_plan) = wipe_settings(&wiping) else {
-                    return reject(
+                    return refuse(
+                        "wipe_plan",
                         "Vérifiez les disques et les modes d’effacement avant installation.",
                     );
                 };
@@ -866,7 +924,8 @@ pub(super) fn serve(
                         .any(|mode| matches!(mode.as_str(), Some("full" | "partial")))
                 });
                 if active && new_mode != "custom" {
-                    return reject(
+                    return refuse(
+                        "wipe_plan",
                         "Choisissez une recette personnalisée pour configurer le pré-effacement.",
                     );
                 }
@@ -877,12 +936,12 @@ pub(super) fn serve(
             }
         }
     }
-    if let Err(error) = super::debian_fields::save(&tx, id, &fields) {
-        return reject(&error.to_string());
+    if let Err(error) = super::debian_fields::save(&tx, id, fields) {
+        return refuse("", error.to_string());
     }
     let json = Value::Object(config);
     if let Err(error) = crate::preset_import::validate_advanced(&json) {
-        return reject(&error.to_string());
+        return refuse("", error.to_string());
     }
     tx.execute(
         "UPDATE presets SET advanced_config_json=NULLIF(?2,'{}'),updated_at=CURRENT_TIMESTAMP WHERE id=?1",
@@ -895,17 +954,10 @@ pub(super) fn serve(
         )?;
     }
     if repository_configured(&tx)? {
-        enqueue(
-            &tx,
-            &format!("preset:push_github:{id}"),
-            "Synchronisation du modèle demandée",
-        )?;
+        push_job(&tx, id)?;
     }
     tx.commit()?;
-    Ok(redirect(
-        StatusCode::SEE_OTHER,
-        format!("{ROUTE}/{id}/options"),
-    ))
+    Ok(Ok(()))
 }
 
 fn wipe_settings(raw: &Value) -> Option<Value> {
@@ -922,6 +974,94 @@ fn wipe_settings(raw: &Value) -> Option<Value> {
         return None;
     }
     Some(raw.clone())
+}
+
+// The devices whose inventory a model can rest on, the selected one first.
+fn references(db: &Connection, selected: Option<i64>) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = db.prepare(
+        "SELECT id,COALESCE(NULLIF(hostname,''),mac) FROM machines
+         WHERE inventory_json IS NOT NULL OR id=?1
+         ORDER BY (id=?1) DESC,last_seen_at DESC,id DESC LIMIT 500",
+    )?;
+    let mut devices = stmt
+        .query_map([selected], |row| Ok((row.get::<_, i64>(0)?.to_string(), row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if let Some(selected) = selected.map(|id| id.to_string()) {
+        if !devices.iter().any(|(id, _)| *id == selected) {
+            devices.push((selected, "Ancien inventaire indisponible".to_owned()));
+        }
+    }
+    Ok(devices)
+}
+
+/// Les réglages de déploiement d’un modèle Debian, avec les libellés et les choix des pages HTML.
+pub(in crate::web) fn values(db: &Connection, id: i64, can_use_inventory: bool) -> Result<Option<Value>, ErrorBox> {
+    let Some(config) = read(db, id)? else {
+        return Ok(None);
+    };
+    let defaults = crate::migrations::advanced_defaults();
+    let mut groups = super::debian_fields::described(db, id)?;
+    for &(group, title, fields) in GROUPS {
+        let fields: Vec<Value> = fields
+            .iter()
+            .map(|&(key, label, control)| {
+                let stored = config.get(group).and_then(|section| section.get(config_key(key)));
+                let value = display(stored, control);
+                let default = applied_default(&defaults, group, key, control, stored);
+                let (kind, hint) = match control {
+                    RemoteKeys => ("lines", REMOTE_KEYS_HELP.to_owned()),
+                    Text(example) | List(example) => ("text", help(key, &default, example)),
+                    Switch | Choice(_) => ("choice", String::new()),
+                };
+                let choices: Vec<Value> = listed(key, control, &default, &value)
+                    .into_iter()
+                    .map(|(value, label)| json!({"value":value,"label":label}))
+                    .collect();
+                json!({"key":key,"label":label,"type":kind,"value":value,"help":hint,"choices":choices})
+            })
+            .collect();
+        groups.push(json!({"id":group,"title":title,"fields":fields}));
+    }
+    let Storage { mode, recipe, network, constraints, wipe, inventory } = storage(db, id, &config)?;
+    let reference = if can_use_inventory {
+        let selected: Option<i64> = db.query_row(
+            "SELECT based_on_machine_id FROM presets WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let devices: Vec<Value> = references(db, selected)?
+            .into_iter()
+            .map(|(id, name)| json!({"id":id,"name":name}))
+            .collect();
+        let items = |key: &str, map: fn(&Value) -> Value| -> Vec<Value> {
+            inventory[key].as_array().into_iter().flatten().map(map).collect()
+        };
+        json!({
+            "selected": selected.map(|id| id.to_string()).unwrap_or_default(),
+            "devices": devices,
+            "disks": items("disks", |disk| json!({
+                "path": disk["path"].as_str().unwrap_or_default(),
+                "model": disk["model"].as_str().unwrap_or_default(),
+                "serial": disk["serial"].as_str().unwrap_or_default(),
+                "size_bytes": disk["size_bytes"].as_u64().unwrap_or_default(),
+            })),
+            "interfaces": items("interfaces", |card| json!({
+                "name": card["name"].as_str().unwrap_or_default(),
+                "mac": card["mac"].as_str().unwrap_or_default(),
+            })),
+        })
+    } else {
+        Value::Null
+    };
+    Ok(Some(json!({
+        "groups": groups,
+        "partition_mode": mode,
+        "partition_recipe": recipe,
+        "network_plan": network,
+        "disk_constraints": constraints,
+        "wipe_plan": wipe,
+        "reference": reference,
+    })))
 }
 
 fn inventory_field(
@@ -958,20 +1098,8 @@ fn inventory_field(
 <select id="debian-reference" name="based_on_machine_id">"#,
     );
     option(html, &selected, "", "Modèle générique")?;
-    let mut stmt = db.prepare(
-        "SELECT id,COALESCE(NULLIF(hostname,''),mac) FROM machines
-         WHERE inventory_json IS NOT NULL OR id=?1
-         ORDER BY (id=?1) DESC,last_seen_at DESC,id DESC LIMIT 500",
-    )?;
-    let mut rows = stmt.query([selected_id])?;
-    let mut found = false;
-    while let Some(row) = rows.next()? {
-        let id: i64 = row.get(0)?;
-        found |= selected_id == Some(id);
-        option(html, &selected, &id.to_string(), &row.get::<_, String>(1)?)?;
-    }
-    if selected_id.is_some() && !found {
-        option(html, &selected, &selected, "Ancien inventaire indisponible")?;
+    for (id, name) in references(db, selected_id)? {
+        option(html, &selected, &id, &name)?;
     }
     html.push_str(r#"</select><small>Enregistrez pour charger les suggestions de disques et de cartes réseau de cet inventaire.</small></div>"#);
     Ok(())
