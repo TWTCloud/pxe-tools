@@ -454,25 +454,31 @@ fn disks(db: &Connection, action: i64, kind: &str) -> Result<Vec<Value>, ErrorBo
     if kind != "wipe" {
         return Ok(Vec::new());
     }
-    let wipe: Option<(String, String)> = db
+    let wipe: Option<(String, String, String)> = db
         .query_row(
-            "SELECT disks_json,COALESCE(log,'') FROM wipes WHERE action_id=?1 ORDER BY id DESC LIMIT 1",
+            "SELECT disks_json,wipe_mode,COALESCE(log,'') FROM wipes WHERE action_id=?1 ORDER BY id DESC LIMIT 1",
             [action],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((disks, log)) = wipe else {
+    let Some((disks, overall, log)) = wipe else {
         return Ok(Vec::new());
     };
     let disks: Value = serde_json::from_str(&disks).unwrap_or_default();
     let mut progress = wipe_progress(&log).into_iter();
     Ok(crate::pxe::array_values(&disks)
-        .filter_map(|disk| Some((disk["name"].as_str()?, disk["mode"] == "full")))
-        .map(|(name, full)| {
+        .filter_map(|disk| {
+            // Les lignes héritées de PHP peuvent ne porter que le chemin, sans mode par disque.
+            let name = disk.as_str().or_else(|| disk["name"].as_str())?;
+            let mode = match disk["mode"].as_str().unwrap_or(&overall) {
+                "full" => "Effacement complet",
+                _ => "Effacement rapide",
+            };
+            Some((name, mode))
+        })
+        .map(|(name, mode)| {
             json!({
-                "disk": name,
-                "mode": if full { "Effacement complet" } else { "Effacement rapide" },
-                "percent": progress.next().flatten(),
+                "disk": name, "mode": mode, "percent": progress.next().flatten(),
                 "pass": null, "bad_blocks": null, "eta_seconds": null,
             })
         })

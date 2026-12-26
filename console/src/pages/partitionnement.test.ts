@@ -5,7 +5,7 @@ import { ErreurApi } from "../api/client.ts";
 import type { OptionsInstallation, VerificationPartition } from "../api/types.ts";
 import { ecrireRecette, partitionsDe } from "../modeles/recette.ts";
 import { choixDebian, erreursDe, reglagesInitiaux, systemesDe, type Systeme } from "./installation.ts";
-import { choisirDisque, confirmationPartition, demandePartition, partirDe, refusPartitionnement, retourPartition } from "./partitionnement.ts";
+import { changerRecette, choisirDisque, confirmationPartition, demandePartition, partirDe, refusPartitionnement, retourPartition } from "./partitionnement.ts";
 
 const OPTIONS = options as OptionsInstallation;
 const DEBIAN = systemesDe(OPTIONS)[0] as Extract<Systeme, { type: "debian" }>;
@@ -64,6 +64,34 @@ test("un_disque_deja_pris_echange_sa_place_et_son_effacement", () => {
 
   expect(echange.recette.disques.map((d) => d.chemin)).toEqual(["/dev/nvme0n1", "/dev/sda"]);
   expect(echange.effacements).toEqual({ "/dev/nvme0n1:DEMO-01": "full" });
+});
+
+test("un_disque_deplace_perd_son_effacement_et_n_est_plus_envoye", () => {
+  const { recette } = partirDe(undefined, DISQUES);
+  const sur = (chemin: string) => ({ ...recette, disques: [{ ...recette.disques[0]!, chemin }] });
+  const modele = { ...MODELE.modele, partition_plan: ecrireRecette(sur("/dev/sda")).partition_recipe, wipes: { sda: "partial" } };
+
+  const propose = partirDe(modele, DISQUES);
+  expect(propose.effacements).toEqual({ "/dev/sda:DEMO-02": "partial" });
+  const plan = changerRecette(propose, sur("/dev/nvme0n1"));
+  const demande = demandePartition(DEBIAN, undefined, reglages, plan);
+
+  expect(plan.effacements).toEqual({});
+  expect(Object.keys(demande).filter((champ) => champ.startsWith("wipe_disk_"))).toEqual([]);
+  expect(demande.partition_recipe).not.toContain("/dev/sda");
+});
+
+test("seul_le_disque_qui_quitte_la_recette_perd_son_effacement", () => {
+  const { recette } = partirDe(undefined, DISQUES);
+  const disque = (chemin: string) => ({ ...recette.disques[0]!, chemin });
+  const effacements = { "/dev/nvme0n1:DEMO-01": "full" as const, "/dev/sda:DEMO-02": "partial" as const };
+  const plan = { ...partirDe(undefined, DISQUES), effacements };
+  const deux = changerRecette(plan, { ...recette, disques: [disque("/dev/nvme0n1"), disque("/dev/sda")] });
+
+  expect(deux.effacements).toEqual(effacements);
+  expect(changerRecette(deux, { ...recette, disques: [disque("/dev/sda")] }).effacements).toEqual({ "/dev/sda:DEMO-02": "partial" });
+  // /dev/sda n’a jamais été dans la recette : son effacement, choisi à part, reste.
+  expect(changerRecette(plan, recette).effacements).toEqual(effacements);
 });
 
 test("la_verification_n_envoie_aucun_mot_de_passe", () => {
