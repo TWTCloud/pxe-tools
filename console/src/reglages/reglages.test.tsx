@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import certificatContrat from "../../contract/settings-certificate.json";
 import portContrat from "../../contract/settings-port.json";
 import type { CertificatConsole, EtatMisesAJour, PortConsole } from "../api/types.ts";
+import { Reglages } from "../pages/reglages.tsx";
 import { EtatPort, texteCertificat } from "./acces.tsx";
 import { EtatPaquets } from "./mises-a-jour.tsx";
 
@@ -36,4 +37,11 @@ test("une_mise_a_jour_ne_se_propose_que_quand_elle_peut_s_installer", () => {
   expect(page({ phase: "installing", progress: 40 })).not.toContain("Voir la mise à jour");
   expect(page({ available: false })).not.toContain("Redémarrer…");
   expect(page({ reboot_required: true })).toContain("Redémarrer…");
+});
+
+test("aucune_section_n_est_montree_avant_de_connaitre_les_droits", () => {
+  const page = renderToStaticMarkup(<Reglages />);
+
+  expect(page).toContain('aria-label="Chargement"');
+  expect(page).not.toContain('id="s-');
 });
