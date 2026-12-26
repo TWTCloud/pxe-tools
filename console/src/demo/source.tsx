@@ -10,7 +10,10 @@ import { aller, analyser } from "../route.ts";
 import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
-import { dupliquerModeleDemo, modelesDemo, supprimerModeleDemo } from "./modeles.ts";
+import {
+  choixModelesDemo, creerModeleDemo, dupliquerModeleDemo, exporterModeleDemo, ficheModeleDemo, importerModeleDemo, modelesDemo,
+  modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, supprimerModeleDemo,
+} from "./modeles.ts";
 import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
@@ -193,6 +196,17 @@ export const source: Source = {
     supprimerModeleDemo(id);
     invalider();
   },
+  choixModeles: async () => choixModelesDemo(),
+  ficheModele: async (id) => ficheModeleDemo(id),
+  creerModele: async (saisie) => creerModeleDemo(saisie),
+  modifierModele: async (id, saisie) => modifierModeleDemo(id, saisie),
+  reglagesModele: async (id) => reglagesModeleDemo(id),
+  reglerModele: async (id, champs) => reglerModeleDemo(id, champs),
+  exporterModele: async (id) => exporterModeleDemo(id),
+  importerModele: async (preset) => importerModeleDemo(preset),
+  synchroniserModeles: async () => ({ job_id: "1" }),
+  publierModele: async () => ({ job_id: "1" }),
+  resoudreModele: async () => ({ job_id: "1" }),
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {
     suivreAdresse();
