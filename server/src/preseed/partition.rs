@@ -293,8 +293,8 @@ d-i partman-basicfilesystems/no_swap boolean false"
             firmware,
             directives,
             // En BIOS, chaque disque d'une grappe reçoit GRUB, pour démarrer quel que soit le
-            // membre lu par le firmware. La garde stricte refuse tout renommage entre Discovery et
-            // D-I. En UEFI, grub-install ignore le disque : les partitions EFI s'en chargent.
+            // membre lu par le firmware. La garde réécrit cette liste si le noyau a renommé les
+            // disques. En UEFI, grub-install ignore le disque : les partitions EFI s'en chargent.
             default_bootdev: if raid_layout && !efi_partition {
                 disk
             } else {
@@ -753,6 +753,41 @@ mod tests {
         assert!(directives.contains("1 2 0 ext4 /boot /dev/sda2#/dev/sdb2"));
         assert!(directives.contains("1 2 0 lvm - /dev/sda3#/dev/sdb3"));
         assert!(directives.contains("in_vg{ vg0 } lv_name{ root }"));
+    }
+
+    // The guard renames the disks in these two values only: a third one would keep a stale name.
+    #[test]
+    fn only_the_values_rewritten_by_the_guard_name_the_disks_of_an_array() {
+        for recipe in [raid1(), raid1_lvm(), uefi(raid1()), uefi(raid1_lvm())] {
+            let directives = preseed(&recipe).unwrap().replace("\\\n", " ");
+            let naming_a_disk: Vec<_> = directives
+                .lines()
+                .filter(|line| line.contains("/dev/"))
+                .map(|line| line.split_whitespace().nth(1).unwrap())
+                .collect();
+
+            assert_eq!(
+                naming_a_disk,
+                ["partman-auto/disk", "partman-auto-raid/recipe"]
+            );
+        }
+    }
+
+    #[test]
+    fn the_guard_receives_the_wwid_of_every_member() {
+        let mut plan = validated_partition(&raid1(), &Value::Null, &Value::Null).unwrap();
+        for (index, disk) in DISKS.iter().enumerate() {
+            plan["target_disk_identities"][disk] = json!({
+                "kind":"wwid","source":"sysfs-wwid","value":format!("naa.{:032x}", index + 1),
+            });
+        }
+        let config = json!({"partition_mode":"custom","partition_custom_json":plan.to_string()});
+        let layout = Layout::new(&config).unwrap_or_else(|error| panic!("{error}"));
+
+        assert_eq!(layout.guard_mode(), "strict");
+        let specs = layout.guard_specs();
+        assert!(specs.starts_with("'/dev/sda:wwid="), "{specs}");
+        assert!(specs.contains(" '/dev/sdb:wwid="), "{specs}");
     }
 
     // A RAID recipe the generator cannot render must not be saved.

@@ -52,17 +52,38 @@ report() {
     [ -n "$PING" ] || return 0
     "${PXE_GUARD_WGET:-/usr/bin/wget}" -q --timeout=5 -O /dev/null "$PING&phase=disk-guard&status=$1&message=$(printf '%s' "$2" | tr ' /' '+_')" 2>/dev/null || true
 }
+refuse() {
+    debconf-set partman-auto/disk /dev/pxe-disque-introuvable
+    logger -t pxe-disk-guard "$1"
+    report failed "$1"
+    exit 1
+}
+partition_prefix() { case "$1" in *[0-9]) printf '%sp' "$1" ;; *) printf '%s' "$1" ;; esac; }
+# Deux disques peuvent échanger leurs noms : chaque ancien nom devient d'abord un rang, puis le
+# nouveau nom. Un disque étranger à la grappe dans la valeur fait échouer la réécriture.
+rename_disks() {
+    value="$1 "; rank=0
+    for pair in $pairs; do
+        rank=$((rank + 1)); old="${pair%%=*}"
+        value=$(printf '%s' "$value" | sed "s,$(partition_prefix "$old")\([0-9][0-9]*\)\([ #]\),@$rank:\1@\2,g; s,$old\([ #]\),@$rank@\1,g")
+    done
+    case "$value" in */dev/*) return 1 ;; esac
+    rank=0
+    for pair in $pairs; do
+        rank=$((rank + 1)); new="${pair#*=}"
+        value=$(printf '%s' "$value" | sed "s,@$rank:\([0-9]*\)@,$(partition_prefix "$new")\1,g; s,@$rank@,$new,g")
+    done
+    printf '%s' "$value" | sed 's/^ *//; s/  */ /g; s/ $//'
+}
+debconf_replace() { debconf-set "$1" "$2" && [ "$(debconf-get "$1")" = "$2" ]; }
 if [ -n "$EXPECTED_BOOT_MODE" ]; then
     actual_boot_mode=bios
     [ -d "$SYSROOT/firmware/efi" ] && actual_boot_mode=uefi
     if [ "$actual_boot_mode" != "$EXPECTED_BOOT_MODE" ]; then
-        debconf-set partman-auto/disk /dev/pxe-disque-introuvable
-        logger -t pxe-disk-guard "firmware-refuse-attendu-$EXPECTED_BOOT_MODE-observe-$actual_boot_mode"
-        report failed "firmware-refuse-attendu-$EXPECTED_BOOT_MODE-observe-$actual_boot_mode"
-        exit 1
+        refuse "firmware-refuse-attendu-$EXPECTED_BOOT_MODE-observe-$actual_boot_mode"
     fi
 fi
-final_list=""; new_boot="$BOOTDEV"; bad=""; changes=""; target_count=0; diagnostic=""
+final_list=""; new_boot="$BOOTDEV"; bad=""; changes=""; target_count=0; diagnostic=""; pairs=""; only_wwid=1
 for spec in "$@"; do
     path="${spec%%:*}"; encoded="${spec#*:}"; target_count=$((target_count + 1))
     case "$path" in /dev/[A-Za-z0-9]*) ;; *) bad="$bad $path"; diagnostic="chemin-cible-invalide"; continue ;; esac
@@ -73,6 +94,7 @@ for spec in "$@"; do
         # Seul disque de l'inventaire, sans numéro de série ni WWID : sa taille en octets.
         single=*) kind=single; encoded="${encoded#single=}" ;;
     esac
+    [ "$kind" = wwid ] || only_wwid=0
     decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D 2>/dev/null)
     want=$(norm "$decoded")
     if [ "$kind" = wwid ]; then
@@ -114,30 +136,39 @@ for spec in "$@"; do
         bad="$bad $path"; diagnostic="$refusal"
     elif [ "$count" -ne 1 ]; then
         bad="$bad $path"
-        if [ "$count" -eq 0 ]; then diagnostic="numero-absent-illisible-ou-different"; else diagnostic="numero-serie-ambigu"; fi
-    elif [ "$MODE" = strict ] && [ "/dev/$found" != "$path" ]; then
-        bad="$bad $path"; diagnostic="remappage-interdit-en-raid-strict"
+        case "$kind:$count" in
+            wwid:0) diagnostic="wwid-absent" ;;
+            wwid:*) diagnostic="wwid-en-double" ;;
+            *:0) diagnostic="numero-absent-illisible-ou-different" ;;
+            *) diagnostic="numero-serie-ambigu" ;;
+        esac
     else
-        final_list="$final_list /dev/$found"
+        case "$final_list " in *" /dev/$found "*) bad="$bad $path"; diagnostic="disque-designe-deux-fois"; continue ;; esac
+        final_list="$final_list /dev/$found"; pairs="$pairs $path=/dev/$found"
         [ "/dev/$found" != "$path" ] && changes="$changes $path=/dev/$found"
         [ "$BOOTDEV" = "$path" ] && new_boot="/dev/$found"
     fi
 done
-if [ -n "$bad" ]; then
+[ -z "$bad" ] || refuse "identite-refusee-$diagnostic:$bad"
+[ "$target_count" -gt 0 ] || refuse "aucun-disque-cible-avec-identite"
+if [ "$MODE" = strict ] && [ -n "$changes" ]; then
+    # La recette de la grappe nomme ses partitions : un ancien nom y désignerait un autre disque.
+    [ "$only_wwid" = 1 ] || refuse "identite-refusee-remappage-interdit-en-raid-sans-wwid:$changes"
+    recipe=$(debconf-get partman-auto-raid/recipe)
+    if [ -z "$recipe" ] || ! new_recipe=$(rename_disks "$recipe") || ! new_boot=$(rename_disks "$BOOTDEV"); then
+        refuse "identite-refusee-recette-raid-absente-ou-non-remappable:$changes"
+    fi
+    # Tant que tout n'est pas réécrit, partman ne doit trouver aucun disque.
     debconf-set partman-auto/disk /dev/pxe-disque-introuvable
-    logger -t pxe-disk-guard "identite-refusee-$diagnostic:$bad"
-    report failed "identite-refusee-$diagnostic:$bad"
-    exit 1
-elif [ "$target_count" -eq 0 ]; then
-    debconf-set partman-auto/disk /dev/pxe-disque-introuvable
-    logger -t pxe-disk-guard "aucun-disque-cible-avec-identite"
-    report failed "aucun-disque-cible-avec-identite"
-    exit 1
-else
-    debconf-set partman-auto/disk "${final_list# }"
-    [ "$new_boot" != "$BOOTDEV" ] && debconf-set grub-installer/bootdev "$new_boot"
-    if [ "$BOOTDEV" = default ] && [ "$target_count" -eq 1 ]; then debconf-set grub-installer/bootdev "${final_list# }"; fi
-    logger -t pxe-disk-guard "identite confirmee :$final_list remappes:$changes"
-    report success "identite confirmee:$final_list remappes:$changes"
+    if ! debconf_replace partman-auto-raid/recipe "$new_recipe" \
+        || { [ "$new_boot" != "$BOOTDEV" ] && ! debconf_replace grub-installer/bootdev "$new_boot"; }; then
+        refuse "identite-refusee-reecriture-debconf-incomplete:$changes"
+    fi
+elif [ "$new_boot" != "$BOOTDEV" ]; then
+    debconf-set grub-installer/bootdev "$new_boot"
 fi
+if [ "$BOOTDEV" = default ] && [ "$target_count" -eq 1 ]; then debconf-set grub-installer/bootdev "${final_list# }"; fi
+debconf-set partman-auto/disk "${final_list# }"
+logger -t pxe-disk-guard "identite confirmee :$final_list remappes:$changes"
+report success "identite confirmee:$final_list remappes:$changes"
 exit 0
