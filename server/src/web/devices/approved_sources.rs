@@ -71,6 +71,7 @@ pub(in crate::web) fn variables_in_use(db: &rusqlite::Connection) -> rusqlite::R
                 CASE WHEN json_type(install_config_json,'$.ansible_role')='text' THEN json_extract(install_config_json,'$.ansible_role') END,
                 CASE WHEN json_type(install_config_json,'$.ansible_extra_vars')='text' THEN json_extract(install_config_json,'$.ansible_extra_vars') END
             FROM machines WHERE json_valid(install_config_json)"),
+        ("serveur distant", "SELECT name,playbook,variables FROM remote_hosts"),
     ] {
         let mut statement = db.prepare(query)?;
         let mut rows = statement.query([])?;
