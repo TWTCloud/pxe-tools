@@ -53,7 +53,8 @@ jobs:
             --workdir /tmp pxe-tools-application-test:local bash -c '
               set -euo pipefail
               mkdir workspace
-              tar -C /source -cf - . | tar -C workspace --no-same-owner -xf -
+              # The mock-up screenshots would fill the 256 MB disk that the recovery tests need.
+              tar -C /source --exclude=./docs/maquettes/console-react/reference/captures -cf - . | tar -C workspace --no-same-owner -xf -
               cd workspace
               exec bash tests/ci/run-application-tests.sh
             '

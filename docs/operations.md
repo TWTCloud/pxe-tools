@@ -32,10 +32,16 @@ importer ou émettre un certificat qui le couvre depuis **Certificats TLS**.
 
 ### Canaux APT et promotion
 
-Stable est le canal par défaut. Sur une instance de validation qui dispose du
-réglage, sélectionnez **Test** dans **Paramètres → Mises à jour → Canal de mise à
-jour**, puis enregistrez le canal. La console vérifie les offres dans la suite
-sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
+Stable est le canal par défaut. L’installateur en une ligne accepte `--test`
+pour installer depuis Test, sur un serveur de test seulement :
+
+```sh
+curl -fsSL https://www.pxetools.com/install.sh | bash -s -- --test
+```
+
+Sur une instance de validation installée depuis Stable, sélectionnez **Test**
+dans **Paramètres → Mises à jour → Canal de mise à jour**, puis enregistrez le
+canal. La console vérifie les offres dans la suite sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
 publication d’une version Stable plus récente.
 
 Pour utiliser APT directement, modifiez la source PXE Tools existante sur le
@@ -57,6 +63,12 @@ Ansible, ajoutez `"pxe-tools-ansible=VERSION"` à la même commande. Si vous
 utilisez le terminal pour revenir à Stable, rétablissez la suite `stable` dans
 la source et actualisez les index. Une installation d’une version inférieure
 demande une décision explicite et une commande distincte.
+
+La console lit la suite de la source à chaque vérification et avant chaque
+installation. La dernière décision s’applique : une suite modifiée dans la source
+devient le canal de la console, et un canal enregistré ensuite dans la console
+reste en vigueur même si la source indique l’autre suite. La console ne réécrit
+jamais la source ; `apt upgrade` dans un terminal suit toujours celle-ci.
 
 L’équipe prépare et fusionne une PR de version. Le numéro exact paraît d’abord
 dans Test. Après l’avoir validé, William lance **Promote APT version** sur
@@ -125,6 +137,28 @@ vérifie de nouveau Alpine avant de répondre aux machines.
 Après une mise à jour qui change la version d’Alpine, l’ancienne reste en service
 jusqu’à ce que la nouvelle soit vérifiée. Elle est ensuite conservée : aucune
 version n’est effacée automatiquement, seul le retrait le fait.
+
+## Grappe RAID en UEFI : remplacer un disque
+
+Une grappe RAID 1 installée en UEFI porte une partition EFI sur chaque disque, hors
+de la grappe. `pxe-tools-esp-sync`, posé sur la machine installée, les refait après
+chaque opération APT et à chaque démarrage. La machine démarre avec un disque en
+moins. Après l’échange du disque, sur la machine, avec `/dev/sda` le disque resté et
+`/dev/sdb` le disque neuf (vérifiez avec `lsblk` avant d’écrire) :
+
+```sh
+sudo sfdisk -d /dev/sda | sed '/^label-id/d; s/, uuid=[0-9A-F-]*//' | sudo sfdisk /dev/sdb
+sudo mkfs.vfat -F 32 /dev/sdb1
+sudo mdadm --manage /dev/md0 --add /dev/sdb2
+sudo pxe-tools-esp-sync
+```
+
+Ajoutez aussi les autres membres (`/dev/md1` et `/dev/sdb3` avec LVM) et suivez la
+reconstruction avec `cat /proc/mdstat`.
+
+Si la partition inscrite dans `/etc/fstab` était sur le disque retiré, remplacez-y
+son UUID par celui de la nouvelle (`sudo blkid /dev/sdb1`). Sans cela, la machine
+démarre quand même, mais attend dix secondes le disque disparu à chaque démarrage.
 
 ## Données et limites
 
