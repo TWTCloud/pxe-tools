@@ -105,10 +105,32 @@ def prepare_ipxe(destination, stage, download, fingerprint, error):
         os.replace(stage / name, destination / name)
 
 
+def wim_xml(image):
+    """Read the XML block of a WIM or ESD file, which the format stores uncompressed."""
+    with Path(image).open("rb") as stream:
+        header = stream.read(96)
+        size = int.from_bytes(header[72:79], "little")
+        if (len(header) != 96 or header[:8] != b"MSWIM\0\0\0" or header[79] & 0x04
+                or not 0 < size <= WIM_INFO_MAX):
+            raise ValueError("unreadable WIM header")
+        stream.seek(int.from_bytes(header[80:88], "little"))
+        data = stream.read(size)
+    if len(data) != size:
+        raise ValueError("truncated WIM metadata")
+    return data
+
+
 def editions(image, stage, error):
     xml = stage / "windows-editions.xml"
-    subprocess.run(["wimlib-imagex", "info", image, f"--extract-xml={xml}"],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    if shutil.which("wimlib-imagex"):
+        subprocess.run(["wimlib-imagex", "info", image, f"--extract-xml={xml}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    else:
+        # EL10 has no wimlib package.
+        try:
+            xml.write_bytes(wim_xml(image))
+        except (OSError, ValueError, OverflowError):
+            raise error("Les métadonnées de l’image Windows sont illisibles.") from None
     with xml.open("rb") as stream:
         raw = stream.read(WIM_INFO_MAX + 1)
     if not raw or len(raw) > WIM_INFO_MAX or b"<!DOCTYPE" in raw.replace(b"\0", b"").upper():

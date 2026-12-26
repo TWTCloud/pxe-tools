@@ -254,8 +254,10 @@ impl Profile {
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default()
         };
-        let bootdev = fallback(&advanced["bootloader"]["bootdev"], "default");
-        if bootdev != "default" && !partitions.contains_disk(&bootdev) {
+        let mut bootdev = fallback(&advanced["bootloader"]["bootdev"], "default");
+        if bootdev == "default" {
+            bootdev.clone_from(&partitions.default_bootdev);
+        } else if !partitions.contains_disk(&bootdev) {
             return Err(invalid(
                 "la cible GRUB doit correspondre au disque vérifié.",
             ));
@@ -944,6 +946,7 @@ fn substitute(template: &str, blocks: HashMap<&str, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const PRIMARY: &str = "02:00:00:00:00:01";
     const SECOND: &str = "02:00:00:00:00:02";
@@ -1027,5 +1030,53 @@ mod tests {
 
         assert_eq!(status, 409, "{body}");
         assert!(body.contains(&format!("appartient à la carte {PRIMARY}")), "{body}");
+    }
+
+    // GRUB on a single member leaves a mirror that does not boot from the other disk.
+    #[test]
+    fn every_raid_disk_receives_grub_unless_one_is_chosen() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let machine = Machine {
+            id: 1,
+            mac: "02:00:00:00:00:01".into(),
+            status: "configured".into(),
+            config: None,
+            hostname: None,
+            domain: None,
+            root_hash: None,
+        };
+        let member = |path: &str, id: &str| {
+            json!({"path":path,"partitions":[
+                {"id":format!("{id}1"),"fs":"biosgrub","size_mb":1},
+                {"id":format!("{id}2"),"fs":"raid-member","fill":true},
+            ]})
+        };
+        let plan = json!({
+            "target_disks": ["/dev/sda", "/dev/sdb"],
+            "target_disk_identities": {
+                "/dev/sda": {"kind":"serial","value":"DEMO-A"},
+                "/dev/sdb": {"kind":"serial","value":"DEMO-B"},
+            },
+            "disks": [member("/dev/sda", "a"), member("/dev/sdb", "b")],
+            "raid_arrays": [{"name":"md0","level":1,"members":["a2","b2"]}],
+        });
+        let seed = |bootdev: &str| {
+            let config = json!({
+                "partition_mode": "custom",
+                "partition_custom_json": plan.to_string(),
+                "advanced": {"bootloader": {"bootdev": bootdev}},
+            });
+            let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac) else {
+                panic!("RAID profile refused");
+            };
+            profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)
+        };
+
+        let everywhere = seed("default");
+        assert!(everywhere.contains("d-i grub-installer/bootdev string /dev/sda /dev/sdb\n"));
+        assert!(everywhere.contains(" '/dev/sda /dev/sdb' "));
+        assert!(seed("/dev/sdb").contains("d-i grub-installer/bootdev string /dev/sdb\n"));
     }
 }

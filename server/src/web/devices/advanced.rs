@@ -141,7 +141,7 @@ pub(super) fn form(
         write!(disks, r#"<option value=""#)?;
         escape(&mut disks, &format!("{path}:{serial}"));
         disks.push_str(r#"">"#);
-        escape(&mut disks, &format!("{path} · {serial}"));
+        escape(&mut disks, &device.disk_label(&path, &serial));
         disks.push_str("</option>");
     }
     draft.select(&mut disks, "disk");
@@ -323,7 +323,7 @@ pub(super) fn submit(
             .unwrap_or_default();
         snapshot["system_disk_path"] = json!(disk);
         snapshot["system_disk_identity"] = identity;
-        vec![(disk, serial, capacity)]
+        vec![(disk, device.identity_label(&serial).to_owned(), capacity)]
     };
     let other_primary = match selection.cards.apply(&device, &mut snapshot) {
         Ok(other) => other,
@@ -455,7 +455,7 @@ pub(super) fn submit(
                 html.push_str(" · ");
                 escape(
                     &mut html,
-                    target["identity"]["value"].as_str().unwrap_or_default(),
+                    device.identity_label(target["identity"]["value"].as_str().unwrap_or_default()),
                 );
                 html.push_str(if target["mode"] == "full" {
                     " · effacement complet</li>"
@@ -694,7 +694,7 @@ pub(super) fn bind(device: &Device, snapshot: &Value) -> Result<(Value, Verified
         {
             return Err("Insufficient capacity or ambiguous disk".into());
         }
-        review.push((path.to_owned(), serial.clone(), capacity));
+        review.push((path.to_owned(), device.identity_label(serial).to_owned(), capacity));
     }
     plan["target_disk_identities"] = Value::Object(identities);
     Ok((plan, review))
@@ -754,7 +754,7 @@ pub(super) fn wipe_targets(device: &Device, snapshot: &Value) -> Option<Vec<Valu
         let (_, value, _) = choices
             .iter()
             .find(|(candidate, _, _)| candidate == &path)?;
-        let (name, proof) = device.serial_target(&format!("{path}:{value}"))?;
+        let (name, proof) = device.target(&format!("{path}:{value}"))?;
         if required.is_some_and(|entry| {
             crate::disk_identity::serial(entry).as_deref() != Some(value.as_str())
         }) {

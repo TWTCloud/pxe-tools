@@ -25,20 +25,31 @@ copy_if_changed() {
     fi
 }
 
+host_suite=''
+if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
+    host_suite=$(/bin/sh "$(dirname "${BASH_SOURCE[0]}")/host-base.sh" --detect)
+fi
+pxelinux=/usr/lib/PXELINUX/lpxelinux.0
+syslinux_modules=/usr/lib/syslinux/modules/bios
+ipxe_dir=/usr/lib/ipxe
+ipxe_efi=ipxe.efi
+if [[ "$host_suite" == rpm:* ]]; then
+    pxelinux=/tftpboot/lpxelinux.0
+    syslinux_modules=/tftpboot
+    ipxe_dir=/usr/share/ipxe
+    ipxe_efi=ipxe-snponly-x86_64.efi
+fi
+
 # BIOS
-copy_if_changed /usr/lib/PXELINUX/lpxelinux.0          "$TFTP_ROOT/lpxelinux.0"     "lpxelinux.0"
+copy_if_changed "$pxelinux" "$TFTP_ROOT/lpxelinux.0" "lpxelinux.0"
 for mod in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32 vesamenu.c32 chain.c32; do
-    copy_if_changed "/usr/lib/syslinux/modules/bios/$mod" "$TFTP_ROOT/$mod" "syslinux module $mod"
+    copy_if_changed "$syslinux_modules/$mod" "$TFTP_ROOT/$mod" "syslinux module $mod"
 done
 
 # Ubuntu's shim trusts Canonical kernels, not Debian's signed netboot kernel.
 # Use an authenticated, version-matched Debian pair for the Debian PXE target.
 # The native worker selects a current Debian archive keyring before this runs.
-host_suite=''
-if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
-    host_suite=$(/bin/sh "$(dirname "${BASH_SOURCE[0]}")/host-base.sh" --detect)
-fi
-if [ "$(dpkg --print-architecture)" = arm64 ]; then
+if [ "$(dpkg --print-architecture)" = arm64 ] || [[ "$host_suite" == rpm:* ]]; then
     # Le build GRUB publie le shim x86 et son MokManager depuis l'archive Debian.
     echo "[bootstrap-pxe-bins] La paire EFI x86 sera publiée avec GRUB"
 elif [[ "$host_suite" == ubuntu:* ]]; then
@@ -59,8 +70,10 @@ fi
 # - undionly.kpxe : alternative BIOS via undionly (compat hardware ancien)
 # Optionnel : copie seulement si paquet ipxe installé.
 for bin in ipxe.lkrn ipxe.efi undionly.kpxe; do
-    if [ -f "/usr/lib/ipxe/$bin" ]; then
-        copy_if_changed "/usr/lib/ipxe/$bin" "$TFTP_ROOT/$bin" "iPXE $bin"
+    source_bin=$bin
+    if [ "$bin" = ipxe.efi ]; then source_bin=$ipxe_efi; fi
+    if [ -f "$ipxe_dir/$source_bin" ]; then
+        copy_if_changed "$ipxe_dir/$source_bin" "$TFTP_ROOT/$bin" "iPXE $bin"
     fi
 done
 

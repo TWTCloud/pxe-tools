@@ -16,6 +16,7 @@ import { annoncer } from "../messages.ts";
 import { aller, lien, remplacer, useRoute } from "../route.ts";
 import { famille } from "../systemes.ts";
 import { depuis, quandExact } from "../temps.ts";
+import { InstallationGroupee } from "./groupee.tsx";
 import { FenetreAction, actionsRefusees, type DemandeAction, type NomAction } from "./actions.tsx";
 
 /* ------------------------------------------------------------- Lire un appareil */
@@ -129,11 +130,14 @@ export function Appareils() {
   const [aide, setAide] = useState(false);
   const [choisis, setChoisis] = useState<string[]>([]);
   const [demande, setDemande] = useState<DemandeAction | null>(null);
+  const [groupee, setGroupee] = useState<AppareilListe[] | null>(null);
   const { filtre, tri, page, parPage } = vue;
   const lire = useCallback(() => source.liste(requeteDe({ texte: cherche, filtre, tri, page, parPage })), [cherche, filtre, tri, page, parPage]);
   // Pendant une sélection, la liste ne bouge pas sous la souris.
   const { donnees, erreur } = useLecture(lire, choisis.length ? undefined : 5000);
 
+  // La fenêtre garde les appareils choisis, que la liste les montre encore ou non.
+  const installerGroupe = (appareils: AppareilListe[]) => setGroupee(appareils);
   const agir = (nom: NomAction, appareils: AppareilListe[]) => {
     const [appareil] = appareils;
     if (!appareil) return;
@@ -163,8 +167,9 @@ export function Appareils() {
 
   return (
     <>
-      <VueAppareils moi={moi} donnees={donnees} erreur={erreur} vue={vue} changer={changer} aide={() => setAide(true)} actualiser={actualiser} choisis={choisis} choisir={setChoisis} agir={agir} />
+      <VueAppareils moi={moi} donnees={donnees} erreur={erreur} vue={vue} changer={changer} aide={() => setAide(true)} actualiser={actualiser} choisis={choisis} choisir={setChoisis} agir={agir} installerGroupe={installerGroupe} />
       <FenetreAction demande={demande} fermer={() => setDemande(null)} />
+      {groupee && <InstallationGroupee appareils={groupee} fermer={() => { setGroupee(null); setChoisis([]); }} />}
       <AideDemarrage ouvert={aide} fermer={() => setAide(false)} />
       <FenetreAjout ouvert={parametres.get("ajouter") === "1" && peut(moi, "devices.write")} fermer={() => remplacer("/appareils")} />
     </>
@@ -175,9 +180,10 @@ interface Selection {
   choisis?: string[];
   choisir?: (ids: string[]) => void;
   agir?: (nom: NomAction, appareils: AppareilListe[]) => void;
+  installerGroupe?: (appareils: AppareilListe[]) => void;
 }
 
-export function VueAppareils({ moi, donnees, erreur, vue, changer, aide, actualiser, choisis = [], choisir = () => {}, agir = () => {} }: Selection & {
+export function VueAppareils({ moi, donnees, erreur, vue, changer, aide, actualiser, choisis = [], choisir = () => {}, agir = () => {}, installerGroupe = () => {} }: Selection & {
   moi: Moi | undefined;
   donnees: ListeAppareils | undefined;
   erreur: Error | undefined;
@@ -211,15 +217,17 @@ export function VueAppareils({ moi, donnees, erreur, vue, changer, aide, actuali
       ) : donnees.counts.all === 0 ? (
         <AucunAppareil surAide={aide} ajouter={ajouter} />
       ) : (
-        <Liste moi={moi} donnees={donnees} vue={vue} changer={changer} actualiser={actualiser} choisis={choisis} choisir={choisir} agir={agir} />
+        <Liste moi={moi} donnees={donnees} vue={vue} changer={changer} actualiser={actualiser} choisis={choisis} choisir={choisir} agir={agir} installerGroupe={installerGroupe} />
       )}
     </Page>
   );
 }
 
-function Liste({ moi, donnees, vue, changer, actualiser, choisis, choisir, agir }: Required<Selection> & { moi: Moi | undefined; donnees: ListeAppareils; vue: Vue; changer: (choix: Partial<Vue>) => void; actualiser: () => void }) {
+function Liste({ moi, donnees, vue, changer, actualiser, choisis, choisir, agir, installerGroupe }: Required<Selection> & { moi: Moi | undefined; donnees: ListeAppareils; vue: Vue; changer: (choix: Partial<Vue>) => void; actualiser: () => void }) {
   const { devices, counts, total, page, per_page } = donnees;
-  const selectionnable = peut(moi, "devices.delete");
+  const supprime = peut(moi, "devices.delete");
+  const installe = peut(moi, "deployments.write");
+  const selectionnable = supprime || installe;
   const selection = devices.filter((a) => choisis.includes(a.id));
   const basculer = (id: string) => choisir(choisis.includes(id) ? choisis.filter((x) => x !== id) : [...choisis, id]);
   const debut = (page - 1) * per_page + 1;
@@ -281,7 +289,8 @@ function Liste({ moi, donnees, vue, changer, actualiser, choisis, choisir, agir 
                 {selection.length} appareil{s(selection.length)} sélectionné{s(selection.length)}
               </span>
               <span className="flex gap-2">
-                <Button size="sm" variant="secondary-destructive" onClick={() => agir("supprimer", selection)}>Supprimer…</Button>
+                {installe && selection.length > 1 && <Button size="sm" variant="secondary" onClick={() => installerGroupe(selection)}>Installer…</Button>}
+                {supprime && <Button size="sm" variant="secondary-destructive" onClick={() => agir("supprimer", selection)}>Supprimer…</Button>}
               </span>
             </>
           ) : (
