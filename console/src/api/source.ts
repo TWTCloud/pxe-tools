@@ -76,6 +76,8 @@ export interface Source {
   activerSysteme(id: string, enabled: boolean): Promise<void>;
   telechargerSysteme(id: string): Promise<void>;
   supprimerSysteme(id: string): Promise<void>;
+  usagesMedia(cle: string): Promise<UsagesSysteme>;
+  retirerMedia(cle: string): Promise<void>;
   preparerService(): Promise<void>;
   catalogue(): Promise<Catalogue>;
   choisirImages(images: string[]): Promise<void>;

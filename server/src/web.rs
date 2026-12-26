@@ -27,6 +27,7 @@ mod hostnames;
 mod images;
 mod jobs;
 mod linux_boot;
+mod media_library;
 mod media_upload;
 mod notifications;
 mod oidc;
@@ -52,6 +53,7 @@ pub(crate) use ansible_settings::save_vault;
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
+pub(crate) use devices::windows::awaited_edition;
 pub(crate) use onboarding::{
     activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
     refresh_pxe_address, ACTIVATE_PXE, DEFERRED_NETWORK,

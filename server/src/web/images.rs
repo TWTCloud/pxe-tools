@@ -18,6 +18,7 @@ use crate::{
     catalog::proxmox,
     connect,
     images::{BlockReason, Change, Changed},
+    imported_media::{self, MediaKey},
     iso_storage,
     media::{self, WindowsSource, REDHAT_ROUTE},
     setting,
@@ -2188,6 +2189,7 @@ fn proxmox_catalog_series(
     images: &[proxmox::Image],
 ) -> Result<Vec<CatalogSeries>, ErrorBox> {
     let jobs = media::proxmox_job_states(db)?;
+    let removing = imported_media::removing(db)?;
     let mut versions = BTreeMap::new();
     for image in images {
         let Some(parts) = proxmox::release_parts(&image.version) else {
@@ -2206,6 +2208,10 @@ fn proxmox_catalog_series(
             match job {
                 Some("pending") => CatalogState::Pending,
                 Some("running") => CatalogState::Preparing,
+                _ if removing.contains(&MediaKey::Proxmox {
+                    version: image.version.clone(),
+                    arch: image.arch.clone(),
+                }) => CatalogState::Deleting,
                 _ => match super::linux_boot::proxmox_catalog_state(root, image, configuration)?
                     .or(job)
                 {

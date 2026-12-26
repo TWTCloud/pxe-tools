@@ -2,7 +2,9 @@
 
 use super::{approved_sources, schedule_allowed, Device, Refusal};
 use crate::{
-    connect, deployment_model, preseed, pxe, setting,
+    connect, deployment_model,
+    imported_media::{self, MediaKey},
+    preseed, pxe, setting,
     web::{
         admin::escape,
         preset_ansible::{self, Override},
@@ -122,6 +124,18 @@ fn open_installation(
     )?;
     crate::install::recompute(tx, action)?;
     Ok(action)
+}
+
+/// L’appareil dont l’installation a encore besoin de son édition Windows, et cette édition.
+pub(crate) fn awaited_edition(db: &Connection) -> rusqlite::Result<Option<(i64, String)>> {
+    let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
+        return Ok(None);
+    };
+    // Une archive WinPE ne signale jamais sa fin : elle reste retenue jusqu’au retrait de l’affectation.
+    let awaited = binding
+        .plan
+        .is_none_or(|plan| !plan.applied && plan.expires >= crate::now());
+    Ok(awaited.then_some((binding.device, binding.edition)))
 }
 
 pub(in crate::web) struct LaunchPlan {
@@ -598,6 +612,10 @@ pub(in crate::web) fn assign(
         }) else {
             return Ok(Err(Refusal::conflict("preset", "Le média WinPE de ce modèle est indisponible.")));
         };
+        let removing = imported_media::removing(&tx)?;
+        if MediaKey::of_edition(&edition).is_some_and(|media| removing.contains(&media)) {
+            return Ok(Err(Refusal::conflict("preset", "Le média Windows de ce modèle est en cours de retrait.")));
+        }
         let mut plan = if deployment_model::windows_iso_edition(&edition).is_some() {
             let Some((_, serial)) = disks(&device).find(|(path, serial)| {
                 disk.as_deref() == Some(format!("{path}:{serial}").as_str())

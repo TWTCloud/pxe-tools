@@ -2,7 +2,9 @@
 
 use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
-    configured_database, connect, install,
+    configured_database, connect,
+    imported_media::{self, MediaKey},
+    install,
     linux_install::{self, Plan, Source},
     media::RhelDvd,
     pxe::log_event,
@@ -265,7 +267,11 @@ pub(super) fn menu(
         &authority,
     )?;
     entries.retain(|entry| !matches!(entry.source, Source::Proxmox(_)));
-    let proxmox = proxmox(site.assets.http_root(), arch)?;
+    let mut proxmox = proxmox(site.assets.http_root(), arch)?;
+    let removing = imported_media::removing(&db)?;
+    proxmox.retain(|media| {
+        !removing.contains(&MediaKey::Proxmox { version: media.version.clone(), arch: arch.into() })
+    });
     linux_response(render(&entries, &proxmox, &authority, loader, server), head)
 }
 
@@ -281,12 +287,7 @@ fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
     for item in fs::read_dir(&canonical)? {
         let item = item?;
         let version = item.file_name();
-        let Some(version) = version.to_str().filter(|value| {
-            crate::images::safe_netboot_component(value)
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'-'))
-        }) else {
+        let Some(version) = version.to_str().filter(|value| imported_media::proxmox_version(value)) else {
             continue;
         };
         let folder = path.join(version).join(arch);
@@ -309,6 +310,10 @@ fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
     }
     entries.sort_by(|a, b| b.version.cmp(&a.version));
     Ok(entries)
+}
+
+pub(super) fn proxmox_ready(root: &Path, version: &str, arch: &str) -> bool {
+    proxmox(root, arch).is_ok_and(|media| media.iter().any(|media| media.version == version))
 }
 
 pub(super) fn proxmox_catalog_state(
@@ -390,6 +395,10 @@ pub(super) fn available(
                 .into(),
         });
     }
+    let removing = imported_media::removing(db)?;
+    entries.retain(|entry| {
+        MediaKey::of_source(&entry.source, arch).is_none_or(|media| !removing.contains(&media))
+    });
     Ok(entries)
 }
 
@@ -461,6 +470,13 @@ pub(super) fn rhel_catalog_ready(root: &Path, dvd: &RhelDvd) -> bool {
             media.is_some_and(|media| media.version == dvd.version && media.arch == dvd.arch)
         })
         && ready(&folder, &folder, RHEL_DVD_FILES)
+}
+
+/// Version, architecture, et si tous les fichiers attendus sont là.
+pub(super) fn rhel_media(folder: &Path) -> Option<(String, String, bool)> {
+    let media = read_rhel_manifest(folder).ok()??;
+    let complete = ready(folder, folder, RHEL_DVD_FILES);
+    Some((media.version, media.arch, complete))
 }
 
 fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>, ErrorBox> {

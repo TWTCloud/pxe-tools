@@ -103,7 +103,7 @@ pub(super) enum Action {
         Arc<crate::monitoring::Catalog>,
     ),
     ApiJobs(super::console_api::server_jobs::Route),
-    ApiSystems(super::console_api::systems::Route, Option<String>),
+    ApiSystems(super::console_api::systems::Route, Option<String>, std::path::PathBuf),
     ApiStorage(super::console_api::storage::Route),
     ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
     ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
@@ -137,7 +137,7 @@ impl Action {
             Self::ApiInstall(route, ..) => route.permission(),
             Self::ApiActivity(route, _) => route.permission(),
             Self::ApiJobs(route) => route.permission(),
-            Self::ApiSystems(route, _) => route.permission(),
+            Self::ApiSystems(route, _, _) => route.permission(),
             Self::ApiStorage(route) => route.permission(),
             Self::ApiPresets(route, _) => route.permission(),
             Self::ApiSettings(route, _) => route.permission(),
@@ -804,8 +804,8 @@ impl Console {
                 if let Action::ApiPresets(route, root) = &action {
                     return route.serve(&db, &db_path, &account, root).ok();
                 }
-                if let Action::ApiSystems(route, profile) = &action {
-                    return route.serve(&db, &db_path, &account, profile.as_deref()).ok();
+                if let Action::ApiSystems(route, profile, root) = &action {
+                    return route.serve(&db, &db_path, &account, profile.as_deref(), root).ok();
                 }
                 if let Action::ApiStorage(route) = &action {
                     return route.serve(&db, &db_path, &query).ok();

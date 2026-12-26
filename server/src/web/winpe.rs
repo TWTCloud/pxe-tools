@@ -68,6 +68,61 @@ pub(super) fn windows_iso_ready(root: &Path, digest: &str) -> bool {
     stock::Media::read(root, digest).is_some()
 }
 
+/// Ce qu’un média Windows contient, même quand il lui manque un fichier.
+pub(super) struct Contents {
+    pub(super) editions: Vec<String>,
+    pub(super) install_sha256: Option<String>,
+    pub(super) ready: bool,
+}
+
+#[derive(Deserialize)]
+struct Installation {
+    install_sha256: Option<String>,
+    size: Option<u64>,
+}
+
+pub(super) fn iso_contents(root: &Path, digest: &str) -> Contents {
+    if let Some(media) = stock::Media::read(root, digest) {
+        return Contents {
+            editions: media.editions.into_iter().map(|image| image.label).collect(),
+            install_sha256: Some(media.install_sha256),
+            ready: true,
+        };
+    }
+    let manifest = root.join("media/windows").join(digest).join("media.json");
+    Contents {
+        editions: Vec::new(),
+        install_sha256: read_manifest::<Installation>(&manifest).ok().and_then(|media| media.install_sha256),
+        ready: false,
+    }
+}
+
+pub(super) fn archive_contents(directory: &Path) -> Contents {
+    let Ok(media) = prepared_media(directory) else {
+        return Contents { editions: Vec::new(), install_sha256: None, ready: false };
+    };
+    let ready = FILES.into_iter().chain(media.install_image.as_deref()).all(|name| {
+        fs::symlink_metadata(directory.join(name)).is_ok_and(|file| file.is_file() && file.len() > 0)
+    });
+    Contents { editions: vec![media.edition_label], install_sha256: media.install_sha256, ready }
+}
+
+/// La taille de chaque image du cache, d’après la fiche de l’ISO dont elle vient.
+pub(super) fn cached_sizes(cache: &Path) -> std::collections::HashMap<String, u64> {
+    fs::read_dir(cache)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| name.starts_with("iso-") && name.ends_with(".json"))
+        })
+        .filter_map(|entry| {
+            let record = read_manifest::<Installation>(&entry.path()).ok()?;
+            Some((record.install_sha256?, record.size?))
+        })
+        .collect()
+}
+
 pub(super) fn image_library(root: &Path) -> Vec<(&'static str, Vec<String>)> {
     let Ok(Editions::Imported(editions)) = Editions::load(root) else { return Vec::new() };
     let mut groups = std::collections::BTreeMap::new();

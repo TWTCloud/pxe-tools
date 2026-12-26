@@ -27,7 +27,7 @@ import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
 import {
-  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, retirerMediaDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo, usagesMediaDemo,
 } from "./systemes.ts";
 import { choisirStockageDemo, creationDemo, creerDossierDemo, dossiersDemo, stockageDemo } from "./stockage.ts";
 
@@ -208,6 +208,8 @@ export const source: Source = {
   activerSysteme: async (id, enabled) => activerDemo(id, enabled),
   telechargerSysteme: async (id) => telechargerDemo(id),
   supprimerSysteme: async (id) => supprimerSystemeDemo(id),
+  usagesMedia: async (cle) => usagesMediaDemo(cle),
+  retirerMedia: async (cle) => retirerMediaDemo(cle),
   preparerService: async () => {},
   catalogue: async () => catalogueDemo(),
   choisirImages: async (valeurs) => choisirDemo(valeurs),
