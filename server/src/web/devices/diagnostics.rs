@@ -16,7 +16,7 @@ use std::{
 };
 
 pub(in crate::web) const NO_DISK: &str =
-    "Aucun disque avec un numéro de série unique. Relancez l’inventaire.";
+    "Aucun disque identifiable. Sans numéro de série ni WWID, un disque n’est accepté que s’il est le seul de la machine. Relancez l’inventaire.";
 
 pub(in crate::web) const NO_TEST: &str = "Aucun test n’est prévu ou en cours.";
 
@@ -50,7 +50,7 @@ pub(super) fn form(
     destructive: bool,
     draft: &Draft,
 ) -> Result<Reply, ErrorBox> {
-    let mut disks = device.serial_disks().peekable();
+    let mut disks = device.disks().peekable();
     let title = "Diagnostic des disques";
     if disks.peek().is_none() {
         return Ok(page(
@@ -67,9 +67,9 @@ pub(super) fn form(
         html,
         r#"<form class="panel panel--form form-stack disktest-form" method="post" action="/admin/inventaire/{id}/disktest"><fieldset class="form-stack"><legend>Disques vérifiés</legend><p>Choisissez le test à exécuter sur chaque disque.</p>"#
     )?;
-    for (path, serial) in disks {
+    for (path, serial, _) in disks {
         html.push_str("<label>");
-        escape(&mut html, &format!("{path} · {serial}"));
+        escape(&mut html, &device.disk_label(&path, &serial));
         html.push_str(r#" <select name="mode:"#);
         let target = format!("{path}:{serial}");
         escape(&mut html, &target);
@@ -278,8 +278,8 @@ fn repair(path: &Path, id: i64, body: &[u8]) -> Result<Reply, ErrorBox> {
     let [(key, wanted)] = fields.as_slice() else {
         return Ok(bad("Formulaire de diagnostic invalide\n"));
     };
-    let found = device.serial_disks().find(|(_, serial)| key == "serial" && serial == wanted);
-    let Some((disk, serial)) = found else {
+    let found = device.disks().find(|(_, serial, _)| key == "serial" && serial == wanted);
+    let Some((disk, serial, _)) = found else {
         return Ok(bad("Ce disque ne figure plus à l’inventaire\n"));
     };
     let rotating = array_values(&device.inventory["disks"]).any(|report| {
@@ -295,7 +295,7 @@ fn repair(path: &Path, id: i64, body: &[u8]) -> Result<Reply, ErrorBox> {
 }
 
 pub(in crate::web) struct Request<'a> {
-    /// Chaque disque, `chemin:numéro de série`, avec son test.
+    /// Chaque disque, `chemin:identité`, avec son test.
     pub(in crate::web) selected: Vec<(&'a str, &'a str)>,
     /// `None` : le formulaire porte une valeur inconnue.
     pub(in crate::web) parallel: Option<bool>,
@@ -347,9 +347,9 @@ pub(in crate::web) fn start(
     let mut specs = Vec::new();
     let mut paths = HashSet::new();
     for (disk, mode) in selected {
-        let Some((report, proof)) = device.serial_target(disk) else {
+        let Some((report, proof)) = device.target(disk) else {
             return Ok(Err(Refusal::disk_changed(
-                "Un disque sélectionné a changé. Vérifiez les numéros de série et choisissez à nouveau les tests.",
+                "Un disque sélectionné a changé. Vérifiez les disques et choisissez à nouveau les tests.",
             )));
         };
         if !paths.insert(report) {

@@ -17,7 +17,7 @@ use std::{
 };
 
 pub(in crate::web) const NO_DISK: &str =
-    "Aucun disque avec un numéro de série vérifié. Relancez la découverte pour mettre à jour l’inventaire.";
+    "Aucun disque identifiable. Sans numéro de série ni WWID, un disque n’est accepté que s’il est le seul de la machine. Relancez la découverte pour mettre à jour l’inventaire.";
 
 #[derive(Default)]
 struct Selection<'a> {
@@ -87,7 +87,7 @@ fn render(
         escape(&mut html, message);
         html.push_str("</p>");
     }
-    let mut disks = device.serial_disks().peekable();
+    let mut disks = device.disks().peekable();
     if disks.peek().is_some() {
         html.push_str("<p>L’effacement détruit les données des disques sélectionnés.</p>");
         let described = if problem.is_some() {
@@ -100,7 +100,7 @@ fn render(
             r#"<form class="form-stack" method="post" action="/admin/inventaire/{id}/wipe-disks"{described}>
 <fieldset class="form-stack"><legend>Disques à effacer</legend>"#
         )?;
-        for (index, (path, serial)) in disks.enumerate() {
+        for (index, (path, serial, _)) in disks.enumerate() {
             let target = format!("{path}:{serial}");
             html.push_str(r#"<div class="panel-grid"><label class="check-label"><input type="checkbox" name="targets[]" value=""#);
             escape(&mut html, &target);
@@ -114,9 +114,7 @@ fn render(
                 ""
             };
             write!(html, r#""{checked}><span>"#)?;
-            escape(&mut html, &path);
-            html.push_str(" · ");
-            escape(&mut html, &serial);
+            escape(&mut html, &device.disk_label(&path, &serial));
             write!(
                 html,
                 r#"</span></label><div class="field"><label for="wipe-mode-{index}">Mode d’effacement</label>
@@ -187,7 +185,7 @@ pub(super) fn submit(path: &Path, id: i64, data: &[u8], username: &str) -> Resul
     let readable = request.is_some();
     let (mut selection, confirmed) = request.unwrap_or_default();
     let outcome = if readable {
-        // Le formulaire range les modes par chemin ; un numéro de série peut contenir « : ».
+        // Le formulaire range les modes par chemin ; une identité peut contenir « : ».
         let mode = |target: &str| {
             let (path, _) = target.split_once(':')?;
             selection.modes.get(path).map(Cow::as_ref)
@@ -218,7 +216,7 @@ pub(super) fn submit(path: &Path, id: i64, data: &[u8], username: &str) -> Resul
     render(&device, id, &selection, Some((refusal.status, &refusal.message)))
 }
 
-/// Programme l’effacement de chaque disque, `chemin:numéro de série`, selon son mode, et rend le
+/// Programme l’effacement de chaque disque, `chemin:identité`, selon son mode, et rend le
 /// numéro de l’action.
 pub(in crate::web) fn start(
     db: &mut Connection,
@@ -260,11 +258,11 @@ pub(in crate::web) fn start(
     let mut used = HashSet::new();
     for (selected, mode) in targets {
         let Some((name, proof)) = device
-            .serial_target(selected)
+            .target(selected)
             .filter(|(name, _)| used.insert(*name))
         else {
             return Ok(Err(Refusal::disk_changed(
-                "Un disque sélectionné a changé ou figure plusieurs fois. Vérifiez les numéros de série et sélectionnez à nouveau les disques.",
+                "Un disque sélectionné a changé ou figure plusieurs fois. Vérifiez les disques et sélectionnez à nouveau les disques.",
             )));
         };
         if !matches!(*mode, "partial" | "full") {

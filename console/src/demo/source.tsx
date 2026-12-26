@@ -10,6 +10,13 @@ import { aller, analyser } from "../route.ts";
 import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
+import { dupliquerModeleDemo, modelesDemo, supprimerModeleDemo } from "./modeles.ts";
+import {
+  accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
+} from "./suivi.ts";
+import {
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
+} from "./systemes.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -151,8 +158,41 @@ export const source: Source = {
     });
     return { results, started_count: 0 };
   },
+  accueil: async () => accueilDemo(etat.parc === "vide", etat.traitementArrete),
+  activite: async (requete) => activiteDemo(tous(), requete),
+  suivi: async (action) => suiviDemo(tous(), action),
+  annulerSuivi: async (action) => annulerSuiviDemo(tous(), action),
+  cloturerSuivi: async (action) => cloturerSuiviDemo(tous(), action),
+  telechargerJournal: () => annoncer("Maquette", "Le journal serait téléchargé.", "info"),
+  taches: async (requete) => tachesDemo(requete, etat.traitementArrete),
+  tache: async (id) => detailTacheDemo(id),
+  relancerTache: async (id) => {
+    relancerDemo(id);
+    invalider();
+  },
   telechargerReleve: () => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info"),
   systemes: async () => (etat.parc === "vide" ? SYSTEMES.slice(0, 1) : SYSTEMES),
+  bibliotheque: async () => bibliothequeDemo(etat.parc === "vide"),
+  usagesSysteme: async (id) => usagesDemo(id),
+  activerSysteme: async (id, enabled) => activerDemo(id, enabled),
+  telechargerSysteme: async (id) => telechargerDemo(id),
+  supprimerSysteme: async (id) => supprimerSystemeDemo(id),
+  preparerService: async () => {},
+  catalogue: async () => catalogueDemo(),
+  choisirImages: async (valeurs) => choisirDemo(valeurs),
+  actualiserCatalogue: async () => {},
+  automatiserCatalogue: async (reglage) => automatiserDemo(reglage),
+  importerMedia: async () => {},
+  envoyerMedia: async (_fichier, _champs, progression) => progression(1),
+  modeles: async () => modelesDemo(etat.parc === "vide"),
+  dupliquerModele: async (id, nom) => {
+    dupliquerModeleDemo(id, nom);
+    invalider();
+  },
+  supprimerModele: async (id) => {
+    supprimerModeleDemo(id);
+    invalider();
+  },
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {
     suivreAdresse();

@@ -11,7 +11,6 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 | Installation programmée | Perdu | L'appareil n'est plus redémarré ni réveillé (sauf après un diagnostic, ou par case à cocher en lot) | `web/devices.rs`, `web/devices/bulk.rs` |
 | Mot de passe root | Perdu | Aucun code n'écrit `root_password_hash` : les modèles qui l'exigent ne servent qu'avec une valeur héritée de PHP | `preseed.rs`, `install.rs` |
 | Nom d'hôte du modèle | Perdu | `hostname_pattern` est enregistré mais jamais appliqué ; le nom aléatoire n'a plus de champ | `web/presets/debian_fields.rs` |
-| Déploiement Debian | Partiel | Par installation, le réseau reste à une interface : plusieurs cartes, VLAN et agrégats se règlent dans le modèle | `web/devices.rs`, `web/devices/advanced.rs` |
 
 ## Lots, dans cet ordre (un lot, une PR)
 
@@ -25,10 +24,14 @@ Rétabli depuis l'audit : vue d'ensemble, navigation et recherche, essentiel de 
 - [x] 8. Images : signaler un transfert sans progression depuis 5 minutes et permettre la relance.
 - [x] 9. Finitions : `/api/health` (sans l’heure de la réponse), bouton « Réparer… » sur un disque noté D.
 
-- [ ] 10. Réseau par installation : plusieurs cartes, VLAN et agrégats.
+- [x] 10. Réseau par installation : plusieurs cartes, VLAN et agrégats, en avancé et en partitionnement manuel, sur les
+  cartes relevées. La carte principale du serveur installé se choisit (celle du démarrage PXE par défaut) ;
+  l'installation passe toujours par la carte de démarrage, qui garde sa réservation DHCP quand la principale est une autre.
 - [x] 11. Partitionnement à l'installation : « Partitionner à la main » sur la fiche, avec les disques découverts, à partir
   d'un modèle ou de zéro ; pré-effacement choisi disque par disque ; récapitulatif détaillé.
-- [ ] 12. Enregistrer une installation comme modèle, pour réinstaller à l'identique.
+- [x] 12. « Enregistrer comme modèle » sur la fiche, pour réinstaller à l'identique. Le modèle ne contient ni mot de passe,
+  ni empreinte, ni identité de disque, ni effacement, ni variables Ansible propres à l'installation. Sans clé SSH, le mot
+  de passe du compte est demandé à chaque installation (le modèle n'est pas proposé en réinstallation groupée).
 
 Ordre pour la suite : 11 et 12 avant 10. Le lot 11 commence par comparer champ par champ l'assistant de la bêta 12
 (`app/src/Views/_install/`) avec la fiche actuelle, et complète ce plan.
@@ -48,7 +51,6 @@ par lecture du code. Ne figurent ici que les manques.
 | Disques découverts avec capacité et état de l'identité | Liste réduite au chemin et au numéro de série | Lot 11 |
 | Récapitulatif : partitions, RAID, LVM, disques conservés, disque d'amorçage | Disques cibles et disques effacés seulement | Lot 11 |
 | Enregistrer la configuration d'une installation | Absent | Lot 12 |
-| Une carte réseau par interface, VLAN, agrégats | Une seule interface (avancé : réseau du modèle) | Lot 10 |
 | Nom d'hôte facultatif (nom donné par DHCP ou l'installateur) | Nom obligatoire | À trancher |
 | Nom d'hôte aléatoire proposé (`hostname_random`) | Aucun champ | À trancher |
 | Saisie du partitionnement : options de montage en cases, points de montage suggérés, unité Mo/Mio, membres RAID et LVM en cases | Éditeur partagé avec les modèles, saisie en texte | À trancher |

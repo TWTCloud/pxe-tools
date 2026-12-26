@@ -45,7 +45,7 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
 | `GET me` | identité, droits, mode de connexion, rubriques visibles, version formatée | connecté | `access::account`, `profile` | S3 |
-| `GET /admin/notifications` (existe) | ajouter effacement et annulation ; liens vers les nouvelles adresses | connecté | `web/notifications.rs` | A4 |
+| `GET /admin/notifications` (existe) | ajoute effacements et annulations ; `app` donne l’écran de la nouvelle console | connecté | `web/notifications.rs` | A4 |
 
 ### Appareils et installation
 
@@ -74,13 +74,13 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
-| `GET actions/{id}` | type, état, étapes datées (dont « supposée »), dernier signal, événements, progression, cause d'échec, `cancellable`, `closable` | activity.read | `activity::task`, `steps` | A4 |
+| `GET actions/{id}` | type, issue, étapes datées (dont « supposée »), dernier signal, événements, disques, journal d’effacement ou de test, cause d’échec, actions permises | activity.read ; logs.read pour le journal | `activity`, `steps`, `web/failure.rs` | A4 |
 | `POST actions/{id}/cancel` | → `{device_status}` (état **précédent** restauré) | deployments.write | `cancel_scheduled` | A4 |
 | `POST actions/{id}/close` | `{confirm:true}` → `{device_status,outcome_unknown}` ; l'événement de clôture est toujours journalisé | activity.close | `activity::close` | A4 |
 | `GET /actions/{id}/log/{install\|ansible}` (existe) | journal | logs.read | tel quel | A4 |
-| `GET jobs?filter&page`, `GET jobs/{id}`, `POST jobs/{id}/retry` | tâches du serveur : liste, détail avec journal, relance (jeton Red Hat à ressaisir) | jobs.read ; logs.read ; administrateur | `web/jobs.rs` | A4 |
+| `GET jobs?filter&page`, `GET jobs/{id}`, `POST jobs/{id}/retry` | tâches du serveur : liste avec l’alerte du service, détail avec journal, relance (jeton Red Hat à ressaisir) | jobs.read ; logs.read ; administrateur | `web/jobs.rs`, `worker_status` | A4 |
 | `GET activity?type&status&device&q&page` | activité, **inventaires compris** ; distingue annulation et clôture | activity.read | CTE `ACTIVITY` + `discoveries` | A4 |
-| `GET home` | PXE, service de traitement, compteurs, appareils prêts et à suivre, images, activité récente ; chaque partie selon les droits | par partie | `web/overview.rs`, `worker_status` | A4 |
+| `GET home` | réseau PXE, service de traitement, étape suivante, images ; les appareils et l’activité viennent de leurs listes ; chaque partie selon les droits | par partie | `web/overview.rs`, `worker_status` | A4 |
 
 ### Systèmes, catalogue, médias
 
@@ -89,15 +89,24 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `GET systems` | **agrégation à écrire** : images, Windows, RHEL, Proxmox, Alpine ; état, progression, taille connue, actions permises avec motif | images.read | `managed_images`, `winpe::image_library`, `linux_boot::available` | A5 |
 | `GET systems/{id}/usages` | modèles et appareils avec la raison | presets.read ou devices.read | `images::model_references` | A5 |
 | `PUT systems/{id}`, `POST …/download`, `DELETE systems/{id}` | activer, relancer, supprimer (asynchrone, refus motivés) | images.write | `images::change` | A5 |
+| `GET systems/service` | Alpine : état, progression, raison d’un échec, versions précédentes, place, actions permises avec motif | images.read | `alpine::latest`, `alpine::retained` | A5 |
 | `POST systems/service/prepare` | système de service | images.write | `alpine::queue` | A5 |
+| `DELETE systems/service` | retirer Alpine : `{"confirm":"Alpine"}`, refusé tant que PXE en a besoin (asynchrone) | images.write | `alpine::queue_removal` | A5 |
 | `GET catalog` | familles, versions, architectures, actualisation, automatique, `pxe_ready` | images.read | `catalog()` | A5 |
 | `POST catalog/selection`, `catalog/refresh`, `PUT catalog/auto` | | images.write | `queue_image`, `refresh_catalog`, `auto_refresh` | A5 |
 | `POST media`, `media/rhel`, `media/windows-evaluation` | import par nom de fichier, lien ou jeton → 202 | images.write | `media`, `rhel::queue` | A5 |
 | `POST /api/media/upload` (existe) | binaire, `application/octet-stream` imposé | images.write | tel quel | A5 |
-| `GET jobs?ids=` | état, progression, message, octets quand connus | jobs.read, ou images.write pour les médias | `web/jobs.rs` | A5 |
 | `GET`/`PUT storage`, `GET`/`POST storage/folders` | dossier d'import | administrateur | `browse_storage`, `create_storage` | A5 |
 
+Fait en A5 : `GET systems` porte aussi les préparations de médias et le système de service (pas de
+`GET jobs?ids=`), et `GET catalog` les distributions et Proxmox VE. Restent dans la console actuelle : le jeton
+Red Hat, l’évaluation de Windows Server et le dossier d’import (`storage`).
+
 ### Modèles d'installation
+
+Fait dans la première moitié d’A6 : `GET presets` (avec `actions` et les refus), `POST …/duplicate` et
+`DELETE presets/{id}`. Création, modification, réglages avancés, import, export sans secret et Git restent à
+la console actuelle.
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
