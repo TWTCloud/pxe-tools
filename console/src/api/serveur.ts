@@ -9,6 +9,7 @@ import type {
   ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache, ListeActivite,
   ListeTaches, SuiviAction, Catalogue, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian,
+  CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, ServicesServeur, TachesLancees,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -103,6 +104,32 @@ export const source: Source = {
   synchroniserModeles: () => client.ecrire<{ job_id: string }>("POST", "/admin/api/presets/git/pull"),
   publierModele: (id) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/publish`),
   resoudreModele: (id, choice, conflict) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/resolve`, { choice, conflict }),
+  reglages: () => client.lire<ReglagesGeneraux>("/admin/api/settings"),
+  services: () => client.lire<ServicesServeur>("/admin/api/settings/services"),
+  reglerDecouverte: (reglage) => client.ecrire<void>("PATCH", "/admin/api/settings/discovery", reglage),
+  reglerDns: (addresses) => client.ecrire<void>("PUT", "/admin/api/settings/dns", { addresses }),
+  reglerIpxe: (enabled) => client.ecrire<TachesLancees>("PUT", "/admin/api/settings/ipxe", { enabled }),
+  reglerSession: (idle_minutes) => client.ecrire<void>("PUT", "/admin/api/settings/session", { idle_minutes }),
+  reseau: () => client.lire<ReseauPxe>("/admin/api/settings/network"),
+  reglerReseau: (saisie) => client.ecrire<TachesLancees>("PUT", "/admin/api/settings/network", saisie),
+  appliquerReseau: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/pxe/apply"),
+  reconstruireChargeur: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/pxe/rebuild-grub"),
+  renouvelerCle: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/secure-boot/renew", { confirm: true }),
+  certificat: () => client.lire<CertificatConsole>("/admin/api/settings/certificate"),
+  importerCertificat: (certificate, private_key) => client.ecrire<void>("PUT", "/admin/api/settings/certificate", { certificate, private_key }),
+  retirerCertificat: () => client.ecrire<void>("DELETE", "/admin/api/settings/certificate"),
+  reglerAcme: (saisie) => client.ecrire<void>("PUT", "/admin/api/settings/certificate/acme", saisie),
+  portConsole: () => client.lire<PortConsole>("/admin/api/settings/console-port"),
+  essayerPort: (port) => client.ecrire<PortConsole>("POST", "/admin/api/settings/console-port", { port }),
+  annulerEssai: () => client.ecrire<PortConsole>("DELETE", "/admin/api/settings/console-port"),
+  misesAJour: () => client.lire<EtatMisesAJour>("/settings/updates/status"),
+  rechercherMisesAJour: () => client.formulaire<void>("/settings/updates", { action: "check" }),
+  installerMisesAJour: (plan) => client.formulaire<void>("/settings/updates", { action: "install", plan }),
+  redemarrerServeur: () => client.formulaire<void>("/settings/updates", { action: "reboot" }),
+  choisirCanal: (channel) => client.formulaire<void>("/settings/updates", { action: "set-channel", channel }),
+  rechercheAutomatique: (active) => client.formulaire<void>("/settings/updates", { action: active ? "auto-enable" : "auto-disable" }),
+  effacerInventaire: (confirm) => client.ecrire<TachesLancees>("POST", "/admin/api/settings/reset-inventory", { confirm }),
+  reinitialiser: (confirm) => client.formulaire<void>("/settings/factory-reset", { confirm }),
   deconnecter() {
     // Un envoi de formulaire, comme l’ancienne console : le serveur efface le cookie et ouvre la connexion.
     const formulaire = document.createElement("form");

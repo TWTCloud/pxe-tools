@@ -14,16 +14,24 @@ use hyper::{body::Bytes, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{collections::HashMap, net::Ipv4Addr, path::Path};
 
+mod iso_share;
 #[cfg(test)]
 mod refusal_tests;
 
 pub(super) const NETWORK: &str = "/settings/network";
 pub(super) const IPXE: &str = "/settings/ipxe";
+const ISO_SHARE: &str = "/settings/iso-share";
 const CONFIGURATION_TASKS: &str = "/settings/configuration/tasks";
 const IPXE_TASKS: &str = "/settings/ipxe/tasks";
-const CONFIGURATION_JOB_IDS: &str = "appliance_last_job_ids";
-const IPXE_JOB_IDS: &str = "ipxe_job_ids";
-const APPLY_NETWORK: &[(&str, &str)] = &[
+pub(super) const CONFIGURATION_JOB_IDS: &str = "appliance_last_job_ids";
+pub(super) const IPXE_JOB_IDS: &str = "ipxe_job_ids";
+pub(super) const REBUILD_GRUB: &[(&str, &str)] = &[("bootstrap:rebuild_grub", "Reconstruction du chargeur UEFI")];
+pub(super) const RENEW_KEY: &[(&str, &str)] = &[
+    ("bootstrap:regen_mok", "Régénération de la clé Secure Boot"),
+    ("bootstrap:rebuild_grub", "Reconstruction du chargeur UEFI avec la nouvelle clé"),
+];
+pub(super) const RENDER_MENUS: &[(&str, &str)] = &[("bootstrap:render_templates", "Préparation des menus iPXE")];
+pub(super) const APPLY_NETWORK: &[(&str, &str)] = &[
     ("bootstrap:build_grub", "Préparation du chargeur UEFI"),
     (
         "bootstrap:render_templates",
@@ -47,6 +55,7 @@ pub(super) enum Route {
     Dns,
     Ipxe,
     IpxeTasks,
+    IsoShare,
     RebuildGrub,
     RegenerateMok,
     Apply,
@@ -67,6 +76,7 @@ impl Route {
             "/settings/default-dns" => Self::Dns,
             IPXE => Self::Ipxe,
             IPXE_TASKS => Self::IpxeTasks,
+            ISO_SHARE => Self::IsoShare,
             "/settings/rebuild-grub" => Self::RebuildGrub,
             "/settings/regenerate-mok" => Self::RegenerateMok,
             "/settings/apply-config" => Self::Apply,
@@ -105,6 +115,9 @@ impl Route {
         }
         if matches!(self, Self::Ansible | Self::VaultUnlock) {
             return ansible_settings::serve(db, db_path, matches!(self, Self::VaultUnlock), form);
+        }
+        if matches!(self, Self::IsoShare) {
+            return iso_share::serve(db, db_path, form);
         }
         let can_logs = account.allows(super::access::Permission::Logs);
         let task_feed = match self {
@@ -149,7 +162,8 @@ impl Route {
                 return Ok(invalid());
             }
             return match reset(db_path, factory, wants_json)? {
-                Ok(reply) => Ok(reply),
+                Ok(Reset::Inventory(job)) => Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}"))),
+                Ok(Reset::Factory(reply)) => Ok(reply),
                 // The reset dialog shows this text in place.
                 Err(reason) if wants_json => Ok(plain(StatusCode::CONFLICT, reason)),
                 Err(reason) => Self::General.general(
@@ -162,7 +176,7 @@ impl Route {
         let target = match self {
             Self::Updates | Self::UpdateStatus => unreachable!("handled above"),
             Self::Ansible | Self::VaultUnlock => unreachable!("handled above"),
-            Self::ConfigurationTasks | Self::IpxeTasks => unreachable!("handled above"),
+            Self::ConfigurationTasks | Self::IpxeTasks | Self::IsoShare => unreachable!("handled above"),
             Self::ResetDevices | Self::FactoryReset => unreachable!("handled above"),
             Self::General => {
                 let [(key, value)] = input.as_slice() else {
@@ -244,47 +258,28 @@ impl Route {
                         Some((&fields, field)),
                     ),
                 };
-                if !plan.reservations_fit(&tx)? {
-                    return rejected("La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres.");
+                if let Err((status, message)) = apply_network(&tx, &plan)? {
+                    return self.network(&tx, Some((status, message)));
                 }
-                if tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
-                    [bootstrap::APPLY_NETWORK], |row| row.get::<_, bool>(0),
-                )? {
-                    return self.network(&tx, Some((StatusCode::CONFLICT, "Une application du réseau est déjà en cours. Réessayez quand elle est terminée.")));
-                }
-                plan.save(&tx)?;
-                enqueue(
-                    &tx,
-                    &[(bootstrap::APPLY_NETWORK, "Application des réglages réseau enregistrés")],
-                    CONFIGURATION_JOB_IDS,
-                )?;
                 NETWORK
             }
             Self::Dns => {
-                let mut addresses = Vec::new();
                 if input.iter().any(|(name, _)| !matches!(name.as_ref(), "default_dns" | "default_dns[]")) {
                     return Ok(invalid());
                 }
-                for (index, (_, value)) in input.iter().enumerate() {
-                    let value = value.trim();
-                    if value.is_empty() {
-                        continue;
-                    }
-                    let Ok(address) = value.parse::<Ipv4Addr>() else {
+                let addresses = match dns_addresses(input.iter().map(|(_, value)| value.as_ref())) {
+                    Ok(addresses) => addresses,
+                    Err(refused) => {
                         let entries = DnsEntries {
                             values: input.iter().map(|(_, value)| value.to_string()).collect(),
-                            refused: index,
+                            refused,
                         };
-                        let refusal = Refusal::invalid(DNS_FIELD, "Indiquez une adresse IPv4, par exemple 192.0.2.53, ou laissez le champ vide.");
+                        let refusal = Refusal::invalid(DNS_FIELD, DNS_PROBLEM);
                         return Self::General.general(
                             &tx, can_logs, account, None, &Draft::new(b"", refusal), Some(&entries),
                         );
-                    };
-                    if !addresses.contains(&address) {
-                        addresses.push(address);
                     }
-                }
+                };
                 super::onboarding::store(&tx, "default_dns", &serde_json::to_string(&addresses)?)?;
                 "/settings"
             }
@@ -299,27 +294,13 @@ impl Route {
                     _ => return Ok(invalid()),
                 };
                 super::onboarding::store(&tx, "ipxe_enabled", value)?;
-                enqueue(
-                    &tx,
-                    &[("bootstrap:render_templates", "Préparation des menus iPXE")],
-                    IPXE_JOB_IDS,
-                )?;
+                enqueue(&tx, RENDER_MENUS, IPXE_JOB_IDS)?;
                 "/settings/ipxe"
             }
             Self::RebuildGrub | Self::RegenerateMok | Self::Apply => {
                 let jobs: &[(&str, &str)] = match self {
-                    Self::RebuildGrub if input.is_empty() => {
-                        &[("bootstrap:rebuild_grub", "Reconstruction du chargeur UEFI")]
-                    }
-                    Self::RegenerateMok if matches!(input.as_slice(),[(field,value)] if field == "confirm" && value == "yes") => {
-                        &[
-                            ("bootstrap:regen_mok", "Régénération de la clé Secure Boot"),
-                            (
-                                "bootstrap:rebuild_grub",
-                                "Reconstruction du chargeur UEFI avec la nouvelle clé",
-                            ),
-                        ]
-                    }
+                    Self::RebuildGrub if input.is_empty() => REBUILD_GRUB,
+                    Self::RegenerateMok if matches!(input.as_slice(),[(field,value)] if field == "confirm" && value == "yes") => RENEW_KEY,
                     Self::Apply if input.is_empty() => APPLY_NETWORK,
                     _ => return Ok(invalid()),
                 };
@@ -547,8 +528,41 @@ const RESET_CONTROLS: &str = r##"
 <button class="button--danger" type="submit">Confirmer la réinitialisation</button></footer></form></dialog>
 "##;
 
+/// Enregistre le réseau demandé et lance son application, sauf si une autre est en cours.
+pub(super) fn apply_network(
+    db: &Connection,
+    plan: &onboarding::Network,
+) -> Result<Result<Vec<i64>, (StatusCode, &'static str)>, ErrorBox> {
+    if !plan.reservations_fit(db)? {
+        return Ok(Err((StatusCode::UNPROCESSABLE_ENTITY, "La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres.")));
+    }
+    if network_pending(db)? {
+        return Ok(Err((StatusCode::CONFLICT, "Une application du réseau est déjà en cours. Réessayez quand elle est terminée.")));
+    }
+    plan.save(db)?;
+    Ok(Ok(enqueue(
+        db,
+        &[(bootstrap::APPLY_NETWORK, "Application des réglages réseau enregistrés")],
+        CONFIGURATION_JOB_IDS,
+    )?))
+}
+
+pub(super) fn network_pending(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
+        [bootstrap::APPLY_NETWORK],
+        |row| row.get(0),
+    )
+}
+
+pub(super) enum Reset {
+    /// La tâche qui retire les menus propres à chaque appareil.
+    Inventory(i64),
+    Factory(Reply),
+}
+
 // A refused reset says why, so that it can be shown in the console or in the dialog.
-fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reply, &'static str>, ErrorBox> {
+pub(super) fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reset, &'static str>, ErrorBox> {
     let _menus = match crate::menu_store::Menus::lock_configured() {
         Ok(menus) => menus,
         Err(error) => {
@@ -562,7 +576,7 @@ fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reply, &
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if factory {
-        return factory_reset(tx, wants_json);
+        return Ok(factory_reset(tx, wants_json)?.map(Reset::Factory));
     }
     tx.execute("DELETE FROM machines", [])?;
     tx.execute(
@@ -572,7 +586,7 @@ fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reply, &
     )?;
     let job = tx.last_insert_rowid();
     tx.commit()?;
-    Ok(Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}"))))
+    Ok(Ok(Reset::Inventory(job)))
 }
 
 fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Result<Reply, &'static str>, ErrorBox> {
@@ -621,6 +635,23 @@ fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Resu
 }
 
 const DNS_FIELD: &str = "default_dns[]";
+pub(super) const DNS_PROBLEM: &str = "Indiquez une adresse IPv4, par exemple 192.0.2.53, ou laissez le champ vide.";
+
+/// Les DNS saisis, sans doublon ; les cases vides sont ignorées. L’erreur donne la position refusée.
+pub(super) fn dns_addresses<'a>(values: impl Iterator<Item = &'a str>) -> Result<Vec<Ipv4Addr>, usize> {
+    let mut addresses = Vec::new();
+    for (index, value) in values.enumerate() {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let address = value.parse::<Ipv4Addr>().map_err(|_| index)?;
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    Ok(addresses)
+}
 
 // The DNS servers of a refused form, in the order they were entered.
 struct DnsEntries {
@@ -638,7 +669,7 @@ fn invalid() -> Reply {
     reply
 }
 
-fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<(), ErrorBox> {
+pub(super) fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<Vec<i64>, ErrorBox> {
     let mut ids = Vec::new();
     super::onboarding::store(db, "appliance_request_revision", &crate::random_token()?)?;
     for (kind, label) in jobs {
@@ -649,7 +680,7 @@ fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<(),
         ids.push(db.last_insert_rowid());
     }
     super::onboarding::store(db, tracking, &serde_json::to_string(&ids)?)?;
-    Ok(())
+    Ok(ids)
 }
 
 fn add_jobs(

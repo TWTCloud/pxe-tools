@@ -92,6 +92,46 @@ fn server_model_offers_the_administrator_fieldset() {
 }
 
 #[test]
+fn a_disk_without_serial_number_is_assigned_only_with_a_reliable_identity() {
+    let wwid = "NAA.60022480112233445566778899AABBCC";
+    let bare = r#"{"name":"sda","size_bytes":137438953472}"#;
+    let hyperv = format!(
+        r#"{{"name":"sda","vendor":"Msft","model":"Virtual Disk","size_bytes":137438953472,
+             "identity":{{"kind":"wwid","value":"{wwid}","source":"sysfs-wwid"}}}}"#
+    );
+    let second = bare.replace("sda", "sdb");
+    let inventory = |fixture: &Fixture, disks: &str| {
+        fixture
+            .database
+            .open()
+            .execute(
+                "UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json(?1))",
+                [format!("[{disks}]")],
+            )
+            .unwrap();
+    };
+    for (disk, value, identity) in [
+        (bare, "137438953472", "single"),
+        (hyperv.as_str(), wwid, "wwid"),
+    ] {
+        let fixture = Fixture::new();
+        inventory(&fixture, disk);
+        let target = format!("/dev/sda:{value}");
+        assert!(fixture.page().contains(&format!(r#"<option value="{target}">"#)), "{identity}");
+        let fields = [("preset", "1"), ("disk", target.as_str()), ("confirm", "yes")];
+        assert_eq!(fixture.post(&fields), StatusCode::SEE_OTHER, "{identity}");
+        let stored: Value = serde_json::from_str(&fixture.stored()).unwrap();
+        assert_eq!(stored["plan"]["identity"], identity);
+        assert_eq!(stored["plan"]["serial"], value);
+    }
+    let fixture = Fixture::new();
+    inventory(&fixture, &format!("{bare},{second}"));
+    assert!(!fixture.page().contains("/dev/sda:"));
+    let fields = [("preset", "1"), ("disk", "/dev/sda:137438953472"), ("confirm", "yes")];
+    assert_ne!(fixture.post(&fields), StatusCode::SEE_OTHER);
+}
+
+#[test]
 fn server_assignment_seals_the_password_and_key() {
     let fixture = Fixture::new();
     let mut fields = unattended("3");

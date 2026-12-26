@@ -13,6 +13,7 @@ import { Introuvable } from "./pages/introuvable.tsx";
 import { PageModele } from "./pages/modele.tsx";
 import { Modeles } from "./pages/modeles.tsx";
 import { Suivi } from "./pages/suivi.tsx";
+import { Reglages } from "./pages/reglages.tsx";
 import { Systemes } from "./pages/systemes.tsx";
 import { RechercheRapide } from "./recherche.tsx";
 import { useRoute } from "./route.ts";
@@ -43,6 +44,7 @@ function Ecran() {
   const [racine, identifiant, sous = "", reste] = segments;
 
   if (!racine) return <Accueil />;
+  if (racine === "reglages") return sous === "" ? <Reglages /> : <Introuvable />;
   if (racine === "activite") {
     const valide = identifiant === undefined || (identifiant === "serveur" && reste === undefined);
     return valide ? <Activite /> : <Introuvable />;

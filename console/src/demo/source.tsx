@@ -15,6 +15,10 @@ import {
   modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, supprimerModeleDemo,
 } from "./modeles.ts";
 import {
+  acmeDemo, certificatDemo, certificatImporteDemo, essaiDemo, majDemo, misesAJourDemo, portDemo, reglagesDemo, reglerDemo,
+  reglerReseauDemo, reseauDemo, servicesDemo,
+} from "./reglages.ts";
+import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
 import {
@@ -207,6 +211,44 @@ export const source: Source = {
   synchroniserModeles: async () => ({ job_id: "1" }),
   publierModele: async () => ({ job_id: "1" }),
   resoudreModele: async () => ({ job_id: "1" }),
+  reglages: async () => reglagesDemo(),
+  services: async () => servicesDemo(etat.traitementArrete),
+  reglerDecouverte: async (r) => reglerDemo({
+    ...(r.boot_protocol ? { boot_protocol: r.boot_protocol } : {}),
+    ...(r.wait_minutes ? { discovery_wait_minutes: r.wait_minutes } : {}),
+  }),
+  reglerDns: async (dns) => reglerDemo({ dns }),
+  reglerIpxe: async (ipxe) => {
+    reglerDemo({ ipxe });
+    return { job_ids: ["1"] };
+  },
+  reglerSession: async (idle_minutes) => reglerDemo({ session: { ...reglagesDemo().session, idle_minutes } }),
+  reseau: async () => reseauDemo(),
+  reglerReseau: async (saisie) => {
+    reglerReseauDemo(saisie);
+    return { job_ids: ["1"] };
+  },
+  appliquerReseau: async () => ({ job_ids: ["1"] }),
+  reconstruireChargeur: async () => ({ job_ids: ["1"] }),
+  renouvelerCle: async () => ({ job_ids: ["1", "2"] }),
+  certificat: async () => certificatDemo(),
+  importerCertificat: async () => certificatImporteDemo(true),
+  retirerCertificat: async () => certificatImporteDemo(false),
+  reglerAcme: async (saisie) => acmeDemo(saisie),
+  portConsole: async () => portDemo(),
+  essayerPort: async (port) => essaiDemo(port),
+  annulerEssai: async () => essaiDemo(null),
+  misesAJour: async () => misesAJourDemo(),
+  rechercherMisesAJour: async () => majDemo({ checked_at: Math.floor(Date.now() / 1000) }),
+  installerMisesAJour: async () => majDemo({ phase: "installed", available: false, candidates: {} }),
+  redemarrerServeur: async () => majDemo({ reboot_required: false }),
+  choisirCanal: async (channel) => majDemo({ channel }),
+  rechercheAutomatique: async (auto_check) => majDemo({ auto_check }),
+  effacerInventaire: async () => {
+    modifier({ parc: "vide" });
+    return { job_ids: ["1"] };
+  },
+  reinitialiser: async () => annoncer("Maquette", "La réinitialisation n’est pas simulée.", "info"),
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {
     suivreAdresse();

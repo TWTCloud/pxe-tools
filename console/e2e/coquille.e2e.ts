@@ -100,11 +100,6 @@ test("une adresse inconnue le dit et ramène à l’accueil", async ({ page }) =
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^Quel appareil/);
 });
 
-test("un écran pas encore porté renvoie à l’ancienne console", async ({ page }) => {
-  await verifierOuverture(page, "/reglages", "Réglages");
-  await expect(page.getByRole("link", { name: "Ouvrir l’ancienne console" })).toHaveAttribute("href", "/admin/");
-});
-
 // Le refus lui-même est relevé par `surveillance`, comme toute erreur du navigateur.
 test("l’indicateur de chargement respecte la politique de sécurité", async ({ page }) => {
   await ouvrir(page, "/appareils/5/suivi", /^Installation/);

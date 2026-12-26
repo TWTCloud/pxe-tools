@@ -75,6 +75,7 @@ python3 tests/unit/test_windows_netboot.py
 python3 tests/unit/test_disk_guard.py
 python3 tests/unit/test_esp_sync.py
 python3 tests/unit/test_rpm_package.py
+python3 tests/unit/test_collect_rust_notices.py
 echo '::endgroup::'
 
 echo '::group::Signed Debian netboot freshness and integrity'
@@ -92,6 +93,7 @@ python3 tests/unit/test_pxe_menu_rows.py
 python3 tests/unit/test_native_pxe_http_bind.py
 python3 tests/unit/test_network_activation.py
 python3 tests/unit/test_alpine_required.py
+python3 tests/unit/test_iso_share.py
 python3 tests/unit/test_native_upgrade_lifecycle.py
 python3 tests/unit/test_native_nginx_ownership.py
 python3 tests/unit/test_native_ownership_provenance.py
