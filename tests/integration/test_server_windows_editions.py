@@ -7,6 +7,7 @@ import gzip
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,8 @@ from fixtures.git_https import git_server, prepare_repositories
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT/'docker/worker/scripts'))
+from retained_iso import record_content  # noqa: E402
 SERVER = '192.0.2.1'
 WINDOWS_CLIENT = '192.0.2.10'
 OTHER_CLIENT = '192.0.2.11'
@@ -87,7 +90,7 @@ def linux_media(root, db):
         retained = volume/'pxe-netboot-iso'/identity
         retained.mkdir(parents=True)
         (retained/'source.iso').write_bytes(data)
-        (path/'.pxe-retained-iso-v1').write_text(f'{volume}\n')
+        (path/'.pxe-retained-iso-v1').write_bytes(record_content(volume, BytesIO(data)))
 
     db.executemany("""INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
                       VALUES('ubuntu',?,?,?,'iso_extract',?,'downloaded')""", [

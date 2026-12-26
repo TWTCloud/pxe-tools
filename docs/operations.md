@@ -127,9 +127,9 @@ l’installation d’Ubuntu et de Proxmox restent par défaut sous `netboot`.
 choisir un volume monté pour les fichiers à importer, les téléchargements
 temporaires et les ISO conservées pour Ubuntu et Proxmox. Les nouvelles ISO
 préparées vont dans `pxe-netboot-iso` sur le volume choisi. Le chargeur utilise
-la même URL PXE. Les images déjà préparées restent utilisables à leur
-emplacement tant que leur volume est monté. Le bouton **Parcourir** est
-disponible dans les paramètres et dans l’assistant initial. Il ouvre les
+la même URL PXE. Changer de volume ne déplace pas les images déjà préparées :
+elles restent à leur emplacement, tant que leur volume est monté. Le bouton
+**Parcourir** est disponible dans les paramètres et dans l’assistant initial. Il ouvre les
 dossiers de stockage et les volumes visibles par PXE Tools. Vous pouvez aussi
 saisir le chemin d’un dossier préparé sur le serveur. Sur l’hôte, préparez un
 dossier dédié et son sous-dossier
@@ -144,11 +144,27 @@ disque local (ext2 à ext4, XFS, Btrfs, ZFS, F2FS ou tmpfs). Sur un partage
 réseau (NFS, SMB), un montage FUSE ou un autre système de fichiers, il copie
 d’abord le fichier importé dans le stockage PXE, ou le télécharge directement
 sur le serveur : dans `/var/tmp` pour Debian et Ubuntu, sous la racine HTTP pour
-les autres médias. Prévoyez-y la taille de l’ISO, en plus de l’extraction. Les
-ISO conservées restent sur le volume choisi : qui contrôle le partage contrôle
-toujours ce qui est ensuite servi depuis ces ISO. Cette copie ne protège pas la
-racine HTTP, où PXE Tools extrait et signe : ne la placez pas sur un partage que
-quelqu’un d’autre administre.
+les autres médias. Prévoyez-y la taille de l’ISO, en plus de l’extraction. Cette
+copie ne protège pas la racine HTTP, où PXE Tools extrait et signe : ne la
+placez pas sur un partage que quelqu’un d’autre administre.
+
+PXE Tools réserve `inbox` à root (mode `0700`). Un serveur NFS qui applique
+`root_squash` le refuse : le dossier garde alors son mode, et c’est à vous de
+limiter l’accès au partage. PXE Tools y lit comme un utilisateur sans droits :
+donnez le mode `0755` au dossier `inbox` et `0644` aux fichiers. Il ne peut rien
+y écrire : pour conserver les ISO Ubuntu et Proxmox sur ce volume, exportez-le
+avec `no_root_squash` vers le seul serveur PXE Tools.
+
+Les ISO conservées pour Ubuntu et Proxmox restent sur le volume choisi. PXE
+Tools garde sur le serveur l’empreinte de chaque mégaoctet du fichier vérifié et
+la contrôle avant de l’envoyer à un installateur. Si l’ISO change sur le volume,
+le transfert s’arrête, l’installation échoue et le journal du serveur indique
+que l’ISO diffère de celle qui a été vérifiée. Préparez alors de nouveau le
+système : **Relancer le téléchargement** pour Ubuntu ; pour Proxmox VE,
+supprimez `source.iso` sur le volume, puis sélectionnez de nouveau la version.
+Une ISO conservée sur un volume par une version antérieure n’a pas d’empreintes :
+elle n’est plus servie. Ubuntu s’affiche alors « Fichiers manquants » et Proxmox
+VE « Échec », jusqu’à ce que vous les sélectionniez de nouveau.
 
 Pendant la configuration initiale, vous pouvez activer le module Ansible et
 choisir un dépôt Git pour les modèles. Les deux réglages peuvent être utilisés
