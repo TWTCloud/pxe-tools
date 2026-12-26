@@ -59,7 +59,7 @@ def stage_s6(source, target):
     for service, dependencies in (
         ('bootstrap-render-templates', ('sqlite-init',)),
         ('bootstrap-tls', ('sqlite-init',)),
-        ('render-dnsmasq-conf', ('sqlite-init', 'bootstrap-render-templates')),
+        ('wait-for-net', ('sqlite-init',)),
         ('guided', ('sqlite-init', 'bootstrap-tls', 'bootstrap-render-templates', 'wait-for-net')),
         ('worker', ('guided',)),
     ):

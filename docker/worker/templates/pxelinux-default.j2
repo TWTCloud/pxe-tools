@@ -47,7 +47,7 @@ LABEL rescue
   APPEND vga=788 initrd=http://{{ pxe_ip }}/netboot/{{ pxe_default_netboot_path }}/initrd.gz,http://{{ pxe_ip }}/netboot/{{ pxe_default_netboot_path }}/firmware.cpio.gz {{ pxe_kernel_opts }} rescue/enable=true
 {% endif %}
 
-{% if pxe_ipxe_enabled %}
+{% if pxe_ipxe_bios %}
 LABEL ipxe-chainload
   MENU LABEL Chainload iPXE (HTTP boot natif)
   KERNEL ipxe.lkrn

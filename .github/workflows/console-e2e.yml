@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: LGPL-3.0-only
+name: Console in real browsers
+
+on:
+  # Sans filtre de branche : une PR empilée sur une autre reçoit aussi ces essais.
+  pull_request:
+    paths: &chemins
+      - 'console/**'
+      - 'server/src/**'
+      - 'server/build.rs'
+      - 'server/Cargo.toml'
+      - 'server/Cargo.lock'
+      - 'app/db/schema.sqlite.sql'
+      - 'tools/ui-audit/seed.py'
+      - '.node-version'
+      - '.github/workflows/console-e2e.yml'
+  # Une PR ne lit que ses propres caches et ceux de `main` : ce passage remplit les seconds.
+  push:
+    branches: [main]
+    paths: *chemins
+
+permissions:
+  contents: read
+
+concurrency:
+  group: console-e2e-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  browsers:
+    name: Console (Chromium, Firefox, WebKit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      PXE_TOOLS_REQUIRE_CONSOLE: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - name: Restore the Rust build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            server/target
+          key: console-e2e-rust-1.96.0-${{ hashFiles('server/Cargo.lock', 'server/Cargo.toml') }}
+      - name: Restore the browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: console-e2e-browsers-${{ runner.os }}-${{ hashFiles('console/package-lock.json') }}
+      - name: Build the console and check the types of its browser tests
+        run: |
+          npm ci --prefix console
+          npm run build --prefix console
+          (cd console && npx tsc -p e2e)
+      - name: Build the server while the browsers install
+        run: |
+          (cd console && npx playwright install --with-deps) > "$RUNNER_TEMP/browsers.log" 2>&1 &
+          browsers=$!
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --locked --manifest-path server/Cargo.toml
+          wait "$browsers" || { cat "$RUNNER_TEMP/browsers.log"; exit 1; }
+          tail -n 5 "$RUNNER_TEMP/browsers.log"
+      - name: Exercise the console with no network but the loopback
+        working-directory: console
+        run: |
+          cat > "$RUNNER_TEMP/without-network.sh" <<'SCRIPT'
+          set -euo pipefail
+          ip link set lo up
+          exec setpriv --reuid "$1" --regid "$2" --init-groups env "HOME=$3" "PATH=$4" bash -euo pipefail -c '
+            if curl --silent --max-time 5 --output /dev/null https://github.com; then
+              echo "::error::Le réseau est joignable pendant les essais."
+              exit 1
+            fi
+            npm run e2e'
+          SCRIPT
+          sudo --preserve-env unshare --net bash "$RUNNER_TEMP/without-network.sh" "$(id -u)" "$(id -g)" "$HOME" "$PATH"
+      - name: Keep the report and traces of a failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: console-e2e-report
+          path: |
+            console/e2e/rapport
+            console/e2e/resultats
+          if-no-files-found: ignore
+          retention-days: 7

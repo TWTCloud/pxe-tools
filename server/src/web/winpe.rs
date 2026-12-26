@@ -219,6 +219,15 @@ impl Editions {
         matches!(self, Self::Imported(_))
     }
 
+    // Identifiant, libellé et édition Server ou non, pour la nouvelle console.
+    pub(super) fn list(&self) -> impl Iterator<Item = (&str, &str, bool)> {
+        let editions = match self {
+            Self::Imported(editions) => editions.as_slice(),
+            _ => &[],
+        };
+        editions.iter().map(|edition| (edition.id.as_str(), edition.label.as_str(), edition.server))
+    }
+
     pub(super) fn write_options(
         &self,
         html: &mut String,

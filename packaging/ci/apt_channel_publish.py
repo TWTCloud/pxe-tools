@@ -15,6 +15,7 @@ import tempfile
 import time
 
 import apt_channel as channel
+import rpm_channel
 
 
 TAG_FILE = Path('packaging/ci/snapshot-release-tag.txt')
@@ -192,13 +193,14 @@ def test_plan(work, protected_tip, run_id, source):
     return 'sign', stable, snapshot
 
 
-def stage_assets(stable, test, output):
+def stage_assets(stable, test, output, rpm):
     args = ['python3', str(NATIVE / 'prepare-static-apt.py'), str(stable), str(output),
             '--keyring', str(channel.KEYRING), '--primary-fingerprint', channel.PRIMARY,
             '--signing-fingerprint', channel.SIGNING]
     if test is not None:
         args += ['--test-snapshot', str(test)]
     subprocess.run(args, check=True)
+    rpm_channel.stage(output, rpm)
 
 
 def archive_test(snapshot, previous, operation):
@@ -255,8 +257,8 @@ def prune_test(snapshot):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='operation', required=True)
-    recover = commands.add_parser('recover-test')
-    recover.add_argument('destination', type=Path)
+    for operation in ('recover-stable', 'recover-test'):
+        commands.add_parser(operation).add_argument('destination', type=Path)
     plan = commands.add_parser('plan-test')
     plan.add_argument('work', type=Path)
     plan.add_argument('protected_tip')
@@ -266,6 +268,8 @@ def main():
     stage.add_argument('stable', type=Path)
     stage.add_argument('output', type=Path)
     stage.add_argument('--test', type=Path)
+    stage.add_argument('--rpm-channel', choices=rpm_channel.CHANNELS)
+    stage.add_argument('--rpm-snapshot', type=Path)
     archive = commands.add_parser('archive-test')
     archive.add_argument('test', type=Path)
     archive.add_argument('intent')
@@ -278,7 +282,9 @@ def main():
     confirm.add_argument('--test', type=Path)
     confirm.add_argument('--prune-test', action='store_true')
     args = parser.parse_args()
-    if args.operation == 'recover-test':
+    if args.operation == 'recover-stable':
+        stable_snapshot(args.destination)
+    elif args.operation == 'recover-test':
         recover_test(args.destination)
     elif args.operation == 'plan-test':
         if (args.run_id is None) != (args.source is None):
@@ -287,7 +293,10 @@ def main():
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
             output.write(f'status={status}\nstable={stable}\ntest={test or ""}\n')
     elif args.operation == 'stage':
-        stage_assets(args.stable, args.test, args.output)
+        if (args.rpm_channel is None) != (args.rpm_snapshot is None):
+            parser.error('a DNF candidate needs both its channel and its snapshot')
+        candidates = {} if args.rpm_channel is None else {args.rpm_channel: args.rpm_snapshot}
+        stage_assets(args.stable, args.test, args.output, candidates)
     elif args.operation == 'archive-test':
         archive_test(args.test, args.previous, args.intent)
     elif args.operation == 'check-stable':

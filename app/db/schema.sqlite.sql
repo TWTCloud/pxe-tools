@@ -74,6 +74,32 @@ CREATE TABLE IF NOT EXISTS dhcp_reservations (
     UNIQUE(interface, subnet, address)
 );
 
+-- Serveurs que PXE Tools n'a pas installés. Jamais dans `machines`, dont les lignes reçoivent
+-- les ordres de démarrage réseau et d'effacement. AUTOINCREMENT : les tâches et les codes
+-- portent cet identifiant, qui ne doit pas désigner un autre serveur après un retrait.
+CREATE TABLE IF NOT EXISTS remote_hosts (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                  TEXT NOT NULL UNIQUE COLLATE NOCASE,      -- nom dans l'inventaire Ansible
+    address               TEXT NOT NULL,                            -- IPv4, IPv6 ou nom DNS
+    port                  INTEGER NOT NULL DEFAULT 22 CHECK(port BETWEEN 1 AND 65535),
+    account               TEXT NOT NULL CHECK(account <> 'root'),
+    playbook              TEXT NOT NULL,
+    variables             TEXT,                                     -- objet JSON, ou NULL
+    host_group            TEXT,
+    state                 TEXT NOT NULL DEFAULT 'unverified'
+                          CHECK(state IN ('unverified', 'ready', 'failed', 'blocked')),
+    fingerprint           TEXT,                                     -- empreinte retenue (SHA256:…), ou NULL
+    identity_source       TEXT CHECK(identity_source IN ('declared', 'pasted', 'given', 'first_contact')),
+    identity_by           TEXT,                                     -- auteur du choix ci-dessus
+    presented_fingerprint TEXT,                                     -- empreinte différente, cause du blocage
+    code_cipher           TEXT,                                     -- code à usage unique chiffré par master.key
+    code_expires_at       INTEGER,
+    checks_json           TEXT,                                     -- dernier contrôle réussi à se connecter
+    checked_at            DATETIME,
+    created_by            TEXT NOT NULL,
+    created_at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS machine_events (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     machine_id      INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,

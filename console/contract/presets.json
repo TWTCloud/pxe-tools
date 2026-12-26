@@ -1,0 +1,16 @@
+{
+  "presets": [
+    {
+      "id": "1",
+      "name": "Poste",
+      "description": "Bureau",
+      "family": "debian",
+      "version": "13.7.0",
+      "method": "debian_guided",
+      "devices": 1,
+      "git_conflict": false,
+      "actions": { "duplicate": true, "delete": { "allowed": false, "reason": "in_use" } }
+    }
+  ],
+  "git": false
+}

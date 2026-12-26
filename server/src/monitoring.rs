@@ -42,6 +42,10 @@ impl Checkpoint {
         self.assumed.as_deref() == Some(code)
     }
 
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
     pub fn label(&self) -> &str {
         &self.label
     }

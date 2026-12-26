@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+
+use super::super::tests::{
+    assert_error, assert_same_keys, get, Bench, ATELIER, JSON, ORIGIN, ROOT,
+};
+use crate::web::testing::{debian_media, RoutingReply};
+
+fn bench() -> Bench {
+    debian_media();
+    let bench = Bench::new();
+    let db = bench.database.open();
+    db.execute_batch(
+        "INSERT INTO os_images(id,distro,version,version_full,arch,status,enabled,extract_method)
+           VALUES(1,'debian','13.7.0','13.7.0','amd64','downloaded',1,'direct'),
+                 (2,'ubuntu','24.04.1','24.04.1','amd64','downloading',1,'iso_extract'),
+                 (3,'ubuntu','22.04.5','22.04.5','amd64','failed',1,'iso_extract'),
+                 (4,'fedora','41','41','amd64','failed',0,'direct');
+         INSERT INTO presets(id,name,distro,version_full,admin_user_login)
+           VALUES(3,'Serveur','ubuntu','22.04.5','exploitant');
+         INSERT INTO catalog_entries(id,distro,version_full,major,arch)
+           VALUES(1,'debian','13.99',13,'amd64');
+         INSERT OR REPLACE INTO settings(key,value) VALUES('pxe_enabled','on');",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO init_jobs(id,job_type,status) VALUES(5,?1,'running'),(6,?2,'pending')",
+        [crate::alpine::JOB, crate::media::JOB],
+    )
+    .unwrap();
+    bench
+}
+
+async fn send(bench: &Bench, user: &str, method: &str, path: &str, body: &str) -> RoutingReply {
+    let headers = format!("{}{JSON}{ORIGIN}", bench.cookie(user));
+    bench.send(method, path, &headers, body).await
+}
+
+#[tokio::test]
+async fn liste_reunit_les_sources() {
+    let bench = bench();
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    assert_same_keys(&list, include_str!("../../../../../console/contract/systems.json"));
+    assert_eq!(list["active"], true);
+    assert_eq!(list["images"].as_array().unwrap().len(), 4);
+    assert_eq!(list["preparations"][0]["job"], "6");
+
+    // Un compte qui ne peut que consulter ne se voit proposer aucune action.
+    let read_only = get(&bench, ATELIER, "/admin/api/systems").await;
+    assert!(read_only["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|image| image["actions"].is_null()));
+    let refused = send(&bench, ATELIER, "DELETE", "/admin/api/systems/4", "{}").await;
+    assert_error(&refused, 403, "forbidden");
+}
+
+#[tokio::test]
+async fn un_transfert_muet_ne_se_relance_pas_en_lecture_seule() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch("UPDATE os_images SET updated_at=datetime('now','-10 minutes') WHERE id=2;")
+        .unwrap();
+    let list = get(&bench, ATELIER, "/admin/api/systems").await;
+    let stalled = list["images"].as_array().unwrap().iter().find(|image| image["id"] == "2").unwrap();
+    assert_eq!(stalled["state"], "stalled");
+    assert!(stalled["actions"].is_null());
+    let refused = send(&bench, ATELIER, "POST", "/admin/api/systems/2/download", "{}").await;
+    assert_error(&refused, 403, "forbidden");
+}
+
+#[tokio::test]
+async fn suppression_refusee_dit_pourquoi() {
+    let bench = bench();
+    let rescue = send(&bench, ROOT, "DELETE", "/admin/api/systems/1", "{}").await;
+    assert_error(&rescue, 409, "last_rescue");
+    let transfer = send(&bench, ROOT, "DELETE", "/admin/api/systems/2", "{}").await;
+    assert_error(&transfer, 409, "image_transferring");
+    let required = send(&bench, ROOT, "DELETE", "/admin/api/systems/3", "{}").await;
+    assert_error(&required, 409, "required_by_models");
+    let usages = get(&bench, ROOT, "/admin/api/systems/3/usages").await;
+    assert_eq!(usages["models"][0]["name"], "Serveur");
+
+    let removed = send(&bench, ROOT, "DELETE", "/admin/api/systems/4", "{}").await;
+    assert_eq!(removed.status, 202, "{}", removed.body);
+    let unknown = send(&bench, ROOT, "DELETE", "/admin/api/systems/99", "{}").await;
+    assert_error(&unknown, 404, "not_found");
+}
+
+#[tokio::test]
+async fn un_transfert_muet_se_signale_et_se_relance() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch("UPDATE os_images SET updated_at=datetime('now','-10 minutes'),progress_percent=42 WHERE id=2;")
+        .unwrap();
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let stalled = list["images"].as_array().unwrap().iter().find(|image| image["id"] == "2").unwrap();
+    assert_eq!(stalled["state"], "stalled");
+    assert_eq!(stalled["progress"], 42);
+    assert!(stalled["error"].as_str().unwrap().starts_with("Aucune progression"));
+    assert_eq!(stalled["actions"]["download"]["allowed"], true);
+    assert_eq!(stalled["actions"]["enable"]["allowed"], false);
+    assert_eq!(stalled["actions"]["delete"]["allowed"], false);
+    assert_eq!(list["active"], true);
+
+    let relaunched = send(&bench, ROOT, "POST", "/admin/api/systems/2/download", "{}").await;
+    assert_eq!(relaunched.status, 200, "{}", relaunched.body);
+    let status: String = bench
+        .database
+        .open()
+        .query_row("SELECT status FROM os_images WHERE id=2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(status, "pending");
+}
+
+#[tokio::test]
+async fn le_catalogue_se_lit_et_se_choisit() {
+    let bench = bench();
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    assert_same_keys(&catalog, include_str!("../../../../../console/contract/catalog.json"));
+
+    let empty = send(&bench, ROOT, "POST", "/admin/api/catalog/selection", r#"{"images":[]}"#).await;
+    assert_error(&empty, 422, "invalid_selection");
+    let unknown =
+        send(&bench, ROOT, "POST", "/admin/api/catalog/selection", r#"{"images":["1","99"]}"#).await;
+    assert_error(&unknown, 422, "image_unavailable");
+    let queued = |bench: &Bench| -> i64 {
+        bench
+            .database
+            .open()
+            .query_row("SELECT COUNT(*) FROM os_images WHERE version_full='13.99'", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    // Une sélection refusée ne laisse rien derrière elle.
+    assert_eq!(queued(&bench), 0);
+    let chosen =
+        send(&bench, ROOT, "POST", "/admin/api/catalog/selection", r#"{"images":["1"]}"#).await;
+    assert_eq!(chosen.status, 202, "{}", chosen.body);
+    assert_eq!(queued(&bench), 1);
+
+    let interval = send(
+        &bench,
+        ROOT,
+        "PUT",
+        "/admin/api/catalog/auto",
+        r#"{"enabled":true,"interval_hours":5}"#,
+    )
+    .await;
+    assert_error(&interval, 422, "invalid_interval");
+    let media = send(
+        &bench,
+        ROOT,
+        "POST",
+        "/admin/api/media",
+        r#"{"kind":"winpe","source":"../secret"}"#,
+    )
+    .await;
+    assert_error(&media, 422, "invalid_media");
+}

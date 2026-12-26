@@ -5,7 +5,7 @@ import {
   GearSixIcon, HouseIcon, InfoIcon, KeyboardIcon, KeyIcon, LifebuoyIcon, ListIcon, MagnifyingGlassIcon, MonitorIcon, MoonIcon,
   PowerIcon, SignOutIcon, StackIcon, SunIcon, UserCircleIcon, UserIcon, WarningIcon, WarningOctagonIcon,
 } from "@phosphor-icons/react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { AideDemarrage, AideRaccourcis } from "./aide.tsx";
 import { ErreurApi, useConnexion } from "./api/client.ts";
 import { useLecture } from "./api/lecture.ts";
@@ -162,7 +162,7 @@ function MenuLateral() {
 // Sans prototype : une adresse comme « #/constructor » n’a pas de titre.
 export const TITRES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
   appareils: "Appareils", activite: "Activité", systemes: "Systèmes", catalogue: "Catalogue", modeles: "Modèles d’installation",
-  reglages: "Réglages", compte: "Mon compte", suivi: "Suivi de l’installation", installer: "Installer un système",
+  reglages: "Réglages", compte: "Mon compte", suivi: "Suivi de l’installation", installer: "Installer un système", serveur: "Serveur",
 });
 
 /** Le nom vient de la fiche ; la liste ne sert qu’à passer d’un appareil à l’autre. */
@@ -275,7 +275,7 @@ function Notifications() {
               return (
                 <li key={n.key}>
                   <a
-                    href={n.href}
+                    href={lien(n.app)}
                     onClick={() => {
                       marquer([n.key]);
                       setOuvert(false);
@@ -448,8 +448,9 @@ export function Coquille({ children }: { children: ReactNode }) {
   const moi = useMoi();
   useTheme();
 
-  // Une nouvelle page commence en haut : on agit sur le défilement du DOM.
-  useEffect(() => {
+  // Une nouvelle page commence en haut : on agit sur le défilement du DOM. Avant les effets de la page, qui peuvent
+  // ensuite la faire défiler jusqu’à la section demandée.
+  useLayoutEffect(() => {
     document.getElementById("contenu")?.scrollTo({ top: 0 });
   }, [chemin]);
 

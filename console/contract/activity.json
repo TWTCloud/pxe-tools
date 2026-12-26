@@ -1,0 +1,30 @@
+{
+  "items": [
+    {
+      "source": "action",
+      "id": "14",
+      "kind": "install",
+      "outcome": "failed",
+      "device": { "id": "5", "name": "atelier-05" },
+      "author": "admin",
+      "message": "Le miroir de téléchargement n’a pas répondu.",
+      "created_at": "2026-12-22T09:18:00Z",
+      "updated_at": "2026-12-22T09:36:00Z",
+      "ended_at": "2026-12-22T09:36:00Z"
+    },
+    {
+      "source": "inventory",
+      "id": "4",
+      "kind": "inventory",
+      "outcome": "success",
+      "device": { "id": "7", "name": "02:00:00:00:00:07" },
+      "author": null,
+      "message": null,
+      "created_at": null,
+      "updated_at": "2026-12-22T09:10:00Z",
+      "ended_at": null
+    }
+  ],
+  "page": 1,
+  "has_more": false
+}

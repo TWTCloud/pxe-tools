@@ -15,7 +15,7 @@ pub(in crate::web) fn accepts(name: &str) -> bool {
     name == "dhcp_confirm" || FIELDS.iter().any(|(key, _)| *key == name)
 }
 
-pub(super) fn parse(
+pub(in crate::web) fn parse(
     fields: &HashMap<String, String>,
     network: &Network,
 ) -> Result<Config, (&'static str, &'static str)> {

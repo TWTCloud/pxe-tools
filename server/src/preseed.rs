@@ -5,7 +5,9 @@ mod partition;
 pub(crate) use partition::{recipe_renderable, whole_disk};
 
 use crate::install::{self, Machine};
-use crate::pxe::{array_values, is_php_array, log_event, normalize_mac, parse_subnet};
+use crate::pxe::{
+    array_values, is_php_array, log_event, normalize_mac, owners_of_mac, parse_subnet, SHARED_CARD,
+};
 use crate::{header, php_string, php_trim, php_truthy, response, setting, HttpResponse, TEXT};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{Connection, TransactionBehavior};
@@ -15,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 const BASE: &str = include_str!("../../docker/worker/templates/preseed-base.cfg.j2");
+const ESP_SYNC: &str = include_str!("../assets/pxe/esp-sync.sh");
 pub(crate) const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
 const FIRST_BOOT: &str = include_str!("../assets/pxe/first-boot.sh").trim_ascii_end();
 const INSTALL_LOG: &str = include_str!("../assets/pxe/install-log.sh").trim_ascii_end();
@@ -55,7 +58,18 @@ pub fn serve(
         return Ok(reply(400, "# ERREUR : MAC manquante (?mac=...)\n"));
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(machine) = install::machine(&tx, raw_mac, false)? else {
+    let owners = owners_of_mac(&tx, &mac)?;
+    if owners.len() > 1 {
+        for id in &owners {
+            log_event(&tx, *id, "warning", SHARED_CARD, None, None)?;
+        }
+        tx.commit()?;
+        return Ok(reply(
+            409,
+            format!("# ERREUR : la MAC {mac} correspond à plusieurs appareils\n"),
+        ));
+    }
+    let Some(machine) = install::machine(&tx, raw_mac, true)? else {
         return Ok(reply(
             404,
             format!("# ERREUR : appareil introuvable pour MAC {mac}\n"),
@@ -93,6 +107,12 @@ pub fn serve(
             || source != expected
             || crate::dhcp_server::reserved_address(&tx, machine.id)? != expected
         {
+            // La réservation DHCP suit la carte de la fiche : une autre carte ne la reçoit pas.
+            if !machine.mac.eq_ignore_ascii_case(&mac) {
+                log_event(&tx, machine.id, "warning", "Installation refusée : l’adresse IPv4 réservée appartient à la carte de la fiche.", None, None)?;
+                tx.commit()?;
+                return Ok(reply(409, format!("# ERREUR : l’adresse IPv4 réservée appartient à la carte {} : démarrez par elle, ou reprogrammez l’installation sans réservation.\n", machine.mac)));
+            }
             return Ok(reply(409, "# ERREUR : l’appareil doit recevoir son adresse IPv4 réservée par DHCP avant l’installation.\n"));
         }
     }
@@ -113,7 +133,7 @@ pub fn serve(
     {
         return Ok(reply(503, "# ERREUR : jeton d'action invalide\n"));
     }
-    let seed = match Profile::new(&tx, &machine, &config) {
+    let seed = match Profile::new(&tx, &machine, &config, &mac) {
         Ok(profile) => profile,
         Err(ProfileError::Db(error)) => return Err(error),
         Err(ProfileError::Invalid(reason)) => {
@@ -166,7 +186,7 @@ pub(crate) fn validate_plan(
     machine: &Machine,
     config: &Value,
 ) -> rusqlite::Result<Result<(), &'static str>> {
-    match Profile::new(db, machine, config) {
+    match Profile::new(db, machine, config, &machine.mac) {
         Ok(_) => Ok(Ok(())),
         Err(ProfileError::Invalid(message)) => Ok(Err(message)),
         Err(ProfileError::Db(error)) => Err(error),
@@ -192,7 +212,13 @@ struct Profile {
 }
 
 impl Profile {
-    fn new(db: &Connection, machine: &Machine, config: &Value) -> Result<Self, ProfileError> {
+    // `boot` : la carte démarrée, qui n’est pas forcément celle de la fiche.
+    fn new(
+        db: &Connection,
+        machine: &Machine,
+        config: &Value,
+        boot: &str,
+    ) -> Result<Self, ProfileError> {
         let invalid = ProfileError::Invalid;
         let distro = distro_codename(config);
         if !matches!(
@@ -207,7 +233,7 @@ impl Profile {
                 "distribution non prise en charge par le preseed Rust.",
             ));
         }
-        let net = network::Network::new(config)
+        let net = network::Network::new(config, Some(boot))
             .ok_or_else(|| invalid("plan réseau non pris en charge par le preseed Rust."))?;
         if let Some((link, dhcp)) = crate::dhcp_server::configured(db)? {
             for address in crate::dhcp_server::static_addresses(config) {
@@ -404,6 +430,9 @@ impl Profile {
         if let Some(command) = self.partitions.reserve_blocks() {
             late.push(command);
         }
+        if self.partitions.esp_per_disk {
+            late.extend(esp_sync_commands());
+        }
         if let Some((_, token)) = action {
             let script = first_boot_script(pxe, 80, mac, token);
             let generator = "/target/etc/systemd/system-generators/pxe-first-boot";
@@ -412,9 +441,9 @@ impl Profile {
                 STANDARD.encode(format!("{script}\n"))
             ));
         }
-        if !self.network.secondary.is_empty() {
+        if !self.network.target.is_empty() {
             late.push("in-target /bin/mkdir -p /etc/network/interfaces.d".into());
-            late.extend(self.network.secondary.iter().cloned());
+            late.extend(self.network.target.iter().cloned());
         }
         late.push(phase("late-command", "success"));
         late.push(phase("finished", "success"));
@@ -627,7 +656,7 @@ impl Profile {
         include.extend(self.network.packages.iter().copied().map(String::from));
         if tracked {
             include.extend(["curl", "iproute2"].map(String::from));
-        } else if !self.network.secondary.is_empty() {
+        } else if !self.network.target.is_empty() {
             include.push("iproute2".into());
         }
         if self.ansible.is_some() {
@@ -880,6 +909,28 @@ pub(crate) fn public_key(key: &str) -> bool {
             }))
 }
 
+// Debian n’entretient que la partition EFI montée : ce script tient celles de tous les disques de
+// la grappe, après chaque opération APT et à chaque démarrage.
+fn esp_sync_commands() -> [String; 7] {
+    const SCRIPT: &str = "/usr/local/sbin/pxe-tools-esp-sync";
+    let hook = format!(
+        "DPkg::Post-Invoke {{ \"if [ -x {SCRIPT} ]; then {SCRIPT} || echo 'PXE Tools : partitions EFI à vérifier.' >&2; fi\"; }};\n"
+    );
+    let unit = format!(
+        "[Unit]\nDescription=PXE Tools : partitions EFI de la grappe\nAfter=boot-efi.mount\n\n[Service]\nType=oneshot\nExecStart={SCRIPT}\n\n[Install]\nWantedBy=multi-user.target\n"
+    );
+    [
+        write_target(SCRIPT, ESP_SYNC),
+        write_target("/etc/apt/apt.conf.d/99pxe-tools-esp-sync", hook),
+        write_target("/etc/systemd/system/pxe-tools-esp-sync.service", unit),
+        format!("in-target /bin/chmod 0755 {SCRIPT}"),
+        "in-target /bin/systemctl enable pxe-tools-esp-sync.service || exit 1".to_owned(),
+        // Disque absent : le démarrage continue sans sa partition EFI.
+        "in-target /bin/sed -i '/[[:space:]].boot.efi[[:space:]]/s/umask=0077/&,nofail,x-systemd.device-timeout=10s/' /etc/fstab && in-target /bin/grep -q '.boot.efi.*nofail' /etc/fstab || exit 1".to_owned(),
+        format!("in-target {SCRIPT} || exit 1"),
+    ]
+}
+
 fn write_target(file: &str, text: impl AsRef<[u8]>) -> String {
     format!(
         "in-target /bin/sh -c 'echo {} | base64 -d > {file}'",
@@ -923,9 +974,92 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // GRUB on a single member leaves a mirror that does not boot from the other disk.
+    const PRIMARY: &str = "02:00:00:00:00:01";
+    const SECOND: &str = "02:00:00:00:00:02";
+
+    fn device() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            r#"INSERT INTO settings(key,value) VALUES
+               ('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1');
+               INSERT INTO machines(id,mac,status,hostname,inventory_json,install_config_json)
+               VALUES(1,'02:00:00:00:00:01','configured','srv-demo',
+                 '{"interfaces":[{"name":"enp1s0","mac":"02:00:00:00:00:01"},{"name":"enp2s0","mac":"02-00-00-00-00-02"}]}',
+                 '{"distro":"debian","codename":"trixie","system_disk_path":"/dev/sda",
+                   "system_disk_identity":{"kind":"serial","value":"DEMO-01","status":"valid"},
+                   "admin_user_login":"demo","admin_user_pwhash":"$6$fixture$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./abcdefghijklmnopqrstuv",
+                   "root_login_mode":"disabled"}');"#,
+        )
+        .unwrap();
+        db
+    }
+
+    fn request(db: &mut Connection, mac: &str) -> (u16, String) {
+        let reply = serve(db, Some("192.0.2.50".parse().unwrap()), mac, None).unwrap();
+        let status = reply.status_code().0;
+        let body = String::from_utf8(reply.into_reader().into_inner()).unwrap();
+        (status, body)
+    }
+
     #[test]
-    fn every_raid_disk_receives_grub_unless_one_is_chosen() {
+    fn the_device_is_recognised_by_any_recorded_card_and_installs_through_it() {
+        for card in [PRIMARY, SECOND] {
+            let mut db = device();
+
+            let (status, body) = request(&mut db, card);
+
+            assert_eq!(status, 200, "{body}");
+            assert!(
+                body.contains(&format!("d-i netcfg/choose_interface select {card}\n")),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unrecorded_or_shared_card_receives_nothing() {
+        let mut db = device();
+        let (status, body) = request(&mut db, "02:00:00:00:00:03");
+        assert_eq!(status, 404, "{body}");
+
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,inventory_json)
+               VALUES(2,'02:00:00:00:00:09','{"interfaces":[{"mac":"02:00:00:00:00:02"}]}');"#,
+        )
+        .unwrap();
+        let (status, body) = request(&mut db, SECOND);
+        assert_eq!(status, 409, "{body}");
+        assert!(!body.contains("$6$"), "{body}");
+        let refusals: i64 = db
+            .query_row(
+                "SELECT count(*) FROM machine_events WHERE message=?1",
+                [SHARED_CARD],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(refusals, 2);
+        // La carte que le premier appareil est seul à porter reste servie.
+        assert_eq!(request(&mut db, PRIMARY).0, 200);
+    }
+
+    #[test]
+    fn a_reserved_address_stays_tied_to_the_card_of_the_record() {
+        let mut db = device();
+        db.execute_batch(
+            "UPDATE machines SET install_config_json=json_set(install_config_json,'$.dhcp_reserved_ip','192.0.2.60');",
+        )
+        .unwrap();
+
+        let (status, body) = request(&mut db, SECOND);
+
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains(&format!("appartient à la carte {PRIMARY}")), "{body}");
+    }
+
+    // Two mirrored disks, each starting with its BIOS or EFI boot partition.
+    fn raid_seed(uefi: bool, bootdev: &str) -> String {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
             .unwrap();
@@ -939,8 +1073,13 @@ mod tests {
             root_hash: None,
         };
         let member = |path: &str, id: &str| {
+            let boot = if uefi {
+                json!({"id":format!("{id}1"),"fs":"efi","mount":"/boot/efi","size_mb":512})
+            } else {
+                json!({"id":format!("{id}1"),"fs":"biosgrub","size_mb":1})
+            };
             json!({"path":path,"partitions":[
-                {"id":format!("{id}1"),"fs":"biosgrub","size_mb":1},
+                boot,
                 {"id":format!("{id}2"),"fs":"raid-member","fill":true},
             ]})
         };
@@ -953,21 +1092,45 @@ mod tests {
             "disks": [member("/dev/sda", "a"), member("/dev/sdb", "b")],
             "raid_arrays": [{"name":"md0","level":1,"members":["a2","b2"]}],
         });
-        let seed = |bootdev: &str| {
-            let config = json!({
-                "partition_mode": "custom",
-                "partition_custom_json": plan.to_string(),
-                "advanced": {"bootloader": {"bootdev": bootdev}},
-            });
-            let Ok(profile) = Profile::new(&db, &machine, &config) else {
-                panic!("RAID profile refused");
-            };
-            profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)
+        let config = json!({
+            "partition_mode": "custom",
+            "partition_custom_json": plan.to_string(),
+            "advanced": {"bootloader": {"bootdev": bootdev}},
+        });
+        let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac) else {
+            panic!("RAID profile refused");
         };
+        profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)
+    }
+
+    // GRUB on a single member leaves a mirror that does not boot from the other disk.
+    #[test]
+    fn every_raid_disk_receives_grub_unless_one_is_chosen() {
+        let seed = |bootdev: &str| raid_seed(false, bootdev);
 
         let everywhere = seed("default");
         assert!(everywhere.contains("d-i grub-installer/bootdev string /dev/sda /dev/sdb\n"));
         assert!(everywhere.contains(" '/dev/sda /dev/sdb' "));
         assert!(seed("/dev/sdb").contains("d-i grub-installer/bootdev string /dev/sdb\n"));
+        assert!(!everywhere.contains("pxe-tools-esp-sync"));
+    }
+
+    // Debian n’entretient qu’une partition EFI : la machine installée doit tenir les autres.
+    #[test]
+    fn a_uefi_array_keeps_an_efi_partition_on_every_disk() {
+        let seed = raid_seed(true, "default");
+
+        // En UEFI, grub-install ignore le disque : la liste des deux ne sert à rien.
+        assert!(seed.contains("d-i grub-installer/bootdev string default\n"));
+        for command in [
+            "> /usr/local/sbin/pxe-tools-esp-sync'",
+            "> /etc/apt/apt.conf.d/99pxe-tools-esp-sync'",
+            "> /etc/systemd/system/pxe-tools-esp-sync.service'",
+            "in-target /bin/systemctl enable pxe-tools-esp-sync.service || exit 1",
+            "in-target /usr/local/sbin/pxe-tools-esp-sync || exit 1",
+            "nofail,x-systemd.device-timeout=10s",
+        ] {
+            assert!(seed.contains(command), "{command}");
+        }
     }
 }

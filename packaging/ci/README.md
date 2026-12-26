@@ -191,6 +191,14 @@ la liaison du domaine séparément. Un échec après déploiement peut laisser u
 version effective malgré un run rouge : inspecter la version active et le
 snapshot public avant toute nouvelle publication.
 
+## Dépôt DNF
+
+`rpm-channel.yml` publie le RPM Enterprise Linux 10 sous `/rpm/`, dans le même Worker et
+la même file que les publications APT. Il est inactif tant que la variable `RPM_CHANNEL`
+est absente. Chaque publication APT recopie les canaux DNF déjà publics, sinon son
+déploiement les effacerait. Fonctionnement et activation :
+[plan du serveur RPM](../../docs/plan-serveur-rpm.md#activer-la-publication-dnf).
+
 ## Publication Docker
 
 Le workflow `docker-release.yml` construit et teste les images amd64 et arm64

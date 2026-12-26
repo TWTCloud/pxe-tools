@@ -1,0 +1,30 @@
+/** Ce qu’il faut pour donner un fichier Windows ou Red Hat à PXE Tools. Le serveur revérifie tout. */
+import type { ImportMedia } from "./types.ts";
+
+export interface SaisieMedia {
+  kind: ImportMedia["kind"];
+  /** `envoi` : depuis cet ordinateur ; `lien` : téléchargé par le serveur ; `serveur` : dossier d’import. */
+  origine: "envoi" | "lien" | "serveur";
+  fichier: boolean;
+  nom: string;
+  lien: string;
+  sha256: string;
+  profile: string;
+}
+
+export const somme = (texte: string): boolean => /^[0-9a-f]{64}$/i.test(texte.trim());
+
+/** Seul un lien Evaluation Center se passe d’empreinte : Microsoft n’en publie pas. */
+const lienSansSomme = ({ kind, origine, lien }: SaisieMedia) =>
+  kind === "windows-iso" && origine === "lien" && lien.startsWith("https://software-static.download.prss.microsoft.com/");
+
+export const sommeFacultative = (saisie: SaisieMedia): boolean => saisie.origine === "envoi" || lienSansSomme(saisie);
+
+export function mediaPret(saisie: SaisieMedia): boolean {
+  const { kind, origine, fichier, nom, lien, sha256, profile } = saisie;
+  if (kind === "winpe" && !/^[a-z0-9-]{1,40}$/.test(profile)) return false;
+  if (sha256 ? !somme(sha256) : !sommeFacultative(saisie)) return false;
+  if (origine === "envoi") return fichier;
+  if (origine === "lien") return /^https:\/\/\S+$/.test(lien);
+  return nom !== "" && !nom.includes("/");
+}

@@ -10,7 +10,7 @@ import { useLecture } from "../api/lecture.ts";
 import type {
   ActionAppareil, CorrectionEtat, DemandeEnAttente, DerniereOperation, DisqueAppareil, EtatAppareil, FicheAppareil, HistoriqueAppareil, Inventaire, Moi, ReglagesAppareil,
 } from "../api/types.ts";
-import { Aide, BadgeEtat, BadgeIssue, Carte, Copiable, Details, ETATS, Page, iconeAppareil, nomAppareil } from "../composants.tsx";
+import { Aide, BadgeEtat, BadgeIssue, Carte, Copiable, Details, ETATS, GENRES, Page, de, iconeAppareil, nomAppareil } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { disqueSysteme, lignesPartitions, memoire, santeDisque, taille, testsDe, typeDisque, type Sante } from "../releve.ts";
@@ -170,9 +170,6 @@ function BoutonEnvoi({ envoyer, variant, children }: { envoyer: () => Promise<un
 // Kumo garde les actions à droite du texte, qui devient une colonne illisible sur un téléphone.
 const EMPILEE = "max-sm:[&>div]:flex-col max-sm:[&>div]:items-start max-sm:[&>div]:gap-3";
 
-/** « de Debian », « d’Ubuntu ». */
-const de = (nom: string): string => (/^[AEIOUYÉÈ]/i.test(nom) ? `d’${nom}` : `de ${nom}`);
-
 const DEMANDES: Record<DemandeEnAttente["kind"], { titre: string; explication: string }> = {
   reboot: { titre: "Redémarrage demandé", explication: "S’il ne redémarre pas dans quelques minutes, faites-le à la main." },
   shutdown: { titre: "Arrêt demandé", explication: "S’il reste allumé, éteignez-le à la main." },
@@ -306,7 +303,7 @@ function titreOperation(a: FicheAppareil, { kind, outcome }: DerniereOperation):
   // Une installation annulée rend à l’appareil son ancien système : ce n’est pas celui qu’elle visait.
   const systeme = a.planned_system ?? (outcome === "success" ? a.system : null);
   if (kind === "install") return `Installation${systeme ? ` ${de(nomSysteme(systeme))}` : ""}`;
-  return { wipe: "Effacement des disques", disktest: "Test des disques", inventory: "Inventaire du matériel", other: "Autre opération" }[kind];
+  return GENRES[kind];
 }
 
 function VueEnsemble({ a, moi }: { a: FicheAppareil; moi: Moi | undefined }) {

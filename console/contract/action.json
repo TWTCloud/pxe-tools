@@ -1,0 +1,28 @@
+{
+  "id": "14",
+  "kind": "install",
+  "outcome": "failed",
+  "device": { "id": "5", "name": "atelier-05" },
+  "author": "admin",
+  "created_at": "2026-12-22T09:18:00Z",
+  "ended_at": "2026-12-22T09:36:00Z",
+  "last_signal_at": "2026-12-22T09:24:00Z",
+  "steps": [
+    { "code": "dhcp_request_install", "label": "Démarrage de la machine", "state": "done", "long": false, "assumed": false, "at": "2026-12-22T09:21:00Z" },
+    { "code": "grub_config_served_install", "label": "Préparation de l’installation", "state": "failed", "long": false, "assumed": false, "at": null }
+  ],
+  "failure": {
+    "step": "grub_config_served_install",
+    "message": "L’appareil n’a pas récupéré ses consignes de démarrage.",
+    "explanation": "Le chargeur de démarrage s’est arrêté avant de lire les instructions de PXE Tools.",
+    "remedies": ["Relancez l’opération depuis sa fiche."],
+    "reported": "Le miroir de téléchargement n’a pas répondu.",
+    "disk_erased": false
+  },
+  "ansible_failed": false,
+  "events": [{ "at": "2026-12-22T09:36:00Z", "level": "error", "message": "Le miroir de téléchargement n’a pas répondu." }],
+  "disks": [],
+  "log": null,
+  "downloads": ["install"],
+  "actions": { "cancel": false, "close": false, "reschedule": "install" }
+}
