@@ -3,6 +3,13 @@
 État du code lu le 25 décembre 2026 : `main` au commit `fd586bc`, console React à la tête de pile
 `feat/console-disques-sans-serie` (#447). Audit par lecture : rien n'a été compilé ni essayé.
 
+> **Depuis cet audit** : le lot 0 (#454, #459, #462) et le moteur des lots 1 et 2 (#473,
+> [`REMOTE.md`](../modules/ansible/REMOTE.md)) sont dans `main`. Le tableau de l'existant et les défauts
+> ci-dessous décrivent l'état d'avant. Pour l'accès à un serveur existant et la vérification de son identité,
+> la section [« Ajouter un serveur existant »](plan-images-et-sans-pxe.md#ajouter-un-serveur-existant--parcours-sans-friction),
+> décidée le 26 décembre 2026, prévaut sur ce plan (mot de passe saisi une fois, première empreinte acceptée
+> sur demande explicite).
+
 ## Le besoin
 
 Aujourd'hui, PXE Tools installe une machine puis lui applique un playbook Ansible. On veut aussi appliquer un
