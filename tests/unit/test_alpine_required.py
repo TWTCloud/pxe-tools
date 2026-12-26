@@ -129,6 +129,67 @@ class AlpineRequired(unittest.TestCase):
             self.prepare(ConnectionError('interrupted'))
         self.assertIsNone(self.problem(running=True))
 
+    def test_interrupted_download_is_discarded_before_the_next_one(self):
+        prepare = self.load('prepare-alpine-service')
+        stages = self.root/'stages'
+        destination = self.directory('amd64')
+        outside = self.root/'outside'
+        for path in (stages/'pxe-image.alpine-stopped', stages/'pxe-image.other',
+                     destination/'.pxe-image-stopped', outside):
+            path.mkdir(parents=True)
+            (path/'data').write_text('partial')
+        (stages/'pxe-image.alpine-link').symlink_to(outside)
+        (destination/'linux').write_text('partial')
+        with mock.patch.object(prepare, 'STAGES', stages):
+            prepare.discard_interrupted(destination)
+        self.assertEqual(sorted(path.name for path in stages.iterdir()),
+                         ['pxe-image.alpine-link', 'pxe-image.other'])
+        self.assertTrue((outside/'data').exists())
+        self.assertEqual([path.name for path in destination.iterdir()], ['linux'])
+        self.assertIsNotNone(self.problem())
+
+    def fetch(self, script):
+        """Run fetch() with a stand-in for curl, which reads its options from "$@"."""
+        prepare = self.load('prepare-alpine-service')
+        tools = self.root/'tools'
+        tools.mkdir(exist_ok=True)
+        curl = tools/'curl'
+        curl.write_text('#!/bin/sh\nwhile [ $# -gt 1 ]; do case "$1" in\n'
+                        '--dump-header) headers=$2 ;; --output) output=$2 ;; esac; shift; done\n' + script)
+        curl.chmod(0o755)
+        seen = []
+        with mock.patch.dict(os.environ, {'PATH': f'{tools}:{os.environ["PATH"]}'}):
+            try:
+                prepare.fetch('https://example.test/a', self.root/'archive', 1000,
+                              lambda received, total: seen.append((received, total)))
+            except prepare.DownloadError as error:
+                return seen, prepare.reason(error)
+        return seen, None
+
+    def test_download_reports_its_size_after_a_redirection(self):
+        seen, failure = self.fetch(
+            "printf 'HTTP/1.1 302\\r\\nContent-Length: 7\\r\\n\\r\\nHTTP/2 200\\r\\ncontent-length: 40\\r\\n' >\"$headers\"\n"
+            "printf 0123456789 >\"$output\"\nsleep 3\n")
+        self.assertIsNone(failure)
+        self.assertEqual(seen[0], (10, 40))
+
+    def test_failure_tells_the_operator_what_to_do(self):
+        for code, expected in ((6, 'Internet'), (56, 'Internet'), (22, 'refusé'), (23, 'place')):
+            with self.subTest(code=code):
+                self.assertIn(expected, self.fetch(f'exit {code}\n')[1])
+        prepare = self.load('prepare-alpine-service')
+        self.assertIn('place', prepare.reason(OSError(28, 'No space left on device')))
+        self.assertIn('signature', prepare.reason(subprocess.CalledProcessError(1, ['gpgv'])))
+
+    def test_script_ends_with_the_reason_read_by_the_worker(self):
+        env = dict(os.environ, HTTP_ROOT='relative', PYTHONDONTWRITEBYTECODE='1')
+        result = subprocess.run([sys.executable, str(self.scripts/'prepare-alpine-service.py')],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        source = (ROOT/'server/src/alpine.rs').read_text()
+        prefix = source.split('const FAILURE: &str = "', 1)[1].split('"', 1)[0]
+        self.assertTrue(result.stdout.splitlines()[-1].startswith(prefix), result.stdout)
+
     def render(self, *, strict, enabled='on', live=None):
         config = self.root/'rendered/pxe.conf'
         config.parent.mkdir(exist_ok=True)

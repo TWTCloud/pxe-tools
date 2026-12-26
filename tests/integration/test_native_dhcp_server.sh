@@ -155,11 +155,31 @@ ip link set pxe-other0 up
 ip -n "$outside_namespace" link set pxe-other-peer up
 ip netns exec "$outside_namespace" python3 "$client_probe" pxe-other-peer --no-offer
 
+remove_alpine() {
+    "${admin[@]}" -H 'Origin: https://127.0.0.1' -H 'Content-Type: application/json' \
+        -X DELETE -d "$1" -o "$fixture/removal.json" -w '%{http_code}' \
+        https://127.0.0.1/admin/api/systems/service
+}
+alpine_versions="$http/netboot/alpine-service"
+printf '%s\n' 'Alpine stays while the boot network needs it'
+test "$(remove_alpine '{"confirm":"Alpine"}')" = 409
+grep -Fq '"image_in_use"' "$fixture/removal.json"
+test "$(find "$alpine_versions" -name .alpine-ready | wc -l)" -eq 2
+
 test "$("${admin[@]}" "${post[@]}" -d 'role=console' "$route")" = 303
 job=$(sqlite3 "$db" "SELECT max(id) FROM init_jobs WHERE job_type='bootstrap:apply_pxe_network'")
 wait_network "$job"
 test -z "$(ss -Hlun '( sport = :67 )')"
 "${admin[@]}" -f "$route" >/dev/null
+
+printf '%s\n' 'Once it is off, the worker removes every version, and nothing beside them'
+install -d -m 0755 "$alpine_versions/3.0.0/amd64" "$alpine_versions/kept"
+test "$(remove_alpine '{"confirm":"alpine"}')" = 422
+test "$(remove_alpine '{"confirm":"Alpine"}')" = 202
+wait_network "$(python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["job"]))' "$fixture/removal.json")"
+test "$(ls -A "$alpine_versions")" = kept
+systemctl is-active --quiet pxe-tools-worker.service
+
 python3 -B - "$db" "$image" "$preset" "$dhcp_device" "$fixed_device" <<'PY'
 import sqlite3
 import sys

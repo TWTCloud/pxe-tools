@@ -22,6 +22,7 @@ impl Bench {
         let alpine = Service {
             root: root.join("http"),
             required: root.join(".alpine-required"),
+            config: root.join("pxe.conf"),
         };
         let bench = Self { root, alpine };
         for script in ["bootstrap-apply-network.sh", "bootstrap-restart-dnsmasq.sh"] {
@@ -136,4 +137,49 @@ fn preparation_alone_never_starts_or_restarts_the_boot_network() {
         bench.run(crate::alpine::JOB);
         assert_eq!(bench.pending(), expected, "pxe_enabled={enabled}");
     }
+}
+
+#[test]
+fn a_console_only_preparation_reports_its_progress_and_why_it_failed() {
+    let bench = Bench::new("off");
+    let script = |lines: &str| {
+        fs::write(bench.root.join("bootstrap-prepare-alpine.sh"), lines).unwrap();
+        bench.run(crate::alpine::JOB)
+    };
+    let (status, message) = script(
+        "echo 'progress:42:Téléchargement'\necho 'Échec de la préparation d’Alpine · Le réseau a coupé.'\nexit 1\n",
+    );
+    assert_eq!((status.as_str(), message.as_str()), ("failed", "Le réseau a coupé."));
+    // Without a reason, the last step must not pass for one.
+    let (_, message) = script("echo 'progress:42:Téléchargement'\nkill -9 $$\n");
+    assert!(message.contains("interrompue"), "{message}");
+    let (status, message) = script("echo 'progress:100:Alpine est prête.'\n");
+    assert_eq!((status.as_str(), message.as_str()), ("success", "Alpine est prête."));
+    assert!(bench.pending().is_empty());
+    let log: String = bench
+        .db()
+        .query_row("SELECT log FROM init_jobs ORDER BY id LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    assert!(!log.contains("progress:") && log.contains("Le réseau a coupé."), "{log}");
+}
+
+#[test]
+fn only_a_progress_line_moves_the_job_forward() {
+    assert_eq!(progress("progress:42:À mi-chemin : 3 Mo\n".as_bytes()), Some((42, "À mi-chemin : 3 Mo")));
+    for line in ["progress:101:x\n", "progress:42\n", "progress:-1:x\n", "note progress:42:x\n"] {
+        assert_eq!(progress(line.as_bytes()), None, "{line}");
+    }
+}
+
+#[test]
+fn an_interrupted_preparation_or_removal_resumes_with_the_worker() {
+    let bench = Bench::new("off");
+    for kind in [crate::alpine::JOB, crate::alpine::REMOVE] {
+        bench
+            .db()
+            .execute("INSERT INTO init_jobs(job_type,status) VALUES(?1,'running')", [kind])
+            .unwrap();
+    }
+    crate::worker::recover(&bench.root.join("test.sqlite")).unwrap();
+    assert_eq!(bench.pending(), [crate::alpine::JOB, crate::alpine::REMOVE]);
 }

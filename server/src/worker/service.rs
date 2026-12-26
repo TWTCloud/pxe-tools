@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    ansible, bootstrap, download, factory_reset, image_delete, postboot, power, pulse, schedule,
+    alpine_removal, ansible, bootstrap, download, factory_reset, image_delete, postboot, power, pulse, schedule,
 };
 use crate::pxe::card_macs;
 use crate::{configured_database, connect, menu_store::Menus, setting};
@@ -342,6 +342,8 @@ impl Worker<'_> {
             )?;
         } else if kind == crate::web::ACTIVATE_PXE {
             return crate::web::activate_initial_network(database, id);
+        } else if kind == crate::alpine::REMOVE {
+            return alpine_removal::run(database, id, &crate::alpine::Service::from_environment());
         } else if bootstrap::supports(kind) {
             return bootstrap::run(database, id, &self.scripts);
         } else if kind.starts_with("action:render_postboot:") {

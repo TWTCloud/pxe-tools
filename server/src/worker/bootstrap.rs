@@ -17,7 +17,7 @@ use std::{
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
 pub(crate) const APPLY_NETWORK: &str = "bootstrap:apply_pxe_network";
-const RESTART_NETWORK: &str = "bootstrap:restart_dnsmasq";
+pub(crate) const RESTART_NETWORK: &str = "bootstrap:restart_dnsmasq";
 const ALPINE_REQUIRED: &str =
     "Serveur PXE non démarré : l’image Alpine de découverte n’est pas vérifiée. \
     Téléchargez-la dans Images PXE ; l’activation reprendra ensuite.";
@@ -182,7 +182,18 @@ fn collect(
     let prefix = option.map_or_else(String::new, |name| format!("{name}=1 "));
     let mut batch = format!("[worker] $ {prefix}{}\n", path.display()).into_bytes();
     let mut last = Instant::now();
-    while logs.read_until(b'\n', &mut batch)? != 0 {
+    let mut line = Vec::new();
+    while logs.read_until(b'\n', &mut line)? != 0 {
+        if let Some((percent, message)) = progress(&line) {
+            db.execute(
+                "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=?1 AND status='running'",
+                params![id, percent, message],
+            )?;
+        } else {
+            batch.extend_from_slice(&line);
+        }
+        line.clear();
         if batch.len() >= 16_384 || last.elapsed() >= Duration::from_secs(1) {
             append(db, id, &batch)?;
             batch.clear();
@@ -193,6 +204,17 @@ fn collect(
         append(db, id, &batch)?;
     }
     Ok(())
+}
+
+/// A `progress:42:message` line moves the job forward instead of filling its log.
+fn progress(line: &[u8]) -> Option<(u8, &str)> {
+    let (percent, message) = std::str::from_utf8(line)
+        .ok()?
+        .trim_end()
+        .strip_prefix("progress:")?
+        .split_once(':')?;
+    let percent = percent.parse().ok().filter(|percent| *percent <= 100)?;
+    Some((percent, message))
 }
 
 fn append(db: &Connection, id: i64, text: &[u8]) -> rusqlite::Result<()> {
@@ -227,6 +249,21 @@ fn finish(
             "UPDATE init_jobs SET message=?2 WHERE id=?1 AND job_type IN (?3,?4)",
             params![id, ALPINE_REQUIRED, APPLY_NETWORK, RESTART_NETWORK],
         )?;
+    }
+    if updated == 1 && !ok {
+        let log: Option<String> = tx
+            .query_row(
+                "SELECT COALESCE(log,'') FROM init_jobs WHERE id=?1 AND job_type=?2",
+                params![id, crate::alpine::JOB],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(log) = log {
+            tx.execute(
+                "UPDATE init_jobs SET message=?2 WHERE id=?1",
+                params![id, crate::alpine::failure(&log)],
+            )?;
+        }
     }
     let mut resumed = false;
     if updated == 1 && ok && crate::alpine::all_ready_at(&alpine.root) {
