@@ -39,9 +39,8 @@ export function Compte() {
     reponse.then(
       ({ next }) => window.location.assign(next),
       (erreur: Error) => {
-        // Code expiré, ou compte créé dans un autre onglet : le serveur sait quelle page montrer.
-        if (erreur instanceof Refus && (erreur.code === "code_required" || erreur.code === "closed")) {
-          window.location.assign("/init/admin");
+        if (erreur instanceof Refus && erreur.code === "code_required") {
+          window.location.assign("/init/code");
           return;
         }
         setEnvoi(false);

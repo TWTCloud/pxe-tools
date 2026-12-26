@@ -1,8 +1,9 @@
 /** Le plein écran des parcours d’entrée, avant toute session : le sujet, l’étape du moment, l’avancement. */
-import { Button, cn } from "@cloudflare/kumo";
-import { CheckCircleIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { Button, Collapsible, LinkButton, cn } from "@cloudflare/kumo";
+import { ArrowLeftIcon, CaretRightIcon, CheckCircleIcon } from "@phosphor-icons/react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import marque from "../assets/marque.svg";
+import { Cadre } from "../composants.tsx";
 
 export function Cadrage({ titre, sousTitre, etapes, pied, children }: { titre: string; sousTitre?: ReactNode; etapes?: ReactNode; pied?: ReactNode; children: ReactNode }) {
   return (
@@ -69,25 +70,82 @@ export const Occupe = ({ reessayer }: { reessayer: () => void }) => (
   </Carte>
 );
 
+/** Revient à l’étape précédente ; la suite est à droite. */
+export const Retour = ({ vers, children }: { vers: string; children?: ReactNode }) => (
+  <div className="mt-7 flex items-center justify-between gap-3 max-sm:flex-col-reverse max-sm:items-stretch max-sm:[&>*]:w-full max-sm:[&>*]:justify-center">
+    <LinkButton href={vers} variant="ghost" className="sm:-ml-3"><ArrowLeftIcon size={16} />Retour</LinkButton>
+    {children}
+  </div>
+);
+
+export function Choix({ icone, titre, texte, choisi, bloque, surClic }: { icone: ReactNode; titre: string; texte: string; choisi?: boolean; bloque?: boolean; surClic: () => void }) {
+  return (
+    <li>
+      <button
+        type="button" disabled={bloque} aria-current={choisi ? "true" : undefined} onClick={surClic}
+        className={cn("group flex w-full cursor-pointer items-center gap-3.5 rounded-xl bg-kumo-base px-3.5 py-3 text-left ring ring-kumo-line transition-colors hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none disabled:cursor-wait", choisi && "ring-2 ring-kumo-contrast")}
+      >
+        <Cadre>{icone}</Cadre>
+        <span className="min-w-0 flex-1">
+          <span className="block text-base font-medium text-kumo-default">{titre}</span>
+          <span className="mt-0.5 block text-sm text-pretty text-kumo-subtle">{texte}</span>
+        </span>
+        <CaretRightIcon size={14} className="shrink-0 text-kumo-subtle transition-transform group-hover:translate-x-0.5" />
+      </button>
+    </li>
+  );
+}
+
+/** `force` : une erreur à l’intérieur ne doit pas rester cachée. */
+export function Depliable({ titre, depart, force, children }: { titre: string; depart: boolean; force: boolean; children: ReactNode }) {
+  const [ouvert, setOuvert] = useState(depart);
+  const montre = ouvert || force;
+  return (
+    <Collapsible.Root open={montre} onOpenChange={setOuvert}>
+      <Collapsible.Trigger render={<Button type="button" variant="ghost" size="sm" className="-ml-2.5"><CaretRightIcon size={12} className={cn("transition-transform duration-200", montre && "rotate-90")} />{titre}</Button>} />
+      <Collapsible.Panel><div className="flex flex-col gap-4 pt-3">{children}</div></Collapsible.Panel>
+    </Collapsible.Root>
+  );
+}
+
+export interface Etape {
+  titre: string;
+  /** La réponse donnée, une fois l’étape passée. */
+  valeur?: string | undefined;
+  /** Où la rouvrir. Absente pour le code et le compte, qui ne se reprennent pas. */
+  adresse?: string;
+}
+
 /** L’avancement : la liste des étapes à droite, une barre sur téléphone. */
-export function Repere({ etapes, etape }: { etapes: string[]; etape: number }) {
+export function Repere({ etapes, etape }: { etapes: Etape[]; etape: number }) {
   return (
     <>
       <div className="lg:hidden">
-        <p className="m-0 text-sm text-kumo-subtle">Étape {etape + 1} sur {etapes.length} : <span className="font-medium text-kumo-default">{etapes[etape]}</span></p>
+        <p className="m-0 text-sm text-kumo-subtle">Étape {etape + 1} sur {etapes.length} : <span className="font-medium text-kumo-default">{etapes[etape]?.titre}</span></p>
         <div aria-hidden="true" className="mt-2 flex gap-1.5">
-          {etapes.map((titre, i) => <span key={titre} className={cn("h-1 flex-1 rounded-full", i < etape ? "bg-kumo-success" : i === etape ? "bg-kumo-contrast" : "bg-kumo-fill")} />)}
+          {etapes.map(({ titre }, i) => <span key={titre} className={cn("h-1 flex-1 rounded-full", i < etape ? "bg-kumo-success" : i === etape ? "bg-kumo-contrast" : "bg-kumo-fill")} />)}
         </div>
       </div>
       <ol aria-label="Étapes" className="m-0 hidden list-none flex-col gap-3.5 p-0 text-sm lg:flex">
-        {etapes.map((titre, i) => (
-          <li key={titre} aria-current={i === etape ? "step" : undefined} className="flex gap-2.5">
-            <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-              {i < etape ? <CheckCircleIcon size={16} weight="fill" className="text-kumo-success" /> : <span className={cn("size-2 rounded-full", i === etape ? "bg-kumo-contrast" : "bg-kumo-fill")} />}
-            </span>
-            <span className={cn("leading-5", i === etape ? "font-medium text-kumo-default" : "text-kumo-subtle")}>{titre}{i < etape && <span className="sr-only">, terminé</span>}</span>
-          </li>
-        ))}
+        {etapes.map(({ titre, valeur, adresse }, i) => {
+          const faite = i < etape;
+          const contenu = (
+            <>
+              <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+                {faite ? <CheckCircleIcon size={16} weight="fill" className="text-kumo-success" /> : <span className={cn("size-2 rounded-full", i === etape ? "bg-kumo-contrast" : "bg-kumo-fill")} />}
+              </span>
+              <span className="min-w-0">
+                <span className={cn("block leading-5", i === etape ? "font-medium text-kumo-default" : "text-kumo-subtle", faite && adresse && "group-hover:underline")}>{titre}{faite && <span className="sr-only">, terminé</span>}</span>
+                {faite && valeur && <span className="block break-words text-kumo-default">{valeur}</span>}
+              </span>
+            </>
+          );
+          return (
+            <li key={titre} aria-current={i === etape ? "step" : undefined}>
+              {faite && adresse ? <a href={adresse} className="group flex gap-2.5 rounded text-inherit no-underline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">{contenu}</a> : <span className="flex gap-2.5">{contenu}</span>}
+            </li>
+          );
+        })}
       </ol>
     </>
   );

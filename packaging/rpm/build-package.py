@@ -57,7 +57,7 @@ def rpm_packer(version: str, architecture: str):
             'PXE_PACKAGE_MANAGER=dnf\nPXE_PACKAGE_VERSION='))
         for source, target in ADDED:
             destination = root/target
-            destination.parent.mkdir(parents=True)
+            destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(checked('packaging/rpm/' + source), destination)
             destination.chmod(0o644)
         lifecycle = checked('packaging/native/upgrade-lifecycle.py').read_text()
