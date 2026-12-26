@@ -29,7 +29,8 @@ Le [complément sur la cohérence de la console](audit-ui-coherence-2026-12.md) 
 | UI-14 | Minimum du mot de passe annoncé sous le champ (PR #350) |
 | UI-16 | Aide sous le mode d’effacement (PR #350) |
 | UI-18 | Réponses introuvable, serveur occupé et méthode non autorisée traduites (PR #350) |
-| UI-20 à UI-23 | Pas encore planifiés (voir §6 et §7) |
+| UI-20 | Partiel : étapes « Terminée », « En cours » et « À venir » distinguées à l’écran ; quatre points restent ouverts (voir §3) |
+| UI-21 à UI-23 | Pas encore planifiés (voir §6 et §7) |
 | UI-24 | Confirmation de l’effacement de l’inventaire par `REINITIALISER` (PR #350) |
 | UI-25 | La recherche rapide indique comment chercher dans l’inventaire (PR #350) |
 | UI-26 | Identifiant conservé après un échec de connexion (PR #350) |
@@ -226,6 +227,8 @@ Sévérité : Bloquant / Majeur / Mineur / Cosmétique. Effort : S (< 1 h), M (d
 - Les étapes terminées ont le même gris que les étapes à venir (« Terminée » n'existe que pour les lecteurs d'écran, `ui.rs:306`). L'étape Vérification n'a ni « Retour » ni lien « Modifier ». Le dossier d'import des ISO montre le chemin par défaut en placeholder, lisible comme une valeur. À l'étape Options, « Passer les options » et « Vérifier la configuration » font la même chose quand rien n'est saisi. Un code erroné vide le champ.
 - Preuve : `05-assistant-compte-erreur-1440-clair.png`, `10-assistant-options-1440-clair.png`, `12-assistant-verification-1440-clair.png`. Effort : S à M.
 - Déjà corrigé depuis le brief du 13/12 : erreurs en ligne, session ouverte à la création du compte, bloc « Premiers pas ».
+- Corrigé le 25/12/2026 : chaque étape affiche son état en toutes lettres, avec une coche pour les étapes terminées. Rendu à vérifier en clair, en sombre et sur téléphone.
+- Reste ouvert : retour depuis Vérification (`onboarding.rs` ; `onboarding_capture.py` refuse aujourd'hui tout lien sur cette page), chemin par défaut du dossier d'import en placeholder (`images.rs`), « Passer les options » redondant (`onboarding/options.rs`), code erroné effacé du champ (`setup.rs`).
 
 **UI-21 — Console en français uniquement.**
 - Élément : `server/src/web/ui.rs:895` (`lang="fr"` en dur), aucune lecture de `Accept-Language`. Le README existe en anglais et le dépôt est public. Restes anglais dans l'interface : « Latest », « Stable », « Oldstable », mot de confirmation « RESET ».

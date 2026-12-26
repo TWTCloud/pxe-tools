@@ -458,12 +458,16 @@ fn storage(html: &mut String, disk: &Value) -> Result<(), ErrorBox> {
     if identity["status"] == "valid" {
         entry(
             html,
-            if identity["kind"] == "wwid" {
-                "WWID vérifié"
-            } else {
-                "Série vérifiée"
+            match identity["kind"].as_str() {
+                Some("wwid") => "WWID vérifié",
+                Some(disk_identity::SOLE_DISK) => "Identité de ciblage",
+                _ => "Série vérifiée",
             },
-            &value(&identity["value"]),
+            &if identity["kind"] == disk_identity::SOLE_DISK {
+                "Seul disque de la machine, sans identifiant".to_owned()
+            } else {
+                value(&identity["value"])
+            },
         );
     } else {
         entry(

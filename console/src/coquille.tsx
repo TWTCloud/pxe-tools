@@ -351,6 +351,16 @@ const THEMES: { valeur: ChoixTheme; libelle: string; icone: typeof SunIcon }[] =
   { valeur: "sombre", libelle: "Sombre", icone: MoonIcon },
 ];
 
+/** Un lien de menu ne le ferme pas par défaut : son calque resterait devant la page « Mon compte ». */
+export function LiensCompte({ moi }: { moi: Moi | undefined }) {
+  return (
+    <>
+      <DropdownMenu.LinkItem href={lien("/compte")} icon={UserIcon} closeOnClick>Mon profil</DropdownMenu.LinkItem>
+      {moi?.id !== null && <DropdownMenu.LinkItem href={lien("/compte/jetons")} icon={KeyIcon} closeOnClick>Mes jetons d’accès (API)</DropdownMenu.LinkItem>}
+    </>
+  );
+}
+
 function MenuCompte({ moi }: { moi: Moi | undefined }) {
   const theme = useChoixTheme(useRoute().parametres);
   return (
@@ -366,8 +376,7 @@ function MenuCompte({ moi }: { moi: Moi | undefined }) {
             <DropdownMenu.Separator />
           </>
         )}
-        <DropdownMenu.LinkItem href={lien("/compte")} icon={UserIcon}>Mon profil</DropdownMenu.LinkItem>
-        {moi?.id !== null && <DropdownMenu.LinkItem href={lien("/compte/jetons")} icon={KeyIcon}>Mes jetons d’accès (API)</DropdownMenu.LinkItem>}
+        <LiensCompte moi={moi} />
         <DropdownMenu.Separator />
         <DropdownMenu.Group>
           <DropdownMenu.Label>Apparence</DropdownMenu.Label>

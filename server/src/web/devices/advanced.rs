@@ -141,7 +141,7 @@ pub(super) fn form(
         write!(disks, r#"<option value=""#)?;
         escape(&mut disks, &format!("{path}:{serial}"));
         disks.push_str(r#"">"#);
-        escape(&mut disks, &format!("{path} · {serial}"));
+        escape(&mut disks, &device.disk_label(&path, &serial));
         disks.push_str("</option>");
     }
     draft.select(&mut disks, "disk");
@@ -270,6 +270,9 @@ pub(super) fn examine(
     if !super::valid_hostname(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
+    if crate::ansible_hosts::names_other_hosts(tx, &hostname)? {
+        return Ok(Err(Refusal::invalid("hostname", crate::ansible_hosts::RULE)));
+    }
     if matches!(route, Route::Form) && selection.review.len() != 64
         || matches!(route, Route::Review)
             && (!selection.confirm.is_empty()
@@ -362,7 +365,7 @@ pub(super) fn examine(
             .unwrap_or_default();
         snapshot["system_disk_path"] = json!(disk);
         snapshot["system_disk_identity"] = identity;
-        vec![(disk, serial, capacity)]
+        vec![(disk, device.identity_label(&serial).to_owned(), capacity)]
     };
     let other_primary = match selection.cards.apply(device, &mut snapshot) {
         Ok(other) => other,
@@ -416,6 +419,9 @@ pub(super) fn examine(
     snapshot["review_boot_mode"] = device.inventory["inventory"]["boot_mode"].clone();
     if let Err(reason) = preseed::validate_plan(tx, &candidate, &snapshot)? {
         return Ok(Err(Refusal::invalid("", reason)));
+    }
+    if !super::approved_sources::variables_approved(tx, &snapshot)? {
+        return Ok(Err(Refusal::conflict("", super::approved_sources::VARIABLES_REFUSED)));
     }
     let source_digest = match super::approved_sources::selected(tx, &snapshot) {
         Ok(source) => source.as_deref().map(super::approved_sources::fingerprint),
@@ -522,7 +528,7 @@ fn summary(id: i64, device: &Device, examined: &Examined, draft: &Draft) -> Resu
             html.push_str(" · ");
             escape(
                 &mut html,
-                target["identity"]["value"].as_str().unwrap_or_default(),
+                device.identity_label(target["identity"]["value"].as_str().unwrap_or_default()),
             );
             html.push_str(if target["mode"] == "full" {
                 " · effacement complet</li>"
@@ -794,7 +800,7 @@ pub(super) fn bind(device: &Device, snapshot: &Value) -> Result<(Value, Verified
         {
             return Err("Insufficient capacity or ambiguous disk".into());
         }
-        review.push((path.to_owned(), serial.clone(), capacity));
+        review.push((path.to_owned(), device.identity_label(serial).to_owned(), capacity));
     }
     plan["target_disk_identities"] = Value::Object(identities);
     Ok((plan, review))
@@ -854,7 +860,7 @@ pub(super) fn wipe_targets(device: &Device, snapshot: &Value) -> Option<Vec<Valu
         let (_, value, _) = choices
             .iter()
             .find(|(candidate, _, _)| candidate == &path)?;
-        let (name, proof) = device.serial_target(&format!("{path}:{value}"))?;
+        let (name, proof) = device.target(&format!("{path}:{value}"))?;
         if required.is_some_and(|entry| {
             crate::disk_identity::serial(entry).as_deref() != Some(value.as_str())
         }) {
@@ -1137,6 +1143,20 @@ mod tests {
                 Some(name) => assert!(field(&page, name).contains(r#"aria-invalid="true""#), "{change:?}"),
                 None => assert!(!page.contains(r#"aria-invalid="true""#), "{change:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn a_name_ansible_reads_as_other_hosts_is_refused_before_the_review() {
+        for (seed, name) in [
+            ("", "all"),
+            ("INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),('ansible_inventory_groups','[\"serveurs-web\"]');", "Serveurs-Web"),
+        ] {
+            let (status, page) = send(Route::Review, seed, &[("hostname", name)]);
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+            assert!(field(&page, "hostname").contains(r#"aria-invalid="true""#), "{name}");
+            assert!(page.contains(crate::ansible_hosts::RULE), "{name}");
         }
     }
 
