@@ -401,6 +401,8 @@ class Redeploy(Appliance):
         (machine, action, _level, message), = self.events
         self.assertEqual((machine, action), (5, 7))
         self.assertIn(worker.PLAYBOOK_TIMED_OUT, message)
+        # Only the server side is stopped: the message must not let the reader believe otherwise.
+        self.assertIn('une commande déjà lancée sur la machine peut encore s’y terminer', message)
 
     @unittest.skipUnless(sys.platform == 'linux', 'child subreaper and /proc are Linux')
     def test_a_stuck_playbook_is_stopped_in_other_sessions_too(self):
@@ -439,6 +441,7 @@ class Redeploy(Appliance):
         self.assertEqual(done['status'], 'failed', done)
         self.assertIn(worker.PLAYBOOK_TIMED_OUT, done['message'])
         self.assertIn('FIRST TASK\nUNFINISHED LINE, STOPPED POLITELY', done['log'])
+        self.assertIn(worker.PLAYBOOK_TIMED_OUT, done['log'])
 
     def test_ansible_receives_the_approved_object_written_again(self):
         expected = json.dumps(json.loads(DISGUISED))

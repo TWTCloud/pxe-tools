@@ -157,7 +157,7 @@ export const source: Source = {
   commandeAnsible: (id, commande) => client.ecrire<TacheAnsible>("POST", `${adresseAppareil(id)}/ansible/${commande}`),
   redeploiementAutomatique: (id, enabled) => client.ecrire<void>("PUT", `${adresseAppareil(id)}/ansible/auto-deploy`, { enabled }),
   connexion: () => client.lire<MoyensDeConnexion>("/admin/api/me/sign-in"),
-  changerMotDePasse: (current, password, confirm) => client.ecrire<MotDePasseChange>("POST", "/admin/api/me/password", { current, password, confirm }),
+  changerMotDePasse: (current, password, confirm) => client.remplacerSession<MotDePasseChange>("/admin/api/me/password", { current, password, confirm }),
   jetons: (tous) => client.lire<Jetons>(tous ? "/admin/api/tokens?all=true" : "/admin/api/tokens"),
   creerJeton: (saisie) => client.ecrire<SecretJeton>("POST", "/admin/api/tokens", saisie),
   renouvelerJeton: (id, rights) => client.ecrire<SecretJeton>("POST", `/admin/api/tokens/${encodeURIComponent(id)}/rotate`, { rights }),

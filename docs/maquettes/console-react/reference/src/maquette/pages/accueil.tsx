@@ -1,5 +1,5 @@
-import { Banner, Button, Collapsible, LinkButton, Loader, cn } from "@cloudflare/kumo";
-import { ArrowRightIcon, CaretRightIcon, CheckIcon, FlaskIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
+import { Banner, Button, Collapsible, LinkButton, Loader, Meter, cn } from "@cloudflare/kumo";
+import { ArrowRightIcon, CaretRightIcon, CheckIcon, FlaskIcon, MagnifyingGlassIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { TouchesMarques } from "../aide.tsx";
 import { BadgeIssue, Cadre, LogoFamille, Page, TitreBloc, Touche, iconeAppareil } from "../composants.tsx";
@@ -9,22 +9,26 @@ import { faireApparaitre, nomAppareil, nomImage, useMaquette } from "../magasin.
 import { lien } from "../route.ts";
 
 export function Accueil() {
-  const { appareils } = useMaquette();
-  return appareils.length === 0 ? <AccueilVide /> : <AccueilRempli />;
+  const { appareils, montrer } = useMaquette();
+  if (appareils.length > 0) return <AccueilRempli />;
+  return montrer.some((m) => m === "arrivee" || m === "arrivee-echec" || m === "reseau-coupe") ? <AccueilArrivee /> : <AccueilVide />;
 }
 
 /** Témoin du seul prérequis qui empêche tout le reste. */
 function TemoinReseau() {
   const { traitementArrete, montrer } = useMaquette();
   const partiel = montrer.includes("reseau-partiel");
+  const preparation = montrer.includes("arrivee");
+  const coupe = montrer.includes("reseau-coupe");
+  const echec = montrer.includes("arrivee-echec");
   return (
     <a
       href={lien(traitementArrete ? "/reglages/mises-a-jour" : "/reglages/demarrage-reseau")}
-      title={partiel ? "En écoute sur 192.0.2.10. Suspendu sur 198.51.100.10 : vérifiez l’interface et son adresse." : "En écoute sur 192.0.2.10"}
+      title={preparation || coupe || echec ? undefined : partiel ? "En écoute sur 192.0.2.10. Suspendu sur 198.51.100.10 : vérifiez l’interface et son adresse." : "En écoute sur 192.0.2.10"}
       className="inline-flex min-h-7 items-center gap-2 rounded-full bg-kumo-base px-3 text-sm text-kumo-default no-underline ring ring-kumo-line hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
     >
-      <span className={cn("size-2 shrink-0 rounded-full", traitementArrete ? "bg-kumo-danger" : partiel ? "bg-kumo-warning" : "bg-kumo-success")} />
-      {traitementArrete ? "Le service de traitement est arrêté" : partiel ? "Un réseau sur deux n’écoute pas" : "Démarrage par le réseau actif"}
+      <span className={cn("size-2 shrink-0 rounded-full", traitementArrete || echec ? "bg-kumo-danger" : partiel || preparation ? "bg-kumo-warning" : coupe ? "bg-kumo-fill" : "bg-kumo-success")} />
+      {traitementArrete ? "Le service de traitement est arrêté" : partiel ? "Un réseau sur deux n’écoute pas" : preparation ? "Démarrage par le réseau en préparation" : echec ? "Démarrage par le réseau non activé" : coupe ? "Démarrage par le réseau désactivé" : "Démarrage par le réseau actif"}
       <CaretRightIcon size={12} className="text-kumo-subtle" />
     </a>
   );
@@ -199,23 +203,71 @@ export function AlerteTraitement({ className }: { className?: string }) {
 
 /* -------------------------------------------------------------------------- Vide */
 
-function EtapeAccueil({ faite, numero, titre, children, action }: { faite?: boolean; numero: number; titre: string; children: ReactNode; action?: ReactNode }) {
+function EtapeAccueil({ faite, encours, echec, plusTard, numero, titre, children, action }: { faite?: boolean; encours?: boolean; echec?: boolean; plusTard?: boolean; numero: number; titre: string; children: ReactNode; action?: ReactNode }) {
   return (
     <li className="flex gap-4 border-t border-kumo-hairline px-5 py-5 first:border-t-0">
       <span
         className={cn(
           "chiffres mt-px inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium",
-          faite ? "bg-kumo-success-tint text-kumo-success" : "bg-kumo-contrast text-kumo-inverse",
+          faite ? "bg-kumo-success-tint text-kumo-success" : echec ? "bg-kumo-danger-tint text-kumo-danger" : encours ? "" : plusTard ? "text-kumo-subtle ring ring-kumo-line" : "bg-kumo-contrast text-kumo-inverse",
         )}
       >
-        {faite ? <CheckIcon size={13} weight="bold" aria-label="Fait" /> : numero}
+        {encours ? <Loader size={18} aria-label="En cours" /> : echec ? <WarningIcon size={13} weight="bold" aria-label="Échec" /> : faite ? <CheckIcon size={13} weight="bold" aria-label="Fait" /> : numero}
       </span>
       <div className="min-w-0 flex-1">
-        <h2 className={cn("m-0 text-lg leading-6 font-medium", faite ? "text-kumo-subtle" : "text-kumo-default")}>{titre}</h2>
+        <h2 className={cn("m-0 text-lg leading-6 font-medium", faite || plusTard ? "text-kumo-subtle" : "text-kumo-default")}>{titre}</h2>
         <div className="mt-0.5 text-base text-pretty text-kumo-subtle">{children}</div>
       </div>
       {action && <div className="shrink-0 max-sm:hidden">{action}</div>}
     </li>
+  );
+}
+
+/** La première ouverture, juste après l’assistant : ce que le serveur finit seul, ce qu’il reste à faire. */
+function AccueilArrivee() {
+  const { montrer } = useMaquette();
+  const echec = montrer.includes("arrivee-echec");
+  const coupe = montrer.includes("reseau-coupe");
+  const catalogue = (secondaire?: boolean) => <LinkButton href={lien("/systemes/catalogue")} variant={secondaire ? "secondary" : "primary"} size="sm">Ouvrir le catalogue</LinkButton>;
+  const reglage = <LinkButton href={lien("/reglages/demarrage-reseau")} variant="secondary" size="sm">Activer…</LinkButton>;
+  const reprise = <LinkButton href={lien("/systemes")} variant="primary" size="sm">Voir le téléchargement</LinkButton>;
+  return (
+    <Page className="max-w-[784px] pt-10 md:pt-16">
+      <div className="flex flex-col items-center text-center">
+        <TemoinReseau />
+        <h1 className="mt-5 mb-0 font-heading text-[32px] leading-[1.15] font-semibold tracking-[-0.025em] text-balance text-kumo-default md:text-[40px]">{coupe ? "La console est à vous" : "Bientôt votre premier appareil"}</h1>
+        <p className="mt-3 mb-0 max-w-[600px] text-lg text-balance text-kumo-subtle">
+          {coupe ? "Votre réseau n’a pas changé. Regardez autour de vous, puis suivez ces étapes quand vous voudrez installer un appareil."
+            : echec ? "Une étape s’est arrêtée. Rien n’est perdu, et votre réseau n’a pas changé."
+            : "Pendant que le serveur finit de se préparer, choisissez le système à installer."}
+        </p>
+      </div>
+      <div className="double-bordure mt-10">
+        <ol className="m-0 list-none overflow-hidden rounded-[10px] bg-kumo-base p-0 ring ring-kumo-line">
+          {coupe ? (
+            <EtapeAccueil numero={1} titre="Activez le démarrage par le réseau" action={reglage}>
+              C’est lui qui permet aux appareils de trouver PXE Tools.
+              <div className="mt-3 sm:hidden">{reglage}</div>
+            </EtapeAccueil>
+          ) : echec ? (
+            <EtapeAccueil echec numero={1} titre="Alpine Linux n’a pas pu être téléchargé" action={reprise}>
+              Ce petit système identifie vos appareils ; sans lui, le réseau reste désactivé. Vérifiez l’accès à Internet du serveur, puis relancez.
+              <div className="mt-3 sm:hidden">{reprise}</div>
+            </EtapeAccueil>
+          ) : (
+            <EtapeAccueil encours numero={1} titre="Le serveur se prépare">
+              Il télécharge Alpine Linux, le petit système qui identifie vos appareils, puis active le réseau tout seul.
+              <Meter label="Téléchargement" value={42} customValue="42 %" className="mt-4 w-full" indicatorClassName="bg-kumo-contrast bg-none" />
+            </EtapeAccueil>
+          )}
+          <EtapeAccueil plusTard={coupe} numero={2} titre="Choisissez un système à installer" action={catalogue(coupe || echec)}>
+            Debian, Ubuntu, Windows et d’autres. Il sera gardé sur ce serveur.
+            <div className="mt-3 sm:hidden">{catalogue(coupe || echec)}</div>
+          </EtapeAccueil>
+          <EtapeAccueil plusTard numero={3} titre="Démarrez l’appareil par le réseau">Les touches à presser s’afficheront ici dès que tout sera prêt.</EtapeAccueil>
+        </ol>
+      </div>
+    </Page>
   );
 }
 
