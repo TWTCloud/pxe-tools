@@ -1,6 +1,6 @@
 # Démarrer Windows par le réseau sous Secure Boot, à la manière de WDS
 
-Plan du 26 décembre 2026, à partir de la branche de la PR 448.
+Plan du 26 décembre 2026, à partir de `main` (PR 448 incluse).
 
 ## But
 
