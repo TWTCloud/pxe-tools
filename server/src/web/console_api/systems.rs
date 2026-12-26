@@ -83,7 +83,6 @@ pub(in crate::web) enum Route {
     Enable(i64, Option<Enabled>),
     Download(i64, Option<Nothing>),
     Delete(i64),
-    PrepareService(Option<Nothing>),
     Catalog,
     Select(Option<Selection>),
     Refresh(Option<Nothing>),
@@ -107,9 +106,6 @@ impl Route {
         let segments: Vec<_> = path.split('/').collect();
         let (expected, route) = match segments[..] {
             ["systems"] => (Method::GET, Self::List),
-            ["systems", "service", "prepare"] => {
-                (Method::POST, Self::PrepareService(read(body)))
-            }
             ["systems", id, "usages"] => (Method::GET, Self::Usages(image(id)?)),
             ["systems", id, "download"] => {
                 (Method::POST, Self::Download(image(id)?, read(body)))
@@ -156,10 +152,6 @@ impl Route {
             Self::Enable(id, Some(body)) => change(path, *id, Change::Enable(Some(body.enabled))),
             Self::Download(id, Some(_)) => change(path, *id, Change::Download),
             Self::Delete(id) => change(path, *id, Change::Delete),
-            Self::PrepareService(Some(_)) => write(path, |db| {
-                crate::alpine::queue(db, true)?;
-                Ok(accepted())
-            }),
             Self::Refresh(Some(_)) => write(path, |db| {
                 pages::refresh_catalog(db)?;
                 Ok(accepted())
@@ -176,7 +168,6 @@ impl Route {
             )),
             Self::Enable(_, None)
             | Self::Download(_, None)
-            | Self::PrepareService(None)
             | Self::Refresh(None)
             | Self::Automatic(None)
             | Self::Select(None)

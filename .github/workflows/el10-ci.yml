@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # Kept apart from the application CI: Enterprise Linux is not a supported host
-# yet, so this check must not block releases.
+# yet, so this check must not block releases. Fedora installs the same package.
 name: Enterprise Linux 10
 
 on:
@@ -10,15 +10,28 @@ on:
       - 'docker/worker/templates/**'
       - 'packaging/native/**'
       - 'packaging/rpm/**'
+      - 'packaging/ci/rpm_channel.py'
       - 'tests/integration/test_el10_boot_chain.sh'
       - 'tests/integration/test_el10_package.sh'
+      - 'tests/integration/test_el10_repository.sh'
+      - 'tests/test_rpm_channel.py'
       - '.github/workflows/el10-ci.yml'
+      - '.github/workflows/rpm-channel.yml'
+  # The publication builds and checks its exact source here, without any secret.
+  workflow_call:
+    inputs:
+      source:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: el10-${{ github.event.pull_request.number }}
+  group: el10-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -37,6 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.source }}
           persist-credentials: false
       - name: Build and sign the boot loaders with a throwaway key
         run: >-
@@ -59,6 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.source }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -71,14 +86,91 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64-posix
           mkdir -p "$RUNNER_TEMP/rpms"
           bash tools/windows-pxe/build.sh "$RUNNER_TEMP/rpms/pxe-winpe.exe"
-      - name: Build two package versions on AlmaLinux 10
+      - name: Build two package versions, and the one to publish, on AlmaLinux 10
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           docker build --tag pxe-rpm-build -f packaging/rpm/build.Dockerfile packaging/rpm
           docker run --rm -v "$GITHUB_WORKSPACE:/source" -w /source -v "$RUNNER_TEMP/rpms:/out" \
             -e PXE_WINDOWS_HELPER=/out/pxe-winpe.exe pxe-rpm-build \
-            bash packaging/rpm/build.sh /out '0.0.1~ci1' '0.0.1~ci2'
+            bash packaging/rpm/build.sh /out '0.0.1~ci1' '0.0.1~ci2' ${VERSION:+"$VERSION"}
       - name: Install, upgrade and remove it under systemd
         run: |
           arch=$(uname -m)
           bash tests/integration/test_el10_package.sh \
             "$RUNNER_TEMP/rpms/pxe-tools-0.0.1~ci1.$arch.rpm" "$RUNNER_TEMP/rpms/pxe-tools-0.0.1~ci2.$arch.rpm"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pxe-el10-${{ matrix.arch }}
+          path: ${{ runner.temp }}/rpms/*.rpm
+          if-no-files-found: error
+          retention-days: 3
+
+  # Pull requests only: Fedora must not hold back the Enterprise Linux channel.
+  fedora:
+    name: Fedora ${{ matrix.release }} (${{ matrix.arch }})
+    needs: package
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [44, 45]
+        arch: [amd64, arm64]
+        include:
+          - release: 44
+            image: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
+          - release: 45
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and sign the boot loaders with a throwaway key
+        run: >-
+          docker run --rm -v "$GITHUB_WORKSPACE:/source:ro" "$IMAGE"
+          bash /source/tests/integration/test_el10_boot_chain.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pxe-el10-${{ matrix.arch }}
+          path: ${{ runner.temp }}/rpms
+      - name: Install, upgrade and remove the Enterprise Linux package
+        run: |
+          arch=$(uname -m)
+          bash tests/integration/test_el10_package.sh \
+            "$RUNNER_TEMP/rpms/pxe-tools-0.0.1~ci1.$arch.rpm" "$RUNNER_TEMP/rpms/pxe-tools-0.0.1~ci2.$arch.rpm" "$IMAGE"
+
+  repository:
+    name: Signed DNF repository (${{ matrix.arch }})
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      # Not the published source: this is the code that will hold the signing key.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pxe-el10-*
+          path: ${{ runner.temp }}/rpms
+          merge-multiple: true
+      - name: Check recovery, retention and promotion with fictitious packages
+        run: python3 tests/test_rpm_channel.py -v
+      - name: Install and upgrade from a repository signed with a throwaway key
+        run: bash tests/integration/test_el10_repository.sh "$RUNNER_TEMP/rpms"
