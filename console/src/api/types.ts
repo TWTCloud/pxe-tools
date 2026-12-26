@@ -1079,6 +1079,22 @@ export interface Systeme {
   actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
 }
 
+/** Un média de Proxmox VE, Red Hat ou Windows présent sur le serveur, même incomplet. */
+export interface MediaImporte {
+  /** Reprise telle quelle dans l’adresse de l’API : `proxmox/9.2-1/amd64`. */
+  key: string;
+  family: "proxmox" | "rhel" | "windows";
+  title: string;
+  version: string | null;
+  arch: string;
+  editions: string[];
+  state: "ready" | "missing" | "deleting";
+  /** Place rendue par son retrait. */
+  size_bytes: number | null;
+  /** `null` : le compte n’a pas ce droit, ou le retrait est déjà demandé. */
+  delete: ActionSysteme | null;
+}
+
 export interface PreparationMedia {
   job: string;
   title: string;
@@ -1091,7 +1107,7 @@ export interface PreparationMedia {
 
 export interface Systemes {
   images: Systeme[];
-  windows: { title: string; editions: string[] }[];
+  media: MediaImporte[];
   preparations: PreparationMedia[];
   service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
   active: boolean;
