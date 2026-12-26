@@ -52,7 +52,6 @@ for (const [appareil, viewport] of Object.entries({ "un ordinateur": { width: 12
   });
 
 test("un long nom de modèle tient à 320 px", async ({ page }) => {
-  test.fail(true, "Défaut de main : la liste « Modèle d’installation » prend la largeur de son texte et sort de la carte.");
   await page.setViewportSize({ width: 320, height: 720 });
   await ouvrir(page, "/appareils/1/installer", "Installer un système");
   await page.getByRole("button", { name: /^Debian 13\.7\.0/ }).click();
