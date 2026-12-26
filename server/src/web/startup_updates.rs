@@ -31,6 +31,8 @@ enum Channel {
 struct Versions {
     installed: String,
     candidate: Option<String>,
+    #[serde(default)]
+    channel: apt_updates::Channel,
 }
 
 #[derive(Clone)]
@@ -158,16 +160,28 @@ pub(super) fn docker_candidate() -> Option<String> {
     }
 }
 
-pub(super) fn approved_apt_offer(candidate: &str) -> Option<String> {
+/// The installation to queue when `candidate` is still the version on offer.
+pub(super) fn approved_apt_offer(candidate: &str) -> Option<State> {
     if channel() != Some(Channel::Apt) {
         return None;
     }
     match checked() {
-        Check::Finished(release) if release.candidate.as_deref() == Some(candidate) => {
-            Some(release.installed)
-        }
+        Check::Finished(release) => initial_state(&release, candidate),
         _ => None,
     }
+}
+
+fn initial_state(release: &Versions, candidate: &str) -> Option<State> {
+    (release.candidate.as_deref() == Some(candidate)).then(|| State {
+        phase: Phase::InstallQueued,
+        channel: release.channel,
+        candidate_channel: release.channel,
+        source_channel: release.channel,
+        initial_setup: true,
+        installed: [(apt_updates::CORE.to_owned(), release.installed.clone())].into(),
+        candidates: [(apt_updates::CORE.to_owned(), candidate.to_owned())].into(),
+        ..State::default()
+    })
 }
 
 fn initial_update(config: &Path, retry: bool) -> Result<Option<State>, ErrorBox> {
@@ -407,8 +421,8 @@ fn describe(channel: Channel, update: Option<&State>, check: &Check, running: Op
     match check {
         Check::Checking | Check::Idle => json!({ "state": "checking" }),
         Check::Unavailable => json!({ "state": "unavailable" }),
-        Check::Finished(Versions { installed, candidate: None }) => json!({ "state": "current", "installed": installed }),
-        Check::Finished(Versions { installed, candidate: Some(candidate) }) => json!({
+        Check::Finished(Versions { installed, candidate: None, .. }) => json!({ "state": "current", "installed": installed }),
+        Check::Finished(Versions { installed, candidate: Some(candidate), .. }) => json!({
             "state": "available",
             "installed": installed,
             "candidate": candidate,
@@ -467,7 +481,7 @@ mod tests {
 
     #[test]
     fn each_answer_names_one_screen() {
-        let offer = Check::Finished(Versions { installed: "1.0".into(), candidate: Some("1.1".into()) });
+        let offer = Check::Finished(Versions { installed: "1.0".into(), candidate: Some("1.1".into()), channel: apt_updates::Channel::default() });
         let state = |channel, update: Option<&State>, check: &Check| describe(channel, update, check, Some("1.1"));
         assert_eq!(state(Channel::Apt, None, &Check::Idle)["state"], "checking");
         assert_eq!(state(Channel::Apt, None, &Check::Unavailable)["state"], "unavailable");
@@ -491,6 +505,25 @@ mod tests {
         for (phase, name) in [(Phase::Busy, "busy"), (Phase::Changed, "changed"), (Phase::Failed, "failed")] {
             update.phase = phase;
             assert_eq!(state(Channel::Apt, Some(&update), &offer)["state"], name);
+        }
+    }
+
+    #[test]
+    fn first_update_is_queued_on_the_channel_that_offered_it() {
+        for (probe, channel) in [
+            (r#"{"installed":"0.1.0~beta71","candidate":"0.1.0~beta72","channel":"test"}"#, "test"),
+            (r#"{"installed":"0.1.0~beta71","candidate":"0.1.0~beta72","channel":"stable"}"#, "stable"),
+        ] {
+            let release: Versions = serde_json::from_str(probe).unwrap();
+            assert!(initial_state(&release, "0.1.0~beta73").is_none());
+            let queued = serde_json::to_value(initial_state(&release, "0.1.0~beta72").unwrap()).unwrap();
+            assert_eq!(queued["phase"], "install_queued");
+            assert_eq!(queued["initial_setup"], true);
+            assert_eq!(queued["installed"]["pxe-tools"], "0.1.0~beta71");
+            assert_eq!(queued["candidates"]["pxe-tools"], "0.1.0~beta72");
+            for field in ["channel", "candidate_channel", "source_channel"] {
+                assert_eq!(queued[field], channel, "{field}");
+            }
         }
     }
 }

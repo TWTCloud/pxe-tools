@@ -686,7 +686,7 @@ async fn dispatch(
             .filter(|authority| authority.port_u16().unwrap_or(443) == listener.port())
             .map(|authority| authority.host().to_owned());
         if path == console_port::API {
-            let data = match console_api::received_on(site, &parts, peer, trial, body).await {
+            let data = match console_api::received_on(site, &parts, peer, trial, body, console_api::MAX_BODY).await {
                 Ok(data) => data,
                 Err(refusal) => return refusal,
             };
