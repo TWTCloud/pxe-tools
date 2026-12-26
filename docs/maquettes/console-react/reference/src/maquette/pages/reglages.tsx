@@ -1,9 +1,9 @@
-import { Badge, Banner, Button, Checkbox, Collapsible, DropdownMenu, Input, InputArea, LayerDialog, Radio, Select, SensitiveInput, Switch, TableOfContents, cn } from "@cloudflare/kumo";
-import { CaretRightIcon, CheckCircleIcon, DotsThreeIcon, KeyIcon, PlusIcon, ProhibitIcon, WarningIcon } from "@phosphor-icons/react";
+import { Badge, Banner, Button, Checkbox, DropdownMenu, Input, InputArea, LayerDialog, LinkButton, Radio, Select, SensitiveInput, Switch, TableOfContents, cn } from "@cloudflare/kumo";
+import { CheckCircleIcon, DotsThreeIcon, KeyIcon, PlusIcon, ProhibitIcon, WarningIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Carte, Confirmation, Details, Copiable } from "../composants.tsx";
+import { Carte, Confirmation, Copiable, Depliable, Details, MotACopier } from "../composants.tsx";
 import { annoncer, changerParc, lireEtat, modifier, useMaquette } from "../magasin.ts";
-import { aller, remplacer, useRoute } from "../route.ts";
+import { aller, lien, remplacer, useRoute } from "../route.ts";
 import { SECTIONS } from "./sections.ts";
 
 export function Reglages() {
@@ -101,16 +101,6 @@ function Ligne({ titre, texte, children }: { titre: ReactNode; texte?: ReactNode
       </div>
       {children}
     </div>
-  );
-}
-
-function Depliable({ titre, children }: { titre: string; children: ReactNode }) {
-  const [ouvert, setOuvert] = useState(false);
-  return (
-    <Collapsible.Root open={ouvert} onOpenChange={setOuvert}>
-      <Collapsible.Trigger render={<Button variant="ghost" size="sm" className="-ml-2.5"><CaretRightIcon size={12} className={cn("transition-transform duration-200", ouvert && "rotate-90")} />{titre}</Button>} />
-      <Collapsible.Panel><div className="flex flex-col gap-4 pt-3 pb-1">{children}</div></Collapsible.Panel>
-    </Collapsible.Root>
   );
 }
 
@@ -305,7 +295,10 @@ function Acces() {
   const [delai, setDelai] = useState("480");
   const [delaiGarde, setDelaiGarde] = useState("480");
   const [port, setPort] = useState("443");
-  const [portGarde, setPortGarde] = useState("443");
+  const portGarde = "443";
+  const { montrer } = useMaquette();
+  const derriereProxy = montrer.includes("console-proxy");
+  const [occupe, setOccupe] = useState(false);
   const [essai, setEssai] = useState<string | null>(null);
   const [certificat, setCertificat] = useState("Créé par PXE Tools. Le navigateur affiche un avertissement la première fois.");
   const [fenetre, setFenetre] = useState(false);
@@ -332,18 +325,21 @@ function Acces() {
       <Ligne titre="Certificat de sécurité" texte={certificat}>
         <Button size="sm" variant="secondary" onClick={() => { setConditions(false); setCle(""); setFenetre(true); }}>Remplacer…</Button>
       </Ligne>
-      <Ligne titre="Port de la console" texte={essai
-        ? <>Essai du port {essai}. Ouvrez <span className="donnee">https://192.0.2.10:{essai}</span> et confirmez dans les deux minutes. Sinon, le port {portGarde} est conservé.</>
-        : portOk ? "443 est le port habituel. En changer modifie l’adresse de la console." : port === "80" ? "Le port 80 sert déjà au démarrage des appareils." : "Un nombre entre 1 et 65535."}>
-        {essai ? (
+      <Ligne titre="Port de la console" texte={derriereProxy ? "Vous passez par un proxy. Pour changer le port, ouvrez la console directement à l’adresse du serveur."
+        : essai ? <>Le port {essai} est ouvert à l’essai pendant deux minutes. Ouvrez-le et confirmez là-bas ; sinon, la console garde le port {portGarde}.</>
+        : occupe ? <span className="text-kumo-danger">Le port {port} ne peut pas être ouvert : un autre programme l’utilise peut-être. La console reste sur le port {portGarde}.</span>
+        : !portOk ? (port === "80" ? "Le port 80 sert déjà au démarrage des appareils." : "Un nombre entre 1 et 65535.")
+        : port !== portGarde ? `Autorisez d’abord le port ${port} dans votre pare-feu. Rien ne change tant que vous n’avez pas confirmé.`
+        : "443 est le port habituel. En changer modifie l’adresse de la console."}>
+        {derriereProxy ? null : essai ? (
           <span className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="primary" onClick={() => { setPortGarde(essai); setEssai(null); annoncer("Port confirmé", `Nouvelle adresse : https://192.0.2.10:${essai}`); }}>Confirmer le port</Button>
+            <LinkButton size="sm" variant="primary" href={lien("/nouveau-port")}>Ouvrir le port {essai}</LinkButton>
             <Button size="sm" variant="secondary" onClick={() => { setPort(portGarde); setEssai(null); }}>Annuler l’essai</Button>
           </span>
         ) : (
           <span className="flex items-center gap-2">
-            <Input aria-label="Port de la console" size="sm" className="w-20 font-mono" value={port} onChange={(e) => setPort(e.target.value.trim())} inputMode="numeric" {...(portOk ? {} : { "aria-invalid": true })} />
-            <Button size="sm" variant="secondary" disabled={!portOk || port === portGarde} onClick={() => setEssai(port)}>Essayer</Button>
+            <Input aria-label="Port de la console" size="sm" className="w-20 font-mono" value={port} onChange={(e) => { setPort(e.target.value.trim()); setOccupe(false); }} inputMode="numeric" {...(portOk && !occupe ? {} : { "aria-invalid": true })} />
+            <Button size="sm" variant="secondary" disabled={!portOk || port === portGarde} onClick={() => (montrer.includes("port-occupe") ? setOccupe(true) : setEssai(port))}>Essayer</Button>
           </span>
         )}
       </Ligne>
@@ -452,9 +448,9 @@ function Danger() {
       <Ligne titre="Effacer l’inventaire" texte="Oublie tous les appareils et leur historique. Vos comptes, réglages et modèles sont conservés."><Button size="sm" variant="secondary-destructive" onClick={() => ouvrir("inventaire")}>Effacer l’inventaire…</Button></Ligne>
       <Ligne titre="Réinitialiser PXE Tools" texte="Efface tout : appareils, systèmes, modèles, comptes, réglages et clé Secure Boot."><Button size="sm" variant="secondary-destructive" onClick={() => ouvrir("tout")}>Réinitialiser…</Button></Ligne>
       <Confirmation ouvert={fenetre !== null} fermer={() => setFenetre(null)} danger bloque={saisie !== "REINITIALISER"} titre={fenetre === "tout" ? "Réinitialiser PXE Tools ?" : "Effacer l’inventaire ?"} action={fenetre === "tout" ? "Tout réinitialiser" : "Effacer l’inventaire"}
-        texte={fenetre === "tout" ? "Tout sera perdu, y compris votre compte, et le démarrage par le réseau sera coupé. Gardez le code de configuration sous la main : il sert à recréer un compte." : `${total} appareils et leur historique seront oubliés. Ils réapparaîtront un par un s’ils démarrent à nouveau par le réseau.`}
-        surAction={() => { changerParc("vide"); aller("/"); annoncer(fenetre === "tout" ? "PXE Tools réinitialisé" : "Inventaire effacé"); }}>
-        <Input label="Saisissez REINITIALISER pour confirmer" value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
+        texte={fenetre === "tout" ? <>Tout sera perdu, y compris votre compte, et le démarrage par le réseau sera coupé. Pour recommencer, il faudra le code que <span className="donnee">sudo pxe-tools setup</span> affiche sur le serveur.</> : `${total} appareils et leur historique seront oubliés. Ils réapparaîtront un par un s’ils démarrent à nouveau par le réseau.`}
+        surAction={() => { changerParc("vide"); if (fenetre === "tout") aller("/init/reinitialisation"); else { aller("/"); annoncer("Inventaire effacé"); } }}>
+        <Input label={<>Saisissez <MotACopier mot="REINITIALISER" /> pour confirmer</>} value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
       </Confirmation>
     </Section>
   );
