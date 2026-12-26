@@ -167,7 +167,10 @@ impl Wizard {
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), _) => {
                 redirect(StatusCode::FOUND, "/init/admin")
             }
-            (Some(Stage::Closed), _) => redirect(StatusCode::FOUND, "/admin/inventaire"),
+            (Some(Stage::Closed), _) => redirect(
+                StatusCode::FOUND,
+                app.map_or("/admin/inventaire", |_| console::HOME),
+            ),
             (None, _) => unavailable(),
         }
     }
