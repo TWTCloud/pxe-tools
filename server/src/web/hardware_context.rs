@@ -2,7 +2,7 @@
 
 use super::{bytes, ErrorBox, Reply};
 use crate::{
-    disk_identity::normalize_inventory,
+    disk_identity::{normalize_inventory, SOLE_DISK},
     php_string, php_trim,
     pxe::{array_values, is_php_array, normalize_mac},
 };
@@ -51,6 +51,11 @@ fn context(machine_mac: &str, inventory: &Value) -> Value {
             }
             let mut identity = normalized["identity"].clone();
             let identity_status = match identity["status"].as_str() {
+                // Les modèles se lient à un numéro de série : une taille n’en est pas un.
+                _ if identity["kind"] == SOLE_DISK => {
+                    identity = Value::Null;
+                    "missing"
+                }
                 Some("missing") | None => {
                     identity = Value::Null;
                     "missing"

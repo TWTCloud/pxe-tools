@@ -198,7 +198,7 @@ fn help(key: &str, default: &str, example: &str) -> String {
         "supported_locales" => "aucune",
         "mirror_country" => "manual, pour utiliser l’hôte indiqué",
         "proxy" => "aucun proxy",
-        "bootdev" => "default, le disque choisi par l’installateur",
+        "bootdev" => "default, le disque choisi par l’installateur ou tous ceux d’une grappe RAID",
         _ if default.is_empty() => INSTALLER_CHOICE,
         _ => default,
     };

@@ -466,7 +466,10 @@ async fn ajout_refuse() {
     bench
         .database
         .open()
-        .execute_batch("INSERT INTO machines(mac) VALUES('02:00:00:00:00:99');")
+        .execute_batch(
+            "INSERT INTO machines(mac) VALUES('02:00:00:00:00:99');
+             INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),('ansible_inventory_groups','[\"serveurs-web\"]');",
+        )
         .unwrap();
     let mac = "02:00:00:00:00:01";
     for (body, status, code, field) in [
@@ -477,6 +480,8 @@ async fn ajout_refuse() {
         (json!({"mac": mac, "hostname": "srv_01"}), 422, "invalid_hostname", "hostname"),
         (json!({"mac": mac, "hostname": "-srv"}), 422, "invalid_hostname", "hostname"),
         (json!({"mac": mac, "hostname": "a".repeat(64)}), 422, "invalid_hostname", "hostname"),
+        (json!({"mac": mac, "hostname": "all"}), 422, "invalid_hostname", "hostname"),
+        (json!({"mac": mac, "hostname": "serveurs-web"}), 422, "invalid_hostname", "hostname"),
         (json!({"mac": mac, "status": "installed"}), 422, "invalid_request", ""),
         (json!({"mac": 2}), 422, "invalid_request", ""),
         (json!([mac, "srv-01"]), 422, "invalid_request", ""),
@@ -729,10 +734,10 @@ async fn un_echec_ne_prevoit_un_systeme_que_s_il_vient_d_une_installation() {
 
 /// Les anciennes pages n’offrent alors aucun formulaire : l’API reprend leur phrase.
 #[tokio::test]
-async fn sans_numero_de_serie_ni_effacement_ni_test() {
+async fn sans_disque_identifiable_ni_effacement_ni_test() {
     const NO_WIPE: &str =
-        "Aucun disque avec un numéro de série vérifié. Relancez la découverte pour mettre à jour l’inventaire.";
-    const NO_TEST: &str = "Aucun disque avec un numéro de série unique. Relancez l’inventaire.";
+        "Aucun disque identifiable. Sans numéro de série ni WWID, un disque n’est accepté que s’il est le seul de la machine. Relancez la découverte pour mettre à jour l’inventaire.";
+    const NO_TEST: &str = "Aucun disque identifiable. Sans numéro de série ni WWID, un disque n’est accepté que s’il est le seul de la machine. Relancez l’inventaire.";
     let bench = Bench::new();
     scheduled_device(&bench);
     let db = bench.database.open();
@@ -741,7 +746,19 @@ async fn sans_numero_de_serie_ni_effacement_ni_test() {
         "name": "sda", "vendor": "Msft", "model": "Virtual Disk", "size_bytes": 64_000_000_000_i64,
         "identity": {"kind": "wwid", "value": "naa.00112233445566778899aabbccddeeff", "source": "sysfs-wwid"},
     }]);
-    for (disks, kinds) in [(wwid, json!(["wwid"])), (json!([]), json!([]))] {
+    let sole = json!([{"name": "vda", "size_bytes": 64_000_000_000_i64}]);
+    for (disks, shown) in [(wwid, "NAA.00112233445566778899AABBCCDDEEFF"), (sole, "sans identifiant, seul disque de la machine")] {
+        let report = json!({"inventory": {"vendor": "Atelier Démo"}, "disks": disks}).to_string();
+        db.execute("UPDATE machines SET inventory_json=?1", [report]).unwrap();
+        let sheet = device(&bench, ROOT, 4).await;
+        for (action, page) in [("wipe", "wipe-disks"), ("disktest", "disktest")] {
+            assert_eq!(sheet["actions"][action]["allowed"], true, "{shown}");
+            let html = bench.send("GET", &format!("/admin/inventaire/4/{page}"), &bench.cookie(ROOT), "").await;
+            assert!(html.body.contains(shown), "{page}: {}", html.body);
+        }
+    }
+    let bare = json!([{"name": "vda", "size_bytes": 64_000_000_000_i64}, {"name": "vdb", "size_bytes": 64_000_000_000_i64}]);
+    for (disks, kinds) in [(bare, json!(["serial", "serial"])), (json!([]), json!([]))] {
         let report = json!({"inventory": {"vendor": "Atelier Démo"}, "disks": disks}).to_string();
         db.execute("UPDATE machines SET inventory_json=?1", [report]).unwrap();
         let sheet = device(&bench, ROOT, 4).await;

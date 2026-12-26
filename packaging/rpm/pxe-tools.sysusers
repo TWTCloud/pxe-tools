@@ -1,0 +1,2 @@
+# Web service account, named like Debian's so that every host runs the same code.
+u www-data - "PXE Tools web service" - -
