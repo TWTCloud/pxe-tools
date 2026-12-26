@@ -36,20 +36,13 @@ export const test = base.extend<{ surveillance: Surveillance }, { serveur: Serve
   ],
 });
 
-/**
- * Firefox applique une animation SVG comme un style en ligne : la politique de sécurité refuse les valeurs « 0 150 » et
- * « 0 » du trait de l’indicateur de chargement, à chaque image. Seules ces deux empreintes sont écartées ici ;
- * `coquille.e2e.ts` garde le défaut visible.
- */
-export const INDICATEUR_REFUSE = /style-src-attr.*sha256-(PJj\/2qb3cCwpfScih4BEb5hDIqyBnJaNjYfZElN68vU|X\+zrZv\/IbzjZUnhsbWlsecLbwjndTpG0ZynXOif7V\+k)=|Prevented too many CSP reports/;
-
 /** Relève les erreurs de la page et toute demande qui sortirait du serveur. */
 export function surveiller(page: Page, origine: string): () => string[] {
   const erreurs: string[] = [];
   page.on("pageerror", (e) => erreurs.push(`exception : ${e.message}`));
   page.on("console", (m) => {
     // Un serveur occupé répond 503 et la console refait la lecture (`client.ts`) : le navigateur le note quand même.
-    if (m.type() === "error" && !/status of 503/.test(m.text()) && !INDICATEUR_REFUSE.test(m.text())) erreurs.push(`console : ${m.text()} (${m.location().url})`);
+    if (m.type() === "error" && !/status of 503/.test(m.text())) erreurs.push(`console : ${m.text()} (${m.location().url})`);
   });
   page.on("request", (r) => {
     if (!r.url().startsWith(`${origine}/`) && !/^(data|blob|about):/.test(r.url())) erreurs.push(`demande vers l’extérieur : ${r.url()}`);
