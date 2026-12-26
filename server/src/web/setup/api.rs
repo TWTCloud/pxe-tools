@@ -11,7 +11,7 @@ use crate::web::{
     console_api::{authorized, error, method_not_allowed, received},
     jobs::json_reply,
     onboarding::ApiRoute,
-    sessions, Reply, Site,
+    sessions, startup_updates, Reply, Site, UPDATE,
 };
 use hyper::{
     body::Incoming,
@@ -48,14 +48,23 @@ async fn answer(
     body: Incoming,
 ) -> Result<Reply, Reply> {
     let data = received(site, parts, peer, body).await?;
-    if !matches!(route, "access" | "code" | "account") {
+    if !matches!(route, "access" | "code" | "account" | "update") {
         let action = Action::ApiSetup(ApiRoute::find(route, data.as_ref())?);
         return Ok(authorized(site, parts, peer, action).await);
     }
     match (route, data) {
         ("access", None) => {
             still_open(&site.database).await?;
-            Ok(site.setup.access(&parts.headers))
+            startup_updates::prepare();
+            Ok(site.setup.access(&site.database, &parts.headers).await)
+        }
+        ("update", data) => {
+            still_open(&site.database).await?;
+            site.setup.require_code(&parts.headers)?;
+            if let Some(data) = data {
+                site.setup.act_on_update(&site.database, &data).await?;
+            }
+            Ok(success(startup_updates::view(&site.database).await))
         }
         ("code", Some(data)) => site.setup.accept_code(&site.database, &data).await,
         ("account", Some(data)) => {
@@ -68,8 +77,11 @@ async fn answer(
 }
 
 impl Wizard {
-    fn access(&self, headers: &HeaderMap) -> Reply {
+    async fn access(&self, config: &Path, headers: &HeaderMap) -> Reply {
+        let update = startup_updates::view(config).await;
         success(json!({
+            // The restart changed the code: the page says why it is asked again.
+            "updated_to": (update["state"] == "installed").then(|| update["installed"].clone()),
             "container": matches!(self.code_help, SetupCodeHelp::Container),
             "granted": self.authorized(headers),
         }))
@@ -87,7 +99,49 @@ impl Wizard {
             ));
         }
         let token = self.grant(config).await.map_err(translated)?;
-        next_step(setup_cookie(&token, "/init/admin"))
+        let update = startup_updates::view(config).await;
+        let next = match update["state"].as_str() {
+            Some("none" | "current" | "installed") => "/init/admin",
+            _ => UPDATE,
+        };
+        next_step(setup_cookie(&token, next))
+    }
+
+    fn require_code(&self, headers: &HeaderMap) -> Result<(), Reply> {
+        if self.authorized(headers) {
+            return Ok(());
+        }
+        Err(error(
+            StatusCode::FORBIDDEN,
+            "code_required",
+            "Redonnez le code de configuration pour continuer.",
+            None,
+        ))
+    }
+
+    /// With a version: installs it, if it is still the one on offer. Without: looks again.
+    async fn act_on_update(&self, config: &Path, data: &Value) -> Result<(), Reply> {
+        let Some(version) = data["install"].as_str() else {
+            return if startup_updates::check_again(config).await {
+                Ok(())
+            } else {
+                Err(unavailable())
+            };
+        };
+        let queued = self.queue_offer(config, version).await;
+        if queued.status() == StatusCode::SEE_OTHER {
+            return Ok(());
+        }
+        Err(if startup_updates::approved_apt_offer(version).is_none() {
+            error(
+                StatusCode::CONFLICT,
+                "changed",
+                "La version proposée a changé. Rien n’a été installé.",
+                None,
+            )
+        } else {
+            translated(queued)
+        })
     }
 
     async fn accept_account(
@@ -98,14 +152,7 @@ impl Wizard {
         sessions: &sessions::Sessions,
     ) -> Result<Reply, Reply> {
         still_open(config).await?;
-        if !self.authorized(headers) {
-            return Err(error(
-                StatusCode::FORBIDDEN,
-                "code_required",
-                "Redonnez le code de configuration pour continuer.",
-                None,
-            ));
-        }
+        self.require_code(headers)?;
         let username = data["username"].as_str().unwrap_or_default().trim();
         let password = data["password"].as_str().unwrap_or_default();
         if !valid_username(username) {
@@ -286,7 +333,7 @@ mod tests {
             assert_header(&access, "x-content-type-options: nosniff");
             assert_eq!(
                 body(&access),
-                json!({ "container": false, "granted": granted })
+                json!({ "container": false, "granted": granted, "updated_to": null })
             );
         }
         let closed = bench.get("/init/admin", NAVIGATION).await;
@@ -339,6 +386,32 @@ mod tests {
             body(&bench.get("/init/api/access", &cookie).await)["granted"],
             true
         );
+    }
+
+    #[tokio::test]
+    async fn the_update_is_reserved_to_the_browser_that_gave_the_code() {
+        let bench = bench();
+        let closed = bench.get("/init/update", NAVIGATION).await;
+        assert_header(&closed, "location: /init/code");
+        let refused = bench.get("/init/api/update", "").await;
+        assert_eq!(body(&refused)["error"], "code_required");
+        let refused = post(&bench, "update", "", json!({ "install": "1.1" })).await;
+        assert_eq!(body(&refused)["error"], "code_required");
+
+        let cookie = granted(&give(&bench, CODE).await);
+        let page = bench
+            .get("/init/update", &format!("{NAVIGATION}{cookie}"))
+            .await;
+        assert_eq!((page.status, page.body.as_str()), (200, ENTRANCE));
+        assert_eq!(
+            body(&bench.get("/init/api/update", &cookie).await),
+            json!({ "state": "none" })
+        );
+        // Only the version found by the server can be installed.
+        let refused = post(&bench, "update", &cookie, json!({ "install": "9.9" })).await;
+        assert_eq!(refused.status, 409);
+        assert_eq!(body(&refused)["error"], "changed");
+        assert!(!bench.site.database.exists(), "nothing was queued");
     }
 
     #[tokio::test]

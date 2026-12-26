@@ -99,6 +99,9 @@ use tokio::{
 };
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
+
+/// Exists only with the React console: without it, the offer is on `/init/welcome`.
+const UPDATE: &str = "/init/update";
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
 
@@ -628,7 +631,8 @@ async fn dispatch(
             | startup_updates::STATUS
             | startup_updates::RETRY
             | startup_updates::INSTALL
-    ) || path.starts_with(setup::API);
+    ) || path.starts_with(setup::API)
+        || (path == UPDATE && site.console_app.is_some());
     let onboarding_route = onboarding::is_route(path);
     let setup_entry = matches!(path, "/admin/" | "/login");
     if secure
