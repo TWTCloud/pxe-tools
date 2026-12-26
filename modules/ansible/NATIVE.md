@@ -61,6 +61,13 @@ pour le rôle. Il est refusé tant que le dépôt a avancé depuis l’approbati
 compris après un envoi reçu par le webhook : approuvez les fichiers, puis
 relancez.
 
+Le service web ne lit pas le clone des playbooks, privé au compte Ansible. Un
+envoi limité à `host_vars/<machine>` relance cette machine. Un envoi de portée
+globale, ou dont l’inventaire ou le playbook est illisible, relance tous les
+appareils dont le redéploiement automatique est activé. Quand la portée n’a pas
+pu être lue, le journal du service, la tâche et l’historique de chaque appareil
+l’indiquent.
+
 Avec l’approbation activée, installation et redéploiement exigent un inventaire
 désigné par `ANSIBLE_INVENTORY`, placé **hors du dépôt cloné** : Ansible charge
 les `group_vars` et `host_vars` voisins d’un inventaire et exécute un inventaire
