@@ -12,7 +12,11 @@ export default defineConfig(({ mode }) => {
     base: "/app/",
     plugins: [react(), tailwindcss()],
     resolve: {
-      alias: { "@donnees": resolve(import.meta.dirname, demo ? "src/demo/source.tsx" : "src/api/serveur.ts") },
+      alias: [
+        { find: "@donnees", replacement: resolve(import.meta.dirname, demo ? "src/demo/source.tsx" : "src/api/serveur.ts") },
+        // L'indicateur de chargement de Kumo heurte la politique de contenu sous Firefox : voir src/indicateur.tsx.
+        { find: /^\.{1,2}\/(?:chunks\/)?loader-[a-z0-9]+\.js$/, replacement: resolve(import.meta.dirname, "src/indicateur.tsx") },
+      ],
     },
     // La politique de contenu du serveur refuse tout ce qui est écrit dans la page : aucune ressource en `data:`.
     build: {
