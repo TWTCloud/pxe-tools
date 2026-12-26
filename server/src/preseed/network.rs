@@ -4,7 +4,7 @@ use super::{fallback, list};
 use crate::pxe::{array_values, is_php_array, normalize_mac};
 use crate::{decimal, php_string, php_truthy};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashSet, net::Ipv4Addr};
 
 const BOND_SCRIPT: &str = include_str!("../../assets/pxe/target-bond.sh").trim_ascii_end();
@@ -24,6 +24,11 @@ impl Network {
         let plan = &config["network"];
         let interfaces: Vec<_> = array_values(&plan["interfaces"]).collect();
         if interfaces.is_empty() {
+            // Le preseed arrive après netcfg : sans écriture sur le système installé, l’IPv4 fixe
+            // demandée reste un bail DHCP.
+            if let Some(boot) = boot.as_deref().filter(|_| fixed_without_plan(config)) {
+                return Self::new(&boot_card_plan(config, boot), Some(boot));
+            }
             return Some(Self {
                 installer: legacy(config, boot.as_deref())?,
                 target: Vec::new(),
@@ -283,19 +288,54 @@ fn vlan(value: &Value) -> Option<Option<u16>> {
     (1..=4094).contains(&id).then_some(Some(id))
 }
 
+fn fixed_without_plan(config: &Value) -> bool {
+    config["network_mode"] == "static" && php_truthy(&config["static_ip"])
+}
+
+// Les champs à plat d’une IPv4 fixe, exprimés comme le plan de la seule carte de démarrage.
+fn boot_card_plan(config: &Value, boot: &str) -> Value {
+    let dns: Vec<_> = dns_servers(&config["static_dns"])
+        .into_iter()
+        .filter(|server| server.parse::<Ipv4Addr>().is_ok())
+        .collect();
+    json!({"network":{"primary":0, "interfaces":[{
+        "match_by":"mac", "match":{"mac":boot}, "mode":"static",
+        "static":{"ip":config["static_ip"], "cidr":config["static_cidr"],
+            "gateway":config["static_gateway"], "dns":dns}
+    }]}})
+}
+
 fn legacy(config: &Value, boot: Option<&str>) -> Option<String> {
-    let static_settings = (config["network_mode"] == "static" && php_truthy(&config["static_ip"]))
-        .then_some([
-            &config["static_ip"],
-            &config["static_cidr"],
-            &config["static_gateway"],
-            &config["static_dns"],
-        ]);
+    let static_settings = fixed_without_plan(config).then_some([
+        &config["static_ip"],
+        &config["static_cidr"],
+        &config["static_gateway"],
+        &config["static_dns"],
+    ]);
     render_installer(
         boot.unwrap_or("auto"),
         "# Réseau : DHCP (default)",
         static_settings,
     )
+}
+
+// Une liste, son écriture JSON, ou des adresses séparées par des virgules ou des espaces.
+fn dns_servers(dns: &Value) -> Vec<String> {
+    if is_php_array(dns) {
+        return list(dns, &[]);
+    }
+    let raw = php_string(dns);
+    if let Some(value) = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .filter(is_php_array)
+    {
+        list(&value, &[])
+    } else {
+        raw.split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 fn render_installer(
@@ -310,22 +350,7 @@ fn render_installer(
         return Some(block);
     };
     let (address, netmask, gateway) = static_address(address, cidr, gateway)?;
-    let dns = if is_php_array(dns) {
-        list(dns, &[])
-    } else {
-        let raw = php_string(dns);
-        if let Some(value) = serde_json::from_str::<Value>(&raw)
-            .ok()
-            .filter(is_php_array)
-        {
-            list(&value, &[])
-        } else {
-            raw.split(|c: char| c == ',' || c.is_ascii_whitespace())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        }
-    };
+    let dns = dns_servers(dns);
     block.push_str(&format!("\nd-i netcfg/disable_autoconfig boolean true\nd-i netcfg/get_ipaddress string {address}\nd-i netcfg/get_netmask string {netmask}\nd-i netcfg/get_gateway string {}\nd-i netcfg/get_nameservers string {}\nd-i netcfg/confirm_static boolean true",
         gateway.map(|ip| ip.to_string()).unwrap_or_default(), dns.join(" ")));
     Some(block)
@@ -575,5 +600,28 @@ mod tests {
         let script = &payloads(&plan.target[0])[0];
         assert!(script.contains(&format!("m2n \"{BOOT}\"")), "{script}");
         assert_eq!(plan.packages, ["ifenslave"]);
+    }
+
+    #[test]
+    fn a_fixed_address_without_a_card_plan_is_written_on_the_installed_system() {
+        let config = json!({"network_mode":"static", "static_ip":"198.51.100.40", "static_cidr":24,
+            "static_gateway":"198.51.100.1", "static_dns":["198.51.100.53", "2001:db8::53"]});
+
+        let plan = Network::new(&config, Some(BOOT)).unwrap();
+
+        assert!(plan.installer.contains("netcfg/get_ipaddress string 198.51.100.40\n"));
+        assert_eq!(plan.target.len(), 2);
+        let stanza = &payloads(&plan.target[1])[0];
+        assert!(
+            stanza.contains("iface __IFNAME__ inet static\n    address 198.51.100.40\n    netmask 255.255.255.0\n    gateway 198.51.100.1\n"),
+            "{stanza}"
+        );
+        let (done, interfaces, resolv) = run(&payloads(&plan.target[0])[0], "fixed", &[BOOT]);
+        assert!(done);
+        assert!(!interfaces.contains("enp1s0"), "{interfaces}");
+        assert_eq!(resolv.as_deref(), Some("nameserver 198.51.100.53\n"));
+
+        let dhcp = Network::new(&json!({"network_mode":"dhcp"}), Some(BOOT)).unwrap();
+        assert!(dhcp.target.is_empty());
     }
 }

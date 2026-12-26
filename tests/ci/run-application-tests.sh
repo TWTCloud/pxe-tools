@@ -67,6 +67,7 @@ python3 tests/unit/test_grub_sbat_distribution.py
 python3 tests/unit/test_debian_shim_acquisition.py
 python3 tests/unit/test_windows_pxe_evidence.py
 python3 tests/unit/test_windows_netboot.py
+python3 tests/unit/test_rpm_package.py
 echo '::endgroup::'
 
 echo '::group::Signed Debian netboot freshness and integrity'
@@ -83,6 +84,7 @@ python3 tests/unit/test_atomic_publish.py
 python3 tests/unit/test_pxe_menu_rows.py
 python3 tests/unit/test_native_pxe_http_bind.py
 python3 tests/unit/test_network_activation.py
+python3 tests/unit/test_alpine_required.py
 python3 tests/unit/test_native_upgrade_lifecycle.py
 python3 tests/unit/test_native_nginx_ownership.py
 python3 tests/unit/test_native_ownership_provenance.py
@@ -135,5 +137,6 @@ python3 tests/integration/test_ansible_module_candidate.py
 python3 tests/unit/test_checkpoint_resend.py
 python3 tests/unit/test_checkpoint_catalog.py
 python3 tests/integration/test_ansible_target_receipt.py
+python3 tests/integration/test_ansible_redeploy.py
 python3 tests/integration/test_windows_ansible_provision.py
 echo '::endgroup::'

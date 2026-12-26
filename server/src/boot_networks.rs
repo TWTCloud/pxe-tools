@@ -151,11 +151,20 @@ pub(crate) fn detected_static() -> Vec<Network> {
     detect(true)
 }
 
+/// Debian installs `ip` in /usr/bin, Enterprise Linux only in /usr/sbin.
+pub(crate) fn ip_command() -> &'static str {
+    if std::path::Path::new("/usr/bin/ip").exists() {
+        "/usr/bin/ip"
+    } else {
+        "/usr/sbin/ip"
+    }
+}
+
 fn detect(static_only: bool) -> Vec<Network> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
-    let Ok(output) = std::process::Command::new("/usr/bin/ip")
+    let Ok(output) = std::process::Command::new(ip_command())
         .args(["-j", "-4", "addr", "show", "up"])
         .output()
     else {
