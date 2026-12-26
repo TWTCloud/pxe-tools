@@ -90,6 +90,16 @@ pub(crate) fn retained_directory(root: &Path, image: &Path) -> io::Result<Option
 }
 
 pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) -> io::Result<Option<File>> {
+    retained_directory_in(root, image, image, record)
+}
+
+/// `folder` porte la fiche : celui de l’image, ou le même mis de côté pendant son retrait.
+pub(crate) fn retained_directory_in(
+    root: &Path,
+    image: &Path,
+    folder: &Path,
+    record: &str,
+) -> io::Result<Option<File>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Emplacement de l’ISO invalide");
     let relative = image.strip_prefix(root.join("netboot")).map_err(|_| invalid())?;
     let mut components = relative.iter().map(|part| part.to_str().unwrap_or(""));
@@ -99,11 +109,11 @@ pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) ->
     {
         return Ok(None);
     }
-    match fs::symlink_metadata(image.join(record)) {
+    match fs::symlink_metadata(folder.join(record)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => { other?; }
     }
-    let image_directory = storage::directory(image, false)?.ok_or_else(invalid)?;
+    let image_directory = storage::directory(folder, false)?.ok_or_else(invalid)?;
     let marker = storage::marker(&image_directory, record)?;
     let volume = std::str::from_utf8(&marker).map_err(|_| invalid())?;
     let volume = validate(volume.strip_suffix('\n').ok_or_else(invalid)?)?.ok_or_else(invalid)?;

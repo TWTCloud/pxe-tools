@@ -27,6 +27,7 @@ mod hostnames;
 mod images;
 mod jobs;
 mod linux_boot;
+mod media_library;
 mod media_upload;
 mod notifications;
 mod oidc;

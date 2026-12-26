@@ -296,6 +296,7 @@ pub(super) fn title(kind: &str) -> &str {
         media::JOB => "Préparation d’un média",
         crate::iso_storage::CREATE_JOB => "Création d’un dossier ISO",
         media::REDHAT_JOB => "Téléchargement et préparation de RHEL",
+        kind if kind.starts_with("image:delete:") && kind.contains('/') => "Retrait d’un média",
         kind if kind.starts_with("image:delete:") => "Suppression d’une image",
         kind if kind.starts_with("preset:push_github:") => "Publication du modèle dans Git",
         kind if kind.starts_with("preset:delete_github:") => "Suppression du modèle sur GitHub",
