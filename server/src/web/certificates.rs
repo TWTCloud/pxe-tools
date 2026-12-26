@@ -35,6 +35,10 @@ const MAX_BUNDLE: u64 = 2 * MAX_FORM as u64;
 const BUNDLE: &str = "external.json";
 const MANAGED: &str = "acme-certificate.json";
 const PREFERENCE: &str = "acme-settings.json";
+const INVALID_PAIR: &str = "Le certificat et la clé privée ne forment pas une paire PEM valide.";
+
+/// Le statut et la phrase d’un refus, communs aux pages et à l’API.
+pub(super) type Refused = (StatusCode, String);
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -482,31 +486,30 @@ impl Certificates {
                 None,
             );
         };
-        let config = match pref.config(self.public_host.as_deref()) {
-            Ok(config) => config,
-            Err(error) => {
+        match self.apply_acme(&pref) {
+            Ok(()) => redirect(StatusCode::SEE_OTHER, ROUTE),
+            Err((StatusCode::UNPROCESSABLE_ENTITY, message)) => {
                 pref.root_pem = None;
-                return self.render_page(Some(&error.to_string()), Some(&pref));
+                self.render_page(Some(&message), Some(&pref))
             }
-        };
-        let Ok(mut active) = self.active.write() else {
-            return plain(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Configuration ACME indisponible\n",
-            );
-        };
+            Err((status, message)) => refused(status, message),
+        }
+    }
+
+    /// Enregistre le mode ACME choisi et le transmet au renouvellement.
+    pub(super) fn apply_acme(&self, pref: &acme::Preference) -> Result<(), Refused> {
+        let config = pref
+            .config(self.public_host.as_deref())
+            .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+        let mut active = self.active.write().map_err(|_| unavailable("Configuration ACME indisponible"))?;
         if self.acme_from_env || active.external {
-            return plain(
+            return Err((
                 StatusCode::CONFLICT,
-                "Le mode ACME est géré par le service ou un certificat externe est actif.\n",
-            );
+                "Le mode ACME est géré par le service ou un certificat externe est actif.".into(),
+            ));
         }
-        if persist(&self.directory, PREFERENCE, &pref).is_err() {
-            return plain(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Enregistrement du mode ACME impossible\n",
-            );
-        }
+        persist(&self.directory, PREFERENCE, pref)
+            .map_err(|_| unavailable("Enregistrement du mode ACME impossible"))?;
         if config.is_none() && active.renewal.is_some() {
             *active = Active {
                 endpoint: self.default.clone(),
@@ -516,44 +519,48 @@ impl Certificates {
         }
         *self.acme_progress.write().expect("ACME progress lock") = AcmeProgress::Waiting;
         self.acme.send_replace(config.map(Arc::new));
-        redirect(StatusCode::SEE_OTHER, ROUTE)
+        Ok(())
     }
 
     pub(super) fn import(&self, form: &[u8]) -> Reply {
-        if form == b"restore_default=1" {
-            return self.restore_default();
+        let outcome = if form == b"restore_default=1" {
+            self.restore_instance()
+        } else {
+            match Pair::parse(form) {
+                Some(pair) => self.activate(pair),
+                None => return invalid(),
+            }
+        };
+        match outcome {
+            Ok(()) => redirect(StatusCode::SEE_OTHER, ROUTE),
+            Err((status, message)) => refused(status, message),
         }
-        let Some(pair) = Pair::parse(form) else {
-            return invalid();
-        };
-        let Ok(endpoint) = pair.endpoint() else {
-            return invalid();
-        };
+    }
+
+    pub(super) fn import_pair(&self, certificate: String, private_key: String) -> Result<(), Refused> {
+        self.activate(Pair { certificate, private_key })
+    }
+
+    fn activate(&self, pair: Pair) -> Result<(), Refused> {
+        let endpoint = pair
+            .endpoint()
+            .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, INVALID_PAIR.into()))?;
         // Serialize persist-and-activate so concurrent imports cannot leave
         // the running listener and the next startup on different certificates.
-        let Ok(mut current) = self.active.write() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Import TLS indisponible\n");
-        };
-        if persist(&self.directory, BUNDLE, &pair).is_err() {
-            return plain(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Enregistrement du certificat impossible\n",
-            );
-        }
+        let mut current = self.active.write().map_err(|_| unavailable("Import TLS indisponible"))?;
+        persist(&self.directory, BUNDLE, &pair)
+            .map_err(|_| unavailable("Enregistrement du certificat impossible"))?;
         *current = Active {
             endpoint,
             external: true,
             renewal: None,
         };
-        redirect(StatusCode::SEE_OTHER, ROUTE)
+        Ok(())
     }
-    fn restore_default(&self) -> Reply {
-        let Ok(mut active) = self.active.write() else {
-            return plain(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Configuration TLS indisponible\n",
-            );
-        };
+
+    /// Retire le certificat importé ; l’instance reprend le sien et ACME repart s’il est configuré.
+    pub(super) fn restore_instance(&self) -> Result<(), Refused> {
+        let mut active = self.active.write().map_err(|_| unavailable("Configuration TLS indisponible"))?;
         if active.external {
             let result = fs::symlink_metadata(&self.directory).and_then(|metadata| {
                 if metadata.is_dir() && private(&metadata) {
@@ -563,10 +570,7 @@ impl Certificates {
                 }
             });
             if result.is_err() {
-                return plain(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Retrait du certificat impossible\n",
-                );
+                return Err(unavailable("Retrait du certificat impossible"));
             }
             if let Err(error) = File::open(&self.directory).and_then(|folder| folder.sync_all()) {
                 eprintln!("Could not flush TLS import directory: {error}");
@@ -580,7 +584,54 @@ impl Certificates {
             *self.acme_progress.write().expect("ACME progress lock") = AcmeProgress::Waiting;
             self.acme.send_replace(config);
         }
-        redirect(StatusCode::SEE_OTHER, ROUTE)
+        Ok(())
+    }
+
+    /// Le certificat actif et le réglage ACME, sans la clé privée.
+    pub(super) fn view(&self) -> Result<serde_json::Value, ErrorBox> {
+        let active = self.active.read().map_err(|_| "TLS config lock")?;
+        let renewal = active.renewal.as_ref();
+        let config = self.acme.borrow().clone();
+        // Un réglage illisible n’empêche pas d’en enregistrer un autre.
+        let saved: acme::Preference = load(&self.directory, PREFERENCE)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let progress = config.as_ref().map(|config| {
+            match *self.acme_progress.read().expect("ACME progress lock") {
+                AcmeProgress::Issuing => "issuing",
+                AcmeProgress::Failed => "failed",
+                _ if renewal.is_some_and(|renewal| renewal.matches(config)) => "active",
+                _ => "waiting",
+            }
+        });
+        let expires = renewal
+            .and_then(|renewal| x509_parser::time::ASN1Time::from_timestamp(renewal.expires).ok())
+            .map(|date| date.to_datetime().date().to_string());
+        Ok(serde_json::json!({
+            "certificate": {
+                "kind": if active.external {
+                    "imported"
+                } else if renewal.is_some() {
+                    "acme"
+                } else {
+                    "instance"
+                },
+                "names": active.endpoint.dns_names,
+                "host": renewal.map(|renewal| renewal.host.as_str()),
+                "expires": expires,
+            },
+            "acme": {
+                "managed_by_service": self.acme_from_env,
+                "mode": saved.mode,
+                "contact": saved.contact,
+                "host": saved.host.as_deref().or(self.public_host.as_deref()),
+                "directory": saved.private_url,
+                "root_ca": saved.root_pem,
+                "service_authority": acme::Config::private_endpoint().is_ok(),
+                "progress": progress,
+            },
+        }))
     }
 }
 
@@ -729,8 +780,15 @@ fn persist<T: Serialize>(directory: &Path, name: &str, value: &T) -> Result<(), 
 }
 
 fn invalid() -> Reply {
-    plain(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Le certificat et la clé privée ne forment pas une paire PEM valide.\n",
-    )
+    refused(StatusCode::UNPROCESSABLE_ENTITY, INVALID_PAIR.into())
+}
+
+fn unavailable(message: &str) -> Refused {
+    (StatusCode::SERVICE_UNAVAILABLE, message.into())
+}
+
+fn refused(status: StatusCode, message: String) -> Reply {
+    let mut reply = plain(status, "");
+    *reply.body_mut() = super::bytes(format!("{message}\n"));
+    reply
 }

@@ -11,5 +11,6 @@
       "git_conflict": false,
       "actions": { "duplicate": true, "delete": { "allowed": false, "reason": "in_use" } }
     }
-  ]
+  ],
+  "git": false
 }

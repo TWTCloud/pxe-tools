@@ -1936,8 +1936,9 @@ def recovery_masks(root, runner, journal, units, *, owner=0, mounts=(), dry_run=
         info = os.fstat(fd)
         if owner is not None and (info.st_uid != owner or info.st_mode & 0o022):
             raise ValueError('untrusted systemd directory')
-        if APT_UPDATE_UNIT in journal.state['masks'] and APT_UPDATE_UNIT not in units:
-            units = (*units, APT_UPDATE_UNIT)
+        # The barrier also masks the optional units found in the package, which are not in UNITS.
+        units = (*units, *(unit for unit in (APT_UPDATE_UNIT, *MONITOR_UNITS)
+                           if unit in journal.state['masks'] and unit not in units))
         for unit in units:
             if unit not in PRODUCT_UNITS:
                 raise ValueError('unsupported service during recovery')

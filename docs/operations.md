@@ -32,10 +32,16 @@ importer ou émettre un certificat qui le couvre depuis **Certificats TLS**.
 
 ### Canaux APT et promotion
 
-Stable est le canal par défaut. Sur une instance de validation qui dispose du
-réglage, sélectionnez **Test** dans **Paramètres → Mises à jour → Canal de mise à
-jour**, puis enregistrez le canal. La console vérifie les offres dans la suite
-sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
+Stable est le canal par défaut. L’installateur en une ligne accepte `--test`
+pour installer depuis Test, sur un serveur de test seulement :
+
+```sh
+curl -fsSL https://www.pxetools.com/install.sh | bash -s -- --test
+```
+
+Sur une instance de validation installée depuis Stable, sélectionnez **Test**
+dans **Paramètres → Mises à jour → Canal de mise à jour**, puis enregistrez le
+canal. La console vérifie les offres dans la suite sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
 publication d’une version Stable plus récente.
 
 Pour utiliser APT directement, modifiez la source PXE Tools existante sur le
@@ -57,6 +63,12 @@ Ansible, ajoutez `"pxe-tools-ansible=VERSION"` à la même commande. Si vous
 utilisez le terminal pour revenir à Stable, rétablissez la suite `stable` dans
 la source et actualisez les index. Une installation d’une version inférieure
 demande une décision explicite et une commande distincte.
+
+La console lit la suite de la source à chaque vérification et avant chaque
+installation. La dernière décision s’applique : une suite modifiée dans la source
+devient le canal de la console, et un canal enregistré ensuite dans la console
+reste en vigueur même si la source indique l’autre suite. La console ne réécrit
+jamais la source ; `apt upgrade` dans un terminal suit toujours celle-ci.
 
 L’équipe prépare et fusionne une PR de version. Le numéro exact paraît d’abord
 dans Test. Après l’avoir validé, William lance **Promote APT version** sur
@@ -125,6 +137,25 @@ vérifie de nouveau Alpine avant de répondre aux machines.
 Après une mise à jour qui change la version d’Alpine, l’ancienne reste en service
 jusqu’à ce que la nouvelle soit vérifiée. Elle est ensuite conservée : aucune
 version n’est effacée automatiquement, seul le retrait le fait.
+
+## Grappe RAID : disques renommés au démarrage de l’installateur
+
+Le noyau peut nommer les disques autrement que pendant l’inventaire. Avant tout
+partitionnement, l’installateur Debian retrouve chaque membre de la grappe par
+l’identifiant relevé à l’inventaire (numéro de série, ou WWID pour un disque virtuel
+Hyper-V sans numéro), puis remplace les anciens noms dans la liste des disques, la
+recette RAID et la liste des disques qui reçoivent GRUB. Le journal de l’installateur
+garde la correspondance (`pxe-disk-guard`, « remappes: /dev/sda=/dev/sdc »).
+
+L’installation s’arrête sans rien écrire sur les disques si un seul membre :
+
+- est introuvable (`wwid-absent`, `numero-absent-illisible-ou-different`) ;
+- correspond à deux disques (`wwid-en-double`, `numero-serie-ambigu`) ;
+- n’a aucun identifiant (`identite-absente-de-l-inventaire`) ;
+- a changé de nom et montre un WWID que l’inventaire n’avait pas relevé
+  (`wwid-non-releve-a-l-inventaire`) : le WWID fait foi, relancez l’inventaire.
+
+Plusieurs disques en LVM sans grappe sont aussi refusés s’ils changent de nom.
 
 ## Grappe RAID en UEFI : remplacer un disque
 

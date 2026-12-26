@@ -5,7 +5,7 @@ import {
   GearSixIcon, HouseIcon, InfoIcon, KeyboardIcon, KeyIcon, LifebuoyIcon, ListIcon, MagnifyingGlassIcon, MonitorIcon, MoonIcon,
   PowerIcon, SignOutIcon, StackIcon, SunIcon, UserCircleIcon, UserIcon, WarningIcon, WarningOctagonIcon,
 } from "@phosphor-icons/react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { AideDemarrage, AideRaccourcis } from "./aide.tsx";
 import { ErreurApi, useConnexion } from "./api/client.ts";
 import { useLecture } from "./api/lecture.ts";
@@ -448,8 +448,9 @@ export function Coquille({ children }: { children: ReactNode }) {
   const moi = useMoi();
   useTheme();
 
-  // Une nouvelle page commence en haut : on agit sur le défilement du DOM.
-  useEffect(() => {
+  // Une nouvelle page commence en haut : on agit sur le défilement du DOM. Avant les effets de la page, qui peuvent
+  // ensuite la faire défiler jusqu’à la section demandée.
+  useLayoutEffect(() => {
     document.getElementById("contenu")?.scrollTo({ top: 0 });
   }, [chemin]);
 

@@ -290,7 +290,7 @@ function MenuCompte() {
           ))}
         </DropdownMenu.Group>
         <DropdownMenu.Separator />
-        <DropdownMenu.Item icon={SignOutIcon} onClick={() => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info")}>
+        <DropdownMenu.Item icon={SignOutIcon} onClick={() => aller("/connexion")}>
           Se déconnecter
         </DropdownMenu.Item>
       </DropdownMenu.Content>
@@ -387,6 +387,8 @@ function PiedDePage() {
                   {p.libelle}
                 </DropdownMenu.Item>
               ))}
+              <DropdownMenu.Item onClick={() => aller("/init/code")}>Premier démarrage</DropdownMenu.Item>
+              <DropdownMenu.Item onClick={() => aller("/connexion")}>Connexion</DropdownMenu.Item>
             </DropdownMenu.Group>
             <DropdownMenu.Separator />
             <DropdownMenu.CheckboxItem checked={traitementArrete} onCheckedChange={(v) => modifier({ traitementArrete: v })}>

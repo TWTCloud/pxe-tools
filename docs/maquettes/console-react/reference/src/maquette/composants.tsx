@@ -1,6 +1,6 @@
-import { Badge, Button, InlineCopyText, LayerCard, LayerDialog, Loader, Tooltip, cn } from "@cloudflare/kumo";
-import { DesktopTowerIcon, LaptopIcon, HardDrivesIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
+import { Badge, Button, Collapsible, InlineCopyText, LayerCard, LayerDialog, Loader, Tooltip, cn } from "@cloudflare/kumo";
+import { CaretRightIcon, DesktopTowerIcon, LaptopIcon, HardDrivesIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
+import { useState, type ReactNode } from "react";
 import { famille, type Appareil, type Etat, type Famille, type Issue } from "./donnees.ts";
 
 /* -------------------------------------------------------------------- Mise en page */
@@ -90,6 +90,50 @@ export function Copiable({ valeur }: { valeur: string }) {
     <InlineCopyText variant="mono" className="donnee" labels={{ copyAction: `Copier ${valeur}`, copied: "Copié" }}>
       {valeur}
     </InlineCopyText>
+  );
+}
+
+/** Sans HTTPS, le navigateur retire `navigator.clipboard` : la console s’ouvre aussi en HTTP sur un réseau local. */
+async function copier(texte: string) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(texte);
+  const zone = document.createElement("textarea");
+  zone.value = texte;
+  zone.style.position = "fixed";
+  zone.style.opacity = "0";
+  // Dans la fenêtre ouverte, et non dans la page : une fenêtre modale reprend le focus à ce qui est dehors.
+  const actif = document.activeElement as HTMLElement | null;
+  (actif?.parentElement ?? document.body).append(zone);
+  zone.select();
+  document.execCommand("copy");
+  zone.remove();
+  actif?.focus();
+}
+
+/** Le mot à saisir pour confirmer : il se lit dans la phrase, un clic le copie. */
+export function MotACopier({ mot }: { mot: string }) {
+  const [copie, setCopie] = useState(false);
+  return (
+    <span className="whitespace-nowrap">
+      <span
+        role="button" tabIndex={0} title="Copier"
+        onClick={(e) => { e.preventDefault(); void copier(mot).then(() => { setCopie(true); window.setTimeout(() => setCopie(false), 1600); }); }}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } }}
+        className="donnee cursor-pointer rounded-sm font-semibold text-kumo-default underline decoration-dotted decoration-current underline-offset-4 select-text hover:decoration-solid focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
+      >
+        {mot}
+      </span>
+      <span role="status" className="text-kumo-subtle">{copie ? " Copié" : ""}</span>
+    </span>
+  );
+}
+
+export function Depliable({ titre, children }: { titre: string; children: ReactNode }) {
+  const [ouvert, setOuvert] = useState(false);
+  return (
+    <Collapsible.Root open={ouvert} onOpenChange={setOuvert}>
+      <Collapsible.Trigger render={<Button variant="ghost" size="sm" className="-ml-2.5"><CaretRightIcon size={12} className={cn("transition-transform duration-200", ouvert && "rotate-90")} />{titre}</Button>} />
+      <Collapsible.Panel><div className="flex flex-col gap-4 pt-3 pb-1">{children}</div></Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 
