@@ -70,6 +70,13 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `GET`/`DELETE devices/{id}/windows-assignment`, `DELETE …/reservation` | suivi de l'affectation (servie, appliquée, premier démarrage) ; 204 | deployments.write | `windows`, `RemoveReservation` | A3 |
 | `GET bulk/models`, `POST bulk/preflight`, `bulk/install` | modèles admis ; JSON existant, entrée passée en JSON | deployments.write | `devices/bulk.rs` | A3 |
 
+`GET devices/{id}/install-options` porte aussi, sous `debian`, le domaine de l'appareil (`domain`), la dernière
+configuration (`saved`, nulle quand elle ne peut pas être reprise en guidé) et les réglages fins (`settings`, sous
+leurs noms `opt_…`). `POST …/install/debian` accepte les surcharges d'une installation sous les noms des champs de
+l'ancien formulaire (`domain`, `admin_user_*`, `root_login_mode`, `opt_…`), toujours en texte ; un champ vide ou
+absent garde la valeur du modèle, sauf `domain` absent qui garde celui de l'appareil. `"preset": "0"` reprend la
+dernière configuration.
+
 ### Suivi et activité
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |

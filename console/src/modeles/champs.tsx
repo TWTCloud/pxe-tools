@@ -1,6 +1,6 @@
 /** Les champs communs à la création et à la page d’un modèle. */
 import { Banner, Input, InputArea, Select, SensitiveInput } from "@cloudflare/kumo";
-import type { ChoixModeles } from "../api/types.ts";
+import type { ChampReglage, ChoixModeles } from "../api/types.ts";
 import type { Saisie } from "./saisie.ts";
 
 export type Refus = Partial<Record<string, string>>;
@@ -57,4 +57,16 @@ export function ChampsPlaybook({ v, changer, refus, ansible }: Props & { ansible
       <InputArea label="Variables (facultatif)" className="font-mono" rows={5} maxLength={8192} value={v.variables} onChange={(e) => changer({ variables: e.target.value })} spellCheck={false} {...(refus.ansible_extra_vars ? enErreur(refus.ansible_extra_vars) : { description: "Des valeurs transmises au playbook, en JSON. N’y mettez pas de mot de passe : utilisez le coffre Ansible." })} />
     </>
   );
+}
+
+/** Un réglage tel que le serveur le décrit : dans la page d’un modèle et pour une installation. */
+export function ChampLibre({ c, valeur, changer, erreur }: { c: ChampReglage; valeur: string; changer: (v: string) => void; erreur: string | undefined }) {
+  const aide = erreur ? { error: erreur, "aria-invalid": true } : c.help ? { description: c.help } : {};
+  if (c.type === "choice") {
+    const items = Object.fromEntries(c.choices.map((x) => [x.value, x.label]));
+    if (!(valeur in items)) items[valeur] = valeur || "Par défaut";
+    return <Select label={c.label} className="w-full" value={valeur} onValueChange={(x) => changer(String(x))} items={items} {...aide} />;
+  }
+  if (c.type === "lines") return <div className="sm:col-span-2"><InputArea label={c.label} className="font-mono" rows={3} value={valeur} onChange={(e) => changer(e.target.value)} spellCheck={false} {...aide} /></div>;
+  return <Input label={c.label} value={valeur} onChange={(e) => changer(e.target.value)} spellCheck={false} autoCapitalize="none" {...aide} />;
 }

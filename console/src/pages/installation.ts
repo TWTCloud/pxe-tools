@@ -3,7 +3,7 @@
  * seulement d’envoyer une demande qu’il refuserait à coup sûr.
  */
 import { ErreurApi } from "../api/client.ts";
-import type { DemandeInstallation, DisqueAppareil, Famille, ImageDebian, ImageLinux, InstallationDebian, ModeAnsible, ModeleDebian, ModeleWindows, OptionsInstallation } from "../api/types.ts";
+import type { DemandeInstallation, DisqueAppareil, Famille, GroupeReglages, ImageDebian, ImageLinux, InstallationDebian, ModeAnsible, ModeleDebian, ModeleWindows, OptionsInstallation } from "../api/types.ts";
 import { famille } from "../systemes.ts";
 
 export type Etape = "systeme" | "disque" | "reglages" | "verification";
@@ -23,6 +23,9 @@ export function systemesDe({ debian, linux, windows }: OptionsInstallation): Sys
   ];
 }
 
+/** La valeur de modèle qui, pour le moteur, désigne la dernière configuration de l’appareil. */
+export const REPRISE = "0";
+
 export interface ModeleChoix {
   id: string;
   nom: string;
@@ -37,7 +40,12 @@ export function modelesDe(systeme: Systeme, options: OptionsInstallation): Model
   if (systeme.type === "windows") return systeme.modeles.map((m) => ({ id: m.id, nom: m.name, compte: "", remplace: null, root: false }));
   if (systeme.type === "debian") {
     const convient = (m: ModeleDebian, image: ImageDebian) => (!m.series || m.series === image.series) && (!m.version || m.version === image.version);
-    return options.debian.models
+    // La dernière configuration passe devant : la reprendre est le geste courant d’une réinstallation.
+    const { saved } = options.debian;
+    const reprise: ModeleDebian[] = saved
+      ? [{ id: REPRISE, name: `Dernière configuration de cet appareil · ${saved.model}`, series: saved.series, version: "", account: saved.account, hostname_pattern: "", root_login: saved.root_login }]
+      : [];
+    return [...reprise, ...options.debian.models]
       .filter((m) => convient(m, systeme.image) || !options.debian.images.some((image) => convient(m, image)))
       .map((m) => ({ id: m.id, nom: m.name, compte: m.account, remplace: convient(m, systeme.image) ? null : m.version || m.series, root: m.root_login }));
   }
@@ -95,12 +103,27 @@ export interface Reglages {
   ansible: ModeAnsible;
   playbook: string;
   variables: string;
+  /* Propres à une installation Debian : laissés vides, ils gardent ceux du modèle. */
+  domaine: string;
+  identifiant: string;
+  nomComplet: string;
+  groupes: string;
+  secret: string;
+  secret2: string;
+  cles: string;
+  racine: "" | "disabled" | "enabled";
+  /** Réglages fins, sous leur nom de champ `opt_…`. */
+  fins: Record<string, string>;
 }
 
-export const reglagesInitiaux = (nom: string, dns: string[]): Reglages => ({
+export const reglagesInitiaux = (nom: string, dns: string[], domaine = ""): Reglages => ({
   nom, modeleId: "", compte: "admin", courriel: "", motDePasse: "", motDePasse2: "", root: "", root2: "", windows: "unattended", langue: "", cle: "",
   reseau: "", ip: "", prefixe: "24", passerelle: "", dns: dns.join(" "), autreImage: false, ansible: "", playbook: "", variables: "",
+  domaine, identifiant: "", nomComplet: "", groupes: "", secret: "", secret2: "", cles: "", racine: "", fins: {},
 });
+
+/** Le choix fait pour cette installation passe devant le modèle. */
+export const ouvreRoot = (modele: ModeleChoix | undefined, { racine }: Reglages) => (racine ? racine === "enabled" : Boolean(modele?.root));
 
 /** Le modèle retenu : celui qui est choisi, sinon le premier quand le système en demande un. */
 export function modeleRetenu(systeme: Systeme, modeles: ModeleChoix[], id: string): ModeleChoix | undefined {
@@ -177,7 +200,13 @@ export function erreursDe(choix: Choix): Erreurs {
   }
   refuser("autreImage", Boolean(modele?.remplace) && !r.autreImage && "Cochez pour continuer.");
   if (debian) {
-    if (modele?.root) {
+    refuser("domaine", r.domaine !== "" && !r.domaine.split(".").every((partie) => NOM.test(partie)) && "Un nom de domaine, par exemple atelier.example.");
+    refuser("identifiant", r.identifiant !== "" && (r.identifiant === "root" || !COMPTE_LINUX.test(r.identifiant)) && "Minuscules sans accent et chiffres, 32 au plus. « root » est réservé.");
+    if (r.secret || r.secret2) {
+      refuser("secret", (r.secret.length < 12 || r.secret.length > 128) && "De 12 à 128 caractères.");
+      refuser("secret2", r.secret2 !== r.secret && "Les deux mots de passe sont différents.");
+    }
+    if (ouvreRoot(modele, r)) {
       refuser("root", (r.root.length < 12 || r.root.length > 128) && "De 12 à 128 caractères.");
       refuser("root2", r.root2 !== r.root && "Les deux mots de passe sont différents.");
     }
@@ -207,6 +236,41 @@ function reseau({ reseau: mode, ip, prefixe, passerelle, dns }: Reglages) {
   return { network_mode: mode };
 }
 
+const remplies = (champs: Record<string, string>) => Object.fromEntries(Object.entries(champs).filter(([, valeur]) => valeur.trim() !== ""));
+
+/** Comme la page, le domaine part toujours ; les autres champs vides gardent la valeur du modèle. */
+const surcharges = (r: Reglages) => ({
+  domain: r.domaine,
+  ...remplies({ admin_user_login: r.identifiant, admin_user_fullname: r.nomComplet, admin_user_groups: r.groupes, admin_user_pubkeys: r.cles, root_login_mode: r.racine, ...r.fins }),
+  ...(r.secret || r.secret2 ? { admin_user_password: r.secret, admin_user_password_confirm: r.secret2 } : {}),
+});
+
+const lignesDe = (texte: string) => texte.split("\n").filter((ligne) => ligne.trim()).length;
+
+/** Ce qui différera du modèle, pour la vérification. Un mot de passe n’est jamais répété. */
+export function surchargesDites(r: Reglages, groupes: GroupeReglages[]): { libelle: string; valeur: string }[] {
+  const cles = lignesDe(r.cles);
+  const fins = groupes.flatMap((g) => g.fields).map((champ) => {
+    const saisi = (r.fins[champ.key] ?? "").trim();
+    const dit = !saisi ? ""
+      // L’adresse d’un mandataire peut porter des identifiants.
+      : champ.key === "opt_proxy" ? "Défini"
+      : champ.type === "choice" ? (champ.choices.find((c) => c.value === saisi)?.label ?? saisi)
+      : champ.type === "lines" ? `${lignesDe(saisi)} URL`
+      : saisi;
+    return { libelle: champ.label, valeur: dit };
+  });
+  return [
+    { libelle: "Domaine DNS", valeur: r.domaine },
+    { libelle: "Nom complet", valeur: r.nomComplet.trim() },
+    { libelle: "Groupes", valeur: r.groupes.trim() },
+    { libelle: "Mot de passe", valeur: r.secret ? "Nouveau, pour cette installation" : "" },
+    { libelle: "Clés SSH", valeur: cles ? `${cles} à la place de celles du modèle` : "" },
+    { libelle: "Connexion root", valeur: r.racine === "disabled" ? "Désactivée" : r.racine ? "Autorisée" : "" },
+    ...fins,
+  ].filter((ligne) => ligne.valeur !== "");
+}
+
 export function demandeDe(choix: Choix, disque: string, { enTest, redemarrer }: { enTest: boolean; redemarrer: boolean }): DemandeInstallation {
   const { systeme, modele, reglages: r } = choix;
   if (systeme.type === "debian")
@@ -217,7 +281,8 @@ export function demandeDe(choix: Choix, disque: string, { enTest, redemarrer }: 
         ...(modele?.remplace ? { replace_image: true } : {}),
         ...(enTest ? { after_diagnostic: true } : {}),
         ...(redemarrer ? { start_now: true } : {}),
-        ...(modele?.root ? { root_password: r.root, root_password_confirm: r.root2 } : {}),
+        ...(ouvreRoot(modele, r) ? { root_password: r.root, root_password_confirm: r.root2 } : {}),
+        ...surcharges(r),
         ...reseau(r),
         ...ansible(r),
       },

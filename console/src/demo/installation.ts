@@ -6,13 +6,35 @@ export const MODELES = [
   { id: "stockage", name: "Serveur de fichiers", series: "trixie", version: "", account: "admin", hostname_pattern: "", root_login: false },
 ];
 
+/** Quelques réglages fins : le serveur en sert beaucoup plus. */
+const REGLAGES_FINS: OptionsInstallation["debian"]["settings"] = [
+  {
+    id: "timezone",
+    title: "Fuseau et horloge",
+    fields: [
+      { key: "opt_timezone", label: "Fuseau horaire", type: "text", value: "", help: "Exemple : Europe/Paris", choices: [] },
+      { key: "opt_ntp", label: "Synchroniser l’heure", type: "choice", value: "", help: "", choices: [{ value: "", label: "Utiliser le modèle" }, { value: "true", label: "Oui" }, { value: "false", label: "Non" }] },
+    ],
+  },
+  { id: "packages", title: "Paquets", fields: [{ key: "opt_pkgsel_include", label: "Paquets à ajouter", type: "text", value: "", help: "Exemple : vim curl", choices: [] }] },
+];
+
 const disques = (a: FicheAppareil): string[] =>
   (a.inventory?.disks ?? []).flatMap((d) => (d.identity.status === "valid" && d.identity.value ? [`${d.path}:${d.identity.value}`] : []));
 
 export function optionsDemo(a: FicheAppareil): OptionsInstallation {
   const uefi = a.inventory?.firmware.boot_mode === "UEFI";
   return {
-    debian: { images: [{ id: "debian-13", version: "13.8", series: "trixie" }], models: MODELES },
+    debian: {
+      images: [{ id: "debian-13", version: "13.8", series: "trixie" }],
+      models: MODELES,
+      // Un appareil déjà installé se réinstalle comme la dernière fois.
+      saved: a.display_state === "installe"
+        ? { model: "Serveur standard", series: "trixie", account: "admin", root_login: false, image: "debian-13", disk: disques(a)[0] ?? null }
+        : null,
+      domain: null,
+      settings: REGLAGES_FINS,
+    },
     linux: uefi ? { images: [{ id: "ubuntu-24.04", family: "ubuntu", version: "24.04" }, { id: "proxmox-9", family: "proxmox", version: "9.0" }], models: [] } : null,
     windows: uefi
       ? {
