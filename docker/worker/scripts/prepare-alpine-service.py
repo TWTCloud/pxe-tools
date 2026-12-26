@@ -17,6 +17,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from atomic_publish import publish as publish_small
+import alpine_service as alpine
 import importlib.util
 
 
@@ -103,10 +104,13 @@ def overlay():
 
 
 def prepared(destination):
-    return all(p.is_file() and not p.is_symlink() and p.stat().st_size > 0 for p in (
-        destination / '.alpine-ready', destination / 'linux', destination / 'initrd.gz',
-        destination / 'modloop', destination / 'service.apkovl.tar.gz',
-    ))
+    if not alpine.complete(destination) or alpine.recorded(destination) is None:
+        return False
+    if alpine.altered(destination) is None:
+        return True
+    # A failed download must not leave the altered image marked as ready.
+    (destination / alpine.MARKER).unlink()
+    return False
 
 
 def prepare(http, arch, source):
@@ -132,11 +136,15 @@ def prepare(http, arch, source):
         verify(archive, signature, source['sha256'])
         unpack(archive, stage)
         sign_kernel(stage)
+        # Digests come from the verified private files, not from the served copies.
+        (stage / 'service.apkovl.tar.gz').write_bytes(overlay())
+        marker = alpine.marker(stage, version)
         # The publication marker is written only after all files are complete.
         for name, _ in MEMBERS.values():
             verified.publish(stage / name, destination / name)
-        publish_small(destination / 'service.apkovl.tar.gz', overlay(), mode=0o644)
-        publish_small(destination / '.alpine-ready', (version + '\n').encode(), mode=0o644)
+        publish_small(destination / 'service.apkovl.tar.gz', (stage / 'service.apkovl.tar.gz').read_bytes(),
+                      mode=0o644)
+        publish_small(destination / alpine.MARKER, marker, mode=0o644)
         print(f'Image Alpine vérifiée et prête ({arch}).', flush=True)
 
 
