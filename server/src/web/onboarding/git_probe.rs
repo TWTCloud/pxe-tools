@@ -12,7 +12,7 @@ use crate::{
 use hyper::StatusCode;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const KEY: &str = "rust_wizard_git_probe";
@@ -200,6 +200,16 @@ pub(super) fn resolve(
     Ok(true)
 }
 
+pub(super) fn describe(db: &Connection, probe: &Probe) -> Result<Value, ErrorBox> {
+    let whole_allowed = whole_repository_allowed(db)?;
+    Ok(json!({
+        "id": probe.id, "state": probe.state, "branches": probe.branches,
+        "default_branch": probe.default_branch, "inspected_branch": probe.inspected_branch,
+        "profile_state": probe.profile_state, "profiles": probe.profiles,
+        "whole_allowed": whole_allowed, "message": probe.status(whole_allowed),
+    }))
+}
+
 pub(super) fn request(
     db: &Connection,
     fields: &HashMap<String, String>,
@@ -237,18 +247,7 @@ pub(super) fn request(
         }
     };
     match probe {
-        Some(probe) => {
-            let whole_allowed = whole_repository_allowed(db)?;
-            json_reply(
-                StatusCode::OK,
-                json!({
-                    "id": probe.id, "state": probe.state, "branches": probe.branches,
-                    "default_branch": probe.default_branch, "inspected_branch": probe.inspected_branch,
-                    "profile_state": probe.profile_state, "profiles": probe.profiles,
-                    "whole_allowed": whole_allowed, "message": probe.status(whole_allowed),
-                }),
-            )
-        }
+        Some(probe) => json_reply(StatusCode::OK, describe(db, &probe)?),
         None => json_reply(
             StatusCode::CONFLICT,
             json!({
