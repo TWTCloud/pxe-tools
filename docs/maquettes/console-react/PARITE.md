@@ -48,6 +48,9 @@ renvoie proprement aux pages du serveur (401, déconnexion).
 - [ ] Réservation DHCP : voir et retirer (`devices.rs`, deployments.write)
 - [ ] Démarrage local à trois états ; correction vers chacun des états utiles (`device_settings.rs`,
       devices.write) — partiel
+- [ ] Sur la fiche, accès de la configuration prévue (compte, root, clés publiques) et systèmes repérés à
+      l'inventaire sous le démarrage local (`devices/inventory.rs`, `device_settings.rs`, devices.read) — codé,
+      à rejouer
 - [ ] Ansible sur un appareil : synchroniser, redéployer, réessayer, automatique (`device_ansible.rs`,
       ansible.run)
 

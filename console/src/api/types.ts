@@ -401,6 +401,10 @@ export interface FicheAppareil extends AppareilListe {
   preset: { id: string; name: string; description: string | null } | null;
   /** Nul tant qu’aucun relevé n’a été reçu. */
   inventory: Inventaire | null;
+  /** Accès de la dernière installation demandée : ils ne prouvent pas que le système en place les accepte. */
+  access: { account: string; root_login: boolean; ssh_keys: string[] } | null;
+  /** Systèmes que le dernier inventaire a aperçus sur les disques. */
+  boot_hint: string | null;
   /** Nulle sans demande récente. */
   pending_request: DemandeEnAttente | null;
   actions: ActionsAppareil;

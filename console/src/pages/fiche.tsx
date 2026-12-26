@@ -339,10 +339,33 @@ function VueEnsemble({ a, moi }: { a: FicheAppareil; moi: Moi | undefined }) {
               ]}
             />
           </Carte>
+          {a.access && <CarteAcces {...a.access} />}
           <Note a={a} modifiable={peut(moi, "devices.write")} />
         </div>
       </div>
     </>
+  );
+}
+
+function CarteAcces({ account, root_login, ssh_keys }: NonNullable<FicheAppareil["access"]>) {
+  return (
+    <Carte titre="Accès de la configuration prévue" corps="p-0">
+      <div className="p-4">
+        <Details lignes={[
+          { libelle: "Compte administrateur", valeur: <Copiable valeur={account} /> },
+          { libelle: "Connexion root", valeur: root_login ? "Autorisée" : "Désactivée" },
+        ]} />
+        <p className="mt-3 mb-0 text-sm text-pretty text-kumo-subtle">
+          Ces accès viennent de la dernière installation demandée. Ils ne prouvent pas que le système en place les accepte.
+          {ssh_keys.length === 0 && " Aucune clé SSH : connexion par mot de passe."}
+        </p>
+      </div>
+      {ssh_keys.length > 0 && (
+        <Repli titre={`Clés SSH publiques (${ssh_keys.length})`}>
+          <pre className="m-0 px-4 pb-4 font-mono text-xs break-all whitespace-pre-wrap text-kumo-default">{ssh_keys.join("\n")}</pre>
+        </Repli>
+      )}
+    </Carte>
   );
 }
 
@@ -778,6 +801,7 @@ function Reglages({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; ag
           onCheckedChange={(v) => regler({ local_boot_source: v ? "manual" : "none" }, v ? "L’appareil démarre sur son disque quand rien n’est prévu." : "L’appareil restera dans le menu de PXE Tools.")} />}>
           <p className="m-0 text-base text-pretty text-kumo-default">Une fois un système installé, quand l’appareil passe par le réseau et qu’aucune opération n’est prévue, PXE Tools le laisse démarrer normalement.</p>
           <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{DEMARRAGE_LOCAL[a.local_boot_source]}{a.display_state !== "installe" && " Sans effet pour l’instant\u00a0: aucun système n’est noté installé sur cet appareil."}</p>
+          {a.boot_hint && <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{a.boot_hint}</p>}
         </Carte>
       )}
       <Carte titre="Adresse réservée">

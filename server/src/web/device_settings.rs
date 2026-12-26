@@ -59,7 +59,7 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft)
 }
 
 // Ce que l’inventaire a aperçu sur les disques : une aide à la décision, jamais une activation.
-fn boot_hint(inventory: &str) -> Option<String> {
+pub(super) fn boot_hint(inventory: &str) -> Option<String> {
     let inventory: Value = serde_json::from_str(inventory).ok()?;
     let probe = &inventory["boot_probe"];
     let found: Vec<_> = array_values(&probe["candidates"])

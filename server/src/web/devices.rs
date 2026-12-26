@@ -11,6 +11,7 @@ pub(super) mod diagnostics;
 pub(super) mod command_status;
 pub(super) mod disk_history;
 mod inventory;
+pub(super) use inventory::planned_access;
 mod manual;
 mod model;
 mod network;
