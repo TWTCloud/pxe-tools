@@ -84,6 +84,19 @@ export const DEPARTS: Record<string, { nom: string; recette: Recette }> = {
   },
 };
 
+/** Les exemples, posés sur des disques connus et sur leur mode de démarrage. */
+export function exemples(chemins: string[], bios: boolean): { nom: string; recette: Recette }[] {
+  return Object.values(DEPARTS).flatMap(({ nom, recette }) => {
+    if (recette.disques.length > chemins.length) return [];
+    const disques = recette.disques.map((d, i) => ({
+      ...d,
+      chemin: chemins[i]!,
+      partitions: d.partitions.map((p) => (bios && p.format === "efi" ? volume({ id: p.id, format: "biosgrub", taille: 1 }) : p)),
+    }));
+    return [{ nom, recette: { ...recette, disques } }];
+  });
+}
+
 const CHEMIN = /^\/dev\/((sd|hd|vd|xvd)[a-z]+|mmcblk\d+|nvme\d+n\d+)$/;
 const NOM = /^[a-z0-9_][a-z0-9_-]{0,126}$/i;
 const double = (l: string[]) => l.find((x, i) => l.indexOf(x) !== i);
@@ -128,6 +141,56 @@ export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l
   for (const p of parts) if (p.format === "raid-member" && !enRaid.includes(p.id)) refus.push(`« ${p.id} » n’appartient à aucun groupe RAID.`);
   if (double(enRaid)) refus.push(`« ${double(enRaid)} » sert deux fois dans les groupes RAID.`);
   return [...new Set(refus)];
+}
+
+/* ----------------------------------------------------------------- Capacités */
+
+export interface Bilan { texte: string; depasse: boolean }
+
+/** Membres porteurs de données d’une grappe, par niveau. */
+const PORTEURS: Record<number, (membres: number) => number> = { 0: (n) => n, 1: () => 1, 5: (n) => n - 1, 6: (n) => n - 2, 10: (n) => Math.floor(n / 2) };
+const somme = (l: number[]) => l.reduce((total, x) => total + x, 0);
+const mo = (x: number) => taille({ taille: x, reste: false });
+
+/**
+ * La place prise et laissée, disque par disque, grappe par grappe, volume réuni par volume réuni. `capacites` est en Mo.
+ * Une estimation pendant la saisie : le moteur reste seul juge. Nul tant qu’une capacité manque.
+ */
+export function bilans(r: Recette, capacites: Record<string, number>): { disques: (Bilan | null)[]; grappes: (Bilan | null)[]; groupes: (Bilan | null)[] } {
+  const tailles = new Map<string, number | undefined>();
+  const connues = (ids: string[]) => {
+    const valeurs = ids.map((id) => tailles.get(id));
+    return ids.length > 0 && valeurs.every((v) => v !== undefined) ? (valeurs as number[]) : null;
+  };
+  const disques = r.disques.map((d) => {
+    const capacite = capacites[d.chemin];
+    // La table de partitions et l’alignement prennent un peu de place.
+    const marge = d.partitions.some((p) => p.format === "efi" || p.format === "biosgrub") ? 2 : 1;
+    const libre = capacite === undefined ? undefined : capacite - marge - somme(d.partitions.map((p) => (p.reste ? 0 : p.taille)));
+    for (const p of d.partitions) tailles.set(p.id, !p.reste ? p.taille : libre === undefined ? undefined : Math.max(0, libre));
+    if (capacite === undefined || libre === undefined) return null;
+    if (libre < 0) return { texte: `Partitions trop grandes de ${mo(-libre)} pour ce disque de ${mo(capacite)}.`, depasse: true };
+    return { texte: `Disque de ${mo(capacite)} : ${mo(libre)} ${d.partitions.some((p) => p.reste) ? "pour l’espace restant" : "non attribués"}.`, depasse: false };
+  });
+  const grappes = r.grappes.map((g) => {
+    const minimum = MINIMUM[g.niveau] ?? 2;
+    const membres = g.membres.length >= minimum ? connues(g.membres) : null;
+    const utile = membres ? Math.min(...membres) * (PORTEURS[g.niveau] ?? (() => 1))(membres.length) : undefined;
+    tailles.set(g.nom, utile);
+    if (g.membres.length < minimum) return { texte: `${g.membres.length} part(s) : ce niveau en demande au moins ${minimum}.`, depasse: true };
+    return utile === undefined ? null : { texte: `Capacité utile estimée : ${mo(utile)}.`, depasse: false };
+  });
+  const groupes = r.groupes.map((g) => {
+    const supports = connues(g.supports);
+    if (!supports) return null;
+    const capacite = somme(supports);
+    // Un volume « espace restant » ne réserve que son minimum.
+    const libre = capacite - somme(g.volumes.map((v) => v.taille));
+    return libre < 0
+      ? { texte: `Volumes trop grands de ${mo(-libre)} pour ce groupe de ${mo(capacite)}.`, depasse: true }
+      : { texte: `${mo(libre)} libres sur ${mo(capacite)}.`, depasse: false };
+  });
+  return { disques, grappes, groupes };
 }
 
 /** Recettes que le moteur enregistre, puis refuse au moment de préparer l'installation. */

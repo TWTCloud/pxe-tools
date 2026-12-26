@@ -1209,6 +1209,8 @@ export interface ReglagesDebian {
     devices: { id: string; name: string }[];
     disks: { path: string; model: string; serial: string; size_bytes: number }[];
     interfaces: { name: string; mac: string }[];
+    /** `BIOS` ou `UEFI` ; nul sans appareil de référence. */
+    boot_mode: string | null;
   } | null;
 }
 

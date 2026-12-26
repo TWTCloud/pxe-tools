@@ -5,9 +5,10 @@ import { useState, type ReactNode } from "react";
 import type { FicheAppareil, ModeleDepart, VerificationPartition } from "../api/types.ts";
 import { LogoFamille, nomAppareil } from "../composants.tsx";
 import { EditeurDisques } from "../modeles/disques.tsx";
+import { lireRecette } from "../modeles/recette.ts";
 import { taille, typeDisque } from "../releve.ts";
 import type { ModeleChoix, Reglages, Systeme } from "./installation.ts";
-import { changerRecette, effacementsProposes, exemples, partirDe, refusPartitionnement, type DisquesDeLAppareil, type Effacements, type Partitionnement } from "./partitionnement.ts";
+import { changerRecette, choisirDisque, effacementsProposes, exemples, partirDe, refusPartitionnement, type DisquesDeLAppareil, type Effacements, type Partitionnement } from "./partitionnement.ts";
 import { CarteChoix, Resume, Retour } from "./pieces-assistant.tsx";
 
 const EFFACEMENTS = { "": "Aucun effacement préalable", partial: "Effacement partiel : début et fin du disque", full: "Effacement complet, plusieurs heures" };
@@ -24,6 +25,9 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
   const refus = refusPartitionnement(plan.recette, disques.chemins, demarrage);
   const connus = releves.filter((d) => disques.chemins.includes(d.path))
     .map((d) => ({ path: d.path, model: d.model ?? "", serial: d.serial ?? "", size_bytes: d.size_bytes ?? 0 }));
+  // Les chemins que le modèle prévoit : chacun se pose sur un disque de cet appareil.
+  const prevus = depart?.modele.partition_plan ? (lireRecette(depart.modele.partition_plan, "", "")?.disques.map((d) => d.chemin) ?? []) : [];
+  const proposes = releves.filter((d) => disques.chemins.includes(d.path)).map((d): [string, string] => [d.path, `${taille(d.size_bytes)}, ${typeDisque(d)} (${d.path})`]);
   const effacer = (valeur: string, mode: string) => {
     const { [valeur]: _ancien, ...reste } = plan.effacements;
     const effacements: Effacements = mode === "partial" || mode === "full" ? { ...reste, [valeur]: mode } : reste;
@@ -43,6 +47,18 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
           description={depart ? "Il apporte son compte, son réseau et ses réglages. Ses disques se changent ici." : "Sans modèle : réglages Debian par défaut et réseau automatique (DHCP)."} />
         {depart?.remplace && (
           <Checkbox checked={autreImage} onCheckedChange={(v) => accepterImage(Boolean(v))} label={`Installer ${systeme.nom} à la place de ${depart.remplace}, cette fois`} />
+        )}
+        {prevus.length > 0 && (
+          <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
+            <legend className="mb-3 p-0 text-base font-medium text-kumo-default">Disques de la recette</legend>
+            <p className="m-0 text-sm text-pretty text-kumo-subtle">Chaque disque du modèle se pose sur un disque de cet appareil. Son effacement prévu le suit.</p>
+            {plan.recette.disques.map((d, n) => (
+              <Select key={n} label={`Disque ${n + 1} de la recette`} className="w-full" value={disques.chemins.includes(d.chemin) ? d.chemin : ""}
+                onValueChange={(v) => v && changer(choisirDisque(plan, n, String(v), disques.effacables, depart?.modele.wipes ?? null, prevus[n]))}
+                items={{ "": "Choisir…", ...Object.fromEntries(proposes) }}
+                {...(prevus[n] ? { description: `Le modèle prévoit ${prevus[n]}.` } : {})} />
+            ))}
+          </fieldset>
         )}
         <EditeurDisques recette={plan.recette} changer={(recette) => recette && changer(changerRecette(plan, recette))} reference={null} choisirReference={() => {}}
           pourInstaller={{ disques: connus, departs: exemples(disques.chemins, demarrage === "BIOS"), refus }} />
