@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::valid_disk;
-use crate::disk_identity::{serial, valid_wwid};
+use crate::disk_identity::{encoded, serial};
 use crate::{php_string, php_truthy};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -23,6 +22,8 @@ pub(super) struct Layout {
     strict: bool,
     pub(super) firmware: &'static str,
     pub(super) directives: String,
+    /// Valeur de GRUB quand l'utilisateur ne désigne aucun disque.
+    pub(super) default_bootdev: String,
     reserved: Vec<(String, u8)>,
 }
 
@@ -40,6 +41,7 @@ impl Layout {
                     strict: false,
                     firmware: "",
                     directives: ATOMIC.to_owned(),
+                    default_bootdev: "default".to_owned(),
                     reserved: Vec::new(),
                 })
             }
@@ -271,6 +273,13 @@ d-i partman-basicfilesystems/no_swap boolean false"
             strict: multi || !arrays.is_empty(),
             firmware,
             directives,
+            // Chaque disque d'une grappe reçoit GRUB, pour démarrer quel que soit le membre lu
+            // par le firmware. La garde stricte refuse tout renommage entre Discovery et D-I.
+            default_bootdev: if raid_layout {
+                disk
+            } else {
+                "default".to_owned()
+            },
             reserved,
         })
     }
@@ -572,20 +581,14 @@ fn filesystem_directives<'a>(
 }
 
 fn identity(proof: &Value) -> Result<String, &'static str> {
-    let value = serial(&proof["value"]).ok_or("identité du disque système absente ou invalide.")?;
+    serial(&proof["value"]).ok_or("identité du disque système absente ou invalide.")?;
     if proof["status"]
         .as_str()
         .is_some_and(|status| status != "valid")
     {
         return Err("identité du disque système non vérifiée.");
     }
-    match proof["kind"].as_str() {
-        Some("serial") => Ok(STANDARD.encode(value)),
-        Some("wwid") if proof["source"] == "sysfs-wwid" && valid_wwid(&value) => {
-            Ok(format!("wwid={}", STANDARD.encode(value)))
-        }
-        _ => Err("type d'identité du disque système non pris en charge."),
-    }
+    encoded(proof).ok_or("type d'identité du disque système non pris en charge.")
 }
 
 fn empty_collection(value: &Value) -> bool {

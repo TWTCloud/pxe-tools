@@ -8,6 +8,8 @@ pxe_tools_detect_base() {
         ubuntu:24.04:noble) printf '%s\n' ubuntu:noble; return ;;
         ubuntu:26.04:resolute) printf '%s\n' ubuntu:resolute; return ;;
         ubuntu:*|debian:*) return ;;
+        almalinux:10:*|almalinux:10.*:*|rocky:10:*|rocky:10.*:*) printf '%s\n' rpm:el10; return ;;
+        fedora:44:*|fedora:45:*) printf 'rpm:fedora%s\n' "$VERSION_ID"; return ;;
     esac
     case " ${ID_LIKE:-} " in
         *' ubuntu '*)

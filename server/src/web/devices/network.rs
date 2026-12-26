@@ -40,6 +40,8 @@ fn cards(device: &Device) -> Vec<Card<'_>> {
         .filter(|(mac, nic)| {
             mac != "00:00:00:00:00:00"
                 && nic["type"] != "wifi"
+                // Un inventaire déjà relevé peut contenir des interfaces virtuelles : sans pilote.
+                && nic["driver"] != ""
                 && found.iter().filter(|(other, _)| other == mac).count() == 1
         })
         .map(|(mac, nic)| Card { boot: *mac == boot, mac: mac.clone(), nic: *nic })
@@ -405,7 +407,8 @@ mod tests {
         "interfaces":[{"name":"enp2s0","mac":"02:00:00:00:00:08","type":"ethernet"},
           {"name":"enp1s0","mac":"02:00:00:00:00:07","type":"ethernet","speed_mbps":1000},
           {"name":"enp3s0","mac":"02:00:00:00:00:09","type":"ethernet"},
-          {"name":"wlan0","mac":"02:00:00:00:00:0a","type":"wifi"}]}' WHERE id=7;"#;
+          {"name":"wlan0","mac":"02:00:00:00:00:0a","type":"wifi"},
+          {"name":"dummy0","mac":"02:00:00:00:00:0b","type":"ethernet","driver":""}]}' WHERE id=7;"#;
     const BOOT: &str = "net_020000000007";
     const SECOND: &str = "net_020000000008";
 
@@ -669,6 +672,7 @@ mod tests {
             assert!(page.contains("enp1s0 · 02:00:00:00:00:07 · 1000 Mbit/s · démarrage PXE"));
             assert!(page.find("enp1s0 · ") < page.find("enp2s0 · "));
             assert!(!page.contains("wlan0"));
+            assert!(!page.contains("dummy0"));
             // La carte de démarrage est la principale proposée, et se règle comme les autres.
             assert!(page.contains(r#"name="network_primary""#));
             assert!(page.contains(r#"<option value="020000000007" selected>"#));

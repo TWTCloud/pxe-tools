@@ -10,6 +10,7 @@ use crate::{
     pxe::normalize_mac,
     web::{
         access::{Account, Permission},
+        activity,
         device_operations::Operation,
         device_settings::{Presence, PRESENCE},
         devices::{
@@ -125,7 +126,7 @@ fn states_of(group: &str) -> impl Iterator<Item = &'static str> + '_ {
         .map(|(state, _)| *state)
 }
 
-fn iso(date: &str) -> String {
+pub(super) fn iso(date: &str) -> String {
     format!("strftime('%Y-%m-%dT%H:%M:%SZ',{date})")
 }
 
@@ -179,12 +180,14 @@ fn summary_columns() -> String {
         iso("ended_at"),
         iso("COALESCE(a.ended_at,a.created_at)"),
     );
+    let closed = activity::closed_sql("a.id", "a.machine_id");
     format!(
         "d.*,{until} AS until,{created} AS created,
          (SELECT {boot} FROM boot_sessions WHERE machine_id=d.id) AS last_boot,
          (SELECT {ended} FROM installations WHERE machine_id=d.id AND install_status='success'
           ORDER BY id DESC LIMIT 1) AS installed,
-         a.id AS action,a.type AS action_type,a.status AS action_status,{at} AS action_at"
+         a.id AS action,a.type AS action_type,a.status AS action_status,{at} AS action_at,
+         {closed} AS action_closed"
     )
 }
 
@@ -316,7 +319,7 @@ fn summary(row: &Row<'_>, account: &Account) -> rusqlite::Result<Value> {
                 "running" => "running",
                 "success" => "success",
                 "failed" => "failed",
-                _ if config[install::CLOSED] == action => "closed",
+                _ if row.get::<_, bool>("action_closed")? => "closed",
                 _ => "cancelled",
             },
             "at": row.get::<_, Option<String>>("action_at")?,
@@ -349,7 +352,7 @@ fn summary(row: &Row<'_>, account: &Account) -> rusqlite::Result<Value> {
     }))
 }
 
-fn operation_kind(action_type: &str) -> &'static str {
+pub(super) fn operation_kind(action_type: &str) -> &'static str {
     match action_type {
         "install" | "install_only" | "reinstall" => "install",
         "wipe" | "wipe_only" => "wipe",
@@ -520,7 +523,7 @@ fn actions(
     let untested = diagnostics::active(db, id)?
         .is_none()
         .then_some(diagnostics::NO_TEST);
-    let no_disk = device.serial_disks().next().is_none();
+    let no_disk = device.disks().next().is_none();
     let unreserved = (!reserved).then_some("Aucune adresse n’est réservée pour cet appareil.");
     Ok(json!({
         "install": action(Deploy, blockers.first().map(|blocker| blocker.reason)),
