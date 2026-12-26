@@ -5,7 +5,7 @@ use super::{
     Refusal, Reply,
 };
 use crate::pxe::{array_values, log_event, set_machine_status};
-use crate::web::ui::ConsoleSection;
+use crate::web::ui::{copy_word, ConsoleSection};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::json;
@@ -112,7 +112,8 @@ pub(super) fn form(
     if destructive {
         write!(
             html,
-            r#"<div class="field disktest-erase"><label for="disktest-confirm">Les tests en écriture effacent les disques choisis. Saisissez DETRUIRE pour les confirmer.</label><input id="disktest-confirm" name="confirm" autocomplete="off" spellcheck="false"{}>"#,
+            r#"<div class="field disktest-erase"><label for="disktest-confirm">Les tests en écriture effacent les disques choisis. Saisissez {} pour les confirmer.</label><input id="disktest-confirm" name="confirm" autocomplete="off" spellcheck="false"{}>"#,
+            copy_word("DETRUIRE"),
             draft.attributes("confirm", "")
         )?;
         draft.problem(&mut html, "confirm");
