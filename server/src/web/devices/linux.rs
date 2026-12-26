@@ -59,7 +59,7 @@ fn selector(entry: &Entry) -> String {
     }
 }
 
-pub(super) fn identity(entry: &Entry) -> (&str, &str) {
+pub(in crate::web) fn identity(entry: &Entry) -> (&str, &str) {
     let system = match &entry.source {
         Source::Ubuntu(_) => "ubuntu",
         Source::Proxmox(_) => "proxmox",

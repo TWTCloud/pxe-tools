@@ -27,7 +27,123 @@ fn bench() -> Bench {
         [crate::alpine::JOB, crate::media::JOB],
     )
     .unwrap();
+    proxmox(&bench);
     bench
+}
+
+const PROXMOX: &str = "/admin/api/media/proxmox/9.2-1/amd64";
+
+fn proxmox(bench: &Bench) -> std::path::PathBuf {
+    let folder = bench.fixture.0.join("netboot/proxmox/9.2-1/amd64");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["linux", "initrd.gz", "source.iso", ".managed-answer"] {
+        std::fs::write(folder.join(name), b"x").unwrap();
+    }
+    folder
+}
+
+fn queued(bench: &Bench) -> i64 {
+    bench
+        .database
+        .open()
+        .query_row("SELECT COUNT(*) FROM init_jobs WHERE job_type GLOB 'image:delete:*/*'", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn un_media_importe_se_retire_une_seule_fois() {
+    let bench = bench();
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    assert_eq!(list["media"][0]["title"], "Proxmox VE 9.2-1");
+    assert_eq!(list["media"][0]["size_bytes"], 4);
+    assert_eq!(list["media"][0]["delete"]["allowed"], true);
+    let read_only = get(&bench, ATELIER, "/admin/api/systems").await;
+    assert!(read_only["media"][0]["delete"].is_null());
+    let refused = send(&bench, ATELIER, "DELETE", PROXMOX, "{}").await;
+    assert_error(&refused, 403, "forbidden");
+
+    let first = send(&bench, ROOT, "DELETE", PROXMOX, "{}").await;
+    assert_eq!(first.status, 202, "{}", first.body);
+    let second = send(&bench, ROOT, "DELETE", PROXMOX, "{}").await;
+    assert_eq!(second.body, first.body);
+    assert_eq!(queued(&bench), 1);
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    assert_eq!(list["media"][0]["state"], "deleting");
+    // Il ne se propose déjà plus à l’installation.
+    let db = bench.database.open();
+    let offered = crate::web::linux_boot::available(
+        &db, &bench.fixture.0, &crate::web::linux_boot::RhelRepositories::default(), "amd64", "127.0.0.1",
+    )
+    .unwrap();
+    assert!(offered.is_empty());
+}
+
+#[tokio::test]
+async fn une_adresse_de_media_ne_mene_nulle_part_ailleurs() {
+    let bench = bench();
+    for path in [
+        "/admin/api/media/proxmox/../amd64",
+        "/admin/api/media/proxmox/%2e%2e/amd64",
+        "/admin/api/media/proxmox/9.2-1/..",
+        "/admin/api/media/proxmox/9.2-9/amd64",
+        "/admin/api/media/winpe/..",
+        "/admin/api/media/rhel9/../../netboot",
+    ] {
+        let reply = send(&bench, ROOT, "DELETE", path, "{}").await;
+        assert!(matches!(reply.status, 400 | 404), "{path} : {} {}", reply.status, reply.body);
+    }
+    let reply = send(&bench, ROOT, "PUT", PROXMOX, "{}").await;
+    assert_error(&reply, 405, "method_not_allowed");
+    assert_eq!(queued(&bench), 0);
+}
+
+#[tokio::test]
+async fn un_media_utilise_ou_etranger_reste() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            r#"INSERT INTO presets(id,name,distro,variant,version_full,admin_user_login) VALUES(8,'Hyperviseur','proxmox','netboot','9.2-1','');
+               INSERT INTO machines(id,mac,hostname,status,install_config_json) VALUES(9,'02:00:00:00:00:09','srv-demo','installing',
+                 '{"linux_deployment":{"source":{"Proxmox":"9.2-1"},"arch":"amd64"}}');"#,
+        )
+        .unwrap();
+    let used = send(&bench, ROOT, "DELETE", PROXMOX, "{}").await;
+    assert_error(&used, 409, "media_in_use");
+    assert!(used.body.contains("srv-demo"), "{}", used.body);
+    let usages = get(&bench, ROOT, &format!("{PROXMOX}/usages")).await;
+    assert_eq!(usages["models"][0]["name"], "Hyperviseur");
+    assert_eq!(usages["devices"][0]["label"], "srv-demo");
+
+    // Un modèle seul ne retient pas son média.
+    bench.database.open().execute_batch("UPDATE machines SET status='installed' WHERE id=9;").unwrap();
+    std::fs::remove_file(proxmox(&bench).join(".managed-answer")).unwrap();
+    let foreign = send(&bench, ROOT, "DELETE", PROXMOX, "{}").await;
+    assert_error(&foreign, 409, "media_not_managed");
+    proxmox(&bench);
+    assert!(get(&bench, ROOT, "/admin/api/presets/8").await["media"].is_null());
+    let removed = send(&bench, ROOT, "DELETE", PROXMOX, "{}").await;
+    assert_eq!(removed.status, 202, "{}", removed.body);
+    // Le modèle reste, à compléter.
+    let model = get(&bench, ROOT, "/admin/api/presets/8").await;
+    assert_eq!(model["media"], serde_json::json!({"ready": false, "missing": []}));
+}
+
+#[tokio::test]
+async fn un_dvd_retire_redevient_disponible_au_catalogue() {
+    let bench = bench();
+    let dvd = &crate::media::RHEL_DVDS[0];
+    let db = bench.database.open();
+    db.execute("INSERT INTO init_jobs(id,job_type,status) VALUES(20,?1,'success')", [crate::media::REDHAT_JOB]).unwrap();
+    db.execute("INSERT INTO settings(key,value) VALUES('rhel_dvd_job_20',?1)", [dvd.sha256]).unwrap();
+    let states = async || get(&bench, ROOT, "/admin/api/media/offers").await["redhat"][0]["state"].clone();
+    assert_eq!(states().await, "failed");
+    let job = format!("image:delete:rhel9/{}", dvd.sha256);
+    db.execute("INSERT INTO init_jobs(id,job_type,status) VALUES(21,?1,'running')", [&job]).unwrap();
+    assert_eq!(states().await, "deleting");
+    db.execute("UPDATE init_jobs SET status='success' WHERE id=21", []).unwrap();
+    assert_eq!(states().await, "available");
 }
 
 async fn send(bench: &Bench, user: &str, method: &str, path: &str, body: &str) -> RoutingReply {
