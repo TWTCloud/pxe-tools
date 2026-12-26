@@ -17,16 +17,36 @@ function copyWordFallback(word, host) {
   return copied;
 }
 
-let copyWordPress = {x: 0, y: 0};
-document.addEventListener('pointerdown', event => { copyWordPress = {x: event.clientX, y: event.clientY}; }, true);
+// La sélection d’un texte dans un bouton diffère d’un navigateur à l’autre : la poser nous-mêmes.
+function selectWord(button) {
+  getSelection().selectAllChildren(button.querySelector('.copy-word-text'));
+}
 
-document.addEventListener('click', async event => {
+let copyWordPress = {x: 0, y: 0};
+let copyWordWait;
+document.addEventListener('pointerdown', event => {
+  clearTimeout(copyWordWait);
+  copyWordPress = {x: event.clientX, y: event.clientY};
+}, true);
+
+document.addEventListener('dblclick', event => {
+  const button = event.target.closest?.('[data-copy-word]');
+  if (button) selectWord(button);
+});
+
+document.addEventListener('click', event => {
   const button = event.target.closest?.('[data-copy-word]');
   if (!button) return;
-  // Un glissé à la souris et un double-clic sélectionnent le mot : ne pas déplacer le focus.
+  // Au clavier, la copie part tout de suite.
+  if (!event.detail) { copyWord(button); return; }
+  // Un glissé à la souris et un double-clic sélectionnent le mot sans le copier : attendre
+  // de savoir qu’aucun second appui ne suit.
   const dragged = Math.hypot(event.clientX - copyWordPress.x, event.clientY - copyWordPress.y) > 4;
-  if (event.detail > 1 || (event.detail && dragged)) return;
+  if (event.detail > 1 || dragged) return;
+  copyWordWait = setTimeout(() => copyWord(button), 400);
+});
 
+async function copyWord(button) {
   const word = button.dataset.copyWord;
   const status = button.parentElement.querySelector('[role="status"]');
   let copied = false;
@@ -39,10 +59,10 @@ document.addEventListener('click', async event => {
   if (!copied) {
     status.textContent = '';
     button.focus({preventScroll: true});
-    getSelection().selectAllChildren(button);
+    selectWord(button);
     return;
   }
   status.textContent = 'Copié';
   status.copyWordTimer = setTimeout(() => { status.textContent = ''; }, 2000);
   (button.closest('label')?.control ?? button).focus({preventScroll: true});
-});
+}

@@ -250,10 +250,11 @@ button.copy-word-button {
   color: var(--ink);
   font: 500 .875em/1.7 ui-monospace, SFMono-Regular, Consolas, monospace;
   cursor: pointer;
-  /* Chrome ne démarre pas toujours une sélection dans un bouton : un glissé prend le mot entier. */
-  -webkit-user-select: all;
-  user-select: all;
+  -webkit-user-select: none;
+  user-select: none;
 }
+/* Le mot seul : sélectionner le bouton ajoute un blanc sous Firefox et WebKit, et ne prend rien au glissé sous Firefox. */
+.copy-word-text { -webkit-user-select: all; user-select: all; }
 button.copy-word-button:hover { background: var(--selection); color: var(--ink); }
 .copy-word-button > .nav-icon { width: .875rem; height: .875rem; color: var(--muted); }
 .copy-word-status:not(:empty) {

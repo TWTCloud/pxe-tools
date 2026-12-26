@@ -352,7 +352,7 @@ pub(super) fn icon(path: &str) -> String {
 // un clic le copie et rend la main au champ (ui/copy-word.js).
 pub(super) fn copy_word(word: &'static str) -> String {
     format!(
-        r#"<span class="copy-word"><button type="button" class="copy-word-button" title="Copier" data-copy-word="{word}">{word}{}</button><span class="copy-word-status" role="status"></span></span>"#,
+        r#"<span class="copy-word"><button type="button" class="copy-word-button" title="Copier" data-copy-word="{word}"><span class="copy-word-text">{word}</span>{}</button><span class="copy-word-status" role="status"></span></span>"#,
         icon(COPY)
     )
 }

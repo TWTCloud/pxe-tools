@@ -33,10 +33,13 @@ def exercise(page, field, word, refused):
     form = page.locator("form").filter(has=field)
     button = form.locator("[data-copy-word]")
     status = form.locator(".copy-word-status")
-    button.scroll_into_view_if_needed()
-    box = button.bounding_box()
-    y = box["y"] + box["height"] / 2
     results = []
+
+    def point(offset):
+        # Pasting into the field may have scrolled the page.
+        button.scroll_into_view_if_needed()
+        box = button.bounding_box()
+        return box["x"] + offset, box["y"] + box["height"] / 2
 
     def reset():
         page.evaluate("getSelection().removeAllRanges()")
@@ -59,13 +62,13 @@ def exercise(page, field, word, refused):
 
     for name, clicks in (("double-clic", 2), ("triple-clic", 3)):
         reset()
-        page.mouse.click(box["x"] + 25, y, click_count=clicks, delay=20)
+        page.mouse.click(*point(25), click_count=clicks, delay=20)
         results.append((name, selected(), word))
 
     reset()
-    page.mouse.move(box["x"] + 10, y)
+    page.mouse.move(*point(10))
     page.mouse.down()
-    page.mouse.move(box["x"] + 45, y, steps=6)
+    page.mouse.move(*point(45), steps=6)
     page.mouse.up()
     observed = selected()
     # Browsers extend a drag to the whole word or not. Either way it stays inside the word.
@@ -74,7 +77,7 @@ def exercise(page, field, word, refused):
     for name, gesture in (
         ("Entrée", lambda: button.press("Enter")),
         ("Espace", lambda: button.press("Space")),
-        ("clic", lambda: page.mouse.click(box["x"] + 25, y)),
+        ("clic", lambda: page.mouse.click(*point(25))),
     ):
         reset()
         gesture()
