@@ -75,6 +75,12 @@ ouvre donc la console à `http://console-pxe.test`, un nom réservé aux essais,
 et vérifie d’abord que `window.isSecureContext` vaut `false`. Le relais est nécessaire parce que le serveur renvoie
 toujours HTTP vers HTTPS. La copie est jugée en collant dans un champ, comme le ferait une personne.
 
+## Avant la première session
+
+`testNeuf` (`outils/essai.ts`) donne à chaque essai son propre serveur, jamais configuré, sans session : les écrans du
+premier démarrage changent l’état du serveur et ne peuvent pas se le partager. `ouvrirEntree` ouvre leur adresse, qui est
+celle du serveur et non une ancre de `/app/`.
+
 ## Ce que cette suite ne couvre pas
 
 - La suppression réussie d’un appareil : le serveur exige un dossier TFTP appartenant à root. L’essai vérifie son vrai
