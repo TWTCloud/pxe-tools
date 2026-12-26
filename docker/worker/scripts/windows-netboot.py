@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """Prepare one shared x64 WinPE and installation image per approved ISO."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import tempfile
 from urllib.parse import parse_qsl, urlsplit
 from xml.etree import ElementTree
 
@@ -24,6 +26,21 @@ IPXE_FILES = {
 }
 IPXE_DIRECTORY = "windows-x64"
 WINDOWS_HOSTS = Path("/run/pxe-tools-windows-hosts")
+# Microsoft's own network boot, without any third-party loader. Every file comes from boot.wim.
+MICROSOFT_LOADER = f"{IPXE_DIRECTORY}/bootmgfw.efi"
+MICROSOFT_SOURCES = {
+    "bootmgfw.efi": ("windows/boot/efi/bootmgfw.efi", b"MZ"),
+    "BCD": ("windows/boot/dvd/efi/bcd", b"regf"),
+    "boot.sdi": ("windows/boot/dvd/efi/boot.sdi", b"$SDI"),
+}
+BCD_PATHS = ("\\sources\\boot.wim", "\\boot\\boot.sdi")
+# The boot manager and the BCD spell the directory differently, and TFTP keeps the case.
+MICROSOFT_TREE = {
+    MICROSOFT_LOADER: "bootmgfw.efi",
+    "Boot/BCD": "BCD", "boot/BCD": "BCD",
+    "Boot/boot.sdi": "boot.sdi", "boot/boot.sdi": "boot.sdi",
+    "sources/boot.wim": "boot.wim",
+}
 BOOT_WIM_MAX = 2 * 1024**3
 WIM_INFO_MAX = 1024 * 1024
 
@@ -239,3 +256,102 @@ def prepare(iso, listing, install, stage, destination, download, fingerprint, er
     prepare_loader()
     prepared.rename(destination)
     return "Média Windows x64 prêt · WinPE partagé et éditions détectées."
+
+
+def integer(data, start, length):
+    return int.from_bytes(data[start:start + length], "little")
+
+
+def boot_image(image, error):
+    """Return the boot index and the number of images of a WIM."""
+    with image.open("rb") as stream:
+        header = stream.read(208)
+    images, index = integer(header, 44, 4), integer(header, 120, 4)
+    if len(header) != 208 or header[:8] != b"MSWIM\0\0\0" or not 1 <= index <= images:
+        raise error("L’image WinPE ne désigne aucune image de démarrage.")
+    return index, images
+
+
+def metadata_entry(metadata, path):
+    """Find a file in uncompressed WIM metadata, from the root directory entry."""
+    entry = integer(metadata, 0, 4) + 7 & ~7
+    for part in path.split("/"):
+        position = integer(metadata, entry + 16, 8)
+        while True:
+            length = integer(metadata, position, 8)
+            if not length:
+                raise ValueError(path)
+            name = metadata[position + 102:position + 102 + integer(metadata, position + 100, 2)]
+            if name.decode("utf-16-le") == part:
+                entry = position
+                break
+            streams = integer(metadata, position + 96, 2)
+            position += length
+            for _ in range(streams):
+                position += integer(metadata, position, 8)
+    return entry
+
+
+def windows_attributes(image, paths, error):
+    """Replace the Unix mode that 7z stores in the attributes of the files it adds."""
+    with image.open("r+b") as stream:
+        header = stream.read(208)
+        # 7z writes the metadata of a changed image and the lookup table uncompressed.
+        if header[55] & 0x04 or header[103] & 0x04:
+            raise error("L’image WinPE modifiée est illisible.")
+        location = integer(header, 104, 8)
+        stream.seek(location)
+        metadata = bytearray(stream.read(integer(header, 96, 7)))
+        for path in paths:
+            entry = metadata_entry(metadata, path)
+            metadata[entry + 8:entry + 12] = (0x20).to_bytes(4, "little")
+            # Windows expects the creation and access times too.
+            metadata[entry + 40:entry + 56] = metadata[entry + 56:entry + 64] * 2
+        stream.seek(location)
+        stream.write(metadata)
+        table = integer(header, 56, 8)
+        stream.seek(table)
+        lookup = stream.read(integer(header, 48, 7))
+        record = next(at for at in range(0, len(lookup), 50) if integer(lookup, at + 8, 8) == location)
+        stream.seek(table + record + 30)
+        stream.write(hashlib.sha1(metadata).digest())
+
+
+def microsoft_boot(source, files, stage, error):
+    """Build in `stage` what bootmgfw.efi reads over TFTP; `files` go to System32."""
+    index, images = boot_image(source, error)
+    if shutil.disk_usage(stage).free < 2 * source.stat().st_size + 64 * 1024**2:
+        raise error("Espace insuffisant pour préparer WinPE.")
+    listing = subprocess.check_output(["7z", "l", "-slt", "-ba", source], encoding="utf-8")
+    paths = {line[7:].casefold(): line[7:] for line in listing.splitlines() if line.startswith("Path = ")}
+    prefix = f"{index}/" if images > 1 else ""
+
+    for name, (member, signature) in MICROSOFT_SOURCES.items():
+        entry = paths.get(prefix + member)
+        if entry is None:
+            raise error(f"WinPE ne contient pas {name}.")
+        with (stage / name).open("xb") as output:
+            subprocess.run(["7z", "x", "-so", "-spd", source, entry], stdout=output, check=True)
+        with (stage / name).open("rb") as stream:
+            if stream.read(len(signature)) != signature:
+                raise error(f"Le fichier {name} de WinPE est invalide.")
+    store = (stage / "BCD").read_bytes().lower()
+    if any(path.encode("utf-16-le") not in store for path in BCD_PATHS):
+        raise error("Le BCD de WinPE ne désigne pas les fichiers de démarrage attendus.")
+
+    system = paths.get(f"{prefix}windows/system32")
+    if system is None:
+        raise error("WinPE ne contient pas System32.")
+    image = stage / "boot.wim"
+    shutil.copyfile(source, image)
+    added = [paths.get(f"{system}/{name}".casefold(), f"{system}/{name}") for name in files]
+    with tempfile.TemporaryDirectory(dir=stage) as tree:
+        for path, content in zip(added, files.values()):
+            target = Path(tree) / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        subprocess.run(["7z", "a", "-twim", "-spd", "-bd", "-y", image, *added],
+                       cwd=tree, stdout=subprocess.DEVNULL, check=True)
+    if boot_image(image, error) != (index, images):
+        raise error("L’image WinPE modifiée ne démarre plus la même image.")
+    windows_attributes(image, [path[len(prefix):] for path in added], error)
