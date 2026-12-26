@@ -12,9 +12,12 @@ miroir. L’installateur récupère le reste depuis ce miroir. Relancez le
 téléchargement des images RPM préparées par les anciennes versions de PXE Tools.
 
 Pour programmer un Autoinstall ou un Kickstart depuis la console, inventoriez
-d’abord le client en UEFI. Le formulaire d’installation Linux demande un disque
-identifié par son numéro de série, puis l’installateur vérifie ce disque et la
-carte réseau avant le partitionnement.
+d’abord le client en UEFI. Le formulaire d’installation Linux propose les disques
+identifiés par leur numéro de série ou, pour un disque virtuel Hyper-V, par son
+WWID. Un disque sans l’un ni l’autre n’est proposé que s’il est le seul de la
+machine. L’installateur vérifie le disque et la carte réseau avant le
+partitionnement ; sans numéro de série ni WWID, il refuse s’il voit un autre
+disque, une autre taille ou un identifiant.
 
 ## Proxmox VE
 
@@ -38,7 +41,11 @@ pour charger l’ISO en RAM.
 Le menu **Installateurs Linux** propose une installation interactive.
 Pour une installation automatisée, inventoriez le client en UEFI, puis
 ouvrez **Installation automatique Linux** sur sa fiche. Choisissez
-Proxmox VE et le disque à effacer par son chemin et son numéro de série.
+Proxmox VE et le disque à effacer, identifié par son numéro de série ou son
+WWID. L’installateur de Proxmox VE ne sait ni compter les disques ni comparer
+leur taille : un disque sans identifiant n’est pas proposé, même s’il est seul.
+La réponse désigne le disque par son seul identifiant, jamais par son chemin ;
+s’il est introuvable, l’installation s’arrête.
 Saisissez un nom complet (par exemple `pve01.exemple.fr`), un e-mail et le mot
 de passe de `root`. Ce parcours utilise la configuration réseau reçue via
 DHCP, le format ext4 et les paramètres régionaux France.

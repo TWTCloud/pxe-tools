@@ -359,9 +359,16 @@ fn disk_filters(plan: &Plan) -> String {
             })
             .collect()
     };
-    // udev range le numéro sous l’une de ces propriétés selon le bus (virtio : ID_SERIAL).
-    let filters = ["ID_SERIAL_SHORT", "ID_SCSI_SERIAL", "ID_SERIAL"]
-        .map(|key| (key, glob(&plan.serial)));
+    let filters = match plan.serial.strip_prefix("NAA.") {
+        Some(hex) if plan.identity == "wwid" => vec![
+            ("ID_SERIAL_SHORT", glob(hex)),
+            ("ID_WWN_WITH_EXTENSION", glob(&format!("0x{hex}"))),
+        ],
+        // udev range le numéro sous l’une de ces propriétés selon le bus (virtio : ID_SERIAL).
+        _ => ["ID_SERIAL_SHORT", "ID_SCSI_SERIAL", "ID_SERIAL"]
+            .map(|key| (key, glob(&plan.serial)))
+            .to_vec(),
+    };
     filters
         .iter()
         .map(|(key, value)| format!("filter.{key} = {value:?}"))
@@ -403,13 +410,14 @@ mod tests {
 
     #[test]
     fn every_disk_filter_names_the_disk_by_itself() {
-        let plan = Plan {
+        let plan = |identity: &str, serial: &str| Plan {
             source: Source::Proxmox("9.3-1".into()),
             arch: "amd64".into(),
             boot_mac: "02:00:00:00:00:07".into(),
             client: Ipv4Addr::new(192, 0, 2, 10),
             disk: "/dev/sda".into(),
-            serial: "DEMO-01".into(),
+            serial: serial.into(),
+            identity: identity.into(),
             hostname: "pve01.example.test".into(),
             login: "root".into(),
             password_hash: "empreinte".into(),
@@ -417,13 +425,20 @@ mod tests {
         };
         let serial = "[Dd][Ee][Mm][Oo]-01";
         assert_eq!(
-            disk_filters(&plan),
+            disk_filters(&plan("", "DEMO-01")),
             format!(
                 "filter.ID_SERIAL_SHORT = \"{serial}\"\nfilter.ID_SCSI_SERIAL = \"{serial}\"\n\
                  filter.ID_SERIAL = \"{serial}\""
             )
         );
-        let answer = answer(&plan, "hook", "complete", "pin", "jeton");
+        let hex = "60022480112233445566778899[Aa][Aa][Bb][Bb][Cc][Cc]";
+        assert_eq!(
+            disk_filters(&plan("wwid", "NAA.60022480112233445566778899AABBCC")),
+            format!(
+                "filter.ID_SERIAL_SHORT = \"{hex}\"\nfilter.ID_WWN_WITH_EXTENSION = \"0[Xx]{hex}\""
+            )
+        );
+        let answer = answer(&plan("", "DEMO-01"), "hook", "complete", "pin", "jeton");
         assert!(!answer.contains("DEVNAME") && !answer.contains("/dev/sda"), "{answer}");
     }
 

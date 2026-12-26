@@ -1,0 +1,6 @@
+{
+  "port": 8443,
+  "http_port": 8080,
+  "direct": true,
+  "trial": { "port": 9443, "mine": true, "seconds_left": 119 }
+}
