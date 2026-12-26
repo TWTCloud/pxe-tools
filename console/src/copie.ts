@@ -1,5 +1,5 @@
-/** Copie aussi en HTTP sur le réseau local, où `navigator.clipboard` n’existe pas. */
-export async function copier(texte: string, hote: HTMLElement): Promise<boolean> {
+/** Copie aussi en HTTP sur le réseau local, où `navigator.clipboard` n’existe pas. `retour` : l’élément qui reçoit ensuite le focus. */
+export async function copier(texte: string, hote: HTMLElement, retour: HTMLElement): Promise<boolean> {
   if (navigator.clipboard) {
     try {
       await navigator.clipboard.writeText(texte);
@@ -22,6 +22,8 @@ export async function copier(texte: string, hote: HTMLElement): Promise<boolean>
   } catch {
     // Copie refusée par le navigateur.
   }
+  // Retirée avec le focus, la zone ferait reprendre la main à la fenêtre à l’image suivante, après notre propre retour.
+  retour.focus({ preventScroll: true });
   tampon.remove();
   return copie;
 }

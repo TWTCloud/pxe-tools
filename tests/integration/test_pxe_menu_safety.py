@@ -41,10 +41,12 @@ class MenuSafety(unittest.TestCase):
                 CREATE TABLE os_images(distro TEXT,arch TEXT,enabled INTEGER,status TEXT,
                                        version_full TEXT,extract_method TEXT);
                 CREATE TABLE machines(id INTEGER PRIMARY KEY,mac TEXT,hostname TEXT,status TEXT,
-                    rescue_mode INTEGER,local_boot_source TEXT,install_config_json TEXT);
+                    rescue_mode INTEGER,local_boot_source TEXT,install_config_json TEXT,
+                    inventory_json TEXT);
                 INSERT INTO settings VALUES('pxe_ip','192.0.2.1');
-                INSERT INTO machines VALUES(1,'02:00:00:00:00:01','fixture-one','configured',0,NULL,'{}');
-                INSERT INTO machines VALUES(2,'02:00:00:00:00:02','fixture-two','discovered',1,NULL,'{}');''')
+                INSERT INTO machines VALUES(1,'02:00:00:00:00:01','fixture-one','configured',0,NULL,'{}',
+                    '{"interfaces":[{"mac":"02:00:00:00:00:21"}]}');
+                INSERT INTO machines VALUES(2,'02:00:00:00:00:02','fixture-two','discovered',1,NULL,'{}',NULL);''')
         os.chown(self.database, self.web.pw_uid, self.web.pw_gid)
         self.env = dict(os.environ, PXE_APP_DIR=str(ROOT/'app'), PXE_DB_DRIVER='sqlite',
                         PXE_DB_PATH=str(self.database), TFTP_ROOT=str(self.tftp),
@@ -100,6 +102,8 @@ class MenuSafety(unittest.TestCase):
         self.assertFalse(selected.is_symlink())
         self.assertIn('CONFIG http://192.0.2.1/pxe/bios.cfg?mac=02:00:00:00:00:01', selected.read_text())
         self.assertIn('Bureau | Étage', selected.read_text())
+        card = (menu/'01-02-00-00-00-00-21').read_text()
+        self.assertIn('CONFIG http://192.0.2.1/pxe/bios.cfg?mac=02:00:00:00:00:21', card)
         self.assertIn('LABEL rescue', (menu/'01-02-00-00-00-00-02').read_text())
         self.assertFalse(stale.is_symlink())
         before = {p.name:p.read_bytes() for p in menu.iterdir() if p.is_file()}
@@ -142,7 +146,7 @@ class MenuSafety(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(menu.exists(), 'a later render must not recreate the deleted machine menu')
         with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("INSERT INTO machines VALUES(3,'bad/mac','fixture','discovered',0,NULL,'{}')")
+            db.execute("INSERT INTO machines VALUES(3,'bad/mac','fixture','discovered',0,NULL,'{}',NULL)")
         failed = subprocess.run(['runuser','-u','www-data','--','php','-r',code,'--',str(ROOT),'3'],
                                 env=self.env, capture_output=True, text=True)
         self.assertNotEqual(failed.returncode, 0)

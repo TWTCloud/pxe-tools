@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { filtrerClics } from "./copie.ts";
+import { copier, filtrerClics } from "./copie.ts";
 
 const souris = (detail: number, clientX = 0) => ({ detail, clientX, clientY: 0 });
 
 beforeEach(() => void vi.useFakeTimers());
-afterEach(() => void vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 test("clic_simple_copie_apres_le_delai", () => {
   const clics = filtrerClics();
@@ -42,4 +45,32 @@ test("clavier_copie_tout_de_suite", () => {
   const agir = vi.fn();
   filtrerClics().clic(souris(0), agir);
   expect(agir).toHaveBeenCalledOnce();
+});
+
+test("la_zone_de_copie_ne_disparait_pas_avec_le_focus", async () => {
+  const page = { nom: "page" };
+  let actif: object = page;
+  let perdu = false;
+  const element = () => {
+    const moi = {
+      focus: () => void (actif = moi),
+      select: () => undefined,
+      append: () => undefined,
+      remove: () => {
+        if (actif !== moi) return;
+        actif = page;
+        perdu = true;
+      },
+    };
+    return moi;
+  };
+  vi.stubGlobal("navigator", {});
+  vi.stubGlobal("document", { createElement: element, execCommand: () => true });
+  const champ = element();
+
+  expect(await copier("EFFACER", element() as unknown as HTMLElement, champ as unknown as HTMLElement)).toBe(true);
+
+  // Une fenêtre qui voit disparaître l’élément actif reprend le focus à l’image suivante.
+  expect(perdu).toBe(false);
+  expect(actif).toBe(champ);
 });
