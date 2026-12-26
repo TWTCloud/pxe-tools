@@ -8,6 +8,7 @@ pub(super) mod home;
 pub(super) mod install;
 pub(super) mod server_jobs;
 pub(super) mod presets;
+pub(super) mod settings;
 pub(super) mod systems;
 
 use super::{
@@ -29,14 +30,14 @@ use hyper::{
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{net::IpAddr, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 pub(super) const PREFIX: &str = "/admin/api/";
 pub(super) const MAX_BODY: usize = 64 * 1024;
 
 pub(super) async fn serve(
-    site: &Site,
+    site: &Arc<Site>,
     route: &str,
     parts: &Parts,
     peer: IpAddr,
@@ -52,7 +53,7 @@ pub(super) async fn serve(
 }
 
 async fn answer(
-    site: &Site,
+    site: &Arc<Site>,
     route: &str,
     parts: &Parts,
     peer: IpAddr,
@@ -70,7 +71,11 @@ async fn answer(
             site.assets.http_root().to_owned(),
         ),
         "home" => return Err(method_not_allowed()),
-        _ => find(site, route, &parts.method, data).await?,
+        _ => {
+            let direct = !(site.admin.trusted_proxy(peer)
+                && parts.headers.contains_key("x-forwarded-host"));
+            find(site, route, &parts.method, data, direct).await?
+        }
     };
     Ok(authorized(site, parts, peer, action).await)
 }
@@ -99,10 +104,11 @@ pub(super) async fn received(
 
 /// Le domaine qui reconnaît l’adresse ; les appareils répondent aux adresses inconnues.
 async fn find(
-    site: &Site,
+    site: &Arc<Site>,
     route: &str,
     method: &Method,
     data: Option<Value>,
+    direct: bool,
 ) -> Result<Action, Reply> {
     if let Some(action) = device_actions::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiDeviceActions(action));
@@ -130,6 +136,10 @@ async fn find(
             format!("{address}:{}:{}", site.console_port.access(0).0, site.tls.pin())
         });
         return Ok(Action::ApiSystems(action, profile));
+    }
+    if let Some(action) = settings::Route::find(route, method, data.as_ref())? {
+        let context = settings::Context { site: site.clone(), direct };
+        return Ok(Action::ApiSettings(action, context));
     }
     if let Some(action) = presets::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiPresets(action, site.assets.http_root().to_owned()));
