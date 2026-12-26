@@ -59,7 +59,7 @@ par lecture du code. Ne figurent ici que les manques.
 
 ## Nouvelle console React
 
-Ne pas basculer tant que la [liste de parité](maquettes/console-react/PARITE.md) n'est pas reprise. Le partitionnement à la main à l'installation (lot 11) et « enregistrer comme modèle » (lot 12) y sont codés, à rejouer dans un navigateur et sur une VM. Le réseau par installation (lot 10) viendra ensuite.
+Ne pas basculer tant que la [liste de parité](maquettes/console-react/PARITE.md) n'est pas reprise. Le partitionnement à la main à l'installation (lot 11), « enregistrer comme modèle » (lot 12) et le réseau par installation (lot 10, carte par carte) y sont codés, à rejouer dans un navigateur et sur une VM.
 
 ## Tranché le 24 décembre 2026
 

@@ -4,8 +4,8 @@
 //! que les pages, avec une phrase là où la page montre ses blocages.
 
 use super::{
-    active_disk_diagnostic, advanced, install_blockers, inventory, manual, model, overrides,
-    plan_installation, Device, ErrorBox, Refusal, Saved, DEBIAN_IMAGES,
+    active_disk_diagnostic, advanced, install_blockers, inventory, manual, model, network,
+    overrides, plan_installation, Device, ErrorBox, Refusal, Saved, DEBIAN_IMAGES,
 };
 use crate::{connect, dhcp_server, setting, web::presets::GUIDED};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
@@ -99,6 +99,7 @@ pub(in crate::web) fn partition_review(
         "bootloader": recipe.bootloader,
         "erase": erase,
         "network": advanced::network_lines(&snapshot["network"]),
+        "network_notes": examined.network_notes(),
         "password_required": examined.password_due,
         "root_password_required": snapshot["root_login_mode"] != "disabled",
         "playbook": snapshot["ansible_role"].as_str().filter(|role| !role.is_empty()),
@@ -311,6 +312,7 @@ pub(in crate::web) fn options(db: &Connection, id: i64, device: &Device) -> Resu
             "saved": saved,
             "domain": device.domain,
             "settings": overrides::described(),
+            "cards": network::listed(device),
         },
         "disks": disks,
         "tested_disks": (device.status == "testing").then_some(tested),

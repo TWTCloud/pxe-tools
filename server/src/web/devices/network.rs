@@ -50,6 +50,17 @@ fn cards(device: &Device) -> Vec<Card<'_>> {
     cards
 }
 
+// Les cartes réglables, pour la nouvelle console.
+pub(super) fn listed(device: &Device) -> Vec<Value> {
+    cards(device)
+        .iter()
+        .map(|card| {
+            let speed = card.nic["speed_mbps"].as_u64().filter(|speed| *speed > 0);
+            json!({"mac": card.mac, "name": card.name(), "speed_mbps": speed, "boot": card.boot})
+        })
+        .collect()
+}
+
 impl Card<'_> {
     fn key(&self) -> String {
         self.mac.replace(':', "")

@@ -124,6 +124,7 @@ export function demandePartition(systeme: Debian, modele: ModeleChoix | undefine
     ...(modele?.remplace ? { replace_image: true } : {}),
     ...surcharges(r),
     ...demandeAnsible(r),
+    ...(r.parCarte ? { network_scope: "cards" as const, ...r.cartes } : {}),
     ...effacements,
   };
 }
