@@ -8,6 +8,10 @@ set -euo pipefail
 }
 export PXE_APP_DIR="$PWD/app" PYTHONDONTWRITEBYTECODE=1
 
+echo '::group::Every test file is run by CI or listed as VM or obsolete'
+python3 tests/ci/check-test-inventory.py
+echo '::endgroup::'
+
 echo '::group::First boot and master key preservation'
 python3 tests/test_master_key_bootstrap.py
 echo '::endgroup::'
@@ -63,10 +67,13 @@ python3 tests/integration/test_install_artifact_phase.py
 python3 tests/integration/test_pxe_agent_callback_authorization.py
 python3 tests/integration/test_discovery_identity_conflict.py
 python3 tests/unit/test_discovery_wait_window.py
+python3 tests/unit/test_disktest_parallel.py
 python3 tests/unit/test_grub_sbat_distribution.py
 python3 tests/unit/test_debian_shim_acquisition.py
 python3 tests/unit/test_windows_pxe_evidence.py
 python3 tests/unit/test_windows_netboot.py
+python3 tests/unit/test_disk_guard.py
+python3 tests/unit/test_esp_sync.py
 python3 tests/unit/test_rpm_package.py
 echo '::endgroup::'
 

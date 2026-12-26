@@ -97,6 +97,8 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
                 }
                 "biosgrub" if index == 0 && !fill(part) && size(part) <= 4 => {}
                 "swap" => {}
+                // Une grappe en a une par disque : le générateur exige des disques identiques.
+                "efi" if part["mount"] == "/boot/efi" && !raid.is_empty() => {}
                 "efi" if part["mount"] == "/boot/efi" => mount_once(&mut mounts, &part["mount"])?,
                 fs if STANDARD.contains(&fs) && part["mount"] != "/boot/efi" => {
                     mount_once(&mut mounts, &part["mount"])?
@@ -214,7 +216,7 @@ pub(super) fn validate(plan: &Value, inventory: &Value) -> Result<(), ErrorBox> 
     // What the generator cannot render could never be installed.
     if !recipe_renderable(plan) {
         return Err(if !raid.is_empty() {
-            "Recette RAID non installable. Attendu : disques partitionnés à l’identique (amorçage BIOS en tête puis membres RAID, sans EFI) ; une grappe pour / ou, avec LVM, une grappe pour /boot et une pour l’unique volume physique"
+            "Recette RAID non installable. Attendu : disques partitionnés à l’identique (amorçage BIOS ou partition EFI en tête, puis membres RAID) ; une grappe pour / ou, avec LVM, une grappe pour /boot et une pour l’unique volume physique"
         } else if target.len() > 1 {
             "Recette sur plusieurs disques non installable. Reliez-les par une grappe RAID ou par LVM (après le premier disque, uniquement des volumes physiques LVM), ou gardez un seul disque"
         } else {
