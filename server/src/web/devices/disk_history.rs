@@ -6,7 +6,7 @@ use crate::{
     pxe::{
         array_values,
         disk_test::{
-            job_serial,
+            job_identity,
             qualification::{self, Grade},
         },
     },
@@ -46,12 +46,16 @@ pub(in crate::web) fn collect(
          FROM disk_tests t WHERE EXISTS (
            SELECT 1 FROM json_each(CASE WHEN json_valid(t.jobs_json) THEN t.jobs_json END) AS job
            WHERE upper(trim(json_extract(CASE WHEN job.type='object' THEN job.value END,'$.identity.value')))=?1
-             AND json_extract(CASE WHEN job.type='object' THEN job.value END,'$.identity.kind')='serial'
+             AND json_extract(CASE WHEN job.type='object' THEN job.value END,'$.identity.kind') IN ('serial','wwid')
              AND COALESCE(json_extract(CASE WHEN job.type='object' THEN job.value END,'$.identity.status'),'valid')='valid'
          ) ORDER BY t.id DESC LIMIT 20",
     )?;
     let mut disks = Vec::new();
-    for (path, serial) in device.serial_disks() {
+    // Une taille ne suit pas un disque d’une machine à l’autre : ses tests ne se lisent que dans l’activité.
+    let followed = device
+        .disks()
+        .filter(|(_, _, proof)| proof["kind"] != disk_identity::SOLE_DISK);
+    for (path, serial, _) in followed {
         let mut rows = query.query([&serial])?;
         let mut tests = Vec::new();
         while let Some(row) = rows.next()? {
@@ -63,7 +67,7 @@ pub(in crate::web) fn collect(
                 .unwrap_or_default();
             let status: String = row.get(3)?;
             let Some(job) =
-                array_values(&jobs).find(|job| job_serial(job).as_deref() == Some(&serial))
+                array_values(&jobs).find(|job| job_identity(job).as_deref() == Some(&serial))
             else {
                 continue;
             };
@@ -117,7 +121,7 @@ pub(super) fn render(
     );
     let disks = collect(db, device)?;
     if disks.is_empty() {
-        html.push_str("<p>Aucun disque identifié par un numéro de série unique.</p></section>");
+        html.push_str("<p>Aucun disque identifié par un numéro de série ou un WWID unique. Les tests d’un disque sans identifiant se consultent dans l’activité.</p></section>");
         return Ok(());
     }
     for DiskHistory {
@@ -178,7 +182,7 @@ pub(super) fn render(
             }
             html.push_str("</tbody></table></div>");
         } else {
-            html.push_str("<p>Aucun test enregistré pour ce numéro de série.</p>");
+            html.push_str("<p>Aucun test enregistré pour ce disque.</p>");
         }
         html.push_str("</details>");
     }

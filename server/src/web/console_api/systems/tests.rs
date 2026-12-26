@@ -56,6 +56,22 @@ async fn liste_reunit_les_sources() {
 }
 
 #[tokio::test]
+async fn un_transfert_muet_ne_se_relance_pas_en_lecture_seule() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch("UPDATE os_images SET updated_at=datetime('now','-10 minutes') WHERE id=2;")
+        .unwrap();
+    let list = get(&bench, ATELIER, "/admin/api/systems").await;
+    let stalled = list["images"].as_array().unwrap().iter().find(|image| image["id"] == "2").unwrap();
+    assert_eq!(stalled["state"], "stalled");
+    assert!(stalled["actions"].is_null());
+    let refused = send(&bench, ATELIER, "POST", "/admin/api/systems/2/download", "{}").await;
+    assert_error(&refused, 403, "forbidden");
+}
+
+#[tokio::test]
 async fn suppression_refusee_dit_pourquoi() {
     let bench = bench();
     let rescue = send(&bench, ROOT, "DELETE", "/admin/api/systems/1", "{}").await;

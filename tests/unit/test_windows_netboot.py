@@ -6,6 +6,7 @@ import importlib.util
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -59,8 +60,60 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def wim_image(xml, flags=0, size=None):
+    header = bytearray(208)
+    header[:8] = b'MSWIM\0\0\0'
+    header[72:79] = (len(xml) if size is None else size).to_bytes(7, 'little')
+    header[79] = flags
+    header[80:88] = len(header).to_bytes(8, 'little')
+    return bytes(header) + xml
+
+
+class WimMetadataTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+
+    def editions(self, contents):
+        image = self.root / 'install.wim'
+        image.write_bytes(contents)
+        with patch.object(NETBOOT.shutil, 'which', return_value=None), \
+                patch.object(NETBOOT.subprocess, 'run', side_effect=AssertionError('no external tool')):
+            return NETBOOT.editions(image, self.root, ValueError)
+
+    def test_editions_are_read_from_the_image_without_wimlib(self):
+        # Windows images store this block as UTF-16 with a byte order mark.
+        found = self.editions(wim_image(WIM_XML.decode().encode('utf-16')))
+        self.assertEqual([(entry['index'], entry['id']) for entry in found], [(1, 'Core'), (6, 'Professional')])
+
+    def test_damaged_metadata_is_refused(self):
+        xml = WIM_XML.decode().encode('utf-16')
+        for contents in (b'', b'not a WIM' * 30, wim_image(xml)[:90], wim_image(xml, flags=0x04),
+                         wim_image(xml, size=len(xml) + 1), wim_image(xml, size=NETBOOT.WIM_INFO_MAX + 1)):
+            with self.subTest(contents=contents[:12]), self.assertRaisesRegex(ValueError, 'illisibles'):
+                self.editions(contents)
+
+    @unittest.skipUnless(shutil.which('wimlib-imagex'), 'wimlib is not installed')
+    def test_same_metadata_as_wimlib_for_wim_and_solid_esd(self):
+        source = self.root / 'source'
+        source.mkdir()
+        (source / 'file.txt').write_text('fixture')
+        for name, options in (('install.wim', []), ('install.esd', ['--solid'])):
+            image = self.root / name
+            subprocess.run(['wimlib-imagex', 'capture', source, image, 'Fixture', *options],
+                           check=True, capture_output=True)
+            expected = self.root / (name + '.xml')
+            subprocess.run(['wimlib-imagex', 'info', image, f'--extract-xml={expected}'],
+                           check=True, capture_output=True)
+            self.assertEqual(NETBOOT.wim_xml(image), expected.read_bytes(), name)
+
+
 class WindowsNetbootTest(unittest.TestCase):
     def setUp(self):
+        which = patch.object(NETBOOT.shutil, 'which', return_value='/usr/bin/wimlib-imagex')
+        which.start()
+        self.addCleanup(which.stop)
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         root = Path(workspace.name)

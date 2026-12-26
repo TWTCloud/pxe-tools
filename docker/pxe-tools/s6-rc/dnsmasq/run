@@ -1,4 +1,11 @@
 #!/command/with-contenv sh
+# Same step as ExecStartPre in pxe-tools-dnsmasq.service: s6 also runs this file
+# after a crash, so no start of dnsmasq can skip the checks made by the renderer.
+# A refused configuration is inert and dnsmasq stays up: s6 has nothing to retry.
+if ! /bin/sh /opt/pxe-tools/init/render-dnsmasq-conf.sh; then
+    echo '[dnsmasq] Configuration non générée : réseau PXE fermé.' >&2
+    exec /usr/sbin/dnsmasq -k --conf-file=/dev/null --port=0 --no-dhcp-interface='*'
+fi
 # -k = keep foreground (no fork) → s6 supervise correctement
-# --conf-dir = /etc/dnsmasq.d/, lit pxe.conf rendu par render-dnsmasq-conf
+# --conf-dir = /etc/dnsmasq.d/, lit pxe.conf rendu juste au-dessus
 exec /usr/sbin/dnsmasq -k --conf-dir=/etc/dnsmasq.d
