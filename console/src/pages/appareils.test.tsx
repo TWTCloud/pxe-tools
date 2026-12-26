@@ -59,3 +59,16 @@ test("les_filtres_de_la_liste_parlent_le_contrat_du_moteur", () => {
   expect(requeteDe({ texte: " lab ", filtre: "traiter", tri: "nom", page: 3, parPage: 50 })).toEqual({ q: "lab", group: "attention", sort: "name", page: 3, per_page: 50 });
   expect(requeteDe({ ...VUE, filtre: "e:pret", tri: "recent" })).toEqual({ state: "pret", sort: "recent", page: 1, per_page: 25 });
 });
+
+test("le_numero_est_affiche_jamais_seul", () => {
+  expect(liste(ADMINISTRATEUR)).toContain(`#${INSTALLE.number}<`);
+  expect(fiche(ADMINISTRATEUR)).toContain(`Appareil ${installee.number}`);
+  expect(requeteDe({ ...VUE, tri: "vu" })).toEqual({ sort: "seen", page: 1, per_page: 25 });
+});
+
+test("identifier_n_est_propose_qu_en_decouverte", () => {
+  const actions = (allowed: boolean) => ({ ...installee, actions: { ...installee.actions, identify: { allowed, reason: null } } });
+  expect(fiche(ADMINISTRATEUR, "", actions(true))).toContain("Identifier");
+  expect(fiche(ADMINISTRATEUR, "", actions(false))).not.toContain("Identifier");
+  expect(fiche(LECTEUR, "", { ...installee, actions: { ...installee.actions, identify: null } })).not.toContain("Identifier");
+});

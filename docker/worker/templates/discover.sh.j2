@@ -1173,6 +1173,9 @@ VT_SWITCHED=0
 # Récupère IP / hostname pour le banner (best-effort)
 IP_ADDR=$(ip -4 -o addr show 2>/dev/null | awk '!/127\.0\.0\.1/ {print $4; exit}' | cut -d/ -f1)
 IP_ADDR=${IP_ADDR:-"(DHCP en cours)"}
+# Numéro de l'appareil et demande « Identifier », appris de l'interrogation du serveur.
+DEVICE_ID=""
+IDENTIFY=""
 
 # Banner sur l'écran machine pendant l'attente d'action.
 # Contraintes : d-i contrôle tty1 (dialog newt plein écran) — on ne peut pas
@@ -1180,11 +1183,11 @@ IP_ADDR=${IP_ADDR:-"(DHCP en cours)"}
 #
 #  1. Écrire un banner ASCII sur /dev/tty4 (VT libre en d-i). User peut faire
 #     Ctrl+Alt+F4 pour le consulter à tout moment.
-#  2. Switcher automatiquement vers tty4 via chvt — download du binaire static
-#     depuis le serveur PXE (busybox d-i n'a pas chvt natif). Pattern identique
-#     à dmidecode/smartctl/badblocks (cf. STATIC_BIN_BASE).
+#  2. Switcher automatiquement vers tty4 via chvt : celui d'Alpine, présent sur
+#     les deux architectures, sinon (busybox d-i n'en a pas) le binaire static
+#     amd64 du serveur PXE. Pattern identique à dmidecode (cf. STATIC_BIN_BASE).
 #
-# Si le download chvt échoue, fallback silencieux : banner reste sur tty4
+# Sans chvt exécutable ici, fallback silencieux : banner reste sur tty4
 # (Ctrl+Alt+F4 manuel) et polling fonctionne côté serveur.
 
 # Mute les printk kernel sur la console (hotplug USB = KERN_INFO/6 polluait
@@ -1193,14 +1196,14 @@ IP_ADDR=${IP_ADDR:-"(DHCP en cours)"}
 # depuis tty1 si besoin de debug.
 echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
 
-HAVE_CHVT=0
-if wget -q -O /tmp/chvt "$STATIC_BIN_BASE/chvt" 2>/dev/null; then
+CHVT=$(command -v chvt || true)
+if [ -z "$CHVT" ] && wget -q -O /tmp/chvt "$STATIC_BIN_BASE/chvt" 2>/dev/null; then
     chmod +x /tmp/chvt 2>/dev/null
-    HAVE_CHVT=1
-    ping_phase "chvt_ok" "$MAC"
-else
-    ping_phase "chvt_404" "$MAC"
+    if /tmp/chvt --help >/dev/null 2>&1; then
+        CHVT=/tmp/chvt
+    fi
 fi
+if [ -n "$CHVT" ]; then ping_phase "chvt_ok" "$MAC"; else ping_phase "chvt_na" "$MAC"; fi
 
 # Centrage dynamique de la bannière selon la console réelle, SANS changer le mode
 # vidéo (on garde donc la détection de résolution via fb0). La bannière est
@@ -1220,8 +1223,67 @@ fi
 PADX=$(( (B_COLS - 100) / 2 )); [ "$PADX" -lt 0 ] && PADX=0
 PADY=$(( (B_ROWS - 37) / 2 )); [ "$PADY" -lt 0 ] && PADY=0
 LPAD=""; [ "$PADX" -gt 0 ] && LPAD=$(printf "%${PADX}s" "")
+# Sur une console plus petite (80x25 en mode texte), l'écran d'attente rogne sa
+# marge gauche au lieu d'en ajouter, et gap() supprime les lignes d'aération.
+MARGIN="s/^/$LPAD/"
+[ "$B_COLS" -ge 100 ] || MARGIN="s/^ \\{0,$(( (101 - B_COLS) / 2 ))\\}//"
+gap() { [ "$B_ROWS" -lt 37 ] || echo; }
+
+# Chiffres en grand (3 x 5 points, chaque point sur deux colonnes), lisibles de loin.
+big_number() {
+    awk -v number="$1" 'BEGIN {
+        split("111101101101111 010110010010111 111001111100111 111001111001111 101101111001001 111100111001111 111100111101111 111001001001001 111101111101111 111101111001111", font, " ")
+        for (row = 0; row < 5; row++) {
+            line = ""
+            for (i = 1; i <= length(number); i++) {
+                glyph = font[substr(number, i, 1) + 1]
+                for (col = 1; col <= 3; col++) line = line (substr(glyph, row * 3 + col, 1) == "1" ? "##" : "  ")
+                line = line "   "
+            }
+            print line
+        }
+    }'
+}
+
+# Demande « Identifier » de la console : tout l'écran en inverse vidéo, 24 lignes au plus.
+banner_line() { printf '%-78s\n' "$1"; }
+render_banner() {
+    if [ "$RENDERED_ONCE" -eq 0 ]; then
+        printf '\033c\033[2J\033[H\033[?25l' > /dev/tty4 2>/dev/null
+        RENDERED_ONCE=1
+    else
+        printf '\033[H' > /dev/tty4 2>/dev/null
+    fi
+    printf '\033[7m' > /dev/tty4 2>/dev/null
+    {
+        banner_line ""
+        banner_line "  ##########################################################################"
+        banner_line ""
+        banner_line "                              C'EST CETTE MACHINE"
+        banner_line ""
+        banner_line "                                  Appareil $DEVICE_ID"
+        banner_line ""
+        big_number "$DEVICE_ID" | while IFS= read -r _row; do banner_line "                              $_row"; done
+        banner_line ""
+        banner_line "                            MAC : $MAC"
+        banner_line "                            IP  : $IP_ADDR"
+        banner_line ""
+        banner_line "  ##########################################################################"
+        banner_line ""
+    } | sed "s/^/$LPAD/" > /dev/tty4 2>/dev/null || true
+    printf '\033[0m\033[J' > /dev/tty4 2>/dev/null
+    # Un retour sur cet écran par demande, même après Ctrl+Alt+F1.
+    if [ -n "$CHVT" ] && [ "$VT_SWITCHED" -eq 0 ]; then
+        "$CHVT" 4 2>/dev/null || true
+        VT_SWITCHED=1
+    fi
+}
 
 render_status() {
+    if [ -n "$IDENTIFY" ] && [ -n "$DEVICE_ID" ]; then
+        render_banner
+        return
+    fi
     MM=$((REMAINING / 60))
     SS=$((REMAINING % 60))
     # Escapes terminal en brut (jamais préfixés par le padding horizontal).
@@ -1236,28 +1298,23 @@ render_status() {
     {
         # PADY lignes vides en haut = centrage vertical.
         _i=0; while [ "$_i" -lt "$PADY" ]; do echo; _i=$((_i + 1)); done
-        echo
-        echo
-        echo
-        echo
-        # The surrounding sed adds the outer centering for screens > 100 columns.
-        _heading_cols=$B_COLS
-        [ "$_heading_cols" -le 100 ] || _heading_cols=100
-        if [ "$_heading_cols" -ge 27 ]; then
-            _heading_pad=$(( (_heading_cols - 27) / 2 ))
-            printf '%*s%s\n' "$_heading_pad" '' '+-------------------------+'
-            printf '%*s%s\n' "$_heading_pad" '' '|        PXE Tools        |'
-            printf '%*s%s\n' "$_heading_pad" '' '+-------------------------+'
-        elif [ "$_heading_cols" -ge 9 ]; then
-            _heading_pad=$(( (_heading_cols - 9) / 2 ))
-            printf '%*s%s\n' "$_heading_pad" '' 'PXE Tools'
-        elif [ "$_heading_cols" -ge 3 ]; then
+        # Le numéro prend la place de ces lignes vides : l'écran tient toujours sur 37 lignes.
+        if [ -z "$DEVICE_ID" ]; then
+            gap; gap; gap; gap
+        fi
+        # Centré sur 100 colonnes : MARGIN recentre ensuite pour les autres largeurs.
+        if [ "$B_COLS" -ge 27 ]; then
+            printf '%36s%s\n' '' '+-------------------------+'
+            printf '%36s%s\n' '' '|        PXE Tools        |'
+            printf '%36s%s\n' '' '+-------------------------+'
+        elif [ "$B_COLS" -ge 9 ]; then
+            printf '%45s%s\n' '' 'PXE Tools'
+        elif [ "$B_COLS" -ge 3 ]; then
             printf '%s\n' 'PXE'
         else
             printf '%s\n' 'P'
         fi
-        echo
-        echo
+        gap; gap
         echo "                  ================================================================"
         if [ "$posted" -eq 1 ]; then
             echo "                                     INVENTAIRE TERMINE"
@@ -1265,39 +1322,41 @@ render_status() {
             echo "                              ENVOI DE L'INVENTAIRE NON CONFIRME"
         fi
         echo "                  ================================================================"
-        echo
-        echo
-        echo
+        gap; gap; gap
         if [ "$posted" -eq 1 ]; then
             echo "                    Appareil ajoute a l'inventaire PXE :"
         else
             echo "                    L'inventaire n'a pas pu etre confirme par le serveur."
         fi
-        echo
+        gap
         echo "                      MAC : $MAC"
         echo "                      IP  : $IP_ADDR"
+        # Ce qu'on tape dans la console pour retrouver cette machine.
+        if [ -n "$DEVICE_ID" ]; then
+            echo
+            echo "                      Appareil $DEVICE_ID"
+            big_number "$DEVICE_ID" | sed 's/^/                      /'
+        fi
         echo
         if [ "$posted" -eq 1 ]; then
             echo "                    En attente d'une action depuis la console :"
         else
             echo "                    Verifiez le reseau et relancez la decouverte."
         fi
-        echo
+        gap
         echo "                      $CONSOLE_URL"
-        echo
+        gap
         printf "                    Arret automatique de l'appareil dans : %02d:%02d\n" "$MM" "$SS"
-        echo
-        echo
-        echo
+        gap; gap; gap
         echo "                  ================================================================"
         echo "                    (Ctrl+Alt+F1 pour revenir au menu d-i / Ctrl+Alt+F4 pour ici)"
         echo "                  ================================================================"
-    } | sed "s/^/$LPAD/" > /dev/tty4 2>/dev/null || true
+    } | sed "$MARGIN;s/\$/$(printf '\033[K')/" > /dev/tty4 2>/dev/null || true
     # Purge ce qui dépasse en hauteur (escape brut, hors padding horizontal).
     printf '\033[J' > /dev/tty4 2>/dev/null
     # Switch once on entry; repeated switches trap users who try Ctrl+Alt+F1.
-    if [ "$HAVE_CHVT" -eq 1 ] && [ "$VT_SWITCHED" -eq 0 ]; then
-        /tmp/chvt 4 2>/dev/null || true
+    if [ -n "$CHVT" ] && [ "$VT_SWITCHED" -eq 0 ]; then
+        "$CHVT" 4 2>/dev/null || true
         VT_SWITCHED=1
     fi
 }
@@ -1339,6 +1398,15 @@ while :; do
             WINDOW_RECEIVED=1
         fi
         REMAINING=${REMAINING_API:-$REMAINING}
+        _device=$(echo "$RESP" | sed -n 's/.*"device"[[:space:]]*:[[:space:]]*\([1-9][0-9]*\)[[:space:]]*[,}].*/\1/p')
+        _identify=$(echo "$RESP" | sed -n 's/.*"identify"[[:space:]]*:[[:space:]]*\([1-9][0-9]*\)[[:space:]]*[,}].*/\1/p')
+        # L'écran change de forme avec le numéro ou le bandeau : on l'efface avant de le redessiner.
+        if [ "${_device:-$DEVICE_ID}/$_identify" != "$DEVICE_ID/$IDENTIFY" ]; then
+            RENDERED_ONCE=0
+            [ -z "$_identify" ] || VT_SWITCHED=0
+        fi
+        DEVICE_ID=${_device:-$DEVICE_ID}
+        IDENTIFY=$_identify
         TICKS_SINCE_POLL=0
         FRESH_POLL=1
     else

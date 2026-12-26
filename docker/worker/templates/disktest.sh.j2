@@ -720,10 +720,12 @@ run_one_test() {
 # Pattern repris de discover.sh (chvt tty4 + reset + cursor home + clear-to-end ;
 # dupliqué sciemment : le banner discovery est couplé à ses propres variables).
 echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
-HAVE_CHVT=0
-if wget -q -O "$WORK_DIR/chvt" "$STATIC_BIN_BASE/chvt" 2>/dev/null; then
+CHVT=$(command -v chvt || true)
+if [ -z "$CHVT" ] && wget -q -O "$WORK_DIR/chvt" "$STATIC_BIN_BASE/chvt" 2>/dev/null; then
     chmod +x "$WORK_DIR/chvt" 2>/dev/null
-    HAVE_CHVT=1
+    if "$WORK_DIR/chvt" --help >/dev/null 2>&1; then
+        CHVT=$WORK_DIR/chvt
+    fi
 fi
 B_COLS=0; B_ROWS=0
 _sz=$(stty -F /dev/tty4 size 2>/dev/null); set -- $_sz
@@ -827,7 +829,7 @@ render_dt_banner() {
         echo "                  ================================================================"
     } | sed "s/^/$LPAD/" > /dev/tty4 2>/dev/null || true
     printf '\033[J' > /dev/tty4 2>/dev/null
-    [ "$HAVE_CHVT" -eq 1 ] && "$WORK_DIR/chvt" 4 2>/dev/null || true
+    [ -n "$CHVT" ] && "$CHVT" 4 2>/dev/null || true
 }
 
 # END disktest-banner

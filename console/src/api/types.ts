@@ -112,6 +112,8 @@ export type EtatAppareil =
 /** Ce que la coquille et la recherche affichent d’un appareil. */
 export interface AppareilResume {
   id: string;
+  /** Le numéro d’appareil, affiché (« Appareil 42 », `#42`) sur la machine en découverte et tapé dans la recherche. */
+  number: number;
   hostname: string | null;
   mac: string;
   /** Adresse relevée au dernier inventaire. */
@@ -160,8 +162,9 @@ export interface AppareilListe extends AppareilResume {
 }
 
 /**
- * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série),
- * `group` (une clé de `counts`), `state` (un `EtatAppareil`), `sort` (`state`, `name`, `recent`),
+ * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série ; `#42` ne
+ * retient que l’appareil 42, `42` le place en tête), `group` (une clé de `counts`), `state` (un `EtatAppareil`),
+ * `sort` (`state`, `name`, `recent`, `seen` : dernière apparition),
  * `page`, `per_page` (25, 50 ou 100). Une valeur inconnue est ignorée.
  */
 export interface ListeAppareils {
@@ -189,7 +192,7 @@ export interface RequeteListe {
   q?: string;
   group?: "ready" | "attention" | "running" | "installed" | "failed";
   state?: EtatAppareil;
-  sort: "state" | "name" | "recent";
+  sort: "state" | "name" | "recent" | "seen";
   page: number;
   per_page: number;
 }
@@ -220,6 +223,8 @@ export interface ActionsAppareil {
   rediscover: ActionAppareil | null;
   rescue: ActionAppareil | null;
   rescue_exit: ActionAppareil | null;
+  /** « Identifier » : permis pour un appareil en découverte seulement ; son écran affiche alors un bandeau. */
+  identify: ActionAppareil | null;
   disktest: ActionAppareil | null;
   cancel_disktest: ActionAppareil | null;
   wipe: ActionAppareil | null;

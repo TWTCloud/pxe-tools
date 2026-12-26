@@ -1,5 +1,6 @@
 {
   "id": "4",
+  "number": 4,
   "hostname": "atelier-04",
   "mac": "02:00:00:00:00:04",
   "ip": "192.0.2.24",
@@ -223,6 +224,10 @@
     "rescue_exit": {
       "allowed": false,
       "reason": "L’appareil n’est pas en mode récupération."
+    },
+    "identify": {
+      "allowed": false,
+      "reason": "Cet appareil n’attend pas en découverte : démarrez-le par le réseau."
     },
     "disktest": {
       "allowed": false,
