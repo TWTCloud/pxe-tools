@@ -126,8 +126,11 @@ export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l
   }
   const montageDouble = double(tous.filter((v) => avecDossier(v.format) && v.montage).map((v) => v.montage));
   if (montageDouble) refus.push(`Le dossier ${montageDouble} est utilisé deux fois.`);
-  if (!parts.some((p) => p.montage === "/boot")) refus.push("Il manque une partition pour /boot, directement sur un disque.");
-  if (!tous.some((v) => v.montage === "/")) refus.push("Il manque la racine du système, montée sur /.");
+  // En RAID, les grappes hors volume réuni portent / — ou /boot quand la racine est dans un volume réuni.
+  const miroirs = r.grappes.filter((g) => !g.lvm).length;
+  if (r.grappes.length === 0 && !parts.some((p) => p.montage === "/boot")) refus.push("Il manque une partition pour /boot, directement sur un disque.");
+  if (!tous.some((v) => v.montage === "/") && !(miroirs > 0 && r.groupes.length === 0)) refus.push("Il manque la racine du système, montée sur /.");
+  if (r.grappes.length > 0) refus.push(...refusRaid(r, miroirs));
   for (const g of r.groupes) {
     if (g.supports.length === 0) refus.push(`Le volume réuni « ${g.nom} » n’utilise aucune partition.`);
     if (g.volumes.filter((v) => v.reste).length > 1) refus.push(`Dans « ${g.nom} », un seul volume peut prendre l’espace restant.`);
@@ -141,6 +144,27 @@ export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l
   for (const p of parts) if (p.format === "raid-member" && !enRaid.includes(p.id)) refus.push(`« ${p.id} » n’appartient à aucun groupe RAID.`);
   if (double(enRaid)) refus.push(`« ${double(enRaid)} » sert deux fois dans les groupes RAID.`);
   return [...new Set(refus)];
+}
+
+/** Ce que le générateur du moteur (`preseed/partition.rs`) exige en plus d’une recette RAID. */
+function refusRaid(r: Recette, miroirs: number): string[] {
+  const refus: string[] = [];
+  if (partitionsDe(r).some((p) => p.format !== "biosgrub" && p.format !== "raid-member")) refus.push("Avec RAID, les disques ne portent que la partition de démarrage BIOS et des parts RAID.");
+  if (r.disques.some((d) => d.partitions[0]?.format !== "biosgrub")) refus.push("Avec RAID, chaque disque commence par une partition de démarrage BIOS.");
+  if (new Set(r.disques.map((d) => JSON.stringify(d.partitions.map((p) => [p.format, p.reste || p.taille])))).size > 1) refus.push("Avec RAID, partitionnez tous les disques à l’identique.");
+  if (r.groupes.length === 0) {
+    if (miroirs > 1) refus.push("Sans volume réuni, un seul groupe RAID : il porte la racine /.");
+  } else {
+    if (r.grappes.length !== 2 || miroirs !== 1 || r.groupes.length !== 1 || r.groupes[0]!.supports.length !== 1) refus.push("Avec LVM, il faut deux groupes RAID : un pour /boot, un pour l’unique volume réuni.");
+    if (r.groupes.some((g) => g.volumes.some((v) => v.montage === "/boot"))) refus.push("/boot est porté par un groupe RAID, pas par un volume.");
+  }
+  const disqueDe = new Map(r.disques.flatMap((d) => d.partitions.map((p) => [p.id, d.chemin] as const)));
+  for (const g of r.grappes) {
+    const prises = [...g.membres, ...g.secours];
+    if (new Set(prises.map((id) => disqueDe.get(id))).size < prises.length) refus.push(`« ${g.nom} » doit prendre chacune de ses parts sur un disque différent.`);
+    if (g.niveau === 0 && g.secours.length > 0) refus.push(`« ${g.nom} » : le RAID 0 n’a pas de disque de secours.`);
+  }
+  return refus;
 }
 
 /* ----------------------------------------------------------------- Capacités */

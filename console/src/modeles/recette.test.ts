@@ -57,3 +57,23 @@ test("un_miroir_raid_n_est_pas_annonce_comme_non_installable", () => {
 
   expect(refusInstallation({ groupes: [], disques: [disque("/dev/sda", "a"), disque("/dev/sdb", "b")], grappes: [{ nom: "md0", niveau: 1, membres: ["a", "b"], secours: [], lvm: false }] })).toEqual([]);
 });
+
+// La recette de `a_saved_raid1_recipe_produces_its_preseed` (server/src/preseed/partition.rs).
+const miroir = {
+  target_disks: ["/dev/sda", "/dev/sdb"],
+  disks: ["a", "b"].map((d) => ({ path: `/dev/sd${d}`, partitions: [{ id: `${d}1`, fs: "biosgrub", size_mb: 1 }, { id: `${d}2`, fs: "raid-member", fill: true }] })),
+  raid_arrays: [{ name: "md0", level: 1, members: ["a2", "b2"], is_pv: false }],
+};
+
+test("le_miroir_bios_que_le_moteur_installe_s_enregistre", () => {
+  const recette = lireRecette(JSON.stringify(miroir), "", "")!;
+
+  expect(refusRecette(recette, ["/dev/sda", "/dev/sdb"])).toEqual([]);
+  expect(refusInstallation(recette)).toEqual([]);
+});
+
+test("un_miroir_sans_demarrage_bios_reste_refuse", () => {
+  const recette = lireRecette(JSON.stringify({ ...miroir, disks: miroir.disks.map((d) => ({ ...d, partitions: d.partitions.slice(1) })) }), "", "")!;
+
+  expect(refusRecette(recette)).toEqual(["Avec RAID, chaque disque commence par une partition de démarrage BIOS."]);
+});
