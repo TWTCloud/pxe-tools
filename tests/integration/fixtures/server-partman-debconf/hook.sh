@@ -8,7 +8,7 @@ fail() {
 }
 
 normalize() {
-    tr '[:lower:]' '[:upper:]'
+    tr 'a-z' 'A-Z'
 }
 
 nic_count=0

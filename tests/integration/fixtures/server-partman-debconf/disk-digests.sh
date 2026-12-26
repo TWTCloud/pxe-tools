@@ -8,7 +8,7 @@ for expected do
     match=
     for disk in /sys/block/*; do
         [ -r "$disk/device/wwid" ] || continue
-        [ "$(tr '[:lower:]' '[:upper:]' < "$disk/device/wwid")" = "$expected" ] || continue
+        [ "$(tr 'a-z' 'A-Z' < "$disk/device/wwid")" = "$expected" ] || continue
         [ -z "$match" ] || exit 3
         match="/dev/${disk##*/}"
     done
