@@ -46,8 +46,8 @@ def main():
         fields = line.split('#', 1)[0].split()
         if not fields:
             continue
-        if len(fields) != 2 or fields[0] not in ('vm', 'perime'):
-            errors.append(f'{EXCLUSIONS}:{number} : attendu « vm chemin » ou « perime chemin ».')
+        if len(fields) != 2 or fields[0] not in ('vm', 'perime', 'echec'):
+            errors.append(f'{EXCLUSIONS}:{number} : attendu « vm|perime|echec chemin ».')
         elif fields[1] in listed:
             errors.append(f'{fields[1]} est inscrit deux fois.')
         else:
@@ -60,9 +60,9 @@ def main():
                for test in listed if test in run]
     if errors:
         sys.exit('\n'.join(errors))
-    counts = {kind: sum(value == kind for value in listed.values()) for kind in ('vm', 'perime')}
+    counts = {kind: sum(value == kind for value in listed.values()) for kind in ('vm', 'perime', 'echec')}
     print(f'{len(tests)} fichiers de test : {len(run)} lancés par la CI, '
-          f'{counts["vm"]} VM, {counts["perime"]} périmés.')
+          f'{counts["vm"]} VM, {counts["perime"]} périmés, {counts["echec"]} en échec.')
 
 
 if __name__ == '__main__':
