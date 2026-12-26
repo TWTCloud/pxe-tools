@@ -612,6 +612,10 @@ async fn dispatch(
         }
         if !matches!(path, console_port::ROUTE | sessions::ROUTE | "/login")
             && !path.starts_with("/console-assets/")
+            && !(site.console_app.is_some()
+                && (path == console_port::API
+                    || path.starts_with(login::API)
+                    || path.starts_with(console::ASSETS)))
         {
             return setup::redirect(StatusCode::SEE_OTHER, console_port::ROUTE);
         }
@@ -673,13 +677,28 @@ async fn dispatch(
             .body(bytes(""))
             .expect("valid redirect");
     }
-    if path == console_port::ROUTE {
+    let trial = (listener.port() != https_port).then(|| listener.port());
+    if path == console_port::ROUTE || (path == console_port::API && site.console_app.is_some()) {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let host = admin_authority(&parts.headers, HOST.as_str(), site)
             .filter(|authority| authority.port_u16().unwrap_or(443) == listener.port())
             .map(|authority| authority.host().to_owned());
+        if path == console_port::API {
+            let data = match console_api::received_on(site, &parts, peer, trial, body).await {
+                Ok(data) => data,
+                Err(refusal) => return refusal,
+            };
+            let action = admin::Action::ConsolePort(console_port::Visit {
+                site: site.clone(),
+                port: listener.port(),
+                host,
+                form: None,
+                api: Some(console_port::trying(data)),
+            });
+            return console_api::authorized(site, &parts, peer, action).await;
+        }
         let form = if readable {
             None
         } else if parts.method == Method::POST {
@@ -695,7 +714,7 @@ async fn dispatch(
         } else {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
-        return site
+        let reply = site
             .admin
             .serve(
                 &parts,
@@ -706,9 +725,16 @@ async fn dispatch(
                     port: listener.port(),
                     host,
                     form,
+                    api: None,
                 }),
             )
             .await;
+        return match site.console_app {
+            Some(app) if trial.is_some() && readable && reply.status() == StatusCode::OK => {
+                app.entrance()
+            }
+            _ => reply,
+        };
     }
     let canonical_path;
     let path = if let Some(suffix) = ["/machines", "/admin/devices"]
@@ -872,7 +898,7 @@ async fn dispatch(
         if !secure || site.console_app.is_none() {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
-        return login::serve(site, route, &parts, peer, body, setup_on_console).await;
+        return login::serve(site, route, &parts, peer, body, setup_on_console, trial).await;
     }
     if matches!(path, "/login" | "/logout") {
         if !secure {
@@ -881,9 +907,7 @@ async fn dispatch(
         if path == "/login" && readable {
             let page = site.admin.login(&parts, peer, &site.database, None).await;
             return match site.console_app {
-                Some(app) if listener.port() == https_port && !page.status().is_redirection() => {
-                    app.entrance()
-                }
+                Some(app) if !page.status().is_redirection() => app.entrance(),
                 _ => page,
             };
         }
