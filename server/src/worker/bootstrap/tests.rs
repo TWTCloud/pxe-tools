@@ -22,6 +22,7 @@ impl Bench {
         let alpine = Service {
             root: root.join("http"),
             required: root.join(".alpine-required"),
+            config: root.join("pxe.conf"),
         };
         let bench = Self { root, alpine };
         for script in ["bootstrap-apply-network.sh", "bootstrap-restart-dnsmasq.sh"] {
@@ -168,4 +169,17 @@ fn only_a_progress_line_moves_the_job_forward() {
     for line in ["progress:101:x\n", "progress:42\n", "progress:-1:x\n", "note progress:42:x\n"] {
         assert_eq!(progress(line.as_bytes()), None, "{line}");
     }
+}
+
+#[test]
+fn an_interrupted_preparation_or_removal_resumes_with_the_worker() {
+    let bench = Bench::new("off");
+    for kind in [crate::alpine::JOB, crate::alpine::REMOVE] {
+        bench
+            .db()
+            .execute("INSERT INTO init_jobs(job_type,status) VALUES(?1,'running')", [kind])
+            .unwrap();
+    }
+    crate::worker::recover(&bench.root.join("test.sqlite")).unwrap();
+    assert_eq!(bench.pending(), [crate::alpine::JOB, crate::alpine::REMOVE]);
 }

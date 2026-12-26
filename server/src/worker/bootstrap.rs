@@ -17,7 +17,7 @@ use std::{
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
 pub(crate) const APPLY_NETWORK: &str = "bootstrap:apply_pxe_network";
-const RESTART_NETWORK: &str = "bootstrap:restart_dnsmasq";
+pub(crate) const RESTART_NETWORK: &str = "bootstrap:restart_dnsmasq";
 const ALPINE_REQUIRED: &str =
     "Serveur PXE non démarré : l’image Alpine de découverte n’est pas vérifiée. \
     Téléchargez-la dans Images PXE ; l’activation reprendra ensuite.";
