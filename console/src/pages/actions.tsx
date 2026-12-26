@@ -14,7 +14,9 @@ import { aller } from "../route.ts";
 
 export type DemandeAction =
   | { nom: "redemarrer" | "arreter" | "inventaire" | "secours" | "quitter-secours"; appareil: AppareilResume }
-  | { nom: "tester" | "effacer" | "modele"; appareil: FicheAppareil }
+  | { nom: "tester" | "modele"; appareil: FicheAppareil }
+  /** `reparer` : le chemin d’un disque à réécrire en entier, choisi d’avance avec son test en écriture. */
+  | { nom: "effacer"; appareil: FicheAppareil; reparer?: string | undefined }
   | { nom: "supprimer"; appareils: AppareilResume[]; apres?: () => void };
 
 export type NomAction = DemandeAction["nom"];
@@ -65,7 +67,7 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
   if (active.nom === "supprimer") return <Suppression key={ouverture} {...commun} appareils={active.appareils} {...(active.apres ? { apres: active.apres } : {})} />;
   // La fiche se relit toutes les 5 s : le formulaire suit les disques du dernier relevé.
   if (active.nom === "tester") return <Test key={ouverture} {...commun} appareil={active.appareil} />;
-  if (active.nom === "effacer") return <Effacer key={ouverture} {...commun} appareil={active.appareil} />;
+  if (active.nom === "effacer") return <Effacer key={ouverture} {...commun} appareil={active.appareil} reparer={active.reparer} />;
   if (active.nom === "modele") return <Modele key={ouverture} {...commun} appareil={active.appareil} />;
 
   const { appareil, nom } = active;
@@ -217,6 +219,9 @@ function Test({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppa
   );
 }
 
+/** Le motif fixe sur un disque à plateaux, le motif aléatoire sur une mémoire flash. */
+export const modeReparation = (d: Pick<DisqueAppareil, "rotational">): ModeTest => (d.rotational ? "badblocks_fixed_rw" : "badblocks_quick_rw");
+
 function contenu(d: DisqueAppareil): string {
   const lignes = lignesPartitions(d).map((p) => p.contenu);
   if (lignes.length) return `Contient : ${lignes.join(", ")}.`;
@@ -224,10 +229,11 @@ function contenu(d: DisqueAppareil): string {
 }
 
 /** Effacer et « tester en écrivant » détruisent tous deux les données : la même fenêtre, avec son mot à saisir. */
-function Effacer({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppareil }) {
+function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { appareil: FicheAppareil; reparer?: string | undefined }) {
   const disques = disquesVisables(appareil);
-  const [operation, setOperation] = useState<"effacer" | "ecrire">("effacer");
-  const [choix, setChoix] = useState<Record<string, string>>({});
+  const vise = disques.find((d) => d.disque.path === reparer);
+  const [operation, setOperation] = useState<"effacer" | "ecrire">(vise ? "ecrire" : "effacer");
+  const [choix, setChoix] = useState<Record<string, string>>(() => (vise ? { [vise.valeur]: modeReparation(vise.disque) } : {}));
   const [apres, setApres] = useState<NonNullable<Effacement["post_action"]>>("poweroff");
   const [saisie, setSaisie] = useState("");
   const methodes: Record<string, string> = operation === "effacer" ? EFFACEMENTS : ECRITURES;
