@@ -36,6 +36,7 @@ mod preset_ansible;
 mod presets;
 mod profile;
 mod proxmox;
+mod remote_identity;
 mod sessions;
 mod settings;
 mod setup;
@@ -1434,6 +1435,26 @@ async fn dispatch(
         {
             Ok(Ok(reply)) => reply,
             _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Webhook unavailable\n"),
+        };
+    }
+    if path == remote_identity::ROUTE {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        if parts.method != Method::POST {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
+        }
+        let Ok(_permit) = site.requests.try_acquire() else {
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
+        };
+        let body = Limited::new(body, remote_identity::BODY_LIMIT).collect();
+        let Ok(Ok(data)) = timeout(Duration::from_secs(15), body).await else {
+            return plain(StatusCode::BAD_REQUEST, "invalid declaration\n");
+        };
+        let site = site.clone();
+        return match task::spawn_blocking(move || remote_identity::receive(&site.database, &data.to_bytes())).await {
+            Ok(Ok(reply)) => reply,
+            _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Declaration unavailable\n"),
         };
     }
 
