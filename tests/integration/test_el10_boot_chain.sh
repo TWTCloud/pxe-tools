@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LGPL-3.0-only
-# Build the boot files of an Enterprise Linux 10 server with the real bootstrap
-# scripts. Installs packages: run only in a disposable container with network
+# Build the boot files of an Enterprise Linux 10 or Fedora server with the real
+# bootstrap scripts. Installs packages: run only in a disposable container with network
 # access. This proves the build and the signature, not that a client boots.
 set -euo pipefail
 [[ -f /.dockerenv ]] || { echo 'A disposable container is required.' >&2; exit 1; }
 source=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
-dnf -q -y install epel-release
+. /etc/os-release
+if [[ "$ID" != fedora ]]; then dnf -q -y install epel-release; fi
 # EPEL mirrors lag behind the announced index for some minutes after each push.
 for _ in {1..10}; do
     if dnf -q makecache >/dev/null 2>&1; then break; fi
@@ -31,6 +32,8 @@ if [[ "$(uname -m)" == aarch64 ]]; then
     export PXE_ARM64_SECURE_BOOT=1
     files+=(grubaa64.efi mmaa64.efi)
 fi
+# Only Fedora 44 ships the BIOS build of iPXE.
+if [[ "$ID:$VERSION_ID" == fedora:44 ]]; then files+=(ipxe.lkrn); fi
 
 for script in generate-mok install-pxe-bins build-grub; do
     bash "$BOOTSTRAP_SCRIPTS_DIR/bootstrap-$script.sh"
@@ -40,4 +43,4 @@ for file in "${files[@]}"; do
     [[ -s "$TFTP_ROOT/$file" ]] || { echo "Fichier de démarrage manquant : $file" >&2; exit 1; }
 done
 sbverify --cert "$MOK_DIR/MOK.pem" "$TFTP_ROOT/grubx64.efi"
-echo 'Chaîne de chargeurs EL10 construite et signée.'
+echo "Chaîne de chargeurs construite et signée : $PRETTY_NAME."
