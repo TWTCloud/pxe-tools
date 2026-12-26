@@ -38,16 +38,6 @@ async function portLibre(): Promise<number> {
   return port;
 }
 
-const lireTexte = (html: string) =>
-  html.replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code))).replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
-    .replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-
-function champCache(html: string, nom: string): string {
-  const trouve = new RegExp(`name="${nom}" value="([^"]*)"`).exec(html)?.[1];
-  if (trouve === undefined) throw new Error(`Champ « ${nom} » absent de l’assistant de configuration.`);
-  return lireTexte(trouve);
-}
-
 /** Les écrans de l’assistant de premier démarrage, sans navigateur : le serveur reste seul juge de chaque étape. */
 async function configurer(api: APIRequestContext) {
   const etape = async (chemin: string, form: Record<string, string>) => {
@@ -58,9 +48,9 @@ async function configurer(api: APIRequestContext) {
   await etape("/init/code", { code: CODE });
   await etape("/init/admin", { username: COMPTE, password: motDePasse, password_confirm: motDePasse });
   await etape("/init/network", { role: "console" });
-  await etape("/init/options", { skip_options: "yes" });
-  const revue = await (await api.get("/init/done")).text();
-  await etape("/init/complete", { plan: champCache(revue, "plan"), options: champCache(revue, "options"), confirmation: "yes" });
+  const { revision } = (await (await api.get("/init/api/setup")).json()) as { revision: string };
+  const fin = await api.post("/init/api/complete", { data: { revision } });
+  if (!fin.ok()) throw new Error(`/init/api/complete a répondu ${fin.status()} : ${await fin.text()}`);
 }
 
 /** `configure: false` laisse le serveur à son premier démarrage, avant le code de configuration. */

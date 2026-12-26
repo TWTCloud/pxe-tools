@@ -38,8 +38,8 @@ async function demander<T>(chemin: string, corps?: unknown): Promise<T> {
     reponse = await fetch(chemin, {
       method: corps === undefined ? "GET" : "POST",
       cache: "no-store",
-      headers: { Accept: "application/json", "X-PXE-Console-Request": "1", ...(corps === undefined ? {} : { "Content-Type": "application/json" }) },
-      ...(corps === undefined ? { signal: AbortSignal.timeout(DELAI_LECTURE) } : { body: JSON.stringify(corps) }),
+      headers: { Accept: "application/json", "X-PXE-Console-Request": "1", ...(corps === undefined || corps instanceof URLSearchParams ? {} : { "Content-Type": "application/json" }) },
+      ...(corps === undefined ? { signal: AbortSignal.timeout(DELAI_LECTURE) } : { body: corps instanceof URLSearchParams ? corps : JSON.stringify(corps) }),
     });
     texte = await reponse.text();
   } catch {
@@ -97,6 +97,17 @@ export interface Configuration {
   interfaces: Interface[];
   /** `null` tant que l’usage n’a pas été choisi. */
   network: ReseauGarde | null;
+  options: {
+    /** Vide : le dossier d’origine. */
+    directory: string;
+    /** Où déposer les fichiers, d’après `directory`. */
+    inbox: string;
+    ansible: boolean;
+    ansible_available: boolean;
+  };
+  alpine_ready: boolean;
+  /** Ce que montre le récapitulatif : le serveur refuse d’appliquer autre chose. */
+  revision: string | null;
 }
 
 export interface DemandeReseau {
@@ -110,3 +121,34 @@ export interface DemandeReseau {
 export const lireConfiguration = () => demander<Configuration>("/init/api/setup");
 /** Garde la réponse pour la suite : rien n’est appliqué avant la dernière étape. */
 export const garderReseau = (reseau: DemandeReseau) => demander<Suite>("/init/api/network", reseau);
+export const garderOptions = (options: { directory?: string; ansible?: boolean }) => demander<Configuration>("/init/api/options", options);
+export const appliquer = (revision: string) => demander<Suite>("/init/api/complete", { revision });
+
+export interface Dossier {
+  path: string | null;
+  parent: string | null;
+  selectable: boolean;
+  can_create: boolean;
+  selection_reason: string | null;
+  directories: { name: string; path: string; unavailable: string | null; note: string | null }[];
+  truncated: boolean;
+}
+
+/** Vide : les emplacements de stockage du serveur. */
+export const lireDossier = (chemin: string) => demander<Dossier>(`/settings/images/storage/browse${chemin ? `?${new URLSearchParams({ path: chemin })}` : ""}`);
+
+const ESSAIS = 30;
+/** Le service de traitement crée le dossier : on attend son résultat, et on rend le chemin créé. */
+export async function creerDossier(parent: string, name: string, pause = 1000): Promise<string> {
+  const { id, path } = await demander<{ id: number; path: string }>("/settings/images/storage/create", new URLSearchParams({ parent, name })).catch((erreur: unknown) => {
+    // Cette adresse, partagée avec les pages actuelles, met sa phrase dans `error`.
+    throw erreur instanceof Refus && erreur.code ? new Refus(erreur.statut, erreur.code) : erreur;
+  });
+  for (let essai = 0; essai < ESSAIS; essai++) {
+    const { status, message } = await demander<{ status: string; message: string | null }>(`/jobs/${id}/status`);
+    if (status === "success") return path;
+    if (status === "failed" || status === "skipped") throw new Error(message ?? "Le dossier n’a pas pu être créé.");
+    await new Promise((suite) => setTimeout(suite, pause));
+  }
+  throw new Error("La création attend encore le service de traitement. Rouvrez cette fenêtre dans un instant.");
+}
