@@ -55,6 +55,14 @@ déléguées à un autre hôte, de collecte de faits (`setup`) ou locales (`debu
 pour cela son greffon `pxe_provision_receipt` devant les chemins de greffons
 que donne `ansible-config` : ceux de l’`ansible.cfg` du dépôt restent chargés.
 
+Le nom d’hôte d’un appareil doit être celui d’une machine de l’inventaire :
+le playbook n’agit que sur elle. Il ne contient que des lettres, chiffres, `.`,
+`_` et `-`, et n’est ni `all`, ni `ungrouped`, ni `localhost`, ni `127.0.0.1`.
+Un groupe peut porter le même nom qu’une machine, pas en tenir lieu. Le worker
+le vérifie avec `ansible-inventory` avant chaque lancement et refuse sinon de
+lancer le playbook. La console refuse ces noms à la saisie, ainsi que ceux des
+groupes sans machine homonyme, tels que lus au dernier lancement.
+
 Un redéploiement reçoit les mêmes variables que l’installation. Quand
 l’approbation des sources est activée, il n’exécute que les fichiers approuvés
 pour le rôle. Il est refusé tant que le dépôt a avancé depuis l’approbation, y

@@ -46,7 +46,7 @@ use super::{
     ui::{page, ConsoleSection},
     ErrorBox, Reply,
 };
-use crate::{connect, dhcp_server, disk_identity, preseed, pxe, setting};
+use crate::{ansible_hosts, connect, dhcp_server, disk_identity, preseed, pxe, setting};
 use overrides::Overrides;
 use saved::Saved;
 pub(super) use refusal::{Draft, Refusal, DISK_CHANGED};
@@ -87,6 +87,12 @@ pub(super) fn register(path: &Path, form: Option<&[u8]>) -> Result<Reply, ErrorB
             "Adresse MAC invalide\n",
         ));
     };
+    if let Some(name) = hostname.as_deref() {
+        let db = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        if ansible_hosts::names_other_hosts(&db, name)? {
+            return Ok(plain(StatusCode::UNPROCESSABLE_ENTITY, ansible_hosts::RULE));
+        }
+    }
     Ok(match add(path, &mac, hostname.as_deref())? {
         Some(id) => redirect(StatusCode::SEE_OTHER, format!("/admin/inventaire/{id}")),
         None => plain(
@@ -1065,6 +1071,9 @@ fn plan_installation(
     let hostname = selection.hostname.trim().to_ascii_lowercase();
     if !valid_hostname(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
+    }
+    if ansible_hosts::names_other_hosts(tx, &hostname)? {
+        return Ok(Err(Refusal::invalid("hostname", ansible_hosts::RULE)));
     }
     if selection.disk.is_empty()
         || !matches!(selection.after_diagnostic.as_str(), "" | "yes")

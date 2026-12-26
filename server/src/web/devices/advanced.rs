@@ -233,6 +233,9 @@ pub(super) fn submit(
     if !super::valid_hostname(&hostname) {
         return refuse(Refusal::invalid("hostname", HOSTNAME_RULE));
     }
+    if crate::ansible_hosts::names_other_hosts(&tx, &hostname)? {
+        return refuse(Refusal::invalid("hostname", crate::ansible_hosts::RULE));
+    }
     if matches!(route, Route::Form) && selection.review.len() != 64
         || matches!(route, Route::Review)
             && (!selection.confirm.is_empty()
@@ -1030,6 +1033,20 @@ mod tests {
                 Some(name) => assert!(field(&page, name).contains(r#"aria-invalid="true""#), "{change:?}"),
                 None => assert!(!page.contains(r#"aria-invalid="true""#), "{change:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn a_name_ansible_reads_as_other_hosts_is_refused_before_the_review() {
+        for (seed, name) in [
+            ("", "all"),
+            ("INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),('ansible_inventory_groups','[\"serveurs-web\"]');", "Serveurs-Web"),
+        ] {
+            let (status, page) = send(Route::Review, seed, &[("hostname", name)]);
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+            assert!(field(&page, "hostname").contains(r#"aria-invalid="true""#), "{name}");
+            assert!(page.contains(crate::ansible_hosts::RULE), "{name}");
         }
     }
 
