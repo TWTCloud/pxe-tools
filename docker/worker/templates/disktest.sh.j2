@@ -868,11 +868,14 @@ if [ "$PREFLIGHT_OK" -ne 1 ]; then
     : # rien à lancer
 elif [ "$PARALLEL" = "true" ]; then
     log_line "Lancement des $JOB_COUNT tests en parallèle"
+    test_pids=""
     while IFS='|' read -r d m dev; do
         [ -z "$d" ] && continue
         run_one_test "$d" "$m" "$dev" &
+        test_pids="$test_pids $!"
     done < "$VERIFIED_FILE"
-    wait
+    # Jamais « wait » seul : il attendrait aussi le banner, qui ne s'arrête qu'à all-done.
+    for test_pid in $test_pids; do wait "$test_pid"; done
 else
     log_line "Lancement des $JOB_COUNT tests en séquentiel"
     while IFS='|' read -r d m dev; do

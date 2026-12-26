@@ -6,7 +6,7 @@
 use super::{
     admin::{outside_local_mode, SignInRefusal},
     console,
-    console_api::{error, method_not_allowed, not_found, received},
+    console_api::{error, method_not_allowed, not_found, received, MAX_BODY},
     jobs::json_reply,
     oidc::{Outcome, LOGIN_PREFIX},
     sessions,
@@ -49,7 +49,7 @@ async fn answer(
     body: Incoming,
     setup_reachable: bool,
 ) -> Result<Reply, Reply> {
-    let data = received(site, parts, peer, body).await?;
+    let data = received(site, parts, peer, body, MAX_BODY).await?;
     match (route, data) {
         ("options", None) => Ok(success(options(site))),
         ("session", Some(data)) => {

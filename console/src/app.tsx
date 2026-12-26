@@ -3,13 +3,17 @@ import { useLecture } from "./api/lecture.ts";
 import { Coquille, TITRES, useTheme } from "./coquille.tsx";
 import { MoiContexte } from "./droits.ts";
 import { AVenir } from "./pages/a-venir.tsx";
+import { Catalogue } from "./pages/catalogue.tsx";
 import { Accueil } from "./pages/accueil.tsx";
 import { Activite } from "./pages/activite.tsx";
 import { Appareils } from "./pages/appareils.tsx";
 import { Fiche, estOnglet } from "./pages/fiche.tsx";
 import { ChoisirAppareil, Installer } from "./pages/installer.tsx";
 import { Introuvable } from "./pages/introuvable.tsx";
+import { PageModele } from "./pages/modele.tsx";
+import { Modeles } from "./pages/modeles.tsx";
 import { Suivi } from "./pages/suivi.tsx";
+import { Systemes } from "./pages/systemes.tsx";
 import { RechercheRapide } from "./recherche.tsx";
 import { useRoute } from "./route.ts";
 
@@ -48,6 +52,14 @@ function Ecran() {
     if (reste !== undefined) return <Introuvable />;
     if (estOnglet(sous)) return <Fiche key={identifiant} id={identifiant} />;
     return sous === "suivi" || sous === "operation" ? <Suivi key={identifiant} id={identifiant} /> : <Introuvable />;
+  }
+  if (racine === "systemes" && identifiant === "modeles" && sous !== "") {
+    return /^\d+$/.test(sous) && segments.length <= 4 ? <PageModele key={sous} id={sous} section={reste} /> : <Introuvable />;
+  }
+  if (racine === "systemes" && sous === "") {
+    if (identifiant === undefined) return <Systemes />;
+    if (identifiant === "catalogue") return <Catalogue />;
+    if (identifiant === "modeles") return <Modeles />;
   }
   const titre = TITRES[racine === "systemes" && identifiant && identifiant in TITRES ? identifiant : racine];
   return titre ? <AVenir titre={titre} /> : <Introuvable />;
