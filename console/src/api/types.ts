@@ -891,3 +891,118 @@ export interface Accueil {
   images: { family: Famille; name: string; version: string; arch: string; tone: string; status: string }[] | null;
 }
 
+
+export type EtatSysteme =
+  "ready" | "pending" | "downloading" | "stalled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
+
+export interface ActionSysteme {
+  allowed: boolean;
+  reason: string | null;
+}
+
+/** Une image gérée par le serveur. `actions` est nul quand rien n’est possible pour ce compte ou pendant un travail. */
+export interface Systeme {
+  id: string;
+  distro: string;
+  title: string;
+  version: string;
+  arch: string;
+  state: EtatSysteme;
+  enabled: boolean;
+  progress: number | null;
+  error: string | null;
+  size_bytes: number | null;
+  downloaded_at: string | null;
+  updated_at: string | null;
+  iso_retained: boolean | null;
+  actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
+}
+
+export interface PreparationMedia {
+  job: string;
+  title: string;
+  source: string | null;
+  state: "pending" | "running" | "failed";
+  message: string | null;
+  received_bytes: number | null;
+  total_bytes: number | null;
+}
+
+export interface Systemes {
+  images: Systeme[];
+  windows: { title: string; editions: string[] }[];
+  preparations: PreparationMedia[];
+  service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
+  active: boolean;
+}
+
+/** `null` : le compte n’a pas le droit de voir cette liste. */
+export interface UsagesSysteme {
+  models: { id: string; name: string }[] | null;
+  devices: { id: string; label: string; reason: string }[] | null;
+}
+
+export type EtatCatalogue =
+  | "available"
+  | "pending"
+  | "downloading"
+  | "preparing"
+  | "downloaded"
+  | "other_languages"
+  | "deleting"
+  | "failed"
+  | "unsupported";
+
+export interface CaseCatalogue {
+  value: string;
+  state: EtatCatalogue;
+}
+
+export interface VersionCatalogue {
+  version: string;
+  latest: boolean;
+  archived: boolean;
+  /** Intel / AMD puis ARM. */
+  cells: (CaseCatalogue | null)[];
+}
+
+export interface FamilleCatalogue {
+  code: string;
+  title: string;
+  series: { name: string | null; channel: string | null; versions: VersionCatalogue[] }[];
+}
+
+export interface Catalogue {
+  families: FamilleCatalogue[];
+  refresh: { running: boolean; failed: boolean };
+  auto: { enabled: boolean; interval_hours: number };
+  proxmox_unavailable: boolean;
+  pxe_ready: boolean;
+}
+
+export interface ImportMedia {
+  kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
+  source: string;
+  sha256: string;
+  profile: string;
+}
+
+export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
+
+export interface Modele {
+  id: string;
+  name: string;
+  /** Vide pour un compte qui ne peut que consulter. */
+  description: string;
+  family: string;
+  version: string;
+  method: MethodeModele;
+  devices: number;
+  /** Le dépôt Git a changé depuis la dernière synchronisation : un choix est attendu. */
+  git_conflict: boolean;
+  actions: { duplicate: boolean; delete: ActionSysteme } | null;
+}
+
+export interface Modeles {
+  presets: Modele[];
+}
