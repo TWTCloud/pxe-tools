@@ -3,7 +3,7 @@
 // Partitionnement saisi sur la fiche : une copie propre à cette installation, tirée d’un modèle
 // ou de zéro. La vérification et la confirmation sont celles de l’installation avancée.
 
-use super::{advanced, escape, overrides, readiness, Device, Draft, ErrorBox, Refusal, Reply};
+use super::{advanced, escape, network, overrides, readiness, Device, Draft, ErrorBox, Refusal, Reply};
 use crate::web::{preset_ansible, ui};
 use crate::{disk_identity, migrations, preseed, preset_import, pxe};
 use rusqlite::Connection;
@@ -196,6 +196,7 @@ pub(super) fn form(
 
     storage(&mut html, device, draft)?;
     wipes(&mut html, device, draft)?;
+    network::fields(db, &mut html, device, draft, "Celui du modèle, ou DHCP sans modèle")?;
     overrides::fields(&mut html, draft, false, true)?;
     if can_ansible {
         preset_ansible::deployment(db, &mut html, |field| draft.value(field, ""))?;

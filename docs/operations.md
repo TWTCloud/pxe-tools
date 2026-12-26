@@ -104,6 +104,28 @@ accessible aux clients. Le mode secours fournit un terminal local sans monter
 les disques. Les opérations disque lancées depuis la console ciblent toujours
 les disques sélectionnés par leur identité.
 
+### Télécharger Alpine à l’avance, ou la retirer
+
+L’image Alpine est indispensable au serveur PXE : il ne répond à aucune machine
+tant qu’elle n’est pas vérifiée. Quand PXE est désactivé, elle peut être
+téléchargée à l’avance, ou retirée pour libérer de la place. Ces actions
+passent par l’API de la console, avec les droits **Consulter les images PXE** et
+**Gérer les images PXE** :
+
+| Demande | Effet |
+|---|---|
+| `GET /admin/api/systems/service` | État (`absent`, `pending`, `preparing`, `ready`, `failed`, `deleting`), progression, raison d’un échec, place occupée, actions permises avec le motif d’un refus. |
+| `POST /admin/api/systems/service/prepare` avec `{}` | Télécharge et vérifie Alpine, ou relance après un échec. Le réseau PXE n’est pas démarré. |
+| `DELETE /admin/api/systems/service` avec `{"confirm":"Alpine"}` | Retire toutes les versions d’Alpine présentes. |
+
+Le retrait est refusé tant que PXE est actif, qu’une activation est en attente ou
+que la configuration réseau est en cours d’application. Réactiver PXE télécharge et
+vérifie de nouveau Alpine avant de répondre aux machines.
+
+Après une mise à jour qui change la version d’Alpine, l’ancienne reste en service
+jusqu’à ce que la nouvelle soit vérifiée. Elle est ensuite conservée : aucune
+version n’est effacée automatiquement, seul le retrait le fait.
+
 ## Grappe RAID : disques renommés au démarrage de l’installateur
 
 Le noyau peut nommer les disques autrement que pendant l’inventaire. Avant tout
