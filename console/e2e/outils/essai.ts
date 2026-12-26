@@ -36,13 +36,6 @@ export const test = base.extend<{ surveillance: Surveillance }, { serveur: Serve
   ],
 });
 
-/**
- * Firefox applique une animation SVG comme un style en ligne : la politique de sécurité refuse les valeurs « 0 150 » et
- * « 0 » du trait de l’indicateur de chargement, à chaque image. Seules ces deux empreintes sont écartées ici ;
- * `coquille.e2e.ts` garde le défaut visible.
- */
-export const INDICATEUR_REFUSE = /style-src-attr.*sha256-(PJj\/2qb3cCwpfScih4BEb5hDIqyBnJaNjYfZElN68vU|X\+zrZv\/IbzjZUnhsbWlsecLbwjndTpG0ZynXOif7V\+k)=|Prevented too many CSP reports/;
-
 /** Firefox note une police dont la page a été quittée avant la fin du chargement (`NS_BINDING_ABORTED`). Une police absente a un autre code. */
 const POLICE_ABANDONNEE = /downloadable font: download failed .*status=2152398850\b/;
 
@@ -52,7 +45,7 @@ export function surveiller(page: Page, origine: string): () => string[] {
   page.on("pageerror", (e) => erreurs.push(`exception : ${e.message}`));
   page.on("console", (m) => {
     // Un serveur occupé répond 503 et la console refait la lecture (`client.ts`) : le navigateur le note quand même.
-    if (m.type() === "error" && !/status of 503/.test(m.text()) && !INDICATEUR_REFUSE.test(m.text()) && !POLICE_ABANDONNEE.test(m.text())) erreurs.push(`console : ${m.text()} (${m.location().url})`);
+    if (m.type() === "error" && !/status of 503/.test(m.text()) && !POLICE_ABANDONNEE.test(m.text())) erreurs.push(`console : ${m.text()} (${m.location().url})`);
   });
   page.on("request", (r) => {
     if (!r.url().startsWith(`${origine}/`) && !/^(data|blob|about):/.test(r.url())) erreurs.push(`demande vers l’extérieur : ${r.url()}`);
