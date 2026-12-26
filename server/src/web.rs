@@ -37,17 +37,19 @@ mod preset_ansible;
 mod presets;
 mod profile;
 mod proxmox;
+mod remote_identity;
 mod sessions;
 mod settings;
 mod setup;
 mod startup_updates;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod ui;
 mod updates;
 mod winpe;
 mod worker_status;
 
+pub(crate) use ansible_settings::save_vault;
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
@@ -56,6 +58,7 @@ pub(crate) use onboarding::{
     activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
     refresh_pxe_address, ACTIVATE_PXE, DEFERRED_NETWORK,
 };
+pub(crate) use presets::valid_playbook;
 pub(crate) use setup::adopt_existing_database;
 pub(crate) use updates::schedule_automatic_check;
 
@@ -1434,6 +1437,26 @@ async fn dispatch(
         {
             Ok(Ok(reply)) => reply,
             _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Webhook unavailable\n"),
+        };
+    }
+    if path == remote_identity::ROUTE {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        if parts.method != Method::POST {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
+        }
+        let Ok(_permit) = site.requests.try_acquire() else {
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
+        };
+        let body = Limited::new(body, remote_identity::BODY_LIMIT).collect();
+        let Ok(Ok(data)) = timeout(Duration::from_secs(15), body).await else {
+            return plain(StatusCode::BAD_REQUEST, "invalid declaration\n");
+        };
+        let site = site.clone();
+        return match task::spawn_blocking(move || remote_identity::receive(&site.database, &data.to_bytes())).await {
+            Ok(Ok(reply)) => reply,
+            _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Declaration unavailable\n"),
         };
     }
 

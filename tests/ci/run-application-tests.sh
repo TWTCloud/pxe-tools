@@ -138,5 +138,6 @@ python3 tests/unit/test_checkpoint_resend.py
 python3 tests/unit/test_checkpoint_catalog.py
 python3 tests/integration/test_ansible_target_receipt.py
 python3 tests/integration/test_ansible_redeploy.py
+python3 tests/integration/test_remote_hosts.py
 python3 tests/integration/test_windows_ansible_provision.py
 echo '::endgroup::'

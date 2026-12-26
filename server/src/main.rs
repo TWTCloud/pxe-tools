@@ -25,6 +25,7 @@ mod postboot;
 mod preseed;
 mod preset_import;
 mod pxe;
+mod remote_hosts;
 mod web;
 mod worker;
 
@@ -185,6 +186,11 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
         if flag == "--serve-guided" && Path::new(config).is_absolute() {
             return web::serve(Path::new(config));
+        }
+    }
+    if let [flag, config, words @ ..] = args.as_slice() {
+        if flag == "--remote-hosts" && Path::new(config).is_absolute() {
+            return remote_hosts::cli::run(Path::new(config), words);
         }
     }
     if let [flag, config, path] = args.as_slice() {
