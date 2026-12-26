@@ -7,7 +7,7 @@ import type { ConfirmationPartition, DemandePartition, ModeleDepart, Verificatio
 import { ecrireRecette, exemples as surDisques, lireRecette, partitionsDe, refusInstallation, refusRecette, type Recette } from "../modeles/recette.ts";
 import { demandeAnsible, secretDuCompte, surcharges, type ModeleChoix, type Reglages, type Retour, type Systeme } from "./installation.ts";
 
-/** « chemin:numéro de série » → mode d’effacement avant l’installation. */
+/** « chemin:identité » → mode d’effacement avant l’installation. */
 export type Effacements = Record<string, "partial" | "full">;
 
 export interface Partitionnement {
@@ -76,7 +76,7 @@ export function choisirDisque(
 export interface DisquesDeLAppareil {
   /** Les disques découverts à l’identité vérifiable, donc partitionnables. */
   chemins: string[];
-  /** Ceux qui ont un numéro de série, donc effaçables avant l’installation : « chemin:numéro ». */
+  /** Les mêmes, effaçables avant l’installation : « chemin:identité ». */
   effacables: string[];
   bios: boolean;
 }
