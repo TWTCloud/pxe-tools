@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { expect, test, type Page } from "./outils/essai.ts";
 import { champSecret, ouvrir, sansDebordement } from "./outils/controles.ts";
 import { colle } from "./outils/presse-papiers.ts";
-import { LECTURE_TROP_TOT, dossierInstalle, ouvrirSection } from "./outils/reglages.ts";
+import { dossierInstalle, ouvrirSection } from "./outils/reglages.ts";
 import { jouer, modifierReponse } from "./outils/reponses.ts";
 
 interface Vue {
@@ -13,8 +13,6 @@ interface Vue {
 }
 const REGLAGES = "/admin/api/settings/ansible";
 const ouvrirAnsible = (page: Page) => ouvrirSection(page, "ansible");
-
-test.beforeEach(({ surveillance }) => surveillance.tolerer(LECTURE_TROP_TOT));
 
 test("tout déplié, le module tient à 320 px en clair et en sombre", async ({ page }) => {
   await dossierInstalle(page);
@@ -32,7 +30,6 @@ test("tout déplié, le module tient à 320 px en clair et en sombre", async ({ 
 });
 
 test("un long dossier de playbooks tient à 320 px", async ({ page }) => {
-  test.fail(true, "Défaut de la PR 416 : le dossier des playbooks ne va pas à la ligne et sort de l’écran.");
   await modifierReponse<Vue>(page, REGLAGES, (r) => ({ ...r, module: { ...r.module, workdir: "/srv/atelier/configurations/pxe-tools/ansible/espace-de-travail" } }));
   await page.setViewportSize({ width: 320, height: 720 });
   await ouvrirAnsible(page);

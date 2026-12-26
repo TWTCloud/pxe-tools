@@ -2,16 +2,13 @@
 /** Les réglages du serveur : réseau, mises à jour, accès, découverte, menu de démarrage, zone de danger. */
 import { expect, test, type Page } from "./outils/essai.ts";
 import { ouvrir, sansDebordement, verifierOuverture } from "./outils/controles.ts";
-import { LECTURE_TROP_TOT, dossierInstalle } from "./outils/reglages.ts";
+import { dossierInstalle } from "./outils/reglages.ts";
 import { jouer, modifierReponse } from "./outils/reponses.ts";
 
 const TITRE = "Réglages";
 const section = (page: Page, id: string) => page.locator(`#s-${id}`);
 
-test.beforeEach(({ surveillance }) => surveillance.tolerer(LECTURE_TROP_TOT));
-
 test("rien n’est demandé avant de connaître les droits du compte", async ({ page }) => {
-  test.fail(true, "Défaut de la PR 414 : ouverte directement, la page lit toutes les sections avant de savoir lesquelles sont permises.");
   const demandes: string[] = [];
   page.on("request", (r) => demandes.push(new URL(r.url()).pathname));
   await ouvrir(page, "/reglages", TITRE);
@@ -24,7 +21,6 @@ test("s’ouvre en clair et en sombre à 320 et 390 px", async ({ page }) => {
 });
 
 test("un lien direct arrive sur sa section", async ({ page }) => {
-  test.fail(true, "Défaut de la PR 414 : la page défile avant l’arrivée des données, qui repoussent ensuite la section hors de l’écran.");
   await page.setViewportSize({ width: 390, height: 844 });
   await ouvrir(page, "/reglages/decouverte", TITRE);
   await expect(section(page, "decouverte")).toBeInViewport();
@@ -32,7 +28,6 @@ test("un lien direct arrive sur sa section", async ({ page }) => {
 
 for (const [ou, largeur] of [["la liste, sur un téléphone", 390], ["le sommaire, sur un grand écran", 1440]] as const)
   test(`une section s’atteint par ${ou}`, async ({ page }) => {
-    test.fail(true, "Défaut de la PR 414 : le défilement animé et celui du changement d’adresse s’annulent, la page ne bouge pas.");
     await page.setViewportSize({ width: largeur, height: 844 });
     await ouvrir(page, "/reglages", TITRE);
     if (largeur === 390) {

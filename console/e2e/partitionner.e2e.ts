@@ -19,7 +19,6 @@ async function partitionner(page: Page, { id }: Appareil) {
 }
 
 test("le choix du disque tient à 320 px", async ({ page }) => {
-  test.fail(true, "Défaut de la PR 423 : « Partitionner à la main, avec ou sans modèle » ne va pas à la ligne et sort de l’écran.");
   await page.setViewportSize({ width: 320, height: 720 });
   await choisirDebian(page, 1);
   await sansDebordement(page);
@@ -96,7 +95,6 @@ test("la recette d’un modèle se pose sur les disques de l’appareil", async 
 });
 
 test("les réglages de l’installation tiennent à 320 px", async ({ page, serveur }) => {
-  test.fail(true, "Défaut de la PR 423 : « Compte administrateur et réglages de cette installation » ne va pas à la ligne et sort de l’écran.");
   await page.setViewportSize({ width: 320, height: 720 });
   await partitionner(page, await preparer(serveur));
   await page.getByRole("button", { name: "Continuer" }).click();
