@@ -212,14 +212,11 @@ pub(super) fn form(
 }
 
 // Ce que l’éditeur reprend d’un modèle choisi : sa recette et son pré-effacement.
-fn model_layout(db: &Connection, preset: i64, html: &mut String) -> Result<(), ErrorBox> {
+pub(super) fn proposal(db: &Connection, preset: i64) -> Result<(Option<String>, Option<Value>), ErrorBox> {
     let Some(snapshot) = migrations::snapshot_for_preset(db, preset)? else {
-        return Ok(());
+        return Ok((None, None));
     };
-    if let Some(plan) = snapshot["partition_custom_json"].as_str() {
-        html.push_str(r#"" data-plan=""#);
-        escape(html, plan);
-    }
+    let plan = snapshot["partition_custom_json"].as_str().map(str::to_owned);
     let modern = snapshot["pre_wipe_mode_json"].as_str().unwrap_or_default().trim();
     let spec = if modern.is_empty() {
         snapshot["pre_wipe_mode"].as_str().unwrap_or_default().trim()
@@ -230,6 +227,15 @@ fn model_layout(db: &Connection, preset: i64, html: &mut String) -> Result<(), E
         "full" | "partial" => Some(json!({"*": spec})),
         raw => serde_json::from_str::<Value>(raw).ok().filter(Value::is_object),
     };
+    Ok((plan, wipes))
+}
+
+fn model_layout(db: &Connection, preset: i64, html: &mut String) -> Result<(), ErrorBox> {
+    let (plan, wipes) = proposal(db, preset)?;
+    if let Some(plan) = plan {
+        html.push_str(r#"" data-plan=""#);
+        escape(html, &plan);
+    }
     if let Some(wipes) = wipes {
         html.push_str(r#"" data-wipes=""#);
         escape(html, &wipes.to_string());
@@ -312,13 +318,15 @@ fn report<'a>(device: &'a Device, path: &str) -> Option<&'a Value> {
     })
 }
 
-// Le détail de la recette sur la page de vérification, et les disques que rien ne touche.
-pub(super) fn review(
-    html: &mut String,
-    device: &Device,
-    snapshot: &Value,
-    erased: &[String],
-) -> std::fmt::Result {
+// Le détail d’une recette, ligne par ligne, et les disques que rien ne touche.
+pub(super) struct Summary {
+    pub(super) partitions: Vec<String>,
+    pub(super) preserved: Vec<String>,
+    // Absent : le programme d’installation choisit.
+    pub(super) bootloader: Option<String>,
+}
+
+pub(super) fn summary(device: &Device, snapshot: &Value, erased: &[String]) -> Summary {
     let plan: Value = snapshot["partition_custom_json"]
         .as_str()
         .and_then(|raw| serde_json::from_str(raw).ok())
@@ -362,40 +370,53 @@ pub(super) fn review(
     for entry in pxe::array_values(&plan["logical_volumes"]) {
         lines.push(format!("{}/{} · {}", text(&entry["vg"]), text(&entry["name"]), volume(entry)));
     }
-    html.push_str("<h2>Partitionnement</h2><ul>");
-    for line in lines {
-        html.push_str("<li>");
-        escape(html, &line);
-        html.push_str("</li>");
-    }
-    html.push_str("</ul>");
 
     let targets: Vec<_> = pxe::array_values(&plan["target_disks"])
         .filter_map(Value::as_str)
         .collect();
-    let preserved: Vec<_> = pxe::array_values(&device.inventory["disks"])
+    let preserved = pxe::array_values(&device.inventory["disks"])
         .filter_map(|disk| disk["name"].as_str())
         .map(|name| format!("/dev/{}", name.strip_prefix("/dev/").unwrap_or(name)))
         .filter(|path| {
             preseed::whole_disk(path) && !targets.contains(&path.as_str()) && !erased.contains(path)
         })
         .collect();
+    let mirrored = pxe::array_values(&plan["raid_arrays"]).next().is_some();
+    // En UEFI, chaque disque d’une grappe reçoit sa partition EFI, quel que soit le choix.
+    let efi = pxe::array_values(&plan["disks"])
+        .any(|disk| pxe::array_values(&disk["partitions"]).any(|part| part["fs"] == "efi"));
+    let bootloader = snapshot["advanced"]["bootloader"]["bootdev"]
+        .as_str()
+        .filter(|disk| !disk.is_empty() && *disk != "default" && !(mirrored && efi))
+        .or(mirrored.then_some("tous les disques de la grappe"))
+        .map(str::to_owned);
+    Summary { partitions: lines, preserved, bootloader }
+}
+
+// Le même détail sur la page de vérification.
+pub(super) fn review(
+    html: &mut String,
+    device: &Device,
+    snapshot: &Value,
+    erased: &[String],
+) -> std::fmt::Result {
+    let Summary { partitions, preserved, bootloader } = summary(device, snapshot, erased);
+    html.push_str("<h2>Partitionnement</h2><ul>");
+    for line in partitions {
+        html.push_str("<li>");
+        escape(html, &line);
+        html.push_str("</li>");
+    }
+    html.push_str("</ul>");
     if !preserved.is_empty() {
         html.push_str("<p>Disques conservés, ni partitionnés ni effacés : ");
         escape(html, &preserved.join(", "));
         html.push_str("</p>");
     }
     html.push_str("<p>Disque d’amorçage (GRUB) : ");
-    let mirrored = pxe::array_values(&plan["raid_arrays"]).next().is_some();
-    // En UEFI, chaque disque d’une grappe reçoit sa partition EFI, quel que soit le choix.
-    let efi = pxe::array_values(&plan["disks"])
-        .any(|disk| pxe::array_values(&disk["partitions"]).any(|part| part["fs"] == "efi"));
-    match snapshot["advanced"]["bootloader"]["bootdev"].as_str() {
-        Some(disk) if !disk.is_empty() && disk != "default" && !(mirrored && efi) => {
-            escape(html, disk)
-        }
-        _ if mirrored => html.push_str("tous les disques de la grappe"),
-        _ => html.push_str("choisi par le programme d’installation"),
+    match bootloader {
+        Some(disk) => escape(html, &disk),
+        None => html.push_str("choisi par le programme d’installation"),
     }
     html.push_str("</p>");
     Ok(())

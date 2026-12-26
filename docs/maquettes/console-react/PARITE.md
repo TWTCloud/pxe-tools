@@ -61,7 +61,11 @@ renvoie proprement aux pages du serveur (401, déconnexion).
       rejouer
 - [ ] Installer après le diagnostic en cours (`devices.rs`)
 - [ ] Configurateur avancé puis revue : partitions, RAID, LVM, VLAN, agrégation, pré-effacement, sources
-      approuvées (`devices/advanced.rs`)
+      approuvées (`devices/advanced.rs`) — partiel : pas de VLAN ni d’agrégation
+- [ ] Partitionnement à la main à l’installation, avec ou sans modèle, et pré-effacement disque par disque
+      (`devices/manual.rs`) — codé, à rejouer
+- [ ] Enregistrer la configuration d’une installation comme modèle, depuis la fiche (`devices/model.rs`,
+      presets.write) — codé, à rejouer
 - [ ] Autres Linux : modèle facultatif, architecture, mot de passe confirmé (`devices/linux.rs`) — partiel
 - [ ] Windows : édition, langue, clé de produit, règles Server, playbook (`devices/windows.rs`) — partiel
 - [ ] Affectation Windows : suivi, retrait, unicité, expiration (`devices/windows.rs`)

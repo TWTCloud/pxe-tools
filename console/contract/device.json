@@ -234,6 +234,10 @@
       "allowed": false,
       "reason": "Attendez la fin de l’opération en cours sur cet appareil."
     },
+    "save_model": {
+      "allowed": false,
+      "reason": "Aucune installation Debian de cet appareil à enregistrer."
+    },
     "correct_status": {
       "allowed": true,
       "reason": null

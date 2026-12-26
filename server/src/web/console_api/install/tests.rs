@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 const API: &str = "/admin/api";
 const REQUEST: &str = include_str!("../../../../../console/contract/install-debian-request.json");
+const PARTITION: &str = include_str!("../../../../../console/contract/partition-request.json");
 
 /// L’appareil 7 prêt à recevoir Debian, avec le modèle 1.
 fn bench() -> Bench {
@@ -287,6 +288,10 @@ async fn chaque_route_demande_le_droit_de_deployer() {
         ("POST", "/devices/7/install/windows", json!({})),
         ("DELETE", "/devices/7/windows-assignment", json!({})),
         ("DELETE", "/devices/7/reservation", json!({})),
+        ("POST", "/devices/7/partition-review", json!({})),
+        ("POST", "/devices/7/install/partition", json!({})),
+        ("GET", "/devices/7/model", json!({})),
+        ("POST", "/devices/7/model", json!({"name": "Atelier"})),
         ("POST", "/bulk/preflight", json!({"preset_id": "1", "machine_ids": ["7"]})),
         ("POST", "/bulk/install", json!({"preset_id": "1", "machine_ids": ["7"]})),
     ] {
@@ -298,6 +303,95 @@ async fn chaque_route_demande_le_droit_de_deployer() {
         assert_error(&reply, 403, "forbidden");
     }
     assert_eq!(scheduled(&bench), ("discovered".to_owned(), None, 0));
+}
+
+// L’appareil de `bench`, avec son firmware et un second disque : de quoi partitionner à la main.
+fn manual_bench() -> Bench {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            r#"UPDATE machines SET inventory_json='{"inventory":{"boot_mode":"BIOS"},"disks":[
+                {"name":"sda","serial":"DEMO-01","size_bytes":64000000000,"identity":{"kind":"serial","value":"DEMO-01","status":"valid"}},
+                {"name":"sdb","serial":"DEMO-02","size_bytes":32000000000,"identity":{"kind":"serial","value":"DEMO-02","status":"valid"}}]}' WHERE id=7;"#,
+        )
+        .unwrap();
+    bench
+}
+
+fn partition() -> Value {
+    serde_json::from_str(PARTITION).unwrap()
+}
+
+// La vérification ne reçoit ni consentement ni mot de passe.
+fn to_review(mut body: Value) -> Value {
+    for field in [
+        "review",
+        "confirm",
+        "erase",
+        "admin_user_password",
+        "admin_user_password_confirm",
+    ] {
+        body.as_object_mut().unwrap().remove(field);
+    }
+    body
+}
+
+fn action_types(bench: &Bench) -> Vec<String> {
+    let db = bench.database.open();
+    let mut statement = db.prepare("SELECT type FROM actions ORDER BY id").unwrap();
+    let types = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    types
+}
+
+#[tokio::test]
+async fn le_partitionnement_manuel_se_verifie_puis_se_confirme() {
+    let bench = manual_bench();
+
+    let review = accepted(&bench, "POST", "/devices/7/partition-review", to_review(partition()), 200).await;
+    assert_same_keys(&review, include_str!("../../../../../console/contract/partition-review.json"));
+    assert_eq!(review["erase"][0]["path"], "/dev/sdb");
+    assert_eq!(review["password_required"], true);
+    assert!(action_types(&bench).is_empty());
+
+    let confirmed = with(partition(), "review", review["fingerprint"].clone());
+    for (body, status, code) in [
+        (with(confirmed.clone(), "review", json!("0".repeat(64))), 409, "refused"),
+        (with(confirmed.clone(), "confirm", json!(false)), 422, "invalid_request"),
+        (with(confirmed.clone(), "erase", json!("")), 422, "invalid_request"),
+    ] {
+        let reply = call(&bench, ROOT, "POST", "/devices/7/install/partition", &body).await;
+        assert_error(&reply, status, code);
+    }
+    assert!(action_types(&bench).is_empty());
+
+    let done = accepted(&bench, "POST", "/devices/7/install/partition", confirmed, 201).await;
+    assert_same_keys(&done, include_str!("../../../../../console/contract/device-operation.json"));
+    assert_eq!(action_types(&bench), ["reinstall"]);
+}
+
+#[tokio::test]
+async fn l_installation_demandee_s_enregistre_comme_modele() {
+    let bench = bench();
+    let reply = bench
+        .send("GET", &format!("{API}/devices/7/model"), &bench.cookie(ROOT), "")
+        .await;
+    assert_error(&reply, 409, "refused");
+
+    accepted(&bench, "POST", "/devices/7/install/debian", debian(), 201).await;
+    let proposal = get(&bench, ROOT, "/admin/api/devices/7/model").await;
+    assert_same_keys(&proposal, include_str!("../../../../../console/contract/model-proposal.json"));
+
+    let model = json!({"name": "Atelier", "admin_user_pubkeys": ""});
+    let saved = accepted(&bench, "POST", "/devices/7/model", model.clone(), 201).await;
+    assert!(saved["id"].as_str().is_some_and(|id| id != "1"));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/model", &model).await;
+    assert_error(&reply, 409, "refused");
 }
 
 /// Les scripts et les fichiers que le preseed transporte en base64.

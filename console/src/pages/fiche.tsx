@@ -1,7 +1,7 @@
 import { source } from "@donnees";
 import { Badge, Banner, Button, Collapsible, DropdownMenu, InputArea, LinkButton, Loader, Radio, Select, Switch, Table, Tabs, cn } from "@cloudflare/kumo";
 import {
-  ArrowClockwiseIcon, CaretDownIcon, CaretRightIcon, ClockIcon, DownloadSimpleIcon, EraserIcon, HeartbeatIcon, LifebuoyIcon, PowerIcon, StopIcon, TrashIcon,
+  ArrowClockwiseIcon, CaretDownIcon, CaretRightIcon, ClockIcon, DownloadSimpleIcon, EraserIcon, FloppyDiskIcon, HeartbeatIcon, LifebuoyIcon, PowerIcon, StopIcon, TrashIcon,
   WarningIcon, WarningOctagonIcon,
 } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -134,6 +134,7 @@ function MenuActions({ a, agir }: { a: FicheAppareil; agir: (nom: NomAction) => 
       : { nom: "secours", libelle: "Démarrer en mode récupération…", icone: LifebuoyIcon, acces: actions.rescue },
     { nom: "tester", libelle: "Tester les disques…", icone: HeartbeatIcon, acces: actions.disktest, separe: true },
     { nom: "effacer", libelle: "Effacer des disques…", icone: EraserIcon, acces: actions.wipe, danger: true },
+    { nom: "modele", libelle: "Enregistrer comme modèle…", icone: FloppyDiskIcon, acces: actions.save_model, separe: true },
   ];
   const permises = entrees.filter((e) => e.acces !== null);
   if (!permises.length) return null;
