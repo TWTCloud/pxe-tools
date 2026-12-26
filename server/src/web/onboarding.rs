@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod api;
 mod git_probe;
 mod options;
 mod dhcp_form;
 
+pub(super) use api::Route as ApiRoute;
 pub(super) use dhcp_form::accepts as dhcp_server_field;
 #[cfg(test)]
 pub(in crate::web) use dhcp_form::parse as dhcp_server_config;
@@ -11,6 +13,7 @@ pub(in crate::web) use dhcp_form::parse as dhcp_server_config;
 use super::{
     admin::escape,
     ansible_settings::{self, Activation},
+    console::App,
     images, plain,
     setup::redirect,
     ui::{self, WizardStep},
@@ -431,11 +434,22 @@ pub(super) fn network_address_field(name: &str) -> bool {
 pub(super) fn is_route(path: &str) -> bool {
     matches!(
         path,
-        "/init/network" | "/init/options" | "/init/images" | "/init/done" | "/init/complete"
+        "/init/usage"
+            | "/init/network"
+            | "/init/options"
+            | "/init/images"
+            | "/init/done"
+            | "/init/complete"
     )
 }
 
-pub(super) fn serve(db: &Connection, path: &Path, endpoint: &str, form: Option<&[u8]>) -> Reply {
+pub(super) fn serve(
+    db: &Connection,
+    path: &Path,
+    endpoint: &str,
+    form: Option<&[u8]>,
+    app: Option<&App>,
+) -> Reply {
     let reply = if let Some(data) = form {
         let mut values = HashMap::new();
         for (field, value) in form_urlencoded::parse(data) {
@@ -448,7 +462,7 @@ pub(super) fn serve(db: &Connection, path: &Path, endpoint: &str, form: Option<&
         }
         change(path, endpoint, &values)
     } else {
-        view(db, endpoint)
+        view(db, endpoint, app)
     };
     reply.unwrap_or_else(|error| {
         eprintln!("Rust onboarding: {error}");
@@ -507,9 +521,12 @@ fn field<'a>(fields: &'a HashMap<String, String>, name: &str) -> &'a str {
     fields.get(name).map_or("", |value| value.trim())
 }
 
-fn view(db: &Connection, endpoint: &str) -> Result<Reply, ErrorBox> {
+fn view(db: &Connection, endpoint: &str, app: Option<&App>) -> Result<Reply, ErrorBox> {
     if !pending(db)? {
         return Ok(redirect(StatusCode::FOUND, "/admin/inventaire"));
+    }
+    if let (Some(app), "/init/usage" | "/init/network") = (app, endpoint) {
+        return Ok(app.entrance());
     }
     let plan = draft(db)?;
     if endpoint == "/init/network" {
@@ -532,6 +549,25 @@ fn view(db: &Connection, endpoint: &str) -> Result<Reply, ErrorBox> {
     }
 }
 
+/// The network to apply, or what to show again and the field to correct.
+#[allow(clippy::type_complexity)]
+fn checked_network(
+    db: &Connection,
+    fields: &HashMap<String, String>,
+    form: NetworkForm,
+) -> Result<Result<Network, (Option<Network>, (&'static str, &'static str))>, ErrorBox> {
+    let plan = match Network::parse(fields, form) {
+        Ok(plan) => plan,
+        Err(problem) => return Ok(Err((draft(db)?, problem))),
+    };
+    if !plan.reservations_fit(db)? {
+        return Ok(Err((Some(plan), ("dhcp_first",
+            "La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres."
+        ))));
+    }
+    Ok(Ok(plan))
+}
+
 fn change(
     path: &Path,
     endpoint: &str,
@@ -546,15 +582,10 @@ fn change(
         ));
     }
     if endpoint == "/init/network" {
-        let plan = match Network::parse(fields, NetworkForm::Setup) {
+        let plan = match checked_network(&tx, fields, NetworkForm::Setup)? {
             Ok(plan) => plan,
-            Err(problem) => return Ok(network_page(draft(&tx)?.as_ref(), Some((fields, problem)))),
+            Err((plan, problem)) => return Ok(network_page(plan.as_ref(), Some((fields, problem)))),
         };
-        if !plan.reservations_fit(&tx)? {
-            return Ok(network_page(Some(&plan), Some((fields, ("dhcp_first",
-                "La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres."
-            )))));
-        }
         store(&tx, NETWORK_DRAFT, &serde_json::to_string(&plan)?)?;
         tx.commit()?;
         return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
