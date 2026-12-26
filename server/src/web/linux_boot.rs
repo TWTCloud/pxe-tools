@@ -110,6 +110,8 @@ pub(super) struct Entry {
     kernel: String,
     initrd: String,
     arguments: String,
+    /// Image RPM préparée avant la signature du noyau : Secure Boot la refuserait.
+    pub(super) unsigned: bool,
 }
 
 struct Proxmox {
@@ -184,6 +186,7 @@ fn ubuntu(
                 kernel: format!("{base}/linux"),
                 initrd: format!("{base}/initrd.gz"),
                 arguments: format!("root=/dev/ram0 ip=dhcp cloud-config-url=/dev/null url=http://{authority}{base}/source.iso"),
+                unsigned: false,
             });
         }
     }
@@ -216,13 +219,12 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
         };
         let tag = format!("{distro}/{version}/{arch}");
         let folder = netboot.join(&tag);
-        let marker = folder.join(".rpm-verified");
-        if !ready(&netboot, &folder, &["linux", "initrd.gz", ".rpm-verified"])
-            || !fs::symlink_metadata(&marker).is_ok_and(|file| file.len() <= 256)
-            || !fs::read_to_string(marker).is_ok_and(|content| content.trim_end() == repo)
-        {
+        let Some(marker) = crate::catalog::rpm_marker(&folder)
+            .filter(|marker| marker.lines().next() == Some(repo.as_str()))
+            .filter(|_| ready(&netboot, &folder, &["linux", "initrd.gz", ".rpm-verified"]))
+        else {
             continue;
-        }
+        };
         let label = crate::catalog::rpm_label(&distro).expect("known RPM distribution");
         let base = format!("/netboot/{tag}");
         entries.push(Entry {
@@ -233,6 +235,7 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
             kernel: format!("{base}/linux"),
             initrd: format!("{base}/initrd.gz"),
             arguments: format!("ip=dhcp inst.repo={repo}"),
+            unsigned: !crate::catalog::rpm_signed(&marker),
         });
     }
     Ok(entries)
@@ -388,6 +391,7 @@ pub(super) fn available(
             initrd: format!("{}/initrd.gz", media.base),
             arguments: "ramdisk_size=16777216 rw quiet splash=silent proxmox-start-auto-installer"
                 .into(),
+            unsigned: false,
         });
     }
     Ok(entries)
@@ -402,6 +406,7 @@ fn rhel_entry(version: &str, authority: &str, base: &str, url: String) -> Entry 
         authority: authority.to_owned(),
         kernel: format!("{base}/images/pxeboot/vmlinuz"),
         initrd: format!("{base}/images/pxeboot/initrd.img"),
+        unsigned: false,
     }
 }
 
