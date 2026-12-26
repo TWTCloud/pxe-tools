@@ -1866,7 +1866,8 @@ def run_ansible_retry_job(job: dict) -> None:
 
 PLAYBOOK_TIMEOUT_S = 30 * 60  # shared by the installation and the redeploy
 PLAYBOOK_STOP_GRACE_S = 10
-PLAYBOOK_TIMED_OUT = f"playbook arrêté, car toujours en cours après {PLAYBOOK_TIMEOUT_S // 60} minutes"
+PLAYBOOK_TIMED_OUT = (f"le serveur a arrêté le playbook après {PLAYBOOK_TIMEOUT_S // 60} minutes ; "
+                      "une commande déjà lancée sur la machine peut encore s’y terminer")
 
 
 def run_subprocess_streaming(
@@ -1967,7 +1968,7 @@ def run_subprocess_streaming(
             grace_timer.cancel()
 
     if killed["value"]:
-        on_line(f"\n[worker] Timeout {timeout_sec}s dépassé, process killé.\n")
+        on_line(f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
 
     # Flush final (au cas où la dernière fenêtre serait < flush_interval).
     try:

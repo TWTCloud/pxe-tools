@@ -79,4 +79,6 @@ Le montage SSH est en lecture seule. Les hôtes inconnus sont refusés ; ne reco
 
 Le déverrouillage Vault demandé dans l’interface est à usage unique. Le worker le transmet au processus Ansible par un descripteur anonyme en mémoire et ne le conserve pas dans le volume. Dans le parcours actuel, chaque exécution attend ce déverrouillage, même si le playbook ne contient pas de secret Vault.
 
+Après une installation, un playbook encore en cours au bout de 30 minutes est arrêté avec tous les processus qu’il a lancés sur le serveur, et la configuration passe en échec. Cette limite n’arrête rien sur la machine cible : une commande qui y est déjà lancée peut encore s’y terminer.
+
 Les collections, la gestion guidée des clés, la mise à jour des dépendances et l’exécution sur des cibles distantes restent à développer ou à valider. Les essais locaux ne constituent pas une qualification de production ni une autorisation de redistribuer les archives ou dépendances tierces.

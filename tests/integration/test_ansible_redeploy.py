@@ -397,6 +397,8 @@ class Redeploy(unittest.TestCase):
         (machine, action, _level, message), = self.events
         self.assertEqual((machine, action), (5, 7))
         self.assertIn(worker.PLAYBOOK_TIMED_OUT, message)
+        # Only the server side is stopped: the message must not let the reader believe otherwise.
+        self.assertIn('une commande déjà lancée sur la machine peut encore s’y terminer', message)
 
     @unittest.skipUnless(sys.platform == 'linux', 'child subreaper and /proc are Linux')
     def test_a_stuck_playbook_is_stopped_in_other_sessions_too(self):
@@ -423,6 +425,13 @@ class Redeploy(unittest.TestCase):
         self.assertEqual(updated, {'ansible_status': 'success'}, log)
         self.assertIn('LAST TASK\n', log)
         self.assertEqual(self.events, [])
+
+    def test_the_redeploy_reports_the_limit_as_the_installation_does(self):
+        lines = []
+        worker.run_subprocess_streaming(
+            [sys.executable, '-c', 'import time; time.sleep(60)'], cwd=str(ROOT), env=None,
+            timeout_sec=1, on_line=lines.append, on_flush=lambda: None)
+        self.assertIn(worker.PLAYBOOK_TIMED_OUT, ''.join(lines))
 
     def test_the_redeploy_uses_the_limit_of_the_installation(self):
         limits = []
