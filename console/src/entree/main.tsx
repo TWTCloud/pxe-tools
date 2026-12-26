@@ -17,7 +17,7 @@ window.addEventListener("hashchange", () => {
   if (porteUnCode(window.location.hash)) window.location.reload();
 });
 const duLien = codeDuLien(window.location.hash);
-// Le code ne reste ni dans l’adresse ni dans l’historique.
+// Le code ne reste pas dans l’adresse affichée, ni dans ce que la touche Retour rouvre.
 if (porteUnCode(window.location.hash)) window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
 
 const racine = document.getElementById("root");

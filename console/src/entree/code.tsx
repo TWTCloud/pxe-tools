@@ -3,7 +3,7 @@ import { Banner, Button, ClipboardText, Input } from "@cloudflare/kumo";
 import { useEffect, useState, type FormEvent } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { creerGarde } from "../envoi.ts";
-import { Actions, Carte } from "./cadrage.tsx";
+import { Actions, Carte, Occupe } from "./cadrage.tsx";
 import { mettreEnForme } from "./lien.ts";
 import { donnerCode, lireAcces, Refus } from "./serveur.ts";
 
@@ -53,12 +53,7 @@ export function Code({ duLien }: { duLien: string | undefined }) {
     return () => clearTimeout(minuterie);
   }, [reste]);
 
-  if (echec?.genre === "occupe")
-    return (
-      <Carte titre="Le serveur est occupé" texte="Une configuration ou une mise à jour est déjà en cours, peut-être dans un autre onglet. Attendez qu’elle se termine.">
-        <Actions><Button variant="primary" onClick={() => setEchec(undefined)}>Réessayer</Button></Actions>
-      </Carte>
-    );
+  if (echec?.genre === "occupe") return <Occupe reessayer={() => setEchec(undefined)} />;
 
   const envoyer = (e: FormEvent) => {
     e.preventDefault();

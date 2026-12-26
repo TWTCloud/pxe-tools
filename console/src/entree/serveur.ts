@@ -51,5 +51,7 @@ export interface Acces {
 }
 
 export const lireAcces = () => demander<Acces>("/init/api/access");
-/** L’adresse de l’étape suivante. */
-export const donnerCode = (code: string) => demander<{ next: string }>("/init/api/code", { code });
+/** L’adresse de l’étape suivante, choisie par le serveur. */
+interface Suite { next: string }
+export const donnerCode = (code: string) => demander<Suite>("/init/api/code", { code });
+export const creerCompte = (username: string, password: string) => demander<Suite>("/init/api/account", { username, password });
