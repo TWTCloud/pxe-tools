@@ -156,7 +156,7 @@ echo "[download-image-iso]   taille upstream : $(human_size "$iso_size")"
 # 2. Download avec progress live (50% du job)
 # ------------------------------------------------------------------------
 publish "$label · téléchargement…" 2
-wget -L --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" &
+wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" &
 wget_pid=$!
 
 while kill -0 "$wget_pid" 2>/dev/null; do

@@ -49,11 +49,16 @@ pub fn serve(
     let selecting = !boot_id.is_empty() || !token.is_empty();
 
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Une carte commune à plusieurs appareils n’en désigne aucun : repli en découverte.
+    let owner = match pxe::owners_of_mac(&tx, &mac)?.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    };
     let machine = tx
         .query_row(
             "SELECT id,COALESCE(hostname,''),status,rescue_mode,local_boot_source,install_config_json
-             FROM machines WHERE mac=?1",
-            [&mac],
+             FROM machines WHERE id=?1",
+            [owner],
             |row| {
                 Ok(Machine {
                     id: row.get(0)?,
@@ -468,5 +473,29 @@ mod tests {
         native["linux_deployment"] = json!({});
         put_snapshot(&db, &native);
         assert_discovery(menu(&mut db, A, CLIENT_A));
+    }
+
+    #[test]
+    fn a_recorded_secondary_card_reaches_the_installer_unless_it_is_shared() {
+        let mut db = fixture();
+        arm(&db, 1);
+        let second = "02:00:00:00:00:0c";
+        db.execute(
+            "UPDATE machines SET inventory_json=?1 WHERE mac=?2",
+            params![json!({"interfaces":[{"mac": second}]}).to_string(), A],
+        )
+        .unwrap();
+
+        let offered = menu(&mut db, second, CLIENT_A);
+        assert!(offered.starts_with("DEFAULT install\n"), "{offered}");
+        assert!(offered.contains(&format!("mac={second}")), "{offered}");
+
+        db.execute(
+            "UPDATE machines SET inventory_json=?1 WHERE mac=?2",
+            params![json!({"interfaces":[{"mac": second}]}).to_string(), B],
+        )
+        .unwrap();
+        let shared = menu(&mut db, second, CLIENT_A);
+        assert!(shared.starts_with("DEFAULT discovery\n"), "{shared}");
     }
 }

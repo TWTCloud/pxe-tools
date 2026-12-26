@@ -22,8 +22,8 @@ set -eu
 LOG="${PXE_DNSMASQ_LOG:-/var/log/dnsmasq/dnsmasq.log}"
 API=http://127.0.0.1:80/api/internal/dnsmasq-event
 
-# Attente fichier (s6 garantit déjà l'ordre via dependencies.d/render-dnsmasq-conf
-# qui crée le fichier, mais filet de sécurité au démarrage).
+# Attente fichier (créé par le générateur que le service dnsmasq lance avant
+# le démon).
 while [ ! -f "$LOG" ]; do
     sleep 1
 done

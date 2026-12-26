@@ -8,7 +8,7 @@ import { EditeurDisques } from "../modeles/disques.tsx";
 import { lireRecette } from "../modeles/recette.ts";
 import { taille, typeDisque } from "../releve.ts";
 import type { ModeleChoix, Reglages, Systeme } from "./installation.ts";
-import { choisirDisque, effacementsProposes, exemples, partirDe, refusPartitionnement, type DisquesDeLAppareil, type Effacements, type Partitionnement } from "./partitionnement.ts";
+import { changerRecette, choisirDisque, effacementsProposes, exemples, partirDe, refusPartitionnement, type DisquesDeLAppareil, type Effacements, type Partitionnement } from "./partitionnement.ts";
 import { CarteChoix, Resume, Retour } from "./pieces-assistant.tsx";
 
 const EFFACEMENTS = { "": "Aucun effacement préalable", partial: "Effacement partiel : début et fin du disque", full: "Effacement complet, plusieurs heures" };
@@ -60,7 +60,7 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
             ))}
           </fieldset>
         )}
-        <EditeurDisques recette={plan.recette} changer={(recette) => recette && changer({ ...plan, recette })} reference={null} choisirReference={() => {}}
+        <EditeurDisques recette={plan.recette} changer={(recette) => recette && changer(changerRecette(plan, recette))} reference={null} choisirReference={() => {}}
           pourInstaller={{ disques: connus, departs: exemples(disques.chemins, demarrage === "BIOS"), refus }} />
 
         <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
@@ -77,7 +77,7 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
               </p>
             );
           })}
-          {depart?.modele.wipes && Object.keys(effacementsProposes(depart.modele.wipes, disques.effacables)).length > 0 && (
+          {depart?.modele.wipes && Object.keys(effacementsProposes(depart.modele.wipes, disques.effacables)).some((valeur) => valeur in plan.effacements) && (
             <p className="m-0 text-sm text-kumo-subtle">L’effacement du modèle est proposé ci-dessus : vérifiez-le.</p>
           )}
         </fieldset>
