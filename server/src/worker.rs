@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod alpine_removal;
 pub(crate) mod ansible;
 pub(crate) mod bootstrap;
 pub(crate) mod download;
@@ -27,8 +28,8 @@ pub fn recover(path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
     let deletions = tx.execute(
         "UPDATE init_jobs SET status='pending', updated_at=CURRENT_TIMESTAMP
          WHERE status='running' AND (job_type GLOB 'image:delete:[0-9]*'
-           OR job_type IN (?1,?2,?3,'bootstrap:render_templates'))",
-        [factory_reset::JOB, crate::media::JOB, crate::alpine::JOB],
+           OR job_type IN (?1,?2,?3,?4,'bootstrap:render_templates'))",
+        [factory_reset::JOB, crate::media::JOB, crate::alpine::JOB, crate::alpine::REMOVE],
     )?;
     let failed = tx.execute(
         "UPDATE init_jobs SET status='failed', ended_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP,

@@ -4,8 +4,8 @@
 # (binaires statiques servis par le serveur PXE), exécute les tests par disque,
 # POST les résultats individuels + verdict global, applique post_action.
 #
-# Chaque disque est identifié par son NUMÉRO DE SÉRIE (job.serial_b64), jamais par
-# son seul chemin /dev/sdX : tous les jobs sont vérifiés avant le premier test, et
+# Chaque disque est identifié par son numéro de série, sinon son WWID, sinon par le fait
+# d'être le seul de la machine avec la même taille (job.serial_b64), jamais par son seul chemin /dev/sdX : tous les jobs sont vérifiés avant le premier test, et
 # un seul refus annule l'ensemble (aucune lecture ni écriture lancée).
 #
 # Tourne dans busybox ash de l'installateur Debian. POSIX-only.
@@ -238,10 +238,10 @@ if [ -z "$BADBLOCKS" ]; then
     fi
 fi
 
-# ---- Garde d'identité par numéro de série -----------------------------------
+# ---- Garde d'identité ---------------------------------------------------------
 # Un test n'a de valeur que sur le bon disque : une lecture sur le mauvais disque
 # produit un rapport de fiabilité faux, une écriture efface le mauvais disque. Les
-# noms /dev/sdX changent d'un démarrage à l'autre, le numéro de série non.
+# noms /dev/sdX changent d'un démarrage à l'autre, le numéro de série et le WWID non.
 # BEGIN disktest-identity-guard
 SYS_BLOCK="${DISKTEST_SYS_BLOCK:-/sys/block}"
 SYS_NVME="${DISKTEST_SYS_NVME:-/sys/class/nvme}"
@@ -271,29 +271,53 @@ read_disk_serial() {
     fi
     norm_serial "$rds_s"
 }
-# Imprime le nom du disque dont la série vaut $1. Code 0 = exactement un,
-# 1 = aucun (absent, illisible ou différent), 2 = plusieurs (ambigu).
-find_disk_by_serial() {
-    fds_expected="$1"; fds_match=""; fds_count=0
-    for fds_cand in "$SYS_BLOCK"/*; do
-        [ -e "$fds_cand/size" ] || continue
-        fds_name=$(basename "$fds_cand")
-        case "$fds_name" in loop*|ram*|dm-*|md*|sr*|fd*|zram*|nbd*|mmcblk*boot*|mmcblk*gp*|mmcblk*rpmb) continue ;; esac
-        fds_serial=$(read_disk_serial "$fds_cand")
-        valid_serial "$fds_serial" || continue
-        [ "$fds_serial" = "$fds_expected" ] || continue
-        fds_match="$fds_name"; fds_count=$((fds_count + 1))
+# Même règle que pxe-disk-guard.sh à l'installation : seuls les disques virtuels Hyper-V.
+read_disk_wwid() {
+    [ "$(norm_serial "$(cat "$1/device/vendor" 2>/dev/null)")" = 'MSFT' ] || return 0
+    [ "$(norm_serial "$(cat "$1/device/model" 2>/dev/null)")" = 'VIRTUAL DISK' ] || return 0
+    norm_serial "$(cat "$1/device/wwid" 2>/dev/null)"
+}
+valid_wwid() {
+    [ "$1" != 'NAA.00000000000000000000000000000000' ] && printf '%s\n' "$1" | grep -Eq '^NAA\.[0-9A-F]{32}$'
+}
+# Imprime l'identité de type $1 (serial, wwid ou single) du disque $2 (son dossier sysfs), rien
+# si elle est illisible. single : la taille en octets d'un disque sans numéro de série ni WWID.
+read_identity() {
+    case "$1" in
+        serial) ri_value=$(read_disk_serial "$2"); valid_serial "$ri_value" || return 0 ;;
+        wwid) ri_value=$(read_disk_wwid "$2"); valid_wwid "$ri_value" || return 0 ;;
+        *)
+            if valid_serial "$(read_disk_serial "$2")" || valid_wwid "$(read_disk_wwid "$2")"; then return 0; fi
+            ri_value=$(cat "$2/size" 2>/dev/null)
+            case "$ri_value" in ''|0|*[!0-9]*) return 0 ;; esac
+            ri_value=$((ri_value * 512)) ;;
+    esac
+    printf '%s' "$ri_value"
+}
+# Imprime le nom du disque dont l'identité de type $1 vaut $2. Code 0 = exactement un,
+# 1 = aucun (absent, illisible ou différent), 2 = plusieurs (ambigu), 3 = disque sans
+# identifiant alors que la machine n'en présente pas un seul.
+find_disk() {
+    fd_match=""; fd_count=0; fd_present=0
+    for fd_cand in "$SYS_BLOCK"/*; do
+        [ -e "$fd_cand/size" ] || continue
+        fd_name=$(basename "$fd_cand")
+        case "$fd_name" in loop*|ram*|dm-*|md*|sr*|fd*|zram*|nbd*|mmcblk*boot*|mmcblk*gp*|mmcblk*rpmb) continue ;; esac
+        fd_present=$((fd_present + 1))
+        [ "$(read_identity "$1" "$fd_cand")" = "$2" ] || continue
+        fd_match="$fd_name"; fd_count=$((fd_count + 1))
     done
-    printf '%s' "$fds_match"
-    [ "$fds_count" -eq 1 ] && return 0
-    [ "$fds_count" -eq 0 ] && return 1
+    [ "$1" = single ] && [ "$fd_present" -ne 1 ] && return 3
+    printf '%s' "$fd_match"
+    [ "$fd_count" -eq 1 ] && return 0
+    [ "$fd_count" -eq 0 ] && return 1
     return 2
 }
 # Vérifie TOUS les jobs avant le premier test. $1 = "chemin|mode|serial_b64" par
 # ligne, $2 = sortie "chemin|mode|/dev/nom" ("-" à la place du nom si refusé).
 # Code 1 si au moins un job est refusé : l'appelant n'en lance alors aucun.
-# Chaque job laisse dev-<clé> (périphérique vérifié, "-" si refusé) et serial-<clé> dans
-# $WORK_DIR : la bannière affiche le disque réellement testé, pas le chemin du job.
+# Chaque job laisse dev-<clé> (périphérique vérifié, "-" si refusé), kind-<clé> et serial-<clé>
+# (type et valeur de l'identité) dans $WORK_DIR : la bannière affiche le disque réellement testé, pas le chemin du job.
 vjt_refuse() {
     echo "$1|$2|-" >> "$vjt_out"; echo "-" > "$WORK_DIR/dev-$(basename "$1")"; vjt_bad=1
 }
@@ -302,27 +326,38 @@ verify_job_targets() {
     while IFS='|' read -r vjt_disk vjt_mode vjt_b64; do
         [ -z "$vjt_disk" ] && continue
         if [ -z "$vjt_b64" ] || [ "$vjt_b64" = "-" ]; then
-            log_line "[BLOCKED] $vjt_disk : identité série absente du job (créé avant la garde ? relancez-le depuis un discovery)"
+            log_line "[BLOCKED] $vjt_disk : aucune identité dans le job (ni numéro de série, ni WWID, ni seul disque de la machine) : relancez l'inventaire"
             vjt_refuse "$vjt_disk" "$vjt_mode"; continue
         fi
+        case "$vjt_b64" in
+            wwid=*) vjt_kind=wwid; vjt_label=WWID; vjt_b64="${vjt_b64#wwid=}" ;;
+            single=*) vjt_kind=single; vjt_label="seul disque, taille"; vjt_b64="${vjt_b64#single=}" ;;
+            *) vjt_kind=serial; vjt_label="numéro de série" ;;
+        esac
         vjt_expected=$(printf '%s' "$vjt_b64" | base64 -d 2>/dev/null || printf '%s' "$vjt_b64" | base64 -D 2>/dev/null)
         vjt_expected=$(norm_serial "$vjt_expected")
         if ! valid_serial "$vjt_expected"; then
-            log_line "[BLOCKED] $vjt_disk : identité série du job invalide"
+            log_line "[BLOCKED] $vjt_disk : identité du job invalide"
             vjt_refuse "$vjt_disk" "$vjt_mode"; continue
         fi
-        vjt_name=$(find_disk_by_serial "$vjt_expected"); vjt_rc=$?
+        vjt_name=$(find_disk "$vjt_kind" "$vjt_expected"); vjt_rc=$?
         if [ "$vjt_rc" -ne 0 ]; then
-            if [ "$vjt_rc" -eq 1 ]; then vjt_reason="aucun disque ne porte la série attendue (absent, illisible ou différent)"; else vjt_reason="numéro de série ambigu (plusieurs disques)"; fi
+            case "$vjt_rc:$vjt_kind" in
+                1:single) vjt_reason="taille différente de l'inventaire, ou identifiant que l'inventaire n'avait pas : relancez l'inventaire" ;;
+                1:*) vjt_reason="$vjt_label attendu introuvable (absent, illisible ou différent)" ;;
+                2:*) vjt_reason="$vjt_label ambigu (plusieurs disques)" ;;
+                *) vjt_reason="disque sans numéro de série ni WWID, et la machine ne présente pas un seul disque : impossible de savoir lequel tester" ;;
+            esac
             log_line "[BLOCKED] $vjt_disk : $vjt_reason"
             vjt_refuse "$vjt_disk" "$vjt_mode"; continue
         fi
         if [ "$vjt_disk" != "/dev/$vjt_name" ]; then
-            log_line "Disque remappé par numéro de série : $vjt_disk → /dev/$vjt_name"
+            log_line "Disque remappé par son identité : $vjt_disk → /dev/$vjt_name"
         fi
-        log_line "  $vjt_disk → /dev/$vjt_name (série $vjt_expected)"
+        log_line "  $vjt_disk → /dev/$vjt_name ($vjt_label $vjt_expected)"
         echo "$vjt_disk|$vjt_mode|/dev/$vjt_name" >> "$vjt_out"
         echo "/dev/$vjt_name" > "$WORK_DIR/dev-$(basename "$vjt_disk")"
+        echo "$vjt_kind" > "$WORK_DIR/kind-$(basename "$vjt_disk")"
         echo "$vjt_expected" > "$WORK_DIR/serial-$(basename "$vjt_disk")"
     done < "$vjt_in"
     return "$vjt_bad"
@@ -413,7 +448,7 @@ smart_proof_result() {
 run_smart() {
     rdisk="$1"     # clé du job (suivi serveur et banner)
     selftype="$2"  # short | long
-    rdev="$3"       # périphérique vérifié par numéro de série (jamais le chemin du job)
+    rdev="$3"       # périphérique vérifié par son identité (jamais le chemin du job)
     t_start=$(date +%s)
     rs_status=unknown; rs_passed=null; rs_start_rc=-1
     rs_seen_running=false; rs_new_entry=false; rs_pct=0; v=unknown
@@ -422,9 +457,10 @@ run_smart() {
         "$rs_prefix-before.cap" "$rs_prefix-before.log" "$rs_prefix-after.cap" "$rs_prefix-after.log" "$rs_prefix-start.log"
     [ -b "$rdev" ] || { smart_proof_result; return; }
     [ -n "$SMARTCTL" ] || { smart_proof_result; return; }
+    rs_kind=$(cat "$WORK_DIR/kind-$(basename "$rdisk")" 2>/dev/null)
     rs_expected=$(cat "$WORK_DIR/serial-$(basename "$rdisk")" 2>/dev/null)
-    if ! valid_serial "$rs_expected" || [ "$(read_disk_serial "$SYS_BLOCK/${rdev##*/}")" != "$rs_expected" ]; then
-        log_line "  [BLOCKED] SMART : numéro de série absent ou différent pour $rdev"
+    if ! valid_serial "$rs_expected" || [ "$(read_identity "$rs_kind" "$SYS_BLOCK/${rdev##*/}")" != "$rs_expected" ]; then
+        log_line "  [BLOCKED] SMART : identité absente ou différente pour $rdev"
         smart_proof_result; return
     fi
     case "${rdev##*/}" in nvme*) rs_protocol=nvme ;; *) rs_protocol=ata ;; esac
@@ -470,12 +506,12 @@ run_smart() {
             LC_ALL=C "$SMARTCTL" -X "$rdev" >/dev/null 2>&1
             rs_status=interrupted; v=aborted; smart_proof_result; return
         fi
-        if [ "$(read_disk_serial "$SYS_BLOCK/${rdev##*/}")" != "$rs_expected" ]; then
+        if [ "$(read_identity "$rs_kind" "$SYS_BLOCK/${rdev##*/}")" != "$rs_expected" ]; then
             log_line "  [BLOCKED] SMART : identité changée pendant le test"
             smart_proof_result; return
         fi
         smart_sample "$rs_prefix-after"
-        if [ "$(read_disk_serial "$SYS_BLOCK/${rdev##*/}")" != "$rs_expected" ]; then
+        if [ "$(read_identity "$rs_kind" "$SYS_BLOCK/${rdev##*/}")" != "$rs_expected" ]; then
             log_line "  [BLOCKED] SMART : identité changée pendant le relevé final"
             smart_proof_result; return
         fi
@@ -525,7 +561,7 @@ run_smart() {
 run_badblocks() {
     rdisk="$1"      # clé du job (suivi serveur et banner)
     rmode="$2"      # quick_ro | long_ro | fixed_rw | quick_rw | long_rw
-    rdev="$3"       # périphérique vérifié par numéro de série (jamais le chemin du job)
+    rdev="$3"       # périphérique vérifié par son identité (jamais le chemin du job)
     [ -b "$rdev" ] || { echo "failed|0|0"; return; }
     [ -z "$BADBLOCKS" ] && { echo "failed|0|0"; return; }
     # RO = lecture PURE (-sv). L'ancien -n « non-destructif » ÉCRIVAIT sur le
@@ -633,7 +669,7 @@ run_badblocks() {
 run_one_test() {
     onedisk="$1"   # clé du job
     onemode="$2"
-    onedev="$3"    # périphérique vérifié par numéro de série
+    onedev="$3"    # périphérique vérifié par son identité
     # Un refus ou une sortie anticipée ne peut pas réutiliser une preuve d'un
     # ancien job, même si le répertoire de travail a survécu à cette exécution.
     rm -f "$WORK_DIR/evidence-$(basename "$onedisk").json"
@@ -759,16 +795,17 @@ render_dt_banner() {
             [ -f "$st" ] || continue
             dkey=$(basename "$st" | sed 's/^state-//')
             d="/dev/$dkey"
-            # Disque réellement testé (relu par numéro de série), pas le chemin du job.
+            # Disque réellement testé (relu par son identité), pas le chemin du job.
             dv=$(cat "$WORK_DIR/dev-$dkey" 2>/dev/null)
             sn=$(cat "$WORK_DIR/serial-$dkey" 2>/dev/null)
+            case "$(cat "$WORK_DIR/kind-$dkey" 2>/dev/null)" in wwid) sk=WWID ;; single) sk="seul disque, octets" ;; *) sk=serie ;; esac
             [ -n "$dv" ] && [ "$dv" != "-" ] && d="$dv"
             IFS='|' read -r smode sphase spct sbad seta sverdict < "$st"
             case "$spct" in ''|*[!0-9]*) spct=0 ;; esac
             case "$sbad" in ''|*[!0-9]*) sbad=0 ;; esac
             case "$seta" in ''|*[!0-9]*) seta=0 ;; esac
             if [ "$dv" = "-" ]; then
-                printf "                    %-12s REFUSE - numero de serie absent, ambigu ou different\n" "$d"
+                printf "                    %-12s REFUSE - identite absente, ambigue ou differente\n" "$d"
                 printf "                    %-12s %s\n" "" "aucun test lance (voir le journal du suivi)"
             elif [ -n "$sverdict" ]; then
                 if [ "$sverdict" = "passed" ]; then
@@ -776,11 +813,11 @@ render_dt_banner() {
                 else
                     printf "                    %-12s [%s] 100%%  %s - defauts: %s\n" "$d" "$(draw_bar 100)" "$sverdict" "$sbad"
                 fi
-                printf "                    %-12s %s%s\n" "" "$(dt_mode_label "$smode")" "${sn:+ · serie $sn}"
+                printf "                    %-12s %s%s\n" "" "$(dt_mode_label "$smode")" "${sn:+ · $sk $sn}"
             else
                 em=$(( seta / 60 ))
                 printf "                    %-12s [%s] %3s%%  defauts: %-5s reste ~%s min\n" "$d" "$(draw_bar "$spct")" "$spct" "$sbad" "$em"
-                printf "                    %-12s %s · %s%s\n" "" "$(dt_mode_label "$smode")" "$(dt_phase_label "$sphase" "$smode")" "${sn:+ · serie $sn}"
+                printf "                    %-12s %s · %s%s\n" "" "$(dt_mode_label "$smode")" "$(dt_phase_label "$sphase" "$smode")" "${sn:+ · $sk $sn}"
             fi
             echo
         done
@@ -810,7 +847,7 @@ overall_status="success"
 
 # BEGIN disktest-run-gate
 # Garde d'identité : AUCUN test (lecture comme écriture) ne démarre tant que tous les
-# disques n'ont pas été retrouvés par leur numéro de série. Un refus annule tout.
+# disques n'ont pas été retrouvés par leur identité. Un refus annule tout.
 VERIFIED_FILE="$WORK_DIR/dt-jobs-verified.txt"
 if verify_job_targets "$JOBS_FILE" "$VERIFIED_FILE"; then
     PREFLIGHT_OK=1
