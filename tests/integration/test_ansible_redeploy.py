@@ -424,16 +424,17 @@ class Redeploy(unittest.TestCase):
         self.assertIn('LAST TASK\n', log)
         self.assertEqual(self.events, [])
 
-    def test_the_redeploy_uses_the_limit_of_the_installation(self):
-        limits = []
-
-        def streaming(*_, timeout_sec, **__):
-            limits.append(timeout_sec)
-            return 0
-
-        with patch.multiple(worker, PLAYBOOK_TIMEOUT_S=42, run_subprocess_streaming=streaming):
-            self.redeploy()
-        self.assertEqual(limits, [42])
+    def test_a_stuck_redeploy_is_stopped_as_an_installation_is(self):
+        self.executable.write_text(STUCK.format(python=sys.executable, record=str(self.record)))
+        started = time.monotonic()
+        with patch.multiple(worker, PLAYBOOK_TIMEOUT_S=3, PLAYBOOK_STOP_GRACE_S=5):
+            done = self.redeploy()
+        with open(self.record) as record:
+            fcntl.flock(record, fcntl.LOCK_EX)  # Granted once the child is gone too.
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn(worker.PLAYBOOK_TIMED_OUT, done['message'])
+        self.assertIn('FIRST TASK\nUNFINISHED LINE, STOPPED POLITELY', done['log'])
 
     def test_ansible_receives_the_approved_object_written_again(self):
         expected = json.dumps(json.loads(DISGUISED))

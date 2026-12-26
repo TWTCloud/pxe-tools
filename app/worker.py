@@ -34,12 +34,11 @@ import stat
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager, nullcontext
-from typing import Callable, Optional
+from contextlib import contextmanager, nullcontext, suppress
+from typing import Callable
 from database_selection import select_database
 from image_delete import (cleanup_committed, components as image_delete_components,
                           open_image_dir, require_trusted_docker_http_root,
@@ -1864,118 +1863,9 @@ def run_ansible_retry_job(job: dict) -> None:
     print(f"[worker] action:ansible_retry:{action_id} → success (install_id={install_id})", flush=True)
 
 
-PLAYBOOK_TIMEOUT_S = 30 * 60  # shared by the installation and the redeploy
+PLAYBOOK_TIMEOUT_S = 30 * 60  # for every playbook, whatever asked for it
 PLAYBOOK_STOP_GRACE_S = 10
 PLAYBOOK_TIMED_OUT = f"playbook arrêté, car toujours en cours après {PLAYBOOK_TIMEOUT_S // 60} minutes"
-
-
-def run_subprocess_streaming(
-    cmd: list[str],
-    cwd: str,
-    env: Optional[dict],
-    timeout_sec: int,
-    on_line: Callable[[str], None],
-    on_flush: Callable[[], None],
-    flush_interval_sec: float = 1.0,
-    should_abort: Optional[Callable[[], bool]] = None,
-    process_kwargs: Optional[dict] = None,
-) -> int:
-    """Lance un subprocess avec capture stdout line-by-line. Appelle `on_line`
-    pour chaque ligne (avec son `\\n`) et `on_flush` toutes les
-    `flush_interval_sec` secondes (pour persister incrémentalement le log en
-    DB). Timeout via threading.Timer qui kill le process si dépassé.
-
-    stdout + stderr sont fusionnés (stderr=STDOUT) pour préserver l'ordre
-    temporel — ansible-playbook écrit progressivement sur les deux flux, les
-    intercaler garantit un log lisible.
-
-    `should_abort` (optionnel) : interrogé au fil des lignes (throttlé à
-    flush_interval_sec). S'il répond True → SIGTERM (déclenche le trap de
-    nettoyage du script enfant : les scripts de téléchargement tuent leurs processus et
-    ses curls, rc 130) puis SIGKILL après 10 s de grâce si le process
-    l'ignore. ⚠️ vérifié seulement quand le process ÉMET (readline bloquant) —
-    suffisant pour la sync miroir dont le monitor bat toutes les 4 s.
-
-    Pattern utilisé par run_ansible_redeploy_job pour permettre le suivi en
-    direct côté UI (page /jobs/{id} polling 2s).
-    """
-    proc = subprocess.Popen(
-        cmd, cwd=cwd, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
-        **(process_kwargs or {}),
-    )
-
-    killed = {"value": False}
-    def _kill_on_timeout() -> None:
-        killed["value"] = True
-        try:
-            proc.kill()
-        except OSError:
-            pass
-    def _hard_kill() -> None:
-        # SIGKILL de grâce après un abort ignoré — sans poser le flag timeout
-        # (le message « Timeout dépassé » serait mensonger).
-        try:
-            proc.kill()
-        except OSError:
-            pass
-    timer = threading.Timer(float(timeout_sec), _kill_on_timeout)
-    timer.start()
-    grace_timer: Optional[threading.Timer] = None
-    aborted = False
-
-    last_flush = time.monotonic()
-    last_abort_check = time.monotonic()
-    try:
-        for line in iter(proc.stdout.readline, ""):
-            if not line:
-                break
-            on_line(line)
-            now_t = time.monotonic()
-            if (should_abort is not None and not aborted
-                    and now_t - last_abort_check >= flush_interval_sec):
-                last_abort_check = now_t
-                try:
-                    abort_now = bool(should_abort())
-                except Exception:
-                    abort_now = False
-                if abort_now:
-                    aborted = True
-                    on_line("\n[worker] Arrêt demandé — SIGTERM envoyé, le script nettoie ses téléchargements en cours.\n")
-                    try:
-                        proc.terminate()
-                    except OSError:
-                        pass
-                    grace_timer = threading.Timer(10.0, _hard_kill)
-                    grace_timer.start()
-            if now_t - last_flush >= flush_interval_sec:
-                try:
-                    on_flush()
-                except Exception:
-                    # Un échec de flush ne doit jamais tuer le job.
-                    pass
-                last_flush = now_t
-    finally:
-        try:
-            proc.stdout.close()
-        except OSError:
-            pass
-        proc.wait()
-        timer.cancel()
-        if grace_timer is not None:
-            grace_timer.cancel()
-
-    if killed["value"]:
-        on_line(f"\n[worker] Timeout {timeout_sec}s dépassé, process killé.\n")
-
-    # Flush final (au cas où la dernière fenêtre serait < flush_interval).
-    try:
-        on_flush()
-    except Exception:
-        pass
-
-    return proc.returncode
 
 
 def run_ansible_redeploy_job(job: dict) -> None:
@@ -2043,6 +1933,18 @@ def run_ansible_redeploy_job(job: dict) -> None:
                            "Redéploiement Ansible refusé : aucun rôle configuré pour cette machine.")
         return
 
+    run_standalone_playbook(
+        job_id, hostname, role, cfg.get("ansible_extra_vars"), title="Redéploiement Ansible",
+        record=lambda level, message: _log_machine_event(machine_id, None, level, message))
+
+
+def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: str | None, *, title: str,
+                            record: Callable[[str, str], None]) -> None:
+    """Run a playbook on one machine for an init_job that belongs to no installation.
+
+    Every such run goes through the same controls: approval of the sources and of the variables,
+    exact target, duration limit, proof of work. `record` keeps the outcome where the target has
+    its history."""
     try:
         ansible_executable, ansible_uid, ansible_gid, ansible_options = resolve_ansible_runtime()
     except RuntimeError as error:
@@ -2054,7 +1956,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
     def _log(msg: str) -> None:
         log_buffer.append(msg)
 
-    _log(f"[worker] Redéploiement Ansible : machine={hostname} role={role}\n")
+    _log(f"[worker] {title} : machine={hostname} role={role}\n")
 
     if not ensure_ansible_repository_current(_log):
         update_init_job(job_id, status="failed", message="Actualisation du dépôt Ansible impossible",
@@ -2068,7 +1970,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
         _log(f"[worker] {message}\n")
         update_init_job(job_id, status="failed", message=message,
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "warning", f"Redéploiement Ansible refusé : {message}")
+        record("warning", f"{title} refusé : {message}")
 
     if names_other_hosts(hostname):
         _refuse(TARGET_REFUSED.format(hostname))
@@ -2082,7 +1984,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
             current = _repository_scope_module().approved_sources(
                 WORKDIR, db_setting("ansible_repo_profile", "").strip())
             with db_connect() as db:
-                approved = standing_workspace(db, role, current, cfg.get("ansible_extra_vars"))
+                approved = standing_workspace(db, role, current, extra_vars)
     except UnapprovedVariables:
         _refuse("Variables Ansible non approuvées. Approuvez-les dans les réglages Ansible, puis relancez.")
         return
@@ -2114,15 +2016,22 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, status="failed", message="Nom du compte technique invalide dans les paramètres Ansible.",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         return
-    extra_vars = cfg.get("ansible_extra_vars")
     if approved is not None:
         extra_vars = executed_variables(extra_vars)
     cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user, extra_vars)
 
     # Flush incrémental du log en DB toutes les ~1s pour permettre le suivi
     # live côté UI (page /jobs/{id} qui poll toutes les 2s).
-    def _flush_log() -> None:
-        update_init_job(job_id, log="".join(log_buffer), updated_at=now())
+    flushed = time.monotonic()
+
+    def _log_live(line: str) -> None:
+        nonlocal flushed
+        _log(line)
+        if time.monotonic() - flushed >= 1:
+            flushed = time.monotonic()
+            # A busy database must not end a playbook at work: the next line tries again.
+            with suppress(sqlite3.Error):
+                update_init_job(job_id, log="".join(log_buffer), updated_at=now())
 
     try:
         workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
@@ -2136,15 +2045,12 @@ def run_ansible_redeploy_job(job: dict) -> None:
             require_single_target(hostname, ansible_executable, execution_dir, execution_env,
                                   ansible_options, vault_fd)
             _log(f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
-            returncode = run_subprocess_streaming(
-                cmd, cwd=execution_dir,
+            returncode = run_limited_playbook(
+                cmd, _log_live, cwd=execution_dir,
                 env=target_receipt_env(execution_env, hostname, receipt,
                                        ansible_executable, execution_dir, ansible_options),
-                timeout_sec=PLAYBOOK_TIMEOUT_S,
-                on_line=_log,
-                on_flush=_flush_log,
-                flush_interval_sec=1.0,
-                process_kwargs={**ansible_options, 'pass_fds': (vault_fd, receipt)},
+                pass_fds=(vault_fd, receipt),
+                **ansible_options,
             )
             untouched = target_untouched(hostname, receipt) if returncode == 0 else None
     except VaultLocked:
@@ -2156,32 +2062,34 @@ def run_ansible_redeploy_job(job: dict) -> None:
     except Exception as e:
         _log(f"[worker] Exception lancement ansible-playbook : {e}\n")
         update_init_job(job_id, status="failed",
-                        message=f"Redéploiement Ansible : exception {type(e).__name__}",
+                        message=f"{title} : exception {type(e).__name__}",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "warning",
-                           f"Redéploiement Ansible : exception {e}")
+        record("warning", f"{title} : exception {e}")
+        return
+    if returncode is None:
+        _log(f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
+        update_init_job(job_id, status="failed", message=f"{title} ({hostname}/{role}) : {PLAYBOOK_TIMED_OUT}",
+                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        record("warning", f"{title} en échec (playbook {role}.yml) : {PLAYBOOK_TIMED_OUT}")
         return
     _log(f"\n[worker] ansible-playbook exit code = {returncode}\n")
 
     if untouched:
         _log(f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
         update_init_job(job_id, status="failed",
-                        message=f"Redéploiement Ansible sans effet ({hostname}/{role}) : {untouched}",
+                        message=f"{title} sans effet ({hostname}/{role}) : {untouched}",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "warning",
-                           f"Redéploiement Ansible en échec (playbook {role}.yml) : {untouched}")
+        record("warning", f"{title} en échec (playbook {role}.yml) : {untouched}")
     elif returncode == 0:
         update_init_job(job_id, status="success",
-                        message=f"Redéploiement Ansible OK ({hostname}/{role})",
+                        message=f"{title} OK ({hostname}/{role})",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "action",
-                           f"Redéploiement Ansible terminé avec succès ({hostname}, playbook {role}.yml)")
+        record("action", f"{title} terminé avec succès ({hostname}, playbook {role}.yml)")
     else:
         update_init_job(job_id, status="failed",
-                        message=f"Redéploiement Ansible KO rc={returncode} ({hostname}/{role})",
+                        message=f"{title} KO rc={returncode} ({hostname}/{role})",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "warning",
-                           f"Redéploiement Ansible en échec (rc={returncode}, playbook {role}.yml)")
+        record("warning", f"{title} en échec (rc={returncode}, playbook {role}.yml)")
 
 
 def run_ansible_repo_pull_job(job: dict) -> None:
