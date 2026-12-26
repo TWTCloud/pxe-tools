@@ -153,6 +153,7 @@ pub(super) fn installer(
             .replace("@DISK_MINIMUM@", "64000000000")
             .replace("@EXPECT_ANSWER@", if answer.is_some() || secure_answer.is_some() { "yes" } else { "no" })
             .replace("@ANSWER_URL@", answer_url)
+            .replace("@INTERACTIVE_ANSWER_URL@", &format!("{origin}{}{key}/{}", super::LAUNCHER, super::ANSWER))
             .replace("@SETUP_URL@", setup_script.unwrap_or_default())
             .replace("@TLS_PIN@", cert_pin)
             .replace("\n", "\r\n");

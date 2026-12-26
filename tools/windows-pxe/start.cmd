@@ -7,8 +7,10 @@ set "disk="
 set "step=verification reseau"
 set "answer=%SystemRoot%\System32\pxe-unattend.xml"
 
-wpeinit.exe
-wpeutil.exe WaitForNetwork
+if not defined PXE_NETWORK (
+  wpeinit.exe
+  wpeutil.exe WaitForNetwork
+)
 if not "@ANSWER_URL@"=="" (
   set "step=reception securisee de la configuration Windows"
   "%helper%" answer "@ANSWER_URL@" "@TLS_PIN@" "%TEMP%\pxe-unattend.xml" || goto :failed
@@ -18,6 +20,7 @@ if not "@SETUP_URL@"=="" (
   set "step=reception securisee du script SSH"
   "%helper%" answer "@SETUP_URL@" "@TLS_PIN@" "%TEMP%\pxe-tools-ssh.ps1" || goto :failed
 )
+if "@EXPECT_ANSWER@"=="yes" if not exist "%answer%" "%helper%" fetch "@INTERACTIVE_ANSWER_URL@" "%answer%"
 if "@EXPECT_ANSWER@"=="yes" if not exist "%answer%" goto :failed
 "%helper%" probe "@MEDIA_URL@" @MEDIA_SIZE@ || goto :failed
 

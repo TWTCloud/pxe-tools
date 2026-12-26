@@ -105,10 +105,16 @@ const UPDATE: &str = "/init/update";
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
 
+pub(crate) use devices::windows::BootTarget;
+
 pub(crate) fn windows_boot_target(
     db: &rusqlite::Connection,
-) -> Result<Option<(Ipv4Addr, String)>, ErrorBox> {
+) -> Result<Option<BootTarget>, ErrorBox> {
     devices::windows::boot_target(db)
+}
+
+pub(crate) fn windows_native_files(server: Ipv4Addr, port: u16, mac: &str) -> [(&'static str, String); 2] {
+    winpe::native_files(server, port, mac)
 }
 
 struct Site {
@@ -1536,6 +1542,7 @@ async fn dispatch(
     } else if matches!(path, "/boot.ipxe" | winpe::BOOT)
         || path.starts_with(winpe::STOCK)
         || path.starts_with(winpe::LAUNCHER)
+        || path.starts_with(winpe::NATIVE)
     {
         let config = site.database.clone();
         let path = path.to_owned();
@@ -1637,6 +1644,25 @@ async fn dispatch(
                 ),
                 "winpeshl.ini" => winpe::response(winpe::startup_settings()),
                 _ => site.assets.windows_helper(&parts.headers, parts.method == Method::HEAD).await,
+            };
+        }
+        if let Some(mac) = winpe::native_target(path) {
+            if parts.method != Method::GET {
+                return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+            }
+            let root = site.assets.http_root().to_owned();
+            let config = site.database.clone();
+            let mac = mac.to_owned();
+            let port = site.http_port;
+            let pin = site.tls.pin();
+            return match task::spawn_blocking(move || {
+                winpe::native_installer(&config, &root, &mac, peer, server, port, (https_port, &pin))
+            })
+            .await
+            {
+                Ok(Ok(Some(commands))) => winpe::response(commands),
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Page introuvable\n"),
+                _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows installation script unavailable\n"),
             };
         }
         if path == winpe::BOOT {

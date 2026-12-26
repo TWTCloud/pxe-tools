@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::{boot_networks, configured_database, connect, setting, web::windows_boot_target};
+use crate::{boot_networks, configured_database, connect, setting, web::{windows_boot_target, windows_native_files, BootTarget}};
 use rusqlite::OpenFlags;
 use serde_json::{json, Value};
 use std::{
@@ -60,11 +60,37 @@ pub(super) fn watch(config: PathBuf, database: PathBuf, scripts: &Path) -> Resul
     Ok(())
 }
 
+/// `PXE_WINDOWS_LOADER` : iPXE par défaut, ou le chargeur de Microsoft seul.
+fn microsoft_loader(value: Option<&str>) -> Result<bool, ErrorBox> {
+    match value {
+        None | Some("" | "ipxe") => Ok(false),
+        Some("microsoft") => Ok(true),
+        Some(other) => Err(format!("PXE_WINDOWS_LOADER doit valoir ipxe ou microsoft, pas « {other} »").into()),
+    }
+}
+
+// Sans média, le script retire les fichiers et laisse la machine démarrer sur son disque.
+fn native_request(served: Option<(&BootTarget, Ipv4Addr)>, port: u16) -> Value {
+    match served {
+        Some((BootTarget { mac, media: Some(media), .. }, address)) => {
+            let files: serde_json::Map<_, _> = windows_native_files(address, port, mac)
+                .into_iter()
+                .map(|(name, content)| (name.to_owned(), content.into()))
+                .collect();
+            json!({"address": address, "media": media, "files": files})
+        }
+        _ => json!({"address": "", "media": "", "files": {}}),
+    }
+}
+
 fn selection(config: &Path, database: &Path, loader: &Path) -> Result<Selection, ErrorBox> {
     let mut profiles = Vec::new();
     let mut mac = None;
     let mut fetch = false;
     let mut reservations = None;
+    let mut served = None;
+    let mut native = Value::Null;
+    let microsoft = microsoft_loader(env::var("PXE_WINDOWS_LOADER").ok().as_deref())?;
     if configured_database(config).as_deref() == Some(database) {
         let db = connect(
             database,
@@ -81,28 +107,35 @@ fn selection(config: &Path, database: &Path, loader: &Path) -> Result<Selection,
             let manages_boot = dhcp.is_some() || setting(&db, "dhcp_proxy_enabled")? == "on";
             if let Some(networks) = boot_networks::active(config, true)? {
                 for network in networks {
-                    if let Some((client, address)) = &target {
-                        if network.contains(IpAddr::V4(*client)) {
-                            mac = manages_boot.then(|| address.clone());
-                            fetch = true;
+                    if let Some(target) = &target {
+                        if network.contains(IpAddr::V4(target.client)) {
+                            mac = manages_boot.then(|| target.mac.clone());
+                            fetch = !microsoft;
+                            served = Some(network.address);
                         }
                     }
                     profiles.push(json!({"address": network.address, "multi": true}));
                 }
             } else if let Ok(address) = setting(&db, "pxe_ip")?.parse::<Ipv4Addr>() {
                 let subnet = setting(&db, "pxe_subnet")?;
-                if let Some((_, hardware)) =
-                    target.filter(|(client, _)| crate::pxe::client_in_subnet(*client, &subnet))
+                if let Some(target) = target
+                    .as_ref()
+                    .filter(|target| crate::pxe::client_in_subnet(target.client, &subnet))
                 {
-                    mac = manages_boot.then_some(hardware);
-                    fetch = true;
+                    mac = manages_boot.then(|| target.mac.clone());
+                    fetch = !microsoft;
+                    served = Some(address);
                 }
                 profiles.push(json!({"address": address, "multi": false}));
+            }
+            if microsoft {
+                let port = env::var("PXE_HTTP_PORT").ok().map_or(Ok(80), |port| port.parse())?;
+                native = native_request(target.as_ref().zip(served), port);
             }
         }
     }
     Ok(Selection {
-        request: json!({"profiles": profiles, "mac": mac.unwrap_or_default(), "fetch": fetch, "reservations": reservations}),
+        request: json!({"profiles": profiles, "mac": mac.unwrap_or_default(), "fetch": fetch, "reservations": reservations, "native": native}),
         assets: BINARIES.map(|name| {
             let metadata = fs::symlink_metadata(loader.join(name)).ok()?;
             metadata
@@ -130,4 +163,51 @@ fn refresh(helper: &Path, request: &Value) -> Result<(), ErrorBox> {
         return Err("Impossible de publier le chargeur Windows".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{microsoft_loader, native_request, BootTarget};
+    use std::net::Ipv4Addr;
+
+    const SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+    fn target(media: Option<&str>) -> BootTarget {
+        BootTarget {
+            client: Ipv4Addr::new(192, 0, 2, 50),
+            mac: "02:00:00:00:00:07".into(),
+            media: media.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn ipxe_stays_the_default_and_an_unknown_loader_is_refused() {
+        for value in [None, Some(""), Some("ipxe")] {
+            assert!(!microsoft_loader(value).unwrap(), "{value:?}");
+        }
+        assert!(microsoft_loader(Some("microsoft")).unwrap());
+        assert!(microsoft_loader(Some("wds")).is_err());
+    }
+
+    #[test]
+    fn the_image_served_by_tftp_only_knows_where_to_ask_for_its_script() {
+        let request = native_request(Some((&target(Some("abc")), SERVER)), 8080);
+        assert_eq!((&request["address"], &request["media"]), (&"192.0.2.1".into(), &"abc".into()));
+        let script = request["files"]["pxe-start.cmd"].as_str().unwrap();
+        assert!(script.contains(
+            r#"fetch "http://192.0.2.1:8080/pxe/windows/native/02-00-00-00-00-07/pxe-install.cmd""#
+        ));
+        assert!(!script.replace("@echo", "").contains('@'), "every placeholder is filled");
+        assert!(!script.replace("\r\n", "").contains('\n'), "Windows line endings");
+        assert!(request["files"]["winpeshl.ini"].as_str().unwrap().contains("pxe-start.cmd"));
+    }
+
+    #[test]
+    fn an_applied_image_leaves_no_file_to_serve() {
+        for served in [None, Some((&target(None), SERVER))] {
+            let request = native_request(served, 80);
+            assert_eq!(request["media"], "");
+            assert_eq!(request["files"], serde_json::json!({}));
+        }
+    }
 }

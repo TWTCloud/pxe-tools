@@ -370,7 +370,15 @@ fn target(device: &Device, client: Option<Ipv4Addr>) -> Option<(Ipv4Addr, String
         .then_some((observed, mac))
 }
 
-pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<(Ipv4Addr, String)>, ErrorBox> {
+/// La machine que le démarrage réseau doit diriger vers Windows.
+pub(crate) struct BootTarget {
+    pub client: Ipv4Addr,
+    pub mac: String,
+    /// L’ISO à installer, ou rien une fois l’image appliquée : la suite est sur le disque.
+    pub media: Option<String>,
+}
+
+pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<BootTarget>, ErrorBox> {
     let Ok(binding) = serde_json::from_str::<Binding>(&setting(db, BINDING)?) else {
         return Ok(None);
     };
@@ -396,7 +404,14 @@ pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<(Ipv4Addr, S
     Ok((mac == binding.boot_mac
         && still_scheduled(db, &binding, &device)?
         && holds(&device, plan))
-    .then_some((client, mac)))
+    .then(|| BootTarget {
+        client,
+        mac,
+        media: (!plan.applied)
+            .then(|| deployment_model::windows_iso_edition(&binding.edition))
+            .flatten()
+            .map(|(media, _)| media.to_owned()),
+    }))
 }
 
 pub(in crate::web) fn stock_access(
@@ -420,6 +435,9 @@ pub(in crate::web) fn stock_access(
     }
     if matches!(path, "/boot.ipxe" | crate::web::winpe::BOOT) {
         return Ok(plan.applied || crate::now() <= plan.expires);
+    }
+    if path.starts_with(crate::web::winpe::NATIVE) {
+        return Ok(!plan.applied && crate::now() <= plan.expires);
     }
     if path.starts_with(crate::web::winpe::LAUNCHER) {
         // The launcher checks the stage, time window and per-operation token.

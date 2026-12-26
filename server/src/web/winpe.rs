@@ -468,6 +468,9 @@ exit 1
 }
 
 pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
+/// Démarrage par le chargeur de Microsoft : WinPE demande lui-même son script.
+pub(super) const NATIVE: &str = "/pxe/windows/native/";
+const NATIVE_SCRIPT: &str = "pxe-install.cmd";
 pub(super) const HELPER: &str = "pxe-winpe.exe";
 pub(super) const ANSWER: &str = "pxe-unattend.xml";
 pub(super) const SECURE_ANSWER: &str = "unattend-secure.xml";
@@ -517,6 +520,40 @@ initrd --name {HELPER} ${{launcher}}{HELPER} || exit 1
 {answer}boot || exit 1
 "#
     ))
+}
+
+/// Les fichiers ajoutés au `boot.wim` servi par TFTP, donc sans aucun secret.
+pub(super) fn native_files(server: Ipv4Addr, port: u16, mac: &str) -> [(&'static str, String); 2] {
+    let script = format!("{}{NATIVE}{}/{NATIVE_SCRIPT}", origin(server, port), mac.replace(':', "-"));
+    [
+        ("winpeshl.ini", startup_settings()),
+        (
+            "pxe-start.cmd",
+            include_str!("../../../tools/windows-pxe/bootstrap.cmd")
+                .replace("@SCRIPT_URL@", &script)
+                .replace('\n', "\r\n"),
+        ),
+    ]
+}
+
+pub(super) fn native_target(path: &str) -> Option<&str> {
+    path.strip_prefix(NATIVE)?.strip_suffix(NATIVE_SCRIPT)?.strip_suffix('/')
+}
+
+pub(super) fn native_installer(
+    config: &Path,
+    root: &Path,
+    mac: &str,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    port: u16,
+    tls: (u16, &str),
+) -> Result<Option<String>, ErrorBox> {
+    let selected = Editions::load(root)?.selected(config, Some(mac), peer, false)?;
+    let Some(BootEdition::Stock { key, .. }) = selected else {
+        return Ok(None);
+    };
+    Ok(installer(config, root, &key, peer, server, port, tls)?.map(|files| files.commands))
 }
 
 pub(super) fn installer(

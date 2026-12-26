@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 from string import Template
 import subprocess
@@ -28,6 +29,7 @@ CONFIG = '/etc/pxe-tools/db.conf'
 SCRIPTS = Path(__file__).resolve().parent
 DIRECTORY = '.pxe-networks'
 DHCP_HOSTS = Path('/run/pxe-tools-dhcp-hosts')
+WINDOWS_TAGS = ('pxe-windows', 'pxe-wds', 'pxe-disk')
 ARCHES = (
     ('bios', 'x86PC', 'BIOS_BOOTLOADER', 'lpxelinux.0'),
     ('bios64', None, 'BIOS_BOOTLOADER', 'lpxelinux.0'),
@@ -93,27 +95,72 @@ def prepare(networks, mode):
 
 def windows_proxy(address, legacy, interface=None, pxe_service=True):
     tags = f'tag:{interface},' if interface is not None else ''
-    windows_file = f'{windows.IPXE_DIRECTORY}/ipxe-shim.efi'
+    # A single line may match a machine: with two pxe-service entries,
+    # Microsoft's boot manager no longer finds its BCD.
+    loaders = (
+        (','.join(f'tag:!{tag}' for tag in WINDOWS_TAGS), 'Demarrage reseau', legacy),
+        ('tag:pxe-windows', 'Windows PXE', f'{windows.IPXE_DIRECTORY}/ipxe-shim.efi'),
+        ('tag:pxe-wds', 'Windows PXE', windows.MICROSOFT_LOADER),
+    )
     lines = []
     for arch, service in (('efi-x86', 'x86-64_EFI'), ('efi-x86-ebc', 'BC_EFI')):
-        lines.extend((
-            f'dhcp-boot={tags}tag:{arch},tag:!pxe-windows,{legacy},,{address}',
-            f'dhcp-boot={tags}tag:{arch},tag:pxe-windows,{windows_file},,{address}',
-        ))
+        lines.extend(f'dhcp-boot={tags}tag:{arch},{tag},{file},,{address}' for tag, _, file in loaders)
         if pxe_service:
-            lines.extend((
-                f'pxe-service={tags}tag:!pxe-windows,{service},"Demarrage reseau",{legacy},{address}',
-                f'pxe-service={tags}tag:pxe-windows,{service},"Windows PXE",{windows_file},{address}',
-            ))
+            lines.extend(f'pxe-service={tags}{tag},{service},"{label}",{file},{address}'
+                         for tag, label, file in loaders)
+    if pxe_service:
+        # Without an answer, the firmware goes on to the installed disk.
+        lines.append(f'dhcp-ignore={tags}tag:pxe-disk')
     return lines
 
 
-def windows_refresh(profiles, mac, fetch=False, reservations=None):
+def tftp_directory(profile):
+    tftp = trusted_path(os.environ.get('TFTP_ROOT', '/srv/tftp'))
+    return tftp / DIRECTORY / str(ipaddress.IPv4Address(profile['address'])) if profile['multi'] else tftp
+
+
+def microsoft_refresh(profiles, native):
+    """Publish Microsoft's boot files for the target network, and withdraw them elsewhere."""
+    for profile in profiles:
+        root = tftp_directory(profile)
+        for stale in root.glob('.windows-boot-*'):
+            shutil.rmtree(stale)
+        if not native['media'] or native['address'] != profile['address']:
+            for name in windows.MICROSOFT_TREE:
+                (root / name).unlink(missing_ok=True)
+            continue
+        if not re.fullmatch(r'[0-9a-f]{64}', native['media']):
+            raise ValueError('Média Windows invalide')
+        http = Path(os.environ.get('HTTP_ROOT', '/srv/http'))
+        source = trusted_path(http / 'media/windows' / native['media']) / 'boot.wim'
+        files = {name: content.encode('ascii') for name, content in native['files'].items()}
+        files['pxe-winpe.exe'] = (http / 'static-bin/pxe-winpe.exe').read_bytes()
+        with tempfile.TemporaryDirectory(prefix='.windows-boot-', dir=root) as directory:
+            stage = Path(directory)
+            windows.microsoft_boot(source, files, stage, ValueError)
+            for name, file in windows.MICROSOFT_TREE.items():
+                target = trusted_path((root / name).parent, create=True) / Path(name).name
+                if file == 'boot.wim':
+                    (stage / file).chmod(0o644)
+                    os.replace(stage / file, target)
+                else:
+                    publish(target, (stage / file).read_bytes(), mode=0o644)
+        print(f'[windows-pxe] Démarrage Microsoft prêt · {profile["address"]}', file=sys.stderr, flush=True)
+
+
+def windows_refresh(profiles, mac, fetch=False, reservations=None, native=None):
     if mac and not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', mac):
         raise ValueError('Adresse MAC Windows invalide')
     if not profiles:
         set_windows_hosts(b'', reservations)
         return []
+    if native is not None:
+        # The target must not boot while its files are being replaced.
+        set_windows_hosts(b'', reservations)
+        microsoft_refresh(profiles, native)
+        tag = 'pxe-wds' if native['media'] else 'pxe-disk'
+        set_windows_hosts(f'{mac},set:{tag}\n'.encode('ascii') if mac else b'', reservations)
+        return [profile['address'] for profile in profiles]
     source = Path(os.environ.get('HTTP_ROOT', '/srv/http')) / 'media/windows-loader'
     def fingerprint(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -132,14 +179,12 @@ def windows_refresh(profiles, mac, fetch=False, reservations=None):
         ready = True
     addresses = []
     if ready:
-        tftp = trusted_path(os.environ.get('TFTP_ROOT', '/srv/tftp'))
         port = int(os.environ.get('PXE_HTTP_PORT', '80'))
         if not 1 <= port <= 65535:
             raise ValueError('Port HTTP Windows invalide')
         for profile in profiles:
             address = ipaddress.IPv4Address(profile['address'])
-            root = tftp / DIRECTORY / str(address) if profile['multi'] else tftp
-            directory = trusted_path(root / windows.IPXE_DIRECTORY, create=True)
+            directory = trusted_path(tftp_directory(profile) / windows.IPXE_DIRECTORY, create=True)
             for name in windows.IPXE_FILES:
                 publish(directory / name, (source / name).read_bytes(), mode=0o644)
             authority = str(address) if port == 80 else f'{address}:{port}'
@@ -167,10 +212,10 @@ def read_hosts(path):
 def reservation_hosts(reservations, windows_target):
     desired = {}
     if windows_target:
-        line = re.fullmatch(rb'((?:[0-9a-f]{2}:){5}[0-9a-f]{2}),set:pxe-windows\n', windows_target)
+        line = re.fullmatch(rb'((?:[0-9a-f]{2}:){5}[0-9a-f]{2}),(set:pxe-(?:windows|wds|disk))\n', windows_target)
         if line is None:
             raise ValueError('Sélection DHCP Windows invalide')
-        desired[line.group(1).decode('ascii')] = ['set:pxe-windows']
+        desired[line.group(1).decode('ascii')] = [line.group(2).decode('ascii')]
     for reservation in reservations:
         mac = reservation['mac']
         if not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', mac):
@@ -320,7 +365,7 @@ def main():
     elif mode == 'windows-refresh':
         request = json.load(sys.stdin)
         print(json.dumps(windows_refresh(request['profiles'], request['mac'], request['fetch'],
-                                         request.get('reservations'))))
+                                         request.get('reservations'), request.get('native'))))
     elif mode in ('grub', 'menus', 'startup'):
         networks = json.loads(subprocess.check_output([BINARY, '--pxe-networks', CONFIG]))
         if networks is None:
