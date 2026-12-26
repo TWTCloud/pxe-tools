@@ -97,15 +97,14 @@ wget() {
             '20 device=42 identify= redraw=1 switch=0',
         ])
 
-    def screen(self, device, identify, strip=True):
+    def screen(self, device, identify, strip=True, cols=80, rows=25, posted=1):
         source = TEMPLATE.read_text()
         start = source.index('# Banner sur l')
-        functions = source[start:source.index('\nif [ "$posted" -eq 1 ]; then\n    echo "Inventaire', start)]
-        functions = functions[functions.index('render_status() {') if 'big_number() {' not in functions
-                              else functions.index('# Chiffres en grand'):]
+        functions = source[source.index('PADX=$((', start)
+                           :source.index('\nif [ "$posted" -eq 1 ]; then\n    echo "Inventaire', start)]
         setup = f"""
-posted=1; MAC=02:00:00:00:00:2a; IP_ADDR=192.0.2.42; CONSOLE_URL=http://192.0.2.1/admin/inventaire
-REMAINING=600; RENDERED_ONCE=0; VT_SWITCHED=0; CHVT=""; PADY=0; LPAD=""; B_COLS=80
+posted={posted}; MAC=02:00:00:00:00:2a; IP_ADDR=192.0.2.42; CONSOLE_URL=http://192.0.2.1/admin/inventaire
+REMAINING=600; RENDERED_ONCE=0; VT_SWITCHED=0; CHVT=""; B_COLS={cols}; B_ROWS={rows}
 DEVICE_ID="{device}"; IDENTIFY="{identify}"
 """
         script = (setup + functions + '\nrender_status\n').replace('/dev/tty4', '/dev/stdout').replace(
@@ -117,26 +116,38 @@ DEVICE_ID="{device}"; IDENTIFY="{identify}"
             output = re.sub(r'\x1b(c|\[[0-9;?]*[A-Za-z])', '', output)
         return output.splitlines()
 
-    @staticmethod
-    def visible(lines):
-        """What an 80x25 text console still shows: long lines wrap, the first ones scroll away."""
-        rows = [line[i:i+80] for line in lines for i in range(0, len(line) or 1, 80)]
-        return '\n'.join(rows[-24:])
+    def test_waiting_screen_fits_a_small_console(self):
+        """80x25: nothing wraps, and nothing scrolls away (the cursor needs the 25th line)."""
+        for device in ('42', '123456', ''):
+            for posted, title in ((1, 'INVENTAIRE TERMINE'), (0, 'NON CONFIRME')):
+                with self.subTest(device=device, posted=posted):
+                    lines = self.screen(device, '', posted=posted)
+                    self.assertLessEqual(len(lines), 24)
+                    self.assertLessEqual(max(map(len, lines)), 79)
+                    shown = '\n'.join(lines)
+                    for expected in ('PXE Tools', title, '02:00:00:00:00:2a', '192.0.2.42',
+                                     'http://192.0.2.1/admin/inventaire', 'Arret automatique', 'Ctrl+Alt+F1'):
+                        self.assertIn(expected, shown)
+                    self.assertNotIn('CETTE MACHINE', shown)
+                    self.assertEqual(re.findall(r'Appareil (\d+)', shown), [device] if device else [])
+                    self.assertEqual('##' in shown, bool(device))
 
-    def test_waiting_screen_keeps_the_number_in_sight(self):
-        lines = self.screen('42', '')
-        shown = self.visible(lines)
-        for expected in ('Appareil 42', '02:00:00:00:00:2a', '192.0.2.42', '##  ##   ######'):
-            self.assertIn(expected, shown)
-        self.assertNotIn('CETTE MACHINE', shown)
-        self.assertNotIn('Appareil ', '\n'.join(self.screen('', '')).replace('Appareil ajoute', ''))
+    def test_waiting_screen_stays_centred_on_large_consoles(self):
+        for cols, rows in ((80, 25), (100, 37), (170, 48)):
+            with self.subTest(cols=cols, rows=rows):
+                lines = self.screen('42', '', cols=cols, rows=rows)
+                self.assertLess(len(lines), rows)
+                for block in ('+----', '====='):
+                    line = next(line for line in lines if block in line)
+                    left, right = len(line) - len(line.lstrip()), cols - len(line)
+                    self.assertLessEqual(abs(left - right), 2, line)
 
     def test_waiting_screen_fits_800x600_and_erases_what_it_overwrites(self):
-        raw = self.screen('42', '', strip=False)
+        raw = self.screen('42', '', strip=False, cols=100, rows=37)
         lines = [line for line in raw if 'Appareil' in line or 'MAC' in line or 'Arret' in line]
         # A redraw over a scrolled screen must not leave the end of the previous lines behind.
         self.assertTrue(lines and all(line.endswith('\x1b[K') for line in lines), lines)
-        self.assertLessEqual(len(self.screen('42', '')), 36)
+        self.assertLessEqual(len(self.screen('42', '', cols=100, rows=37)), 36)
 
     def test_banner_fits_a_small_console(self):
         lines = self.screen('42', '7')

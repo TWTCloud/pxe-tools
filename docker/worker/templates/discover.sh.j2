@@ -1221,6 +1221,11 @@ fi
 PADX=$(( (B_COLS - 100) / 2 )); [ "$PADX" -lt 0 ] && PADX=0
 PADY=$(( (B_ROWS - 37) / 2 )); [ "$PADY" -lt 0 ] && PADY=0
 LPAD=""; [ "$PADX" -gt 0 ] && LPAD=$(printf "%${PADX}s" "")
+# Sur une console plus petite (80x25 en mode texte), l'écran d'attente rogne sa
+# marge gauche au lieu d'en ajouter, et gap() supprime les lignes d'aération.
+MARGIN="s/^/$LPAD/"
+[ "$B_COLS" -ge 100 ] || MARGIN="s/^ \\{0,$(( (101 - B_COLS) / 2 ))\\}//"
+gap() { [ "$B_ROWS" -lt 37 ] || echo; }
 
 # Chiffres en grand (3 x 5 points, chaque point sur deux colonnes), lisibles de loin.
 big_number() {
@@ -1293,29 +1298,21 @@ render_status() {
         _i=0; while [ "$_i" -lt "$PADY" ]; do echo; _i=$((_i + 1)); done
         # Le numéro prend la place de ces lignes vides : l'écran tient toujours sur 37 lignes.
         if [ -z "$DEVICE_ID" ]; then
-            echo
-            echo
-            echo
-            echo
+            gap; gap; gap; gap
         fi
-        # The surrounding sed adds the outer centering for screens > 100 columns.
-        _heading_cols=$B_COLS
-        [ "$_heading_cols" -le 100 ] || _heading_cols=100
-        if [ "$_heading_cols" -ge 27 ]; then
-            _heading_pad=$(( (_heading_cols - 27) / 2 ))
-            printf '%*s%s\n' "$_heading_pad" '' '+-------------------------+'
-            printf '%*s%s\n' "$_heading_pad" '' '|        PXE Tools        |'
-            printf '%*s%s\n' "$_heading_pad" '' '+-------------------------+'
-        elif [ "$_heading_cols" -ge 9 ]; then
-            _heading_pad=$(( (_heading_cols - 9) / 2 ))
-            printf '%*s%s\n' "$_heading_pad" '' 'PXE Tools'
-        elif [ "$_heading_cols" -ge 3 ]; then
+        # Centré sur 100 colonnes : MARGIN recentre ensuite pour les autres largeurs.
+        if [ "$B_COLS" -ge 27 ]; then
+            printf '%36s%s\n' '' '+-------------------------+'
+            printf '%36s%s\n' '' '|        PXE Tools        |'
+            printf '%36s%s\n' '' '+-------------------------+'
+        elif [ "$B_COLS" -ge 9 ]; then
+            printf '%45s%s\n' '' 'PXE Tools'
+        elif [ "$B_COLS" -ge 3 ]; then
             printf '%s\n' 'PXE'
         else
             printf '%s\n' 'P'
         fi
-        echo
-        echo
+        gap; gap
         echo "                  ================================================================"
         if [ "$posted" -eq 1 ]; then
             echo "                                     INVENTAIRE TERMINE"
@@ -1323,18 +1320,16 @@ render_status() {
             echo "                              ENVOI DE L'INVENTAIRE NON CONFIRME"
         fi
         echo "                  ================================================================"
-        echo
-        echo
-        echo
+        gap; gap; gap
         if [ "$posted" -eq 1 ]; then
             echo "                    Appareil ajoute a l'inventaire PXE :"
         else
             echo "                    L'inventaire n'a pas pu etre confirme par le serveur."
         fi
-        echo
+        gap
         echo "                      MAC : $MAC"
         echo "                      IP  : $IP_ADDR"
-        # Ce qu'on tape dans la console pour retrouver cette machine ; assez bas pour rester sur 25 lignes.
+        # Ce qu'on tape dans la console pour retrouver cette machine.
         if [ -n "$DEVICE_ID" ]; then
             echo
             echo "                      Appareil $DEVICE_ID"
@@ -1346,17 +1341,15 @@ render_status() {
         else
             echo "                    Verifiez le reseau et relancez la decouverte."
         fi
-        echo
+        gap
         echo "                      $CONSOLE_URL"
-        echo
+        gap
         printf "                    Arret automatique de l'appareil dans : %02d:%02d\n" "$MM" "$SS"
-        echo
-        echo
-        echo
+        gap; gap; gap
         echo "                  ================================================================"
         echo "                    (Ctrl+Alt+F1 pour revenir au menu d-i / Ctrl+Alt+F4 pour ici)"
         echo "                  ================================================================"
-    } | sed "s/^/$LPAD/;s/\$/$(printf '\033[K')/" > /dev/tty4 2>/dev/null || true
+    } | sed "$MARGIN;s/\$/$(printf '\033[K')/" > /dev/tty4 2>/dev/null || true
     # Purge ce qui dépasse en hauteur (escape brut, hors padding horizontal).
     printf '\033[J' > /dev/tty4 2>/dev/null
     # Switch once on entry; repeated switches trap users who try Ctrl+Alt+F1.
