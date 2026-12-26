@@ -1223,5 +1223,14 @@ mod tests {
         let body = form(&[("preset_json_raw", &payload.to_string())]);
         let page = html(import(&file.0, body.as_bytes(), true).unwrap());
         assert!(page.contains("Configuration du modèle d’installation réseau invalide"));
+
+        payload["name"] = json!("Reserve");
+        payload["distro"] = json!("windows");
+        payload["version_full"] = json!(format!("iso:{}:1", "6".repeat(64)));
+        payload["admin_user_login"] = json!("");
+        payload["hostname_pattern"] = json!("All");
+        let body = form(&[("preset_json_raw", &payload.to_string())]);
+        let page = html(import(&file.0, body.as_bytes(), true).unwrap());
+        assert!(page.contains(crate::ansible_hosts::RULE), "{page}");
     }
 }

@@ -3,6 +3,7 @@
 use super::{
     alpine_removal, ansible, bootstrap, download, factory_reset, image_delete, postboot, power, pulse, schedule,
 };
+use crate::pxe::card_macs;
 use crate::{configured_database, connect, menu_store::Menus, setting};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
@@ -303,9 +304,13 @@ fn cleanup_per_mac(database: &Path, id: i64, tftp: &Path) -> Result<(), ErrorBox
         return Ok(());
     }
     let macs = {
-        let mut devices = tx.prepare("SELECT mac FROM machines")?;
-        let rows = devices.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
+        let mut devices = tx.prepare("SELECT mac, inventory_json FROM machines")?;
+        let rows = devices.query_map([], |row| {
+            let mut macs = card_macs(row.get::<_, Option<String>>(1)?.as_deref());
+            macs.push(row.get(0)?);
+            Ok(macs)
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?.concat()
     };
     let mut removed = 0;
     for menu in menus {

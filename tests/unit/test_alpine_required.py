@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -199,11 +200,11 @@ class AlpineRequired(unittest.TestCase):
             db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)')
             db.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)',
                            [('pxe_enabled', enabled), ('pxe_interface', '')])
-        env = dict(os.environ, PXE_APP_DIR=str(ROOT/'app'), PXE_DB_PATH=str(database),
-                   PXE_DNSMASQ_CONFIG=str(config), PXE_DNSMASQ_STRICT='1' if strict else '0',
-                   BOOTSTRAP_SCRIPTS_DIR=str(self.scripts), HTTP_ROOT=str(self.http),
-                   PXE_RUST_DIRECT_HTTP='1', PYTHONDONTWRITEBYTECODE='1')
-        result = subprocess.run(['/bin/sh', str(RENDERER)], env=env, capture_output=True, text=True)
+        self.env = dict(os.environ, PXE_APP_DIR=str(ROOT/'app'), PXE_DB_PATH=str(database),
+                        PXE_DNSMASQ_CONFIG=str(config), PXE_DNSMASQ_STRICT='1' if strict else '0',
+                        BOOTSTRAP_SCRIPTS_DIR=str(self.scripts), HTTP_ROOT=str(self.http),
+                        PXE_RUST_DIRECT_HTTP='1', PYTHONDONTWRITEBYTECODE='1')
+        result = subprocess.run(['/bin/sh', str(RENDERER)], env=self.env, capture_output=True, text=True)
         self.assertNotIn('enable-tftp', config.read_text())
         return result, (config.parent/'.alpine-required').exists()
 
@@ -242,6 +243,85 @@ class AlpineRequired(unittest.TestCase):
         result, waiting = self.render(strict=False)
         self.assertNotIn(self.ACCEPTED, result.stdout)
         self.assertTrue(waiting)
+
+    def service_commands(self, manager):
+        """What the supervisor runs at every start, including after dnsmasq dies."""
+        if manager == 's6':
+            return [['/bin/sh', str(ROOT/'docker/pxe-tools/s6-rc/dnsmasq/run')]]
+        unit = (ROOT/'packaging/native/pxe-tools-dnsmasq.service').read_text().splitlines()
+        return [shlex.split(line.partition('=')[2]) for key in ('ExecStartPre=', 'ExecStart=')
+                for line in unit if line.startswith(key)]
+
+    def start_service(self, manager, renderer=RENDERER):
+        """Start dnsmasq as its service does; return what the daemon was given to read."""
+        config = self.root/'rendered/pxe.conf'
+        seen = self.root/'seen'
+        seen.unlink(missing_ok=True)
+        daemon = self.root/'dnsmasq'
+        daemon.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$SEEN"\n'
+                          'case "$*" in *"$PXE_DNSMASQ_CONFIG"*|*"${PXE_DNSMASQ_CONFIG%/*}"*)'
+                          ' cat "$PXE_DNSMASQ_CONFIG" >> "$SEEN" ;; esac\n')
+        daemon.chmod(0o755)
+        paths = {'/opt/pxe-tools/init/render-dnsmasq-conf.sh': str(renderer),
+                 '/usr/sbin/dnsmasq': str(daemon), '/etc/dnsmasq.d': str(config.parent),
+                 '/var/lib/pxe-tools-native/rendered/dnsmasq.conf': str(config)}
+
+        def local(text):
+            for path, replacement in paths.items():
+                text = text.replace(path, replacement)
+            return text
+
+        env = dict(self.env, SEEN=str(seen))
+        env.pop('PXE_DNSMASQ_STRICT', None)
+        for command in self.service_commands(manager):
+            if command[-1].endswith('/run'):
+                script = self.root/'run'
+                script.write_text(local(Path(command[-1]).read_text()))
+                command[-1] = str(script)
+            subprocess.run([local(part) for part in command], check=True, capture_output=True, env=env)
+        return seen.read_text()
+
+    @unittest.skipUnless(shutil.which('sqlite3'), 'requires the sqlite3 command')
+    def test_every_service_start_checks_the_image(self):
+        for manager in ('s6', 'systemd'):
+            with self.subTest(manager=manager):
+                shutil.rmtree(self.http)
+                self.http.mkdir()
+                self.image()
+                self.assertFalse(self.render(strict=True)[1])
+                config = self.root/'rendered/pxe.conf'
+                waiting = config.with_name('.alpine-required')
+                config.write_text(LIVE)
+                (self.directory('amd64')/'modloop').write_text('altered')
+                # The first start is a restart, the second a respawn: neither may reopen the network.
+                for _ in range(2):
+                    given = self.start_service(manager)
+                    self.assertNotIn('enable-tftp', given)
+                    self.assertIn('no-dhcp-interface=*', given)
+                    self.assertTrue(waiting.exists())
+
+    def test_s6_never_reuses_the_previous_configuration_when_rendering_breaks(self):
+        self.env = dict(os.environ, PXE_DNSMASQ_CONFIG=str(self.root/'rendered/pxe.conf'))
+        (self.root/'rendered').mkdir()
+        (self.root/'rendered/pxe.conf').write_text(LIVE)
+        broken = self.root/'broken.sh'
+        broken.write_text('#!/bin/sh\nexit 1\n')
+        broken.chmod(0o755)
+        given = self.start_service('s6', broken)
+        self.assertNotIn('enable-tftp', given)
+        self.assertIn('--no-dhcp-interface=*', given)
+
+    def test_staged_s6_services_only_depend_on_existing_services(self):
+        path = ROOT/'server/packaging/stage-runtime.py'
+        spec = importlib.util.spec_from_file_location('stage_runtime', path)
+        stage = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage)
+        services = self.root/'s6'
+        stage.stage_s6(ROOT, services)
+        for dependency in services.glob('*/dependencies.d/*'):
+            self.assertTrue((services/dependency.name).is_dir(), dependency)
+        # The interface to wait for is read from the database.
+        self.assertTrue((services/'wait-for-net/dependencies.d/sqlite-init').exists())
 
 
 if __name__ == '__main__':
