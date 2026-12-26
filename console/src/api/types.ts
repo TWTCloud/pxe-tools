@@ -934,7 +934,7 @@ export interface Accueil {
 
 
 export type EtatSysteme =
-  "ready" | "pending" | "downloading" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
+  "ready" | "pending" | "downloading" | "stalled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
 
 export interface ActionSysteme {
   allowed: boolean;

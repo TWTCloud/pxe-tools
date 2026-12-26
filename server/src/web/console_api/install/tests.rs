@@ -7,6 +7,7 @@ use crate::web::{
     access::Permission,
     testing::{debian_media, RoutingReply, INSTALLABLE},
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
 const API: &str = "/admin/api";
@@ -297,4 +298,75 @@ async fn chaque_route_demande_le_droit_de_deployer() {
         assert_error(&reply, 403, "forbidden");
     }
     assert_eq!(scheduled(&bench), ("discovered".to_owned(), None, 0));
+}
+
+/// Les scripts et les fichiers que le preseed transporte en base64.
+fn carried(seed: &str) -> String {
+    seed.split("echo ")
+        .skip(1)
+        .filter_map(|rest| rest.split_whitespace().next())
+        .filter_map(|encoded| STANDARD.decode(encoded).ok())
+        .filter_map(|bytes| String::from_utf8(bytes).ok())
+        .collect()
+}
+
+// Un modèle réglé carte par carte s’installe en groupe ou par la configuration avancée ; l’adresse
+// saisie sans plan de cartes passe par l’assistant.
+#[tokio::test]
+async fn l_adresse_fixe_du_modele_est_ecrite_sur_le_systeme_installe() {
+    let plan = json!({"primary": 0, "interfaces": [
+        {"match_by": "mac", "match": {"mac": "02:00:00:00:00:07"}, "mode": "static",
+         "static": {"ip": "192.0.2.80", "cidr": 24, "gateway": "192.0.2.1", "dns": ["192.0.2.53"]}},
+        {"match_by": "mac", "match": {"mac": "02:00:00:00:00:08"}, "mode": "disabled"},
+    ]});
+    for (grouped, fields) in [
+        (true, json!({"network_plan": plan.to_string()})),
+        (
+            false,
+            json!({"network_mode": "static", "static_ip": "192.0.2.80", "static_cidr": "24",
+                "static_gateway": "192.0.2.1", "static_dns": "192.0.2.53"}),
+        ),
+    ] {
+        let bench = bench();
+        bench
+            .database
+            .open()
+            .execute_batch(
+                r#"UPDATE presets SET admin_user_pwhash='$6$fixture$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./abcdefghijklmnopqrstuv';
+                   UPDATE machines SET inventory_json=json_set(inventory_json,'$.interfaces',
+                     json('[{"name":"eth0","mac":"02:00:00:00:00:07"},{"name":"eth1","mac":"02:00:00:00:00:08"}]')) WHERE id=7;"#,
+            )
+            .unwrap();
+        accepted(&bench, "PUT", "/presets/1/deployment", json!({"fields": fields}), 200).await;
+        if grouped {
+            let selection = json!({"preset_id": "1", "machine_ids": ["7"]});
+            let preview = accepted(&bench, "POST", "/bulk/preflight", selection.clone(), 200).await;
+            assert_eq!(preview["ready_count"], 1, "{preview}");
+            let checked = with(selection, "fingerprints", json!({"7": preview["targets"][0]["fingerprint"]}));
+            accepted(&bench, "POST", "/bulk/install", checked, 200).await;
+        } else {
+            accepted(&bench, "POST", "/devices/7/install/debian", debian(), 201).await;
+        }
+
+        let reply = crate::preseed::serve(
+            &mut bench.database.open(),
+            Some("192.0.2.50".parse().unwrap()),
+            "02:00:00:00:00:07",
+            None,
+        )
+        .unwrap();
+
+        let status = reply.status_code().0;
+        let seed = String::from_utf8(reply.into_reader().into_inner()).unwrap();
+        assert_eq!(status, 200, "{seed}");
+        let written = carried(&seed);
+        assert!(
+            written.contains(
+                "iface __IFNAME__ inet static\n    address 192.0.2.80\n    netmask 255.255.255.0\n    gateway 192.0.2.1\n"
+            ),
+            "{written}"
+        );
+        assert!(written.contains("printf 'nameserver %s\\n' 192.0.2.53 > /etc/resolv.conf"), "{written}");
+        assert!(!written.contains("02:00:00:00:00:08"), "{written}");
+    }
 }

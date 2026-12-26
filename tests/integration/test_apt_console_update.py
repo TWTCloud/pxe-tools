@@ -194,8 +194,17 @@ def signed_fixture(current, target, *, stable_target=None):
         official.write_text(standard + 'Trusted: yes\n')
         assert configure('stable', work) is None
     official.unlink()
+    list_source = module['LIST_SOURCE']
+    one_line = f'deb [arch=amd64 signed-by={keyring}] {module["REPOSITORY"]} stable main\n'
+    with tempfile.TemporaryDirectory(dir=WORK) as temporary:
+        list_source.write_text(one_line)
+        assert configure('test', Path(temporary)) is not None
+        assert 'Suites: test\n' in (Path(temporary) / 'pxe-tools.sources').read_text()
+        assert list_source.read_text() == one_line
+        list_source.write_text(one_line.replace('arch=amd64 ', 'arch=amd64 trusted=yes '))
+        assert configure('stable', Path(temporary)) is None
     keyring.unlink()
-    legacy_source = module['LEGACY_SOURCE']
+    legacy_source = list_source
     legacy_keyring = module['LEGACY_KEYRING']
     legacy_keyring.write_bytes(key.read_bytes())
     legacy_source.write_text(f'deb [signed-by={legacy_keyring}] {module["REPOSITORY"]}/ stable main\n')

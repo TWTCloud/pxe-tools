@@ -198,7 +198,7 @@ fn help(key: &str, default: &str, example: &str) -> String {
         "supported_locales" => "aucune",
         "mirror_country" => "manual, pour utiliser l’hôte indiqué",
         "proxy" => "aucun proxy",
-        "bootdev" => "default, le disque choisi par l’installateur",
+        "bootdev" => "default, le disque choisi par l’installateur ou tous ceux d’une grappe RAID",
         _ if default.is_empty() => INSTALLER_CHOICE,
         _ => default,
     };
@@ -596,7 +596,8 @@ fn render(
     option(&mut html, mode, "custom", "Recette personnalisée")?;
     html.push_str("</select></div><template>");
     let suggestions = if can_use_inventory && !correcting {
-        serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"]})
+        serde_json::json!({"disks": inventory["disks"], "interfaces": inventory["interfaces"],
+            "boot_mode": inventory["inventory"]["boot_mode"]})
     } else {
         serde_json::json!({})
     };

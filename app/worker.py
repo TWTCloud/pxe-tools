@@ -1983,12 +1983,17 @@ def run_ansible_redeploy_job(job: dict) -> None:
     dans init_jobs.log. Pas de mise à jour des tables installations/actions —
     c'est un job autonome.
 
+    Quand l'approbation des sources est exigée, seuls les fichiers approuvés du
+    rôle s'exécutent, et seulement s'ils sont toujours ceux du dépôt.
+
     Refus :
       - machine introuvable
       - hostname vide (machine non encore inventoriée)
       - ansible_role manquant dans install_config_json (machine pas encore
         configurée pour Ansible)
       - playbook fichier introuvable
+      - approbation exigée et absente, altérée ou dépassée par le dépôt, ou
+        sans inventaire explicite
     """
     job_id = job["id"]
     job_type = job["job_type"]
@@ -2019,13 +2024,9 @@ def run_ansible_redeploy_job(job: dict) -> None:
                         ended_at=now(), updated_at=now())
         return
 
-    cfg = {}
-    try:
-        cfg = json.loads(row["install_config_json"] or "") or {}
-    except (json.JSONDecodeError, TypeError):
-        cfg = {}
-    role = (cfg.get("ansible_role") or "").strip() if isinstance(cfg, dict) else ""
-    if role == "proxmox_ve" or (isinstance(cfg, dict) and cfg.get("variant") == "proxmox-ve"):
+    cfg = _json_dict(row["install_config_json"])
+    role = (cfg.get("ansible_role") or "").strip()
+    if role == "proxmox_ve" or cfg.get("variant") == "proxmox-ve":
         update_init_job(job_id, status="failed", ended_at=now(), updated_at=now(),
                         message="Cette configuration n'est pas disponible dans cette édition.")
         return
@@ -2054,29 +2055,64 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, status="failed", message="Actualisation du dépôt Ansible impossible",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         return
+    from ansible_approved_sources import (UnapprovedVariables, approval_required, approved_environment,
+                                          executed_variables, explicit_inventory, materialize,
+                                          standing_workspace)
+
+    def _refuse(message: str) -> None:
+        _log(f"[worker] {message}\n")
+        update_init_job(job_id, status="failed", message=message,
+                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        _log_machine_event(machine_id, None, "warning", f"Redéploiement Ansible refusé : {message}")
+
+    if names_other_hosts(hostname):
+        _refuse(TARGET_REFUSED.format(hostname))
+        return
+
+    approved = None
     try:
-        playbook_relpath = _repository_playbook(role)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        update_init_job(job_id, status="failed", message=str(error),
-                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        with db_connect() as db:
+            required = approval_required(db)
+        if required:
+            current = _repository_scope_module().approved_sources(
+                WORKDIR, db_setting("ansible_repo_profile", "").strip())
+            with db_connect() as db:
+                approved = standing_workspace(db, role, current, cfg.get("ansible_extra_vars"))
+    except UnapprovedVariables:
+        _refuse("Variables Ansible non approuvées. Approuvez-les dans les réglages Ansible, puis relancez.")
         return
-    playbook_full = os.path.join(WORKDIR, playbook_relpath)
-    if not os.path.isfile(playbook_full):
-        update_init_job(job_id, status="failed", message=f"Playbook non trouvé : {playbook_full}",
-                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError, sqlite3.Error):
+        _refuse("Les sources ne sont pas approuvées, ou ont changé depuis leur approbation. "
+                "Approuvez les fichiers dans les réglages Ansible, puis relancez.")
         return
+
+    if approved is not None:
+        if not explicit_inventory(WORKDIR):
+            _refuse("Un inventaire Ansible explicite, hors du dépôt, est requis pour les sources approuvées.")
+            return
+        playbook_relpath = approved[0]
+    else:
+        try:
+            playbook_relpath = _repository_playbook(role)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            update_init_job(job_id, status="failed", message=str(error),
+                            log="".join(log_buffer), ended_at=now(), updated_at=now())
+            return
+        playbook_full = os.path.join(WORKDIR, playbook_relpath)
+        if not os.path.isfile(playbook_full):
+            update_init_job(job_id, status="failed", message=f"Playbook non trouvé : {playbook_full}",
+                            log="".join(log_buffer), ended_at=now(), updated_at=now())
+            return
 
     target_user = ansible_target_user()
     if target_user is None:
         update_init_job(job_id, status="failed", message="Nom du compte technique invalide dans les paramètres Ansible.",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         return
-    # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
-    cmd = [ansible_executable, playbook_relpath, "--limit", hostname, "-u", target_user]
-    ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
-    if os.path.exists(ansible_key):
-        cmd += ["--private-key", ansible_key]
-    _log(f"[worker] $ {' '.join(cmd)}\n[worker] cwd={WORKDIR}\n\n")
+    extra_vars = cfg.get("ansible_extra_vars")
+    if approved is not None:
+        extra_vars = executed_variables(extra_vars)
+    cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user, extra_vars)
 
     # Flush incrémental du log en DB toutes les ~1s pour permettre le suivi
     # live côté UI (page /jobs/{id} qui poll toutes les 2s).
@@ -2084,12 +2120,21 @@ def run_ansible_redeploy_job(job: dict) -> None:
         update_init_job(job_id, log="".join(log_buffer), updated_at=now())
 
     try:
-        with ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
+        workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
+                     else nullcontext((WORKDIR, playbook_relpath)))
+        with workspace as (execution_dir, _), \
+                ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
                 target_receipt() as receipt:
+            execution_env = ansible_subprocess_env(vault_path)
+            if approved is not None:
+                execution_env = approved_environment(execution_env, execution_dir)
+            require_single_target(hostname, ansible_executable, execution_dir, execution_env,
+                                  ansible_options, vault_fd)
+            _log(f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
             returncode = run_subprocess_streaming(
-                cmd, cwd=WORKDIR,
-                env=target_receipt_env(ansible_subprocess_env(vault_path), hostname, receipt,
-                                       ansible_executable, WORKDIR, ansible_options),
+                cmd, cwd=execution_dir,
+                env=target_receipt_env(execution_env, hostname, receipt,
+                                       ansible_executable, execution_dir, ansible_options),
                 timeout_sec=30 * 60,  # 30 min hard cap
                 on_line=_log,
                 on_flush=_flush_log,
@@ -2099,6 +2144,9 @@ def run_ansible_redeploy_job(job: dict) -> None:
             untouched = target_untouched(hostname, receipt) if returncode == 0 else None
     except VaultLocked:
         update_init_job(job_id, status="pending", updated_at=now())
+        return
+    except TargetRefused as e:
+        _refuse(str(e))
         return
     except Exception as e:
         _log(f"[worker] Exception lancement ansible-playbook : {e}\n")
@@ -2381,6 +2429,74 @@ def git_pull_workdir(log_callback) -> tuple[bool, str]:
     message = "[worker] Échec de synchronisation Git ; le clone est conservé.\n"
     log_callback(message)
     return (False, message)
+
+
+def playbook_command(executable: str, playbook: str, hostname: str, target_user: str,
+                     extra_vars: str | None) -> tuple[list[str], list[str]]:
+    """The command of an installation and of its redeploy, with the copy fit for the logs."""
+    # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
+    cmd = [executable, playbook, "--limit", hostname, "-u", target_user]
+    # --private-key : surcharge ansible_ssh_private_key_file (~/.ssh/ansible_automation
+    # qui s'expanse en /root/.ssh/... car le worker tourne en root, alors que la clé
+    # est dans /home/ansible/.ssh/...). La CLI ansible-playbook a priorité sur les
+    # group_vars/host_vars, contrairement à la var d'env ANSIBLE_PRIVATE_KEY_FILE.
+    ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
+    if os.path.exists(ansible_key):
+        cmd += ["--private-key", ansible_key]
+    extra = (extra_vars or "").strip()
+    if not extra:
+        return cmd, list(cmd)
+    return cmd + ["-e", extra], cmd + ["-e", "[valeurs masquées]"]
+
+
+# `--limit` takes a pattern, not a name: these select other machines, or this server.
+# server/src/ansible_hosts.rs holds the same rule for what the console accepts.
+_ANSIBLE_NAMES = frozenset({"all", "ungrouped", "localhost", "127.0.0.1"})
+# Letters of any alphabet: none of them means anything in a pattern.
+_LITERAL_NAME = re.compile(r"[\w.-]+")
+TARGET_REFUSED = ("Ansible lirait le nom « {} » comme un groupe, un motif ou le serveur lui-même : le playbook "
+                  "n’est pas lancé. Reprogrammez l’installation sous un autre nom, ou renommez le groupe "
+                  "de l’inventaire.")
+TARGET_UNKNOWN = ("Aucune machine nommée « {} » dans l’inventaire Ansible : le playbook n’est pas lancé. "
+                  "Ajoutez-la à l’inventaire sous ce nom, puis relancez.")
+
+
+class TargetRefused(RuntimeError):
+    """`--limit` would not select the one machine that bears this name."""
+
+
+def names_other_hosts(hostname: str) -> bool:
+    return hostname in _ANSIBLE_NAMES or not _LITERAL_NAME.fullmatch(hostname)
+
+
+def require_single_target(hostname: str, executable: str, cwd: str, env: dict, options: dict,
+                          vault_fd: int) -> None:
+    """Refuse a name that the inventory of this run does not give to a machine, before anything runs.
+
+    Ansible would read it as a group, or find nothing. A machine wins over a group of the same name."""
+    try:
+        listing = subprocess.run(
+            [os.path.join(os.path.dirname(executable), "ansible-inventory"), "--list"],
+            # Ansible writes its verbose and debug messages on stdout, before the listing.
+            cwd=cwd, env={**env, "ANSIBLE_VERBOSITY": "0", "ANSIBLE_DEBUG": "0"}, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, check=True, timeout=300, pass_fds=(vault_fd,), **options,
+        )
+        document = json.loads(listing.stdout)
+        document.pop("_meta", None)
+        # An empty group has no entry of its own: its parent still names it.
+        groups = set(document).union(*(group.get("children", []) for group in document.values()))
+        hosts = set().union(*(group.get("hosts", []) for group in document.values()))
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None) or ""
+        if isinstance(detail, bytes):  # A timeout keeps the output undecoded.
+            detail = detail.decode("utf-8", "replace")
+        detail = detail.strip()[-2000:]
+        raise TargetRefused("Inventaire Ansible illisible : le nom de la cible ne peut pas être vérifié, "
+                            f"le playbook n’est pas lancé.{chr(10) + detail if detail else ''}") from error
+    # The console cannot read the inventory: it refuses these names from what was last seen here.
+    db_set_setting("ansible_inventory_groups", json.dumps(sorted(groups - hosts)))
+    if hostname not in hosts:
+        raise TargetRefused((TARGET_REFUSED if hostname in groups else TARGET_UNKNOWN).format(hostname))
 
 
 def ensure_ansible_repository_current(log_callback) -> bool:
@@ -3359,21 +3475,31 @@ def run_playbook(job: dict) -> None:
         append_install_log(install_id, "[worker] Hostname manquant, abort.\n")
         return
 
-    from ansible_approved_sources import approved_workspace, materialize
+    if names_other_hosts(hostname):
+        update_install(install_id, ansible_status="failed")
+        update_machine_status(job["machine_id"], "failed")
+        append_install_log(install_id, f"[worker] {TARGET_REFUSED.format(hostname)}\n")
+        return
+
+    from ansible_approved_sources import (UnapprovedVariables, approved_environment, approved_workspace,
+                                          executed_variables, explicit_inventory, materialize)
     try:
         with db_connect() as db:
             approved = approved_workspace(db, job, config, role)
+    except UnapprovedVariables:
+        append_install_log(install_id, "[worker] Variables Ansible non approuvées : approuvez-les "
+                                       "dans les réglages Ansible, puis relancez Ansible.\n")
+        update_install(install_id, ansible_status="failed")
+        return
     except (OSError, ValueError, RecursionError, sqlite3.Error):
         append_install_log(install_id, "[worker] Reçu des sources Ansible refusé ou indisponible.\n")
         update_install(install_id, ansible_status="failed")
         return
 
-    if approved is not None:
-        inventory = os.environ.get("ANSIBLE_INVENTORY", "")
-        if not os.path.isabs(inventory) or not os.path.isfile(inventory):
-            append_install_log(install_id, "[worker] Un inventaire Ansible explicite est requis pour les sources approuvées.\n")
-            update_install(install_id, ansible_status="failed")
-            return
+    if approved is not None and not explicit_inventory(WORKDIR):
+        append_install_log(install_id, "[worker] Un inventaire Ansible explicite, hors du dépôt, est requis pour les sources approuvées.\n")
+        update_install(install_id, ansible_status="failed")
+        return
 
     try:
         ansible_executable, ansible_uid, ansible_gid, ansible_options = resolve_ansible_runtime()
@@ -3470,22 +3596,10 @@ def run_playbook(job: dict) -> None:
         update_install(install_id, ansible_status="failed")
         update_machine_status(job["machine_id"], "failed")
         return
-    # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
-    cmd = [ansible_executable, playbook, "--limit", hostname, "-u", target_user]
-
-    # --private-key : surcharge ansible_ssh_private_key_file (~/.ssh/ansible_automation
-    # qui s'expanse en /root/.ssh/... car le worker tourne en root, alors que la clé
-    # est dans /home/ansible/.ssh/...). La CLI ansible-playbook a priorité sur les
-    # group_vars/host_vars, contrairement à la var d'env ANSIBLE_PRIVATE_KEY_FILE.
-    ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
-    if os.path.exists(ansible_key):
-        cmd += ["--private-key", ansible_key]
-
-    extra = (job.get("ansible_extra_vars") or "").strip()
-    display_cmd = list(cmd)
-    if extra:
-        cmd += ["-e", extra]
-        display_cmd += ["-e", "[valeurs masquées]"]
+    extra_vars = job.get("ansible_extra_vars")
+    if approved is not None:
+        extra_vars = executed_variables(extra_vars)
+    cmd, display_cmd = playbook_command(ansible_executable, playbook, hostname, target_user, extra_vars)
     # La préparation des variables fait partie de la configuration. Émettre
     # ce jalon avant les contrôles Proxmox permet de rattacher leur erreur à
     # une tentative démarrée, sans cocher une étape jamais lancée.
@@ -3507,16 +3621,19 @@ def run_playbook(job: dict) -> None:
         if pxe_ip_setting:
             render_postboot_for_action(int(action_id), str(action_token), str(mac), pxe_ip_setting)
 
-    if approved is not None:
-        try:
-            with db_connect() as db:
-                current = approved_workspace(db, job, config, role, install_status="running")
-            if current != approved:
-                raise ValueError("Approved source changed")
-        except (OSError, ValueError, RecursionError, sqlite3.Error):
-            append_install_log(install_id, "[worker] Reçu des sources Ansible refusé avant lancement.\n")
-            update_install(install_id, ansible_status="failed")
-            return
+    # Asked again in every case: approval may have been required since the run started,
+    # during the wait for the first boot.
+    try:
+        with db_connect() as db:
+            current = approved_workspace(db, job, config, role, install_status="running")
+        if current != approved:
+            raise ValueError("Approved source changed")
+    except (OSError, ValueError, RecursionError, sqlite3.Error):
+        append_install_log(install_id, "[worker] Reçu des sources Ansible refusé avant lancement.\n")
+        # The phase was announced as started: close it, before the action turns terminal.
+        send_install_checkpoint(job, "ansible_finished", {"returncode": -1, "error": "approval"}, level="error")
+        update_install(install_id, ansible_status="failed")
+        return
 
     try:
         workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
@@ -3526,14 +3643,9 @@ def run_playbook(job: dict) -> None:
                 target_receipt() as receipt:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
-                # The inventory is deployment configuration. Do not inherit
-                # repository paths, plug-in paths or a mutable Ansible config.
-                execution_env = {key: value for key, value in execution_env.items()
-                                 if not key.startswith('ANSIBLE_') or key in {
-                                     'ANSIBLE_INVENTORY', 'ANSIBLE_HOST_KEY_CHECKING',
-                                     'ANSIBLE_VAULT_PASSWORD_FILE'}}
-                execution_env.update(ANSIBLE_CONFIG=os.path.join(execution_dir, ".pxe-ansible.cfg"),
-                                     ANSIBLE_ROLES_PATH=os.path.join(execution_dir, 'roles'))
+                execution_env = approved_environment(execution_env, execution_dir)
+            require_single_target(hostname, ansible_executable, execution_dir, execution_env,
+                                  ansible_options, vault_fd)
             append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
             cmd[1] = selected_playbook
             proc = subprocess.Popen(

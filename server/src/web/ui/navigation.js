@@ -1215,7 +1215,7 @@ if (location.hash === '#suppression-modele') {
 
 (() => {
   let section = document.querySelector('[data-image-progress]');
-  const active = '[data-state="pending"], [data-state="preparing"], [data-state="downloading"], [data-state="deleting"]';
+  const active = '[data-state="pending"], [data-state="preparing"], [data-state="downloading"], [data-state="stalled"], [data-state="deleting"]';
   const needsRefresh = () => section?.hasAttribute('data-active-transfers') || section?.querySelector(active);
   if (!needsRefresh()) return;
 
@@ -1847,6 +1847,9 @@ for (const preset of document.querySelectorAll('[data-deploy-preset]')) {
     const model = preset.selectedOptions[0];
     const hasModel = !!model?.value;
     if (manual) manual.hidden = manual.disabled = hasModel;
+    for (const recipe of preset.form.querySelectorAll('[data-recipe]')) {
+      recipe.hidden = recipe.disabled = recipe.dataset.recipe !== preset.value;
+    }
     // The choice made for this installation wins over the model.
     const root = rootMode?.value ? rootMode.value === 'enabled' : model?.dataset.root === 'yes';
     if (rootPassword) rootPassword.hidden = rootPassword.disabled = !root;

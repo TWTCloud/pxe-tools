@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    escape, overrides, page, plain, readiness, record_plan, redirect, save_domain, saved, Device,
-    Draft, ErrorBox, Overrides, Refusal, Reply, Saved, CONSENT, HOSTNAME_RULE,
+    escape, manual, network, overrides, page, plain, readiness, recipe, record_plan, redirect,
+    save_domain, saved, Device, Draft, ErrorBox, Overrides, Refusal, Reply, Saved, CONSENT,
+    HOSTNAME_RULE,
 };
 use crate::web::{preset_ansible, ui::ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe};
@@ -21,13 +22,16 @@ pub(super) enum Route {
     Review,
 }
 
-const MODELS: &str =
-    "distro='debian' AND variant='debian' AND partition_mode IN ('custom','default')
-    AND (COALESCE(admin_user_pwhash,'')<>'' OR COALESCE(admin_user_pubkeys,'')<>'')";
+// Un modèle sans mot de passe ni clé SSH convient : le mot de passe est alors demandé à la confirmation.
+pub(super) const MODELS: &str =
+    "distro='debian' AND variant='debian' AND partition_mode IN ('custom','default')";
 
 #[derive(serde::Deserialize)]
 struct Selection {
-    preset: i64,
+    // Absent : un partitionnement manuel parti de zéro.
+    preset: Option<i64>,
+    #[serde(default)]
+    manual: String,
     image: i64,
     hostname: String,
     #[serde(default)]
@@ -50,6 +54,12 @@ struct Selection {
     root_password_confirm: String,
     #[serde(skip)]
     overrides: Overrides,
+    #[serde(skip)]
+    recipe: recipe::Choices,
+    #[serde(skip)]
+    layout: manual::Layout,
+    #[serde(skip)]
+    cards: network::Cards,
 }
 
 pub(super) fn form(
@@ -79,7 +89,7 @@ pub(super) fn form(
         blockers.push(readiness::debian_image(arch));
     }
     let mut models = saved.as_ref().map(Saved::option).unwrap_or_default();
-    super::debian_model_options(db, &mut models, MODELS)?;
+    super::debian_model_options(db, &mut models, MODELS, |_, _| Ok(()))?;
     draft.select(&mut models, "preset");
     if models.is_empty() {
         blockers.push(readiness::debian_model(false));
@@ -87,6 +97,10 @@ pub(super) fn form(
     let mut html = String::new();
     readiness::notice(&mut html, &blockers)?;
     draft.notice(&mut html);
+    write!(
+        html,
+        r#"<p><a href="/admin/inventaire/{id}/install/partition">Partitionner à la main, avec ou sans modèle</a></p>"#
+    )?;
     write!(
         html,
         r#"<form class="panel form-stack panel--form" method="post" action="/admin/inventaire/{id}/install-preview">
@@ -127,15 +141,17 @@ pub(super) fn form(
         write!(disks, r#"<option value=""#)?;
         escape(&mut disks, &format!("{path}:{serial}"));
         disks.push_str(r#"">"#);
-        escape(&mut disks, &format!("{path} · {serial}"));
+        escape(&mut disks, &device.disk_label(&path, &serial));
         disks.push_str("</option>");
     }
     draft.select(&mut disks, "disk");
     html.push_str(&disks);
     html.push_str("</select>");
     draft.problem(&mut html, "disk");
-    html.push_str(r#"<small id="review-disk-help">Sélectionnez un disque pour un modèle en LVM guidé. Une recette personnalisée fixe ses propres disques.</small></div>"#);
-    overrides::fields(&mut html, draft, false)?;
+    html.push_str(r#"<small id="review-disk-help">Sélectionnez un disque pour un modèle en LVM guidé. Une recette RAID ou LVM désigne ses propres disques, proposés ci-dessous.</small></div>"#);
+    recipe::fields(db, &mut html, device, draft, MODELS, saved.as_ref())?;
+    network::fields(db, &mut html, device, draft, "Celui du modèle ou de la dernière configuration")?;
+    overrides::fields(&mut html, draft, false, false)?;
     if can_ansible {
         preset_ansible::deployment(db, &mut html, |field| draft.value(field, ""))?;
     }
@@ -155,12 +171,16 @@ pub(super) fn form(
 
 fn unreadable(data: &[u8]) -> Refusal {
     let values: HashMap<_, _> = form_urlencoded::parse(data).collect();
+    let manual = values.get("manual").is_some_and(|value| value == "yes");
     for (field, message) in [
         ("hostname", "Indiquez le nom d’hôte."),
         ("image", "Choisissez une image Debian."),
         ("preset", "Choisissez un modèle Debian."),
     ] {
         let value = values.get(field).map(|value| value.trim()).unwrap_or_default();
+        if manual && field == "preset" && value.is_empty() {
+            continue;
+        }
         let lowest = match field {
             "image" => Some(1),
             "preset" => Some(saved::CHOICE),
@@ -186,13 +206,35 @@ pub(super) fn submit(
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
     };
-    let refuse = |refusal| form(&tx, id, &device, can_ansible, &Draft::new(data, refusal));
+    let manual = form_urlencoded::parse(data).any(|(name, value)| name == "manual" && value == "yes");
+    let refuse = |refusal| {
+        let draft = Draft::new(data, refusal);
+        if manual {
+            manual::form(&tx, id, &device, can_ansible, &draft)
+        } else {
+            form(&tx, id, &device, can_ansible, &draft)
+        }
+    };
     let Some(selection) = selection(data) else {
         return refuse(unreadable(data));
     };
+    // Chaque formulaire n’envoie que ses champs.
+    let foreign = if manual {
+        !selection.disk.is_empty()
+            || !selection.recipe.is_empty()
+            || selection.preset == Some(saved::CHOICE)
+    } else {
+        !selection.layout.is_empty() || !selection.manual.is_empty()
+    };
+    if foreign || !manual && selection.preset.is_none() {
+        return refuse(unreadable(data));
+    }
     let hostname = selection.hostname.trim().to_ascii_lowercase();
     if !super::valid_hostname(&hostname) {
         return refuse(Refusal::invalid("hostname", HOSTNAME_RULE));
+    }
+    if crate::ansible_hosts::names_other_hosts(&tx, &hostname)? {
+        return refuse(Refusal::invalid("hostname", crate::ansible_hosts::RULE));
     }
     if matches!(route, Route::Form) && selection.review.len() != 64
         || matches!(route, Route::Review)
@@ -216,7 +258,7 @@ pub(super) fn submit(
         return refuse(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image."));
     };
     let replace = selection.replace_image == "yes";
-    let saved = if selection.preset == saved::CHOICE {
+    let saved = if selection.preset == Some(saved::CHOICE) {
         let Some(saved) = Saved::get(&tx, id)? else {
             return refuse(Refusal::conflict("preset", "La dernière configuration de cet appareil ne peut plus être reprise. Choisissez un modèle."));
         };
@@ -224,17 +266,20 @@ pub(super) fn submit(
     } else {
         None
     };
-    let matches = match &saved {
-        Some(saved) => super::image_matches(&tx, (saved.series(), ""), (&series, &version), arch, replace)?,
-        None => super::debian_model_matches(&tx, selection.preset, MODELS, &series, &version, arch, replace)?,
+    let matches = match (&saved, selection.preset) {
+        (Some(saved), _) => super::image_matches(&tx, (saved.series(), ""), (&series, &version), arch, replace)?,
+        (None, Some(preset)) => super::debian_model_matches(&tx, preset, MODELS, &series, &version, arch, replace)?,
+        // Sans modèle, toute image Debian prête convient.
+        (None, None) => true,
     };
     if !matches {
         return refuse(Refusal::conflict("preset", "Ce modèle ne correspond pas à l’image choisie. Récupérez son image ou choisissez une image de remplacement lorsque celle du modèle est indisponible."));
     }
-    let preset = saved.as_ref().map_or(selection.preset, |saved| saved.preset);
-    let snapshot = match &saved {
-        Some(saved) => Some(saved.config.clone()),
-        None => migrations::snapshot_for_preset(&tx, preset)?,
+    let preset = saved.as_ref().map(|saved| saved.preset).or(selection.preset);
+    let snapshot = match (&saved, preset) {
+        (Some(saved), _) => Some(saved.config.clone()),
+        (None, Some(preset)) => migrations::snapshot_for_preset(&tx, preset)?,
+        (None, None) => Some(migrations::snapshot_without_preset()?),
     };
     let Some(mut snapshot) = snapshot else {
         return refuse(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle."));
@@ -242,11 +287,24 @@ pub(super) fn submit(
     if let Err(refusal) = selection.overrides.apply(&mut snapshot, device.domain.as_deref()) {
         return refuse(refusal);
     }
+    if manual {
+        if let Err(refusal) = selection.layout.apply(&device, &mut snapshot) {
+            return refuse(refusal);
+        }
+    }
     let review = if snapshot["partition_mode"] == "custom" {
+        if let Err(refusal) = selection.recipe.apply(&device, &mut snapshot) {
+            return refuse(refusal);
+        }
         let Ok((plan, review)) = bind(&device, &snapshot) else {
-            return refuse(Refusal::conflict("preset", "Les disques, leur capacité ou le firmware de l’appareil ne correspondent pas à la recette de ce modèle."));
+            return refuse(if manual {
+                Refusal::conflict("partition_recipe", "Les disques, leur capacité ou le firmware de l’appareil ne permettent pas ce partitionnement.")
+            } else {
+                Refusal::conflict("preset", "Les disques, leur capacité ou le firmware de l’appareil ne correspondent pas à la recette de ce modèle.")
+            });
         };
-        if saved.as_ref().is_some_and(|saved| !saved.same_disks(&plan)) {
+        // Disks chosen here are an explicit decision, reviewed before anything is written.
+        if selection.recipe.is_empty() && saved.as_ref().is_some_and(|saved| !saved.same_disks(&plan)) {
             return refuse(Refusal::conflict("preset", "Les disques de l’appareil ne sont plus ceux de la dernière configuration. Choisissez un modèle."));
         }
         snapshot["partition_custom_json"] = json!(plan.to_string());
@@ -268,12 +326,36 @@ pub(super) fn submit(
             .unwrap_or_default();
         snapshot["system_disk_path"] = json!(disk);
         snapshot["system_disk_identity"] = identity;
-        vec![(disk, serial, capacity)]
+        vec![(disk, device.identity_label(&serial).to_owned(), capacity)]
     };
-    if !bind_network(&tx, &device, &mut snapshot["network"])? {
-        return refuse(Refusal::invalid("preset", "Le plan IPv4 de ce modèle ou la correspondance de ses interfaces réseau ne convient pas à cet appareil."));
+    let other_primary = match selection.cards.apply(&device, &mut snapshot) {
+        Ok(other) => other,
+        Err(refusal) => return refuse(refusal),
+    };
+    // Le réglage DHCP d’une seule carte, repris de la dernière configuration, n’a pas de plan à lier.
+    let single_dhcp = snapshot["network"].is_null() && snapshot["network_mode"] == "dhcp";
+    if !single_dhcp && !bind_network(&tx, &device, &mut snapshot["network"])? {
+        return refuse(if selection.cards.per_card() {
+            Refusal::invalid("network_scope", "Une adresse fixe sur la carte de démarrage, quand elle est la principale, doit appartenir au réseau PXE, avec une autre adresse que le serveur. Chaque adresse fixe doit être différente.")
+        } else {
+            Refusal::invalid("preset", "Le plan IPv4 de ce modèle ou la correspondance de ses interfaces réseau ne convient pas à cet appareil.")
+        });
     }
-    if !super::valid_install_account(&snapshot) {
+    let releases = selection.cards.releases_reservation(&snapshot)
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dhcp_reservations WHERE machine_id=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?;
+    // Sans mot de passe enregistré ni clé SSH, le mot de passe n’arrive qu’avec la confirmation.
+    let blank = |key: &str| snapshot[key].as_str().unwrap_or_default().trim().is_empty();
+    let password_due = blank("admin_user_pwhash") && blank("admin_user_pubkeys");
+    let named = preseed::technical_account(snapshot["admin_user_login"].as_str().unwrap_or_default());
+    if preset.is_none() && !named {
+        return refuse(Refusal::invalid("admin_user_login", "Sans modèle, indiquez l’identifiant du compte à créer."));
+    }
+    let account = if password_due { named } else { super::valid_install_account(&snapshot) };
+    if !account {
         return refuse(Refusal::invalid("preset", "Le compte d’installation de ce modèle est invalide. Corrigez le modèle ou choisissez-en un autre."));
     }
     if let Err(reason) = selection.ansible.apply(&tx, &mut snapshot, can_ansible) {
@@ -282,6 +364,12 @@ pub(super) fn submit(
     let Some(wipe) = wipe_targets(&device, &snapshot) else {
         return refuse(Refusal::conflict("preset", "Les disques à effacer de ce modèle ou leurs identités ne correspondent pas à l’appareil."));
     };
+    // Les disques qui perdent leurs données, nommés sur la confirmation.
+    let erased: Vec<String> = wipe
+        .iter()
+        .filter_map(|target| target["name"].as_str())
+        .map(|name| format!("/dev/{}", name.strip_prefix("/dev/").unwrap_or(name)))
+        .collect();
     let candidate = install::machine(&tx, &device.mac, false)?.ok_or("Missing device for plan")?;
     // Root stays closed in the reviewed plan until the confirmation brings its password.
     if snapshot["root_login_mode"] != "disabled" {
@@ -294,6 +382,9 @@ pub(super) fn submit(
     if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
         return refuse(Refusal::invalid("", reason));
     }
+    if !super::approved_sources::variables_approved(&tx, &snapshot)? {
+        return refuse(Refusal::conflict("", super::approved_sources::VARIABLES_REFUSED));
+    }
     let source_digest = match super::approved_sources::selected(&tx, &snapshot) {
         Ok(source) => source.as_deref().map(super::approved_sources::fingerprint),
         Err(_) => return refuse(Refusal::conflict("", "Reçu des sources Ansible indisponible ou invalide.")),
@@ -304,6 +395,9 @@ pub(super) fn submit(
     });
     if let Some(digest) = &source_digest {
         review_plan["ansible_source"] = json!(digest);
+    }
+    if releases {
+        review_plan["releases_reservation"] = json!(true);
     }
     let fingerprint = super::review_fingerprint(review_plan)?;
     let summary = |draft: &Draft| -> Result<Reply, ErrorBox> {
@@ -333,7 +427,19 @@ pub(super) fn submit(
             write!(html, " · {capacity} Mo</li>")?;
         }
         html.push_str("</ul>");
+        if snapshot["partition_mode"] == "custom" {
+            manual::review(&mut html, &device, &snapshot, &erased)?;
+        }
         network_review(&snapshot["network"], &mut html);
+        if selection.cards.per_card() {
+            html.push_str("<p>Les cartes qui n’y figurent pas ne sont pas configurées.</p>");
+        }
+        if other_primary {
+            html.push_str("<p>La carte principale n’est pas celle du démarrage PXE. L’installation passe par la carte de démarrage ; sa réservation DHCP, s’il y en a une, est conservée.</p>");
+        }
+        if releases {
+            html.push_str("<p>La réservation DHCP de cet appareil sera supprimée : la carte de démarrage reçoit une adresse fixe.</p>");
+        }
         if let Some(role) = snapshot["ansible_role"]
             .as_str()
             .filter(|role| !role.is_empty())
@@ -355,7 +461,7 @@ pub(super) fn submit(
                 html.push_str(" · ");
                 escape(
                     &mut html,
-                    target["identity"]["value"].as_str().unwrap_or_default(),
+                    device.identity_label(target["identity"]["value"].as_str().unwrap_or_default()),
                 );
                 html.push_str(if target["mode"] == "full" {
                     " · effacement complet</li>"
@@ -365,7 +471,7 @@ pub(super) fn submit(
             }
             html.push_str("</ul>");
         }
-        let preset = selection.preset;
+        let preset = selection.preset.map(|preset| preset.to_string()).unwrap_or_default();
         let image = selection.image;
         write!(
             html,
@@ -376,9 +482,21 @@ pub(super) fn submit(
         if snapshot["root_login_mode"] != "disabled" {
             super::root_password_fields(&mut html, draft, true)?;
         }
-        overrides::password_fields(&mut html, draft)?;
+        overrides::password_fields(&mut html, draft, password_due)?;
         super::start_now_choice(&mut html, draft, "Démarrer maintenant : redémarrer l’appareil, ou le réveiller par le réseau");
-        super::erasure_consent(&mut html, &device, "des disques indiqués", draft);
+        if manual {
+            html.push_str(r#"<input type="hidden" name="manual" value="yes">"#);
+            selection.layout.hidden_fields(&mut html)?;
+            let mut names: Vec<_> = review.iter().map(|(disk, _, _)| disk.clone()).collect();
+            names.extend(erased.iter().cloned());
+            names.sort();
+            names.dedup();
+            let mut target = String::from("de ");
+            escape(&mut target, &names.join(", "));
+            super::erasure_consent(&mut html, &device, &target, draft);
+        } else {
+            super::erasure_consent(&mut html, &device, "des disques indiqués", draft);
+        }
         if selection.replace_image == "yes" {
             html.push_str(r#"<input type="hidden" name="replace_image" value="yes">"#);
         }
@@ -389,6 +507,8 @@ pub(super) fn submit(
         }
         selection.ansible.hidden_fields(&mut html)?;
         selection.overrides.hidden_fields(&mut html)?;
+        selection.recipe.hidden_fields(&mut html);
+        selection.cards.hidden_fields(&mut html)?;
         if !wipe.is_empty() {
             write!(
                 html,
@@ -428,6 +548,12 @@ pub(super) fn submit(
                     "Saisissez EFFACER en majuscules pour confirmer le pré-effacement des disques affichés.",
                 )));
             }
+            if password_due && !selection.overrides.has_password() {
+                return summary(&Draft::new(data, Refusal::invalid(
+                    "admin_user_password",
+                    "Sans clé SSH, saisissez le mot de passe du compte.",
+                )));
+            }
             let mut snapshot = snapshot.clone();
             match super::root_password_hash(&snapshot, &selection.root_password, &selection.root_password_confirm)? {
                 Ok(Some(hash)) => snapshot["root_password_hash"] = json!(hash),
@@ -439,7 +565,7 @@ pub(super) fn submit(
             }
             let start_now = selection.start_now == "yes";
             let action = if wipe.is_empty() {
-                record_plan(&tx, id, username, Some(preset), snapshot, None, start_now)?
+                record_plan(&tx, id, username, preset, snapshot, None, start_now)?
             } else {
                 let action = super::record_reinstall(
                     &tx,
@@ -456,6 +582,9 @@ pub(super) fn submit(
                 action
             };
             save_domain(&tx, id, &selection.overrides)?;
+            if releases {
+                tx.execute("DELETE FROM dhcp_reservations WHERE machine_id=?1", [id])?;
+            }
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
         }
@@ -465,7 +594,28 @@ pub(super) fn submit(
 fn selection(data: &[u8]) -> Option<Selection> {
     let mut fields = Map::new();
     let mut overrides = Overrides::default();
+    let mut recipe = recipe::Choices::default();
+    let mut layout = manual::Layout::default();
+    let mut cards = network::Cards::default();
     for (name, value) in form_urlencoded::parse(data) {
+        if network::Cards::accepts(&name) {
+            if !cards.insert(name.into_owned(), value.into_owned()) {
+                return None;
+            }
+            continue;
+        }
+        if manual::Layout::accepts(&name) {
+            if !layout.insert(name.into_owned(), value.into_owned()) {
+                return None;
+            }
+            continue;
+        }
+        if let Some(rank) = recipe::Choices::rank(&name) {
+            if !recipe.insert(rank, value.into_owned()) {
+                return None;
+            }
+            continue;
+        }
         if Overrides::accepts(&name) {
             if !overrides.insert(name.into_owned(), value.into_owned()) {
                 return None;
@@ -474,9 +624,10 @@ fn selection(data: &[u8]) -> Option<Selection> {
         }
         let value = match name.as_ref() {
             "image" => json!(value.parse::<i64>().ok().filter(|id| *id > 0)?),
+            "preset" if value.is_empty() => Value::Null,
             "preset" => json!(value.parse::<i64>().ok().filter(|id| *id >= saved::CHOICE)?),
             "hostname" | "review" | "confirm" | "erase" | "disk" | "replace_image" | "start_now"
-            | "root_password" | "root_password_confirm" => json!(value),
+            | "root_password" | "root_password_confirm" | "manual" => json!(value),
             key if preset_ansible::Override::accepts(key) => json!(value),
             _ => return None,
         };
@@ -486,6 +637,9 @@ fn selection(data: &[u8]) -> Option<Selection> {
     }
     let mut selection: Selection = serde_json::from_value(Value::Object(fields)).ok()?;
     selection.overrides = overrides;
+    selection.recipe = recipe;
+    selection.layout = layout;
+    selection.cards = cards;
     Some(selection)
 }
 
@@ -546,7 +700,7 @@ pub(super) fn bind(device: &Device, snapshot: &Value) -> Result<(Value, Verified
         {
             return Err("Insufficient capacity or ambiguous disk".into());
         }
-        review.push((path.to_owned(), serial.clone(), capacity));
+        review.push((path.to_owned(), device.identity_label(serial).to_owned(), capacity));
     }
     plan["target_disk_identities"] = Value::Object(identities);
     Ok((plan, review))
@@ -606,7 +760,7 @@ pub(super) fn wipe_targets(device: &Device, snapshot: &Value) -> Option<Vec<Valu
         let (_, value, _) = choices
             .iter()
             .find(|(candidate, _, _)| candidate == &path)?;
-        let (name, proof) = device.serial_target(&format!("{path}:{value}"))?;
+        let (name, proof) = device.target(&format!("{path}:{value}"))?;
         if required.is_some_and(|entry| {
             crate::disk_identity::serial(entry).as_deref() != Some(value.as_str())
         }) {
@@ -658,6 +812,16 @@ pub(super) fn bind_network(
     } else {
         primary
     };
+    // Une principale hors de la carte de démarrage, et de son agrégat, peut être sur un autre réseau.
+    let is_boot = |nic: &Value| {
+        nic["match"]["mac"].as_str().and_then(pxe::normalize_mac).as_ref() == Some(&boot_mac)
+    };
+    let main = &interfaces[primary];
+    let elsewhere = main["match_by"] == "mac"
+        && !is_boot(main)
+        && !main["bond"]["name"].as_str().is_some_and(|group| {
+            interfaces.iter().any(|nic| nic["bond"]["name"] == group && is_boot(nic))
+        });
     let mut addresses = HashSet::new();
     for (index, interface) in interfaces.iter_mut().enumerate() {
         if interface["mode"] == "disabled" && interface["bond"].is_null() {
@@ -670,7 +834,8 @@ pub(super) fn bind_network(
             };
             if !addresses.insert(address)
                 || index == installer
-                    && !super::static_pxe_address(db, address, cidr, Some(gateway))?
+                    && (gateway.is_none()
+                        || !elsewhere && !super::static_pxe_address(db, address, cidr, gateway)?)
             {
                 return Ok(false);
             }
@@ -713,16 +878,22 @@ pub(super) fn bind_network(
     Ok(true)
 }
 
-fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Ipv4Addr)> {
+// La passerelle manque sur les cartes qui ne portent pas la route par défaut.
+pub(super) fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Option<Ipv4Addr>)> {
     let address = settings["ip"].as_str()?.parse().ok()?;
     let prefix = migrations::integer(&settings["cidr"])
         .and_then(|value| u8::try_from(value).ok())
         .filter(|value| (1..=32).contains(value))?;
-    let gateway = settings["gateway"].as_str()?.parse().ok()?;
+    let gateway = if settings["gateway"].is_null() || settings["gateway"] == "" {
+        None
+    } else {
+        Some(settings["gateway"].as_str()?.parse::<Ipv4Addr>().ok()?)
+    };
     let dns = migrations::dns_list(&settings["dns"]);
     if !super::static_ipv4_host(address, address, prefix)
-        || gateway == address
-        || !super::static_ipv4_host(gateway, address, prefix)
+        || gateway.is_some_and(|gateway| {
+            gateway == address || !super::static_ipv4_host(gateway, address, prefix)
+        })
         || dns.is_empty()
         || dns.iter().any(|value| value.parse::<Ipv4Addr>().is_err())
     {
@@ -733,24 +904,60 @@ fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Ipv4Addr)> {
 
 pub(super) fn network_review(plan: &Value, html: &mut String) {
     html.push_str("<h2>Réseau de l’appareil</h2><ul>");
-    for interface in pxe::array_values(&plan["interfaces"]) {
+    let interfaces: Vec<_> = pxe::array_values(&plan["interfaces"]).collect();
+    if interfaces.is_empty() {
+        html.push_str("<li>Interface PXE · DHCP</li>");
+    }
+    let primary = plan["primary"].as_u64();
+    let main = usize::try_from(primary.unwrap_or_default()).unwrap_or_default();
+    let main_group = interfaces.get(main).and_then(|nic| nic["bond"]["name"].as_str());
+    for (index, interface) in interfaces.iter().enumerate() {
         html.push_str("<li>");
         let nic = interface["match"]["mac"]
             .as_str()
             .unwrap_or("Interface PXE");
         escape(html, nic);
-        html.push_str(" · ");
-        match interface["mode"].as_str() {
-            Some("static") => {
-                if let Some((address, prefix, gateway)) = static_network(&interface["static"]) {
-                    escape(html, &format!("{address}/{prefix} · Passerelle {gateway}"));
+        let bond = &interface["bond"];
+        // Un membre d’agrégat n’a pas d’adresse à lui.
+        if bond["role"] != "slave" {
+            html.push_str(" · ");
+            match interface["mode"].as_str() {
+                Some("static") => {
+                    let settings = &interface["static"];
+                    if let Some((address, prefix, gateway)) = static_network(settings) {
+                        let dns = migrations::dns_list(&settings["dns"]).join(" ");
+                        // Les autres cartes ne posent pas de route par défaut.
+                        let routed = index == main
+                            || bond["role"] == "master"
+                                && main_group.is_some()
+                                && bond["name"].as_str() == main_group;
+                        let gateway = gateway
+                            .filter(|_| routed)
+                            .map(|gateway| format!(" · Passerelle {gateway}"))
+                            .unwrap_or_default();
+                        escape(html, &format!("{address}/{prefix}{gateway} · DNS {dns}"));
+                    }
                 }
+                Some("disabled") => html.push_str("Désactivée"),
+                _ => html.push_str("DHCP"),
             }
-            Some("disabled") => html.push_str("Désactivée"),
-            _ => html.push_str("DHCP"),
         }
         if let Some(vlan) = interface["vlan"]["id"].as_u64() {
             let _ = write!(html, " · VLAN {vlan}");
+        }
+        if let Some(group) = bond["name"].as_str() {
+            html.push_str(" · agrégat ");
+            escape(html, group);
+            if bond["role"] == "slave" {
+                html.push_str(" (membre)");
+            } else {
+                html.push_str(" (maître, ");
+                escape(html, bond["mode"].as_str().unwrap_or("active-backup"));
+                html.push(')');
+            }
+        }
+        if interfaces.len() > 1 && primary == Some(index as u64) {
+            html.push_str(" · principale");
         }
         html.push_str("</li>");
     }
@@ -829,6 +1036,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_name_ansible_reads_as_other_hosts_is_refused_before_the_review() {
+        for (seed, name) in [
+            ("", "all"),
+            ("INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),('ansible_inventory_groups','[\"serveurs-web\"]');", "Serveurs-Web"),
+        ] {
+            let (status, page) = send(Route::Review, seed, &[("hostname", name)]);
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+            assert!(field(&page, "hostname").contains(r#"aria-invalid="true""#), "{name}");
+            assert!(page.contains(crate::ansible_hosts::RULE), "{name}");
+        }
+    }
+
     // Reviews the plan then confirms it, as the two pages do.
     fn confirm(seed: &str, extra: &[(&str, &str)]) -> (DatabaseFile, String) {
         debian_media();
@@ -852,6 +1073,55 @@ mod tests {
         let reply = post(Route::Form, &fields);
         assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{}", html(reply));
         (file, review)
+    }
+
+    // A recipe that names /dev/sda, on a device whose only disk is /dev/sdb.
+    const MOVED_DISK: &str = r#"UPDATE presets SET partition_mode='custom',partition_custom_json=
+          '{"target_disks":["/dev/sda"],"disks":[{"path":"/dev/sda","partitions":[{"id":"root","fs":"ext4","mount":"/","fill":true}]}]}'
+          WHERE id=1;
+        UPDATE machines SET inventory_json=
+          '{"inventory":{"boot_mode":"BIOS"},"disks":[{"name":"sdb","serial":"DEMO-02","size_bytes":64000000000,"identity":{"kind":"serial","value":"DEMO-02","status":"valid"}}]}'
+          WHERE id=7;"#;
+
+    #[test]
+    fn a_recipe_is_installed_on_the_disk_chosen_for_it() {
+        debian_media();
+        let file = DatabaseFile::new(&format!("{INSTALLABLE}{MOVED_DISK}"));
+        let post = |route: Route, extra: &[(&str, &str)]| {
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([("hostname", "srv-demo"), ("image", "1"), ("preset", "1")])
+                .extend_pairs(extra)
+                .finish();
+            let reply = submit(&route, &file.0, 7, body.as_bytes(), "operator", false).unwrap();
+            (reply.status(), html(reply))
+        };
+        // The recipe's own path is absent from this device.
+        assert_eq!(post(Route::Review, &[]).0, StatusCode::CONFLICT);
+
+        let chosen = ("recipe_disk_0", "/dev/sdb:DEMO-02");
+        let (status, review) = post(Route::Review, &[chosen]);
+        assert_eq!(status, StatusCode::OK, "{review}");
+        assert!(review.contains(r#"<input type="hidden" name="recipe_disk_0" value="/dev/sdb:DEMO-02">"#));
+        let fingerprint = field(&review, "review")
+            .split(r#"value=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_owned();
+        let (status, page) = post(Route::Form, &[chosen, ("review", &fingerprint), ("confirm", "yes")]);
+
+        assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+        let plan: String = file
+            .open()
+            .query_row(
+                "SELECT json_extract(install_config_json,'$.partition_custom_json') FROM machines WHERE id=7",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let plan: Value = serde_json::from_str(&plan).unwrap();
+        assert_eq!(plan["target_disks"], json!(["/dev/sdb"]));
+        assert_eq!(plan["target_disk_identities"]["/dev/sdb"]["value"], "DEMO-02");
     }
 
     #[test]
