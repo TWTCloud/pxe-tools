@@ -599,6 +599,7 @@ fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Resu
          DELETE FROM actions;
          DELETE FROM task_phases;
          DELETE FROM machines;
+         DELETE FROM remote_hosts;
          DELETE FROM presets;
          DELETE FROM os_images;
          DELETE FROM catalog_entries;
