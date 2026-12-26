@@ -32,11 +32,10 @@ résultat serait une page et que la console React est activée, le serveur envoi
 ## Branche de départ
 
 `main` suffit : la console React, son client et ses composants y sont. La PR 467 n'apporte que les réglages et les écrans
-suivants, dont ces lots n'ont pas besoin. Une seule retouche les attend : « Ouvrir le port 8443 » dans Réglages, qui dépend
-de la PR 414. Elle sera faite quand cette pile sera dans `main`.
+suivants, dont ces lots n'ont pas besoin. Une seule retouche en dépend : le port dans Réglages (captures `85`, `196`,
+`197`), modifié à part, à la suite des Réglages (PR 414) et de leurs essais (PR 489).
 
-La pile de code part de la PR 480, qui ajoute les essais dans de vrais navigateurs (`console/e2e/`). GitHub la redirigera
-vers `main` quand la 480 sera fusionnée.
+La pile de code est partie de la PR 480, qui ajoute les essais dans de vrais navigateurs (`console/e2e/`), fusionnée depuis.
 
 ## Lots
 
@@ -54,6 +53,23 @@ Une PR par ligne, empilées dans cet ordre. Chacune apporte ses essais Rust, ses
 | 8. Annuaire | fournisseurs, compte de secours, accès à demander, neuf causes d'échec | causes d'échec transmises à la page au lieu d'un texte ; les redirections OIDC ne changent pas | 180 à 189 |
 | 9. Nouveau port | confirmation depuis le nouveau port, refus | état et confirmation de l'essai en JSON | 190 à 195 |
 | 10. Réinitialisation | attente, reconnexion, interruption | rien : `/init/reset-status` répond déjà en JSON | 165 à 168 |
+
+| Lot | PR | Lot | PR |
+|---|---|---|---|
+| 1 | 483 | 6 | 495 |
+| 2 | 485 | 7 | 496 |
+| 3 | 487 | 8 | 497 |
+| 4 | 488 | 9 | 498 |
+| 5 | 490, 491, 493 | 10 | 500 |
+
+Trois écarts avec ce tableau, décidés en codant :
+
+- **Lot 5.** Les options se gardent une à une (`POST /init/api/options`) : un rechargement ne les perd plus, et un dossier
+  refusé se dit tout de suite.
+- **Lot 7.** Les boutons d'annuaire et le compte de secours (captures 180 à 184) y sont déjà : sans eux, une installation
+  reliée à un annuaire aurait perdu sa connexion.
+- **Lot 10.** `/init/reset-status` dit en plus si le démarrage par le réseau est encore actif : c'est ce qui décide si la
+  configuration peut reprendre.
 
 La mise à jour vient après le parcours complet : elle est facultative, et sans elle le parcours reste entier. Jusqu'au
 lot 6, elle s'installe comme aujourd'hui, depuis les mises à jour de la console.
