@@ -30,7 +30,7 @@ use std::{collections::HashMap, fmt::Write, net::Ipv4Addr, path::Path};
 
 const NETWORK_DRAFT: &str = "rust_wizard_network";
 const OPTIONS_DRAFT: &str = "rust_wizard_options";
-pub(super) const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
+pub(crate) const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
 pub(crate) const ACTIVATE_PXE: &str = "bootstrap:activate_initial_pxe";
 pub(super) const PENDING_PXE_ADDRESS: &str = "pending_pxe_address";
 
@@ -201,7 +201,7 @@ impl Network {
                 .filter(|link| boot_networks::detected_static().contains(link))
                 .ok_or((
                     "network-addresses",
-                    "Le serveur DHCP requiert une IPv4 fixe configurée dans Debian sur cette interface, avec le même préfixe.",
+                    "Le serveur DHCP requiert une IPv4 fixe configurée sur ce serveur pour cette interface, avec le même préfixe.",
                 ))?;
             Some(dhcp_form::parse(fields, &link)?)
         } else {
@@ -893,7 +893,7 @@ fn render_network_form(
     let (selected, missing) = selection(saved_network, &choices);
     if choices.is_empty() {
         write!(&mut html, r##"<p>Aucune interface avec une adresse IPv4 détectée.</p>
-<p class="muted">Vérifiez que l’interface est connectée et qu’une adresse IPv4 lui a été attribuée dans Debian. Vous pouvez aussi choisir « Tester la console » pour continuer.</p>
+<p class="muted">Vérifiez que l’interface est connectée et qu’une adresse IPv4 lui a été attribuée sur ce serveur. Vous pouvez aussi choisir « Tester la console » pour continuer.</p>
 <div><a class="button button--quiet" href="{action}#network-addresses">Relancer la détection</a></div>"##)
             .expect("write to String");
     } else {

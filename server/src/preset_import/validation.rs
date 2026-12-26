@@ -38,6 +38,12 @@ pub(super) fn preset(
     roles: Option<&[String]>,
 ) -> Result<(), ErrorBox> {
     let fail = |message: &'static str| -> ErrorBox { message.into() };
+    // Seuls les noms réservés : les anciens exports portent parfois un gabarit comme srv-{mac_last4}.
+    if let Some(name) = payload.get("hostname_pattern").and_then(Value::as_str) {
+        if crate::ansible_hosts::taken(db, &php_trim(name).to_ascii_lowercase())? {
+            return Err(fail(crate::ansible_hosts::RULE));
+        }
+    }
     if payload["variant"] == crate::deployment_model::VARIANT {
         let advanced = decode(&payload["advanced_config_json"]);
         let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
