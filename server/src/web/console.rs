@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! The React console, served under `/app/` next to the pages it will replace.
+//! The React console, served under `/app/` next to the pages it will replace, and its entrance:
+//! the screens shown before a session exists, at the addresses of the pages they replace.
 
 use super::{admin::Action, bytes, ui, Reply, Site};
 use hyper::{header, http::request::Parts, Response, StatusCode};
@@ -11,6 +12,7 @@ pub(super) const ASSETS: &str = "/app/assets/";
 /// The result of `npm run build`: a page, and files whose names change with their content.
 pub(super) struct App {
     page: &'static [u8],
+    entrance: &'static [u8],
     assets: &'static [(&'static str, &'static str, &'static [u8])],
 }
 
@@ -43,6 +45,12 @@ impl App {
         ui::app(self.page)
     }
 
+    /// The caller has already decided that this visitor can open the replaced page. The file is the
+    /// same for everyone and holds no data.
+    pub(super) fn entrance(&self) -> Reply {
+        ui::app(self.entrance)
+    }
+
     // Served without a session: the code is public, and the console admits only two requests at
     // a time, fewer than a browser sends to load the page.
     pub(super) fn asset(&self, name: &str) -> Option<Reply> {
@@ -59,7 +67,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{
         admin::Console,
         oidc::SignIn,
@@ -71,9 +79,11 @@ mod tests {
     use std::{fs, net::Ipv4Addr, os::unix::fs::PermissionsExt, sync::Arc};
 
     const PAGE: &str = "<!doctype html><title>Interface fictive</title>";
+    pub(in crate::web) const ENTRANCE: &str = "<!doctype html><title>Entrée fictive</title>";
     const SCRIPT: &str = "/app/assets/index-Ab3_d-9Z.js";
-    static APP: App = App {
+    pub(in crate::web) static APP: App = App {
         page: PAGE.as_bytes(),
+        entrance: ENTRANCE.as_bytes(),
         assets: &[
             (
                 "index-Ab3_d-9Z.js",
@@ -83,15 +93,15 @@ mod tests {
             ("marque-C5AiJg0A.svg", "image/svg+xml", b"<svg/>"),
         ],
     };
-    const NAVIGATION: &str = "Sec-Fetch-Mode: navigate\r\n";
+    pub(in crate::web) const NAVIGATION: &str = "Sec-Fetch-Mode: navigate\r\n";
 
-    struct Bench {
-        site: Arc<Site>,
+    pub(in crate::web) struct Bench {
+        pub(in crate::web) site: Arc<Site>,
         _fixture: RoutingFixture,
     }
 
     impl Bench {
-        fn new(app: Option<&'static App>) -> Self {
+        pub(in crate::web) fn new(app: Option<&'static App>) -> Self {
             let fixture = RoutingFixture::new();
             let sessions = fixture.0.join("sessions");
             fs::create_dir(&sessions).unwrap();
@@ -139,12 +149,12 @@ mod tests {
             send_request(&self.site, secure, (local, local), &request).await
         }
 
-        async fn get(&self, path: &str, headers: &str) -> RoutingReply {
+        pub(in crate::web) async fn get(&self, path: &str, headers: &str) -> RoutingReply {
             self.send(true, "GET", path, headers).await
         }
     }
 
-    fn assert_header(reply: &RoutingReply, header: &str) {
+    pub(in crate::web) fn assert_header(reply: &RoutingReply, header: &str) {
         assert!(
             reply.headers.lines().any(|line| line == header),
             "{header}\n{}",
@@ -242,15 +252,17 @@ mod tests {
     #[test]
     fn la_page_construite_ne_demande_que_des_fichiers_embarques() {
         let Some(app) = &BUILT else { return };
-        let page = std::str::from_utf8(app.page).unwrap();
-        let requested: Vec<_> = page
-            .split('"')
-            .filter(|value| value.starts_with('/'))
-            .collect();
-        assert!(!requested.is_empty());
-        for path in requested {
-            let name = path.strip_prefix(ASSETS).expect(path);
-            assert!(app.asset(name).is_some(), "{path}");
+        for page in [app.page, app.entrance] {
+            let page = std::str::from_utf8(page).unwrap();
+            let requested: Vec<_> = page
+                .split('"')
+                .filter(|value| value.starts_with('/'))
+                .collect();
+            assert!(!requested.is_empty());
+            for path in requested {
+                let name = path.strip_prefix(ASSETS).expect(path);
+                assert!(app.asset(name).is_some(), "{path}");
+            }
         }
     }
 }
