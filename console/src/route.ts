@@ -26,9 +26,14 @@ const ancreCourante = () => (typeof window === "undefined" ? "" : window.locatio
 let brut = ancreCourante();
 let courante = analyser(brut);
 
+const abonnes = new Set<() => void>();
+
+// Un seul écouteur : avec un par composant, chacun s’afficherait à son tour, une page avant la coquille qui l’entoure.
+if (typeof window !== "undefined") window.addEventListener("hashchange", () => abonnes.forEach((prevenir) => prevenir()));
+
 function abonner(prevenir: () => void) {
-  window.addEventListener("hashchange", prevenir);
-  return () => window.removeEventListener("hashchange", prevenir);
+  abonnes.add(prevenir);
+  return () => void abonnes.delete(prevenir);
 }
 
 function instantane(): Route {
@@ -40,7 +45,7 @@ function instantane(): Route {
   return courante;
 }
 
-export const useRoute = (): Route => useSyncExternalStore(abonner, instantane);
+export const useRoute = (): Route => useSyncExternalStore(abonner, instantane, instantane);
 
 export const lien = (chemin: string): string => `#${chemin}`;
 
