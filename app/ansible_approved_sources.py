@@ -55,10 +55,100 @@ def _receipt(raw, role):
     return playbook, content
 
 
+def approval_required(db):
+    setting = db.execute("SELECT value FROM settings WHERE key='ansible_approved_sources'").fetchone()
+    return setting is not None and setting[0] == 'on'
+
+
+class UnapprovedVariables(ValueError):
+    """Extra variables Ansible would receive without an administrator's approval."""
+
+
+def _no_ansible_type(fields):
+    if any(key.startswith('__ansible') for key in fields):
+        raise UnapprovedVariables('Unapproved variables')
+    return fields
+
+
+def executed_variables(variables):
+    """What -e receives in an approved run: the approved JSON object, written again.
+
+    Ansible reads a text with its own JSON types (the `__ansible*` keys) and reads it as YAML
+    when they fail, so the same bytes can mean something else than what the administrator read.
+    A plain JSON object in ASCII has one meaning."""
+    variables = (variables or '').strip()
+    if not variables:
+        return ''
+    data = json.loads(variables)
+    if not isinstance(data, dict):
+        raise UnapprovedVariables('Unapproved variables')
+    text = json.dumps(data)
+    json.loads(text, object_hook=_no_ansible_type)
+    return text
+
+
+def require_approved_variables(db, role, variables):
+    """Extra variables reach Ansible next to the approved files and can change what runs:
+    an administrator approves their exact text, role by role. The console writes the setting."""
+    variables = variables.strip() if isinstance(variables, str) else variables
+    if not variables:
+        return
+    if not isinstance(variables, str):
+        raise UnapprovedVariables('Unapproved variables')
+    key = 'ansible_approved_variables:' + _digest(f'{role}\0{variables}'.encode('utf-8'))
+    row = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+    if row is None or row[0] != variables:
+        raise UnapprovedVariables('Unapproved variables')
+    executed_variables(variables)  # refuse now what could not be handed to -e
+
+
+def standing_workspace(db, role, current, variables):
+    """Approved files of a run bound to no installation, such as a redeploy.
+
+    The rule of scheduling an installation applies: the administrator's approval of
+    the role must still be what the repository holds (`current`, from
+    repository_scope.approved_sources)."""
+    row = db.execute("SELECT value FROM settings WHERE key=?", (f'ansible_approved_source:{role}',)).fetchone()
+    raw = row[0] if row else None
+    if not isinstance(raw, str) or len(raw.encode('utf-8')) > MAX_RECEIPT_BYTES:
+        raise ValueError('Approval missing')
+    playbook, content = _receipt(raw, role)
+    receipt = json.loads(raw)
+    if (receipt['revisions'] != {'Config': current['revision']} or receipt['files'] != current['files']
+            or playbook != current['playbooks'].get(role)):
+        raise ValueError('Approval no longer matches the repository')
+    require_approved_variables(db, role, variables)
+    return playbook, content
+
+
+def explicit_inventory(checkout):
+    """Approved files carry no inventory: the deployment names one, outside the checkout.
+
+    Ansible loads the group_vars and host_vars next to an inventory and runs an
+    executable one: taken from the repository, none of it would be approved."""
+    inventory = os.environ.get('ANSIBLE_INVENTORY', '')
+    if not os.path.isabs(inventory) or not os.path.isfile(inventory):
+        return False
+    root = os.path.realpath(checkout)
+    # The directory named and the file reached: either one inside the checkout is enough.
+    return all(os.path.commonpath((root, os.path.realpath(path))) != root
+               for path in (inventory, os.path.dirname(inventory)))
+
+
+def approved_environment(env, directory):
+    """The inventory is deployment configuration. Do not inherit repository
+    paths, plug-in paths or a mutable Ansible config."""
+    env = {key: value for key, value in env.items()
+           if not key.startswith('ANSIBLE_') or key in {
+               'ANSIBLE_INVENTORY', 'ANSIBLE_HOST_KEY_CHECKING', 'ANSIBLE_VAULT_PASSWORD_FILE'}}
+    env.update(ANSIBLE_CONFIG=os.path.join(directory, '.pxe-ansible.cfg'),
+               ANSIBLE_ROLES_PATH=os.path.join(directory, 'roles'))
+    return env
+
+
 def approved_workspace(db, job, plan, role, *, install_status="pending"):
     """Return None only for a job with no approved-source requirement."""
-    setting = db.execute("SELECT value FROM settings WHERE key='ansible_approved_sources'").fetchone()
-    required = setting is not None and setting[0] == 'on'
+    required = approval_required(db)
     action = job.get('action_id')
     table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ansible_action_sources'").fetchone()
     row = None
@@ -84,6 +174,7 @@ def approved_workspace(db, job, plan, role, *, install_status="pending"):
     if (not isinstance(raw, str) or len(raw.encode('utf-8')) > MAX_RECEIPT_BYTES
             or digest != plan.get(MARKER) or _digest(raw.encode('utf-8')) != digest):
         raise ValueError('Approved receipt digest mismatch')
+    require_approved_variables(db, role, job.get('ansible_extra_vars'))
     return _receipt(raw, role)
 
 
