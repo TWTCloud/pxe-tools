@@ -199,7 +199,26 @@ function AccueilRempli({ accueil, parc, recentes }: { accueil: DonneesAccueil; p
           </ul>
         </section>
       )}
+      {accueil.network && <Reseaux network={accueil.network} />}
     </Page>
+  );
+}
+
+function Reseaux({ network }: { network: NonNullable<DonneesAccueil["network"]> }) {
+  return (
+    <section className="mt-12">
+      <TitreBloc>Réseaux écoutés</TitreBloc>
+      <p className="mt-0 mb-2 text-sm text-pretty text-kumo-subtle"><span className="text-kumo-default">{network.role}.</span> {network.role_details}</p>
+      <ul className="m-0 list-none overflow-hidden rounded-xl bg-kumo-base p-0 ring ring-kumo-hairline">
+        {network.networks.map((n) => (
+          <li key={n.interface} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-kumo-hairline px-4 py-3 first:border-t-0">
+            <span className="min-w-0 flex-1 basis-64 text-base text-kumo-default">{n.interface} <span className="donnee text-kumo-subtle">{n.address} · {n.subnet}</span></span>
+            <span className={cn("text-sm", n.tone === "failed" ? "text-kumo-danger" : "text-kumo-subtle")}>{n.status}</span>
+          </li>
+        ))}
+        {network.networks.length === 0 && <li className="px-4 py-3 text-base text-kumo-subtle">Aucune interface n’est configurée.</li>}
+      </ul>
+    </section>
   );
 }
 

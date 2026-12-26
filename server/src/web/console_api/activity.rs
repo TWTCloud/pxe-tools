@@ -468,18 +468,18 @@ fn disks(db: &Connection, action: i64, kind: &str) -> Result<Vec<Value>, ErrorBo
     if kind != "wipe" {
         return Ok(Vec::new());
     }
-    // L’effacement ne mesure rien disque par disque : on montre ceux qui sont visés.
-    let wipe: Option<(String, String)> = db
+    let wipe: Option<(String, String, String)> = db
         .query_row(
-            "SELECT disks_json,wipe_mode FROM wipes WHERE action_id=?1 ORDER BY id DESC LIMIT 1",
+            "SELECT disks_json,wipe_mode,COALESCE(log,'') FROM wipes WHERE action_id=?1 ORDER BY id DESC LIMIT 1",
             [action],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((disks, overall)) = wipe else {
+    let Some((disks, overall, log)) = wipe else {
         return Ok(Vec::new());
     };
     let disks: Value = serde_json::from_str(&disks).unwrap_or_default();
+    let mut progress = wipe_progress(&log).into_iter();
     Ok(crate::pxe::array_values(&disks)
         .filter_map(|disk| {
             // Les lignes héritées de PHP peuvent ne porter que le chemin, sans mode par disque.
@@ -488,12 +488,55 @@ fn disks(db: &Connection, action: i64, kind: &str) -> Result<Vec<Value>, ErrorBo
                 "full" => "Effacement complet",
                 _ => "Effacement rapide",
             };
-            Some(json!({
-                "disk": name, "mode": mode, "percent": null, "pass": null,
-                "bad_blocks": null, "eta_seconds": null,
-            }))
+            Some((name, mode))
+        })
+        .map(|(name, mode)| {
+            json!({
+                "disk": name, "mode": mode, "percent": progress.next().flatten(),
+                "pass": null, "bad_blocks": null, "eta_seconds": null,
+            })
         })
         .collect())
+}
+
+// Début et fin d’un effacement rapide, en Mo, comme dans `wipe.sh`.
+const WIPED_START: u64 = 10_240;
+const WIPED_END: u64 = 4_096;
+
+/// L’avancement de chaque disque, dans l’ordre de la demande. `wipe.sh` ne l’écrit que dans son
+/// journal, et un disque peut y avoir changé de nom depuis l’inventaire : seul l’ordre le désigne.
+fn wipe_progress(log: &str) -> Vec<Option<u64>> {
+    let mut disks = Vec::new();
+    for line in log.lines() {
+        let text = line.split_once("] ").map_or(line, |(_, text)| text).trim();
+        if text.starts_with("Disque ") && text.contains(" (mode=") {
+            disks.push(Some(0));
+        } else if text.starts_with("[SKIP] /dev/") || text.starts_with("[BLOCKED] ") {
+            disks.push(None);
+        } else if let Some(current) = disks.last_mut() {
+            if text.starts_with('✓') {
+                *current = Some(100);
+            } else if let Some(percent) = written(text) {
+                *current = Some(percent.min(99));
+            }
+        }
+    }
+    disks
+}
+
+/// `partial-end (/dev/sda) : 1024 / 4096 MB (25%)`
+fn written(text: &str) -> Option<u64> {
+    let (label, measure) = text.rsplit_once(" : ")?;
+    let (done, total) = measure.split_once(" MB (")?.0.split_once(" / ")?;
+    let (done, total): (u64, u64) = (done.parse().ok()?, total.parse().ok()?);
+    let (done, total) = if label.starts_with("partial-start") {
+        (done, WIPED_START + WIPED_END)
+    } else if label.starts_with("partial-end") {
+        (WIPED_START + done, WIPED_START + WIPED_END)
+    } else {
+        (done, total)
+    };
+    (done * 100).checked_div(total)
 }
 
 // La fin du journal d’un effacement ou d’un test : les autres se téléchargent.
