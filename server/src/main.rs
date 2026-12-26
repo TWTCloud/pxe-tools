@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 mod alpine;
+mod ansible_hosts;
 mod apt_updates;
 mod bios;
 mod boot_networks;

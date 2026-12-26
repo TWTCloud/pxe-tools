@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 pub(super) mod activity;
+pub(super) mod alpine;
 pub(super) mod device_actions;
 pub(super) mod devices;
 pub(super) mod home;
@@ -113,6 +114,10 @@ async fn find(
     }
     if let Some(action) = server_jobs::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiJobs(action));
+    }
+    // Avant `systems/{id}`, qui prendrait « service » pour un identifiant.
+    if let Some(action) = alpine::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiAlpine(action, site.assets.http_root().to_owned()));
     }
     if let Some(action) = systems::Route::find(route, method, data.as_ref())? {
         // La préparation Proxmox grave dans le média l’adresse et le certificat de ce serveur.
@@ -341,6 +346,10 @@ mod tests {
                 site,
                 database,
             }
+        }
+
+        pub(super) fn http_root(&self) -> std::path::PathBuf {
+            self.site.assets.http_root().to_owned()
         }
 
         fn session(&self, user: &str, hash: &str) -> String {

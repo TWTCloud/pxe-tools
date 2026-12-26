@@ -54,6 +54,17 @@ def run(args, *, cwd=None, env=None, output=False):
                           stderr=subprocess.PIPE, preexec_fn=constrained).stdout
 
 
+def matching_grub_version(version):
+    """Downloaded GRUB modules must match the assembler installed on this host."""
+    try:
+        return version == run(['dpkg-query', '-W', '-f=${Version}', 'grub-common'],
+                              output=True).decode().strip()
+    except subprocess.CalledProcessError:
+        # RPM hosts assemble with grub2-tools: only the upstream release can be compared.
+        native = run(['rpm', '-q', '--qf', '%{VERSION}', 'grub2-tools'], output=True).decode().strip()
+        return version.split('-')[0] == native
+
+
 def fetch(path, limit):
     url = ARCHIVE + '/' + path
     with urllib.request.urlopen(url, timeout=60) as response:
@@ -317,10 +328,8 @@ def acquire(destination, keyring, *, with_grub=False, architecture='amd64'):
             if with_grub:
                 modules_deb, signed_deb = (downloaded_package(work, name, architecture) for name in packages[2:])
                 version = run(['dpkg-deb', '-f', str(modules_deb), 'Version'], output=True).decode().strip()
-                native_version = run(['dpkg-query', '-W', '-f=${Version}', 'grub-common'],
-                                     output=True).decode().strip()
-                if version != native_version:
-                    raise ValueError('Debian GRUB modules must match the installed grub-common version')
+                if not matching_grub_version(version):
+                    raise ValueError('Debian GRUB modules must match the installed GRUB version')
                 extract_grub_modules(modules_deb, destination / platform)
                 (destination / 'grub.version').write_text(version + '\n', encoding='ascii')
                 filename = f'grubnet{suffix}.efi.signed'

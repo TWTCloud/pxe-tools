@@ -22,6 +22,16 @@ const PACKAGES: [(&str, &str); 2] = [
     (apt_updates::ANSIBLE, "Module Ansible"),
 ];
 
+/// The RPM has no in-console update: dnf owns the package.
+fn dnf_page() -> Reply {
+    ui::page(
+        ui::ConsoleSection::Updates,
+        "Mises à jour",
+        r#"<section class="panel"><p>Sur ce serveur, PXE Tools se met à jour avec le gestionnaire de paquets :</p>
+<pre><code>sudo dnf upgrade pxe-tools</code></pre></section>"#,
+    )
+}
+
 pub(super) fn serve(
     status_only: bool,
     db: &Connection,
@@ -30,8 +40,13 @@ pub(super) fn serve(
     wants_json: bool,
 ) -> Result<Reply, ErrorBox> {
     if !apt_updates::enabled() {
-        if super::startup_updates::docker_enabled() && !status_only && form.is_none() {
-            return Ok(super::startup_updates::docker_page());
+        if !status_only && form.is_none() {
+            if super::startup_updates::docker_enabled() {
+                return Ok(super::startup_updates::docker_page());
+            }
+            if env::var("PXE_PACKAGE_MANAGER").as_deref() == Ok("dnf") {
+                return Ok(dnf_page());
+            }
         }
         return Ok(plain(
             StatusCode::NOT_FOUND,
@@ -230,6 +245,7 @@ pub(super) fn console_version(db: &Connection) -> Option<String> {
     let version = State::read(db)
         .ok()
         .and_then(|state| installed_versions(&state).remove(apt_updates::CORE))
+        .or_else(|| env::var("PXE_PACKAGE_VERSION").ok())
         .or_else(|| env::var("PXE_DOCKER_IMAGE_VERSION").ok())?;
     Some(version.trim().replace("~beta", " bêta "))
 }

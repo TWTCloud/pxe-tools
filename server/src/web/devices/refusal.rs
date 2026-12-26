@@ -76,6 +76,18 @@ impl Draft {
         self.values.get(field).map_or(default, String::as_str)
     }
 
+    // Une première ouverture dont certains champs partent d’une valeur déjà connue.
+    pub(in crate::web) fn prefill<K: Into<String>>(values: impl IntoIterator<Item = (K, String)>) -> Self {
+        Self {
+            values: values.into_iter().map(|(field, value)| (field.into(), value)).collect(),
+            refusal: None,
+        }
+    }
+
+    pub(in crate::web) fn first_opening(&self) -> bool {
+        self.refusal.is_none() && self.values.is_empty()
+    }
+
     // An unchecked box posts nothing: only the first opening of a form takes the default.
     pub(in crate::web) fn keeps_checked(&self, field: &str) -> bool {
         self.refusal.is_none() || self.values.contains_key(field)
