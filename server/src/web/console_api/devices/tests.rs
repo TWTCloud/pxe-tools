@@ -275,11 +275,11 @@ const FULL_REPORT: &str = r#"{
 fn scheduled_device(bench: &Bench) {
     let config = json!({
         "distro": "trixie", "codename": "trixie", "version_full": "13.7.0", "hostname": "atelier-04",
-        "_pending_action_id": 21,
+        "_pending_action_id": 21, "ansible_role": "base",
     });
     let db = bench.database.open();
     db.execute_batch(
-        "INSERT INTO settings(key,value) VALUES('pxe_enabled','on');
+        "INSERT INTO settings(key,value) VALUES('pxe_enabled','on'),('ansible_enabled','on');
          INSERT INTO presets(id,name,description,distro,admin_user_login)
            VALUES(1,'Debian 13 · Standard','Disque entier, accès SSH.','debian','demo');",
     )

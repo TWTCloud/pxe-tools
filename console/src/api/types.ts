@@ -404,6 +404,15 @@ export interface FicheAppareil extends AppareilListe {
   actions: ActionsAppareil;
   blockers: BlocageInstallation[];
   reservation: { address: string; subnet: string } | null;
+  /** Nul sans le module Ansible ou sans le droit `ansible.run`. */
+  ansible: CommandesAnsible | null;
+}
+
+export interface CommandesAnsible {
+  /** Redéployer après les changements GitHub qui concernent cet appareil. */
+  auto_deploy: boolean;
+  redeploy: { allowed: boolean; reason: string | null };
+  retry: { allowed: boolean; reason: string | null };
 }
 
 /** `GET /admin/api/devices/{id}/history`. `null` : il faut le droit `activity.read`. */
@@ -1206,4 +1215,80 @@ export interface EtatMisesAJour {
   /** Secondes depuis 1970 ; 0 si aucune recherche n’a abouti. */
   checked_at: number;
   auto_check: boolean;
+}
+
+/** Ansible (A8). Les secrets ne reviennent jamais : la console sait seulement s’ils sont enregistrés. */
+export interface ReglagesAnsible {
+  module: {
+    /** `unavailable` : sans paquets, l’environnement se prépare hors de la console. */
+    state: "installed" | "installing" | "busy" | "absent" | "unavailable";
+    enabled: boolean;
+    /** Vide : le compte `ansible`. */
+    target_user: string;
+    workdir: string;
+    /** Nul quand le service impose son dossier. */
+    playbooks_dir: string | null;
+    ssh_pubkey: string;
+    private_key_on_worker: boolean;
+    playbooks: { source: "local" | "pending" | "profile"; names: string[] };
+  };
+  webhook: { enabled: boolean; secret_saved: boolean; path: string };
+  git: {
+    sync_presets: boolean;
+    repo_url: string;
+    repo_branch: string;
+    repo_profile: string;
+    approved_sources: boolean;
+    github_user: string;
+    token_saved: boolean;
+  };
+  /** Nul si aucune approbation n’est exigée. */
+  approval: { candidate: SourcesAApprouver | null } | null;
+  /** Un mot de passe du coffre attend la prochaine exécution. */
+  vault_pending: boolean;
+}
+
+export interface SourcesAApprouver {
+  revision: string;
+  files: { path: string; sha256: string }[];
+  playbooks: {
+    name: string;
+    /** À renvoyer avec l’approbation : elle ne vaut que pour les fichiers montrés. */
+    digest: string;
+    approved: boolean;
+    /** Ce qui diffère de la dernière approbation ; nul s’il n’y en a pas eu. */
+    changes: { added: string[]; modified: string[]; removed: string[] } | null;
+  }[];
+}
+
+export interface SaisieGit {
+  sync_presets: boolean;
+  repo_url: string;
+  repo_branch: string;
+  repo_profile: string;
+  approved_sources: boolean;
+  github_user: string;
+  /** Vide : le jeton enregistré est gardé. */
+  github_token: string;
+  github_token_clear: boolean;
+}
+
+export interface SaisieModule {
+  enabled: boolean;
+  target_user: string;
+  ssh_pubkey: string;
+  playbooks_dir: string | null;
+  webhook_enabled: boolean;
+  webhook_secret: string;
+  webhook_secret_clear: boolean;
+}
+
+export interface SecretWebhook {
+  secret: string;
+}
+
+export interface TacheAnsible {
+  job_id: string;
+  /** L’installation que rejoue un réessai. */
+  action_id: string | null;
 }

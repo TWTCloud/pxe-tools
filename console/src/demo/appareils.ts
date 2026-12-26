@@ -207,6 +207,9 @@ function fiche({ n, nom, etat, ip, vu, ajoute, releve: r, operation, plus }: Exe
     },
     blockers: [],
     reservation: null,
+    ansible: etat === "installe"
+      ? { auto_deploy: false, redeploy: { allowed: true, reason: null }, retry: { allowed: false, reason: "Aucune phase Ansible en échec." } }
+      : null,
     ...plus,
   };
 }

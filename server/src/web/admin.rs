@@ -106,6 +106,7 @@ pub(super) enum Action {
     ApiSystems(super::console_api::systems::Route, Option<String>),
     ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
     ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
+    ApiAnsible(super::console_api::ansible::Route),
     ApiAlpine(super::console_api::alpine::Route, std::path::PathBuf),
     ApiHome(
         Option<Ipv4Addr>,
@@ -137,6 +138,7 @@ impl Action {
             Self::ApiSystems(route, _) => route.permission(),
             Self::ApiPresets(route, _) => route.permission(),
             Self::ApiSettings(route, _) => route.permission(),
+            Self::ApiAnsible(route) => route.permission(),
             Self::ApiAlpine(route, _) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
@@ -783,6 +785,9 @@ impl Console {
                 }
                 if let Action::ApiSettings(route, context) = &action {
                     return route.serve(&db, &db_path, &account, &username, context).ok();
+                }
+                if let Action::ApiAnsible(route) = &action {
+                    return route.serve(&db, &db_path).ok();
                 }
                 if let Action::ApiPresets(route, root) = &action {
                     return route.serve(&db, &db_path, &account, root).ok();

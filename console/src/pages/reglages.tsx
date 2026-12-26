@@ -3,6 +3,7 @@ import { Select, TableOfContents } from "@cloudflare/kumo";
 import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { useMoi, voit } from "../droits.ts";
 import { Acces } from "../reglages/acces.tsx";
+import { Ansible } from "../reglages/ansible.tsx";
 import { Attente } from "../reglages/communs.tsx";
 import { Danger, Decouverte, MenuDemarrage, Renvoi } from "../reglages/divers.tsx";
 import { MisesAJour } from "../reglages/mises-a-jour.tsx";
@@ -18,7 +19,7 @@ const CONTENUS: Record<string, () => ReactNode> = {
   acces: () => <Acces />,
   decouverte: () => <Decouverte />,
   "menu-demarrage": () => <MenuDemarrage />,
-  ansible: () => <Renvoi id="ansible" adresse="/settings/ansible" texte="Module, clés, playbooks et approbation des sources." />,
+  ansible: () => <Ansible />,
   danger: () => <Danger />,
 };
 

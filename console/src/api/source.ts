@@ -10,6 +10,7 @@ import type {
   ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
+  ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -117,6 +118,17 @@ export interface Source {
   effacerInventaire(confirmation: string): Promise<TachesLancees>;
   /** La session est fermée par le serveur : l’écran passe ensuite à l’assistant d’installation. */
   reinitialiser(confirmation: string): Promise<unknown>;
+  ansible(): Promise<ReglagesAnsible>;
+  reglerGit(saisie: SaisieGit): Promise<unknown>;
+  reglerModuleAnsible(saisie: SaisieModule): Promise<unknown>;
+  /** Le secret n’est rendu qu’ici. */
+  nouveauSecretWebhook(): Promise<SecretWebhook>;
+  approuverSources(playbook: string, digest: string): Promise<unknown>;
+  /** Sert une fois, à la prochaine exécution ; il ne se relit pas. */
+  deverrouillerCoffre(password: string): Promise<unknown>;
+  installerModuleAnsible(): Promise<unknown>;
+  commandeAnsible(id: string, commande: "pull" | "redeploy" | "retry"): Promise<TacheAnsible>;
+  redeploiementAutomatique(id: string, actif: boolean): Promise<unknown>;
   deconnecter(): void;
   /** Ce qui doit tourner tant que la page est ouverte. */
   demarrer(): void;
