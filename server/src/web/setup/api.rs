@@ -8,7 +8,7 @@ use super::{
 };
 use crate::web::{
     admin::Action,
-    console_api::{authorized, error, method_not_allowed, received},
+    console_api::{authorized, error, method_not_allowed, received, MAX_BODY},
     jobs::json_reply,
     onboarding::ApiRoute,
     sessions, Reply, Site,
@@ -47,7 +47,7 @@ async fn answer(
     peer: IpAddr,
     body: Incoming,
 ) -> Result<Reply, Reply> {
-    let data = received(site, parts, peer, body).await?;
+    let data = received(site, parts, peer, body, MAX_BODY).await?;
     if !matches!(route, "access" | "code" | "account") {
         let action = Action::ApiSetup(ApiRoute::find(route, data.as_ref())?);
         return Ok(authorized(site, parts, peer, action).await);

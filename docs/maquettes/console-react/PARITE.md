@@ -7,12 +7,13 @@ Une ligne est cochée quand elle est **dessinée (M2), codée et rejouée**. Ent
 l'ancienne console sous `server/src/web/`, puis droit requis. « Partiel » : la maquette en montre une version
 incomplète. Le titre de chaque partie donne sa tranche du plan.
 
-## Restent des pages du serveur (rien à dessiner)
+## Connexion et premier démarrage
 
-Connexion locale, fournisseur OIDC et compte de secours, échec OIDC et « accès à demander », expiration de
-session, limite d'essais, premier démarrage (code, mise à jour, administrateur, assistant réseau et options,
-réinitialisation en cours), confirmation d'un nouveau port. La nouvelle console doit seulement y renvoyer
-proprement (401, déconnexion).
+Hors périmètre le 22 décembre 2026, dessinés le 26 et **à valider par l'auteur** : connexion locale, annuaire (OIDC) et
+compte de secours, échec OIDC et « accès à demander », expiration de session, limite d'essais, premier démarrage (code,
+mise à jour, administrateur, réseau et options, réinitialisation en cours), confirmation d'un nouveau port. Chaque
+fonction a sa ligne dans [`NOTES.md`](reference/src/maquette/NOTES.md). Jusqu'à leur réalisation, la nouvelle console
+renvoie proprement aux pages du serveur (401, déconnexion).
 
 ## Commun à toute la console (S1, S3)
 
@@ -88,6 +89,8 @@ Droit pour toute la partie : deployments.write.
 - [ ] Dernière image de récupération par architecture : ni désactivable ni supprimable (`images.rs`)
 - [ ] Usages : modèles en plus des appareils (`images.rs`) — partiel
 - [ ] Relancer un téléchargement ; états « en attente » et « fichiers manquants » ; transferts (`images.rs`)
+- [ ] Téléchargement sans progression depuis cinq minutes : le dire et le relancer (`images.rs`,
+      images.write pour relancer) — codé, à rejouer
 - [ ] Préparation du système de service (`images.rs`) — partiel
 - [ ] Sélection multiple au catalogue (`images.rs`, images.write)
 - [ ] arm64, canaux, versions archivées (`images.rs`) — partiel
