@@ -1010,7 +1010,7 @@ pub(super) fn vault_pending() -> bool {
 }
 
 /// Déposé en mémoire pour la prochaine exécution, qui le consomme. Rien ne le relit ici.
-pub(super) fn save_vault(password: &[u8]) -> io::Result<()> {
+pub(crate) fn save_vault(password: &[u8]) -> io::Result<()> {
     let directory = vault_dir();
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
         Ok(()) => {}
