@@ -9,7 +9,7 @@ use super::{
     ui::{self, SetupCodeHelp, WizardStep},
     ErrorBox, Reply,
 };
-use crate::apt_updates::{self, Phase, State};
+use crate::apt_updates::{self, State};
 use crate::{configured_database, connect, setting, worker::factory_reset};
 use hyper::{
     header::{HeaderMap, HeaderValue, CACHE_CONTROL, LOCATION, RETRY_AFTER, SET_COOKIE},
@@ -265,18 +265,11 @@ impl Wizard {
                 Err(reply) => return reply,
             }
         }
-        let Some(installed) = super::startup_updates::approved_apt_offer(version) else {
+        let Some(update) = super::startup_updates::approved_apt_offer(version) else {
             return plain(StatusCode::CONFLICT, "L’offre de mise à jour a changé\n");
         };
         let Ok(permit) = self.write.clone().try_acquire_owned() else {
             return plain(StatusCode::CONFLICT, "Configuration en cours\n");
-        };
-        let update = State {
-            phase: Phase::InstallQueued,
-            initial_setup: true,
-            installed: [(apt_updates::CORE.to_owned(), installed)].into(),
-            candidates: [(apt_updates::CORE.to_owned(), version.to_owned())].into(),
-            ..State::default()
         };
         let config = config.to_owned();
         match task::spawn_blocking(move || {
