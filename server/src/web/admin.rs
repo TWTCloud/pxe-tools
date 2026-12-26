@@ -80,7 +80,8 @@ pub(super) enum Action {
     Activity(super::activity::View, Arc<crate::monitoring::Catalog>),
     Settings(super::settings::Route, Option<Bytes>),
     ConsolePort(super::console_port::Visit),
-    Setup(String, Option<Bytes>),
+    Setup(String, Option<Bytes>, Option<&'static super::console::App>),
+    ApiSetup(super::onboarding::ApiRoute),
     Certificates(Arc<super::certificates::Certificates>, Option<Bytes>),
     Acme(Arc<super::certificates::Certificates>, Bytes),
     Users(Option<Bytes>),
@@ -197,6 +198,7 @@ impl Action {
             Self::Settings(..)
             | Self::ConsolePort(..)
             | Self::Setup(..)
+            | Self::ApiSetup(..)
             | Self::Certificates(..)
             | Self::Acme(..)
             | Self::Users(..) => Admin,
@@ -892,12 +894,16 @@ impl Console {
                         proxmox.as_deref(),
                     ));
                 }
-                if let Action::Setup(endpoint, form) = &action {
+                if let Action::ApiSetup(route) = &action {
+                    return route.serve(&db, &db_path, &username).ok();
+                }
+                if let Action::Setup(endpoint, form, app) = &action {
                     return Some(super::onboarding::serve(
                         &db,
                         &db_path,
                         endpoint,
                         form.as_deref(),
+                        *app,
                     ));
                 }
                 if let Action::Acme(tls, form) = &action {

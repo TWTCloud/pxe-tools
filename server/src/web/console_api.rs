@@ -36,7 +36,7 @@ use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 pub(super) const PREFIX: &str = "/admin/api/";
-const MAX_BODY: usize = 64 * 1024;
+pub(super) const MAX_BODY: usize = 64 * 1024;
 
 pub(super) async fn serve(
     site: &Arc<Site>,
@@ -61,20 +61,9 @@ async fn answer(
     peer: IpAddr,
     body: Incoming,
 ) -> Result<Reply, Reply> {
-    let readable = matches!(parts.method, Method::GET | Method::HEAD);
-    let data = if readable {
-        None
-    } else {
-        if !admin_origin(&parts.headers, peer, site) {
-            return Err(error(
-                StatusCode::FORBIDDEN,
-                "invalid_origin",
-                "Cette demande ne vient pas de la console.",
-                None,
-            ));
-        }
-        Some(read_json(parts, body, presets::body_limit(route).unwrap_or(MAX_BODY)).await?)
-    };
+    let limit = presets::body_limit(route).unwrap_or(MAX_BODY);
+    let data = received(site, parts, peer, body, limit).await?;
+    let readable = data.is_none();
     let action = match route {
         "me" if readable => Action::Me,
         "me" => return Err(method_not_allowed()),
@@ -91,6 +80,28 @@ async fn answer(
         }
     };
     Ok(authorized(site, parts, peer, action).await)
+}
+
+/// What a write sends, once its origin is known to be the console; nothing for a read.
+pub(super) async fn received(
+    site: &Site,
+    parts: &Parts,
+    peer: IpAddr,
+    body: Incoming,
+    limit: usize,
+) -> Result<Option<Value>, Reply> {
+    if matches!(parts.method, Method::GET | Method::HEAD) {
+        return Ok(None);
+    }
+    if !admin_origin(&parts.headers, peer, site) {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "invalid_origin",
+            "Cette demande ne vient pas de la console.",
+            None,
+        ));
+    }
+    read_json(parts, body, limit).await.map(Some)
 }
 
 /// Le domaine qui reconnaît l’adresse ; les appareils répondent aux adresses inconnues.
@@ -189,7 +200,7 @@ async fn read_json(parts: &Parts, body: Incoming, limit: usize) -> Result<Value,
 
 /// Runs an action behind the session and the rights of the console pages, whose refusals are
 /// pages or plain text.
-async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) -> Reply {
+pub(super) async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) -> Reply {
     let reply = site.admin.serve(parts, peer, &site.database, action).await;
     let (code, message) = match reply.status() {
         _ if has_media_type(reply.headers(), "application/json") => return reply,
@@ -217,7 +228,7 @@ async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) ->
     refusal
 }
 
-fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> Reply {
+pub(super) fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> Reply {
     let mut body = json!({ "error": code, "message": message });
     if let Some(field) = field {
         body["field"] = field.into();
@@ -225,7 +236,7 @@ fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> 
     json_reply(status, body).expect("valid API error")
 }
 
-fn not_found() -> Reply {
+pub(super) fn not_found() -> Reply {
     error(
         StatusCode::NOT_FOUND,
         "not_found",
@@ -234,7 +245,7 @@ fn not_found() -> Reply {
     )
 }
 
-fn method_not_allowed() -> Reply {
+pub(super) fn method_not_allowed() -> Reply {
     error(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",
