@@ -10,6 +10,8 @@ use std::{
 };
 
 pub(crate) const JOB: &str = "bootstrap:prepare_alpine_service";
+/// Written before the reason by prepare-alpine-service.py.
+const FAILURE: &str = "Échec de la préparation d’Alpine · ";
 const ARCHES: [&str; 2] = ["amd64", "arm64"];
 const MARKER: &str = ".alpine-ready";
 const FILES: [&str; 4] = ["linux", "initrd.gz", "modloop", "service.apkovl.tar.gz"];
@@ -165,6 +167,14 @@ fn in_service(root: &Path, arch: &str) -> Option<String> {
         .max()
         .map(|(_, name)| name)
         .or_else(|| complete(&versions.join(version()).join(arch)).then(|| version().into()))
+}
+
+/// Why a preparation failed, as its script reported it.
+pub(crate) fn failure(log: &str) -> &str {
+    log.lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(FAILURE))
+        .unwrap_or("La préparation d’Alpine s’est interrompue. Relancez-la, ou consultez son journal.")
 }
 
 pub(crate) fn queue(db: &Connection, retry: bool) -> rusqlite::Result<()> {
