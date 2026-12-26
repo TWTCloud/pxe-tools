@@ -101,5 +101,3 @@ celle du serveur et non une ancre de `/app/`.
 | Partitionner à la main | 423 |
 | Confirmation par saisie : le mot se copie au clic et au clavier, « Copié » s’affiche, le focus revient au champ, le mot reste sélectionnable | 442 |
 | Le même parcours en HTTP hors contexte sécurisé | 449 |
-
-`coquille.e2e.ts` vérifie qu’un écran pas encore porté renvoie à l’ancienne console : la PR qui porte le dernier le retire.

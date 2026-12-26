@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<service>
+  <short>PXE Tools NFS</short>
+  <description>Partage NFS en lecture seule des images ISO de PXE Tools.</description>
+  <port protocol="tcp" port="2049"/>
+</service>

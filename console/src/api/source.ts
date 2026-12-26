@@ -9,6 +9,7 @@ import type {
   ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
   ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
+  CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -88,6 +89,34 @@ export interface Source {
   publierModele(id: string): Promise<{ job_id: string }>;
   /** `keep` garde la version de Git, `overwrite` celle d’ici. */
   resoudreModele(id: string, choix: "keep" | "overwrite", conflit: string): Promise<{ job_id: string }>;
+  reglages(): Promise<ReglagesGeneraux>;
+  services(): Promise<ServicesServeur>;
+  reglerDecouverte(reglage: { boot_protocol?: "http" | "tftp"; wait_minutes?: number }): Promise<unknown>;
+  reglerDns(adresses: string[]): Promise<unknown>;
+  reglerIpxe(actif: boolean): Promise<TachesLancees>;
+  reglerSession(minutes: number): Promise<unknown>;
+  reseau(): Promise<ReseauPxe>;
+  reglerReseau(saisie: SaisieReseau): Promise<TachesLancees>;
+  appliquerReseau(): Promise<TachesLancees>;
+  reconstruireChargeur(): Promise<TachesLancees>;
+  renouvelerCle(): Promise<TachesLancees>;
+  certificat(): Promise<CertificatConsole>;
+  importerCertificat(certificate: string, private_key: string): Promise<unknown>;
+  retirerCertificat(): Promise<unknown>;
+  reglerAcme(saisie: SaisieAcme): Promise<unknown>;
+  portConsole(): Promise<PortConsole>;
+  essayerPort(port: number): Promise<PortConsole>;
+  annulerEssai(): Promise<PortConsole>;
+  /** Rejette avec une erreur 404 quand les mises à jour ne passent pas par les paquets (conteneur). */
+  misesAJour(): Promise<EtatMisesAJour>;
+  rechercherMisesAJour(): Promise<unknown>;
+  installerMisesAJour(plan: string): Promise<unknown>;
+  redemarrerServeur(): Promise<unknown>;
+  choisirCanal(canal: "stable" | "test"): Promise<unknown>;
+  rechercheAutomatique(active: boolean): Promise<unknown>;
+  effacerInventaire(confirmation: string): Promise<TachesLancees>;
+  /** La session est fermée par le serveur : l’écran passe ensuite à l’assistant d’installation. */
+  reinitialiser(confirmation: string): Promise<unknown>;
   deconnecter(): void;
   /** Ce qui doit tourner tant que la page est ouverte. */
   demarrer(): void;

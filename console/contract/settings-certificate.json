@@ -1,0 +1,13 @@
+{
+  "certificate": { "kind": "instance", "names": [], "host": null, "expires": null },
+  "acme": {
+    "managed_by_service": false,
+    "mode": "off",
+    "contact": "",
+    "host": "example.test",
+    "directory": null,
+    "root_ca": null,
+    "service_authority": false,
+    "progress": null
+  }
+}
