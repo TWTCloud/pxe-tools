@@ -121,6 +121,17 @@ jobs:
         run: |
           cargo +1.96.0 build --locked --manifest-path server/Cargo.toml
           sudo python3 -B tests/integration/test_retained_iso_served.py --binary server/target/debug/pxe-tools-server
+      - name: Import media from an NFS share that squashes root
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends nfs-kernel-server
+          sudo install -d -m 0755 /srv/pxe-export /srv/pxe-share /srv/pxe-work
+          echo '/srv/pxe-export 127.0.0.1(rw,sync,no_subtree_check,root_squash)' | sudo tee /etc/exports
+          sudo systemctl restart nfs-kernel-server
+          sudo mount -t nfs4 127.0.0.1:/srv/pxe-export /srv/pxe-share
+          sudo env TMPDIR=/srv/pxe-work PXE_SQUASHED_EXPORT=/srv/pxe-export PXE_SQUASHED_SHARE=/srv/pxe-share \
+            python3 -B tests/integration/test_media_kernel_signature.py \
+            MediaKernelSignature.test_media_are_imported_from_a_real_share_that_squashes_root
 
   oidc-keycloak:
     name: OIDC sign-in with Keycloak
