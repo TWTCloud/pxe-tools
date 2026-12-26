@@ -102,3 +102,22 @@ Vérifier l'identité du serveur :
 
 Dans tous les cas, l'empreinte retenue ne change plus : un changement bloque les playbooks jusqu'à une
 nouvelle validation par un administrateur.
+
+## Piste : PXE Tools comme source unique des images pour un hyperviseur (non décidée)
+
+Idée du 26 décembre 2026 : ne stocker chaque ISO qu'une fois. PXE Tools les télécharge et les vérifie déjà ;
+il les exposerait en lecture seule (NFS) pour qu'un hyperviseur Proxmox VE s'en serve comme stockage d'ISO.
+
+État du code : par défaut, l'ISO est supprimée après extraction des fichiers de démarrage ; le réglage
+`keep_iso` la conserve sur le volume configuré. Aucun partage réseau n'existe.
+
+Deux voies pour une machine virtuelle, complémentaires :
+
+- Démarrage réseau de la machine virtuelle : elle s'installe comme une machine physique, sans ISO sur
+  l'hyperviseur. C'est déjà le fonctionnement actuel et la voie la plus automatisable.
+- Partage d'ISO en lecture seule : utile pour les installations faites à la main dans l'hyperviseur et pour
+  les systèmes qui ne démarrent pas par le réseau.
+
+À vérifier par un essai réel avant de décider : Proxmox VE accepte-t-il un stockage NFS en lecture seule dont
+l'arborescence `template/iso/` existe déjà ; quels systèmes gardent une ISO complète utilisable telle quelle ;
+qui a le droit de monter le partage (restriction par adresse, jamais ouvert à tout le réseau).
