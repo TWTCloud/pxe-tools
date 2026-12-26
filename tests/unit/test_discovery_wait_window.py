@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 
 TEMPLATE = Path(__file__).resolve().parents[2] / 'docker/worker/templates/discover.sh.j2'
@@ -104,7 +105,7 @@ wget() {
                               else functions.index('# Chiffres en grand'):]
         setup = f"""
 posted=1; MAC=02:00:00:00:00:2a; IP_ADDR=192.0.2.42; CONSOLE_URL=http://192.0.2.1/admin/inventaire
-REMAINING=600; RENDERED_ONCE=0; VT_SWITCHED=0; HAVE_CHVT=0; PADY=0; LPAD=""; B_COLS=80
+REMAINING=600; RENDERED_ONCE=0; VT_SWITCHED=0; CHVT=""; PADY=0; LPAD=""; B_COLS=80
 DEVICE_ID="{device}"; IDENTIFY="{identify}"
 """
         script = (setup + functions + '\nrender_status\n').replace('/dev/tty4', '/dev/stdout').replace(
@@ -145,6 +146,51 @@ DEVICE_ID="{device}"; IDENTIFY="{identify}"
         for expected in ('CETTE MACHINE', 'Appareil 42', '02:00:00:00:00:2a', '192.0.2.42', '##  ##   ######'):
             self.assertIn(expected, shown)
         self.assertNotIn('Arret automatique', shown)
+
+
+class TerminalSwitch(unittest.TestCase):
+    """The banner is only seen if a chvt made for this machine brings terminal 4 forward."""
+    FOREIGN = b'\x7fELF\x02\x01\x01' + bytes(57)
+    LOGGER = b'#!/bin/sh\n[ "$1" = --help ] || echo "%s $1" >> "$CHVT_LOG"\n'
+
+    def switch(self, name, native, served):
+        source = (TEMPLATE.parent / name).read_text()
+        block = source[source.index('/proc/sys/kernel/printk'):]
+        block = block[block.index('\n') + 1:]
+        if name == 'discover.sh.j2':
+            block = block[:block.index('\nif [ "$posted" -eq 1 ]; then\n    echo "Inventaire')] + '\nrender_status\n'
+        else:
+            block = block[:block.index('# END disktest-banner')] + '\nrender_dt_banner\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'bin').mkdir()
+            (root / 'served').write_bytes(served)
+            if native:
+                (root / 'bin/chvt').write_bytes(self.LOGGER.replace(b'%s', b'native'))
+                (root / 'bin/chvt').chmod(0o755)
+            setup = f"""
+WORK_DIR={root}; STATIC_BIN_BASE=http://192.0.2.1/static-bin; TRACK_URL=x; FB0_SIZE=
+posted=1; MAC=x; IP_ADDR=x; CONSOLE_URL=x; REMAINING=600; RENDERED_ONCE=0; VT_SWITCHED=0; DEVICE_ID=; IDENTIFY=
+ping_phase() {{ :; }}
+stty() {{ echo 25 80; }}
+wget() {{ echo download >> "$CHVT_LOG"; cp {root}/served "$3"; }}
+"""
+            script = (setup + block).replace('/dev/tty4', '/dev/null').replace('/tmp/chvt', f'{root}/chvt')
+            log = root / 'log'
+            log.touch()
+            subprocess.run(['/bin/sh'], input=script, env={'PATH': f'{root}/bin:/usr/bin:/bin', 'CHVT_LOG': str(log)},
+                           cwd=root, text=True, capture_output=True, timeout=10)
+            return log.read_text().splitlines()
+
+    def test_uses_a_chvt_that_runs_here(self):
+        served = self.LOGGER.replace(b'%s', b'served')
+        for name in ('discover.sh.j2', 'disktest.sh.j2'):
+            with self.subTest(name):
+                # Alpine brings its own, whatever the architecture: the amd64 file is not even fetched.
+                self.assertEqual(self.switch(name, True, self.FOREIGN), ['native 4'])
+                # The Debian installer has none: the served one is used where it runs.
+                self.assertEqual(self.switch(name, False, served), ['download', 'served 4'])
+                self.assertEqual(self.switch(name, False, self.FOREIGN), ['download'])
 
 
 if __name__ == '__main__':

@@ -1181,11 +1181,11 @@ IDENTIFY=""
 #
 #  1. Écrire un banner ASCII sur /dev/tty4 (VT libre en d-i). User peut faire
 #     Ctrl+Alt+F4 pour le consulter à tout moment.
-#  2. Switcher automatiquement vers tty4 via chvt — download du binaire static
-#     depuis le serveur PXE (busybox d-i n'a pas chvt natif). Pattern identique
-#     à dmidecode/smartctl/badblocks (cf. STATIC_BIN_BASE).
+#  2. Switcher automatiquement vers tty4 via chvt : celui d'Alpine, présent sur
+#     les deux architectures, sinon (busybox d-i n'en a pas) le binaire static
+#     amd64 du serveur PXE. Pattern identique à dmidecode (cf. STATIC_BIN_BASE).
 #
-# Si le download chvt échoue, fallback silencieux : banner reste sur tty4
+# Sans chvt exécutable ici, fallback silencieux : banner reste sur tty4
 # (Ctrl+Alt+F4 manuel) et polling fonctionne côté serveur.
 
 # Mute les printk kernel sur la console (hotplug USB = KERN_INFO/6 polluait
@@ -1194,14 +1194,14 @@ IDENTIFY=""
 # depuis tty1 si besoin de debug.
 echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
 
-HAVE_CHVT=0
-if wget -q -O /tmp/chvt "$STATIC_BIN_BASE/chvt" 2>/dev/null; then
+CHVT=$(command -v chvt || true)
+if [ -z "$CHVT" ] && wget -q -O /tmp/chvt "$STATIC_BIN_BASE/chvt" 2>/dev/null; then
     chmod +x /tmp/chvt 2>/dev/null
-    HAVE_CHVT=1
-    ping_phase "chvt_ok" "$MAC"
-else
-    ping_phase "chvt_404" "$MAC"
+    if /tmp/chvt --help >/dev/null 2>&1; then
+        CHVT=/tmp/chvt
+    fi
 fi
+if [ -n "$CHVT" ]; then ping_phase "chvt_ok" "$MAC"; else ping_phase "chvt_na" "$MAC"; fi
 
 # Centrage dynamique de la bannière selon la console réelle, SANS changer le mode
 # vidéo (on garde donc la détection de résolution via fb0). La bannière est
@@ -1266,8 +1266,8 @@ render_banner() {
     } | sed "s/^/$LPAD/" > /dev/tty4 2>/dev/null || true
     printf '\033[0m\033[J' > /dev/tty4 2>/dev/null
     # Un retour sur cet écran par demande, même après Ctrl+Alt+F1.
-    if [ "$HAVE_CHVT" -eq 1 ] && [ "$VT_SWITCHED" -eq 0 ]; then
-        /tmp/chvt 4 2>/dev/null || true
+    if [ -n "$CHVT" ] && [ "$VT_SWITCHED" -eq 0 ]; then
+        "$CHVT" 4 2>/dev/null || true
         VT_SWITCHED=1
     fi
 }
@@ -1360,8 +1360,8 @@ render_status() {
     # Purge ce qui dépasse en hauteur (escape brut, hors padding horizontal).
     printf '\033[J' > /dev/tty4 2>/dev/null
     # Switch once on entry; repeated switches trap users who try Ctrl+Alt+F1.
-    if [ "$HAVE_CHVT" -eq 1 ] && [ "$VT_SWITCHED" -eq 0 ]; then
-        /tmp/chvt 4 2>/dev/null || true
+    if [ -n "$CHVT" ] && [ "$VT_SWITCHED" -eq 0 ]; then
+        "$CHVT" 4 2>/dev/null || true
         VT_SWITCHED=1
     fi
 }
