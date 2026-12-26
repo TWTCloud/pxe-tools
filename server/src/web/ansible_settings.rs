@@ -132,6 +132,19 @@ pub(super) fn serve(
             tx.commit()?;
             return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
         }
+        Some("approve-variables") => {
+            let found = approved_sources::variables_in_use(&tx)?.into_iter().find(|entry| {
+                fields.len() == 1
+                    && entry.object().is_some()
+                    && fields.get("digest").is_some_and(|value| *value == entry.digest())
+            });
+            let Some(entry) = found else {
+                return Ok(plain(StatusCode::CONFLICT, "Les variables ont changé. Relisez-les avant de les approuver.\n"));
+            };
+            store(&tx, &approved_sources::variables_key(&entry.role, &entry.text), &entry.text)?;
+            tx.commit()?;
+            return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
+        }
         Some("git") => "git",
         Some("module") => "module",
         None => "",
@@ -276,7 +289,53 @@ fn render_approved_sources(db: &Connection, html: &mut String) -> Result<(), Err
     } else {
         html.push_str("<p>En attente d’un profil Git vérifié contenant la liste <code>ansible_approval_paths</code>.</p>");
     }
+    render_approved_variables(db, html)?;
     html.push_str("</section>");
+    Ok(())
+}
+
+// ASCII only: no invisible or reordering character can disguise a value being approved.
+fn ascii_only(text: &str) -> String {
+    let mut shown = String::new();
+    for ch in text.chars() {
+        if ch == '\n' || (' '..='~').contains(&ch) {
+            shown.push(ch);
+        } else {
+            shown.extend(ch.escape_unicode());
+        }
+    }
+    shown
+}
+
+// Listed whatever the repository state: the variables come from models and devices, not from Git alone.
+fn render_approved_variables(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
+    let entries = approved_sources::variables_in_use(db)?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    html.push_str(r"<h3>Variables supplémentaires</h3><p>Elles accompagnent le playbook à chaque exécution et peuvent en changer le résultat. Lisez-les avant de les approuver. Les caractères hors ASCII sont écrits <code>\u{…}</code>.</p>");
+    for entry in entries {
+        html.push_str("<p>Playbook <code>");
+        escape(html, &entry.role);
+        html.push_str("</code> · ");
+        escape(html, &entry.used_by.join(", "));
+        html.push_str(r#"</p><pre class="approval-variables"><code>"#);
+        let object = entry.object();
+        // Written again from the parsed object, as the worker hands it to Ansible.
+        let text = match &object {
+            Some(object) => serde_json::to_string_pretty(object)?,
+            None => entry.text.clone(),
+        };
+        escape(html, &ascii_only(&text));
+        html.push_str("</code></pre>");
+        if object.is_none() {
+            html.push_str("<p>Ces variables ne forment pas un objet JSON simple (une clé <code>__ansible…</code> est réservée) : elles ne peuvent pas être approuvées.</p>");
+        } else if setting(db, &approved_sources::variables_key(&entry.role, &entry.text))? == entry.text {
+            html.push_str("<p>Variables approuvées.</p>");
+        } else {
+            write!(html, r#"<form method="post" action="{ROUTE}"><input type="hidden" name="section" value="approve-variables"><input type="hidden" name="digest" value="{}"><button>Approuver ces variables</button></form>"#, entry.digest())?;
+        }
+    }
     Ok(())
 }
 
@@ -952,4 +1011,97 @@ fn save_vault(password: &[u8]) -> io::Result<()> {
 
 fn invalid(message: &'static str) -> Reply {
     plain(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{database, html, DatabaseFile};
+
+    fn submit(file: &DatabaseFile, fields: &[(&str, &str)]) -> StatusCode {
+        let body = form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+        serve(&file.open(), &file.0, false, Some(Bytes::from(body))).unwrap().status()
+    }
+
+    // The worker computes the same key: tests/integration/test_ansible_redeploy.py holds this value too.
+    #[test]
+    fn the_key_of_approved_variables_is_shared_with_the_worker() {
+        assert_eq!(
+            approved_sources::variables_key("web", r#"{"site":"demo"}"#),
+            "ansible_approved_variables:e9964891f65e9579e94e633d93692b528582fb4f24b22443997361aedf3004a8"
+        );
+    }
+
+    #[test]
+    fn the_variables_of_models_and_devices_are_read_before_being_approved() {
+        let file = DatabaseFile::new(
+            r#"INSERT INTO settings(key,value) VALUES('ansible_approved_sources','on');
+               INSERT INTO presets(name,distro,admin_user_login,ansible_role,ansible_extra_vars) VALUES
+                 ('Modèle Web','debian','technique','web','{"site":"<demo>"}'),
+                 ('Modèle fichier','debian','technique','web','@vars.yml'),
+                 ('Sans variables','debian','technique','web',NULL);
+               INSERT INTO machines(mac,hostname,status,install_config_json) VALUES
+                 ('02:00:00:00:00:01','srv-demo','installed','{"ansible_role":"db","ansible_extra_vars":"{\"tier\":1}"}'),
+                 ('02:00:00:00:00:02','srv-vide','installed','{"ansible_role":"db","ansible_extra_vars":null}'),
+                 ('02:00:00:00:00:03','srv-casse','installed','not json');"#,
+        );
+        let db = file.open();
+
+        let entries = approved_sources::variables_in_use(&db).unwrap();
+        let listed: Vec<_> = entries.iter().map(|entry| (entry.role.as_str(), entry.text.as_str())).collect();
+        assert_eq!(listed, [("db", r#"{"tier":1}"#), ("web", "@vars.yml"), ("web", r#"{"site":"<demo>"}"#)]);
+
+        let mut page = String::new();
+        render_approved_sources(&db, &mut page).unwrap();
+        assert!(page.contains("Modèle Web") && page.contains("srv-demo"), "{page}");
+        assert!(page.contains("&lt;demo&gt;") && !page.contains("<demo>"), "{page}");
+        assert!(page.contains("ne peuvent pas être approuvées"), "{page}");
+        assert_eq!(page.matches(r#"value="approve-variables""#).count(), 2, "no button for @file: {page}");
+
+        let digest = entries[2].digest();
+        assert_eq!(submit(&file, &[("section", "approve-variables"), ("digest", &"0".repeat(64))]), StatusCode::CONFLICT);
+        assert_eq!(submit(&file, &[("section", "approve-variables"), ("digest", &entries[1].digest())]), StatusCode::CONFLICT);
+        assert_eq!(submit(&file, &[("section", "approve-variables"), ("digest", &digest)]), StatusCode::SEE_OTHER);
+        let key = approved_sources::variables_key("web", r#"{"site":"<demo>"}"#);
+        assert_eq!(setting(&db, &key).unwrap(), r#"{"site":"<demo>"}"#);
+
+        let after = html(render(&db, None, None).unwrap());
+        assert_eq!(after.matches(r#"value="approve-variables""#).count(), 1, "{after}");
+    }
+
+    #[test]
+    fn what_is_shown_cannot_hide_what_would_run() {
+        let db = database();
+        db.execute_batch(
+            "INSERT INTO settings(key,value) VALUES('ansible_approved_sources','on');
+             INSERT INTO presets(name,distro,admin_user_login,ansible_role,ansible_extra_vars) VALUES
+               ('Invisible','debian','technique','web',json_object('line','a' || char(8238) || 'b' || char(133))),
+               ('Types Ansible','debian','technique','web','{\"x\":[{\"__ansible_vault\":\"data\"}]}');",
+        ).unwrap();
+
+        let mut page = String::new();
+        render_approved_sources(&db, &mut page).unwrap();
+        assert!(page.contains(r"a\u{202e}b\u{85}"), "{page}");
+        assert!(!page.contains('\u{202e}') && !page.contains('\u{85}'), "{page}");
+        assert_eq!(page.matches(r#"value="approve-variables""#).count(), 1, "no button for a reserved key: {page}");
+    }
+
+    #[test]
+    fn variables_need_an_approval_only_while_sources_do() {
+        let db = database();
+        let plan = serde_json::json!({"ansible_role": "web", "ansible_extra_vars": r#" {"site":"demo"} "#});
+        assert!(approved_sources::variables_approved(&db, &plan).unwrap());
+        store(&db, "ansible_approved_sources", "on").unwrap();
+        assert!(!approved_sources::variables_approved(&db, &plan).unwrap());
+        let key = approved_sources::variables_key("web", r#"{"site":"demo"}"#);
+        store(&db, &key, r#"{"site":"demo"}"#).unwrap();
+        assert!(approved_sources::variables_approved(&db, &plan).unwrap());
+        for other in [
+            serde_json::json!({"ansible_role": "db", "ansible_extra_vars": r#"{"site":"demo"}"#}),
+            serde_json::json!({"ansible_role": "web", "ansible_extra_vars": r#"{"site":"prod"}"#}),
+            serde_json::json!({"ansible_role": "web", "ansible_extra_vars": {"site": "demo"}}),
+        ] {
+            assert!(!approved_sources::variables_approved(&db, &other).unwrap(), "{other}");
+        }
+    }
 }

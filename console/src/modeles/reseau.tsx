@@ -1,10 +1,10 @@
 /** Les cartes réseau d’un modèle Debian, réglées une par une. Repris de la maquette. */
-import { Banner, Button, Checkbox, Collapsible, Input, LayerDialog, Select, cn } from "@cloudflare/kumo";
+import { Button, Checkbox, Collapsible, Input, LayerDialog, Select, cn } from "@cloudflare/kumo";
 import { CaretRightIcon, PlusIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { Carte } from "../composants.tsx";
 import { ChoixReference, Problemes, type Reference } from "./disques.tsx";
-import { ADRESSE_FIXE_EN_ATTENTE, REPARTITIONS, adresseFixeEnAttente, carteReseau, refusAdresse, refusCartes, type CarteReseau } from "./recette.ts";
+import { REPARTITIONS, carteReseau, refusAdresse, refusCartes, type CarteReseau } from "./recette.ts";
 
 type Adresse = Pick<CarteReseau, "ip" | "prefixe" | "passerelle" | "dns">;
 const MODES = { dhcp: "Automatique (DHCP)", static: "Adresse fixe", disabled: "Désactivée" };
@@ -22,11 +22,9 @@ function ChampsAdresse({ v, changer, montrer }: { v: Adresse; changer: (c: Parti
   );
 }
 
-export function EditeurReseau({ cartes, principale, modeSansPlan, changer, reference, choisirReference }: {
+export function EditeurReseau({ cartes, principale, changer, reference, choisirReference }: {
   cartes: CarteReseau[];
   principale: number;
-  /** Le mode du champ « à plat », seul appliqué quand aucune carte n’est réglée. */
-  modeSansPlan: string;
   changer: (cartes: CarteReseau[], principale: number) => void;
   reference: Reference | null;
   choisirReference: (id: string) => void;
@@ -47,7 +45,6 @@ export function EditeurReseau({ cartes, principale, modeSansPlan, changer, refer
   return (
     <div className="flex flex-col gap-5">
       {reference && <ChoixReference reference={reference} changer={choisirReference} quoi="ses cartes réseau" />}
-      {adresseFixeEnAttente(cartes, principale, modeSansPlan) && <Banner variant="alert" title="L’adresse fixe de la carte de démarrage n’est pas encore appliquée" description="Elle est enregistrée dans le modèle, mais le système installé demandera une adresse automatique (DHCP) au premier démarrage." />}
       <Problemes titre="À corriger avant d’enregistrer" liste={refus} />
       <Carte titre="Cartes réseau, réglées une par une" corps="p-0">
         <ul className="m-0 list-none p-0">
@@ -56,7 +53,7 @@ export function EditeurReseau({ cartes, principale, modeSansPlan, changer, refer
               <button type="button" onClick={() => setOuverte(i)} className="flex min-h-14 w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none focus-visible:ring-inset">
                 <span className="min-w-0 flex-1">
                   <span className="block text-base font-medium">{i === principale ? "Carte de démarrage" : `Carte ${i + 1}`}{c.mac && <span className="donnee ml-2 font-normal text-kumo-subtle">{c.mac}</span>}</span>
-                  <span className="block text-sm text-pretty text-kumo-subtle">{resumeCarte(c)}{i === principale && adresseFixeEnAttente(cartes, principale, modeSansPlan) && `, ${ADRESSE_FIXE_EN_ATTENTE}`}</span>
+                  <span className="block text-sm text-pretty text-kumo-subtle">{resumeCarte(c)}</span>
                 </span>
                 <CaretRightIcon size={12} className="shrink-0 text-kumo-subtle" />
               </button>

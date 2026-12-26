@@ -1,5 +1,5 @@
 #!/bin/sh
-# usage : pxe-disk-guard.sh <remap|strict> <url-ping> <bootdev> <smartctl-url> <chemin:base64(serial)|->...
+# usage : pxe-disk-guard.sh <remap|strict> <url-ping> <bootdev> <smartctl-url> <chemin:[wwid=|single=]base64|->...
 SYS="${PXE_GUARD_SYSFS:-/sys/block}"
 SYSROOT="${PXE_GUARD_SYSROOT:-/sys}"
 EXPECTED_BOOT_MODE='__BOOTMODE__'
@@ -66,20 +66,29 @@ final_list=""; new_boot="$BOOTDEV"; bad=""; changes=""; target_count=0; diagnost
 for spec in "$@"; do
     path="${spec%%:*}"; encoded="${spec#*:}"; target_count=$((target_count + 1))
     case "$path" in /dev/[A-Za-z0-9]*) ;; *) bad="$bad $path"; diagnostic="chemin-cible-invalide"; continue ;; esac
-    if [ "$encoded" = "-" ] || [ -z "$encoded" ]; then bad="$bad $path"; diagnostic="numero-serie-absent-du-snapshot"; continue; fi
+    if [ "$encoded" = "-" ] || [ -z "$encoded" ]; then bad="$bad $path"; diagnostic="identite-absente-de-l-inventaire"; continue; fi
     kind=serial
-    case "$encoded" in wwid=*) kind=wwid; encoded="${encoded#wwid=}" ;; esac
+    case "$encoded" in
+        wwid=*) kind=wwid; encoded="${encoded#wwid=}" ;;
+        # Seul disque de l'inventaire, sans numéro de série ni WWID : sa taille en octets.
+        single=*) kind=single; encoded="${encoded#single=}" ;;
+    esac
     decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D 2>/dev/null)
     want=$(norm "$decoded")
     if [ "$kind" = wwid ]; then
         if ! valid_wwid "$want"; then bad="$bad $path"; diagnostic="wwid-cible-invalide"; continue; fi
+    elif [ "$kind" = single ]; then
+        case "$want" in ''|0|*[!0-9]*) bad="$bad $path"; diagnostic="taille-cible-invalide"; continue ;; esac
     elif ! valid_serial "$want"; then bad="$bad $path"; diagnostic="numero-serie-cible-invalide"; continue; fi
-    found=""; count=0
+    found=""; count=0; present=0
     for d in "$SYS"/*; do
         b="${d##*/}"
         case "$b" in loop*|ram*|dm-*|md*|sr*|fd*|zram*|nbd*|mmcblk*boot*|mmcblk*gp*|mmcblk*rpmb) continue ;; esac
         [ -e "$d/size" ] || continue
-        if [ "$kind" = wwid ]; then
+        present=$((present + 1))
+        if [ "$kind" = single ]; then
+            got="$want"
+        elif [ "$kind" = wwid ]; then
             got=$(wwid_for "$d")
             valid_wwid "$got" || continue
         else
@@ -89,7 +98,21 @@ for spec in "$@"; do
         [ "$got" = "$want" ] || continue
         found="$b"; count=$((count + 1))
     done
-    if [ "$count" -ne 1 ]; then
+    refusal=""
+    if [ "$kind" = single ]; then
+        if [ "$present" -ne 1 ]; then
+            refusal="disque-sans-identifiant-et-$present-disques-presents"
+        elif valid_serial "$(serial_for "$SYS/$found")" || valid_wwid "$(wwid_for "$SYS/$found")"; then
+            refusal="identifiant-absent-de-l-inventaire"
+        else
+            sectors=$(cat "$SYS/$found/size" 2>/dev/null)
+            case "$sectors" in ''|*[!0-9]*) sectors=0 ;; esac
+            [ "$((sectors * 512))" = "$want" ] || refusal="taille-differente-de-l-inventaire"
+        fi
+    fi
+    if [ -n "$refusal" ]; then
+        bad="$bad $path"; diagnostic="$refusal"
+    elif [ "$count" -ne 1 ]; then
         bad="$bad $path"
         if [ "$count" -eq 0 ]; then diagnostic="numero-absent-illisible-ou-different"; else diagnostic="numero-serie-ambigu"; fi
     elif [ "$MODE" = strict ] && [ "/dev/$found" != "$path" ]; then

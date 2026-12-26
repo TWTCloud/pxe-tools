@@ -4,36 +4,64 @@ use super::{fallback, list};
 use crate::pxe::{array_values, is_php_array, normalize_mac};
 use crate::{decimal, php_string, php_truthy};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashSet, net::Ipv4Addr};
 
 const BOND_SCRIPT: &str = include_str!("../../assets/pxe/target-bond.sh").trim_ascii_end();
+const PRIMARY_SCRIPT: &str = include_str!("../../assets/pxe/target-primary.sh").trim_ascii_end();
 
 pub(super) struct Network {
     pub(super) installer: String,
-    pub(super) secondary: Vec<String>,
+    // Commandes jouées sur le système installé.
+    pub(super) target: Vec<String>,
     pub(super) packages: Vec<&'static str>,
 }
 
 impl Network {
-    pub(super) fn new(config: &Value) -> Option<Self> {
+    // `boot` est la carte démarrée en PXE : l’installateur passe par elle, quelle que soit la principale.
+    pub(super) fn new(config: &Value, boot: Option<&str>) -> Option<Self> {
+        let boot = boot.and_then(normalize_mac);
         let plan = &config["network"];
         let interfaces: Vec<_> = array_values(&plan["interfaces"]).collect();
         if interfaces.is_empty() {
+            // Le preseed arrive après netcfg : sans écriture sur le système installé, l’IPv4 fixe
+            // demandée reste un bail DHCP.
+            if let Some(boot) = boot.as_deref().filter(|_| fixed_without_plan(config)) {
+                return Self::new(&boot_card_plan(config, boot), Some(boot));
+            }
             return Some(Self {
-                installer: legacy(config)?,
-                secondary: Vec::new(),
+                installer: legacy(config, boot.as_deref())?,
+                target: Vec::new(),
                 packages: Vec::new(),
             });
         }
 
         let primary_index = usize::try_from(decimal(&php_string(&plan["primary"]))).ok()?;
         let primary = *interfaces.get(primary_index)?;
-        if !matches!(mode(primary)?, "dhcp" | "static") || php_truthy(&primary["vlan"]) {
+        let primary_mac = hardware(primary);
+        let primary_group = group(primary);
+        let boot_group = interfaces
+            .iter()
+            .copied()
+            .find(|iface| boot.is_some() && hardware(iface) == boot)
+            .and_then(group);
+        // La principale n’est ni la carte de démarrage ni un agrégat qui la contient.
+        let separate = boot.is_some()
+            && primary_mac.is_some()
+            && primary_mac != boot
+            && !(primary_group.is_some() && primary_group == boot_group);
+        if !matches!(mode(primary)?, "dhcp" | "static")
+            || (php_truthy(&primary["vlan"]) && !separate)
+        {
             return None;
         }
+        // L’installateur n’écrit que la carte de démarrage, en DHCP : un preseed chargé par le
+        // réseau arrive après sa configuration. Le reste s’écrit sur le système installé.
+        let rewrite = boot.is_some()
+            && boot_group.is_none()
+            && (separate || (primary_group.is_none() && mode(primary)? == "static"));
         let mut seen = HashSet::new();
-        let mut secondary = Vec::new();
+        let mut target = Vec::new();
         let mut packages = Vec::new();
         let mut selector = String::from("auto");
         let mut bonds = Vec::new();
@@ -60,11 +88,13 @@ impl Network {
                     return None;
                 }
                 Bond::add_member(&mut bonds, iface, index, mac?)?;
-            } else if index != primary_index && mode != "disabled" {
+            } else if mode != "disabled" && (index != primary_index || rewrite) {
                 if vlan.is_some() && packages.is_empty() {
                     packages.push("vlan");
                 }
-                secondary.push(render_secondary(iface, &mac?, index, vlan)?);
+                let routed = index == primary_index;
+                let mac = mac.or_else(|| boot.clone().filter(|_| routed))?;
+                target.push(render_card(iface, &mac, index, vlan, routed)?);
             }
         }
 
@@ -83,25 +113,74 @@ impl Network {
             }
             bond.members
                 .sort_by_key(|(index, _)| (*index != primary_index, *index != master_index));
-            secondary.push(bond.render(master, bond_mode)?);
+            let routed = primary_group == Some(bond.name);
+            target.push(bond.render(master, bond_mode, routed)?);
         }
         if !bonds.is_empty() {
             packages.push("ifenslave");
         }
 
         let settings = &installer_address["static"];
-        let static_settings = (mode(installer_address)? == "static").then_some([
+        let fixed = mode(installer_address)? == "static";
+        if let Some(boot) = boot.as_deref().filter(|_| rewrite || fixed) {
+            let dns = if fixed {
+                list(&settings["dns"], &[])
+                    .into_iter()
+                    .map(|ip| ip.parse::<Ipv4Addr>().ok().map(|ip| ip.to_string()))
+                    .collect::<Option<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            let script = PRIMARY_SCRIPT
+                .replace("__PRIMARY__", primary_mac.as_deref().unwrap_or(boot))
+                .replace("__BOOT__", if rewrite { boot } else { "" })
+                .replace("__DNS__", &dns.join(" "));
+            target.insert(
+                0,
+                format!(
+                    "in-target /bin/bash -c 'echo {} | base64 -d | /bin/bash' || exit 1",
+                    STANDARD.encode(script)
+                ),
+            );
+        }
+        let static_settings = (fixed && !separate).then_some([
             &settings["ip"],
             &settings["cidr"],
             &settings["gateway"],
             &settings["dns"],
         ]);
+        let dhcp_comment = if separate {
+            "# Carte de démarrage : DHCP ; la carte principale se règle sur le système installé"
+        } else {
+            "# Interface primaire : DHCP"
+        };
         Some(Self {
-            installer: render_installer(&selector, "# Interface primaire : DHCP", static_settings)?,
-            secondary,
+            installer: render_installer(
+                boot.as_deref().unwrap_or(&selector),
+                dhcp_comment,
+                static_settings,
+            )?,
+            target,
             packages,
         })
     }
+}
+
+fn hardware(interface: &Value) -> Option<String> {
+    interface["match"]["mac"].as_str().and_then(normalize_mac)
+}
+
+// L’agrégat dont la carte fait partie.
+fn group(interface: &Value) -> Option<&str> {
+    php_truthy(&interface["bond"])
+        .then(|| interface["bond"]["name"].as_str())
+        .flatten()
+}
+
+// Seule la carte principale porte la route par défaut : un autre bail DHCP n’en pose pas et
+// ne réécrit pas les serveurs DNS.
+fn unrouted_dhcp(name: &str) -> String {
+    format!("\ninterface {name}\nnogateway\nnohook resolv.conf\n")
 }
 
 struct Bond<'a> {
@@ -163,10 +242,10 @@ impl<'a> Bond<'a> {
         Some(())
     }
 
-    fn render(&self, master: &Value, bond_mode: &str) -> Option<String> {
+    fn render(&self, master: &Value, bond_mode: &str, routed: bool) -> Option<String> {
         let name = self.name;
         let mut stanza = format!("# Genere par PXE Tools : bond {name}\nauto {name}\n");
-        stanza.push_str(&interface_stanza(name, master)?);
+        stanza.push_str(&interface_stanza(name, master, routed)?);
         stanza.push_str(&format!("    bond-mode {bond_mode}\n    bond-miimon 100"));
         let active_backup = bond_mode == "active-backup";
         if active_backup {
@@ -178,27 +257,20 @@ impl<'a> Bond<'a> {
             .map(|(_, mac)| mac.as_str())
             .collect::<Vec<_>>()
             .join(" ");
-        let script = BOND_SCRIPT
+        let mut script = BOND_SCRIPT
             .replace("__MACS__", &macs)
             .replace("__STANZA__", &stanza)
             .replace("__BOND__", name)
             .replace("__ACTIVE_BACKUP__", if active_backup { "1" } else { "0" });
+        if !routed && mode(master)? == "dhcp" {
+            let block = STANDARD.encode(unrouted_dhcp(name));
+            script.push_str(&format!("\necho {block} | base64 -d >> /etc/dhcpcd.conf"));
+        }
         Some(format!(
             "in-target /bin/bash -c 'echo {} | base64 -d | /bin/bash'",
             STANDARD.encode(script)
         ))
     }
-}
-
-// L’adresse fixe de la carte principale ne part que dans les directives netcfg, et un preseed chargé
-// par le réseau arrive après la configuration réseau de l’installateur : le système garde un bail
-// DHCP. À retirer, avec les mentions de la console, dès que `late_command` écrit cette carte (#420).
-pub(crate) fn fixed_address_unapplied(plan: &Value) -> bool {
-    let primary = usize::try_from(decimal(&php_string(&plan["primary"])))
-        .ok()
-        .and_then(|index| array_values(&plan["interfaces"]).nth(index));
-    // Le script d’un agrégat, lui, écrit déjà l’adresse sur le système installé.
-    primary.is_some_and(|card| card["mode"] == "static" && !php_truthy(&card["bond"]))
 }
 
 fn mode(interface: &Value) -> Option<&str> {
@@ -216,15 +288,54 @@ fn vlan(value: &Value) -> Option<Option<u16>> {
     (1..=4094).contains(&id).then_some(Some(id))
 }
 
-fn legacy(config: &Value) -> Option<String> {
-    let static_settings = (config["network_mode"] == "static" && php_truthy(&config["static_ip"]))
-        .then_some([
-            &config["static_ip"],
-            &config["static_cidr"],
-            &config["static_gateway"],
-            &config["static_dns"],
-        ]);
-    render_installer("auto", "# Réseau : DHCP (default)", static_settings)
+fn fixed_without_plan(config: &Value) -> bool {
+    config["network_mode"] == "static" && php_truthy(&config["static_ip"])
+}
+
+// Les champs à plat d’une IPv4 fixe, exprimés comme le plan de la seule carte de démarrage.
+fn boot_card_plan(config: &Value, boot: &str) -> Value {
+    let dns: Vec<_> = dns_servers(&config["static_dns"])
+        .into_iter()
+        .filter(|server| server.parse::<Ipv4Addr>().is_ok())
+        .collect();
+    json!({"network":{"primary":0, "interfaces":[{
+        "match_by":"mac", "match":{"mac":boot}, "mode":"static",
+        "static":{"ip":config["static_ip"], "cidr":config["static_cidr"],
+            "gateway":config["static_gateway"], "dns":dns}
+    }]}})
+}
+
+fn legacy(config: &Value, boot: Option<&str>) -> Option<String> {
+    let static_settings = fixed_without_plan(config).then_some([
+        &config["static_ip"],
+        &config["static_cidr"],
+        &config["static_gateway"],
+        &config["static_dns"],
+    ]);
+    render_installer(
+        boot.unwrap_or("auto"),
+        "# Réseau : DHCP (default)",
+        static_settings,
+    )
+}
+
+// Une liste, son écriture JSON, ou des adresses séparées par des virgules ou des espaces.
+fn dns_servers(dns: &Value) -> Vec<String> {
+    if is_php_array(dns) {
+        return list(dns, &[]);
+    }
+    let raw = php_string(dns);
+    if let Some(value) = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .filter(is_php_array)
+    {
+        list(&value, &[])
+    } else {
+        raw.split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 fn render_installer(
@@ -239,22 +350,7 @@ fn render_installer(
         return Some(block);
     };
     let (address, netmask, gateway) = static_address(address, cidr, gateway)?;
-    let dns = if is_php_array(dns) {
-        list(dns, &[])
-    } else {
-        let raw = php_string(dns);
-        if let Some(value) = serde_json::from_str::<Value>(&raw)
-            .ok()
-            .filter(is_php_array)
-        {
-            list(&value, &[])
-        } else {
-            raw.split(|c: char| c == ',' || c.is_ascii_whitespace())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        }
-    };
+    let dns = dns_servers(dns);
     block.push_str(&format!("\nd-i netcfg/disable_autoconfig boolean true\nd-i netcfg/get_ipaddress string {address}\nd-i netcfg/get_netmask string {netmask}\nd-i netcfg/get_gateway string {}\nd-i netcfg/get_nameservers string {}\nd-i netcfg/confirm_static boolean true",
         gateway.map(|ip| ip.to_string()).unwrap_or_default(), dns.join(" ")));
     Some(block)
@@ -282,22 +378,35 @@ fn static_address(
     Some((address, netmask, gateway))
 }
 
-fn render_secondary(iface: &Value, mac: &str, index: usize, vlan: Option<u16>) -> Option<String> {
+// `routed` : la carte principale, seule à recevoir une route par défaut.
+fn render_card(
+    iface: &Value,
+    mac: &str,
+    index: usize,
+    vlan: Option<u16>,
+    routed: bool,
+) -> Option<String> {
     const DEVICE: &str = "__IFNAME__";
     let name = vlan.map_or_else(|| DEVICE.to_owned(), |id| format!("{DEVICE}.{id}"));
     let mut stanza = format!("# Géré par preseed multi-NIC (PXE Tools)\nauto {name}\n");
-    stanza.push_str(&interface_stanza(&name, iface)?);
+    stanza.push_str(&interface_stanza(&name, iface, routed)?);
     if vlan.is_some() {
         stanza.push_str(&format!("    vlan-raw-device {DEVICE}\n"));
     }
     let stanza = STANDARD.encode(stanza);
     let path = format!("/etc/network/interfaces.d/pxe-nic-{index:02}");
+    let dhcpcd = if !routed && mode(iface)? == "dhcp" {
+        let block = STANDARD.encode(unrouted_dhcp(&name));
+        format!(r#"; echo {block} | base64 -d | sed "s/{DEVICE}/$ifname/g" >> /etc/dhcpcd.conf"#)
+    } else {
+        String::new()
+    };
     Some(format!(
-        r##"in-target /bin/bash -c 'ifname=$(ip -br link 2>/dev/null | awk -v m={mac} "BEGIN{{IGNORECASE=1}} tolower(\$3)==tolower(m){{print \$1; exit}}"); if [ -n "$ifname" ]; then echo {stanza} | base64 -d | sed "s/{DEVICE}/$ifname/g" > {path}; else echo "# NIC {mac} non trouvée au runtime" > {path}; fi'"##
+        r##"in-target /bin/bash -c 'ifname=$(ip -br link 2>/dev/null | awk -v m={mac} "BEGIN{{IGNORECASE=1}} tolower(\$3)==tolower(m){{print \$1; exit}}"); if [ -n "$ifname" ]; then echo {stanza} | base64 -d | sed "s/{DEVICE}/$ifname/g" > {path}{dhcpcd}; else echo "# NIC {mac} non trouvée au runtime" > {path}; fi'"##
     ))
 }
 
-fn interface_stanza(name: &str, iface: &Value) -> Option<String> {
+fn interface_stanza(name: &str, iface: &Value, routed: bool) -> Option<String> {
     let mut stanza = String::new();
     if mode(iface)? == "static" {
         let st = &iface["static"];
@@ -305,7 +414,7 @@ fn interface_stanza(name: &str, iface: &Value) -> Option<String> {
         stanza.push_str(&format!(
             "iface {name} inet static\n    address {address}\n    netmask {netmask}\n"
         ));
-        if let Some(gateway) = gateway {
+        if let Some(gateway) = gateway.filter(|_| routed) {
             stanza.push_str(&format!("    gateway {gateway}\n"));
         }
         let dns = list(&st["dns"], &[]);
@@ -323,6 +432,9 @@ fn interface_stanza(name: &str, iface: &Value) -> Option<String> {
         }
     } else {
         stanza.push_str(&format!("iface {name} inet dhcp\n"));
+        if !routed {
+            stanza.push_str("    metric 2000\n");
+        }
     }
     Some(stanza)
 }
@@ -331,42 +443,185 @@ fn interface_stanza(name: &str, iface: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::{fs, process::Command};
+
+    const BOOT: &str = "02:00:00:00:00:07";
+    const MAIN: &str = "02:00:00:00:00:08";
 
     fn card(mac: &str, mode: &str) -> Value {
         json!({"match_by":"mac", "match":{"mac":mac}, "mode":mode,
             "static":{"ip":"198.51.100.30","cidr":24,"gateway":"198.51.100.1","dns":["198.51.100.53"]}})
     }
 
-    fn plan(cards: Vec<Value>) -> (Network, bool) {
-        let config = json!({"network":{"interfaces":cards,"primary":0}});
-        let unapplied = fixed_address_unapplied(&config["network"]);
-        (Network::new(&config).unwrap(), unapplied)
+    fn network(cards: &[Value], primary: usize) -> Option<Network> {
+        Network::new(
+            &json!({"network":{"interfaces":cards,"primary":primary}}),
+            Some(BOOT),
+        )
     }
 
-    // Le constat et le rendu vont ensemble : une carte principale fixe que rien n’écrit sur le
-    // système installé doit être signalée, et ne plus l’être dès qu’elle y est écrite.
+    // Les scripts et sections qu’une commande transporte en base64.
+    fn payloads(command: &str) -> Vec<String> {
+        command
+            .split("echo ")
+            .skip(1)
+            .filter_map(|rest| rest.split_whitespace().next())
+            .filter_map(|encoded| STANDARD.decode(encoded).ok())
+            .filter_map(|bytes| String::from_utf8(bytes).ok())
+            .collect()
+    }
+
+    // Joue le script de la carte principale sur un faux /etc et une fausse commande `ip`.
+    fn run(script: &str, name: &str, cards: &[&str]) -> (bool, String, Option<String>) {
+        let root = std::env::temp_dir().join(format!("pxe-net-{}-{name}", std::process::id()));
+        fs::create_dir_all(root.join("etc/network")).unwrap();
+        let interfaces = root.join("etc/network/interfaces");
+        fs::write(
+            &interfaces,
+            "source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n\n\
+             allow-hotplug enp1s0\niface enp1s0 inet dhcp\n",
+        )
+        .unwrap();
+        let listing: String = cards
+            .iter()
+            .enumerate()
+            .map(|(index, mac)| format!("enp{}s0 UP {mac} <BROADCAST>\\n", index + 1))
+            .collect();
+        let script = script.replace("/etc/", &format!("{}/etc/", root.display()));
+        let done = Command::new("/bin/bash")
+            .args(["-c", &format!("ip() {{ printf '{listing}'; }}\n{script}")])
+            .status()
+            .unwrap()
+            .success();
+        let left = fs::read_to_string(&interfaces).unwrap();
+        let resolv = fs::read_to_string(root.join("etc/resolv.conf")).ok();
+        fs::remove_dir_all(&root).unwrap();
+        (done, left, resolv)
+    }
+
     #[test]
-    fn a_fixed_primary_address_is_reported_as_long_as_nothing_writes_it() {
-        const BOOT: &str = "02:00:00:00:00:07";
-        const OTHER: &str = "02:00:00:00:00:08";
+    fn another_primary_card_is_written_on_the_system_and_the_installer_keeps_the_boot_card() {
+        let plan = network(&[card(BOOT, "dhcp"), card(MAIN, "static")], 1).unwrap();
 
-        let (network, unapplied) = plan(vec![card(BOOT, "static"), card(OTHER, "disabled")]);
-        assert!(network
+        assert!(plan.installer.starts_with(&format!(
+            "d-i netcfg/choose_interface select {BOOT}\n"
+        )));
+        assert!(!plan.installer.contains("netcfg/get_ipaddress"));
+        assert_eq!(plan.target.len(), 3);
+        assert!(plan.target[0].ends_with("|| exit 1"));
+        let boot = payloads(&plan.target[1]);
+        assert!(boot[0].ends_with("iface __IFNAME__ inet dhcp\n    metric 2000\n"), "{boot:?}");
+        assert_eq!(boot[1], "\ninterface __IFNAME__\nnogateway\nnohook resolv.conf\n");
+        let main = payloads(&plan.target[2]);
+        assert_eq!(main.len(), 1);
+        assert!(main[0].contains("address 198.51.100.30\n"));
+        assert!(main[0].contains("gateway 198.51.100.1\n"));
+
+        let script = &payloads(&plan.target[0])[0];
+        let (done, interfaces, resolv) = run(script, "both", &[BOOT, MAIN]);
+        assert!(done);
+        assert!(!interfaces.contains("enp1s0"), "{interfaces}");
+        assert!(interfaces.contains("iface lo inet loopback"));
+        assert_eq!(resolv.as_deref(), Some("nameserver 198.51.100.53\n"));
+
+        // Sans la carte principale, rien n’est modifié et l’installation s’arrête.
+        let (done, interfaces, resolv) = run(script, "absent", &[BOOT]);
+        assert!(!done);
+        assert!(interfaces.contains("iface enp1s0 inet dhcp"));
+        assert_eq!(resolv, None);
+    }
+
+    #[test]
+    fn only_the_primary_card_gets_a_gateway() {
+        let plan = network(&[card(BOOT, "static"), card(MAIN, "static")], 1).unwrap();
+
+        let boot = payloads(&plan.target[1]);
+        assert!(boot[0].contains("inet static"));
+        assert!(!boot[0].contains("gateway"), "{boot:?}");
+        assert!(payloads(&plan.target[2])[0].contains("gateway"));
+    }
+
+    #[test]
+    fn a_vlan_is_refused_only_on_a_boot_card_that_is_the_primary_one() {
+        let tagged = |mac| {
+            let mut card = card(mac, "dhcp");
+            card["vlan"] = json!({"id":20});
+            card
+        };
+
+        assert!(network(&[tagged(BOOT)], 0).is_none());
+        let plan = network(&[card(BOOT, "dhcp"), tagged(MAIN)], 1).unwrap();
+        assert_eq!(plan.packages, ["vlan"]);
+        assert!(payloads(&plan.target[2])[0].contains("vlan-raw-device __IFNAME__"));
+        let plan = network(&[tagged(BOOT), card(MAIN, "dhcp")], 1).unwrap();
+        assert!(payloads(&plan.target[1])[0].contains("iface __IFNAME__.20 inet dhcp"));
+    }
+
+    #[test]
+    fn a_boot_card_left_aside_loses_the_section_of_the_installer() {
+        let plan = network(&[card(MAIN, "dhcp")], 0).unwrap();
+
+        assert_eq!(plan.target.len(), 2);
+        let (done, interfaces, resolv) = run(&payloads(&plan.target[0])[0], "aside", &[BOOT, MAIN]);
+        assert!(done);
+        assert!(!interfaces.contains("enp1s0"), "{interfaces}");
+        assert_eq!(resolv, None);
+    }
+
+    #[test]
+    fn a_boot_card_that_stays_primary_is_rewritten_only_for_a_fixed_address() {
+        let plan = network(&[card(BOOT, "dhcp")], 0).unwrap();
+        assert!(plan.target.is_empty());
+        assert!(plan
             .installer
-            .contains("netcfg/get_ipaddress string 198.51.100.30"));
-        assert!(network.secondary.is_empty());
-        assert!(unapplied);
+            .starts_with(&format!("d-i netcfg/choose_interface select {BOOT}\n")));
 
-        let (_, unapplied) = plan(vec![card(BOOT, "dhcp"), card(OTHER, "static")]);
-        assert!(!unapplied);
+        let plan = network(&[card(BOOT, "static")], 0).unwrap();
+        assert!(plan.installer.contains("netcfg/get_ipaddress string 198.51.100.30"));
+        assert_eq!(plan.target.len(), 2);
+        assert!(payloads(&plan.target[1])[0].contains("gateway 198.51.100.1"));
+    }
 
+    #[test]
+    fn an_aggregate_without_the_boot_card_can_be_the_primary_one() {
         let member = |mac, role: &str| {
-            let mut card = card(mac, "static");
+            let mut card = card(mac, "dhcp");
             card["bond"] = json!({"name":"bond0","role":role,"mode":"active-backup"});
             card
         };
-        let (network, unapplied) = plan(vec![member(BOOT, "master"), member(OTHER, "slave")]);
-        assert_eq!(network.secondary.len(), 1);
-        assert!(!unapplied);
+        let cards = [
+            card(BOOT, "dhcp"),
+            member(MAIN, "master"),
+            member("02:00:00:00:00:09", "slave"),
+        ];
+
+        let plan = network(&cards, 1).unwrap();
+
+        let script = &payloads(&plan.target[0])[0];
+        assert!(script.contains(&format!("m2n \"{BOOT}\"")), "{script}");
+        assert_eq!(plan.packages, ["ifenslave"]);
+    }
+
+    #[test]
+    fn a_fixed_address_without_a_card_plan_is_written_on_the_installed_system() {
+        let config = json!({"network_mode":"static", "static_ip":"198.51.100.40", "static_cidr":24,
+            "static_gateway":"198.51.100.1", "static_dns":["198.51.100.53", "2001:db8::53"]});
+
+        let plan = Network::new(&config, Some(BOOT)).unwrap();
+
+        assert!(plan.installer.contains("netcfg/get_ipaddress string 198.51.100.40\n"));
+        assert_eq!(plan.target.len(), 2);
+        let stanza = &payloads(&plan.target[1])[0];
+        assert!(
+            stanza.contains("iface __IFNAME__ inet static\n    address 198.51.100.40\n    netmask 255.255.255.0\n    gateway 198.51.100.1\n"),
+            "{stanza}"
+        );
+        let (done, interfaces, resolv) = run(&payloads(&plan.target[0])[0], "fixed", &[BOOT]);
+        assert!(done);
+        assert!(!interfaces.contains("enp1s0"), "{interfaces}");
+        assert_eq!(resolv.as_deref(), Some("nameserver 198.51.100.53\n"));
+
+        let dhcp = Network::new(&json!({"network_mode":"dhcp"}), Some(BOOT)).unwrap();
+        assert!(dhcp.target.is_empty());
     }
 }

@@ -4,7 +4,6 @@
  */
 import { ErreurApi } from "../api/client.ts";
 import type { DemandeInstallation, DisqueAppareil, Famille, ImageDebian, ImageLinux, InstallationDebian, ModeAnsible, ModeleDebian, ModeleWindows, OptionsInstallation } from "../api/types.ts";
-import { ADRESSE_FIXE_EN_ATTENTE } from "../modeles/recette.ts";
 import { famille } from "../systemes.ts";
 
 export type Etape = "systeme" | "disque" | "reglages" | "verification";
@@ -206,14 +205,6 @@ function reseau({ reseau: mode, ip, prefixe, passerelle, dns }: Reglages) {
   if (mode === "reservation") return { network_mode: mode, ...(ip ? { reserved_ip: ip } : {}) };
   if (mode === "static") return { network_mode: mode, static_ip: ip, static_cidr: prefixe, static_gateway: passerelle, static_dns: dns };
   return { network_mode: mode };
-}
-
-/** Ce que la vérification annonce : ce qui sera appliqué, pas seulement ce qui est demandé. */
-export function libelleReseau({ systeme, reglages: r }: Choix): string {
-  if (systeme.type !== "debian") return "Automatique (DHCP)";
-  if (r.reseau === "static") return `Adresse fixe ${r.ip}/${r.prefixe}, ${ADRESSE_FIXE_EN_ATTENTE}`;
-  if (r.reseau === "reservation") return r.ip ? `${r.ip}, réservée par PXE Tools` : "Réservée par PXE Tools";
-  return r.reseau === "dhcp" ? "Automatique (DHCP)" : `Selon le modèle (adresse fixe ${ADRESSE_FIXE_EN_ATTENTE})`;
 }
 
 export function demandeDe(choix: Choix, disque: string, { enTest, redemarrer }: { enTest: boolean; redemarrer: boolean }): DemandeInstallation {
