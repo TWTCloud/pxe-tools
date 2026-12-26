@@ -143,6 +143,7 @@ export const relancerDemo = (id: string) => void relancees.add(id);
 export function accueilDemo(vide: boolean, arrete: boolean): Accueil {
   return {
     network: {
+      preparation: null,
       active: true, ready: true, tone: "success", state: "Actif", summary: "Actif", role: "PXE avec DHCP externe", role_details: "Votre routeur garde ses réglages.",
       networks: [{ interface: "eth0", address: "192.0.2.10", subnet: "192.0.2.0/24", tone: "success", status: "En écoute" }],
     },

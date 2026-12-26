@@ -3,9 +3,9 @@
 use super::super::tests::{account, assert_same_keys, get, Bench, ROOT};
 use crate::web::{
     access::Permission,
-    testing::{debian_media, INSTALLABLE},
+    testing::{debian_media, DatabaseFile, INSTALLABLE},
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[tokio::test]
 async fn accueil_selon_les_droits() {
@@ -29,4 +29,29 @@ async fn accueil_selon_les_droits() {
     for part in ["network", "worker", "setup", "images"] {
         assert_eq!(limited[part], Value::Null, "{part}");
     }
+}
+
+#[test]
+fn la_preparation_apres_l_assistant() {
+    let database = DatabaseFile::new("");
+    let db = database.open();
+    let state = || super::preparation(&db).unwrap();
+    assert_eq!(state(), Value::Null);
+
+    db.execute_batch(&format!(
+        "INSERT INTO settings(key,value) VALUES('{}','{{}}');
+         INSERT INTO init_jobs(id,job_type,status) VALUES(8,'{}','pending');
+         INSERT INTO init_jobs(id,job_type,status,progress_percent) VALUES(7,'{}','running',42);",
+        crate::web::DEFERRED_NETWORK,
+        crate::web::ACTIVATE_PXE,
+        crate::alpine::JOB,
+    ))
+    .unwrap();
+    assert_eq!(state(), json!({"step": "alpine", "failed": false, "progress": 42, "job": 7}));
+    db.execute("UPDATE init_jobs SET status='failed' WHERE id=7", []).unwrap();
+    assert_eq!(state()["failed"], true);
+    db.execute("UPDATE init_jobs SET status='success' WHERE id=7", []).unwrap();
+    assert_eq!(state(), json!({"step": "activation", "failed": false, "progress": null, "job": 8}));
+    db.execute("UPDATE init_jobs SET status='failed' WHERE id=8", []).unwrap();
+    assert_eq!(state()["failed"], true);
 }

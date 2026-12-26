@@ -1,7 +1,7 @@
 /** L’accueil : quel appareil installer, ce qui est à suivre, et le seul prérequis qui empêche le reste. */
 import { source } from "@donnees";
-import { Banner, Collapsible, LinkButton, Loader, cn } from "@cloudflare/kumo";
-import { CaretRightIcon, CheckIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { Banner, Collapsible, LinkButton, Loader, Meter, cn } from "@cloudflare/kumo";
+import { CaretRightIcon, CheckIcon, MagnifyingGlassIcon, WarningIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { TouchesMarques } from "../aide.tsx";
 import { useLecture } from "../api/lecture.ts";
@@ -36,7 +36,10 @@ export function Accueil() {
 }
 
 export function VueAccueil({ accueil, parc, recentes }: { accueil: DonneesAccueil; parc: ListeAppareils | undefined; recentes: Activite[] }) {
-  if (parc && parc.counts.all === 0) return <AccueilVide accueil={accueil} />;
+  if (parc && parc.counts.all === 0) {
+    const arrivee = arriveeDe(accueil.network);
+    return arrivee ? <AccueilArrivee accueil={accueil} arrivee={arrivee} /> : <AccueilVide accueil={accueil} />;
+  }
   return <AccueilRempli accueil={accueil} parc={parc} recentes={recentes} />;
 }
 
@@ -44,7 +47,9 @@ export function VueAccueil({ accueil, parc, recentes }: { accueil: DonneesAccuei
 function Temoin({ accueil }: { accueil: DonneesAccueil }) {
   const { network, worker } = accueil;
   if (!network && !worker) return null;
-  const ton = worker?.kind === "silent" || network?.tone === "failed" ? "bg-kumo-danger" : network?.ready && !worker ? "bg-kumo-success" : "bg-kumo-warning";
+  const { preparation } = network ?? {};
+  const ton = worker?.kind === "silent" || preparation?.failed || network?.tone === "failed" ? "bg-kumo-danger" : preparation ? "bg-kumo-warning" : network?.ready && !worker ? "bg-kumo-success" : network?.active === false && !worker ? "bg-kumo-fill" : "bg-kumo-warning";
+  const reseau = preparation ? (preparation.failed ? "Démarrage par le réseau non activé" : "Démarrage par le réseau en préparation") : network?.ready ? "Démarrage par le réseau actif" : `Démarrage par le réseau : ${network?.summary.toLowerCase()}`;
   return (
     <a
       href={lien(worker ? "/activite/serveur" : "/reglages/demarrage-reseau")}
@@ -52,7 +57,7 @@ function Temoin({ accueil }: { accueil: DonneesAccueil }) {
       className="inline-flex min-h-7 items-center gap-2 rounded-full bg-kumo-base px-3 text-sm text-kumo-default no-underline ring ring-kumo-line hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
     >
       <span className={cn("size-2 shrink-0 rounded-full", ton)} />
-      {worker?.title ?? (network?.ready ? "Démarrage par le réseau actif" : `Démarrage par le réseau : ${network?.summary.toLowerCase()}`)}
+      {worker?.title ?? reseau}
       <CaretRightIcon size={12} className="text-kumo-subtle" />
     </a>
   );
@@ -205,18 +210,82 @@ function AccueilRempli({ accueil, parc, recentes }: { accueil: DonneesAccueil; p
 
 /* -------------------------------------------------------------------------- Vide */
 
-function EtapeAccueil({ faite, numero, titre, children, action }: { faite?: boolean; numero: number; titre: string; children: ReactNode; action?: ReactNode }) {
+type EtatEtape = "faite" | "encours" | "echec" | "plus-tard";
+const PASTILLES: Record<EtatEtape, string> = {
+  faite: "bg-kumo-success-tint text-kumo-success",
+  encours: "",
+  echec: "bg-kumo-danger-tint text-kumo-danger",
+  "plus-tard": "bg-kumo-tint text-kumo-subtle ring ring-kumo-hairline",
+};
+
+function EtapeAccueil({ etat, numero, titre, children, action }: { etat?: EtatEtape | undefined; numero: number; titre: string; children: ReactNode; action?: ReactNode }) {
   return (
-    <li className="flex gap-4 border-t border-kumo-hairline px-5 py-5 first:border-t-0">
-      <span className={cn("chiffres mt-px inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium", faite ? "bg-kumo-success-tint text-kumo-success" : "bg-kumo-contrast text-kumo-inverse")}>
-        {faite ? <CheckIcon size={13} weight="bold" aria-label="Fait" /> : numero}
+    <li aria-current={etat === "encours" ? "step" : undefined} className="flex gap-4 border-t border-kumo-hairline px-5 py-5 first:border-t-0">
+      <span className={cn("chiffres mt-px inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium", etat ? PASTILLES[etat] : "bg-kumo-contrast text-kumo-inverse")}>
+        {etat === "faite" ? <CheckIcon size={13} weight="bold" aria-label="Fait" /> : etat === "encours" ? <Loader size={18} aria-label="En cours" /> : etat === "echec" ? <WarningIcon size={13} weight="bold" aria-label="Échec" /> : numero}
       </span>
       <div className="min-w-0 flex-1">
-        <h2 className={cn("m-0 text-lg leading-6 font-medium", faite ? "text-kumo-subtle" : "text-kumo-default")}>{titre}</h2>
+        <h2 className={cn("m-0 text-lg leading-6 font-medium", etat === "faite" || etat === "plus-tard" ? "text-kumo-subtle" : "text-kumo-default")}>{titre}</h2>
         <div className="mt-0.5 text-base text-pretty text-kumo-subtle">{children}</div>
+        {action && <div className="mt-3 sm:hidden">{action}</div>}
       </div>
       {action && <div className="shrink-0 max-sm:hidden">{action}</div>}
     </li>
+  );
+}
+
+type Arrivee = "coupe" | NonNullable<NonNullable<DonneesAccueil["network"]>["preparation"]>;
+
+/** Juste après l’assistant. Le réseau actif, l’accueil habituel prend le relais. */
+export function arriveeDe(network: DonneesAccueil["network"]): Arrivee | undefined {
+  return network?.preparation ?? (network?.active === false ? "coupe" : undefined);
+}
+
+/** La première ouverture : ce que le serveur finit seul, ce qu’il reste à faire. */
+function AccueilArrivee({ accueil, arrivee }: { accueil: DonneesAccueil; arrivee: Arrivee }) {
+  const { worker, images } = accueil;
+  const coupe = arrivee === "coupe";
+  const echec = !coupe && arrivee.failed;
+  const image = images?.find((i) => i.tone === "success");
+  return (
+    <Page className="max-w-[784px] pt-10 md:pt-16">
+      <div className="flex flex-col items-center text-center">
+        <Temoin accueil={accueil} />
+        <h1 className="mt-5 mb-0 font-heading text-[32px] leading-[1.15] font-semibold tracking-[-0.025em] text-balance text-kumo-default md:text-[40px]">{coupe ? "La console est à vous" : "Bientôt votre premier appareil"}</h1>
+        <p className="mt-3 mb-0 max-w-[600px] text-lg text-balance text-kumo-subtle">
+          {coupe ? "Votre réseau n’a pas changé. Regardez autour de vous, puis suivez ces étapes quand vous voudrez installer un appareil."
+            : echec ? "Une étape s’est arrêtée. Rien n’est perdu, et votre réseau n’a pas changé."
+            : "Pendant que le serveur finit de se préparer, choisissez le système à installer."}
+        </p>
+      </div>
+      {worker && <Banner className="mt-8" variant={worker.kind === "silent" ? "error" : "alert"} title={worker.title} description={worker.text} />}
+      <div className="double-bordure mt-10">
+        <ol className="m-0 list-none overflow-hidden rounded-[10px] bg-kumo-base p-0 ring ring-kumo-line">
+          {coupe ? (
+            <EtapeAccueil numero={1} titre="Activez le démarrage par le réseau" action={<LinkButton href={lien("/reglages/demarrage-reseau")} variant="secondary" size="sm">Activer…</LinkButton>}>
+              C’est lui qui permet aux appareils de trouver PXE Tools.
+            </EtapeAccueil>
+          ) : echec ? (
+            <EtapeAccueil etat="echec" numero={1} titre={arrivee.step === "alpine" ? "Alpine Linux n’a pas pu être téléchargé" : "Le réseau n’a pas pu être activé"}
+              action={<LinkButton href={lien(arrivee.job ? `/activite/serveur/${arrivee.job}` : "/reglages/demarrage-reseau")} variant="primary" size="sm">{arrivee.step === "alpine" ? "Voir le téléchargement" : "Voir l’activation"}</LinkButton>}>
+              {arrivee.step === "alpine" ? "Ce petit système identifie vos appareils ; sans lui, le réseau reste désactivé. Vérifiez l’accès à Internet du serveur, puis relancez." : "La cause est dans le journal de cette opération. Corrigez-la, puis relancez."}
+            </EtapeAccueil>
+          ) : (
+            <EtapeAccueil etat="encours" numero={1} titre="Le serveur se prépare">
+              {arrivee.step === "alpine" ? "Il télécharge Alpine Linux, le petit système qui identifie vos appareils, puis active le réseau tout seul." : "Alpine Linux est prêt. Le réseau s’active."}
+              {arrivee.progress !== null && <Meter label="Téléchargement" value={arrivee.progress} customValue={`${arrivee.progress} %`} className="mt-4 w-full" indicatorClassName="bg-kumo-contrast bg-none" />}
+            </EtapeAccueil>
+          )}
+          {images && (
+            <EtapeAccueil etat={image ? "faite" : coupe ? "plus-tard" : undefined} numero={2} titre={image ? "Un système est prêt à installer" : "Choisissez un système à installer"}
+              action={<LinkButton href={lien("/systemes/catalogue")} variant={image || coupe || echec ? "secondary" : "primary"} size="sm">{image ? "En ajouter" : "Ouvrir le catalogue"}</LinkButton>}>
+              {image ? `${image.name} ${image.version} est sur ce serveur.` : "Debian, Ubuntu, Windows et d’autres. Il sera gardé sur ce serveur."}
+            </EtapeAccueil>
+          )}
+          <EtapeAccueil etat="plus-tard" numero={3} titre="Démarrez l’appareil par le réseau">Les touches à presser s’afficheront ici dès que tout sera prêt.</EtapeAccueil>
+        </ol>
+      </div>
+    </Page>
   );
 }
 
@@ -237,13 +306,13 @@ function AccueilVide({ accueil }: { accueil: DonneesAccueil }) {
       <div className="double-bordure mt-10">
         <ol className="m-0 list-none overflow-hidden rounded-[10px] bg-kumo-base p-0 ring ring-kumo-line">
           {network && (
-            <EtapeAccueil faite={network.ready} numero={1} titre={network.ready ? "Le serveur répond sur le réseau" : "Le serveur ne répond pas encore sur le réseau"}
+            <EtapeAccueil etat={network.ready ? "faite" : undefined} numero={1} titre={network.ready ? "Le serveur répond sur le réseau" : "Le serveur ne répond pas encore sur le réseau"}
               action={<LinkButton href={lien("/reglages/demarrage-reseau")} variant="ghost" size="sm">Régler</LinkButton>}>
               {network.networks.length ? network.networks.map((n) => `${n.status} sur ${n.address}`).join(". ") : "Aucune interface n’est configurée."}
             </EtapeAccueil>
           )}
           {images && (
-            <EtapeAccueil faite={Boolean(image)} numero={2} titre={image ? "Un système est prêt à installer" : "Téléchargez un système"}
+            <EtapeAccueil etat={image ? "faite" : undefined} numero={2} titre={image ? "Un système est prêt à installer" : "Téléchargez un système"}
               action={<LinkButton href={lien("/systemes/catalogue")} variant="ghost" size="sm">En ajouter</LinkButton>}>
               {image ? `${image.name} ${image.version} est sur ce serveur.` : "Choisissez-en un dans le catalogue."}
             </EtapeAccueil>

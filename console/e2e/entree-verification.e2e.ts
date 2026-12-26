@@ -157,6 +157,7 @@ test("un dossier refusé par le serveur se dit dans la fenêtre", async ({ decou
 });
 
 test("tout se fait au clavier", async ({ decouverte }) => {
+  await remplacerEtat(decouverte, (e) => ({ options: { ...(e.options as object), ansible_available: true } }));
   await ouvrirEntree(decouverte, ROUTE, TITRE);
   await parcourirAuClavier(decouverte, [/^Options avancées/]);
   await decouverte.keyboard.press("Enter");
