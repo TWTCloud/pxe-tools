@@ -112,5 +112,5 @@ La CI ne démarre pas Windows et ne contrôle aucune signature.
 ## Avancement
 
 - [x] Recherche et plan
-- [ ] Code et tests
+- [x] Code et tests
 - [ ] Essai réel sur Hyper-V (Codex)
