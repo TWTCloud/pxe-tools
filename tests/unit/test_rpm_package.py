@@ -102,7 +102,7 @@ class FirewallHint(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec('jinja2'), 'jinja2 is not installed')
 class BiosIpxeEntry(unittest.TestCase):
-    def test_hidden_where_the_package_manager_brings_no_bios_ipxe(self):
+    def test_hidden_on_an_rpm_host_without_the_bios_ipxe(self):
         with tempfile.TemporaryDirectory() as temporary:
             database = Path(temporary) / 'db.sqlite'
             connection = sqlite3.connect(database)
@@ -110,14 +110,19 @@ class BiosIpxeEntry(unittest.TestCase):
             connection.execute("INSERT INTO settings VALUES ('ipxe_enabled', 'on')")
             connection.commit()
             connection.close()
-            for manager, expected in (('', True), ('dnf', False)):
+            tftp = Path(temporary) / 'tftp'
+            tftp.mkdir()
+            for manager, shipped, expected in (('', False, True), ('dnf', False, False), ('dnf', True, True)):
+                if shipped:
+                    (tftp / 'ipxe.lkrn').write_bytes(b'ipxe fixture')
                 output = Path(temporary) / 'menu'
                 environment = dict(os.environ, PXE_DB_DRIVER='sqlite', PXE_DB_PATH=str(database),
-                                   PXE_PACKAGE_MANAGER=manager, PYTHONDONTWRITEBYTECODE='1')
+                                   PXE_PACKAGE_MANAGER=manager, TFTP_ROOT=str(tftp),
+                                   PYTHONDONTWRITEBYTECODE='1')
                 subprocess.run([sys.executable, ROOT / 'docker/worker/scripts/render_template.py',
                                 ROOT / 'docker/worker/templates/pxelinux-default.j2', output],
                                env=environment, check=True, stdout=subprocess.DEVNULL)
-                with self.subTest(manager=manager):
+                with self.subTest(manager=manager, shipped=shipped):
                     self.assertEqual('KERNEL ipxe.lkrn' in output.read_text(), expected)
 
 
