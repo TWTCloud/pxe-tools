@@ -87,7 +87,8 @@ function useCopie(texte: string, retour?: RefObject<HTMLElement | null>) {
   const [copie, setCopie] = useState(false);
 
   const cliquer = async (bouton: HTMLButtonElement) => {
-    const reussie = await copier(texte, bouton.parentElement ?? bouton);
+    const cible = retour?.current ?? bouton;
+    const reussie = await copier(texte, bouton.parentElement ?? bouton, cible);
     clearTimeout(retrait.current);
     setCopie(reussie);
     if (!reussie) {
@@ -96,7 +97,7 @@ function useCopie(texte: string, retour?: RefObject<HTMLElement | null>) {
       return;
     }
     retrait.current = setTimeout(() => setCopie(false), 2000);
-    (retour?.current ?? bouton).focus({ preventScroll: true });
+    cible.focus({ preventScroll: true });
   };
 
   return {

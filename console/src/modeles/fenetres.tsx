@@ -136,7 +136,7 @@ export function Exporter({ id, nom }: { id: string; nom: string }) {
   const contenu = useRef<HTMLPreElement>(null);
   const copierLeTexte = async (e: MouseEvent<HTMLButtonElement>) => {
     const bouton = e.currentTarget;
-    const reussie = await copier(texte, bouton.parentElement ?? bouton);
+    const reussie = await copier(texte, bouton.parentElement ?? bouton, bouton);
     bouton.focus({ preventScroll: true });
     if (reussie) annoncer("Modèle copié");
     else if (contenu.current) getSelection()?.selectAllChildren(contenu.current);
