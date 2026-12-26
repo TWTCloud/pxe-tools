@@ -117,7 +117,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
             }
             if due(&mut last_runtime, 60) {
                 worker.runtime(&database)?;
-                if setting(&db, "pxe_enabled")? == "on" && !crate::alpine::all_ready() {
+                if setting(&db, "pxe_enabled")? == "on" && crate::alpine::Service::from_environment().needed() {
                     crate::alpine::queue(
                         &open(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
                         false,
