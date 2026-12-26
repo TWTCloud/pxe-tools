@@ -113,7 +113,7 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
           ))}
           <Repli titre="Réunir des disques" ouvertAuDepart={parts.some((p) => ["lvm-pv", "raid-member"].includes(p.format)) && recette.groupes.length + recette.grappes.length === 0}>
             <Proposition titre="Volume réuni (LVM)" texte="Additionne plusieurs partitions, puis se découpe en volumes que l’on peut agrandir plus tard. Donnez d’abord l’usage « Part d’un volume réuni » à une partition." action="Ajouter un volume réuni" surAction={() => setOuverte({ genre: "groupe", rang: -1 })} />
-            <Proposition titre="Groupe RAID" texte={`Répartit les données sur plusieurs disques, le plus souvent pour survivre à la panne de l’un d’eux. ${pourInstaller ? RAID_A_INSTALLER : "PXE Tools garde ce réglage, mais ne sait pas encore installer un appareil avec."}`} action="Ajouter un groupe RAID" surAction={() => setOuverte({ genre: "grappe", rang: -1 })} />
+            <Proposition titre="Groupe RAID" texte={`Répartit les données sur plusieurs disques, le plus souvent pour survivre à la panne de l’un d’eux. ${RAID_A_INSTALLER}`} action="Ajouter un groupe RAID" surAction={() => setOuverte({ genre: "grappe", rang: -1 })} />
           </Repli>
           <Fenetres r={recette} ouverte={ouverte} fermer={() => setOuverte(null)} maj={changer} reference={connus} installation={pourInstaller !== undefined} />
         </>
@@ -229,7 +229,7 @@ function Fenetres({ r, ouverte, fermer, maj, reference, installation }: { r: Rec
       valider={(g) => finir({ ...r, groupes: remplacer(r.groupes, ouverte.rang, g) })} supprimer={() => finir({ ...r, groupes: retirer(r.groupes, ouverte.rang) })} />;
   } else if (ouverte?.genre === "grappe") {
     const g = r.grappes[ouverte.rang];
-    contenu = <FenetreGrappe installation={installation} g={g} neuf={libre(r.grappes.map((x) => x.nom), "md")} possibles={partitionsDe(r).filter((p) => p.format === "raid-member").map((p) => p.id)} ou={(id) => ouEst(r, id)}
+    contenu = <FenetreGrappe g={g} neuf={libre(r.grappes.map((x) => x.nom), "md")} possibles={partitionsDe(r).filter((p) => p.format === "raid-member").map((p) => p.id)} ou={(id) => ouEst(r, id)}
       valider={(x) => finir(suivre({ ...r, grappes: remplacer(r.grappes, ouverte.rang, x) }, g?.nom, x.lvm ? x.nom : null))} supprimer={() => finir(suivre({ ...r, grappes: retirer(r.grappes, ouverte.rang) }, g?.nom, null))} />;
   }
   return <LayerDialog.Root open={contenu !== null} onOpenChange={(o) => !o && fermer()}>{contenu}</LayerDialog.Root>;
@@ -320,12 +320,12 @@ function FenetreGroupe({ g, neuf, possibles, ou, valider, supprimer }: { g: Grou
   );
 }
 
-function FenetreGrappe({ installation, g, neuf, possibles, ou, valider, supprimer }: { installation: boolean; g: Grappe | undefined; neuf: string; possibles: string[]; ou: (id: string) => string; valider: (g: Grappe) => void; supprimer: () => void }) {
+function FenetreGrappe({ g, neuf, possibles, ou, valider, supprimer }: { g: Grappe | undefined; neuf: string; possibles: string[]; ou: (id: string) => string; valider: (g: Grappe) => void; supprimer: () => void }) {
   const [v, setV] = useState<Grappe>(g ?? { nom: neuf, niveau: 1, membres: possibles, secours: [], lvm: true });
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>{g ? `Groupe RAID « ${g.nom} »` : "Ajouter un groupe RAID"}</LayerDialog.Title>
-      <LayerDialog.Description>{installation ? RAID_A_INSTALLER : "PXE Tools garde ce réglage, mais refuse encore d’installer un appareil avec."}</LayerDialog.Description>
+      <LayerDialog.Description>{RAID_A_INSTALLER}</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Input label="Nom" className="font-mono" value={v.nom} onChange={(e) => setV({ ...v, nom: e.target.value.trim() })} spellCheck={false} />
