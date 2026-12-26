@@ -10,6 +10,7 @@ const CONTRATS: Record<string, string> = {
   "bulk-install.json": "ResultatGroupe",
   "bulk-models.json": "ModelesGroupes",
   "bulk-preflight.json": "VerificationGroupee",
+  "catalog.json": "Catalogue",
   "device-command.json": "DemandeAcceptee",
   "device-history.json": "HistoriqueAppareil",
   "device-operation.json": "OperationCreee",
@@ -27,6 +28,8 @@ const CONTRATS: Record<string, string> = {
   "jobs.json": "ListeTaches",
   "me.json": "Me",
   "notifications.json": "Notifications",
+  "presets.json": "Modeles",
+  "systems.json": "Systemes",
   "windows-assignment.json": "AffectationWindows",
   "wipe-request.json": "Effacement",
 };
