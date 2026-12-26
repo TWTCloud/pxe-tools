@@ -365,12 +365,20 @@ fn approve(db: &rusqlite::Connection, checked_at: i64) -> String {
 
 #[test]
 fn approved_sources_are_bound_when_scheduling() {
+    use crate::web::devices::approved_sources::variables_key;
     let fixture = provisioned();
     let db = fixture.database.open();
     db.execute("INSERT INTO settings(key,value) VALUES('ansible_approved_sources','on')", []).unwrap();
     assert_eq!(fixture.post(&unattended("3")), StatusCode::UNPROCESSABLE_ENTITY, "no approved receipt for the role");
 
     let raw = approve(&db, crate::now());
+    let refused = fixture.submit(&unattended("3"));
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "the files are approved, not the variables");
+    assert!(html(refused).contains("Variables Ansible non approuvées"));
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2)",
+        [variables_key("baseline", r#"{"site":"demo"}"#).as_str(), r#"{"site":"demo"}"#],
+    ).unwrap();
     applied_after(&fixture, || {
         approve(&db, crate::now() - 3600);
     });

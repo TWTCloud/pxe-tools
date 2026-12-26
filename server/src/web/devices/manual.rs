@@ -3,7 +3,7 @@
 // Partitionnement saisi sur la fiche : une copie propre à cette installation, tirée d’un modèle
 // ou de zéro. La vérification et la confirmation sont celles de l’installation avancée.
 
-use super::{advanced, escape, overrides, readiness, Device, Draft, ErrorBox, Refusal, Reply};
+use super::{advanced, escape, network, overrides, readiness, Device, Draft, ErrorBox, Refusal, Reply};
 use crate::web::{preset_ansible, ui};
 use crate::{disk_identity, migrations, preseed, preset_import, pxe};
 use rusqlite::Connection;
@@ -72,9 +72,9 @@ impl Layout {
                 .filter(|(mode, _)| matches!(*mode, "partial" | "full"))
                 .and_then(|(mode, disk)| {
                     device
-                        .serial_disks()
-                        .find(|(path, serial)| disk == format!("{path}:{serial}"))
-                        .map(|(path, _)| (path, mode))
+                        .disks()
+                        .find(|(path, value, _)| disk == format!("{path}:{value}"))
+                        .map(|(path, _, _)| (path, mode))
                 });
             let refused = || {
                 Refusal::conflict("", "Un disque à effacer n’est plus celui affiché. Choisissez de nouveau les disques.")
@@ -196,6 +196,7 @@ pub(super) fn form(
 
     storage(&mut html, device, draft)?;
     wipes(&mut html, device, draft)?;
+    network::fields(db, &mut html, device, draft, "Celui du modèle, ou DHCP sans modèle")?;
     overrides::fields(&mut html, draft, false, true)?;
     if can_ansible {
         preset_ansible::deployment(db, &mut html, |field| draft.value(field, ""))?;
@@ -274,8 +275,7 @@ fn storage(html: &mut String, device: &Device, draft: &Draft) -> std::fmt::Resul
 // Tous les disques découverts, partitionnés ou non : « aucun effacement » tant que rien n’est choisi.
 fn wipes(html: &mut String, device: &Device, draft: &Draft) -> std::fmt::Result {
     html.push_str(r#"<fieldset class="form-stack"><legend>Disques découverts et effacement avant installation</legend>"#);
-    let serials: Vec<_> = device.serial_disks().collect();
-    let identified: Vec<_> = device.disks().map(|(path, _, _)| path).collect();
+    let identified: Vec<_> = device.disks().collect();
     for (rank, disk) in pxe::array_values(&device.inventory["disks"]).enumerate() {
         let Some(name) = disk["name"].as_str() else {
             continue;
@@ -284,7 +284,7 @@ fn wipes(html: &mut String, device: &Device, draft: &Draft) -> std::fmt::Result 
         if !preseed::whole_disk(&path) {
             continue;
         }
-        if let Some((_, serial)) = serials.iter().find(|(found, _)| *found == path) {
+        if let Some((_, serial, _)) = identified.iter().find(|(found, _, _)| *found == path) {
             let field = format!("{WIPE_PREFIX}{rank}");
             write!(html, r#"<div class="field"><label for="{field}">"#)?;
             escape(html, &device.disk_label(&path, serial));
@@ -303,11 +303,7 @@ fn wipes(html: &mut String, device: &Device, draft: &Draft) -> std::fmt::Result 
         } else {
             html.push_str("<p>");
             escape(html, &path);
-            html.push_str(if identified.contains(&path) {
-                " : partitionnable, sans effacement préalable (identifié sans numéro de série).</p>"
-            } else {
-                " : identité non vérifiable, ni partitionnable ni effaçable.</p>"
-            });
+            html.push_str(" : identité non vérifiable (ni numéro de série ni WWID unique, et ce n’est pas le seul disque), ni partitionnable ni effaçable.</p>");
         }
     }
     html.push_str("</fieldset>");
@@ -556,6 +552,39 @@ mod tests {
             .unwrap();
         assert_eq!(kind, "reinstall");
         assert!(chained.contains("target_disk_identities"));
+    }
+
+    #[test]
+    fn a_virtual_disk_is_erased_before_its_partitioning() {
+        const WWID: &str = "NAA.00112233445566778899AABBCCDDEEFF";
+        let wwid = format!(
+            r#"{{"name":"sda","vendor":"Msft","model":"Virtual Disk","size_bytes":64000000000,
+                "identity":{{"kind":"wwid","value":"{WWID}","source":"sysfs-wwid","status":"valid"}}}}"#
+        );
+        let sole = r#"{"name":"sda","size_bytes":64000000000}"#;
+        for (disk, value, shown) in [
+            (wwid.as_str(), WWID, WWID),
+            (sole, "64000000000", "sans identifiant, seul disque de la machine"),
+        ] {
+            let file = database(&format!(
+                r#"UPDATE machines SET inventory_json='{{"inventory":{{"boot_mode":"BIOS"}},"disks":[{disk}]}}' WHERE id=7;"#
+            ));
+            let choice = format!("partial:/dev/sda:{value}");
+            let device = Device::get(&file.open(), 7).unwrap().unwrap();
+            let page = html(form(&file.open(), 7, &device, false, &Draft::default()).unwrap());
+            assert!(page.contains(&format!(r#"<option value="{choice}">"#)), "{page}");
+
+            let confirmed = [PASSWORD, &[("confirm", "yes"), ("erase", "EFFACER")]].concat();
+            let (review, status, page) = confirm(&file, &[("wipe_disk_0", choice.as_str())], &confirmed);
+
+            assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+            assert!(review.contains(&format!("sda · {shown} · effacement partiel")), "{review}");
+            let erased: String = file
+                .open()
+                .query_row("SELECT json_extract(disks_json,'$[0].identity.value') FROM wipes", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(erased, value);
+        }
     }
 
     #[test]

@@ -153,10 +153,10 @@ pub(in crate::web) fn model_proposal(
     db: &Connection,
     id: i64,
 ) -> Result<Result<Value, Refusal>, ErrorBox> {
-    if Device::get(db, id)?.is_none() {
+    let Some(device) = Device::get(db, id)? else {
         return Ok(Err(Refusal::missing()));
-    }
-    let Some(proposal) = model::proposal(db, id)? else {
+    };
+    let Some(proposal) = model::proposal(db, id, &device)? else {
         return Ok(Err(Refusal::conflict("", model::NOTHING)));
     };
     Ok(Ok(json!({
@@ -182,10 +182,10 @@ pub(in crate::web) fn save_model(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if Device::get(&tx, id)?.is_none() {
+    let Some(device) = Device::get(&tx, id)? else {
         return Ok(Err(Refusal::missing()));
-    }
-    let outcome = model::record(&tx, id, name, keys)?;
+    };
+    let outcome = model::record(&tx, id, &device, name, keys)?;
     if outcome.is_ok() {
         tx.commit()?;
     }
