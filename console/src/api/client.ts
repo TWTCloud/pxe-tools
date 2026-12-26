@@ -1,7 +1,8 @@
 /**
  * Parle au serveur avec la session de la console.
  *
- * - 401 : retour à la page de connexion, qui ramène ensuite ici.
+ * - 401 : retour à la page de connexion, qui ramène ensuite ici. Sauf si la session vient d’être remplacée : la demande
+ *   portait l’ancienne, elle est refaite une fois avec la nouvelle.
  * - 503 : le serveur est occupé. Une lecture est refaite ; une écriture ne l’est jamais.
  * - coupure (redémarrage après un réglage réseau) : on interroge le serveur jusqu’à sa réponse,
  *   puis les données affichées sont relues. Une lecture restée sans réponse en est une.
@@ -62,6 +63,8 @@ export function creerClient(dependances: Dependances) {
   let connexion: Connexion = "ouverte";
   let partie = false;
   let surveillance: Promise<void> | null = null;
+  let remplacement: Promise<void> | null = null;
+  let session = 0;
   const abonnes = new Set<() => void>();
   const reprises = new Set<() => void>();
 
@@ -114,8 +117,9 @@ export function creerClient(dependances: Dependances) {
     dependances.quitter(`/login?${demande}`);
   }
 
-  async function requete<T>(methode: string, chemin: string, corps?: unknown): Promise<T> {
+  async function requete<T>(methode: string, chemin: string, corps?: unknown, remplace = false): Promise<T> {
     const lecture = methode === "GET";
+    let portee = session;
     for (let essai = 0; ; essai += 1) {
       let reponse: Response;
       let texte: string;
@@ -136,6 +140,11 @@ export function creerClient(dependances: Dependances) {
         throw new ErreurCoupure();
       }
       if (reponse.status === 401 && reponse.headers.get("x-pxe-login-required") === "1") {
+        if (!remplace && remplacement) await remplacement;
+        if (!remplace && portee !== session) {
+          portee = session;
+          continue;
+        }
         quitterVersConnexion(reponse);
         throw new SessionTerminee();
       }
@@ -159,6 +168,16 @@ export function creerClient(dependances: Dependances) {
     ecrire: <T>(methode: "POST" | "PUT" | "PATCH" | "DELETE", chemin: string, corps?: unknown) =>
       // L’API n’accepte une écriture qu’en JSON, même sans donnée ; les anciennes routes n’attendent alors aucun corps.
       requete<T>(methode, chemin, corps === undefined && chemin.startsWith("/admin/api/") ? {} : corps),
+    /** Une écriture après laquelle le serveur ferme la session en cours et en donne une autre. */
+    remplacerSession<T>(chemin: string, corps: unknown) {
+      const demande = requete<T>("POST", chemin, corps, true);
+      const finir = () => {
+        session += 1;
+        remplacement = null;
+      };
+      remplacement = demande.then(finir, finir);
+      return demande;
+    },
     /** Pour les routes qui n’existent que pour les formulaires des pages (mises à jour, réinitialisation). */
     formulaire: <T>(chemin: string, champs: Record<string, string>) => requete<T>("POST", chemin, new URLSearchParams(champs)),
     connexion: () => connexion,

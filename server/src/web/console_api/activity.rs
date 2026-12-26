@@ -177,6 +177,18 @@ impl Filter {
     }
 }
 
+/// Un jalon est enregistré `checkpoint:<code> <charge JSON>` : la console n’en montre que le motif
+/// d’erreur, s’il y en a un. Les autres messages passent tels quels.
+fn readable(message: String) -> Option<String> {
+    let Some(checkpoint) = message.strip_prefix("checkpoint:") else {
+        return Some(message);
+    };
+    let (_, payload) = checkpoint.split_once(' ')?;
+    serde_json::from_str::<Value>(payload).ok()?["error"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// Les opérations des appareils qui répondent au filtre, les plus récentes d’abord.
 fn entries(
     db: &Connection,
@@ -228,7 +240,8 @@ fn entries(
                         "name": row.get::<_, String>(5)?,
                     },
                     "author": row.get::<_, Option<String>>(6)?.filter(|author| !author.is_empty()),
-                    "message": row.get::<_, Option<String>>(7)?.filter(|message| !message.is_empty()),
+                    "message": row.get::<_, Option<String>>(7)?.and_then(readable)
+                        .filter(|message| !message.is_empty()),
                     "created_at": row.get::<_, Option<String>>(8)?,
                     "updated_at": row.get::<_, Option<String>>(9)?,
                     "ended_at": row.get::<_, Option<String>>(10)?,
@@ -322,7 +335,8 @@ fn detail(
                 [id],
                 |row| row.get(0),
             )
-            .optional()?;
+            .optional()?
+            .and_then(readable);
         // Passé le partitionnement ou un effacement réussi, l’ancien système n’existe plus.
         let disk_erased = kind == "install"
             && (entries

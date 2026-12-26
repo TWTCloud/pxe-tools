@@ -77,6 +77,29 @@ async fn le_suivi_explique_l_echec() {
 }
 
 #[tokio::test]
+async fn un_jalon_se_lit_par_son_seul_motif() {
+    let bench = bench(HISTORY);
+    for (message, motif) in [
+        (r#"checkpoint:ansible_finished {"error":"rôle introuvable","returncode":-1}"#, json!("rôle introuvable")),
+        (r#"checkpoint:ansible_finished {"returncode":2}"#, Value::Null),
+        ("checkpoint:wipe_disks_done", Value::Null),
+    ] {
+        bench
+            .database
+            .open()
+            .execute(
+                "INSERT INTO machine_events(machine_id,action_id,level,message) VALUES(7,3,'error',?1)",
+                [message],
+            )
+            .unwrap();
+        let action = get(&bench, ROOT, "/admin/api/actions/3").await;
+        assert_eq!(action["failure"]["reported"], motif, "{message}");
+        let list = get(&bench, ROOT, "/admin/api/activity").await;
+        assert_eq!(list["items"][0]["message"], motif, "{message}");
+    }
+}
+
+#[tokio::test]
 async fn annuler_une_installation_programmee_une_seule_fois() {
     let bench = bench(
         "INSERT INTO machines(id,mac,status) VALUES(7,'02:00:00:00:00:07','configured');
