@@ -42,7 +42,7 @@ PACKAGE_CACHE_MODULES = {
     'usr/lib/pxe-tools/native/__pycache__': {'configure-secure-tftp', 'ownership-provenance',
         'reconcile-nginx', 'render-pxe-http', 'start-worker', 'uninstall-apt', 'upgrade-lifecycle'},
     'usr/lib/pxe-tools/app/__pycache__': {'worker', 'ansible_vault', 'database_selection',
-        'repository_scope', 'crypto', 'ansible_runtime', 'image_delete', 'pxe_menu_lock'},
+        'repository_scope', 'crypto', 'ansible_runtime', 'image_delete', 'pxe_menu_lock', 'remote_hosts'},
     'usr/lib/pxe-tools/app/backup/__pycache__': {'__init__', 'recovery', 'assets', 'openpgp'},
     'usr/lib/pxe-tools/app/cli/__pycache__': {'recovery-backup'},
     'opt/pxe-tools/scripts/__pycache__': {'atomic_publish', 'prepare-debian-shim', 'build-initrd-ca'},
@@ -2812,7 +2812,7 @@ def quiesced_lifecycle(lifecycle, *, after_stop=None, journal=None):
             predicates = (
                 ('installations', "install_status IN ('pending','running','installing','in_progress') OR ansible_status IN ('pending','running','in_progress')"),
                 ('discoveries', "discovery_status IN ('pending','running','in_progress')"),
-                ('init_jobs', "status IN ('pending','running') AND (job_type LIKE 'machine:reboot:%' OR job_type LIKE 'machine:shutdown:%' OR job_type LIKE 'machine:ansible_redeploy:%' OR job_type LIKE 'action:reboot:%' OR job_type LIKE 'action:ansible_retry:%')"),
+                ('init_jobs', "status IN ('pending','running') AND (job_type LIKE 'machine:reboot:%' OR job_type LIKE 'machine:shutdown:%' OR job_type LIKE 'machine:ansible_redeploy:%' OR job_type LIKE 'remote:%' OR job_type LIKE 'action:reboot:%' OR job_type LIKE 'action:ansible_retry:%')"),
             )
             for table, predicate in predicates:
                 row = connection.execute(f'SELECT id FROM {table} WHERE {predicate} LIMIT 1').fetchone()
