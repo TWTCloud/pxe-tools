@@ -69,9 +69,6 @@ ligne. Aujourd’hui :
 | --- | --- | --- |
 | `copie` : au clic et au clavier, en HTTP | Pas de repli quand le navigateur retire `navigator.clipboard` | PR 449 |
 | `coquille` : « Mon compte » se ferme quand on choisit une entrée | Le menu reste ouvert et masque la page | PR 417 |
-| `fiche` : détail technique de chaque disque à 320 px | Le CID et le CSD d’une mémoire eMMC sont coupés | à faire |
-| `coquille` : indicateur de chargement, sous Firefox seulement | La politique de sécurité (`style-src`) refuse l’animation SVG du trait, à chaque image | à faire |
-| `installer` : long nom de modèle à 320 px | La liste « Modèle d’installation » sort de la carte | à faire |
 
 ## Copier en HTTP
 
