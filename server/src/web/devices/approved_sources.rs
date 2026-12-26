@@ -4,8 +4,92 @@ use crate::setting;
 use rusqlite::{params, Transaction};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 use super::ErrorBox;
+
+pub(in crate::web) const VARIABLES_REFUSED: &str = "Variables Ansible non approuvées. Enregistrez-les dans un modèle, puis faites-les approuver par un administrateur dans les réglages Ansible.";
+
+/// The setting that records an administrator's approval of a role's extra variables.
+/// The worker reads the same one before every run.
+pub(in crate::web) fn variables_key(role: &str, variables: &str) -> String {
+    format!("ansible_approved_variables:{}", fingerprint(&format!("{role}\0{variables}")))
+}
+
+/// Extra variables reach Ansible next to the approved files and can change what runs:
+/// while sources need an approval, their exact text needs one too.
+pub(in crate::web) fn variables_approved(db: &rusqlite::Connection, plan: &Value) -> rusqlite::Result<bool> {
+    let Some(role) = plan["ansible_role"].as_str().filter(|role| !role.is_empty()) else {
+        return Ok(true);
+    };
+    if setting(db, "ansible_approved_sources")? != "on" {
+        return Ok(true);
+    }
+    let variables = match &plan["ansible_extra_vars"] {
+        Value::Null => return Ok(true),
+        Value::String(text) => text.trim(),
+        _ => return Ok(false),
+    };
+    Ok(variables.is_empty() || setting(db, &variables_key(role, variables))? == variables)
+}
+
+// Ansible builds its own types from these keys instead of reading the text.
+fn plain_json(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().all(|(key, value)| !key.starts_with("__ansible") && plain_json(value)),
+        Value::Array(items) => items.iter().all(plain_json),
+        _ => true,
+    }
+}
+
+/// Variables that a model or a device would hand to a playbook, with who carries them.
+pub(in crate::web) struct Variables {
+    pub(in crate::web) role: String,
+    pub(in crate::web) text: String,
+    pub(in crate::web) used_by: Vec<String>,
+}
+
+impl Variables {
+    pub(in crate::web) fn digest(&self) -> String {
+        fingerprint(&format!("{}\0{}", self.role, self.text))
+    }
+
+    /// What an administrator can read and approve: a plain JSON object. `@file`, `key=value`
+    /// or a `__ansible*` key would load, or mean, more than the text shows.
+    pub(in crate::web) fn object(&self) -> Option<Value> {
+        serde_json::from_str::<Value>(&self.text)
+            .ok()
+            .filter(|value| value.is_object() && plain_json(value))
+    }
+}
+
+pub(in crate::web) fn variables_in_use(db: &rusqlite::Connection) -> rusqlite::Result<Vec<Variables>> {
+    let mut found = BTreeMap::<(String, String), Vec<String>>::new();
+    for (kind, query) in [
+        ("modèle", "SELECT name,ansible_role,ansible_extra_vars FROM presets"),
+        ("appareil", "SELECT COALESCE(NULLIF(hostname,''),mac),
+                CASE WHEN json_type(install_config_json,'$.ansible_role')='text' THEN json_extract(install_config_json,'$.ansible_role') END,
+                CASE WHEN json_type(install_config_json,'$.ansible_extra_vars')='text' THEN json_extract(install_config_json,'$.ansible_extra_vars') END
+            FROM machines WHERE json_valid(install_config_json)"),
+        ("serveur distant", "SELECT name,playbook,variables FROM remote_hosts"),
+    ] {
+        let mut statement = db.prepare(query)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let role = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+            let text = row.get::<_, Option<String>>(2)?.unwrap_or_default();
+            let text = text.trim();
+            if !text.is_empty() && crate::web::presets::valid_playbook(&role) {
+                found.entry((role, text.to_owned())).or_default().push(format!("{kind} {name}"));
+            }
+        }
+    }
+    Ok(found
+        .into_iter()
+        .map(|((role, text), used_by)| Variables { role, text, used_by })
+        .collect())
+}
 
 pub(in crate::web) fn candidate(db: &rusqlite::Connection) -> Result<Option<Value>, ErrorBox> {
     let candidate: Value = serde_json::from_str(&setting(db, "ansible_approved_candidate")?)
@@ -96,6 +180,9 @@ pub(super) fn selected(tx: &Transaction<'_>, plan: &Value) -> Result<Option<Stri
         })
     {
         return Err("Reçu des sources Ansible invalide.".into());
+    }
+    if !variables_approved(tx, plan)? {
+        return Err(VARIABLES_REFUSED.into());
     }
     Ok(Some(raw))
 }
