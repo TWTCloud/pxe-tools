@@ -52,8 +52,11 @@ report() {
     [ -n "$PING" ] || return 0
     "${PXE_GUARD_WGET:-/usr/bin/wget}" -q --timeout=5 -O /dev/null "$PING&phase=disk-guard&status=$1&message=$(printf '%s' "$2" | tr ' /' '+_')" 2>/dev/null || true
 }
+# L'erreur validée, D-I continue : sans disque il ne partitionne rien, mais propose encore de monter
+# la grappe sur les anciens noms de la recette, qui désignent peut-être un disque étranger.
 refuse() {
     debconf-set partman-auto/disk /dev/pxe-disque-introuvable
+    debconf-set partman-auto-raid/recipe ''
     logger -t pxe-disk-guard "$1"
     report failed "$1"
     exit 1

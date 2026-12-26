@@ -97,9 +97,10 @@ class DiskGuard(unittest.TestCase):
     def assert_refused(self, code, reason):
         self.assertEqual(code, 1)
         self.assertEqual(self.debconf(DISK), UNUSABLE)
-        self.assertEqual(self.debconf(RECIPE), self.before[RECIPE])
+        # D-I goes on once the error is acknowledged, and would build the array on the old names.
+        self.assertEqual(self.debconf(RECIPE), "")
         self.assertEqual(self.debconf(BOOTDEV), self.before[BOOTDEV])
-        self.assertEqual(set((self.state / "written").read_text().split()), {DISK})
+        self.assertEqual(set((self.state / "written").read_text().split()), {DISK, RECIPE})
         self.assertIn(reason, self.syslog())
 
     # The two members and a witness; the kernel swaps names between Discovery and D-I.
