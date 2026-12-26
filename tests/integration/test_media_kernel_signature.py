@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
 """Media are authenticated, then extracted and signed for Secure Boot from the same bytes."""
+from contextlib import contextmanager
 import errno
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -94,6 +97,28 @@ def directory(root, relative):
     path = root / relative
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+class Stuck(BaseException):
+    """The worker is still waiting for the share: nothing in it may catch this."""
+
+
+@contextmanager
+def bounded_worker(seconds=10, largest=8 * 1024**2):
+    """What the share's owner chose may be waited for or copied without end: cut both short."""
+    def stuck(*_):
+        raise Stuck
+
+    handler = signal.signal(signal.SIGALRM, stuck)
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (largest, limits[1]))
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+        signal.signal(signal.SIGALRM, handler)
 
 
 def replace_kernel(path):
@@ -549,6 +574,106 @@ class MediaKernelSignature(unittest.TestCase):
                 self.import_from(share, 'rhel9', digest, 'rhel.iso')
         self.assertFalse((self.http / 'media/rhel9' / digest).exists())
         self.assert_nothing_left_behind(share)
+
+    def changed_after_its_check(self, source, change):
+        """The share's owner acts as soon as the worker has looked at the approved file."""
+        approved, done = source.stat(), []
+
+        def then_change(look):
+            def looking(*args, **kwargs):
+                info = look(*args, **kwargs)
+                if not done and os.path.samestat(info, approved):
+                    done.append(True)
+                    change()
+                return info
+            return looking
+
+        return patch.multiple(os, stat=then_change(os.stat), lstat=then_change(os.lstat),
+                              fstat=then_change(os.fstat))
+
+    def changed_after_its_digest(self, source, change):
+        """The share's owner acts as soon as the worker has computed a first digest."""
+        check, done = MEDIA.windows.fingerprint, []
+
+        def fingerprint(path):
+            digest = check(path)
+            if not done:
+                done.append(True)
+                change()
+            return digest
+
+        return patch.object(MEDIA.windows, 'fingerprint', fingerprint)
+
+    def hostile_names(self):
+        """What the owner of a share can put under a name, without any access to the server."""
+        server_file = self.root / 'server-file'
+        with server_file.open('wb') as stream:
+            stream.truncate(64 * 1024**2)
+        return (('a link to /dev/zero', lambda name: name.symlink_to('/dev/zero')),
+                ('a link to a larger file of the server', lambda name: name.symlink_to(server_file)),
+                ('a FIFO', os.mkfifo))
+
+    def test_medium_is_read_from_the_checked_file_whatever_its_name_becomes(self):
+        share = self.share()
+        media = (
+            # A DVD is copied off the share, then extracted; a WIM is published as it is.
+            ('rhel9', 'rhel.iso', str(self.rhel_dvd(UPSTREAM)).encode(),
+             'media/rhel9/{}/images/pxeboot/vmlinuz', SIGNED),
+            ('windows-wim', 'install.wim', APPROVED_IMAGE, 'media/windows-cache/{}/install.wim', APPROVED_IMAGE),
+        )
+        moments = (self.changed_after_its_check, self.changed_after_its_digest)
+        for kind, name, content, published, expected in media:
+            for label, plant in self.hostile_names():
+                for moment in moments:
+                    with self.subTest(kind=kind, name_becomes=label, moment=moment.__name__):
+                        source = share / 'inbox' / name
+                        source.unlink(missing_ok=True)
+                        source, digest = self.inbox_file(share, name, content)
+                        shutil.rmtree(self.http / 'media', ignore_errors=True)
+                        planted = share / 'planted'
+                        planted.unlink(missing_ok=True)
+                        plant(planted)
+                        with bounded_worker(), moment(source, lambda: os.replace(planted, source)):
+                            self.import_from(share, kind, digest, name)
+                        self.assertFalse(planted.exists(follow_symlinks=False), 'the name was not traded')
+                        self.assertEqual((self.http / published.format(digest)).read_bytes(), expected)
+                        self.assert_nothing_left_behind(share)
+
+    def test_medium_that_is_already_a_link_or_a_fifo_is_refused_without_waiting(self):
+        share = self.share()
+        for label, plant in self.hostile_names():
+            with self.subTest(label):
+                source = directory(share, 'inbox') / 'rhel.iso'
+                source.unlink(missing_ok=True)
+                plant(source)
+                with bounded_worker(), self.assertRaisesRegex(MEDIA.MediaError, 'fichier ordinaire protégé'):
+                    self.import_from(share, 'rhel9', 'a' * 64, 'rhel.iso')
+
+    def test_medium_that_grows_after_its_check_is_not_copied_past_its_checked_size(self):
+        share = self.share()
+        for kind, name in (('rhel9', 'rhel.iso'), ('windows-wim', 'install.wim')):
+            with self.subTest(kind=kind):
+                source, digest = self.inbox_file(share, name, APPROVED_IMAGE)
+                grow = lambda: os.truncate(source, 4 * 1024**2)
+                with bounded_worker(), self.changed_after_its_check(source, grow), \
+                        self.assertRaisesRegex(MEDIA.MediaError, 'dépasse la limite'):
+                    self.import_from(share, kind, digest, name)
+                self.assert_nothing_left_behind(share)
+
+    def test_medium_is_not_read_through_an_inbox_that_the_share_turned_into_a_link(self):
+        share = self.share()
+        server = directory(self.root, 'server')
+        _, digest = self.inbox_file(server, 'install.wim', APPROVED_IMAGE)
+        protect = MEDIA.make_private
+
+        def then_turned_into_a_link(inbox):
+            protect(inbox)
+            inbox.rmdir()
+            inbox.symlink_to(server / 'inbox')
+
+        with patch.object(MEDIA, 'make_private', then_turned_into_a_link), self.assertRaises(OSError):
+            self.import_from(share, 'windows-wim', digest, 'install.wim')
+        self.assertEqual(list((self.http / 'media').glob('windows-cache/*')), [])
 
 
 class MountTable(unittest.TestCase):

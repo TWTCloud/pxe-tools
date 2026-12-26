@@ -268,27 +268,46 @@ def make_private(folder):
         os.close(descriptor)
 
 
-def local_file(inbox, name):
+def local_file(inbox, name, stage):
+    """Open a medium once and take it from what was opened: the owner of a share can give its name
+    to a link, a pipe or another file at any moment."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", name):
         raise MediaError("Le nom de fichier dans le dossier privé est invalide.")
+    refusal = MediaError("Le média local doit être un fichier ordinaire protégé appartenant à root.")
     source = inbox / name
-    info = source.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
-            or info.st_mode & 0o022 or not 0 < info.st_size <= MAX_MEDIA):
-        raise MediaError("Le média local doit être un fichier ordinaire protégé appartenant à root.")
-    return source
+    folder, _ = atomic_publish._open_parent(source)
+    try:
+        # Without O_NONBLOCK, a pipe would be waited for before its type could be seen.
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise refusal from None
+        raise
+    finally:
+        os.close(folder)
+    try:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o022 or not 0 < info.st_size <= MAX_MEDIA):
+            raise refusal
+        # On a local disk only root can write there, so the name still stands for this file.
+        if local_disk.on_local_disk(source):
+            return source
+        with os.fdopen(descriptor, "rb", closefd=False) as medium:
+            return private_copy(medium, info.st_size, stage)
+    finally:
+        os.close(descriptor)
 
 
-def private_copy(source, stage):
+def private_copy(medium, size, stage):
     """Copy a medium off a share, whose owner could change it between its check and its extraction."""
-    size = source.stat().st_size
     if size > shutil.disk_usage(stage).free:
         needed = f"{size / 1024**3:.2f}".replace(".", ",")
         raise MediaError("Le dossier ISO n’est pas sur un disque local : le média doit d’abord être copié dans le "
                          f"stockage PXE, qui n’a pas les {needed} Gio libres nécessaires.")
     copy = stage / "private-copy"
-    with source.open("rb") as stream, copy.open("xb") as output:
-        copy_bounded(stream, output, size)
+    with copy.open("xb") as output:
+        copy_bounded(medium, output, size)
     return copy
 
 
@@ -416,7 +435,11 @@ def prepare_image(source, stage, cache, name, digest):
             raise MediaError("L’image Windows en cache diffère de son empreinte.")
         return
     copy = stage / name
-    shutil.copyfile(source, copy)
+    # A medium already taken into the stage does not have to be twice on this disk.
+    if source.parent == stage:
+        source.rename(copy)
+    else:
+        shutil.copyfile(source, copy)
     if windows.fingerprint(copy) != digest:
         raise MediaError("L’image Windows a changé pendant sa mise en cache.")
     copy.chmod(0o444)
@@ -593,10 +616,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             else:
                 source = download(url, download_stage / "download", hosts)
         elif source is None:
-            source = local_file(inbox, request["source"])
-            # A WIM or ESD file needs no copy here: prepare_image checks the copy that it publishes.
-            if name is None and not local_disk.on_local_disk(source):
-                source = private_copy(source, stage)
+            source = local_file(inbox, request["source"], stage)
         if kind != "rhel9" and not uploaded:
             progress(85)
         if computed:
