@@ -68,7 +68,6 @@ ligne. Aujourd’hui :
 | Essai | Défaut | Correction |
 | --- | --- | --- |
 | `copie` : au clic et au clavier, en HTTP | Pas de repli quand le navigateur retire `navigator.clipboard` | PR 449 |
-| `coquille` : « Mon compte » se ferme quand on choisit une entrée | Le menu reste ouvert et masque la page | PR 417 |
 
 ## Copier en HTTP
 

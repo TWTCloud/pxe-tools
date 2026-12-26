@@ -152,11 +152,15 @@ suppression de l’ancienne clé privée enregistrée en base n’est pas porté
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
-| `POST me/password` | `{current,password,confirm}` | compte local | `web/profile.rs` | A9 |
-| `GET`/`POST tokens`, `POST tokens/{id}/rotate`, `DELETE tokens/{id}` | secret affiché une seule fois | connecté ; tous les jetons : administrateur | `web/access.rs` | A9 |
-| `GET`/`POST accounts`, `PATCH accounts/{id}`, `POST accounts/activate` | 18 droits ; désactivation (pas de suppression) | administrateur | `access::users` | A9 |
-| `GET`/`POST`/`PUT`/`DELETE group-rights`, `GET auth` | droits par groupe, fournisseurs | administrateur | `web/access.rs`, `web/oidc.rs` | A9 |
-| `GET access-events` | journal des administrations et jetons | administrateur | `web/access.rs` | A9 |
+| `GET me/sign-in` | état du mot de passe, moyens de connexion, fournisseurs qu’il reste à lier | connecté | `web/profile.rs` | A9 |
+| `POST me/password` | `{current,password,confirm}` → `{signed_out}` et le cookie de la session rouverte ; essais comptés comme des connexions | compte local | `web/profile.rs` | A9 |
+| `GET tokens` (`?all=true`), `POST tokens`, `POST tokens/{id}/rotate`, `DELETE tokens/{id}` | secret rendu à la création et au renouvellement seulement | connecté ; `all` et les jetons d’autrui : administrateur | `web/access.rs` | A9 |
+| `GET`/`POST accounts`, `PATCH accounts/{id}`, `POST accounts/activate` | 18 droits ; un champ absent du `PATCH` garde sa valeur ; désactivation, pas de suppression | administrateur | `web/access.rs` | A9 |
+| `POST group-rights`, `PUT`/`DELETE group-rights/{id}` | droits par groupe ; la liste est rendue par `GET accounts` | administrateur | `web/access.rs`, `web/oidc.rs` | A9 |
+| `GET access-events` | 30 derniers changements de comptes, droits et jetons | administrateur | `web/access.rs` | A9 |
+
+La liaison d’un fournisseur passe par la route de formulaire `POST /admin/profile/oidc/{nom}`, qui ramène à
+l’ancienne page de profil (à reprendre avant la bascule).
 
 ## 4. Ce qui change dans le comportement du moteur
 

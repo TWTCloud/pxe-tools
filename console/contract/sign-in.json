@@ -1,0 +1,9 @@
+{
+  "password": "available",
+  "providers": true,
+  "methods": ["Mot de passe"],
+  "break_glass": false,
+  "last_break_glass": false,
+  "link": [{ "name": "test", "label": "Fournisseur de test", "groups": false }],
+  "link_by_password": true
+}

@@ -11,6 +11,7 @@ import type {
   ChoixModeles, FicheModele, ReglagesDebian,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, ServicesServeur, TachesLancees,
   ReglagesAnsible, SecretWebhook, TacheAnsible,
+  Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SecretJeton,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -140,6 +141,20 @@ export const source: Source = {
   installerModuleAnsible: () => client.formulaire<void>("/settings/updates", { action: "install-ansible" }),
   commandeAnsible: (id, commande) => client.ecrire<TacheAnsible>("POST", `${adresseAppareil(id)}/ansible/${commande}`),
   redeploiementAutomatique: (id, enabled) => client.ecrire<void>("PUT", `${adresseAppareil(id)}/ansible/auto-deploy`, { enabled }),
+  connexion: () => client.lire<MoyensDeConnexion>("/admin/api/me/sign-in"),
+  changerMotDePasse: (current, password, confirm) => client.remplacerSession<MotDePasseChange>("/admin/api/me/password", { current, password, confirm }),
+  jetons: (tous) => client.lire<Jetons>(tous ? "/admin/api/tokens?all=true" : "/admin/api/tokens"),
+  creerJeton: (saisie) => client.ecrire<SecretJeton>("POST", "/admin/api/tokens", saisie),
+  renouvelerJeton: (id, rights) => client.ecrire<SecretJeton>("POST", `/admin/api/tokens/${encodeURIComponent(id)}/rotate`, { rights }),
+  revoquerJeton: (id) => client.ecrire<void>("DELETE", `/admin/api/tokens/${encodeURIComponent(id)}`),
+  comptes: () => client.lire<Comptes>("/admin/api/accounts"),
+  creerCompte: (saisie) => client.ecrire<void>("POST", "/admin/api/accounts", saisie),
+  changerCompte: (id, changement) => client.ecrire<void>("PATCH", `/admin/api/accounts/${encodeURIComponent(id)}`, changement),
+  activerComptes: () => client.ecrire<void>("POST", "/admin/api/accounts/activate"),
+  creerGroupe: (provider, group, saisie) => client.ecrire<void>("POST", "/admin/api/group-rights", { provider, group, ...saisie }),
+  changerGroupe: (id, saisie) => client.ecrire<void>("PUT", `/admin/api/group-rights/${encodeURIComponent(id)}`, saisie),
+  retirerGroupe: (id) => client.ecrire<void>("DELETE", `/admin/api/group-rights/${encodeURIComponent(id)}`),
+  journalAcces: () => client.lire<JournalAcces>("/admin/api/access-events"),
   deconnecter() {
     // Un envoi de formulaire, comme l’ancienne console : le serveur efface le cookie et ouvre la connexion.
     const formulaire = document.createElement("form");

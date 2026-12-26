@@ -1,4 +1,4 @@
-/** Découverte, menu de démarrage, zone de danger, et les réglages encore servis par l’ancienne console. */
+/** Découverte, menu de démarrage et zone de danger. */
 import { source } from "@donnees";
 import { Button, Input, Radio, Select, Switch } from "@cloudflare/kumo";
 import { useState } from "react";
@@ -93,17 +93,6 @@ export function MenuDemarrage() {
             texte="Les appareils qui utilisent la clé actuelle devront accepter la nouvelle, une fois, devant leur écran. À faire seulement si la clé a pu être copiée." />
         </>
       )}
-    </Section>
-  );
-}
-
-/** Les comptes arrivent avec la tranche suivante : la section renvoie vers la page en place. */
-export function Renvoi({ id, texte, adresse }: { id: string; texte: string; adresse: string }) {
-  return (
-    <Section id={id} corps="p-0">
-      <Ligne titre="Encore dans l’ancienne console" texte={texte}>
-        <a className="text-base text-kumo-link" href={adresse}>Ouvrir</a>
-      </Ligne>
     </Section>
   );
 }

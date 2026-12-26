@@ -5,7 +5,8 @@ import { useMoi, voit } from "../droits.ts";
 import { Acces } from "../reglages/acces.tsx";
 import { Ansible } from "../reglages/ansible.tsx";
 import { Attente } from "../reglages/communs.tsx";
-import { Danger, Decouverte, MenuDemarrage, Renvoi } from "../reglages/divers.tsx";
+import { Comptes } from "../reglages/comptes.tsx";
+import { Danger, Decouverte, MenuDemarrage } from "../reglages/divers.tsx";
 import { MisesAJour } from "../reglages/mises-a-jour.tsx";
 import { DemarrageReseau } from "../reglages/reseau.tsx";
 import { remplacer, useRoute } from "../route.ts";
@@ -15,7 +16,7 @@ import { SECTIONS } from "./sections.ts";
 const CONTENUS: Record<string, () => ReactNode> = {
   "demarrage-reseau": () => <DemarrageReseau />,
   "mises-a-jour": () => <MisesAJour />,
-  comptes: () => <Renvoi id="comptes" adresse="/admin/access/users" texte="Comptes, droits et jetons." />,
+  comptes: () => <Comptes />,
   acces: () => <Acces />,
   decouverte: () => <Decouverte />,
   "menu-demarrage": () => <MenuDemarrage />,
