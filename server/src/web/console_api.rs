@@ -7,6 +7,8 @@ pub(super) mod devices;
 pub(super) mod home;
 pub(super) mod install;
 pub(super) mod server_jobs;
+pub(super) mod presets;
+pub(super) mod systems;
 
 use super::{
     access::Account,
@@ -31,7 +33,7 @@ use std::{net::IpAddr, time::Duration};
 use tokio::time::timeout;
 
 pub(super) const PREFIX: &str = "/admin/api/";
-const MAX_BODY: usize = 64 * 1024;
+pub(super) const MAX_BODY: usize = 64 * 1024;
 
 pub(super) async fn serve(
     site: &Site,
@@ -56,7 +58,8 @@ async fn answer(
     peer: IpAddr,
     body: Incoming,
 ) -> Result<Reply, Reply> {
-    let data = received(site, parts, peer, body).await?;
+    let limit = presets::body_limit(route).unwrap_or(MAX_BODY);
+    let data = received(site, parts, peer, body, limit).await?;
     let readable = data.is_none();
     let action = match route {
         "me" if readable => Action::Me,
@@ -78,6 +81,7 @@ pub(super) async fn received(
     parts: &Parts,
     peer: IpAddr,
     body: Incoming,
+    limit: usize,
 ) -> Result<Option<Value>, Reply> {
     if matches!(parts.method, Method::GET | Method::HEAD) {
         return Ok(None);
@@ -90,7 +94,7 @@ pub(super) async fn received(
             None,
         ));
     }
-    read_json(parts, body).await.map(Some)
+    read_json(parts, body, limit).await.map(Some)
 }
 
 /// Le domaine qui reconnaît l’adresse ; les appareils répondent aux adresses inconnues.
@@ -116,8 +120,19 @@ async fn find(
     if let Some(action) = server_jobs::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiJobs(action));
     }
+    // Avant `systems/{id}`, qui prendrait « service » pour un identifiant.
     if let Some(action) = alpine::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiAlpine(action, site.assets.http_root().to_owned()));
+    }
+    if let Some(action) = systems::Route::find(route, method, data.as_ref())? {
+        // La préparation Proxmox grave dans le média l’adresse et le certificat de ce serveur.
+        let profile = site.pxe_ip.map(|address| {
+            format!("{address}:{}:{}", site.console_port.access(0).0, site.tls.pin())
+        });
+        return Ok(Action::ApiSystems(action, profile));
+    }
+    if let Some(action) = presets::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiPresets(action, site.assets.http_root().to_owned()));
     }
     Ok(Action::ApiDevices(devices::Route::find(route, method, data)?))
 }
@@ -132,7 +147,7 @@ async fn library(site: &Site) -> Library {
     }
 }
 
-async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
+async fn read_json(parts: &Parts, body: Incoming, limit: usize) -> Result<Value, Reply> {
     if !has_media_type(&parts.headers, "application/json") {
         return Err(error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -142,7 +157,7 @@ async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
         ));
     }
     let (status, code, message) =
-        match timeout(Duration::from_secs(5), Limited::new(body, MAX_BODY).collect()).await {
+        match timeout(Duration::from_secs(5), Limited::new(body, limit).collect()).await {
             Ok(Ok(data)) => match serde_json::from_slice(&data.to_bytes()) {
                 Ok(value) => return Ok(value),
                 Err(_) => (
