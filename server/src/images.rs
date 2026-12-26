@@ -231,7 +231,9 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
     }
     let http = http_root()?;
     image.key.path(&http)?;
-    let transfer_active = transferring(&image);
+    // Un transfert muet n’interdit plus que de le relancer.
+    let transfer_active = transferring(&image)
+        && !(matches!(requested, Change::Download) && transfer_stalled(db, id)?);
     let active = active_operations(db, &image)?;
     let last_rescue = last_rescue_image(db, &image, &http)?;
     let reason = if transfer_active {
@@ -266,7 +268,8 @@ pub(crate) fn change(db: &Connection, id: i64, requested: Change) -> Result<Chan
                 return Ok(Changed::Blocked(reason));
             }
             db.execute(
-                "UPDATE os_images SET enabled=1,status='pending',error_msg=NULL WHERE id=?1",
+                "UPDATE os_images SET enabled=1,status='pending',error_msg=NULL,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=?1",
                 [id],
             )?;
         }
@@ -454,6 +457,19 @@ fn can_delete(db: &Connection, image: &Image, http: &Path) -> Result<bool, Error
         && !last_rescue_image(db, image, http)?
         && !active_operations(db, image)?
         && model_references(db, image.key.id)?.is_empty())
+}
+
+// Un transfert publie son avancement à quelques secondes d’intervalle ; les contrôles d’intégrité
+// d’une grosse image, eux, se taisent pendant qu’ils travaillent.
+pub(crate) const STALL_MINUTES: u32 = 5;
+
+pub(crate) fn transfer_stalled(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM os_images WHERE id=?1 AND status='downloading'
+             AND julianday(updated_at)<julianday('now',?2))",
+        params![id, format!("-{STALL_MINUTES} minutes")],
+        |row| row.get(0),
+    )
 }
 
 fn transferring(image: &Image) -> bool {

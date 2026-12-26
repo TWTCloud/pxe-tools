@@ -63,6 +63,7 @@ const ETATS_IMAGE: Record<Systeme["state"], { libelle: string; point?: string }>
   unavailable: { libelle: "Indisponible", point: "bg-kumo-fill" },
   pending: { libelle: "En attente" },
   downloading: { libelle: "Téléchargement" },
+  stalled: { libelle: "Transfert sans progression", point: "bg-kumo-danger" },
   deleting: { libelle: "Suppression en cours" },
 };
 
@@ -118,6 +119,7 @@ function CarteImage({ image }: { image: Systeme }) {
   const moi = useMoi();
   const [fenetre, setFenetre] = useState<Demande | "usages" | null>(null);
   const [demande, setDemande] = useState<Demande>("supprimer");
+  const [relance, setRelance] = useState(false);
   const nom = image.title;
   const actions = image.actions;
   const refus = actions?.[DEMANDES[demande].action].reason ?? null;
@@ -126,7 +128,11 @@ function CarteImage({ image }: { image: Systeme }) {
     setDemande(d);
     setFenetre(d);
   };
-  const relancer = () => (actions?.download.allowed ? executer(source.telechargerSysteme(image.id), "Téléchargement demandé", nom) : ouvrir("relancer"));
+  const relancer = () => {
+    if (!actions?.download.allowed) return ouvrir("relancer");
+    setRelance(true);
+    void executer(source.telechargerSysteme(image.id), "Téléchargement demandé", nom).finally(() => setRelance(false));
+  };
   const faire = () => {
     const envoi = demande === "supprimer" ? source.supprimerSysteme(image.id)
       : demande === "relancer" ? source.telechargerSysteme(image.id) : source.activerSysteme(image.id, false);
@@ -141,7 +147,7 @@ function CarteImage({ image }: { image: Systeme }) {
         logo={<LogoFamille id={familleImage(image.distro)} taille={26} className={image.state === "disabled" ? "opacity-50 grayscale" : ""} />}
         titre={nom}
         precision={nomProcesseur(image.arch)}
-        etat={<Etat {...ETATS_IMAGE[image.state]} />}
+        etat={<Etat {...(relance ? { libelle: "Relance en cours" } : ETATS_IMAGE[image.state])} />}
         menu={(usages || actions) && (
           <Menu nom={nom}>
             {usages && <DropdownMenu.Item icon={EyeIcon} onClick={() => setFenetre("usages")}>Voir où il est utilisé</DropdownMenu.Item>}
@@ -157,7 +163,7 @@ function CarteImage({ image }: { image: Systeme }) {
             )}
           </Menu>
         )}
-        pied={<PiedImage image={image} relancer={actions ? relancer : undefined} />}
+        pied={<PiedImage image={image} relancer={actions && !relance ? relancer : undefined} />}
       />
       <Confirmation
         ouvert={fenetre === demande} fermer={() => setFenetre(null)} danger={demande === "supprimer"} bloque={refus !== null}
@@ -176,11 +182,14 @@ function CarteImage({ image }: { image: Systeme }) {
 function PiedImage({ image, relancer }: { image: Systeme; relancer: (() => unknown) | undefined }) {
   if (image.state === "downloading")
     return <Meter label="Téléchargement" value={image.progress ?? 0} customValue={`${image.progress ?? 0} %`} className="w-full" indicatorClassName="bg-kumo-contrast bg-none" />;
-  if (image.state === "failed" || image.state === "missing")
+  if (image.state === "failed" || image.state === "missing" || image.state === "stalled")
     return (
       <>
-        <span className="min-w-0 text-pretty">{image.error ?? "Ses fichiers ne sont plus sur le serveur. Il n’est plus proposé à l’installation."}</span>
-        {relancer && <Button size="sm" variant="secondary" onClick={() => void relancer()}>Relancer</Button>}
+        <span className="min-w-0 text-pretty">
+          {image.error ?? "Ses fichiers ne sont plus sur le serveur. Il n’est plus proposé à l’installation."}
+          {image.state === "stalled" && image.progress !== null && <span className="chiffres"> Arrêté à {image.progress} %.</span>}
+        </span>
+        {relancer && <Button size="sm" variant="secondary" onClick={() => void relancer()}>{image.state === "stalled" ? "Relancer le téléchargement" : "Relancer"}</Button>}
       </>
     );
   if (image.state === "pending") return <span>Le téléchargement commencera sous peu.</span>;
