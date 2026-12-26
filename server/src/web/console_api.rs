@@ -7,6 +7,7 @@ pub(super) mod devices;
 pub(super) mod home;
 pub(super) mod install;
 pub(super) mod server_jobs;
+pub(super) mod presets;
 pub(super) mod systems;
 
 use super::{
@@ -118,6 +119,9 @@ async fn find(
             format!("{address}:{}:{}", site.console_port.access(0).0, site.tls.pin())
         });
         return Ok(Action::ApiSystems(action, profile));
+    }
+    if let Some(action) = presets::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiPresets(action));
     }
     Ok(Action::ApiDevices(devices::Route::find(route, method, data)?))
 }

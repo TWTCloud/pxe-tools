@@ -986,3 +986,23 @@ export interface ImportMedia {
   sha256: string;
   profile: string;
 }
+
+export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
+
+export interface Modele {
+  id: string;
+  name: string;
+  /** Vide pour un compte qui ne peut que consulter. */
+  description: string;
+  family: string;
+  version: string;
+  method: MethodeModele;
+  devices: number;
+  /** Le dépôt Git a changé depuis la dernière synchronisation : un choix est attendu. */
+  git_conflict: boolean;
+  actions: { duplicate: boolean; delete: ActionSysteme } | null;
+}
+
+export interface Modeles {
+  presets: Modele[];
+}

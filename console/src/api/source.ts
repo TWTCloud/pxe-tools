@@ -4,7 +4,7 @@
  */
 import type { ComponentType } from "react";
 import type {
-  AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi,
+  AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
   ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
   ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
@@ -70,6 +70,10 @@ export interface Source {
   importerMedia(media: ImportMedia): Promise<void>;
   /** `part` va de 0 à 1 ; `signal` interrompt l’envoi. */
   envoyerMedia(fichier: File, champs: ChampsEnvoi, progression: (part: number) => void, signal: AbortSignal): Promise<void>;
+  /** Les modèles d’installation ; les créer et les modifier reste à la console actuelle. */
+  modeles(): Promise<Modeles>;
+  dupliquerModele(id: string, nom: string): Promise<void>;
+  supprimerModele(id: string): Promise<void>;
   deconnecter(): void;
   /** Ce qui doit tourner tant que la page est ouverte. */
   demarrer(): void;
