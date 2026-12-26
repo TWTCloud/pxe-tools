@@ -1,6 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { ErreurCoupure } from "../api/client.ts";
-import { donnerCode, lireAcces, Refus } from "./serveur.ts";
+import { donnerCode, lireAcces, lireConfiguration, Muet, Refus } from "./serveur.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -27,9 +26,22 @@ test("un_refus_garde_sa_raison_et_son_attente", async () => {
 
 test("un_serveur_muet_n_est_pas_un_refus", async () => {
   repondre(new TypeError("Failed to fetch"));
-  await expect(lireAcces()).rejects.toBeInstanceOf(ErreurCoupure);
+  await expect(lireAcces()).rejects.toBeInstanceOf(Muet);
   repondre(new Response("<html>", { status: 502 }));
-  await expect(lireAcces()).rejects.toBeInstanceOf(ErreurCoupure);
+  await expect(lireAcces()).rejects.toBeInstanceOf(Muet);
   repondre(new Response("<html>", { status: 200 }));
   await expect(lireAcces()).rejects.toMatchObject({ message: "Le serveur a renvoyé une réponse illisible." });
+});
+
+test("une_session_finie_ou_une_etape_close_change_de_page", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("window", { location: { pathname: "/init/network", assign } });
+  const rendu = vi.fn();
+  for (const [statut, code] of [[401, "login_required"], [409, "closed"]] as const) {
+    repondre(Response.json({ error: code, message: "…" }, { status: statut }));
+    void lireConfiguration().then(rendu, rendu);
+  }
+  await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+  expect(assign.mock.calls.flat().sort()).toEqual(["/init", "/login?next=%2Finit%2Fnetwork"]);
+  expect(rendu).not.toHaveBeenCalled();
 });

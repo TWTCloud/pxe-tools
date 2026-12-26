@@ -72,11 +72,6 @@ export function Code({ duLien }: { duLien: string | undefined }) {
         window.location.assign(next);
       },
       (erreur: Error) => {
-        // La configuration s’est terminée ailleurs : le serveur sait quelle page montrer.
-        if (erreur instanceof Refus && erreur.code === "closed") {
-          window.location.assign("/init");
-          return;
-        }
         setEnvoi(false);
         if (!(erreur instanceof Refus)) setEchec({ genre: "muet" });
         else if (erreur.code === "invalid_code") setEchec({ genre: "refuse" });
