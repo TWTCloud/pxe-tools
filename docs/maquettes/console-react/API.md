@@ -89,7 +89,9 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `GET systems` | **agrégation à écrire** : images, Windows, RHEL, Proxmox, Alpine ; état, progression, taille connue, actions permises avec motif | images.read | `managed_images`, `winpe::image_library`, `linux_boot::available` | A5 |
 | `GET systems/{id}/usages` | modèles et appareils avec la raison | presets.read ou devices.read | `images::model_references` | A5 |
 | `PUT systems/{id}`, `POST …/download`, `DELETE systems/{id}` | activer, relancer, supprimer (asynchrone, refus motivés) | images.write | `images::change` | A5 |
+| `GET systems/service` | Alpine : état, progression, raison d’un échec, versions précédentes, place, actions permises avec motif | images.read | `alpine::latest`, `alpine::retained` | A5 |
 | `POST systems/service/prepare` | système de service | images.write | `alpine::queue` | A5 |
+| `DELETE systems/service` | retirer Alpine : `{"confirm":"Alpine"}`, refusé tant que PXE en a besoin (asynchrone) | images.write | `alpine::queue_removal` | A5 |
 | `GET catalog` | familles, versions, architectures, actualisation, automatique, `pxe_ready` | images.read | `catalog()` | A5 |
 | `POST catalog/selection`, `catalog/refresh`, `PUT catalog/auto` | | images.write | `queue_image`, `refresh_catalog`, `auto_refresh` | A5 |
 | `POST media`, `media/rhel`, `media/windows-evaluation` | import par nom de fichier, lien ou jeton → 202 | images.write | `media`, `rhel::queue` | A5 |

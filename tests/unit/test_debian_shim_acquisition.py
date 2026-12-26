@@ -123,6 +123,24 @@ class DebianShimAcquisition(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 shim.shim_build(value)
 
+    def test_grub_modules_must_match_the_host_assembler(self):
+        def debian(args, **_):
+            self.assertEqual(args[0], 'dpkg-query')
+            return b'2.12-9'
+        with mock.patch.object(shim, 'run', side_effect=debian):
+            self.assertTrue(shim.matching_grub_version('2.12-9'))
+            self.assertFalse(shim.matching_grub_version('2.12-10'))
+
+        def rpm(args, **_):
+            if args[0] == 'dpkg-query':
+                raise subprocess.CalledProcessError(1, args)
+            self.assertEqual(args[-1], 'grub2-tools')
+            return b'2.12'
+        with mock.patch.object(shim, 'run', side_effect=rpm):
+            self.assertTrue(shim.matching_grub_version('2.12-9+deb13u1'))
+            self.assertFalse(shim.matching_grub_version('2.14-1'))
+            self.assertFalse(shim.matching_grub_version('2.12~rc1-1'))
+
     def test_signed_hash_parsers_reject_missing_ambiguous_or_invalid(self):
         digest = 'a' * 64
         relative = 'main/installer-amd64/current/images/SHA256SUMS'

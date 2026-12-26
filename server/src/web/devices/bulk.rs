@@ -299,6 +299,9 @@ fn make_plan(
             "Définissez un nom d’hôte valide dans l’assistant individuel.",
         )));
     }
+    if crate::ansible_hosts::names_other_hosts(db, &hostname)? {
+        return Ok(Err(Rejection::adapt(crate::ansible_hosts::RULE)));
+    }
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(Err(Rejection::block("Inventaire PXE requis.")));
     };
@@ -379,6 +382,9 @@ fn make_plan(
     snapshot["review_boot_mode"] = device.inventory["inventory"]["boot_mode"].clone();
     if let Err(reason) = preseed::validate_plan(db, &machine, &snapshot)? {
         return Ok(Err(Rejection::adapt(reason)));
+    }
+    if !super::approved_sources::variables_approved(db, &snapshot)? {
+        return Ok(Err(Rejection::block(super::approved_sources::VARIABLES_REFUSED)));
     }
     let fingerprint = super::review_fingerprint(json!({
             "machine":id,"model":selection.preset,"image":image_id,"snapshot":snapshot,
