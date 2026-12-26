@@ -97,6 +97,17 @@ test "$("${auth[@]}" "${form[@]}" --data-urlencode "network_address_0=$a|203.0.1
 test "$("${auth[@]}" "${form[@]}" --data-urlencode "network_address_0=$a|203.0.113.2" \
     --data-urlencode "network_address_1=$b|198.19.77.2" "$origin/settings/network")" = 303
 
+# A small image with its recorded digests: the boot network refuses to start without one.
+publish_alpine() (
+    version=$(python3 -c 'import json; print(json.load(open("/opt/pxe-tools/scripts/alpine-release.json"))["version"])')
+    for arch in amd64 arm64; do
+        install -d -m 0755 "$1/netboot/alpine-service/$version/$arch"
+        cd "$1/netboot/alpine-service/$version/$arch"
+        for file in linux initrd.gz modloop service.apkovl.tar.gz; do printf 'fixture' >"$file"; done
+        { printf '%s\n' "$version"; sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready
+    done
+)
+publish_alpine "${HTTP_ROOT:-/srv/http}"
 bash /opt/pxe-tools/scripts/bootstrap-render-templates.sh
 bash /opt/pxe-tools/scripts/bootstrap-restart-dnsmasq.sh
 test "$(curl -fsS --retry 6 --retry-connrefused --max-time 4 http://127.0.0.1/healthz)" = ok
@@ -221,3 +232,70 @@ probe_uefi a 203.0.113.2 windows-x64/ipxe-shim.efi
 probe_uefi b 198.19.77.2 grubnetx64.efi
 publish_windows_host ''
 probe_uefi a 203.0.113.2 grubnetx64.efi
+
+# Every start of dnsmasq verifies the discovery image, whoever starts it.
+docker exec -i "$server" bash -es -- "$variant" <<'GUEST'
+set -euo pipefail
+variant=$1
+export PATH="/command:$PATH"
+if [[ "$variant" == apt ]]; then
+    set -a
+    source /usr/lib/pxe-tools/native/default.env
+    source /var/lib/pxe-tools-native/runtime.env
+    set +a
+    # Applying the network restarted the worker: let its queued network jobs finish,
+    # then stop it, so that only the service itself starts dnsmasq below.
+    for _ in {1..90}; do
+        jobs=$(sqlite3 -cmd '.timeout 5000' /var/lib/pxe-tools/pxe-tools.sqlite \
+            "SELECT count(*) FROM init_jobs WHERE job_type LIKE 'bootstrap:%' AND status IN ('pending','running')")
+        [[ "$jobs" == 0 ]] && break
+        sleep 1
+    done
+    test "$jobs" = 0
+    systemctl stop pxe-tools-worker.service
+fi
+waiting="$(dirname "${PXE_DNSMASQ_CONFIG:-/etc/dnsmasq.d/pxe.conf}")/.alpine-required"
+sockets() { ss -Hlun '( sport = :67 or sport = :69 or sport = :4011 )'; }
+daemon() {
+    if [[ "$variant" == apt ]]; then systemctl show --property=MainPID --value pxe-tools-dnsmasq.service
+    else s6-svstat -o pid /run/service/dnsmasq; fi
+}
+restart() {
+    if [[ "$variant" == apt ]]; then systemctl restart pxe-tools-dnsmasq.service
+    else s6-svc -r /run/service/dnsmasq; fi
+}
+# Same PID twice, different from the previous one, once the service has become dnsmasq.
+settled() {
+    local previous=$1 last='' pid
+    for _ in {1..30}; do
+        sleep 1
+        pid=$(daemon)
+        [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == dnsmasq ]] || pid=''
+        if [[ -n "$pid" && "$pid" != "$previous" && "$pid" == "$last" ]]; then return; fi
+        last=$pid
+    done
+    echo 'dnsmasq did not start again' >&2
+    exit 1
+}
+version=$(python3 -c 'import json; print(json.load(open("/opt/pxe-tools/scripts/alpine-release.json"))["version"])')
+modloop="${HTTP_ROOT:-/srv/http}/netboot/alpine-service/$version/amd64/modloop"
+test -n "$(sockets)"
+for start in restart respawn; do
+    printf 'altered' >"$modloop"
+    pid=$(daemon)
+    if [[ "$start" == restart ]]; then restart; else kill -KILL "$pid"; fi
+    settled "$pid"
+    if [[ -n "$(sockets)" || ! -e "$waiting" ]]; then
+        printf 'PXE network open after a dnsmasq %s with an altered image\n' "$start" >&2
+        exit 1
+    fi
+    test "$(curl -fsS --max-time 4 http://127.0.0.1/healthz)" = ok
+    printf 'fixture' >"$modloop"
+    pid=$(daemon)
+    restart
+    settled "$pid"
+    test -n "$(sockets)"
+    test ! -e "$waiting"
+done
+printf 'Altered discovery image refused on restart and respawn (%s)\n' "$variant"
+GUEST

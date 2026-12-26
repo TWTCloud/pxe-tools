@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::schedule::{catalog_blocked, AUTO_CATALOG};
-use crate::connect;
+use crate::{alpine::Service, connect};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     error::Error,
@@ -17,6 +17,10 @@ use std::{
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
 pub(crate) const APPLY_NETWORK: &str = "bootstrap:apply_pxe_network";
+pub(crate) const RESTART_NETWORK: &str = "bootstrap:restart_dnsmasq";
+const ALPINE_REQUIRED: &str =
+    "Serveur PXE non démarré : l’image Alpine de découverte n’est pas vérifiée. \
+    Téléchargez-la dans Images PXE ; l’activation reprendra ensuite.";
 
 const JOBS: &[(&str, &str, Option<&str>)] = &[
     (
@@ -47,11 +51,7 @@ const JOBS: &[(&str, &str, Option<&str>)] = &[
         "bootstrap-build-grub.sh",
         Some("REBUILD"),
     ),
-    (
-        "bootstrap:restart_dnsmasq",
-        "bootstrap-restart-dnsmasq.sh",
-        None,
-    ),
+    (RESTART_NETWORK, "bootstrap-restart-dnsmasq.sh", None),
     (
         "bootstrap:refresh_catalog",
         "bootstrap-refresh-catalog.sh",
@@ -71,6 +71,10 @@ pub(super) fn supports(kind: &str) -> bool {
 }
 
 pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorBox> {
+    execute(database, id, scripts, &Service::from_environment())
+}
+
+fn execute(database: &Path, id: i64, scripts: &Path, alpine: &Service) -> Result<(), ErrorBox> {
     if !database.is_absolute() || !scripts.is_absolute() || id <= 0 {
         return Err("Expected a positive job ID and absolute worker paths".into());
     }
@@ -134,6 +138,7 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
                 id,
                 false,
                 automatic,
+                alpine,
                 &format!("[worker] Échec lancement : {error}\n"),
             )?;
             return Ok(());
@@ -154,6 +159,7 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
         id,
         status.success(),
         automatic,
+        alpine,
         &format!("\n[worker] exit code = {code}\n"),
     )?;
     let state = if status.success() {
@@ -176,7 +182,18 @@ fn collect(
     let prefix = option.map_or_else(String::new, |name| format!("{name}=1 "));
     let mut batch = format!("[worker] $ {prefix}{}\n", path.display()).into_bytes();
     let mut last = Instant::now();
-    while logs.read_until(b'\n', &mut batch)? != 0 {
+    let mut line = Vec::new();
+    while logs.read_until(b'\n', &mut line)? != 0 {
+        if let Some((percent, message)) = progress(&line) {
+            db.execute(
+                "UPDATE init_jobs SET progress_percent=?2,message=?3,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=?1 AND status='running'",
+                params![id, percent, message],
+            )?;
+        } else {
+            batch.extend_from_slice(&line);
+        }
+        line.clear();
         if batch.len() >= 16_384 || last.elapsed() >= Duration::from_secs(1) {
             append(db, id, &batch)?;
             batch.clear();
@@ -187,6 +204,17 @@ fn collect(
         append(db, id, &batch)?;
     }
     Ok(())
+}
+
+/// A `progress:42:message` line moves the job forward instead of filling its log.
+fn progress(line: &[u8]) -> Option<(u8, &str)> {
+    let (percent, message) = std::str::from_utf8(line)
+        .ok()?
+        .trim_end()
+        .strip_prefix("progress:")?
+        .split_once(':')?;
+    let percent = percent.parse().ok().filter(|percent| *percent <= 100)?;
+    Some((percent, message))
 }
 
 fn append(db: &Connection, id: i64, text: &[u8]) -> rusqlite::Result<()> {
@@ -203,6 +231,7 @@ fn finish(
     id: i64,
     ok: bool,
     automatic: bool,
+    alpine: &Service,
     log: &str,
 ) -> rusqlite::Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -215,7 +244,29 @@ fn finish(
                     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
                    [crate::now().to_string()])?;
     }
-    if updated == 1 && ok && crate::alpine::all_ready() {
+    if updated == 1 && !ok && alpine.waiting() {
+        tx.execute(
+            "UPDATE init_jobs SET message=?2 WHERE id=?1 AND job_type IN (?3,?4)",
+            params![id, ALPINE_REQUIRED, APPLY_NETWORK, RESTART_NETWORK],
+        )?;
+    }
+    if updated == 1 && !ok {
+        let log: Option<String> = tx
+            .query_row(
+                "SELECT COALESCE(log,'') FROM init_jobs WHERE id=?1 AND job_type=?2",
+                params![id, crate::alpine::JOB],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(log) = log {
+            tx.execute(
+                "UPDATE init_jobs SET message=?2 WHERE id=?1",
+                params![id, crate::alpine::failure(&log)],
+            )?;
+        }
+    }
+    let mut resumed = false;
+    if updated == 1 && ok && crate::alpine::all_ready_at(&alpine.root) {
         tx.execute(
             "INSERT INTO settings(key,value)
              SELECT 'alpine_boot_menus_version',?2 FROM init_jobs
@@ -233,10 +284,35 @@ fn finish(
         )?;
         if prepared {
             if crate::setting(&tx, "pxe_enabled")? == "on" {
-                crate::pxe::enqueue_menus(&tx)?;
+                resumed = alpine.waiting();
+                if resumed {
+                    resume_network(&tx)?;
+                } else {
+                    crate::pxe::enqueue_menus(&tx)?;
+                }
             }
             crate::web::queue_initial_activation(&tx)?;
         }
     }
-    tx.commit()
+    tx.commit()?;
+    if resumed {
+        // The queued job decides again; keeping this would blame Alpine for its other failures.
+        if let Err(error) = std::fs::remove_file(&alpine.required) {
+            eprintln!("[worker] Attente de l’image Alpine non effacée : {error}");
+        }
+    }
+    Ok(())
 }
+
+fn resume_network(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO init_jobs(job_type,status,message)
+         SELECT ?1,'pending','Activation du réseau après vérification d’Alpine'
+         WHERE NOT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
+        [APPLY_NETWORK],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
