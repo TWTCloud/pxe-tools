@@ -16,18 +16,27 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'app'))
+import ansible_approved_sources
 import repository_scope
 import worker
 
 APPROVED = '- hosts: all\n  tasks:\n    - debug:\n        msg: APPROVED_BYTES\n'
 CHANGED = APPROVED.replace('APPROVED_BYTES', 'UNAPPROVED_BYTES')
 VARIABLES = '{"site": "secret-demo"}'
+# Valid JSON that Ansible does not read as Python does when handed as written.
+DISGUISED = '{"z": {"__ansible_unsafe": 1}, "z": 0, "line": "one\x85\x85two"}'
 # Stands for ansible-playbook: records what it was asked to run, and the bytes it would have read.
 RECORDER = '''#!{python}
 import json, os, sys
 with open({record!r}, "w") as record:
     json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "playbook": open(sys.argv[1]).read(),
                "environment": {{k: v for k, v in os.environ.items() if k.startswith("ANSIBLE_")}}}}, record)
+'''
+# Stands for ansible-inventory: the machines sit in one group of their own.
+LISTER = '''#!{python}
+import json
+print(json.dumps({{"_meta": {{"hostvars": {{}}}}, "all": {{"children": ["ungrouped", "servers"]}},
+                  "servers": {{"hosts": ["target", "SRV-01", "pve_01.example.test", "All", "café"]}}}}))
 '''
 
 
@@ -47,6 +56,10 @@ class Redeploy(unittest.TestCase):
         self.executable = self.home / 'ansible-playbook'
         self.executable.write_text(RECORDER.format(python=sys.executable, record=str(self.record)))
         self.executable.chmod(0o700)
+        lister = self.home / 'ansible-inventory'
+        lister.write_text(LISTER.format(python=sys.executable))
+        lister.chmod(0o700)
+        self.hostname = 'target'
         (self.home / 'vault').write_text('fixture-only\n')
         (self.home / 'inventory').write_text('target\n')
         self.pull = lambda: None
@@ -56,7 +69,7 @@ class Redeploy(unittest.TestCase):
         self.db.row_factory = sqlite3.Row
         self.addCleanup(self.db.close)
         self.db.executescript('''
-            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
             CREATE TABLE machines (id INTEGER PRIMARY KEY, hostname TEXT, install_config_json TEXT);
             CREATE TABLE actions (id INTEGER PRIMARY KEY, machine_id INTEGER, type TEXT, status TEXT);
             CREATE TABLE installations (id INTEGER PRIMARY KEY, machine_id INTEGER, action_id INTEGER,
@@ -80,18 +93,25 @@ class Redeploy(unittest.TestCase):
         self.commit()
 
     def setting(self, key, value):
-        self.db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, value))
+        self.db.execute('INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)', (key, value))
 
     def configure(self, config):
-        self.db.execute('INSERT OR REPLACE INTO machines VALUES (5, ?, ?)', ('target', json.dumps(config)))
+        self.db.execute('INSERT OR REPLACE INTO machines VALUES (5, ?, ?)', (self.hostname, json.dumps(config)))
 
-    def approve(self) -> str:
+    def approve_variables(self, variables=VARIABLES, role='web'):
+        """What the console stores when an administrator approves the extra variables of a role."""
+        digest = hashlib.sha256(f'{role}\0{variables}'.encode()).hexdigest()
+        self.setting(f'ansible_approved_variables:{digest}', variables)
+
+    def approve(self, variables=VARIABLES) -> str:
         """The receipt the console stores when an administrator approves the files of a role."""
         current = repository_scope.approved_sources(self.repo, 'profile.json')
         raw = json.dumps({'schema_version': 1, 'role': 'web', 'revisions': {'Config': current['revision']},
                           'playbook': current['playbooks']['web'], 'files': current['files']})
         self.setting('ansible_approved_sources', 'on')
         self.setting('ansible_approved_source:web', raw)
+        if variables is not None:
+            self.approve_variables(variables)
         return raw
 
     @contextmanager
@@ -132,6 +152,38 @@ class Redeploy(unittest.TestCase):
                 update_init_job=lambda _id, **fields: updates.append(fields)):
             worker.run_ansible_redeploy_job({'id': 1, 'job_type': 'machine:ansible_redeploy:5'})
         return updates[-1]
+
+    def pending_installation(self, approval: str | None, variables=VARIABLES) -> dict:
+        """A scheduled installation of the machine, bound to the approved files when there are some."""
+        config = {'ansible_role': 'web', 'ansible_extra_vars': variables, '_pending_action_id': 7}
+        self.db.execute("INSERT INTO actions VALUES (7, 5, 'install_only', 'running')")
+        self.db.execute("INSERT INTO installations VALUES (3, 5, 7, 'pending')")
+        if approval is not None:
+            digest = hashlib.sha256(approval.encode()).hexdigest()
+            config['_approved_ansible_source'] = digest
+            self.db.execute('INSERT INTO ansible_action_sources VALUES (7, 5, ?, ?)', (approval, digest))
+        self.configure(config)
+        return config
+
+    def install(self, config: dict, first_boot=None) -> tuple[dict, str]:
+        """run_playbook on that installation; `first_boot` stands for the wait for the installed system."""
+        job = {'install_id': 3, 'machine_id': 5, 'action_id': 7, 'hostname': self.hostname, 'ansible_role': 'web',
+               'ansible_extra_vars': config['ansible_extra_vars'], 'install_config_json': json.dumps(config)}
+        if first_boot is not None:
+            job.update(action_token='fixture-token', mac='02:00:00:00:00:05')
+        log, updates, self.checkpoints = [], [], []
+
+        def update_install(_id, **fields):
+            updates.append(fields)
+            self.db.execute('UPDATE installations SET ansible_status=?', (fields['ansible_status'],))
+
+        with self.appliance(), patch.multiple(
+                worker, is_ansible_enabled=lambda: True, update_install=update_install,
+                append_install_log=lambda _id, line: log.append(line), update_machine_status=lambda *_: None,
+                send_install_checkpoint=lambda _job, code, *_, **__: self.checkpoints.append(code),
+                wait_for_os_first_boot=first_boot):
+            worker.run_playbook(job)
+        return updates[-1], ''.join(log)
 
     def ran(self) -> dict:
         return json.loads(self.record.read_text())
@@ -209,28 +261,8 @@ class Redeploy(unittest.TestCase):
                 self.assertFalse(self.record.exists(), 'ansible-playbook ran')
 
     def test_an_installation_and_its_redeploy_run_the_same_command(self):
-        raw = self.approve()
-        digest = hashlib.sha256(raw.encode()).hexdigest()
-        config = {'ansible_role': 'web', 'ansible_extra_vars': VARIABLES,
-                  '_pending_action_id': 7, '_approved_ansible_source': digest}
-        self.configure(config)
-        self.db.execute("INSERT INTO actions VALUES (7, 5, 'install_only', 'running')")
-        self.db.execute("INSERT INTO installations VALUES (3, 5, 7, 'pending')")
-        self.db.execute('INSERT INTO ansible_action_sources VALUES (7, 5, ?, ?)', (raw, digest))
-        job = {'install_id': 3, 'machine_id': 5, 'action_id': 7, 'hostname': 'target', 'ansible_role': 'web',
-               'ansible_extra_vars': VARIABLES, 'install_config_json': json.dumps(config)}
-        log, updates = [], []
-
-        def update_install(_id, **fields):
-            updates.append(fields)
-            self.db.execute('UPDATE installations SET ansible_status=?', (fields['ansible_status'],))
-
-        with self.appliance(), patch.multiple(
-                worker, is_ansible_enabled=lambda: True, update_install=update_install,
-                append_install_log=lambda _id, line: log.append(line), update_machine_status=lambda *_: None,
-                send_install_checkpoint=lambda *_, **__: None):
-            worker.run_playbook(job)
-        self.assertEqual(updates[-1], {'ansible_status': 'success'}, ''.join(log))
+        updated, log = self.install(self.pending_installation(self.approve()))
+        self.assertEqual(updated, {'ansible_status': 'success'}, log)
         installed = self.ran()
         self.record.unlink()
 
@@ -239,6 +271,78 @@ class Redeploy(unittest.TestCase):
         self.assertEqual(redeployed['argv'], installed['argv'])
         self.assertEqual(redeployed['playbook'], installed['playbook'])
         self.assertEqual(set(redeployed['environment']), set(installed['environment']))
+
+    def test_the_key_of_approved_variables_is_shared_with_the_console(self):
+        # server/src/web/ansible_settings.rs holds this value too.
+        self.approve_variables('{"site":"demo"}')
+        self.assertIsNotNone(self.db.execute(
+            "SELECT 1 FROM settings WHERE key='ansible_approved_variables:"
+            "e9964891f65e9579e94e633d93692b528582fb4f24b22443997361aedf3004a8'").fetchone())
+        ansible_approved_sources.require_approved_variables(self.db, 'web', ' {"site":"demo"} ')
+
+    def test_variables_nobody_approved_stop_the_redeploy(self):
+        for label, approval in (('none approved', None), ('other text approved', ('{"site": "other"}', 'web')),
+                                ('another role approved', (VARIABLES, 'db'))):
+            with self.subTest(label):
+                self.db.execute("DELETE FROM settings WHERE key LIKE 'ansible_approved_variables:%'")
+                self.approve(variables=None)
+                if approval is not None:
+                    self.approve_variables(*approval)
+                done = self.redeploy()
+                self.assertEqual(done['status'], 'failed', done)
+                self.assertIn('Variables Ansible', done['message'])
+                self.assertNotIn('secret-demo', done['message'] + done['log'])
+                self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+                self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
+
+    def test_variables_nobody_approved_stop_the_installation(self):
+        updated, log = self.install(self.pending_installation(self.approve(variables=None)))
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertIn('Variables Ansible non approuvées', log)
+        self.assertNotIn('secret-demo', log)
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+        self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
+
+    def test_an_installation_without_approval_runs_after_the_first_boot(self):
+        updated, log = self.install(self.pending_installation(None), first_boot=lambda *_, **__: True)
+        self.assertEqual(updated, {'ansible_status': 'success'}, log)
+        self.assertTrue(self.record.exists(), log)
+
+    def test_an_approval_required_during_the_first_boot_wait_stops_the_installation(self):
+        def require(*_, **__):
+            self.setting('ansible_approved_sources', 'on')
+            return True
+
+        updated, log = self.install(self.pending_installation(None), first_boot=require)
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+        self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
+        self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+
+    def test_ansible_receives_the_approved_object_written_again(self):
+        expected = json.dumps(json.loads(DISGUISED))
+        self.assertTrue(expected.isascii())
+        self.assertNotIn('__ansible', expected)
+        self.configure({'ansible_role': 'web', 'ansible_extra_vars': DISGUISED})
+        self.approve(variables=DISGUISED)
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'success', done)
+        self.assertEqual(self.ran()['argv'][-2:], ['-e', expected])
+        self.record.unlink()
+
+        config = self.pending_installation(self.approve(variables=DISGUISED), variables=DISGUISED)
+        updated, log = self.install(config)
+        self.assertEqual(updated, {'ansible_status': 'success'}, log)
+        self.assertEqual(self.ran()['argv'][-2:], ['-e', expected])
+
+    def test_approved_variables_that_are_not_a_plain_json_object_are_refused(self):
+        for variables in ('{"x": {"__ansible_vault": "data"}}', '[{"site": "demo"}]', 'site=demo', '@vars.yml'):
+            with self.subTest(variables):
+                self.configure({'ansible_role': 'web', 'ansible_extra_vars': variables})
+                self.approve(variables=variables)
+                done = self.redeploy()
+                self.assertEqual(done['status'], 'failed', done)
+                self.assertFalse(self.record.exists(), 'ansible-playbook ran')
 
     def test_real_ansible_gives_the_approved_playbook_the_variables(self):
         (self.repo / 'playbooks/web.yml').write_text(
@@ -252,6 +356,134 @@ class Redeploy(unittest.TestCase):
         self.executable = Path(shutil.which('ansible-playbook'))
         done = self.redeploy()
         self.assertEqual(done['status'], 'success', done.get('log'))
+
+    def test_real_ansible_reads_the_variables_as_the_administrator_did(self):
+        (self.repo / 'playbooks/web.yml').write_text(
+            '- hosts: target\n  gather_facts: false\n  tasks:\n'
+            "    - ansible.builtin.assert:\n        that: line.split('\\n') | length == 1\n"
+            '    - ansible.builtin.command: /usr/bin/env true\n')
+        self.commit()
+        self.configure({'ansible_role': 'web', 'ansible_extra_vars': DISGUISED})
+        self.approve(variables=DISGUISED)
+        (self.home / 'inventory').write_text(
+            f'target ansible_connection=local ansible_python_interpreter={sys.executable}\n')
+        self.executable = Path(shutil.which('ansible-playbook'))
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'success', done.get('log'))
+
+    def assert_never_launched(self, done: dict):
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn(f'« {self.hostname} »', done['message'])
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+
+    def test_a_name_ansible_reads_as_something_else_is_never_launched(self):
+        # Devices recorded before the console refused these names keep them.
+        for name in ('all', 'ungrouped', 'localhost', '127.0.0.1', 'web*', 'a,b', 'a:b', 'web 01', '~web', '!x', '@x'):
+            with self.subTest(name):
+                self.hostname = name
+                self.configure({'ansible_role': 'web'})
+                self.assert_never_launched(self.redeploy())
+                self.assertFalse(self.vault_opened, 'a refusal known in advance must not consume the Vault password')
+
+    def test_an_installation_of_a_reserved_name_is_never_launched(self):
+        self.hostname = 'all'
+        updated, log = self.install(self.pending_installation(None), first_boot=lambda *_, **__: self.fail('waited'))
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertIn('« all »', log)
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+        self.assertFalse(self.vault_opened)
+
+    def test_an_ordinary_name_of_any_case_still_runs(self):
+        for name in ('target', 'SRV-01', 'pve_01.example.test', 'All', 'café'):
+            with self.subTest(name):
+                self.hostname = name
+                self.configure({'ansible_role': 'web'})
+                self.assertEqual(self.redeploy()['status'], 'success')
+
+    def test_an_inventory_that_cannot_be_listed_stops_the_launch(self):
+        (self.home / 'ansible-inventory').write_text(f'#!{sys.executable}\nraise SystemExit("broken inventory")\n')
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn('Inventaire Ansible illisible', done['message'])
+        self.assertIn('broken inventory', done['log'])
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+
+    def test_a_name_the_inventory_does_not_list_is_never_launched(self):
+        # A source Ansible could not read leaves a partial listing: what is missing may be a group.
+        self.hostname = 'absent'
+        self.configure({'ansible_role': 'web'})
+        done = self.redeploy()
+        self.assert_never_launched(done)
+        self.assertIn('Aucune machine nommée', done['message'])
+
+    def test_an_inventory_that_takes_too_long_to_list_stops_the_launch(self):
+        def expire(command, *args, **kwargs):
+            # CPython keeps the captured output as bytes, even in text mode.
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'], stderr=b'still reading the cloud')
+
+        run = subprocess.run
+        with patch.object(worker.subprocess, 'run', lambda command, *args, **kwargs: (
+                expire if command[0].endswith('ansible-inventory') else run)(command, *args, **kwargs)):
+            done = self.redeploy()
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn('Inventaire Ansible illisible', done['message'])
+        self.assertIn('still reading the cloud', done['log'])
+
+    def real_machines(self, inventory: str) -> Path:
+        """A real inventory, listed by the real ansible-inventory; each machine acted on leaves a file."""
+        touched = self.home / 'touched'
+        touched.mkdir()
+        (self.repo / 'playbooks/web.yml').write_text(
+            '- hosts: all\n  gather_facts: false\n  tasks:\n'
+            f'    - ansible.builtin.command: /usr/bin/touch {touched}/{{{{ inventory_hostname }}}}\n')
+        self.commit()
+        local = f'ansible_connection=local ansible_python_interpreter={sys.executable}'
+        (self.home / 'inventory').write_text(inventory.format(local=local))
+        self.executable = Path(shutil.which('ansible-playbook'))
+        return touched
+
+    def published_groups(self) -> list:
+        row = self.db.execute("SELECT value FROM settings WHERE key='ansible_inventory_groups'").fetchone()
+        return json.loads(row[0])
+
+    def test_real_ansible_runs_the_machine_that_shares_its_name_with_a_group(self):
+        # Ansible prefers the machine to the group: a common shape, `[pihole]` holding `pihole`.
+        touched = self.real_machines('[target]\ntarget {local}\nneighbour {local}\n')
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'success', done.get('log'))
+        self.assertEqual(os.listdir(touched), ['target'])
+        self.assertNotIn('target', self.published_groups())
+
+    def test_ansible_messages_do_not_hide_the_inventory(self):
+        touched = self.real_machines('target {local}\n')
+        self.environment = {'ANSIBLE_VERBOSITY': '1'}
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'success', done.get('log'))
+        self.assertEqual(os.listdir(touched), ['target'])
+
+    def grouped_fleet(self) -> Path:
+        """`web-servers` is a group of two machines, and the name the device bears."""
+        touched = self.real_machines('[web-servers]\ntarget {local}\nneighbour {local}\n')
+        self.hostname = 'web-servers'
+        self.configure({'ansible_role': 'web'})
+        return touched
+
+    def test_real_ansible_redeploys_no_machine_of_the_group_named_like_the_device(self):
+        touched = self.grouped_fleet()
+        done = self.redeploy()
+        self.assertEqual(sorted(os.listdir(touched)), [], done.get('log'))
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn('« web-servers »', done['message'])
+        self.assertIn('web-servers', self.published_groups())
+
+    def test_real_ansible_installs_no_machine_of_the_group_named_like_the_device(self):
+        touched = self.grouped_fleet()
+        updated, log = self.install(self.pending_installation(None, variables=None),
+                                    first_boot=lambda *_, **__: True)
+        self.assertEqual(sorted(os.listdir(touched)), [], log)
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertIn('« web-servers »', log)
+        self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
 
 
 if __name__ == '__main__':
