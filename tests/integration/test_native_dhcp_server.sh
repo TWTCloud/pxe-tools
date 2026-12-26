@@ -173,6 +173,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute('DELETE FROM machines WHERE id IN (?,?)', (reserved, fixed))
     db.execute('DELETE FROM presets WHERE id=?', (preset,))
     db.execute('DELETE FROM os_images WHERE id=?', (image,))
+    # The image leaves with this fixture; the next ones start without prepared menus.
+    db.execute("DELETE FROM settings WHERE key='alpine_boot_menus_version'")
     assert not db.execute('SELECT 1 FROM dhcp_reservations WHERE machine_id=?', (reserved,)).fetchone()
 PY
 rm -- "$HTTP_ROOT/netboot/debian/13.63.99/amd64/linux" "$HTTP_ROOT/netboot/debian/13.63.99/amd64/initrd.gz"
