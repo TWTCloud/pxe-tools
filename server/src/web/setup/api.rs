@@ -3,15 +3,17 @@
 //! The answers read by the setup screens of the React console. Each one applies the checks of the
 //! form it replaces; which screens can be opened is still decided by the pages of the wizard.
 
-use super::{read_stage, set_setup_cookie, Refusal, SetupCodeHelp, Stage, Wizard};
+use super::{
+    read_stage, setup_cookie, valid_password, valid_username, Refusal, SetupCodeHelp, Stage, Wizard,
+};
 use crate::web::{
     console_api::{error, method_not_allowed, not_found, received},
     jobs::json_reply,
-    Reply, Site,
+    sessions, Reply, Site,
 };
 use hyper::{
     body::Incoming,
-    header::{HeaderMap, HeaderValue, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS},
+    header::{HeaderMap, HeaderValue, LOCATION, RETRY_AFTER, SET_COOKIE, X_CONTENT_TYPE_OPTIONS},
     http::request::Parts,
     StatusCode,
 };
@@ -43,12 +45,20 @@ async fn answer(
     peer: IpAddr,
     body: Incoming,
 ) -> Result<Reply, Reply> {
-    if !matches!(route, "access" | "code") {
+    if !matches!(route, "access" | "code" | "account") {
         return Err(not_found());
     }
     match (route, received(site, parts, peer, body).await?) {
-        ("access", None) => Ok(site.setup.access(&parts.headers)),
+        ("access", None) => {
+            still_open(&site.database).await?;
+            Ok(site.setup.access(&parts.headers))
+        }
         ("code", Some(data)) => site.setup.accept_code(&site.database, &data).await,
+        ("account", Some(data)) => {
+            site.setup
+                .accept_account(&site.database, &parts.headers, &data, &site.admin.sessions)
+                .await
+        }
         _ => Err(method_not_allowed()),
     }
 }
@@ -62,18 +72,7 @@ impl Wizard {
     }
 
     async fn accept_code(&self, config: &Path, data: &Value) -> Result<Reply, Reply> {
-        match read_stage(config).await {
-            Some(Stage::Database | Stage::Admin | Stage::ResetFailed) => {}
-            Some(Stage::Resetting | Stage::Closed) => {
-                return Err(error(
-                    StatusCode::CONFLICT,
-                    "closed",
-                    "Le code de configuration n’est plus demandé.",
-                    None,
-                ))
-            }
-            None => return Err(unavailable()),
-        }
+        still_open(config).await?;
         let supplied = data["code"].as_str().unwrap_or_default();
         if !self.attempt(supplied).map_err(refused_attempt)? {
             return Err(error(
@@ -84,10 +83,78 @@ impl Wizard {
             ));
         }
         let token = self.grant(config).await.map_err(translated)?;
-        let mut reply = success(json!({ "next": "/init/admin" }));
-        set_setup_cookie(&mut reply, &token);
-        Ok(reply)
+        next_step(setup_cookie(&token, "/init/admin"))
     }
+
+    async fn accept_account(
+        &self,
+        config: &Path,
+        headers: &HeaderMap,
+        data: &Value,
+        sessions: &sessions::Sessions,
+    ) -> Result<Reply, Reply> {
+        still_open(config).await?;
+        if !self.authorized(headers) {
+            return Err(error(
+                StatusCode::FORBIDDEN,
+                "code_required",
+                "Redonnez le code de configuration pour continuer.",
+                None,
+            ));
+        }
+        let username = data["username"].as_str().unwrap_or_default().trim();
+        let password = data["password"].as_str().unwrap_or_default();
+        if !valid_username(username) {
+            return Err(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_username",
+                "Choisissez un identifiant sans deux-points, de 256 caractères au plus.",
+                Some("username"),
+            ));
+        }
+        if !valid_password(password) {
+            return Err(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_password",
+                "Choisissez un mot de passe d’au moins 12 caractères et de 72 octets au plus.",
+                Some("password"),
+            ));
+        }
+        let browser = Some((sessions.clone(), sessions::token(headers)));
+        next_step(
+            self.open_account(config, username.to_owned(), password.to_owned(), browser)
+                .await,
+        )
+    }
+}
+
+/// Another tab may have finished the setup, or an administrator started a reset.
+async fn still_open(config: &Path) -> Result<(), Reply> {
+    match read_stage(config).await {
+        Some(Stage::Database | Stage::Admin | Stage::ResetFailed) => Ok(()),
+        Some(Stage::Resetting | Stage::Closed) => Err(error(
+            StatusCode::CONFLICT,
+            "closed",
+            "Cette étape de la configuration est terminée.",
+            None,
+        )),
+        None => Err(unavailable()),
+    }
+}
+
+/// The page the form would have led to, with the cookies it sets.
+fn next_step(redirect: Reply) -> Result<Reply, Reply> {
+    if redirect.status() != StatusCode::SEE_OTHER {
+        return Err(translated(redirect));
+    }
+    let headers = redirect.headers();
+    let mut reply = success(json!({
+        "next": headers.get(LOCATION).and_then(|next| next.to_str().ok()),
+    }));
+    for cookie in headers.get_all(SET_COOKIE) {
+        reply.headers_mut().append(SET_COOKIE, cookie.clone());
+    }
+    Ok(reply)
 }
 
 fn success(value: Value) -> Reply {
@@ -148,17 +215,43 @@ mod tests {
     }
 
     async fn give(bench: &Bench, code: &str) -> RoutingReply {
-        post(bench, "https://example.test:8443", code).await
+        post(bench, "code", "", json!({ "code": code })).await
     }
 
-    async fn post(bench: &Bench, origin: &str, code: &str) -> RoutingReply {
-        let body = json!({ "code": code }).to_string();
+    async fn post(bench: &Bench, route: &str, headers: &str, body: Value) -> RoutingReply {
+        send(bench, "https://example.test:8443", route, headers, body).await
+    }
+
+    async fn send(
+        bench: &Bench,
+        origin: &str,
+        route: &str,
+        headers: &str,
+        body: Value,
+    ) -> RoutingReply {
+        let body = body.to_string();
         let request = format!(
-            "POST /init/api/code HTTP/1.1\r\nHost: example.test:8443\r\nConnection: close\r\nOrigin: {origin}\r\nX-PXE-Console-Request: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST /init/api/{route} HTTP/1.1\r\nHost: example.test:8443\r\nConnection: close\r\nOrigin: {origin}\r\nX-PXE-Console-Request: 1\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
         let local = Ipv4Addr::LOCALHOST;
         send_request(&bench.site, true, (local, local), &request).await
+    }
+
+    /// The proof given to the browser. The bench gives headers in lower case.
+    fn granted(accepted: &RoutingReply) -> String {
+        let cookie = accepted
+            .headers
+            .lines()
+            .find_map(|line| line.strip_prefix("set-cookie: "))
+            .unwrap();
+        let (cookie, attributes) = cookie.split_once("; ").unwrap();
+        assert_eq!(
+            attributes,
+            "path=/; secure; httponly; samesite=strict; max-age=900"
+        );
+        let token = cookie.split_once('=').unwrap().1;
+        format!("Cookie: {}={token}\r\n", super::super::SETUP_COOKIE)
     }
 
     fn body(reply: &RoutingReply) -> Value {
@@ -175,19 +268,7 @@ mod tests {
         let accepted = give(&bench, "3182-6574").await;
         assert_eq!(accepted.status, 200, "{}", accepted.body);
         assert_eq!(body(&accepted)["next"], "/init/admin");
-        let cookie = accepted
-            .headers
-            .lines()
-            .find_map(|line| line.strip_prefix("set-cookie: "))
-            .unwrap();
-        // The bench gives headers in lower case.
-        let (cookie, attributes) = cookie.split_once("; ").unwrap();
-        assert_eq!(
-            attributes,
-            "path=/; secure; httponly; samesite=strict; max-age=900"
-        );
-        let token = cookie.split_once('=').unwrap().1;
-        let cookie = format!("Cookie: {}={token}\r\n", super::super::SETUP_COOKIE);
+        let cookie = granted(&accepted);
 
         for (headers, granted) in [("", false), (cookie.as_str(), true)] {
             let access = bench.get("/init/api/access", headers).await;
@@ -223,9 +304,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_account_needs_the_code_and_the_common_rules() {
+        let bench = bench();
+        let account =
+            |username: &str, password: &str| json!({ "username": username, "password": password });
+        let refused = post(&bench, "account", "", account("atelier", "douze-lettres")).await;
+        assert_eq!(refused.status, 403);
+        assert_eq!(body(&refused)["error"], "code_required");
+
+        let cookie = granted(&give(&bench, CODE).await);
+        for (username, password, field) in [
+            (" ", "douze-lettres", "username"),
+            ("ate:lier", "douze-lettres", "username"),
+            ("atelier", "onze-lettre", "password"),
+            ("atelier", &"é".repeat(37), "password"),
+        ] {
+            let refused = post(&bench, "account", &cookie, account(username, password)).await;
+            assert_eq!(refused.status, 422);
+            assert_eq!(body(&refused)["field"], field);
+        }
+        assert!(!bench.site.database.exists(), "a refusal creates nothing");
+        // The refusals did not consume the proof.
+        assert_eq!(
+            body(&bench.get("/init/api/access", &cookie).await)["granted"],
+            true
+        );
+    }
+
+    #[tokio::test]
     async fn another_site_cannot_try_codes() {
         let bench = bench();
-        let refused = post(&bench, "https://ailleurs.test", CODE).await;
+        let refused = send(
+            &bench,
+            "https://ailleurs.test",
+            "code",
+            "",
+            json!({ "code": CODE }),
+        )
+        .await;
         assert_eq!(refused.status, 403);
         assert_eq!(body(&refused)["error"], "invalid_origin");
         assert!(!refused.headers.contains("set-cookie"));
@@ -238,6 +354,7 @@ mod tests {
         let refused = give(&bench, CODE).await;
         assert_eq!(refused.status, 409);
         assert_eq!(body(&refused)["error"], "closed");
+        assert_eq!(bench.get("/init/api/access", "").await.status, 409);
         assert!(!refused.headers.contains("set-cookie"));
     }
 
