@@ -379,6 +379,9 @@ pub(super) fn submit(
     if let Err(reason) = preseed::validate_plan(&tx, &candidate, &snapshot)? {
         return refuse(Refusal::invalid("", reason));
     }
+    if !super::approved_sources::variables_approved(&tx, &snapshot)? {
+        return refuse(Refusal::conflict("", super::approved_sources::VARIABLES_REFUSED));
+    }
     let source_digest = match super::approved_sources::selected(&tx, &snapshot) {
         Ok(source) => source.as_deref().map(super::approved_sources::fingerprint),
         Err(_) => return refuse(Refusal::conflict("", "Reçu des sources Ansible indisponible ou invalide.")),

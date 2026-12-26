@@ -71,9 +71,16 @@ l’indiquent.
 Avec l’approbation activée, installation et redéploiement exigent un inventaire
 désigné par `ANSIBLE_INVENTORY`, placé **hors du dépôt cloné** : Ansible charge
 les `group_vars` et `host_vars` voisins d’un inventaire et exécute un inventaire
-exécutable, sans qu’aucun de ces fichiers soit approuvé. Les variables
-supplémentaires du modèle ou de l’appareil ne sont pas couvertes par
-l’approbation.
+exécutable, sans qu’aucun de ces fichiers soit approuvé.
+
+Les variables supplémentaires s’approuvent aussi, dans les réglages Ansible :
+la page liste celles des modèles et des appareils, et un Admin approuve leur
+texte exact, rôle par rôle. Seul un objet JSON s’approuve, sans clé
+`__ansible…` ; Ansible le reçoit réécrit en ASCII. Installation et
+redéploiement sont refusés tant que leurs variables ne le sont pas. Des
+variables saisies à la programmation d’une installation doivent d’abord figurer
+dans un modèle. L’approbation porte sur le rôle et le texte, pas sur
+l’appareil, et reste acquise ; retirer des variables n’en demande pas.
 
 Le paquet refuse un compte préexistant dont le groupe principal n’est pas le
 groupe dédié ou qui possède des groupes supplémentaires ; il ne modifie pas

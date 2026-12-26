@@ -16,12 +16,15 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'app'))
+import ansible_approved_sources
 import repository_scope
 import worker
 
 APPROVED = '- hosts: all\n  tasks:\n    - debug:\n        msg: APPROVED_BYTES\n'
 CHANGED = APPROVED.replace('APPROVED_BYTES', 'UNAPPROVED_BYTES')
 VARIABLES = '{"site": "secret-demo"}'
+# Valid JSON that Ansible does not read as Python does when handed as written.
+DISGUISED = '{"z": {"__ansible_unsafe": 1}, "z": 0, "line": "one\x85\x85two"}'
 # Stands for ansible-playbook: records what it was asked to run, and the bytes it would have read.
 RECORDER = '''#!{python}
 import json, os, sys
@@ -85,13 +88,20 @@ class Redeploy(unittest.TestCase):
     def configure(self, config):
         self.db.execute('INSERT OR REPLACE INTO machines VALUES (5, ?, ?)', ('target', json.dumps(config)))
 
-    def approve(self) -> str:
+    def approve_variables(self, variables=VARIABLES, role='web'):
+        """What the console stores when an administrator approves the extra variables of a role."""
+        digest = hashlib.sha256(f'{role}\0{variables}'.encode()).hexdigest()
+        self.setting(f'ansible_approved_variables:{digest}', variables)
+
+    def approve(self, variables=VARIABLES) -> str:
         """The receipt the console stores when an administrator approves the files of a role."""
         current = repository_scope.approved_sources(self.repo, 'profile.json')
         raw = json.dumps({'schema_version': 1, 'role': 'web', 'revisions': {'Config': current['revision']},
                           'playbook': current['playbooks']['web'], 'files': current['files']})
         self.setting('ansible_approved_sources', 'on')
         self.setting('ansible_approved_source:web', raw)
+        if variables is not None:
+            self.approve_variables(variables)
         return raw
 
     @contextmanager
@@ -132,6 +142,38 @@ class Redeploy(unittest.TestCase):
                 update_init_job=lambda _id, **fields: updates.append(fields)):
             worker.run_ansible_redeploy_job({'id': 1, 'job_type': 'machine:ansible_redeploy:5'})
         return updates[-1]
+
+    def pending_installation(self, approval: str | None, variables=VARIABLES) -> dict:
+        """A scheduled installation of the machine, bound to the approved files when there are some."""
+        config = {'ansible_role': 'web', 'ansible_extra_vars': variables, '_pending_action_id': 7}
+        self.db.execute("INSERT INTO actions VALUES (7, 5, 'install_only', 'running')")
+        self.db.execute("INSERT INTO installations VALUES (3, 5, 7, 'pending')")
+        if approval is not None:
+            digest = hashlib.sha256(approval.encode()).hexdigest()
+            config['_approved_ansible_source'] = digest
+            self.db.execute('INSERT INTO ansible_action_sources VALUES (7, 5, ?, ?)', (approval, digest))
+        self.configure(config)
+        return config
+
+    def install(self, config: dict, first_boot=None) -> tuple[dict, str]:
+        """run_playbook on that installation; `first_boot` stands for the wait for the installed system."""
+        job = {'install_id': 3, 'machine_id': 5, 'action_id': 7, 'hostname': 'target', 'ansible_role': 'web',
+               'ansible_extra_vars': config['ansible_extra_vars'], 'install_config_json': json.dumps(config)}
+        if first_boot is not None:
+            job.update(action_token='fixture-token', mac='02:00:00:00:00:05')
+        log, updates, self.checkpoints = [], [], []
+
+        def update_install(_id, **fields):
+            updates.append(fields)
+            self.db.execute('UPDATE installations SET ansible_status=?', (fields['ansible_status'],))
+
+        with self.appliance(), patch.multiple(
+                worker, is_ansible_enabled=lambda: True, update_install=update_install,
+                append_install_log=lambda _id, line: log.append(line), update_machine_status=lambda *_: None,
+                send_install_checkpoint=lambda _job, code, *_, **__: self.checkpoints.append(code),
+                wait_for_os_first_boot=first_boot):
+            worker.run_playbook(job)
+        return updates[-1], ''.join(log)
 
     def ran(self) -> dict:
         return json.loads(self.record.read_text())
@@ -209,28 +251,8 @@ class Redeploy(unittest.TestCase):
                 self.assertFalse(self.record.exists(), 'ansible-playbook ran')
 
     def test_an_installation_and_its_redeploy_run_the_same_command(self):
-        raw = self.approve()
-        digest = hashlib.sha256(raw.encode()).hexdigest()
-        config = {'ansible_role': 'web', 'ansible_extra_vars': VARIABLES,
-                  '_pending_action_id': 7, '_approved_ansible_source': digest}
-        self.configure(config)
-        self.db.execute("INSERT INTO actions VALUES (7, 5, 'install_only', 'running')")
-        self.db.execute("INSERT INTO installations VALUES (3, 5, 7, 'pending')")
-        self.db.execute('INSERT INTO ansible_action_sources VALUES (7, 5, ?, ?)', (raw, digest))
-        job = {'install_id': 3, 'machine_id': 5, 'action_id': 7, 'hostname': 'target', 'ansible_role': 'web',
-               'ansible_extra_vars': VARIABLES, 'install_config_json': json.dumps(config)}
-        log, updates = [], []
-
-        def update_install(_id, **fields):
-            updates.append(fields)
-            self.db.execute('UPDATE installations SET ansible_status=?', (fields['ansible_status'],))
-
-        with self.appliance(), patch.multiple(
-                worker, is_ansible_enabled=lambda: True, update_install=update_install,
-                append_install_log=lambda _id, line: log.append(line), update_machine_status=lambda *_: None,
-                send_install_checkpoint=lambda *_, **__: None):
-            worker.run_playbook(job)
-        self.assertEqual(updates[-1], {'ansible_status': 'success'}, ''.join(log))
+        updated, log = self.install(self.pending_installation(self.approve()))
+        self.assertEqual(updated, {'ansible_status': 'success'}, log)
         installed = self.ran()
         self.record.unlink()
 
@@ -240,6 +262,78 @@ class Redeploy(unittest.TestCase):
         self.assertEqual(redeployed['playbook'], installed['playbook'])
         self.assertEqual(set(redeployed['environment']), set(installed['environment']))
 
+    def test_the_key_of_approved_variables_is_shared_with_the_console(self):
+        # server/src/web/ansible_settings.rs holds this value too.
+        self.approve_variables('{"site":"demo"}')
+        self.assertIsNotNone(self.db.execute(
+            "SELECT 1 FROM settings WHERE key='ansible_approved_variables:"
+            "e9964891f65e9579e94e633d93692b528582fb4f24b22443997361aedf3004a8'").fetchone())
+        ansible_approved_sources.require_approved_variables(self.db, 'web', ' {"site":"demo"} ')
+
+    def test_variables_nobody_approved_stop_the_redeploy(self):
+        for label, approval in (('none approved', None), ('other text approved', ('{"site": "other"}', 'web')),
+                                ('another role approved', (VARIABLES, 'db'))):
+            with self.subTest(label):
+                self.db.execute("DELETE FROM settings WHERE key LIKE 'ansible_approved_variables:%'")
+                self.approve(variables=None)
+                if approval is not None:
+                    self.approve_variables(*approval)
+                done = self.redeploy()
+                self.assertEqual(done['status'], 'failed', done)
+                self.assertIn('Variables Ansible', done['message'])
+                self.assertNotIn('secret-demo', done['message'] + done['log'])
+                self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+                self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
+
+    def test_variables_nobody_approved_stop_the_installation(self):
+        updated, log = self.install(self.pending_installation(self.approve(variables=None)))
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertIn('Variables Ansible non approuvées', log)
+        self.assertNotIn('secret-demo', log)
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+        self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
+
+    def test_an_installation_without_approval_runs_after_the_first_boot(self):
+        updated, log = self.install(self.pending_installation(None), first_boot=lambda *_, **__: True)
+        self.assertEqual(updated, {'ansible_status': 'success'}, log)
+        self.assertTrue(self.record.exists(), log)
+
+    def test_an_approval_required_during_the_first_boot_wait_stops_the_installation(self):
+        def require(*_, **__):
+            self.setting('ansible_approved_sources', 'on')
+            return True
+
+        updated, log = self.install(self.pending_installation(None), first_boot=require)
+        self.assertEqual(updated, {'ansible_status': 'failed'}, log)
+        self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+        self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
+        self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+
+    def test_ansible_receives_the_approved_object_written_again(self):
+        expected = json.dumps(json.loads(DISGUISED))
+        self.assertTrue(expected.isascii())
+        self.assertNotIn('__ansible', expected)
+        self.configure({'ansible_role': 'web', 'ansible_extra_vars': DISGUISED})
+        self.approve(variables=DISGUISED)
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'success', done)
+        self.assertEqual(self.ran()['argv'][-2:], ['-e', expected])
+        self.record.unlink()
+
+        config = self.pending_installation(self.approve(variables=DISGUISED), variables=DISGUISED)
+        updated, log = self.install(config)
+        self.assertEqual(updated, {'ansible_status': 'success'}, log)
+        self.assertEqual(self.ran()['argv'][-2:], ['-e', expected])
+
+    def test_approved_variables_that_are_not_a_plain_json_object_are_refused(self):
+        for variables in ('{"x": {"__ansible_vault": "data"}}', '[{"site": "demo"}]', 'site=demo', '@vars.yml'):
+            with self.subTest(variables):
+                self.configure({'ansible_role': 'web', 'ansible_extra_vars': variables})
+                self.approve(variables=variables)
+                done = self.redeploy()
+                self.assertEqual(done['status'], 'failed', done)
+                self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+
     def test_real_ansible_gives_the_approved_playbook_the_variables(self):
         (self.repo / 'playbooks/web.yml').write_text(
             '- hosts: target\n  gather_facts: false\n  tasks:\n'
@@ -247,6 +341,20 @@ class Redeploy(unittest.TestCase):
             '    - ansible.builtin.command: /usr/bin/env true\n')
         self.commit()
         self.approve()
+        (self.home / 'inventory').write_text(
+            f'target ansible_connection=local ansible_python_interpreter={sys.executable}\n')
+        self.executable = Path(shutil.which('ansible-playbook'))
+        done = self.redeploy()
+        self.assertEqual(done['status'], 'success', done.get('log'))
+
+    def test_real_ansible_reads_the_variables_as_the_administrator_did(self):
+        (self.repo / 'playbooks/web.yml').write_text(
+            '- hosts: target\n  gather_facts: false\n  tasks:\n'
+            "    - ansible.builtin.assert:\n        that: line.split('\\n') | length == 1\n"
+            '    - ansible.builtin.command: /usr/bin/env true\n')
+        self.commit()
+        self.configure({'ansible_role': 'web', 'ansible_extra_vars': DISGUISED})
+        self.approve(variables=DISGUISED)
         (self.home / 'inventory').write_text(
             f'target ansible_connection=local ansible_python_interpreter={sys.executable}\n')
         self.executable = Path(shutil.which('ansible-playbook'))
