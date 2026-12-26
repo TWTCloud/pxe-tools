@@ -30,7 +30,7 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
   const changer = (c: Partial<SaisieMedia>) => setSaisie((s) => ({ ...s, ...c }));
   const transfert = etat.envoi && saisie.origine === "envoi";
   const chezEditeur = saisie.origine === "editeur";
-  const { donnees: offres, erreur: offresPerdues } = useLecture(chezEditeur ? source.offresMedias : null);
+  const { donnees: offres, erreur: offresPerdues } = useLecture(chezEditeur || saisie.origine === "lien" ? source.offresMedias : null);
 
   // Fermer l’onglet interromprait le transfert : seul un écouteur sur la fenêtre peut le faire confirmer.
   useEffect(() => {
@@ -101,7 +101,7 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
                 </label>
               )}
               {saisie.origine === "lien" && (
-                <Input label="Lien de téléchargement" className="font-mono" value={saisie.lien} onChange={(e) => changer({ lien: e.target.value.trim() })} spellCheck={false} description="Le lien commence par https://. Le serveur télécharge le fichier lui-même." />
+                <Input label="Lien de téléchargement" className="font-mono" value={saisie.lien} onChange={(e) => changer({ lien: e.target.value.trim() })} spellCheck={false} description={<AideLien kind={saisie.kind} hotes={offres?.hosts} />} />
               )}
               {saisie.origine === "serveur" && (
                 <Input label="Nom du fichier dans le dossier d’import" className="font-mono" value={saisie.nom} onChange={(e) => changer({ nom: e.target.value.trim() })} spellCheck={false} autoCapitalize="none" description="Le nom seul, sans dossier." />
@@ -122,7 +122,7 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
                 <Select label="Type de fichier" className="w-full" value={saisie.kind} onValueChange={(v) => changer({ kind: v as SaisieMedia["kind"] })} items={TYPES} />
               )}
               {!chezEditeur && saisie.kind === "winpe" && (
-                <Input label="Nom court de cette édition" className="font-mono" value={saisie.profile} onChange={(e) => changer({ profile: e.target.value.trim() })} spellCheck={false} autoCapitalize="none" description="40 caractères au plus : minuscules, chiffres et tirets." />
+                <Input label="Nom court de cette édition" className="font-mono" value={saisie.profile} onChange={(e) => changer({ profile: e.target.value.trim() })} spellCheck={false} autoCapitalize="none" description="40 caractères au plus : minuscules, chiffres et tirets. Ajoutez d’abord le fichier Windows, puis cette archive." />
               )}
               {!chezEditeur && editeur === "windows" && <Banner size="sm" title="Une licence Windows reste nécessaire pour chaque appareil." />}
               {etat.refus && <p role="alert" className="m-0 text-base text-pretty text-kumo-danger">{etat.refus}</p>}
@@ -136,5 +136,18 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
         )}
       </LayerDialog.Content>
     </LayerDialog.Root>
+  );
+}
+
+const PAGE_MICROSOFT = "https://www.microsoft.com/fr-fr/software-download/windows";
+
+export function AideLien({ kind, hotes }: { kind: SaisieMedia["kind"]; hotes: string[] | undefined }) {
+  const page = (version: string) => <a className="text-kumo-link" href={`${PAGE_MICROSOFT}${version}`} target="_blank" rel="noopener noreferrer" aria-label={`Windows ${version} (nouvel onglet)`}>Windows {version}</a>;
+  return (
+    <>
+      Le lien commence par https://. Le serveur télécharge le fichier lui-même.
+      {kind === "windows-iso" && <> Sur la page Microsoft de {page("11")} ou de {page("10")}, choisissez la langue, puis copiez le lien du bouton x64. Il est valable 24 heures.</>}
+      {hotes && (hotes.length > 0 ? <> {kind === "windows-iso" ? "Autres sites" : "Sites"} autorisés sur ce serveur : {hotes.join(", ")}.</> : kind !== "windows-iso" && <> Aucun site n’est encore autorisé sur ce serveur pour ce type de fichier.</>)}
+    </>
   );
 }

@@ -10,6 +10,7 @@ import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { ChampReglage, ChoixModeles, FicheModele, ReglagesDebian } from "../api/types.ts";
 import { Carte, Confirmation, EnTete, LogoFamille, Page } from "../composants.tsx";
+import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { ChampLibre, ChampVersion, ChampsAcces, ChampsPlaybook, enErreur, type Refus } from "../modeles/champs.tsx";
@@ -147,6 +148,7 @@ function Contenu({ fiche, choix, reglages, section }: { fiche: FicheModele; choi
           />
         )}
         {!actif && <Bandeau fiche={fiche} />}
+        {!actif && fiche.editable && !fiche.git.conflict && fiche.media && <SansMedia media={fiche.media} />}
 
         {!fiche.editable ? null : !reglages ? general : !actif ? <Sommaire id={id} sujets={sujets} /> : (
           <>
@@ -215,6 +217,23 @@ function Sommaire({ id, sujets }: { id: string; sujets: Sujet[] }) {
 }
 
 /** Un seul à la fois : le conflit d’abord, car il bloque aussi la publication. */
+export function SansMedia({ media }: { media: NonNullable<FicheModele["media"]> }) {
+  const moi = useMoi();
+  return (
+    <Banner className="mb-6" variant="alert"
+      title={media.ready ? "Il manque une image pour certains appareils" : "Aucune image de ce modèle n’est prête sur le serveur"}
+      description={<>
+        {media.ready ? "Le modèle s’installe déjà, mais pas sur toutes les architectures." : "Il ne peut pas être installé tant que son système n’est pas téléchargé."}
+        <span className="mt-3 flex flex-wrap gap-2">
+          {peut(moi, "images.write") && media.missing.map((m) => (
+            <Button key={m.image} size="sm" variant="secondary" onClick={() => void executer(source.choisirImages([m.image]), "Téléchargement demandé", "Son avancement apparaît dans Systèmes.")}>Télécharger {m.version} · {m.arch}</Button>
+          ))}
+          <LinkButton href={lien("/systemes/catalogue")} size="sm" variant="ghost">Ouvrir le catalogue</LinkButton>
+        </span>
+      </>} />
+  );
+}
+
 function Bandeau({ fiche }: { fiche: FicheModele }) {
   const [choix, setChoix] = useState<"keep" | "overwrite" | null>(null);
   const { conflict } = fiche.git;
