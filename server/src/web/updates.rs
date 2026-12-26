@@ -297,11 +297,31 @@ fn progress(state: &State) -> Option<u8> {
 struct BlockingActivity {
     title: String,
     href: String,
+    /// La même destination dans la nouvelle console.
+    app: String,
     detail: Option<String>,
 }
 
 fn blocked(state: &State) -> bool {
     matches!(state.phase, Phase::Busy | Phase::RebootBusy)
+}
+
+const INSTALLATION: &str = "SELECT machine_id,action_id FROM installations WHERE id=?1";
+const WIPE: &str = "SELECT machine_id,action_id FROM wipes WHERE id=?1";
+
+/// L’écran de l’opération dans la nouvelle console, rangé sous son appareil. La requête rend
+/// l’appareil puis l’opération ; introuvable, on renvoie vers l’activité.
+fn tracking(db: &Connection, query: &str, id: i64) -> rusqlite::Result<String> {
+    let found = db
+        .query_row(query, [id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+        })
+        .optional()?;
+    Ok(match found {
+        Some((machine, Some(action))) => format!("/appareils/{machine}/suivi?action={action}"),
+        Some((machine, None)) => format!("/appareils/{machine}"),
+        None => "/activite".to_owned(),
+    })
 }
 
 fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingActivity>, ErrorBox> {
@@ -312,7 +332,7 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
 
     for activity in &state.blockers {
         let id = activity.id;
-        let (title, href, detail) = match activity.source.as_str() {
+        let (title, href, app, detail) = match activity.source.as_str() {
             "init_jobs" => {
                 let kind: Option<String> = db
                     .query_row("SELECT job_type FROM init_jobs WHERE id=?1", [id], |row| {
@@ -320,7 +340,12 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
                     })
                     .optional()?;
                 let label = super::jobs::title(kind.as_deref().unwrap_or_default());
-                (format!("{label} #{id}"), format!("/jobs/{id}"), None)
+                (
+                    format!("{label} #{id}"),
+                    format!("/jobs/{id}"),
+                    format!("/activite/serveur/{id}"),
+                    None,
+                )
             }
             "machines" => {
                 let inventory = db
@@ -356,7 +381,7 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
                     }
                     None => (format!("Inventaire #{id}"), None),
                 };
-                (title, format!("/admin/inventaire/{id}"), detail)
+                (title, format!("/admin/inventaire/{id}"), format!("/appareils/{id}"), detail)
             }
             "os_images" => {
                 let image = db
@@ -375,7 +400,7 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
                         )
                     },
                 );
-                (title, "/settings/images".to_owned(), None)
+                (title, "/settings/images".to_owned(), "/systemes".to_owned(), None)
             }
             "discoveries" => {
                 let machine: Option<i64> = db
@@ -389,7 +414,11 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
                     || "/activity".to_owned(),
                     |id| format!("/admin/inventaire/{id}"),
                 );
-                (format!("Découverte #{id}"), href, None)
+                let app = machine.map_or_else(
+                    || "/activite".to_owned(),
+                    |id| format!("/appareils/{id}"),
+                );
+                (format!("Découverte #{id}"), href, app, None)
             }
             "task_phases" => {
                 let task = db
@@ -399,40 +428,52 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
                         |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
                     )
                     .optional()?;
-                let (label, href) = match task {
+                let (label, href, app) = match task {
                     Some((kind, task_id)) if kind == "ansible" => (
                         format!("Provisionnement Ansible #{task_id}"),
                         format!("/installations/{task_id}"),
+                        tracking(db, INSTALLATION, task_id)?,
                     ),
                     Some((kind, task_id)) if kind == "install" => (
                         format!("Phase de l’installation #{task_id}"),
                         format!("/installations/{task_id}"),
+                        tracking(db, INSTALLATION, task_id)?,
                     ),
                     Some((kind, task_id)) if kind == "wipe" => (
                         format!("Phase de l’effacement #{task_id}"),
                         format!("/wipes/{task_id}"),
+                        tracking(db, WIPE, task_id)?,
                     ),
                     _ => (
                         format!("Phase d’une tâche PXE #{id}"),
                         "/activity".to_owned(),
+                        "/activite".to_owned(),
                     ),
                 };
-                (label, href, None)
+                (label, href, app, None)
             }
-            "actions" => (format!("Opération PXE #{id}"), format!("/tasks/{id}"), None),
+            "actions" => (
+                format!("Opération PXE #{id}"),
+                format!("/tasks/{id}"),
+                tracking(db, "SELECT machine_id,id FROM actions WHERE id=?1", id)?,
+                None,
+            ),
             "installations" => (
                 format!("Installation #{id}"),
                 format!("/installations/{id}"),
+                tracking(db, INSTALLATION, id)?,
                 None,
             ),
             "wipes" => (
                 format!("Effacement des disques #{id}"),
                 format!("/wipes/{id}"),
+                tracking(db, WIPE, id)?,
                 None,
             ),
             "disk_tests" => (
                 format!("Test des disques #{id}"),
                 format!("/disktests/{id}"),
+                tracking(db, "SELECT machine_id,action_id FROM disk_tests WHERE id=?1", id)?,
                 None,
             ),
             _ => continue,
@@ -440,6 +481,7 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
         activities.push(BlockingActivity {
             title,
             href,
+            app,
             detail,
         });
     }
@@ -823,6 +865,8 @@ mod tests {
         ];
         let entries = blocking_activities(&db, &state).unwrap();
         assert_eq!(entries[0].href, "/jobs/8");
+        assert_eq!(entries[0].app, "/activite/serveur/8");
+        assert_eq!(entries[1].app, "/appareils/2");
         assert_eq!(entries[0].title, "Mise à jour de la liste des systèmes #8");
         assert_eq!(entries[1].href, "/admin/inventaire/2");
         assert_eq!(entries[1].title, "Inventaire #2 · 02:00:00:00:00:33");
@@ -833,5 +877,40 @@ mod tests {
             .contains("démarrage du client de découverte"));
         state.phase = Phase::Available;
         assert!(blocking_activities(&db, &state).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chaque_blocage_mene_a_son_ecran_de_la_nouvelle_console() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO machines(id,mac,status) VALUES(2,'02:00:00:00:00:33','installing');
+             INSERT INTO actions(id,machine_id,type,token) VALUES(14,2,'install','jeton-fictif');
+             INSERT INTO installations(id,machine_id,action_id) VALUES(5,2,14);
+             INSERT INTO wipes(id,machine_id,disks_json,wipe_mode) VALUES(6,2,'[]','partial');",
+        )
+        .unwrap();
+        let mut state: State = serde_json::from_str(r#"{"phase":"busy"}"#).unwrap();
+        state.blockers = [("actions", 14), ("installations", 5), ("wipes", 6), ("disk_tests", 9)]
+            .map(|(source, id)| BlockerRef {
+                source: source.to_owned(),
+                id,
+            })
+            .into();
+        let routes: Vec<_> = blocking_activities(&db, &state)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.app)
+            .collect();
+        assert_eq!(
+            routes,
+            [
+                "/appareils/2/suivi?action=14",
+                "/appareils/2/suivi?action=14",
+                "/appareils/2",
+                "/activite",
+            ]
+        );
     }
 }

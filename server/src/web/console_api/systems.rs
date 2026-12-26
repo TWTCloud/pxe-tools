@@ -63,6 +63,20 @@ pub(in crate::web) struct Media {
     profile: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct RedHat {
+    images: Vec<String>,
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct Evaluation {
+    versions: Vec<String>,
+    language: String,
+}
+
 pub(in crate::web) enum Route {
     List,
     Usages(i64),
@@ -74,6 +88,9 @@ pub(in crate::web) enum Route {
     Refresh(Option<Nothing>),
     Automatic(Option<Automatic>),
     Media(Option<Media>),
+    Offers,
+    RedHat(Option<RedHat>),
+    Evaluation(Option<Evaluation>),
 }
 
 impl Route {
@@ -102,6 +119,9 @@ impl Route {
             ["catalog", "refresh"] => (Method::POST, Self::Refresh(read(body))),
             ["catalog", "auto"] => (Method::PUT, Self::Automatic(read(body))),
             ["media"] => (Method::POST, Self::Media(read(body))),
+            ["media", "offers"] => (Method::GET, Self::Offers),
+            ["media", "rhel"] => (Method::POST, Self::RedHat(read(body))),
+            ["media", "windows-evaluation"] => (Method::POST, Self::Evaluation(read(body))),
             _ => return Ok(None),
         };
         if *method == expected || (expected == Method::GET && readable) {
@@ -139,12 +159,21 @@ impl Route {
             Self::Automatic(Some(body)) => write(path, |db| automatic(db, body)),
             Self::Select(Some(body)) => select(path, &body.images, proxmox_profile),
             Self::Media(Some(body)) => import(path, body),
+            Self::Offers => offers(db),
+            Self::RedHat(Some(body)) => Ok(downloading(
+                pages::download_redhat(path, &body.images, &body.token)?,
+            )),
+            Self::Evaluation(Some(body)) => Ok(downloading(
+                pages::download_evaluation(path, &body.versions, &body.language)?,
+            )),
             Self::Enable(_, None)
             | Self::Download(_, None)
             | Self::Refresh(None)
             | Self::Automatic(None)
             | Self::Select(None)
-            | Self::Media(None) => Ok(unreadable()),
+            | Self::Media(None)
+            | Self::RedHat(None)
+            | Self::Evaluation(None) => Ok(unreadable()),
         }
     }
 }
@@ -332,6 +361,67 @@ fn import(path: &Path, body: &Media) -> Result<Reply, ErrorBox> {
     Ok(json_reply(
         StatusCode::ACCEPTED,
         json!({ "job": job.to_string() }),
+    )?)
+}
+
+fn downloading(outcome: Result<(), &str>) -> Reply {
+    match outcome {
+        Ok(()) => accepted(),
+        Err(message) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_media",
+            message,
+            None,
+        ),
+    }
+}
+
+/// Ce que l’éditeur met à disposition : les DVD Red Hat et les évaluations de Windows Server.
+fn offers(db: &Connection) -> Result<Reply, ErrorBox> {
+    let redhat: Vec<_> = pages::catalog_series(db, "rhel9", None)?
+        .iter()
+        .flat_map(|series| &series.versions)
+        .flat_map(|version| {
+            version.cells.iter().zip(["amd64", "arm64"]).filter_map(|(cell, arch)| {
+                cell.as_ref().map(|cell| {
+                    json!({
+                        "key": format!("{}-{arch}", version.version),
+                        "version": version.version,
+                        "arch": arch,
+                        "size": cell.detail,
+                        "state": cell_state(cell.state),
+                    })
+                })
+            })
+        })
+        .collect();
+    let versions: Vec<_> = pages::catalog_series(db, "windows", None)?
+        .iter()
+        .flat_map(|series| &series.versions)
+        .filter_map(|version| {
+            let cell = version.cells[0].as_ref()?;
+            let languages: Vec<_> = media::SERVER_EVALUATION_LANGUAGES
+                .iter()
+                .filter(|(code, _)| media::server_evaluation(&version.version, code).is_some())
+                .map(|(code, _)| code)
+                .collect();
+            Some(json!({
+                "version": version.version,
+                "state": cell_state(cell.state),
+                "languages": languages,
+            }))
+        })
+        .collect();
+    let languages: Vec<_> = media::SERVER_EVALUATION_LANGUAGES
+        .iter()
+        .map(|(code, label)| json!({ "code": code, "label": label }))
+        .collect();
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({
+            "redhat": redhat,
+            "evaluation": { "versions": versions, "languages": languages },
+        }),
     )?)
 }
 

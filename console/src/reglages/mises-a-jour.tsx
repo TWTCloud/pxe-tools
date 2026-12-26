@@ -10,6 +10,7 @@ import { Confirmation } from "../composants.tsx";
 import { peut, useMoi, voit } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
+import { lien } from "../route.ts";
 import { Attente, Ligne, Section } from "./communs.tsx";
 
 const EN_COURS: PhaseMiseAJour[] = ["queued", "checking", "install_queued", "installing", "reboot_queued", "rebooting"];
@@ -66,7 +67,7 @@ export function EtatPaquets({ etat }: { etat: EtatMisesAJour }) {
       {etat.blockers.length > 0 && (
         <Ligne titre="Ce qui a bloqué la dernière tentative" texte={
           <ul className="m-0 mt-1 flex list-none flex-col gap-1 p-0">
-            {etat.blockers.map((b) => <li key={b.href}><a className="text-kumo-link" href={b.href}>{b.title}</a>{b.detail ? ` : ${b.detail}` : ""}</li>)}
+            {etat.blockers.map((b) => <li key={b.href}><a className="text-kumo-link" href={lien(b.app)}>{b.title}</a>{b.detail ? ` : ${b.detail}` : ""}</li>)}
           </ul>
         } />
       )}

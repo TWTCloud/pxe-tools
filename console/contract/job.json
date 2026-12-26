@@ -14,5 +14,6 @@
     "failure": "interface absente"
   },
   "retryable": false,
-  "redhat_token": false
+  "redhat_token": false,
+  "preset": null
 }

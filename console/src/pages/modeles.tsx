@@ -12,7 +12,7 @@ import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { Creer, Exporter, Importer } from "../modeles/fenetres.tsx";
 import { familleModele, nomFamille } from "../modeles/saisie.ts";
-import { aller, lien } from "../route.ts";
+import { aller, lien, useRoute } from "../route.ts";
 
 export const TYPES_MODELE: Record<Modele["method"], string> = {
   winpe: "Windows",
@@ -26,8 +26,14 @@ export function Modeles() {
   const moi = useMoi();
   const modifiable = peut(moi, "presets.write");
   const { donnees, erreur } = useLecture(source.modeles);
-  const [fenetre, setFenetre] = useState<"creer" | "importer" | null>(null);
-  const fermer = () => setFenetre(null);
+  // « Créer un modèle Windows », depuis la liste des systèmes : la fenêtre s’ouvre sur le bon système.
+  const demande = useRoute().parametres.get("creer") === "windows" ? "windows" : undefined;
+  const [fenetre, setFenetre] = useState<"creer" | "importer" | null>(demande ? "creer" : null);
+  const ouverte = modifiable ? fenetre : null;
+  const fermer = () => {
+    setFenetre(null);
+    if (demande) aller("/systemes/modeles");
+  };
   return (
     <Page>
       <EnTete
@@ -43,9 +49,9 @@ export function Modeles() {
       />
       {erreur && <Banner className="mb-4" variant="error" title="La liste n’a pas pu être lue" description={erreur.message} />}
       {!donnees ? !erreur && <div className="flex justify-center py-16"><Loader aria-label="Chargement" /></div> : <ListeModeles modeles={donnees.presets} />}
-      <LayerDialog.Root open={fenetre !== null} onOpenChange={(o) => !o && fermer()}>
-        {fenetre === "creer" && <Creer fermer={fermer} />}
-        {fenetre === "importer" && <Importer modeles={donnees?.presets ?? []} fermer={fermer} />}
+      <LayerDialog.Root open={ouverte !== null} onOpenChange={(o) => !o && fermer()}>
+        {ouverte === "creer" && <Creer fermer={fermer} systeme={demande} />}
+        {ouverte === "importer" && <Importer modeles={donnees?.presets ?? []} fermer={fermer} />}
       </LayerDialog.Root>
     </Page>
   );

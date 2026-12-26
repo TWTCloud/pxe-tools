@@ -1,0 +1,11 @@
+{
+  "path": null,
+  "parent": null,
+  "selectable": false,
+  "can_create": false,
+  "selection_reason": null,
+  "directories": [
+    { "name": "/srv", "path": "/srv", "unavailable": null, "note": null }
+  ],
+  "truncated": false
+}

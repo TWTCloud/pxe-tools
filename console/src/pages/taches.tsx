@@ -89,8 +89,6 @@ function Detail({ id }: { id: string }) {
 export function VueTache({ t }: { t: DetailTache }) {
   const [journal, setJournal] = useState(t.status === "failed" || t.status === "needs_confirmation");
   const [envoi, setEnvoi] = useState(false);
-  // Ce que la nouvelle console ne sait pas encore faire reste dans l’ancienne.
-  const ailleurs = t.redhat_token ? "Elle demande de nouveau un jeton Red Hat." : t.status === "needs_confirmation" ? "Elle attend votre confirmation." : undefined;
   const relancer = () => {
     setEnvoi(true);
     void executer(source.relancerTache(t.id), "Tâche relancée").finally(() => setEnvoi(false));
@@ -113,7 +111,8 @@ export function VueTache({ t }: { t: DetailTache }) {
           ...(t.started_at ? [{ libelle: "Début", valeur: quandExact(t.started_at) }] : []),
           ...(t.ended_at ? [{ libelle: "Fin", valeur: quandExact(t.ended_at) }] : []),
         ]} />
-        {ailleurs && <p className="mt-3 mb-0 text-sm text-kumo-subtle">{ailleurs} <a className="text-kumo-link" href={`/tasks/${t.id}`}>Ouvrir dans la console actuelle</a></p>}
+        {t.preset && <p className="mt-3 mb-0 text-sm"><a className="text-kumo-link" href={lien(`/systemes/modeles/${t.preset}`)}>Choisir la version du modèle</a></p>}
+        {t.redhat_token && <p className="mt-3 mb-0 text-sm text-kumo-subtle">Elle demande de nouveau un jeton Red Hat. <a className="text-kumo-link" href={lien("/systemes/catalogue?media=rhel")}>Ajouter de nouveau Red Hat</a></p>}
         {t.retryable && (
           <div className="mt-4">
             <Button variant="primary" icon={ArrowClockwiseIcon} disabled={envoi} onClick={relancer}>Relancer la tâche</Button>

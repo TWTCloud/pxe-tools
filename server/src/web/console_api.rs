@@ -11,6 +11,7 @@ pub(super) mod install;
 pub(super) mod server_jobs;
 pub(super) mod presets;
 pub(super) mod settings;
+pub(super) mod storage;
 pub(super) mod systems;
 
 use super::{
@@ -144,6 +145,9 @@ async fn find(
             format!("{address}:{}:{}", site.console_port.access(0).0, site.tls.pin())
         });
         return Ok(Action::ApiSystems(action, profile));
+    }
+    if let Some(action) = storage::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiStorage(action));
     }
     if let Some(action) = settings::Route::find(route, method, data.as_ref())? {
         let context = settings::Context { site: site.clone(), direct };

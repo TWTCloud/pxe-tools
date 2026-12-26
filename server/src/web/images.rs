@@ -28,10 +28,12 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(super) use super::ui::components::architecture;
+pub(super) use rhel::download as download_redhat;
+pub(super) use windows_catalog::download as download_evaluation;
 
 pub(super) const ROUTE: &str = "/settings/images";
 pub(super) const CATALOG: &str = "/settings/images/add";
@@ -1113,12 +1115,19 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
     Ok(reply)
 }
 
-pub(super) fn browse_storage(db: &Connection, query: &str) -> Result<Reply, ErrorBox> {
+/// Le dossier demandé au sélecteur, seul paramètre admis ; vide pour la liste des emplacements.
+pub(super) fn folder_path(query: &str) -> Option<String> {
     let mut fields = form_urlencoded::parse(query.as_bytes());
-    let path = match (fields.next(), fields.next()) {
-        (None, _) => "".into(),
-        (Some((name, value)), None) if name == "path" => value,
-        _ => return Ok(invalid()),
+    match (fields.next(), fields.next()) {
+        (None, _) => Some(String::new()),
+        (Some((name, value)), None) if name == "path" => Some(value.into_owned()),
+        _ => None,
+    }
+}
+
+pub(super) fn browse_storage(db: &Connection, query: &str) -> Result<Reply, ErrorBox> {
+    let Some(path) = folder_path(query) else {
+        return Ok(invalid());
     };
     match iso_storage::browse(&iso_storage::configured(db)?, &path) {
         Ok(browser) => super::jobs::json_reply(StatusCode::OK, browser),
@@ -1140,33 +1149,41 @@ fn create_storage(db: &Connection, db_path: &Path, form: &[u8]) -> Result<Reply,
         parent: parent.into_owned(),
         name: name.into_owned(),
     };
-    let Ok(destination) = request.destination() else {
-        return super::jobs::json_reply(
+    match request_folder(db, db_path, &request)? {
+        Ok((id, destination)) => super::jobs::json_reply(
+            StatusCode::ACCEPTED,
+            serde_json::json!({"id": id, "path": destination}),
+        ),
+        Err(message) => super::jobs::json_reply(
             StatusCode::UNPROCESSABLE_ENTITY,
-            serde_json::json!({
-                "error": "Saisissez un nom de dossier valide, sans barre oblique."
-            }),
-        );
+            serde_json::json!({ "error": message }),
+        ),
+    }
+}
+
+pub(super) const INVALID_FOLDER: &str = "Saisissez un nom de dossier valide, sans barre oblique.";
+
+/// Confie la création au service de traitement, sous un parent que le sélecteur sait ouvrir et
+/// écrire. Rend le numéro de la tâche et le chemin demandé, ou le refus.
+pub(super) fn request_folder(
+    db: &Connection,
+    db_path: &Path,
+    request: &iso_storage::DirectoryRequest,
+) -> Result<Result<(i64, PathBuf), &'static str>, ErrorBox> {
+    let Ok(destination) = request.destination() else {
+        return Ok(Err(INVALID_FOLDER));
     };
     if !iso_storage::browse(&iso_storage::configured(db)?, &request.parent)
         .is_ok_and(|listing| listing.can_create)
     {
-        return super::jobs::json_reply(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            serde_json::json!({
-                "error": "La création est indisponible ici. Choisissez un autre emplacement."
-            }),
-        );
+        return Ok(Err("La création est indisponible ici. Choisissez un autre emplacement."));
     }
     let mut db = connect(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    let id = iso_storage::queue_creation(&mut db, &request)?;
-    super::jobs::json_reply(
-        StatusCode::ACCEPTED,
-        serde_json::json!({"id": id, "path": destination}),
-    )
+    let id = iso_storage::queue_creation(&mut db, request)?;
+    Ok(Ok((id, destination)))
 }
 
 pub(super) fn storage_field(html: &mut String, configured: &str) -> std::fmt::Result {
@@ -1217,13 +1234,27 @@ fn save_storage(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     if name != "directory" {
         return Ok(invalid());
     }
+    match choose_storage(path, &value)? {
+        Ok(()) => Ok(redirect(StatusCode::SEE_OTHER, STORAGE)),
+        Err(refusal) => storage_page(
+            &connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?,
+            Some(refusal),
+        ),
+    }
+}
+
+/// Retient le dossier d’import, vide pour celui par défaut, ou dit pourquoi il est refusé.
+pub(super) fn choose_storage(
+    path: &Path,
+    value: &str,
+) -> Result<Result<(), (StatusCode, &'static str)>, ErrorBox> {
     let value = value.trim();
     let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     if iso_storage::validate_choice(value).is_err() {
-        return storage_page(&db, Some((
+        return Ok(Err((
             StatusCode::UNPROCESSABLE_ENTITY,
             "Vérifiez le montage en lecture-écriture, les droits du dossier et son fichier d’autorisation.",
         )));
@@ -1231,18 +1262,15 @@ fn save_storage(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if value != iso_storage::configured(&tx)? {
         if iso_storage::busy(&tx)? {
-            return storage_page(
-                &tx,
-                Some((
-                    StatusCode::CONFLICT,
-                    "Une préparation de média est en cours ou en attente. Réessayez après sa fin.",
-                )),
-            );
+            return Ok(Err((
+                StatusCode::CONFLICT,
+                "Une préparation de média est en cours ou en attente. Réessayez après sa fin.",
+            )));
         }
         super::onboarding::store(&tx, iso_storage::KEY, value)?;
     }
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, STORAGE))
+    Ok(Ok(()))
 }
 
 fn refresh_settings(db: &Connection) -> Result<String, ErrorBox> {
@@ -1972,17 +2000,21 @@ fn catalog(
     Ok(html)
 }
 
-/// Les versions proposées pour une distribution ou Proxmox VE, pour la nouvelle console.
+/// Les versions proposées par une famille du catalogue, pour la nouvelle console.
 pub(super) fn catalog_series(
     db: &Connection,
     code: &str,
     configuration: Option<&str>,
 ) -> Result<Vec<CatalogSeries>, ErrorBox> {
-    if code == "proxmox" {
-        let images = proxmox::snapshot(db)?.images;
-        return proxmox_catalog_series(db, &iso_storage::http_root(), configuration, &images);
+    match code {
+        "proxmox" => {
+            let images = proxmox::snapshot(db)?.images;
+            proxmox_catalog_series(db, &iso_storage::http_root(), configuration, &images)
+        }
+        "rhel9" => rhel::series(db),
+        "windows" => windows_catalog::series(db, &iso_storage::http_root()),
+        _ => distribution_catalog_series(db, &mut db.prepare(&catalog_query())?, code),
     }
-    distribution_catalog_series(db, &mut db.prepare(&catalog_query())?, code)
 }
 
 fn catalog_query() -> String {
