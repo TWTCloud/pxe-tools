@@ -55,10 +55,10 @@ déléguées à un autre hôte, de collecte de faits (`setup`) ou locales (`debu
 pour cela son greffon `pxe_provision_receipt` devant les chemins de greffons
 que donne `ansible-config` : ceux de l’`ansible.cfg` du dépôt restent chargés.
 
-Après une installation, un playbook encore en cours au bout de 30 minutes est
-arrêté avec tous les processus qu’il a lancés sur le serveur, et la
-configuration passe en échec. Cette limite n’arrête rien sur la machine cible :
-une commande qui y est déjà lancée peut encore s’y terminer.
+Un playbook encore en cours au bout de 30 minutes est arrêté avec tous les
+processus qu’il a lancés sur le serveur, et son exécution passe en échec, après
+une installation comme à la relance. Cette limite n’arrête rien sur la machine
+cible : une commande qui y est déjà lancée peut encore s’y terminer.
 
 Le nom d’hôte d’un appareil doit être celui d’une machine de l’inventaire :
 le playbook n’agit que sur elle. Il ne contient que des lettres, chiffres, `.`,
@@ -104,3 +104,6 @@ l’administrateur doit vérifier ces accès sur une machine existante.
 Les collections, les installations sur des cibles SSH réelles et les autres
 versions de distribution nécessitent leurs propres validations. Le module et
 le socle doivent être compatibles : ce paquet demande la branche 0.1 du socle.
+
+Un serveur que PXE Tools n’a pas installé se configure avec
+[`pxe-tools remote`](REMOTE.md).

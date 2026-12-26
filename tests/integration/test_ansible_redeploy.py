@@ -79,7 +79,9 @@ print(json.dumps({{"_meta": {{"hostvars": {{}}}}, "all": {{"children": ["ungroup
 '''
 
 
-class Redeploy(unittest.TestCase):
+class Appliance(unittest.TestCase):
+    """A repository, its approvals and stand-ins for Ansible, shared with test_remote_hosts.py."""
+
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix='pxe-redeploy-')).resolve()
         self.addCleanup(shutil.rmtree, self.home)
@@ -234,6 +236,8 @@ class Redeploy(unittest.TestCase):
         self.assertFalse(self.record.exists(), 'ansible-playbook ran')
         self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
 
+
+class Redeploy(Appliance):
     def test_the_variables_of_the_machine_reach_the_playbook_but_not_the_log(self):
         done = self.redeploy()
         self.assertEqual(done['status'], 'success', done)
@@ -426,23 +430,18 @@ class Redeploy(unittest.TestCase):
         self.assertIn('LAST TASK\n', log)
         self.assertEqual(self.events, [])
 
-    def test_the_redeploy_reports_the_limit_as_the_installation_does(self):
-        lines = []
-        worker.run_subprocess_streaming(
-            [sys.executable, '-c', 'import time; time.sleep(60)'], cwd=str(ROOT), env=None,
-            timeout_sec=1, on_line=lines.append, on_flush=lambda: None)
-        self.assertIn(worker.PLAYBOOK_TIMED_OUT, ''.join(lines))
-
-    def test_the_redeploy_uses_the_limit_of_the_installation(self):
-        limits = []
-
-        def streaming(*_, timeout_sec, **__):
-            limits.append(timeout_sec)
-            return 0
-
-        with patch.multiple(worker, PLAYBOOK_TIMEOUT_S=42, run_subprocess_streaming=streaming):
-            self.redeploy()
-        self.assertEqual(limits, [42])
+    def test_a_stuck_redeploy_is_stopped_as_an_installation_is(self):
+        self.executable.write_text(STUCK.format(python=sys.executable, record=str(self.record)))
+        started = time.monotonic()
+        with patch.multiple(worker, PLAYBOOK_TIMEOUT_S=3, PLAYBOOK_STOP_GRACE_S=5):
+            done = self.redeploy()
+        with open(self.record) as record:
+            fcntl.flock(record, fcntl.LOCK_EX)  # Granted once the child is gone too.
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(done['status'], 'failed', done)
+        self.assertIn(worker.PLAYBOOK_TIMED_OUT, done['message'])
+        self.assertIn('FIRST TASK\nUNFINISHED LINE, STOPPED POLITELY', done['log'])
+        self.assertIn(worker.PLAYBOOK_TIMED_OUT, done['log'])
 
     def test_ansible_receives_the_approved_object_written_again(self):
         expected = json.dumps(json.loads(DISGUISED))

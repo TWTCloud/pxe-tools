@@ -84,6 +84,7 @@ python3 tests/unit/test_atomic_publish.py
 python3 tests/unit/test_pxe_menu_rows.py
 python3 tests/unit/test_native_pxe_http_bind.py
 python3 tests/unit/test_network_activation.py
+python3 tests/unit/test_alpine_required.py
 python3 tests/unit/test_native_upgrade_lifecycle.py
 python3 tests/unit/test_native_nginx_ownership.py
 python3 tests/unit/test_native_ownership_provenance.py
@@ -137,5 +138,6 @@ python3 tests/unit/test_checkpoint_resend.py
 python3 tests/unit/test_checkpoint_catalog.py
 python3 tests/integration/test_ansible_target_receipt.py
 python3 tests/integration/test_ansible_redeploy.py
+python3 tests/integration/test_remote_hosts.py
 python3 tests/integration/test_windows_ansible_provision.py
 echo '::endgroup::'
