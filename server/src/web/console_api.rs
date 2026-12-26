@@ -167,7 +167,7 @@ async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
 
 /// Runs an action behind the session and the rights of the console pages, whose refusals are
 /// pages or plain text.
-async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) -> Reply {
+pub(super) async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) -> Reply {
     let reply = site.admin.serve(parts, peer, &site.database, action).await;
     let (code, message) = match reply.status() {
         _ if has_media_type(reply.headers(), "application/json") => return reply,

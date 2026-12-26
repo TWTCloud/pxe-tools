@@ -1284,7 +1284,7 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Setup(endpoint, form),
+                admin::Action::Setup(endpoint, form, site.console_app),
             )
             .await;
     }

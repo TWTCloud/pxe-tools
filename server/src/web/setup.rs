@@ -402,7 +402,9 @@ impl Wizard {
         };
         if let Some((username, password)) = credentials {
             let browser = granted.then(|| (sessions.clone(), sessions::token(headers)));
-            return self.open_account(config, username, password, browser).await;
+            return self
+                .open_account(config, username, password, browser, "/init/network")
+                .await;
         }
         self.write_setup(config, |config| match stage(config)? {
             Stage::Database => {
@@ -418,17 +420,19 @@ impl Wizard {
         .await
     }
 
-    /// Creates the first account. `browser` receives its session, when the code came from there.
+    /// Creates the first account. `browser` receives its session, when the code came from there,
+    /// and goes on to `next`.
     async fn open_account(
         &self,
         config: &Path,
         username: String,
         password: String,
         browser: Option<(sessions::Sessions, Option<String>)>,
+        next: &'static str,
     ) -> Reply {
         let grants = self.grants.clone();
         self.write_setup(config, move |config| {
-            let mut reply = create_admin(config, &username, &password, browser.as_ref())?;
+            let mut reply = create_admin(config, &username, &password, browser.as_ref(), next)?;
             if reply.status() == StatusCode::SEE_OTHER {
                 if let Ok(mut grants) = grants.lock() {
                     grants.clear();
@@ -830,6 +834,7 @@ fn create_admin(
     username: &str,
     password: &str,
     browser: Option<&(sessions::Sessions, Option<String>)>,
+    next: &str,
 ) -> Result<Reply, ErrorBox> {
     match stage(config)? {
         Stage::Database => initialize_database(config, None)?,
@@ -872,7 +877,7 @@ fn create_admin(
         "" | "local"
     ) {
         match first_session(&db, username, &hash, sessions, obsolete.as_deref()) {
-            Ok(token) => return Ok(sessions::cookie(&token, "/init/network")),
+            Ok(token) => return Ok(sessions::cookie(&token, next)),
             Err(error) => eprintln!("Initial browser session: {error}"),
         }
     }

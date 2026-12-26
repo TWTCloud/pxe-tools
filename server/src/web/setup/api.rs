@@ -7,8 +7,10 @@ use super::{
     read_stage, setup_cookie, valid_password, valid_username, Refusal, SetupCodeHelp, Stage, Wizard,
 };
 use crate::web::{
-    console_api::{error, method_not_allowed, not_found, received},
+    admin::Action,
+    console_api::{authorized, error, method_not_allowed, received},
     jobs::json_reply,
+    onboarding::ApiRoute,
     sessions, Reply, Site,
 };
 use hyper::{
@@ -45,10 +47,12 @@ async fn answer(
     peer: IpAddr,
     body: Incoming,
 ) -> Result<Reply, Reply> {
+    let data = received(site, parts, peer, body).await?;
     if !matches!(route, "access" | "code" | "account") {
-        return Err(not_found());
+        let action = Action::ApiSetup(ApiRoute::find(route, data.as_ref())?);
+        return Ok(authorized(site, parts, peer, action).await);
     }
-    match (route, received(site, parts, peer, body).await?) {
+    match (route, data) {
         ("access", None) => {
             still_open(&site.database).await?;
             Ok(site.setup.access(&parts.headers))
@@ -122,8 +126,14 @@ impl Wizard {
         }
         let browser = Some((sessions.clone(), sessions::token(headers)));
         next_step(
-            self.open_account(config, username.to_owned(), password.to_owned(), browser)
-                .await,
+            self.open_account(
+                config,
+                username.to_owned(),
+                password.to_owned(),
+                browser,
+                "/init/usage",
+            )
+            .await,
         )
     }
 }
