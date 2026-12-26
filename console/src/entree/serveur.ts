@@ -102,6 +102,14 @@ export const lireConnexion = () => demander<OptionsConnexion>("/login/api/option
 /** `next` : l’adresse demandée avant de devoir se connecter. Le serveur la contrôle, et rend celle à ouvrir. */
 export const seConnecter = (username: string, password: string, next: string | null) => demander<Suite>("/login/api/session", { username, password, next });
 
+export interface EtatReinitialisation {
+  /** `ready` : la configuration peut commencer. `idle` : aucune réinitialisation. */
+  state: "pending" | "failed" | "ready" | "idle";
+  network_active: boolean;
+}
+
+export const lireReinitialisation = () => demander<EtatReinitialisation>("/init/reset-status");
+
 export interface EssaiPort {
   /** Le port de cette page. */
   port: number;
