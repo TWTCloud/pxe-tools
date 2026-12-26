@@ -156,12 +156,16 @@ impl Wizard {
             | (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
                 app.map_or_else(|| self.code_page(StatusCode::OK), console::App::entrance)
             }
-            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin")
-                if self.authorized(headers) =>
-            {
+            (
+                Some(Stage::Database | Stage::Admin | Stage::ResetFailed),
+                "/init/admin" | super::UPDATE,
+            ) if self.authorized(headers) => {
                 app.map_or_else(|| account_page("", [None; 3]), console::App::entrance)
             }
-            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin") => {
+            (
+                Some(Stage::Database | Stage::Admin | Stage::ResetFailed),
+                "/init/admin" | super::UPDATE,
+            ) => {
                 redirect(StatusCode::FOUND, "/init/code")
             }
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), _) => {
@@ -265,6 +269,11 @@ impl Wizard {
                 Err(reply) => return reply,
             }
         }
+        self.queue_offer(config, version).await
+    }
+
+    /// Installs the offer that was shown, never another one.
+    async fn queue_offer(&self, config: &Path, version: &str) -> Reply {
         let Some(update) = super::startup_updates::approved_apt_offer(version) else {
             return plain(StatusCode::CONFLICT, "L’offre de mise à jour a changé\n");
         };

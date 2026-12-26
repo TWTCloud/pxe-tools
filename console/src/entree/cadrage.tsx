@@ -1,5 +1,5 @@
 /** Le plein écran des parcours d’entrée, avant toute session : le sujet, l’étape du moment, l’avancement. */
-import { Button, Collapsible, LinkButton, cn } from "@cloudflare/kumo";
+import { Button, Collapsible, LinkButton, Loader, cn } from "@cloudflare/kumo";
 import { ArrowLeftIcon, CaretRightIcon, CheckCircleIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import marque from "../assets/marque.svg";
@@ -95,6 +95,37 @@ export function Choix({ icone, titre, texte, choisi, bloque, surClic }: { icone:
     </li>
   );
 }
+
+/** Une ligne de récapitulatif, dans un `dl`. */
+export const Valeur = ({ libelle, children }: { libelle: string; children: ReactNode }) => (
+  <div className="flex gap-4 border-t border-kumo-hairline px-4 py-2.5 text-base first:border-t-0">
+    <dt className="w-28 shrink-0 text-kumo-subtle">{libelle}</dt>
+    <dd className="m-0 min-w-0 flex-1 text-kumo-default">{children}</dd>
+  </div>
+);
+
+export interface Phase {
+  titre: string;
+  etat: "faite" | "encours" | "attente";
+  detail?: ReactNode;
+}
+
+/** Une attente découpée : ce qui est fait, ce qui se passe, ce qui reste. */
+export const Phases = ({ phases }: { phases: Phase[] }) => (
+  <ol className="m-0 list-none overflow-hidden rounded-xl p-0 ring ring-kumo-hairline">
+    {phases.map(({ titre, etat, detail }) => (
+      <li key={titre} aria-current={etat === "encours" ? "step" : undefined} className="flex gap-3 border-t border-kumo-hairline px-4 py-3 text-base first:border-t-0">
+        <span className="flex h-6 w-5 shrink-0 items-center justify-center">
+          {etat === "faite" ? <CheckCircleIcon size={18} weight="fill" className="text-kumo-success" aria-label="Fait" /> : etat === "encours" ? <Loader size={16} aria-label="En cours" /> : <span className="size-2 rounded-full bg-kumo-fill" />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className={cn("leading-6", etat === "encours" ? "font-medium text-kumo-default" : "text-kumo-subtle")}>{titre}</div>
+          {detail && <div className="text-sm text-pretty text-kumo-subtle">{detail}</div>}
+        </div>
+      </li>
+    ))}
+  </ol>
+);
 
 /** `force` : une erreur à l’intérieur ne doit pas rester cachée. */
 export function Depliable({ titre, depart, force, children }: { titre: string; depart: boolean; force: boolean; children: ReactNode }) {
