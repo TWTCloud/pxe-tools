@@ -48,6 +48,11 @@ export const testNeuf = test.extend<{ neuf: Serveur }>({
   ],
   baseURL: ({ neuf }, use) => use(neuf.origine),
   storageState: ({}, use) => use({ cookies: [], origins: [] }),
+  page: async ({ page }, use) => {
+    await use(page);
+    // Une réponse que l’essai réécrit peut encore être en route quand il se termine.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  },
 });
 
 /** Firefox note une police dont la page a été quittée avant la fin du chargement (`NS_BINDING_ABORTED`). Une police absente a un autre code. */
