@@ -378,8 +378,12 @@ def verify_activation(client, database, request, plan, http_root, tftp_root, inp
     for arch in ('amd64', 'arm64'):
         service = http_root/'netboot'/'alpine-service'/release/arch
         service.mkdir(parents=True)
-        for name in ('.alpine-ready', 'linux', 'initrd.gz', 'modloop', 'service.apkovl.tar.gz'):
-            (service/name).write_text(release+'\n')
+        content = f'{release}\n'.encode()
+        digests = release+'\n'
+        for name in ('linux', 'initrd.gz', 'modloop', 'service.apkovl.tar.gz'):
+            (service/name).write_bytes(content)
+            digests += f'{sha256(content).hexdigest()}  {name}\n'
+        (service/'.alpine-ready').write_text(digests)
     page = request('/init/done')
     assert page[0] == 200
     fields = ConfirmationInputs(page[2]).values

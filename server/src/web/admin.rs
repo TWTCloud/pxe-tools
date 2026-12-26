@@ -107,6 +107,7 @@ pub(super) enum Action {
     ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
     ApiAnsible(super::console_api::ansible::Route),
     ApiAccounts(super::console_api::accounts::Route),
+    ApiAlpine(super::console_api::alpine::Route, std::path::PathBuf),
     ApiHome(
         Option<Ipv4Addr>,
         Option<Vec<crate::boot_networks::Network>>,
@@ -139,6 +140,7 @@ impl Action {
             Self::ApiSettings(route, _) => route.permission(),
             Self::ApiAnsible(route) => route.permission(),
             Self::ApiAccounts(route) => return route.permission(),
+            Self::ApiAlpine(route, _) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
@@ -798,6 +800,9 @@ impl Console {
                 }
                 if let Action::ApiSystems(route, profile) = &action {
                     return route.serve(&db, &db_path, &account, profile.as_deref()).ok();
+                }
+                if let Action::ApiAlpine(route, http_root) = &action {
+                    return route.serve(&db, &db_path, &account, http_root).ok();
                 }
                 if let Action::ApiHome(address, networks, http_root) = &action {
                     return super::console_api::home::serve(
