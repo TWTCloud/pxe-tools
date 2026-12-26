@@ -42,3 +42,38 @@ pub(super) fn receive(config: &Path, body: &[u8]) -> Result<Reply, ErrorBox> {
         Declared::Refused => plain(StatusCode::FORBIDDEN, "declaration refused\n"),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::{
+        admin,
+        testing::{send_request, RoutingFixture},
+    };
+    use std::net::Ipv4Addr;
+
+    #[tokio::test]
+    async fn the_declaration_is_read_over_https_only_and_answers_the_same_to_every_stranger() {
+        let fixture = RoutingFixture::new();
+        let site = fixture.site_with(None, admin::Console::new());
+        let _database = RoutingFixture::finish_setup(&site.database);
+        let unknown = r#"{"host":1,"key":"ssh-ed25519 AAAA","proof":"00"}"#;
+        let oversized = "x".repeat(BODY_LIMIT + 1);
+        for (secure, method, body, status) in [
+            (false, "POST", unknown, 404),
+            (true, "GET", "", 405),
+            (true, "POST", "", 400),
+            (true, "POST", "{\"host\":1}", 400),
+            (true, "POST", oversized.as_str(), 400),
+            (true, "POST", unknown, 403),
+        ] {
+            let request = format!(
+                "{method} {ROUTE} HTTP/1.1\r\nHost: example.test:8443\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let peers = (Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST);
+            let reply = send_request(&site, secure, peers, &request).await;
+            assert_eq!(reply.status, status, "HTTPS={secure} {method} {}", body.len());
+        }
+    }
+}
