@@ -140,3 +140,26 @@ Lots, après les lots 1 à 7 :
 | 9. Partage | Service NFS optionnel, désactivé par défaut, arborescence attendue par Proxmox VE, liste d'adresses et de sous-réseaux autorisés, pare-feu. | 8 |
 | 10. ISO libre | Ajout par adresse et empreinte, progression, retrait (lot 5), place disponible vérifiée avant le téléchargement. | 9 |
 | 11. Écrans et API | Réglages du partage, liste des images partagées, mêmes actions par l'API. | 10 et pile de la console |
+
+## Repérer une machine en découverte (demandé le 26 décembre 2026)
+
+Besoin : dix machines virtuelles démarrent en découverte en même temps ; l'opérateur doit retrouver dans la
+console celle qu'il a sous les yeux, sans copier-coller possible depuis l'écran de la machine.
+
+État du code (lecture de `main`, rien n'a été exécuté) : la recherche rapide de la console compare le nom,
+l'adresse MAC, l'adresse IP, le constructeur, le modèle et le numéro de série, sur cent appareils au plus. Le
+script de découverte écrit l'adresse MAC à l'écran ; le contenu exact de l'écran d'attente reste à relever.
+
+Lot 12, à partir de `main` pour le serveur et l'écran de découverte, après la pile de la console pour le reste :
+
+- Afficher en grand, sur l'écran d'attente de la découverte, le numéro de l'appareil (celui que la console et
+  l'API utilisent déjà), avec l'adresse MAC et l'adresse IP. Pas de nouveau code à inventer : ce numéro est
+  court, unique, jamais réutilisé, et se tape au clavier. Ce n'est pas un secret, seulement un repère.
+- Afficher ce numéro dans la liste et sur la fiche, et le faire trouver par la recherche (`42` ou `#42`), ainsi
+  que le nom d'hôte quand il existe.
+- Bouton « Identifier » sur la fiche : la machine, qui interroge déjà le serveur toutes les quelques secondes,
+  affiche un bandeau bien visible pendant une minute. C'est le chemin inverse, de la console vers l'écran.
+- Dans la liste, tri possible par dernière apparition, pour voir en tête les machines qui viennent de démarrer.
+
+Plus tard, avec le raccordement à un hyperviseur : relier automatiquement l'appareil au nom de la machine
+virtuelle grâce à son adresse MAC, ce qui rend la saisie inutile.
