@@ -24,6 +24,23 @@ REFUSED = HTTP + "Document.prototype.execCommand = () => false;"
 SETTLED = 700
 
 
+# A button that copies as soon as it is clicked, without any code of the console.
+WITNESS = """<textarea>mot</textarea><button onclick="document.querySelector('textarea').select();
+document.title = document.execCommand('copy')">Copier</button>"""
+
+
+def click_can_copy(browser):
+    page = browser.new_page()
+    try:
+        page.set_content(WITNESS)
+        page.mouse.click(*page.locator("button").evaluate(
+            "node => { const box = node.getBoundingClientRect(); return [box.x + 5, box.y + 5]; }"))
+        page.wait_for_function("document.title !== ''")
+        return page.title() == "true"
+    finally:
+        page.close()
+
+
 def selection(page):
     return page.evaluate("getSelection().toString()")
 
@@ -50,7 +67,7 @@ def exercise(page, field, word, refused):
         try:
             page.wait_for_function("node => node.textContent === 'Copié'", arg=status.element_handle(), timeout=2000)
         except PlaywrightTimeout:
-            return "aucun « Copié »"
+            return f"aucun « Copié », sélection {selection(page)!r}"
         if not field.evaluate("node => node === document.activeElement && node.value === ''"):
             return "le champ vide n’a pas repris le focus"
         page.keyboard.press("Control+v")
@@ -85,7 +102,7 @@ def exercise(page, field, word, refused):
     return results
 
 
-def check(browser, origin, state, mode, script):
+def check(browser, origin, state, mode, script, clicks_copy):
     context = browser.new_context(
         viewport={"width": 1440, "height": 1000}, locale="fr-FR", reduced_motion="reduce",
         storage_state=state, ignore_https_errors=True, service_workers="block",
@@ -102,6 +119,8 @@ def check(browser, origin, state, mode, script):
                 page.locator(opener).click()
             opened = page.url
             for gesture, observed, expected in exercise(page, page.locator(selector), word, script == REFUSED):
+                if gesture == "clic" and script != REFUSED and not clicks_copy:
+                    continue
                 if observed != expected:
                     failures.append(f"{browser.browser_type.name}, {mode}, {word}, {gesture} : "
                                     f"{observed!r} au lieu de {expected!r}")
@@ -129,8 +148,12 @@ def main():
                     setup(initializer, capture=False)
                     state = initializer.context.storage_state()
                     initializer.context.close()
+                clicks_copy = click_can_copy(browser)
+                if not clicks_copy:
+                    print(f"{engine.name} : ici, aucun clic ne peut copier, même sans la console. "
+                          "La copie au clic n’y est pas vérifiée.")
                 for mode, script in (("HTTPS", None), ("HTTP", HTTP), ("copie refusée", REFUSED)):
-                    failures += check(browser, origin, state, mode, script)
+                    failures += check(browser, origin, state, mode, script, clicks_copy)
             finally:
                 browser.close()
     if failures:
