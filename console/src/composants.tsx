@@ -291,7 +291,7 @@ export function ChampConfirmation({ mot, suite = "pour confirmer", valeur, surSa
     const glisse = Math.hypot(e.clientX - appui.current.x, e.clientY - appui.current.y) > 4;
     if (e.detail > 1 || (e.detail === 1 && glisse)) return;
     const bouton = e.currentTarget;
-    const reussie = await copier(mot, bouton.parentElement ?? bouton);
+    const reussie = await copier(mot, bouton.parentElement ?? bouton, champ.current ?? bouton);
     clearTimeout(retrait.current);
     setCopie(reussie);
     if (!reussie) {
