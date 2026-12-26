@@ -4,6 +4,7 @@ import { expect, type Page } from "@playwright/test";
 import { CODE } from "./serveur.ts";
 
 export const IDENTIFIANT = "atelier";
+export const MOT_DE_PASSE = "essai-de-douze";
 
 async function envoyer(page: Page, etape: string, data: unknown) {
   const reponse = await page.request.post(`/init/api/${etape}`, { data, headers: { Origin: new URL(page.url()).origin } });
@@ -18,7 +19,7 @@ export async function donnerCode(page: Page) {
 /** Le code, puis le compte : la session s’ouvre dans ce navigateur. */
 export async function creerCompte(page: Page) {
   await donnerCode(page);
-  await envoyer(page, "account", { username: IDENTIFIANT, password: "essai-de-douze" });
+  await envoyer(page, "account", { username: IDENTIFIANT, password: MOT_DE_PASSE });
 }
 
 export const choisirReseau = (page: Page, reseau: unknown) => envoyer(page, "network", reseau);

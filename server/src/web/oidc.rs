@@ -195,6 +195,10 @@ impl SignIn {
 
     /// Whether every account with a password may use it. When it is off, only break-glass
     /// administrators may: see `access::BREAK_GLASS`.
+    pub(super) fn settings_valid(&self) -> bool {
+        self.settings_valid
+    }
+
     pub(super) fn local_enabled(&self) -> bool {
         self.local_enabled
     }
