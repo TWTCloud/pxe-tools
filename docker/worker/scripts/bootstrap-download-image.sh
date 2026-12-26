@@ -186,7 +186,7 @@ download_with_progress() {
         curl -fsSL "${curl_protocols[@]}" --retry 2 --connect-timeout 15 \
             --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" &
     else
-        wget -L --tries=3 --timeout=60 -q -O "$dest.tmp" "$url" &
+        wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$dest.tmp" "$url" &
     fi
     local download_pid=$!
 

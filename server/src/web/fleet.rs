@@ -128,6 +128,17 @@ impl Filter {
     }
 }
 
+// À employer avec `LIKE … ESCAPE '!'`.
+pub(super) fn like_pattern(search: &str) -> String {
+    format!(
+        "%{}%",
+        search
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_")
+    )
+}
+
 pub(super) fn render(
     db: &Connection,
     account: &Account,
@@ -136,14 +147,7 @@ pub(super) fn render(
     fragment: bool,
 ) -> Result<Reply, ErrorBox> {
     let filter = Filter::parse(query);
-    let pattern = format!(
-        "%{}%",
-        filter
-            .search
-            .replace('!', "!!")
-            .replace('%', "!%")
-            .replace('_', "!_")
-    );
+    let pattern = like_pattern(&filter.search);
     // Read counts and rows from the same SQLite snapshot while another worker changes the fleet.
     let read = db.unchecked_transaction()?;
     let counts: [i64; 4] = read.query_row(

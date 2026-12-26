@@ -8,16 +8,17 @@ use super::{
     setup::redirect,
     ErrorBox, Reply,
 };
-use crate::connect;
+use crate::{connect, pxe::array_values};
 use hyper::{Method, Response, StatusCode};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
+use serde_json::Value;
 use std::{fmt::Write, path::Path};
 
 pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft) -> Result<(), ErrorBox> {
-    let (notes, boot, local, status): (Option<String>, String, String, String) = db.query_row(
-        "SELECT notes,boot_mode,local_boot_source,status FROM machines WHERE id=?1",
+    let (notes, boot, local, status, inventory): (Option<String>, String, String, String, Option<String>) = db.query_row(
+        "SELECT notes,boot_mode,local_boot_source,status,inventory_json FROM machines WHERE id=?1",
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     )?;
     write!(output, "<h2>Notes</h2><form method=\"post\" action=\"/admin/inventaire/{id}\"><input type=\"hidden\" name=\"_method\" value=\"PUT\"><label>Notes <textarea name=\"notes\"{}>", draft.attributes("notes", ""))?;
     escape(output, draft.value("notes", notes.as_deref().unwrap_or_default()));
@@ -38,6 +39,11 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft)
         option(output, "pxe", "Activé après installation PXE", local_choice)?;
     }
     output.push_str("</select></label>");
+    if let Some(hint) = inventory.as_deref().and_then(boot_hint) {
+        output.push_str("<small>");
+        escape(output, &hint);
+        output.push_str("</small>");
+    }
     draft.problem(output, "local_boot_source");
     output.push_str("<button>Enregistrer le démarrage</button></form>");
     let open = if draft.attributes("status", "").is_empty() { "" } else { " open" };
@@ -52,6 +58,32 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft)
     Ok(())
 }
 
+// Ce que l’inventaire a aperçu sur les disques : une aide à la décision, jamais une activation.
+fn boot_hint(inventory: &str) -> Option<String> {
+    let inventory: Value = serde_json::from_str(inventory).ok()?;
+    let probe = &inventory["boot_probe"];
+    let found: Vec<_> = array_values(&probe["candidates"])
+        .filter_map(|candidate| {
+            let kind = match candidate["kind"].as_str()? {
+                "linux-os" => "système Linux",
+                "windows-os" => "Windows",
+                "efi-loader" => "chargeur EFI",
+                "grub-config" => "configuration GRUB",
+                other => other,
+            };
+            Some(format!("{} ({kind})", candidate["device"].as_str()?))
+        })
+        .take(8)
+        .collect();
+    Some(if !found.is_empty() {
+        format!("Repéré au dernier inventaire : {}.", found.join(", "))
+    } else if probe["available"] == true {
+        "Rien repéré au dernier inventaire ; cela ne garantit pas qu’aucun système n’est installé.".into()
+    } else {
+        "Les partitions n’ont pas été examinées au dernier inventaire.".into()
+    })
+}
+
 fn option(output: &mut String, value: &str, label: &str, current: &str) -> std::fmt::Result {
     let selected = if current == value { " selected" } else { "" };
     write!(
@@ -60,26 +92,46 @@ fn option(output: &mut String, value: &str, label: &str, current: &str) -> std::
     )
 }
 
-pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, ErrorBox> {
-    let (rescue, awaiting, offline): (bool, bool, bool) = db.query_row(
-        "SELECT rescue_mode=1,COALESCE(julianday(awaiting_action_until)>julianday('now'),0),
+// Des colonnes plutôt qu’une fonction : la liste JSON les lit pour tout le parc en une requête.
+pub(super) const PRESENCE: &str =
+    "rescue_mode=1 AS rescue,COALESCE(julianday(awaiting_action_until)>julianday('now'),0) AS awaiting,
            CASE WHEN COALESCE(awaiting_action_until,'')='' THEN
              status='discovered' AND COALESCE(inventory_json,'') NOT IN ('','0')
              AND COALESCE(julianday(last_seen_at)<=julianday('now','-1 hour'),0)
            ELSE COALESCE(julianday(awaiting_action_until)<=julianday('now'),0)
-             AND status NOT IN ('inventorying','installing','wiping','testing','failed') END
-         FROM machines WHERE id=?1",
+             AND status NOT IN ('inventorying','installing','wiping','testing','failed') END AS offline";
+
+pub(super) enum Presence {
+    Rescue,
+    Waiting,
+    Offline,
+}
+
+impl Presence {
+    pub(super) fn read(row: &Row<'_>, status: &str) -> rusqlite::Result<Option<Self>> {
+        Ok(if row.get("rescue")? {
+            Some(Self::Rescue)
+        } else if row.get("awaiting")? && !matches!(status, "installing" | "wiping" | "testing") {
+            Some(Self::Waiting)
+        } else if row.get("offline")? {
+            Some(Self::Offline)
+        } else {
+            None
+        })
+    }
+}
+
+pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, ErrorBox> {
+    let presence = db.query_row(
+        &format!("SELECT {PRESENCE} FROM machines WHERE id=?1"),
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Presence::read(row, status),
     )?;
-    let (style, label) = if rescue {
-        ("state-rescue", "Mode rescue")
-    } else if awaiting && !matches!(status, "installing" | "wiping" | "testing") {
-        ("state-ready", "En attente après inventaire")
-    } else if offline {
-        ("state-offline", "Hors ligne")
-    } else {
-        match status {
+    let (style, label) = match presence {
+        Some(Presence::Rescue) => ("state-rescue", "Mode rescue"),
+        Some(Presence::Waiting) => ("state-ready", "En attente après inventaire"),
+        Some(Presence::Offline) => ("state-offline", "Hors ligne"),
+        None => match status {
             "provisioned" | "installed" => ("state-online", "En ligne"),
             "installing" => ("state-running", "Installation en cours"),
             "wiping" => ("state-running", "Effacement en cours"),
@@ -87,7 +139,7 @@ pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, Err
             "inventorying" => ("state-running", "Inventaire en cours…"),
             "failed" => ("state-offline", "En échec"),
             _ => ("state-ready", "En attente"),
-        }
+        },
     };
     Ok(Response::builder()
         .header("Content-Type","text/html; charset=utf-8")
@@ -96,12 +148,12 @@ pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, Err
 }
 
 #[derive(Default)]
-struct Changes {
-    notes: Option<String>,
-    boot: Option<String>,
-    local: Option<String>,
-    status: Option<String>,
-    method: Option<String>,
+pub(super) struct Changes {
+    pub(super) notes: Option<String>,
+    pub(super) boot: Option<String>,
+    pub(super) local: Option<String>,
+    pub(super) status: Option<String>,
+    pub(super) method: Option<String>,
 }
 
 impl Changes {
@@ -135,7 +187,7 @@ pub(super) fn update(
     force_status: bool,
 ) -> Result<Result<Reply, Refusal>, ErrorBox> {
     let unreadable = || Refusal::invalid("", "Le formulaire n’a pas pu être lu. Rechargez la fiche puis réessayez.");
-    let Some(changes) = Changes::parse(form) else {
+    let Some(mut changes) = Changes::parse(form) else {
         return Ok(Err(unreadable()));
     };
     if !force_status && method != Method::PUT && changes.method.as_deref() != Some("PUT") {
@@ -144,19 +196,41 @@ pub(super) fn update(
             "Méthode non autorisée\n",
         )));
     }
-    let requested_status =
-        changes
-            .status
-            .as_deref()
-            .map(|status| if force_status { status.trim() } else { status });
+    if force_status {
+        changes.status = changes.status.map(|status| status.trim().to_owned());
+    }
     if force_status && (changes.notes.is_some() || changes.local.is_some() || changes.boot.is_some()) {
         return Ok(Err(unreadable()));
     }
+    if let Err(refusal) = apply(path, id, changes, force_status)? {
+        return Ok(if refusal.status == StatusCode::NOT_FOUND {
+            Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"))
+        } else {
+            Err(refusal)
+        });
+    }
+    let anchor = if force_status { "#settings" } else { "" };
+    Ok(Ok(redirect(
+        StatusCode::SEE_OTHER,
+        format!("/admin/inventaire/{id}{anchor}"),
+    )))
+}
+
+pub(super) const UNKNOWN_STATUS: &str = "Choisissez un état de la liste.";
+
+/// `force_status` : une correction est demandée, même vers l’état déjà en place.
+pub(super) fn apply(
+    path: &Path,
+    id: i64,
+    changes: Changes,
+    force_status: bool,
+) -> Result<Result<(), Refusal>, ErrorBox> {
+    let requested_status = changes.status.as_deref();
     if (force_status && requested_status.is_none())
         || requested_status
             .is_some_and(|status| !DEVICE_STATES.iter().any(|(value, _)| *value == status))
     {
-        return Ok(Err(Refusal::invalid("status", "Choisissez un état de la liste.")));
+        return Ok(Err(Refusal::invalid("status", UNKNOWN_STATUS)));
     }
     let mut db = connect(
         path,
@@ -171,7 +245,7 @@ pub(super) fn update(
         )
         .optional()?;
     let Some((status, local)) = current else {
-        return Ok(Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n")));
+        return Ok(Err(Refusal::missing()));
     };
     let mut render = false;
     if changes.local.as_deref().is_some_and(|source| {
@@ -222,11 +296,7 @@ pub(super) fn update(
         )?;
     }
     tx.commit()?;
-    let anchor = if force_status { "#settings" } else { "" };
-    Ok(Ok(redirect(
-        StatusCode::SEE_OTHER,
-        format!("/admin/inventaire/{id}{anchor}"),
-    )))
+    Ok(Ok(()))
 }
 
 fn correct_status(db: &Connection, id: i64, current: &str, target: &str) -> rusqlite::Result<()> {
@@ -262,8 +332,10 @@ fn correct_status(db: &Connection, id: i64, current: &str, target: &str) -> rusq
         [id],
     )?;
     db.execute(
-        "UPDATE machines SET status=?1,next_action=NULL,awaiting_action_until=NULL WHERE id=?2",
-        params![target, id],
+        "UPDATE machines SET status=?1,next_action=NULL,awaiting_action_until=NULL,
+             install_config_json=CASE WHEN json_valid(install_config_json)
+                 THEN json_remove(install_config_json,'$.'||?3) ELSE install_config_json END WHERE id=?2",
+        params![target, id, crate::install::CLOSED],
     )?;
     if matches!(target,"installing"|"wiping"|"wiped") && db.execute(
         "UPDATE machines SET local_boot_source='none' WHERE id=?1 AND local_boot_source<>'none'",[id],
@@ -322,6 +394,22 @@ mod tests {
     fn select<'a>(page: &'a str, name: &str) -> &'a str {
         let start = page.find(&format!(r#"<select name="{name}""#)).expect("select");
         page[start..].split("</select>").next().unwrap()
+    }
+
+    #[test]
+    fn the_local_boot_choice_shows_what_the_inventory_saw() {
+        for (probe, expected) in [
+            (
+                r#"{"available":true,"candidates":[{"device":"/dev/sda2","kind":"linux-os"}]}"#,
+                "Repéré au dernier inventaire : /dev/sda2 (système Linux).",
+            ),
+            (r#"{"available":true,"candidates":[]}"#, "Rien repéré au dernier inventaire"),
+            (r#"{"available":false}"#, "Les partitions n’ont pas été examinées"),
+        ] {
+            let found = boot_hint(&format!(r#"{{"boot_probe":{probe}}}"#)).unwrap();
+
+            assert!(found.starts_with(expected), "{found}");
+        }
     }
 
     #[test]

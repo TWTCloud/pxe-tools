@@ -120,8 +120,10 @@ impl Selection {
     }
 }
 
+// En groupe, aucun mot de passe ne peut être demandé : le modèle doit porter son accès.
 const MODELS: &str = "distro='debian' AND variant='debian' AND root_login_mode='disabled'
-    AND partition_mode IN ('default','custom')";
+    AND partition_mode IN ('default','custom')
+    AND (COALESCE(admin_user_pwhash,'')<>'' OR COALESCE(admin_user_pubkeys,'')<>'')";
 
 fn selection_form(db: &Connection, number: u32, query: &str) -> Result<Reply, ErrorBox> {
     let mut html = String::from(
@@ -249,7 +251,26 @@ impl Rejection {
     }
 }
 
-fn model(db: &Connection, id: i64) -> Result<Option<Value>, ErrorBox> {
+/// Les modèles admis par l’installation groupée.
+pub(in crate::web) fn models(db: &Connection) -> rusqlite::Result<Vec<Value>> {
+    let mut statement = db.prepare(&format!(
+        "SELECT id,name,COALESCE(codename,''),COALESCE(version_full,'') FROM presets
+         WHERE {MODELS} ORDER BY name,id"
+    ))?;
+    let models = statement
+        .query_map([], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?.to_string(),
+                "name": row.get::<_, String>(1)?,
+                "series": row.get::<_, String>(2)?,
+                "version": row.get::<_, String>(3)?,
+            }))
+        })?
+        .collect();
+    models
+}
+
+pub(in crate::web) fn model(db: &Connection, id: i64) -> Result<Option<Value>, ErrorBox> {
     let available: bool = db.query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM presets WHERE id=?1 AND {MODELS})"),
         [id],
@@ -277,6 +298,9 @@ fn make_plan(
         return Ok(Err(Rejection::adapt(
             "Définissez un nom d’hôte valide dans l’assistant individuel.",
         )));
+    }
+    if crate::ansible_hosts::names_other_hosts(db, &hostname)? {
+        return Ok(Err(Rejection::adapt(crate::ansible_hosts::RULE)));
     }
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(Err(Rejection::block("Inventaire PXE requis.")));
@@ -341,7 +365,7 @@ fn make_plan(
             migrations::integer(&reported[0]["size_bytes"]).unwrap_or_default() / 1_000_000;
         snapshot["system_disk_path"] = json!(path);
         snapshot["system_disk_identity"] = identity.clone();
-        vec![(path.clone(), serial.clone(), capacity)]
+        vec![(path.clone(), device.identity_label(serial).to_owned(), capacity)]
     };
     let Some(wipe) = advanced::wipe_targets(device, &snapshot) else {
         return Ok(Err(Rejection::adapt(
@@ -358,6 +382,9 @@ fn make_plan(
     snapshot["review_boot_mode"] = device.inventory["inventory"]["boot_mode"].clone();
     if let Err(reason) = preseed::validate_plan(db, &machine, &snapshot)? {
         return Ok(Err(Rejection::adapt(reason)));
+    }
+    if !super::approved_sources::variables_approved(db, &snapshot)? {
+        return Ok(Err(Rejection::block(super::approved_sources::VARIABLES_REFUSED)));
     }
     let fingerprint = super::review_fingerprint(json!({
             "machine":id,"model":selection.preset,"image":image_id,"snapshot":snapshot,
@@ -565,25 +592,46 @@ fn queue_target(
             Some(selection.preset),
             plan.snapshot,
             None,
+            selection.wake,
         )?
     } else {
-        super::record_reinstall(
+        let action = super::record_reinstall(
             &tx,
             id,
             username,
-            selection.preset,
+            Some(selection.preset),
             plan.snapshot,
             &plan.status,
             &plan.wipe,
-        )?
-    };
-    if selection.wake {
-        tx.execute("UPDATE machines SET next_action='reboot' WHERE id=?1", [id])?;
-        tx.execute(
-            "INSERT INTO init_jobs(job_type,status) VALUES(?1,'pending')",
-            [format!("action:reboot:{action}")],
         )?;
-    }
+        if selection.wake {
+            super::request_start(&tx, id, action)?;
+        }
+        action
+    };
     tx.commit()?;
     Ok(Ok(action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::{database, html};
+
+    #[test]
+    fn a_batch_offers_only_models_that_carry_their_access() {
+        let db = database();
+        db.execute_batch(
+            "INSERT INTO presets(id,name,distro,codename,admin_user_login,admin_user_pwhash)
+               VALUES(1,'Avec accès','debian','trixie','technique','$6$demo');
+             INSERT INTO presets(id,name,distro,codename,admin_user_login)
+               VALUES(2,'Sans accès','debian','trixie','technique');",
+        )
+        .unwrap();
+
+        let page = html(selection_form(&db, 1, "").unwrap());
+
+        assert!(page.contains("Avec accès"), "{page}");
+        assert!(!page.contains("Sans accès"), "{page}");
+    }
 }

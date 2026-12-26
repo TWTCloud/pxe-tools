@@ -11,9 +11,10 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use hyper::{header, Response, StatusCode};
+use hyper::{body::Bytes, header, Response, StatusCode};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, fmt::Write, sync::LazyLock};
+use std::{cell::RefCell, cmp::Ordering, fmt::Write, sync::LazyLock};
 
 const MARK: &str = "/console-assets/mark.svg?v=2";
 const STYLE: &[u8] = include_bytes!("ui/style.css");
@@ -284,10 +285,24 @@ fn wizard_document(
         write!(layout, r#"<ol class="wizard-steps" role="list" aria-label="Étapes de configuration · Étape {number} sur {total}">"#)
             .expect("write to String");
         for (index, phase) in WizardStep::ALL.into_iter().enumerate() {
-            let attributes = if index == current {
-                r#" aria-current="step""#
-            } else {
-                ""
+            // aria-current annonce déjà l'étape en cours aux lecteurs d'écran.
+            let (attributes, state) = match index.cmp(&current) {
+                Ordering::Less => (
+                    r#" data-stage="done""#,
+                    format!(
+                        r#"<span class="wizard-step-state">{}Terminée</span>"#,
+                        icon(CHECK)
+                    ),
+                ),
+                Ordering::Equal => (
+                    r#" aria-current="step""#,
+                    r#"<span class="wizard-step-state" aria-hidden="true">En cours</span>"#
+                        .to_owned(),
+                ),
+                Ordering::Greater => (
+                    "",
+                    r#"<span class="wizard-step-state">À venir</span>"#.to_owned(),
+                ),
             };
             let label = phase.title();
             write!(layout, "<li{attributes}>").expect("write to String");
@@ -296,9 +311,7 @@ fn wizard_document(
             } else {
                 write!(layout, "<div>{label}</div>").expect("write to String");
             }
-            if index < current {
-                layout.push_str(r#"<span class="sr-only">Terminée</span>"#);
-            }
+            layout.push_str(&state);
             layout.push_str("</li>");
         }
         layout.push_str("</ol>");
@@ -337,7 +350,8 @@ pub(super) fn status_badge(output: &mut String, status: &str, label: &str) {
     components::legacy_badge(output, status, label);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub(super) enum ConsoleSection {
     Devices,
@@ -504,10 +518,14 @@ impl Drop for NavigationGuard {
     }
 }
 
+pub(super) fn visible_sections(account: &Account) -> impl Iterator<Item = ConsoleSection> + '_ {
+    navigation_destinations()
+        .map(|(_, section)| section)
+        .filter(|section| section.visible_to(account))
+}
+
 pub(super) fn navigation_for(account: &Account, session_remaining: Option<i64>) -> NavigationGuard {
-    let mask = navigation_destinations()
-        .filter(|(_, section)| section.visible_to(account))
-        .fold(0, |mask, (_, section)| mask | section.bit());
+    let mask = visible_sections(account).fold(0, |mask, section| mask | section.bit());
     NavigationGuard(NAVIGATION_CONTEXT.replace(Some(Navigation {
         mask,
         account: account.clone(),
@@ -724,8 +742,17 @@ pub(super) fn page_with_header(
 }
 
 pub(super) fn debian_configurator(title: &str, content: &str) -> Reply {
+    configurator(ConsoleSection::Presets, title, content)
+}
+
+// Le même éditeur, sur la fiche d’un appareil.
+pub(super) fn device_configurator(title: &str, content: &str) -> Reply {
+    configurator(ConsoleSection::Devices, title, content)
+}
+
+fn configurator(section: ConsoleSection, title: &str, content: &str) -> Reply {
     console(
-        ConsoleSection::Presets,
+        section,
         title,
         content,
         &DEBIAN_SCRIPT,
@@ -983,6 +1010,16 @@ fn document(
     )
     .expect("write to String");
     html.push_str("</body></html>");
+    html_reply(status, &script.policy, html)
+}
+
+/// The page of the React console, whose scripts are all separate files.
+pub(super) fn app(page: &'static [u8]) -> Reply {
+    let policy = format!("{POLICY}; script-src 'self'; connect-src 'self'");
+    html_reply(StatusCode::OK, &policy, page)
+}
+
+fn html_reply(status: StatusCode, policy: &str, html: impl Into<Bytes>) -> Reply {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -991,7 +1028,7 @@ fn document(
         // browser form submissions checked by the console.
         .header(header::REFERRER_POLICY, "same-origin")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header("Content-Security-Policy", &script.policy)
+        .header("Content-Security-Policy", policy)
         .body(bytes(html))
         .expect("valid console page")
 }

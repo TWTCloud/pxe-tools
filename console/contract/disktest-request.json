@@ -1,0 +1,6 @@
+{
+  "disks": [{ "disk": "/dev/sda:DEMO-DISK-04", "mode": "badblocks_quick_rw" }],
+  "parallel": false,
+  "post_action": "poweroff",
+  "confirm": "DETRUIRE"
+}

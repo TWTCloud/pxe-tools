@@ -42,7 +42,7 @@ PACKAGE_CACHE_MODULES = {
     'usr/lib/pxe-tools/native/__pycache__': {'configure-secure-tftp', 'ownership-provenance',
         'reconcile-nginx', 'render-pxe-http', 'start-worker', 'uninstall-apt', 'upgrade-lifecycle'},
     'usr/lib/pxe-tools/app/__pycache__': {'worker', 'ansible_vault', 'database_selection',
-        'repository_scope', 'crypto', 'ansible_runtime', 'image_delete', 'pxe_menu_lock'},
+        'repository_scope', 'crypto', 'ansible_runtime', 'image_delete', 'pxe_menu_lock', 'remote_hosts'},
     'usr/lib/pxe-tools/app/backup/__pycache__': {'__init__', 'recovery', 'assets', 'openpgp'},
     'usr/lib/pxe-tools/app/cli/__pycache__': {'recovery-backup'},
     'opt/pxe-tools/scripts/__pycache__': {'atomic_publish', 'prepare-debian-shim', 'build-initrd-ca'},
@@ -216,6 +216,20 @@ def _apt_effective_config():
     return config
 
 
+def installer_source_name(root):
+    """Name the installer's source: the one-line form, else the earlier deb822 one.
+
+    A pxe-tools.list with no creation witness, or beside pxe-tools.sources,
+    belongs to an older private installation.
+    """
+    parts = Path(root) / 'etc/apt/sources.list.d'
+    if (os.path.lexists(parts / 'pxe-tools.list')
+            and not os.path.lexists(parts / 'pxe-tools.sources')
+            and any(parts.glob('.pxe-tools-sources.*.created'))):
+        return '/etc/apt/sources.list.d/pxe-tools.list'
+    return '/etc/apt/sources.list.d/pxe-tools.sources'
+
+
 def _installer_source_bytes_valid(data):
     """Accept only the exact source syntax emitted by the installer."""
     import re
@@ -223,7 +237,11 @@ def _installer_source_bytes_valid(data):
                rb'(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\n'
                rb'Suites: (?:stable|test)\nComponents: main\nArchitectures: amd64\n'
                rb'Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring\.gpg\n')
-    return isinstance(data, bytes) and b'..' not in data and re.fullmatch(pattern, data) is not None
+    one_line = (rb'deb \[arch=amd64 signed-by=/etc/apt/keyrings/pxe-tools-archive-keyring\.gpg\] '
+                rb'https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)? '
+                rb'(?:stable|test) main\n')
+    return (isinstance(data, bytes) and b'..' not in data and
+            any(re.fullmatch(accepted, data) is not None for accepted in (one_line, pattern)))
 
 
 def apt_cleanup_plan(root, *, owner=0, apt_config=None, allow_reviewed=False):
@@ -237,7 +255,7 @@ def apt_cleanup_plan(root, *, owner=0, apt_config=None, allow_reviewed=False):
     import re
     import subprocess
     root = Path(root)
-    source = root / 'etc/apt/sources.list.d/pxe-tools.sources'
+    source = root / installer_source_name(root).lstrip('/')
     key = root / 'etc/apt/keyrings/pxe-tools-archive-keyring.gpg'
     source_ok = False
 
@@ -595,7 +613,7 @@ def remove_apt_config(root, *, mounts, owner=0, apt_config=None, opener=None):
             opener = lambda parent, child: os.open(child, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         else:
             raise RuntimeError('Linux openat2 is required to remove APT configuration safely')
-    source_name = '/etc/apt/sources.list.d/pxe-tools.sources'
+    source_name = installer_source_name(root)
     key_name = '/etc/apt/keyrings/pxe-tools-archive-keyring.gpg'
     source_ok, key_ok = apt_cleanup_plan(root, owner=owner, apt_config=apt_config)
 
@@ -2794,7 +2812,7 @@ def quiesced_lifecycle(lifecycle, *, after_stop=None, journal=None):
             predicates = (
                 ('installations', "install_status IN ('pending','running','installing','in_progress') OR ansible_status IN ('pending','running','in_progress')"),
                 ('discoveries', "discovery_status IN ('pending','running','in_progress')"),
-                ('init_jobs', "status IN ('pending','running') AND (job_type LIKE 'machine:reboot:%' OR job_type LIKE 'machine:shutdown:%' OR job_type LIKE 'machine:ansible_redeploy:%' OR job_type LIKE 'action:reboot:%' OR job_type LIKE 'action:ansible_retry:%')"),
+                ('init_jobs', "status IN ('pending','running') AND (job_type LIKE 'machine:reboot:%' OR job_type LIKE 'machine:shutdown:%' OR job_type LIKE 'machine:ansible_redeploy:%' OR job_type LIKE 'remote:%' OR job_type LIKE 'action:reboot:%' OR job_type LIKE 'action:ansible_retry:%')"),
             )
             for table, predicate in predicates:
                 row = connection.execute(f'SELECT id FROM {table} WHERE {predicate} LIMIT 1').fetchone()
@@ -3252,10 +3270,9 @@ def external_paths(lifecycle, recognised):
 def remaining_apt_resources(root, *, source_removed=False, key_removed=False):
     """Report existing PXE-specific APT files that are not approved for removal."""
     root = Path(root)
-    candidates = []
-    if not source_removed:
-        candidates.append('/etc/apt/sources.list.d/pxe-tools.sources')
-    candidates.append('/etc/apt/sources.list.d/pxe-tools.list')
+    removed = installer_source_name(root) if source_removed else None
+    candidates = [name for name in ('/etc/apt/sources.list.d/pxe-tools.sources',
+                                    '/etc/apt/sources.list.d/pxe-tools.list') if name != removed]
     if not key_removed:
         candidates.append('/etc/apt/keyrings/pxe-tools-archive-keyring.gpg')
     return tuple(path for path in candidates

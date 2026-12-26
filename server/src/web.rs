@@ -12,11 +12,14 @@ mod api;
 mod assets;
 mod auth_proxy;
 mod certificates;
+mod console;
+mod console_api;
 mod console_port;
 mod device_ansible;
 mod device_operations;
 mod device_settings;
 mod devices;
+mod failure;
 mod fleet;
 mod groups;
 mod hardware_context;
@@ -33,24 +36,27 @@ mod preset_ansible;
 mod presets;
 mod profile;
 mod proxmox;
+mod remote_identity;
 mod sessions;
 mod settings;
 mod setup;
 mod startup_updates;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod ui;
 mod updates;
 mod winpe;
 mod worker_status;
 
+pub(crate) use ansible_settings::save_vault;
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
 pub(crate) use onboarding::{
     activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
-    refresh_pxe_address, ACTIVATE_PXE,
+    refresh_pxe_address, ACTIVATE_PXE, DEFERRED_NETWORK,
 };
+pub(crate) use presets::valid_playbook;
 pub(crate) use setup::adopt_existing_database;
 pub(crate) use updates::schedule_automatic_check;
 
@@ -117,6 +123,7 @@ struct Site {
     requests: Semaphore,
     connections: Arc<Semaphore>,
     admin: admin::Console,
+    console_app: Option<&'static console::App>,
     setup: setup::Wizard,
     tls: Arc<certificates::Certificates>,
     acme_challenge: Arc<acme::ChallengeResponse>,
@@ -223,6 +230,7 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
         requests: Semaphore::new(8),
         connections: Arc::new(Semaphore::new(64)),
         admin: admin::Console::new(),
+        console_app: console::from_environment(),
         setup: setup::Wizard::new(),
         tls,
         acme_challenge,
@@ -279,7 +287,7 @@ pub(crate) fn admin_addresses() -> Result<Vec<Ipv4Addr>, ErrorBox> {
     }
     #[cfg(target_os = "linux")]
     {
-        let output = std::process::Command::new("/usr/bin/ip")
+        let output = std::process::Command::new(crate::boot_networks::ip_command())
             .args(["-j", "-4", "address", "show", "up", "scope", "global"])
             .output()
             .map_err(|error| format!("LAN address inspection: {error}"))?;
@@ -366,7 +374,7 @@ fn validate_interface(ip: Ipv4Addr, interface: &str) -> Result<(), ErrorBox> {
     {
         return Err("Invalid PXE interface or address".into());
     }
-    let output = Command::new("/usr/bin/ip")
+    let output = Command::new(crate::boot_networks::ip_command())
         .args(["-j", "-4", "addr", "show", "up", "dev", interface])
         .output()
         .map_err(|error| format!("PXE interface inspection: {error}"))?;
@@ -638,7 +646,8 @@ async fn dispatch(
             return reply;
         }
     }
-    if readable && (path == "/" || (!secure && http_console_path(path))) {
+    let app_page = site.console_app.filter(|_| console::is_page(path));
+    if readable && (path == "/" || (!secure && (http_console_path(path) || app_page.is_some()))) {
         let target = if path == "/" {
             "/admin/"
         } else {
@@ -721,6 +730,17 @@ async fn dispatch(
         return ui::asset(path, parts.method == Method::HEAD)
             .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Page introuvable\n"));
     }
+    if secure && readable {
+        if let Some(app) = app_page {
+            return app.page(site, &parts, peer).await;
+        }
+        if let Some(file) = site
+            .console_app
+            .and_then(|app| app.asset(path.strip_prefix(console::ASSETS)?))
+        {
+            return file;
+        }
+    }
     if !secure && parts.method == Method::GET && path.starts_with(acme::PREFIX) {
         return site
             .acme_challenge
@@ -728,6 +748,14 @@ async fn dispatch(
     }
     if path == "/healthz" && readable {
         return plain(StatusCode::OK, "ok\n");
+    }
+    // Même contrat que la console PHP, pour les sondes déjà réglées sur cette adresse.
+    if path == "/api/health" && readable {
+        return Response::builder()
+            .header("Content-Type", "application/json")
+            .header("Cache-Control", "no-store")
+            .body(bytes(r#"{"status":"ok"}"#))
+            .expect("valid health response");
     }
     if path.starts_with(api::PREFIX) {
         if !secure {
@@ -747,6 +775,12 @@ async fn dispatch(
             hyper::header::HeaderValue::from_static("nosniff"),
         );
         return reply;
+    }
+    if let Some(route) = path.strip_prefix(console_api::PREFIX) {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        return console_api::serve(site, route, &parts, peer, body).await;
     }
     if path.starts_with(proxmox::PREFIX) {
         return proxmox::serve(site, path, &parts.method, body, peer, local, secure).await;
@@ -1403,6 +1437,26 @@ async fn dispatch(
             _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Webhook unavailable\n"),
         };
     }
+    if path == remote_identity::ROUTE {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        if parts.method != Method::POST {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
+        }
+        let Ok(_permit) = site.requests.try_acquire() else {
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
+        };
+        let body = Limited::new(body, remote_identity::BODY_LIMIT).collect();
+        let Ok(Ok(data)) = timeout(Duration::from_secs(15), body).await else {
+            return plain(StatusCode::BAD_REQUEST, "invalid declaration\n");
+        };
+        let site = site.clone();
+        return match task::spawn_blocking(move || remote_identity::receive(&site.database, &data.to_bytes())).await {
+            Ok(Ok(reply)) => reply,
+            _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Declaration unavailable\n"),
+        };
+    }
 
     let network = site.boot_network(local, peer);
     let server = if site.boot_networks.is_some() {
@@ -1779,15 +1833,14 @@ fn console_https_origin(
     }
 }
 
-async fn read_form(headers: &HeaderMap, body: Incoming, max: usize) -> Result<Bytes, Reply> {
-    let is_form = single(headers, CONTENT_TYPE.as_str())
+fn has_media_type(headers: &HeaderMap, expected: &str) -> bool {
+    single(headers, CONTENT_TYPE.as_str())
         .and_then(|value| value.split(';').next())
-        .is_some_and(|value| {
-            value
-                .trim()
-                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
-        });
-    if !is_form {
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+}
+
+async fn read_form(headers: &HeaderMap, body: Incoming, max: usize) -> Result<Bytes, Reply> {
+    if !has_media_type(headers, "application/x-www-form-urlencoded") {
         return Err(plain(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Expected an HTML form\n",

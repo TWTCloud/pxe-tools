@@ -30,7 +30,7 @@ fn plan() -> Value {
 
 fn schedule_install(db: &mut Connection) -> i64 {
     let tx = db.transaction().unwrap();
-    let action = record_plan(&tx, 7, "operator", Some(2), plan(), None).unwrap();
+    let action = record_plan(&tx, 7, "operator", Some(2), plan(), None, false).unwrap();
     tx.commit().unwrap();
     action
 }
@@ -38,7 +38,7 @@ fn schedule_install(db: &mut Connection) -> i64 {
 fn schedule_reinstall(db: &mut Connection) -> i64 {
     let tx = db.transaction().unwrap();
     let wipe = [json!({"name": "/dev/sda", "mode": "full"})];
-    let action = record_reinstall(&tx, 7, "operator", 2, plan(), "installed", &wipe).unwrap();
+    let action = record_reinstall(&tx, 7, "operator", Some(2), plan(), "installed", &wipe).unwrap();
     tx.commit().unwrap();
     action
 }

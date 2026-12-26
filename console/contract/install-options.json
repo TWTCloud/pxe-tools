@@ -1,0 +1,29 @@
+{
+  "debian": {
+    "images": [{"id": "1", "version": "13.7.0", "series": "trixie"}],
+    "models": [
+      {
+        "id": "1",
+        "name": "Debian 13",
+        "series": "trixie",
+        "version": "",
+        "account": "technique",
+        "hostname_pattern": "srv-web",
+        "root_login": false
+      }
+    ]
+  },
+  "linux": {
+    "images": [],
+    "models": [{"id": "2", "name": "Ubuntu", "family": "ubuntu", "version": "24.04", "account": "admin"}]
+  },
+  "windows": {
+    "models": [],
+    "languages": [{"code": "fr-FR", "label": "Français (France)"}],
+    "replaces": null
+  },
+  "disks": ["/dev/sda:DEMO-01"],
+  "tested_disks": null,
+  "network": {"reservations": false, "reserved_ip": null, "dns": []},
+  "ansible": null
+}

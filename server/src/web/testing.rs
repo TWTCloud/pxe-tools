@@ -20,7 +20,7 @@ use tokio::{
 
 const SCHEMA: &str = include_str!("../../../app/db/schema.sqlite.sql");
 
-pub(super) fn database() -> Connection {
+pub(crate) fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();
     db
@@ -70,7 +70,7 @@ pub(super) fn html(reply: Reply) -> String {
     String::from_utf8(body.to_vec()).unwrap()
 }
 
-pub(super) fn master_key() {
+pub(crate) fn master_key() {
     static KEY: OnceLock<PathBuf> = OnceLock::new();
     KEY.get_or_init(|| {
         let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
@@ -89,6 +89,34 @@ pub(super) fn master_key() {
         // Set once for the whole test process: every test shares this fixture key.
         std::env::set_var("PXE_MASTER_KEY_PATH", &path);
         path
+    });
+}
+
+// A device ready to receive Debian, with a model whose disk, account and network suit it.
+pub(super) const INSTALLABLE: &str = r#"
+    INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1'),('pxe_enabled','on');
+    INSERT INTO os_images(id,distro,version,version_full,arch,codename,extract_method,status,enabled)
+      VALUES(1,'debian','trixie','13.7.0','amd64','trixie','direct','downloaded',1);
+    INSERT INTO presets(id,name,distro,codename,network_mode,partition_mode,root_login_mode,admin_user_login,admin_user_pwhash,hostname_pattern)
+      VALUES(1,'Debian 13','debian','trixie','dhcp','default','disabled','technique','$6$demo','srv-web');
+    INSERT INTO machines(id,mac,hostname,status,boot_arch,inventory_json) VALUES(7,'02:00:00:00:00:07','srv-demo','discovered','amd64',
+      '{"disks":[{"name":"sda","serial":"DEMO-01","size_bytes":64000000000,"identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#;
+
+// The files that make the image of `INSTALLABLE` ready, shared by every test of the process.
+pub(super) fn debian_media() {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("pxe-tools-test-http");
+        let folder = root.join("netboot/debian/13.7.0/amd64");
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["linux", "initrd.gz"] {
+            fs::write(folder.join(name), b"x").unwrap();
+        }
+        std::env::set_var("PXE_HTTP_ROOT", &root);
+        root
     });
 }
 
@@ -139,10 +167,10 @@ const HTTP_PORT: u16 = 8080;
 const HTTPS_PORT: u16 = 8443;
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
-struct RoutingFixture(PathBuf);
+pub(super) struct RoutingFixture(pub(super) PathBuf);
 
 impl RoutingFixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "pxe-tools-routing-{}",
             crate::random_hex::<16>().unwrap()
@@ -152,6 +180,10 @@ impl RoutingFixture {
     }
 
     fn site(&self, pxe_ip: Option<Ipv4Addr>) -> Arc<Site> {
+        self.site_with(pxe_ip, admin::Console::new())
+    }
+
+    pub(super) fn site_with(&self, pxe_ip: Option<Ipv4Addr>, admin: admin::Console) -> Arc<Site> {
         let (errors, _) = mpsc::unbounded_channel();
         Arc::new(Site {
             database: self.0.join("database.json"),
@@ -167,14 +199,15 @@ impl RoutingFixture {
             public_host: Some("example.test".into()),
             requests: Semaphore::new(8),
             connections: Arc::new(Semaphore::new(64)),
-            admin: admin::Console::new(),
+            admin,
+            console_app: None,
             setup: setup::Wizard::new(),
             tls: Arc::new(certificates::Certificates::for_routing_test(self.0.clone())),
             acme_challenge: Arc::new(acme::ChallengeResponse::default()),
         })
     }
 
-    fn finish_setup(config: &Path) -> DatabaseFile {
+    pub(super) fn finish_setup(config: &Path) -> DatabaseFile {
         let db = DatabaseFile::new(
             "INSERT INTO settings (key, value) VALUES ('wizard_completed', '1');",
         );
@@ -193,10 +226,11 @@ impl Drop for RoutingFixture {
     }
 }
 
-struct RoutingReply {
-    status: u16,
+pub(super) struct RoutingReply {
+    pub(super) status: u16,
     location: Option<String>,
-    body: String,
+    pub(super) headers: String,
+    pub(super) body: String,
 }
 
 async fn request_route(
@@ -208,6 +242,19 @@ async fn request_route(
     headers: &str,
 ) -> RoutingReply {
     let port = if secure { HTTPS_PORT } else { HTTP_PORT };
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: example.test:{port}\r\nConnection: close\r\n{headers}\r\n"
+    );
+    send_request(site, secure, (local, peer), &request).await
+}
+
+pub(super) async fn send_request(
+    site: &Arc<Site>,
+    secure: bool,
+    (local, peer): (Ipv4Addr, Ipv4Addr),
+    request: &str,
+) -> RoutingReply {
+    let port = if secure { HTTPS_PORT } else { HTTP_PORT };
     // The listener has already performed TLS negotiation when it calls connection().
     let (mut client, stream) = tokio::io::duplex(8192);
     let server = tokio::spawn(connection(
@@ -217,10 +264,8 @@ async fn request_route(
         secure,
         Arc::clone(site),
     ));
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: example.test:{port}\r\nConnection: close\r\n{headers}\r\n"
-    );
-    client.write_all(request.as_bytes()).await.unwrap();
+    // The server may answer and close before it has read an oversized body.
+    let _ = client.write_all(request.as_bytes()).await;
     let mut response = String::new();
     client.read_to_string(&mut response).await.unwrap();
     server.await.unwrap();
@@ -242,6 +287,7 @@ async fn request_route(
     RoutingReply {
         status,
         location,
+        headers: header.to_ascii_lowercase(),
         body: body.to_owned(),
     }
 }
@@ -293,6 +339,7 @@ async fn console_navigation_matrix() {
         ),
         ("/nimporte-quoi", [missing, welcome], [missing; 2], missing),
         ("/healthz", [ok; 2], [ok; 2], ok),
+        ("/api/health", [ok; 2], [ok; 2], ok),
         (
             "/api/v1/devices",
             [unauthorized; 2],
@@ -362,6 +409,8 @@ async fn console_navigation_matrix() {
                             assert!(reply.body.is_empty(), "{context}");
                         } else if path == "/healthz" {
                             assert_eq!(reply.body, "ok\n", "{context}");
+                        } else if path == "/api/health" {
+                            assert_eq!(reply.body, r#"{"status":"ok"}"#, "{context}");
                         } else if expected == unauthorized && !path.starts_with("/api/") {
                             assert_eq!(reply.body, "Authentication required\n", "{context}");
                         } else if expected == missing

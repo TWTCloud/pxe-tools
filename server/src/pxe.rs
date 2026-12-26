@@ -212,6 +212,35 @@ pub fn machine_for_mac(db: &Connection, mac: &str) -> rusqlite::Result<Option<i6
     Ok(None)
 }
 
+/// Les appareils qui portent cette MAC, sur leur fiche ou parmi les cartes de leur inventaire.
+/// Plusieurs : le démarrage n’en désigne aucun, ni secret ni action ne doivent partir.
+pub fn owners_of_mac(db: &Connection, mac: &str) -> rusqlite::Result<Vec<i64>> {
+    let mut statement = db.prepare("SELECT id, mac, inventory_json FROM machines ORDER BY id")?;
+    let mut rows = statement.query([])?;
+    let mut owners = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)?.eq_ignore_ascii_case(mac)
+            || card_macs(row.get::<_, Option<String>>(2)?.as_deref())
+                .iter()
+                .any(|card| card == mac)
+        {
+            owners.push(row.get(0)?);
+        }
+    }
+    Ok(owners)
+}
+
+/// Les cartes relevées par l’inventaire d’un appareil.
+pub fn card_macs(inventory: Option<&str>) -> Vec<String> {
+    let inventory: Value = inventory
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    interface_macs(&inventory["interfaces"]).collect()
+}
+
+pub const SHARED_CARD: &str =
+    "Démarrage refusé : la carte réseau utilisée est commune à plusieurs appareils. Vérifiez leurs inventaires.";
+
 pub fn array_values(value: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
     match value {
         Value::Array(items) => Box::new(items.iter()),
@@ -254,6 +283,14 @@ pub fn set_machine_status(
         "UPDATE machines SET status = ? WHERE id = ?",
         params![new, machine],
     )?;
+    // A start request is met once the system is being installed. Left behind, it would reboot
+    // the device again at its next discovery.
+    if matches!(new, "installing" | "installed") {
+        db.execute(
+            "UPDATE machines SET next_action=NULL WHERE id=? AND next_action='reboot'",
+            [machine],
+        )?;
+    }
     let clear = matches!(new, "installing" | "wiping" | "wiped") &&
         db.execute(
             "UPDATE machines SET local_boot_source = 'none' WHERE id = ? AND local_boot_source != 'none'",

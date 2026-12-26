@@ -8,10 +8,11 @@ use super::{
     set_machine_status,
 };
 use crate::{
-    arg, bearer, decimal, disk_identity::serial, failure, header, install, json_response,
-    php_string, read_body, request_header, ApiResult, HttpResponse, PxeRequest,
+    arg, bearer, decimal,
+    disk_identity::{encoded, serial},
+    failure, header, install, json_response, php_string, read_body, request_header, ApiResult,
+    HttpResponse, PxeRequest,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use qualification::Qualification;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -186,7 +187,7 @@ fn start(db: &mut Connection, ip: Ipv4Addr, raw_mac: &str) -> rusqlite::Result<A
         .map(|entry| {
             json!({
                 "disk":php_string(&entry["disk"]),"mode":php_string(&entry["mode"]),
-                "serial_b64":job_serial(entry).map(|id|STANDARD.encode(id)).unwrap_or_default(),
+                "serial_b64":job_identity(entry).and_then(|_|encoded(&entry["identity"])).unwrap_or_default(),
             })
         })
         .collect();
@@ -268,22 +269,13 @@ fn result(db: &Connection, job: &Job, input: &Input<'_>) -> ApiResult {
     if disk.is_empty() || mode.is_empty() {
         return failure(400, "disk + mode required");
     }
-    if !matches!(
-        mode.as_str(),
-        "smart_short"
-            | "smart_long"
-            | "badblocks_quick_ro"
-            | "badblocks_fixed_rw"
-            | "badblocks_quick_rw"
-            | "badblocks_long_rw"
-    ) {
-        return failure(400, "invalid mode");
-    }
+    // No list of modes here: the job holds the ones the screen offered, and a second
+    // list once refused one of them.
     let Some(id) = array_values(&job.jobs)
         .find(|entry| entry["disk"] == disk && entry["mode"] == mode)
-        .and_then(job_serial)
+        .and_then(job_identity)
     else {
-        return failure(409, "known disk + mode with serial required");
+        return failure(409, "known disk + mode with identity required");
     };
     let verdict = raw["verdict"]
         .as_str()
@@ -343,8 +335,8 @@ fn smart(db: &Connection, job: &Job, input: &Input<'_>) -> ApiResult {
     else {
         return failure(400, "unknown disk");
     };
-    let Some(id) = job_serial(entry) else {
-        return failure(409, "job serial required");
+    let Some(id) = job_identity(entry) else {
+        return failure(409, "job identity required");
     };
     let Some(reported) = payload.get("serial_number") else {
         return failure(409, "serial missing in snapshot");
@@ -391,7 +383,7 @@ fn end(db: &Connection, job: &Job, reported: &str) -> ApiResult {
         let mut matching = array_values(&results)
             .filter(|result| result["disk"] == entry["disk"] && result["mode"] == entry["mode"]);
         if let Some(result) = matching.next() {
-            let verified = job_serial(entry)
+            let verified = job_identity(entry)
                 .is_some_and(|id| serial(&result["serial"]).as_deref() == Some(&id));
             if verified
                 && matching.next().is_none()
@@ -439,7 +431,7 @@ fn end(db: &Connection, job: &Job, reported: &str) -> ApiResult {
         let mut blocked = None;
         if ok_result {
             for entry in expected {
-                let verdict = match job_serial(entry).zip(entry["mode"].as_str()) {
+                let verdict = match job_identity(entry).zip(entry["mode"].as_str()) {
                     Some((serial, mode)) => qualification::check(db, job.id, &serial, mode)?,
                     None => Qualification::Incomplete,
                 };
@@ -583,11 +575,11 @@ fn evidence(value: &Value) -> bool {
         && matches!(value["tool"].as_str(), Some("badblocks" | "smartctl"))
         && serde_json::to_vec(value).is_ok_and(|data| data.len() <= 16_384)
 }
-pub(crate) fn job_serial(value: &Value) -> Option<String> {
+pub(crate) fn job_identity(value: &Value) -> Option<String> {
     let identity = &value["identity"];
-    (identity["kind"] == "serial" && identity["status"].as_str().unwrap_or("valid") == "valid")
-        .then(|| serial(&identity["value"]))
-        .flatten()
+    encoded(identity)
+        .filter(|_| identity["status"].as_str().unwrap_or("valid") == "valid")
+        .and_then(|_| serial(&identity["value"]))
 }
 fn timestamp(db: &Connection) -> rusqlite::Result<String> {
     db.query_row(

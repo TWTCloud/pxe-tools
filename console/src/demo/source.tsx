@@ -1,0 +1,216 @@
+/** La source de la démonstration (`VITE_DEMO=1`) : les données de la maquette, sans aucun appel réseau. */
+import { DropdownMenu, Tooltip } from "@cloudflare/kumo";
+import { FlaskIcon } from "@phosphor-icons/react";
+import { useSyncExternalStore } from "react";
+import { ErreurApi } from "../api/client.ts";
+import { invalider } from "../api/signal.ts";
+import { APPAREILS_AU_PLUS, type Source } from "../api/source.ts";
+import { annoncer } from "../messages.ts";
+import { aller, analyser } from "../route.ts";
+import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
+import { MOI, SYSTEMES, notifications } from "./donnees.ts";
+import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
+import {
+  choixModelesDemo, creerModeleDemo, dupliquerModeleDemo, exporterModeleDemo, ficheModeleDemo, importerModeleDemo, modelesDemo,
+  modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, supprimerModeleDemo,
+} from "./modeles.ts";
+import {
+  accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
+} from "./suivi.ts";
+import {
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
+} from "./systemes.ts";
+
+type Parc = "exemple" | "vide";
+
+const PARCS: { valeur: Parc; libelle: string }[] = [
+  { valeur: "exemple", libelle: "Parc d’exemple" },
+  { valeur: "vide", libelle: "Aucun appareil" },
+];
+
+let etat: { parc: Parc; traitementArrete: boolean } = { parc: "exemple", traitementArrete: false };
+let lues = ["n3"];
+const abonnes = new Set<() => void>();
+
+function modifier(changement: Partial<typeof etat>) {
+  etat = { ...etat, ...changement };
+  abonnes.forEach((prevenir) => prevenir());
+  invalider();
+}
+
+const abonner = (prevenir: () => void) => {
+  abonnes.add(prevenir);
+  return () => abonnes.delete(prevenir);
+};
+
+/** `?parc=vide` et `?service=arrete` dans l’adresse choisissent la situation montrée. */
+function suivreAdresse() {
+  const { parametres } = analyser(window.location.hash);
+  const parc = parametres.get("parc");
+  if ((parc === "vide" || parc === "exemple") && parc !== etat.parc) {
+    lues = ["n3"];
+    modifier({ parc });
+  }
+  if (parametres.get("service") === "arrete" && !etat.traitementArrete) modifier({ traitementArrete: true });
+}
+
+function Commandes() {
+  const { parc, traitementArrete } = useSyncExternalStore(abonner, () => etat);
+  return (
+    <div className="ml-auto">
+      <DropdownMenu>
+        <Tooltip
+          content="Cette commande n’existe que dans la maquette"
+          render={
+            <DropdownMenu.Trigger
+              render={
+                <button type="button" className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-kumo-line px-2 text-xs text-kumo-subtle hover:text-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
+                  <FlaskIcon size={13} />
+                  Maquette : {PARCS.find((p) => p.valeur === parc)?.libelle.toLowerCase()}
+                </button>
+              }
+            />
+          }
+        />
+        <DropdownMenu.Content className="min-w-64">
+          <DropdownMenu.Group>
+            <DropdownMenu.Label>Situation à montrer</DropdownMenu.Label>
+            {PARCS.map((p) => (
+              <DropdownMenu.Item key={p.valeur} selected={parc === p.valeur} onClick={() => { modifier({ parc: p.valeur }); aller("/"); }}>
+                {p.libelle}
+              </DropdownMenu.Item>
+            ))}
+          </DropdownMenu.Group>
+          <DropdownMenu.Separator />
+          <DropdownMenu.CheckboxItem checked={traitementArrete} onCheckedChange={(v) => modifier({ traitementArrete: v })}>
+            Service de traitement arrêté
+          </DropdownMenu.CheckboxItem>
+        </DropdownMenu.Content>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+const tous = () => appareilsDemo(etat.parc === "vide");
+
+const ETAT_CORRIGE = { discovered: "pret", installed: "installe", failed: "echec", unknown: "aInventorier" } as const;
+
+function connu(id: string) {
+  const appareil = tous().find((a) => a.id === id);
+  if (!appareil) throw new ErreurApi(404, "Cet appareil n’existe pas.", "not_found");
+  return appareil;
+}
+
+/** La vérification et l’envoi groupés doivent désigner les mêmes appareils par les mêmes nombres. */
+const verifierDemo = (ids: string[]) => verificationDemo(ids.map((id) => ({ id, fiche: connu(id) })));
+
+const programmerDemo = (id: string) =>
+  modifierDemo(id, () => ({ display_state: "programmee", last_operation: { id: `op-install-${id}`, kind: "install", outcome: "pending", at: new Date().toISOString() } }));
+
+export const source: Source = {
+  moi: async () => MOI,
+  notifications: async () => (etat.parc === "vide" ? [] : notifications()),
+  lues: {
+    lire: () => lues,
+    marquer(cles) {
+      lues = [...new Set([...lues, ...cles])];
+    },
+  },
+  appareils: async (q) => listeDemo(tous(), { sort: "name", page: 1, per_page: APPAREILS_AU_PLUS, ...(q ? { q } : {}) }).devices,
+  liste: async (requete) => listeDemo(tous(), requete),
+  fiche: async (id) => connu(id),
+  historique: async (id) => historiqueDemo(connu(id)),
+  ajouterAppareil: async (nouveau) => {
+    const cree = declarerDemo(tous(), nouveau);
+    invalider();
+    return cree;
+  },
+  changerReglages: async (id, { notes, boot_mode, local_boot_source }) =>
+    modifierDemo(id, () => ({
+      ...(notes === undefined ? {} : { notes: notes || null }),
+      ...(boot_mode ? { boot_mode } : {}),
+      ...(local_boot_source ? { local_boot_source } : {}),
+    })),
+  corrigerEtat: async (id, { status }) => modifierDemo(id, () => ({ display_state: ETAT_CORRIGE[status], pending_request: null })),
+  supprimerAppareils: async (ids) => ({ deleted: supprimerDemo(ids), in_progress: 0, missing: 0 }),
+  commander: async (id, commande) => {
+    modifierDemo(id, () =>
+      commande === "rescue-exit"
+        ? { presence: null, pending_request: null }
+        : {
+            pending_request: { kind: commande, phase: "queued", job_id: null, cancellable: commande !== "rediscover" },
+            ...(commande === "rescue" ? { presence: { kind: "rescue" as const } } : {}),
+          });
+    return { queued_for: commande === "rescue-exit" ? null : "server" };
+  },
+  annulerDemande: async (id) => modifierDemo(id, () => ({ pending_request: null })),
+  testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
+  annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
+  effacerDisques: async (id) => ({ action_id: operationDemo(id, "wipe") }),
+  optionsInstallation: async (id) => optionsDemo(connu(id)),
+  installer: async (id) => programmerDemo(id),
+  modelesGroupes: async () => ({ models: MODELES.map(({ id, name, series, version }) => ({ id, name, series, version })) }),
+  verifierGroupee: async ({ machine_ids }) => verifierDemo(machine_ids),
+  installerGroupee: async ({ machine_ids }) => {
+    const { targets } = verifierDemo(machine_ids);
+    const results = targets.map((t) => {
+      const appareil = machine_ids[t.id]!;
+      if (t.state !== "ready") return { id: t.id, ok: false, reason: t.reasons.join(" ") };
+      programmerDemo(appareil);
+      return { id: t.id, ok: true };
+    });
+    return { results, started_count: 0 };
+  },
+  accueil: async () => accueilDemo(etat.parc === "vide", etat.traitementArrete),
+  activite: async (requete) => activiteDemo(tous(), requete),
+  suivi: async (action) => suiviDemo(tous(), action),
+  annulerSuivi: async (action) => annulerSuiviDemo(tous(), action),
+  cloturerSuivi: async (action) => cloturerSuiviDemo(tous(), action),
+  telechargerJournal: () => annoncer("Maquette", "Le journal serait téléchargé.", "info"),
+  taches: async (requete) => tachesDemo(requete, etat.traitementArrete),
+  tache: async (id) => detailTacheDemo(id),
+  relancerTache: async (id) => {
+    relancerDemo(id);
+    invalider();
+  },
+  telechargerReleve: () => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info"),
+  systemes: async () => (etat.parc === "vide" ? SYSTEMES.slice(0, 1) : SYSTEMES),
+  bibliotheque: async () => bibliothequeDemo(etat.parc === "vide"),
+  usagesSysteme: async (id) => usagesDemo(id),
+  activerSysteme: async (id, enabled) => activerDemo(id, enabled),
+  telechargerSysteme: async (id) => telechargerDemo(id),
+  supprimerSysteme: async (id) => supprimerSystemeDemo(id),
+  preparerService: async () => {},
+  catalogue: async () => catalogueDemo(),
+  choisirImages: async (valeurs) => choisirDemo(valeurs),
+  actualiserCatalogue: async () => {},
+  automatiserCatalogue: async (reglage) => automatiserDemo(reglage),
+  importerMedia: async () => {},
+  envoyerMedia: async (_fichier, _champs, progression) => progression(1),
+  modeles: async () => modelesDemo(etat.parc === "vide"),
+  dupliquerModele: async (id, nom) => {
+    dupliquerModeleDemo(id, nom);
+    invalider();
+  },
+  supprimerModele: async (id) => {
+    supprimerModeleDemo(id);
+    invalider();
+  },
+  choixModeles: async () => choixModelesDemo(),
+  ficheModele: async (id) => ficheModeleDemo(id),
+  creerModele: async (saisie) => creerModeleDemo(saisie),
+  modifierModele: async (id, saisie) => modifierModeleDemo(id, saisie),
+  reglagesModele: async (id) => reglagesModeleDemo(id),
+  reglerModele: async (id, champs) => reglerModeleDemo(id, champs),
+  exporterModele: async (id) => exporterModeleDemo(id),
+  importerModele: async (preset) => importerModeleDemo(preset),
+  synchroniserModeles: async () => ({ job_id: "1" }),
+  publierModele: async () => ({ job_id: "1" }),
+  resoudreModele: async () => ({ job_id: "1" }),
+  deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
+  demarrer() {
+    suivreAdresse();
+    window.addEventListener("hashchange", suivreAdresse);
+  },
+  Commandes,
+};

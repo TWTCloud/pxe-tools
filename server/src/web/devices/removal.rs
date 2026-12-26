@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{page, plain, redirect, ErrorBox, Reply};
+use crate::pxe::{card_macs, owners_of_mac};
 use crate::web::ui::ConsoleSection;
 use crate::{connect, menu_store::Menus};
 use hyper::{Method, StatusCode};
-use rusqlite::{params, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -37,10 +38,10 @@ pub(super) fn remove(
             ));
         }
     }
-    match remove_selected(path, &[id]) {
-        Ok(_) => Ok(redirect(StatusCode::SEE_OTHER, "/admin/inventaire")),
-        Err(error) => Ok(conflict(error)),
-    }
+    Ok(match remove_selected(path, &[id], Menus::lock_configured) {
+        Some(_) => redirect(StatusCode::SEE_OTHER, "/admin/inventaire"),
+        None => conflict(),
+    })
 }
 
 pub(super) fn bulk(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
@@ -72,8 +73,8 @@ pub(super) fn bulk(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
     if !confirmed || ids.is_empty() || ids.len() > 100 {
         return Ok(invalid());
     }
-    match remove_selected(path, &ids) {
-        Ok(result) => Ok(page(
+    Ok(match remove_selected(path, &ids, Menus::lock_configured) {
+        Some(result) => page(
             ConsoleSection::Devices,
             "Suppression par lots",
             &format!(
@@ -82,30 +83,45 @@ pub(super) fn bulk(path: &Path, form: &[u8]) -> Result<Reply, ErrorBox> {
                 result.active,
                 ids.len() - result.deleted,
             ),
-        )),
-        Err(error) => Ok(conflict(error)),
-    }
+        ),
+        None => conflict(),
+    })
 }
 
-struct Removal {
-    deleted: usize,
-    active: usize,
+pub(in crate::web) struct Removal {
+    pub(in crate::web) deleted: usize,
+    pub(in crate::web) active: usize,
 }
 
 pub(super) fn in_progress(status: &str) -> bool {
     matches!(status, "wiping" | "installing" | "inventorying" | "testing")
 }
 
-fn conflict(error: ErrorBox) -> Reply {
-    eprintln!("Rust PXE device removal: {error}");
+fn conflict() -> Reply {
     plain(
         StatusCode::CONFLICT,
         "Suppression des appareils interrompue\n",
     )
 }
 
-fn remove_selected(path: &Path, ids: &[i64]) -> Result<Removal, ErrorBox> {
-    let menus = Menus::lock_configured()?;
+/// Rend `None`, après en avoir écrit la cause dans le journal, si la suppression échoue.
+/// `lock` : les vrais dossiers de menus appartiennent à root, les tests n’en ont pas.
+pub(in crate::web) fn remove_selected(
+    path: &Path,
+    ids: &[i64],
+    lock: fn() -> io::Result<Vec<Menus>>,
+) -> Option<Removal> {
+    try_remove(path, ids, lock)
+        .inspect_err(|error| eprintln!("Rust PXE device removal: {error}"))
+        .ok()
+}
+
+fn try_remove(
+    path: &Path,
+    ids: &[i64],
+    lock: fn() -> io::Result<Vec<Menus>>,
+) -> Result<Removal, ErrorBox> {
+    let menus = lock()?;
     let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -125,8 +141,10 @@ fn remove_selected(path: &Path, ids: &[i64]) -> Result<Removal, ErrorBox> {
         let Some((mac, status)) = device else {
             continue;
         };
-        for menu in &menus {
-            targets.push(menu.path_for(&mac)?);
+        for card in menu_macs(&tx, *id, &mac)? {
+            for menu in &menus {
+                targets.push(menu.path_for(&card)?);
+            }
         }
         if tx.execute(
             "DELETE FROM machines WHERE id=?1 AND mac=?2",
@@ -145,6 +163,23 @@ fn remove_selected(path: &Path, ids: &[i64]) -> Result<Removal, ErrorBox> {
         Ok(())
     })?;
     Ok(result)
+}
+
+// La MAC de la fiche et les cartes relevées que seul cet appareil porte : le menu d’une carte
+// partagée avec un autre reste en place.
+fn menu_macs(db: &Connection, id: i64, mac: &str) -> rusqlite::Result<Vec<String>> {
+    let inventory = db.query_row(
+        "SELECT inventory_json FROM machines WHERE id=?1",
+        [id],
+        |row| row.get::<_, Option<String>>(0),
+    )?;
+    let mut macs = vec![mac.to_owned()];
+    for card in card_macs(inventory.as_deref()) {
+        if !macs.contains(&card) && owners_of_mac(db, &card)? == [id] {
+            macs.push(card);
+        }
+    }
+    Ok(macs)
 }
 
 fn stage(target: &Path) -> Result<Option<PathBuf>, ErrorBox> {
@@ -196,4 +231,28 @@ fn commit_with_menus(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_cards_of_the_removed_device_lose_their_menu() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,inventory_json) VALUES
+               (1,'02:00:00:00:00:01','{"interfaces":[{"mac":"02:00:00:00:00:01"},
+                 {"mac":"02:00:00:00:00:02"},{"mac":"02:00:00:00:00:03"},{"mac":"02:00:00:00:00:04"}]}'),
+               (2,'02:00:00:00:00:03','{"interfaces":[{"mac":"02:00:00:00:00:04"}]}');"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            menu_macs(&db, 1, "02:00:00:00:00:01").unwrap(),
+            ["02:00:00:00:00:01", "02:00:00:00:00:02"]
+        );
+    }
 }

@@ -1,0 +1,5 @@
+{
+  "targets": [{ "disk": "/dev/sda:DEMO-DISK-04", "mode": "full" }],
+  "post_action": "reboot",
+  "confirm": "EFFACER"
+}

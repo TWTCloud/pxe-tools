@@ -89,6 +89,27 @@ pub(super) enum Action {
     Notifications,
     Session,
     MediaUpload,
+    Me,
+    ApiDevices(super::console_api::devices::Route),
+    ApiDeviceActions(super::console_api::device_actions::Route),
+    ApiInstall(
+        super::console_api::install::Route,
+        super::devices::systems::Library,
+        Option<Ipv4Addr>,
+    ),
+    ApiActivity(
+        super::console_api::activity::Route,
+        Arc<crate::monitoring::Catalog>,
+    ),
+    ApiJobs(super::console_api::server_jobs::Route),
+    ApiSystems(super::console_api::systems::Route, Option<String>),
+    ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
+    ApiAlpine(super::console_api::alpine::Route, std::path::PathBuf),
+    ApiHome(
+        Option<Ipv4Addr>,
+        Option<Vec<crate::boot_networks::Network>>,
+        std::path::PathBuf,
+    ),
 }
 
 impl Action {
@@ -106,6 +127,14 @@ impl Action {
             Self::Device(route, form, _) => route.permission(method, form.as_deref()),
             Self::Linux(..) | Self::WindowsTarget(..) => Deploy,
             Self::Register(..) => DevicesEdit,
+            Self::ApiDevices(route) => route.permission(),
+            Self::ApiDeviceActions(route) => route.permission(),
+            Self::ApiInstall(route, ..) => route.permission(),
+            Self::ApiActivity(route, _) => route.permission(),
+            Self::ApiJobs(route) => route.permission(),
+            Self::ApiSystems(route, _) => route.permission(),
+            Self::ApiPresets(route, _) => route.permission(),
+            Self::ApiAlpine(route, _) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
@@ -169,7 +198,9 @@ impl Action {
             | Self::Tokens(..)
             | Self::Profile(_)
             | Self::Notifications
-            | Self::Session => return None,
+            | Self::Session
+            | Self::Me
+            | Self::ApiHome(..) => return None,
         })
     }
 }
@@ -182,10 +213,14 @@ enum Identity {
 
 type Attempts = Mutex<HashMap<IpAddr, (Instant, u8)>>;
 
+// A browser opens at most six connections to one server, so loading a page fits within this limit.
+const API_READS: usize = 8;
+
 pub(super) struct Console {
     attempts: Attempts,
     starts: Attempts,
     jobs: Semaphore,
+    api_reads: Semaphore,
     proxies: TrustedProxies,
     pub(super) sessions: Sessions,
     sign_in: Arc<SignIn>,
@@ -197,6 +232,7 @@ impl Console {
             attempts: Mutex::new(HashMap::new()),
             starts: Mutex::new(HashMap::new()),
             jobs: Semaphore::new(2),
+            api_reads: Semaphore::new(API_READS),
             proxies: TrustedProxies::from_environment(),
             sessions: Sessions::from_environment(),
             sign_in: Arc::new(SignIn::from_environment()),
@@ -209,6 +245,7 @@ impl Console {
             attempts: Mutex::new(HashMap::new()),
             starts: Mutex::new(HashMap::new()),
             jobs: Semaphore::new(2),
+            api_reads: Semaphore::new(API_READS),
             proxies: TrustedProxies::from_environment(),
             sessions,
             sign_in: Arc::new(sign_in),
@@ -606,7 +643,10 @@ impl Console {
             }
             _ => return auth_unavailable(),
         };
-        let Ok(_permit) = self.jobs.try_acquire() else {
+        let api_read = request.uri.path().starts_with(super::console_api::PREFIX)
+            && matches!(request.method, hyper::Method::GET | hyper::Method::HEAD);
+        let limit = if api_read { &self.api_reads } else { &self.jobs };
+        let Ok(_permit) = limit.try_acquire() else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
         let changing_password = matches!(&action, Action::Profile(Some(_)));
@@ -717,7 +757,40 @@ impl Console {
                     return access::users(&db, &db_path, &account, form.as_deref(), &sign_in).ok();
                 }
                 if matches!(action, Action::Notifications) {
-                    return super::notifications::feed(&db, &account).ok();
+                    return super::notifications::feed(&db, &account, query == "app").ok();
+                }
+                if matches!(action, Action::Me) {
+                    return super::console_api::me(&db, &account, &sign_in).ok();
+                }
+                if let Action::ApiDevices(route) = &action {
+                    return route.serve(&db, &db_path, &account, &query).ok();
+                }
+                if let Action::ApiDeviceActions(route) = &action {
+                    return route.serve(&db_path, &username).ok();
+                }
+                if let Action::ApiInstall(route, library, client) = &action {
+                    return route.serve(&db, &db_path, &account, library, *client).ok();
+                }
+                if let Action::ApiActivity(route, catalog) = &action {
+                    return route.serve(&db, &db_path, &account, catalog, &query).ok();
+                }
+                if let Action::ApiJobs(route) = &action {
+                    return route.serve(&db, &db_path, &account, &query).ok();
+                }
+                if let Action::ApiPresets(route, root) = &action {
+                    return route.serve(&db, &db_path, &account, root).ok();
+                }
+                if let Action::ApiSystems(route, profile) = &action {
+                    return route.serve(&db, &db_path, &account, profile.as_deref()).ok();
+                }
+                if let Action::ApiAlpine(route, http_root) = &action {
+                    return route.serve(&db, &db_path, &account, http_root).ok();
+                }
+                if let Action::ApiHome(address, networks, http_root) = &action {
+                    return super::console_api::home::serve(
+                        &db, &account, *address, networks.as_deref(), http_root,
+                    )
+                    .ok();
                 }
                 if matches!(action, Action::MediaUpload) {
                     return Some(plain(StatusCode::NO_CONTENT, ""));

@@ -1,0 +1,90 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, test } from "vitest";
+import detail from "../../contract/device.json";
+import historiqueContrat from "../../contract/device-history.json";
+import type { DerniereOperation, FicheAppareil, HistoriqueAppareil, Moi, Permission } from "../api/types.ts";
+import { suiviDe } from "./appareils.tsx";
+import { VueFiche } from "./fiche.tsx";
+import { nomCourt } from "./schema.tsx";
+
+const FICHE = detail as FicheAppareil;
+const HISTORIQUE = historiqueContrat as HistoriqueAppareil;
+const DISQUE = FICHE.inventory!.disks[0]!;
+
+const compte = (...permissions: Permission[]): Moi => ({
+  id: 1, username: "exemple", admin: false, permissions, sections: ["devices"], version: null, sign_in: { external: false },
+});
+const SUIVI = compte("devices.read", "activity.read", "devices.write");
+const LECTEUR = compte("devices.read");
+
+const calme: FicheAppareil = { ...FICHE, pending_request: null, presence: null };
+const operation = (kind: DerniereOperation["kind"], outcome: DerniereOperation["outcome"]): DerniereOperation => ({ id: "21", kind, outcome, at: "2026-12-22T09:52:00Z" });
+const rendre = (a: FicheAppareil, { moi = SUIVI, onglet = "", historique = HISTORIQUE as HistoriqueAppareil | undefined } = {}) =>
+  renderToStaticMarkup(<VueFiche moi={moi} fiche={a} historique={historique} onglet={onglet} />);
+
+test("un_echec_ne_nomme_l_operation_que_si_c_est_elle_qui_a_echoue", () => {
+  const echec = (derniere: DerniereOperation | null): FicheAppareil => ({ ...calme, display_state: "echec", last_operation: derniere });
+
+  expect(rendre(echec(operation("install", "failed")))).toContain("L’installation de Debian 13.7.0 a échoué");
+  expect(rendre(echec(operation("wipe", "failed")))).toContain("L’effacement a échoué");
+  // Sans le droit de lire l’activité, le moteur ne dit pas quelle opération a échoué.
+  for (const derniere of [null, operation("install", "cancelled")]) {
+    const page = rendre(echec(derniere));
+    expect(page).toContain("La dernière opération a échoué");
+    expect(page).not.toContain("L’installation de Debian");
+    expect(suiviDe(echec(derniere))).toBeUndefined();
+  }
+});
+
+test("la_derniere_operation_ne_nomme_pas_un_ancien_systeme", () => {
+  const installe: FicheAppareil = { ...calme, display_state: "installe", planned_system: null, system: { family: "debian", version: "13.7.0", installed_at: null } };
+
+  expect(rendre({ ...installe, last_operation: operation("install", "success") })).toContain("Installation de Debian 13.7.0");
+  expect(rendre({ ...installe, last_operation: operation("install", "cancelled") })).not.toContain("Installation de Debian 13.7.0");
+});
+
+test("corriger_son_etat_demande_le_droit_de_modifier", () => {
+  const inconnu: FicheAppareil = { ...calme, display_state: "inconnu" };
+  const sansDroit: FicheAppareil = { ...inconnu, actions: { ...inconnu.actions, correct_status: null } };
+
+  expect(rendre(inconnu)).toContain("Corriger son état");
+  expect(rendre(sansDroit, { moi: compte("devices.read", "deployments.write") })).not.toContain("Corriger son état");
+});
+
+test("l_historique_non_lu_n_est_pas_un_disque_jamais_teste", () => {
+  expect(rendre(calme, { onglet: "disques", historique: undefined })).not.toContain("Pas encore testé");
+  // Le moteur range l’historique sous le numéro de série en majuscules ; le relevé garde sa casse.
+  const minuscules: FicheAppareil = { ...calme, inventory: { ...calme.inventory!, disks: [{ ...DISQUE, serial: "demo-mmc-04" }] } };
+  expect(rendre(minuscules, { onglet: "disques" })).toContain("Note B");
+});
+
+test("une_demande_d_inventaire_non_transmise_est_dite", () => {
+  const inventaire: FicheAppareil = { ...calme, display_state: "inventaire", pending_request: { kind: "rediscover", phase: "failed", job_id: null, cancellable: false } };
+
+  expect(rendre(inventaire)).toContain("Elle n’a pas pu être transmise");
+  expect(rendre({ ...inventaire, pending_request: { ...inventaire.pending_request!, phase: "sent" } })).toContain("PXE Tools lit le matériel");
+});
+
+test("un_disque_dit_le_nom_court_du_systeme", () => {
+  const systemes = [["debian", "13.7.0"], ["ubuntu", "24.04.4"], ["windows", "11"], ["rhel", "9.6"], ["proxmox", null]] as const;
+
+  expect(systemes.map(([family, version]) => nomCourt({ family, version, installed_at: null })))
+    .toEqual(["Debian 13", "Ubuntu 24.04", "Windows 11", "Red Hat 9", "Proxmox"]);
+});
+
+test("les_actions_suivent_les_droits_calcules_par_le_serveur", () => {
+  const sans = Object.fromEntries(Object.keys(calme.actions).map((nom) => [nom, null])) as unknown as FicheAppareil["actions"];
+
+  expect(rendre(calme)).toContain(">Actions<");
+  expect(rendre({ ...calme, actions: sans })).not.toContain(">Actions<");
+});
+
+test("l_onglet_reglages_ne_propose_que_ce_que_le_compte_peut_faire", () => {
+  const ecriture = rendre(calme, { onglet: "reglages" });
+  expect(ecriture).toContain("Démarrage sur son disque");
+  expect(ecriture).toContain("Supprimer l’appareil");
+
+  const sansSuppression = rendre({ ...calme, actions: { ...calme.actions, delete: null } }, { onglet: "reglages", moi: compte("devices.read", "deployments.write") });
+  expect(sansSuppression).not.toContain("Démarrage sur son disque");
+  expect(sansSuppression).not.toContain("Supprimer l’appareil");
+});

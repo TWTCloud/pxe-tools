@@ -4,7 +4,7 @@ use super::{
     connect, device_operations, escape, page, plain, redirect, setting, Device, Draft, ErrorBox,
     Refusal, Reply,
 };
-use crate::pxe::{log_event, set_machine_status};
+use crate::pxe::{array_values, log_event, set_machine_status};
 use crate::web::ui::ConsoleSection;
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -15,10 +15,16 @@ use std::{
     path::Path,
 };
 
+pub(in crate::web) const NO_DISK: &str =
+    "Aucun disque identifiable. Sans numéro de série ni WWID, un disque n’est accepté que s’il est le seul de la machine. Relancez l’inventaire.";
+
+pub(in crate::web) const NO_TEST: &str = "Aucun test n’est prévu ou en cours.";
+
 pub(super) enum Route {
     Start,
     Cancel,
     After,
+    Repair,
 }
 
 pub(super) const TEST_MODES: &[(&str, &str)] = &[
@@ -44,17 +50,14 @@ pub(super) fn form(
     destructive: bool,
     draft: &Draft,
 ) -> Result<Reply, ErrorBox> {
-    let mut disks = device
-        .disks()
-        .filter(|(_, _, proof)| proof["kind"] == "serial")
-        .peekable();
+    let mut disks = device.disks().peekable();
     let title = "Diagnostic des disques";
     if disks.peek().is_none() {
         return Ok(page(
             ConsoleSection::Devices,
             title,
             &format!(
-                r#"<p>Aucun disque avec un numéro de série unique. Relancez l’inventaire.</p><p><a href="/admin/inventaire/{id}">Retour à l’appareil</a></p>"#
+                r#"<p>{NO_DISK}</p><p><a href="/admin/inventaire/{id}">Retour à l’appareil</a></p>"#
             ),
         ));
     }
@@ -66,7 +69,7 @@ pub(super) fn form(
     )?;
     for (path, serial, _) in disks {
         html.push_str("<label>");
-        escape(&mut html, &format!("{path} · {serial}"));
+        escape(&mut html, &device.disk_label(&path, &serial));
         html.push_str(r#" <select name="mode:"#);
         let target = format!("{path}:{serial}");
         escape(&mut html, &target);
@@ -134,6 +137,38 @@ pub(super) fn writes(data: &[u8]) -> bool {
         .any(|(key, value)| (key == "mode" || key.starts_with("mode:")) && value.ends_with("_rw"))
 }
 
+pub(in crate::web) fn refusal(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+) -> rusqlite::Result<Option<&'static str>> {
+    Ok(if setting(db, "pxe_enabled")? != "on" {
+        Some("Le serveur PXE est désactivé. Activez-le avant de programmer un diagnostic.")
+    } else if device.rescue {
+        Some("L’appareil est en mode récupération. Quittez ce mode avant de programmer un diagnostic.")
+    } else if device_operations::running(&device.status)
+        || device_operations::busy(db, id, false)?
+    {
+        Some("Une opération est déjà programmée ou en cours sur cet appareil. Attendez qu’elle se termine.")
+    } else {
+        None
+    })
+}
+
+// Le test prévu ou en cours : son numéro, si l’agent attendait déjà une consigne, et l’action qui le suit.
+pub(in crate::web) fn active(
+    db: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<(i64, bool, Option<i64>)>> {
+    db.query_row(
+        "SELECT id,in_session,action_id FROM disk_tests WHERE machine_id=?1
+          AND job_status IN ('pending','running') ORDER BY id DESC LIMIT 1",
+        [id],
+        |row| Ok((row.get(0)?, row.get::<_, i64>(1)? == 1, row.get(2)?)),
+    )
+    .optional()
+}
+
 pub(super) fn submit(
     route: &Route,
     path: &Path,
@@ -142,6 +177,9 @@ pub(super) fn submit(
     username: &str,
     destructive: bool,
 ) -> Result<Reply, ErrorBox> {
+    if matches!(route, Route::Repair) {
+        return repair(path, id, form);
+    }
     let mut fields = BTreeMap::new();
     let mut selections = BTreeMap::new();
     for (key, value) in form_urlencoded::parse(form) {
@@ -165,181 +203,219 @@ pub(super) fn submit(
             .unwrap_or_default()
     };
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let missing = || plain(StatusCode::NOT_FOUND, "Appareil introuvable\n");
+    let after = field("post_action");
+    if matches!(route, Route::Start) {
+        if Device::get(&db, id)?.is_none() {
+            return Ok(missing());
+        }
+        let selected: Vec<_> = if selections.is_empty() {
+            Some((field("disk"), field("mode")))
+                .filter(|choice| *choice != ("", ""))
+                .into_iter()
+                .collect()
+        } else {
+            if fields.contains_key("disk") || fields.contains_key("mode") {
+                return Ok(bad(
+                    "Le diagnostic doit utiliser un seul format de sélection\n",
+                ));
+            }
+            selections
+                .iter()
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(key, value)| (&key[5..], value.as_ref()))
+                .collect()
+        };
+        let request = Request {
+            selected,
+            parallel: match field("parallel") {
+                "" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            },
+            after: Some(after).filter(|after| !after.is_empty()),
+            confirmed: field("confirm") == "DETRUIRE",
+        };
+        return match start(&mut db, id, &request, username)? {
+            Ok(action) => Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}"))),
+            Err(refusal) => match Device::get(&db, id)? {
+                Some(device) => self::form(&device, id, destructive, &Draft::new(form, refusal)),
+                None => Ok(missing()),
+            },
+        };
+    }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(device) = Device::get(&tx, id)? else {
-        return Ok(plain(
-            StatusCode::NOT_FOUND,
-            "Appareil introuvable
-",
-        ));
+        return Ok(missing());
     };
-    let after = field("post_action");
-    let refuse = |refusal| self::form(&device, id, destructive, &Draft::new(form, refusal));
-    let task = match route {
-        Route::Start => {
-            let selected: Vec<_> = if selections.is_empty() {
-                vec![(field("disk"), field("mode"))]
-            } else {
-                if fields.contains_key("disk") || fields.contains_key("mode") {
-                    return Ok(bad(
-                        "Le diagnostic doit utiliser un seul format de sélection\n",
-                    ));
-                }
-                selections
-                    .iter()
-                    .filter(|(_, value)| !value.is_empty())
-                    .map(|(key, value)| (&key[5..], value.as_ref()))
-                    .collect()
-            };
-            let writing = selected.iter().any(|(_, mode)| mode.ends_with("_rw"));
-            if selected.is_empty() || selected == [("", "")] {
-                return refuse(Refusal::invalid(
-                    "",
-                    "Choisissez un test pour au moins un disque.",
-                ));
-            }
-            if selected
-                .iter()
-                .any(|(_, mode)| !TEST_MODES.iter().any(|(option, _)| option == mode))
-                || !matches!(field("parallel"), "" | "1")
-            {
-                return refuse(Refusal::invalid("", "Choisissez un test de la liste."));
-            }
-            if !matches!(after, "" | "wait" | "reboot" | "poweroff") {
-                return refuse(Refusal::invalid(
-                    "post_action",
-                    "Choisissez une action de la liste.",
-                ));
-            }
-            if writing && field("confirm") != "DETRUIRE" {
-                return refuse(Refusal::invalid(
-                    "confirm",
-                    "Saisissez DETRUIRE en majuscules pour confirmer l’effacement des disques choisis.",
-                ));
-            }
-            let conflict = if setting(&tx, "pxe_enabled")? != "on" {
-                Some("Le serveur PXE est désactivé. Activez-le avant de programmer un diagnostic.")
-            } else if device.rescue {
-                Some("L’appareil est en mode récupération. Quittez ce mode avant de programmer un diagnostic.")
-            } else if device_operations::running(&device.status)
-                || device_operations::busy(&tx, id, false)?
-            {
-                Some("Une opération est déjà programmée ou en cours sur cet appareil. Attendez qu’elle se termine.")
-            } else {
-                None
-            };
-            if let Some(conflict) = conflict {
-                return refuse(Refusal::conflict("", conflict));
-            }
-            let mut specs = Vec::new();
-            let mut paths = HashSet::new();
-            for (disk, mode) in selected {
-                let Some((report, proof)) = device.serial_target(disk) else {
-                    return refuse(Refusal::conflict(
-                        "",
-                        "Un disque sélectionné a changé. Vérifiez les numéros de série et choisissez à nouveau les tests.",
-                    ));
-                };
-                if !paths.insert(report) {
-                    return refuse(Refusal::invalid(
-                        "",
-                        "Un disque ne peut être sélectionné qu’une fois.",
-                    ));
-                }
-                specs.push(json!({"disk":report,"mode":mode,"identity":proof}));
-            }
-            let in_session: bool = tx.query_row(
-                "SELECT COALESCE(julianday(awaiting_action_until)>julianday('now','+60 seconds'),0)
-                 FROM machines WHERE id=?1",
-                [id],
-                |row| row.get(0),
-            )?;
-            let after = match after {
-                "" if in_session => "wait",
-                "" if !writing && matches!(device.status.as_str(), "installed" | "provisioned") => {
-                    "reboot"
-                }
-                "" => "poweroff",
-                "wait" if !in_session => {
-                    return refuse(Refusal::invalid(
-                        "post_action",
-                        "« Attendre » n’est possible que si l’appareil attend déjà une instruction. Choisissez une autre action.",
-                    ))
-                }
-                value => value,
-            };
-            let token = crate::random_hex::<32>()?;
-            tx.execute(
-                "INSERT INTO actions(machine_id,type,status,token,created_by)
-                        VALUES(?1,'disktest','pending',?2,?3)",
-                params![id, token, username],
-            )?;
-            let action = tx.last_insert_rowid();
-            let parallel = field("parallel") == "1" && specs.len() > 1;
-            tx.execute("INSERT INTO disk_tests(machine_id,jobs_json,job_status,post_action,action_id,started_at,in_session,parallel)
-                        VALUES(?1,?2,'pending',?3,?4,CURRENT_TIMESTAMP,?5,?6)",
-                       params![id,serde_json::to_string(&specs)?,after,action,in_session,parallel])?;
-            set_machine_status(&tx, id, &device.status, "testing")?;
-            if !in_session {
-                tx.execute("INSERT INTO init_jobs(job_type,status,message) VALUES(?1,'pending','Redémarrage pour diagnostic')",
-                           [format!("action:reboot:{action}")])?;
-            }
-            log_event(
-                &tx,
-                id,
-                "action",
-                "Diagnostic des disques demandé",
-                None,
-                Some(action),
-            )?;
-            format!("/tasks/{action}")
+    if matches!(route, Route::Cancel) {
+        cancel(&tx, id, &device)?;
+    } else if let Some((test, in_session, _)) = active(&tx, id)? {
+        if !matches!(after, "wait" | "reboot" | "poweroff") || after == "wait" && !in_session {
+            return Ok(bad("Action de fin invalide\n"));
         }
-        Route::Cancel | Route::After => {
-            let test = tx
-                .query_row(
-                    "SELECT id,in_session,action_id FROM disk_tests WHERE machine_id=?1
-                      AND job_status IN ('pending','running') ORDER BY id DESC LIMIT 1",
-                    [id],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)? == 1,
-                            row.get::<_, Option<i64>>(2)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            if let Some((test, in_session, action)) = test {
-                if matches!(route, Route::After) {
-                    if !matches!(after, "wait" | "reboot" | "poweroff")
-                        || after == "wait" && !in_session
-                    {
-                        return Ok(bad("Action de fin invalide
-"));
-                    }
-                    tx.execute(
-                        "UPDATE disk_tests SET post_action=?2 WHERE id=?1",
-                        params![test, after],
-                    )?;
-                } else {
-                    cancel(&tx, id, test, in_session, action, &device)?;
-                }
-            }
-            format!("/admin/inventaire/{id}")
-        }
-    };
+        tx.execute(
+            "UPDATE disk_tests SET post_action=?2 WHERE id=?1",
+            params![test, after],
+        )?;
+    }
     tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, task))
+    Ok(redirect(
+        StatusCode::SEE_OTHER,
+        format!("/admin/inventaire/{id}"),
+    ))
 }
 
-fn cancel(
+// « Réparer… » ouvre le formulaire avec l’écriture de toute la surface déjà choisie pour ce disque :
+// rien n’est programmé avant la confirmation saisie.
+fn repair(path: &Path, id: i64, body: &[u8]) -> Result<Reply, ErrorBox> {
+    let db = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let Some(device) = Device::get(&db, id)? else {
+        return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
+    };
+    let fields: Vec<_> = form_urlencoded::parse(body).collect();
+    let [(key, wanted)] = fields.as_slice() else {
+        return Ok(bad("Formulaire de diagnostic invalide\n"));
+    };
+    let found = device.disks().find(|(_, serial, _)| key == "serial" && serial == wanted);
+    let Some((disk, serial, _)) = found else {
+        return Ok(bad("Ce disque ne figure plus à l’inventaire\n"));
+    };
+    let rotating = array_values(&device.inventory["disks"]).any(|report| {
+        report["rota"] == true
+            && report["name"]
+                .as_str()
+                .is_some_and(|name| disk.strip_prefix("/dev/") == Some(name.strip_prefix("/dev/").unwrap_or(name)))
+    });
+    // Le motif fixe sur un disque à plateaux, le motif aléatoire sur une mémoire flash.
+    let mode = if rotating { "badblocks_fixed_rw" } else { "badblocks_quick_rw" };
+    let draft = Draft::prefill([(format!("mode:{disk}:{serial}"), mode.to_owned())]);
+    form(&device, id, true, &draft)
+}
+
+pub(in crate::web) struct Request<'a> {
+    /// Chaque disque, `chemin:identité`, avec son test.
+    pub(in crate::web) selected: Vec<(&'a str, &'a str)>,
+    /// `None` : le formulaire porte une valeur inconnue.
+    pub(in crate::web) parallel: Option<bool>,
+    /// `None` : choisie selon l’état de l’appareil.
+    pub(in crate::web) after: Option<&'a str>,
+    pub(in crate::web) confirmed: bool,
+}
+
+/// Programme les tests et rend le numéro de l’action.
+pub(in crate::web) fn start(
+    db: &mut Connection,
+    id: i64,
+    request: &Request<'_>,
+    username: &str,
+) -> Result<Result<i64, Refusal>, ErrorBox> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(device) = Device::get(&tx, id)? else {
+        return Ok(Err(Refusal::missing()));
+    };
+    let selected = &request.selected;
+    let writing = selected.iter().any(|(_, mode)| mode.ends_with("_rw"));
+    if selected.is_empty() {
+        return Ok(Err(Refusal::invalid(
+            "",
+            "Choisissez un test pour au moins un disque.",
+        )));
+    }
+    let known = |mode| TEST_MODES.iter().any(|(option, _)| *option == mode);
+    let Some(parallel) = request
+        .parallel
+        .filter(|_| selected.iter().all(|(_, mode)| known(*mode)))
+    else {
+        return Ok(Err(Refusal::invalid("", "Choisissez un test de la liste.")));
+    };
+    if !matches!(request.after, None | Some("wait" | "reboot" | "poweroff")) {
+        return Ok(Err(Refusal::invalid(
+            "post_action",
+            "Choisissez une action de la liste.",
+        )));
+    }
+    if writing && !request.confirmed {
+        return Ok(Err(Refusal::unconfirmed(
+            "Saisissez DETRUIRE en majuscules pour confirmer l’effacement des disques choisis.",
+        )));
+    }
+    if let Some(conflict) = refusal(&tx, id, &device)? {
+        return Ok(Err(Refusal::conflict("", conflict)));
+    }
+    let mut specs = Vec::new();
+    let mut paths = HashSet::new();
+    for (disk, mode) in selected {
+        let Some((report, proof)) = device.target(disk) else {
+            return Ok(Err(Refusal::disk_changed(
+                "Un disque sélectionné a changé. Vérifiez les disques et choisissez à nouveau les tests.",
+            )));
+        };
+        if !paths.insert(report) {
+            return Ok(Err(Refusal::invalid(
+                "",
+                "Un disque ne peut être sélectionné qu’une fois.",
+            )));
+        }
+        specs.push(json!({"disk":report,"mode":mode,"identity":proof}));
+    }
+    let in_session: bool = tx.query_row(
+        "SELECT COALESCE(julianday(awaiting_action_until)>julianday('now','+60 seconds'),0)
+         FROM machines WHERE id=?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    let after = match request.after {
+        None if in_session => "wait",
+        None if !writing && matches!(device.status.as_str(), "installed" | "provisioned") => {
+            "reboot"
+        }
+        None => "poweroff",
+        Some("wait") if !in_session => {
+            return Ok(Err(Refusal::invalid(
+                "post_action",
+                "« Attendre » n’est possible que si l’appareil attend déjà une instruction. Choisissez une autre action.",
+            )))
+        }
+        Some(after) => after,
+    };
+    let token = crate::random_hex::<32>()?;
+    tx.execute(
+        "INSERT INTO actions(machine_id,type,status,token,created_by)
+                VALUES(?1,'disktest','pending',?2,?3)",
+        params![id, token, username],
+    )?;
+    let action = tx.last_insert_rowid();
+    let parallel = parallel && specs.len() > 1;
+    tx.execute("INSERT INTO disk_tests(machine_id,jobs_json,job_status,post_action,action_id,started_at,in_session,parallel)
+                VALUES(?1,?2,'pending',?3,?4,CURRENT_TIMESTAMP,?5,?6)",
+               params![id,serde_json::to_string(&specs)?,after,action,in_session,parallel])?;
+    set_machine_status(&tx, id, &device.status, "testing")?;
+    if !in_session {
+        tx.execute("INSERT INTO init_jobs(job_type,status,message) VALUES(?1,'pending','Redémarrage pour diagnostic')",
+                   [format!("action:reboot:{action}")])?;
+    }
+    log_event(
+        &tx,
+        id,
+        "action",
+        "Diagnostic des disques demandé",
+        None,
+        Some(action),
+    )?;
+    tx.commit()?;
+    Ok(Ok(action))
+}
+
+/// Rend faux quand aucun test n’est prévu ni en cours.
+pub(in crate::web) fn cancel(
     db: &Connection,
     id: i64,
-    test: i64,
-    in_session: bool,
-    action: Option<i64>,
     device: &Device,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
+    let Some((test, in_session, action)) = active(db, id)? else {
+        return Ok(false);
+    };
     db.execute(
         "UPDATE disk_tests SET job_status='aborted',ended_at=CURRENT_TIMESTAMP WHERE id=?1",
         [test],
@@ -366,7 +442,8 @@ fn cancel(
         "Suivi du test annulé. L’agent recevra l’arrêt au prochain contact.",
         None,
         action,
-    )
+    )?;
+    Ok(true)
 }
 
 fn bad(message: &'static str) -> Reply {
@@ -376,7 +453,8 @@ fn bad(message: &'static str) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::testing::{database, html};
+    use crate::web::testing::{database, html, DatabaseFile};
+    use serde_json::Value;
 
     fn page_for(destructive: bool) -> String {
         let db = database();
@@ -405,9 +483,107 @@ mod tests {
     }
 
     #[test]
+    fn repairing_a_disk_opens_the_form_with_a_surface_write_and_schedules_nothing() {
+        let file = DatabaseFile::new(
+            r#"INSERT INTO machines(id,mac,status,inventory_json) VALUES(7,'02:00:00:00:00:07','discovered',
+                 '{"disks":[{"name":"sda","serial":"DEMO-01","rota":true,"identity":{"kind":"serial","value":"DEMO-01","status":"valid"}},
+                            {"name":"sdb","serial":"DEMO-02","rota":false,"identity":{"kind":"serial","value":"DEMO-02","status":"valid"}}]}');"#,
+        );
+        for (serial, mode) in [("DEMO-01", "badblocks_fixed_rw"), ("DEMO-02", "badblocks_quick_rw")] {
+            let body = format!("serial={serial}");
+
+            let reply = submit(&Route::Repair, &file.0, 7, body.as_bytes(), "operator", true).unwrap();
+
+            assert_eq!(reply.status(), StatusCode::OK);
+            let page = html(reply);
+            let selected = format!(r#"<option value="{mode}" selected>"#);
+            assert_eq!(page.matches(" selected>").count(), 1, "{serial}");
+            assert!(page.contains(&selected), "{serial}");
+        }
+        let tests: i64 = file
+            .open()
+            .query_row("SELECT COUNT(*) FROM disk_tests", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tests, 0);
+    }
+
+    #[test]
     fn an_account_that_cannot_erase_only_sees_the_safe_tests() {
         let page = page_for(false);
         assert!(page.contains("Sans effacement") && !page.contains("Efface le disque"));
         assert!(!page.contains("_rw") && !page.contains("disktest-erase"));
+    }
+
+    // The screen, the engine and the worker script each know the modes: run every
+    // offered test up to its end so that none of them can drift from the others.
+    #[test]
+    fn every_offered_test_runs_to_its_end() {
+        const SCRIPT: &str = include_str!("../../../../docker/worker/templates/disktest.sh.j2");
+        const MAC: &str = "02:00:00:00:00:07";
+        for (mode, _) in TEST_MODES {
+            assert!(SCRIPT.contains(&format!("{mode})")), "{mode}");
+            let file = DatabaseFile::new(
+                r#"INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24'),('pxe_enabled','on');
+                   INSERT INTO machines(id,mac,hostname,status,inventory_json) VALUES(7,'02:00:00:00:00:07','srv-demo','discovered',
+                     '{"disks":[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#,
+            );
+            let form = format!("mode%3A%2Fdev%2Fsda%3ADEMO-01={mode}&confirm=DETRUIRE");
+            let reply =
+                submit(&Route::Start, &file.0, 7, form.as_bytes(), "operator", true).unwrap();
+            assert_eq!(reply.status(), StatusCode::SEE_OTHER, "{mode}");
+
+            let mut db = file.open();
+            let job = agent(&mut db, "/api/disktest-job", &format!("mac={MAC}"), "", "");
+            let token = job["boot_token"].as_str().unwrap();
+            let target = format!("test_id={}&mac={MAC}", job["test_id"]);
+            let report = json!({"disk":job["jobs"][0]["disk"],"mode":mode,"verdict":"passed",
+                                "evidence":clean_proof(mode)});
+            agent(
+                &mut db,
+                "/api/disktest-result",
+                &target,
+                token,
+                &report.to_string(),
+            );
+            let end = agent(&mut db, "/api/disktest-end", &target, token, "");
+            assert_eq!(end["machine_status"], "tested", "{mode}");
+        }
+    }
+
+    fn agent(db: &mut Connection, route: &str, query: &str, token: &str, body: &str) -> Value {
+        let mut reader = body.as_bytes();
+        let mut request = crate::PxeRequest {
+            uri: format!("{route}?{query}"),
+            method: tiny_http::Method::Post,
+            headers: vec![("Authorization".into(), format!("Bearer {token}"))],
+            body: &mut reader,
+            network: None,
+        };
+        let peer = "192.0.2.42".parse().unwrap();
+        let reply =
+            crate::pxe::disk_test::serve(db, Some(peer), route, query, &mut request).unwrap();
+        let status = reply.status_code().0;
+        let answer = String::from_utf8(reply.into_reader().into_inner()).unwrap();
+        assert_eq!(status, 200, "{route} {body} -> {answer}");
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    // What disktest.sh reports after a clean run.
+    fn clean_proof(mode: &str) -> Value {
+        let (passes, patterns): (u64, &[&str]) = match mode {
+            "smart_short" | "smart_long" => {
+                return json!({"schema":1,"tool":"smartctl","type":mode.trim_start_matches("smart_"),
+                              "status":"completed","start_exit_code":0,"new_entry":true,"passed":true})
+            }
+            "badblocks_quick_ro" => (1, &[]),
+            "badblocks_long_ro" => (4, &[]),
+            "badblocks_fixed_rw" => (1, &["0xaa"]),
+            "badblocks_quick_rw" => (1, &["random"]),
+            "badblocks_long_rw" => (1, &["0xaa", "0x55"]),
+            other => panic!("no proof written for {other}"),
+        };
+        json!({"schema":1,"tool":"badblocks","status":"completed","exit_code":0,"pass_completed":true,
+               "passes_completed":passes,"patterns":patterns,"write_phases":patterns.len(),
+               "verify_phases":patterns.len(),"errors":0,"bad_blocks":0,"stalls":null})
     }
 }

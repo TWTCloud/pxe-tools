@@ -156,7 +156,7 @@ echo "[download-image-iso]   taille upstream : $(human_size "$iso_size")"
 # 2. Download avec progress live (50% du job)
 # ------------------------------------------------------------------------
 publish "$label · téléchargement…" 2
-wget -L --tries=3 --timeout=60 -q -O "$iso_path" "$iso_url" &
+wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" &
 wget_pid=$!
 
 while kill -0 "$wget_pid" 2>/dev/null; do
@@ -266,7 +266,7 @@ publish "$label · noyau et initrd extraits ($(human_size "$extracted_size"))" 8
 # ------------------------------------------------------------------------
 if [ -n "${firmware_url:-}" ]; then
     publish "$label · téléchargement des pilotes réseau…" 90
-    if wget -q --tries=3 --timeout=60 -O "$stage_dir/firmware.cpio.gz" "$firmware_url"; then
+    if wget -q --tries=3 --timeout=60 --connect-timeout=10 -O "$stage_dir/firmware.cpio.gz" "$firmware_url"; then
         # F-05 : le firmware est un 2e initrd chargé au boot → un cpio trafiqué =
         # exécution de code en initramfs. Vérif obligatoire ; échec = fatal.
         if verify_firmware "$stage_dir/firmware.cpio.gz" "$firmware_url"; then

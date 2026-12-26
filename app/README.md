@@ -72,7 +72,7 @@ utilisent l'adresse du pair vue par le serveur.
 |--|--|--|
 | GET/POST | `/api/discovery` | Inventaire complet en JSON ou en base64. Un ping `phase` consigne un événement. |
 | GET/POST | `/api/install-start` | Boucle locale uniquement. Machine configurée ou en cours d'installation, dans une phase d'installation ouverte. |
-| GET/POST | `/api/install-end` | Sous-réseau PXE IPv4 et jeton Bearer de l'action d'installation de cette machine. L'installation la plus récente doit correspondre à l'action. |
+| GET/POST | `/api/install-end` | Sous-réseau PXE IPv4 et jeton Bearer de l'action d'installation de cette machine. L'installation la plus récente doit correspondre à l'action. La fin reste acceptée après « Clôturer le suivi », mais pas après une correction d'état. |
 | GET | `/preseed.php?mac=…` | Sous-réseau PXE IPv4 et phase d'installation ouverte. Le rendu lance `install-start` en boucle locale. |
 | GET | `/api/monitoring/installs` | Boucle locale IPv4 ou sous-réseau PXE IPv4. Résumé en lecture seule. |
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{approved_sources, schedule_allowed, Device};
+use super::{approved_sources, schedule_allowed, Device, Refusal};
 use crate::{
     connect, deployment_model, preseed, pxe, setting,
     web::{
@@ -23,6 +23,7 @@ use std::{
 };
 
 const BINDING: &str = "winpe_model_target";
+const UNAVAILABLE: &str = "Relancez la découverte en UEFI amd64 sur un réseau servi par PXE Tools, puis sélectionnez un modèle Windows.";
 
 #[derive(Deserialize, Serialize)]
 struct Binding {
@@ -498,6 +499,208 @@ fn render(id: i64, content: &str, status: StatusCode) -> Reply {
     reply
 }
 
+/// Affecte un modèle Windows à la cible, ou retire son affectation avec `preset=clear`.
+/// Partagé avec l’API de la nouvelle console.
+pub(in crate::web) fn assign(
+    path: &Path,
+    id: i64,
+    editions: &Editions,
+    client: Option<Ipv4Addr>,
+    can_ansible: bool,
+    form: &[u8],
+) -> Result<Result<(), Refusal>, ErrorBox> {
+    let invalid = || {
+        Refusal::invalid("", "Vérifiez le modèle, le mode d’installation, le disque et la confirmation d’effacement.")
+    };
+    let (mut preset, mut disk, mut confirm) = (None, None, None);
+    let (mut mode, mut username, mut computer, mut locale, mut password, mut product_key) =
+        (None, None, None, None, None, None);
+    let (mut ansible_mode, mut ansible_role, mut ansible_vars) = (None, None, None);
+    for (key, value) in form_urlencoded::parse(form) {
+        let slot = match key.as_ref() {
+            "preset" => &mut preset,
+            "disk" => &mut disk,
+            "confirm" => &mut confirm,
+            "setup_mode" => &mut mode,
+            "username" => &mut username,
+            "computer_name" => &mut computer,
+            "locale" => &mut locale,
+            "password" => &mut password,
+            "product_key" => &mut product_key,
+            "ansible_mode" => &mut ansible_mode,
+            "ansible_role" => &mut ansible_role,
+            "ansible_extra_vars" => &mut ansible_vars,
+            _ => return Ok(Err(invalid())),
+        };
+        if slot.replace(value).is_some() {
+            return Ok(Err(invalid()));
+        }
+    }
+    let has_account_fields = [&username, &computer, &locale, &password, &product_key]
+        .iter()
+        .any(|field| field.is_some());
+    let choice = Override {
+        ansible_mode: ansible_mode.map(String::from).unwrap_or_default(),
+        ansible_role: ansible_role.map(|role| role.trim().to_owned()).unwrap_or_default(),
+        ansible_extra_vars: ansible_vars.map(String::from).unwrap_or_default(),
+    };
+    let has_ansible_fields = !(choice.ansible_mode.is_empty()
+        && choice.ansible_role.is_empty()
+        && choice.ansible_extra_vars.is_empty());
+    let selection = match preset.as_deref() {
+        Some("clear")
+            if disk.is_none() && confirm.is_none() && mode.is_none() && !has_account_fields
+                && !has_ansible_fields =>
+        {
+            None
+        }
+        Some(value) => match value.parse::<i64>() {
+            Ok(value) if value > 0 => Some(value),
+            _ => return Ok(Err(invalid())),
+        },
+        None => return Ok(Err(invalid())),
+    };
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current = serde_json::from_str::<Binding>(&setting(&tx, BINDING)?).ok();
+    if let Some(device) = provisioning_active(&tx)? {
+        return Ok(Err(Refusal::conflict(
+            "",
+            format!("L’installation Windows Server de la cible #{device} attend encore son provisionnement Ansible : attendez sa fin ou annulez son action avant de modifier l’affectation Windows."),
+        )));
+    }
+    if let Some(preset) = selection {
+        let Some(device) = Device::get(&tx, id)? else {
+            return Ok(Err(Refusal {
+                message: "Cible introuvable.".into(),
+                ..Refusal::missing()
+            }));
+        };
+        let Some((address, boot_mac)) = target(&device, client) else {
+            return Ok(Err(Refusal::conflict("", UNAVAILABLE)));
+        };
+        if !schedule_allowed(&tx, id, &device, None)?
+            || !crate::boot_networks::contains_client(&tx, address)?
+        {
+            return Ok(Err(Refusal::conflict("", "La cible ou le réseau PXE est indisponible.")));
+        }
+        let model: Option<(String, String, String)> = tx.query_row(
+            "SELECT COALESCE(version_full,''),COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,'')
+             FROM presets WHERE id=?1 AND distro='windows' AND variant=?2",
+            params![preset, deployment_model::VARIANT], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        let Some((edition, model_role, model_vars)) = model else {
+            return Ok(Err(Refusal::conflict("preset", "Le média WinPE de ce modèle est indisponible.")));
+        };
+        let Some(edition) = Some(edition).filter(|edition| {
+            editions.contains(edition)
+                && (client.is_some() || deployment_model::windows_iso_edition(edition).is_some())
+        }) else {
+            return Ok(Err(Refusal::conflict("preset", "Le média WinPE de ce modèle est indisponible.")));
+        };
+        let mut plan = if deployment_model::windows_iso_edition(&edition).is_some() {
+            let Some((_, serial)) = disks(&device).find(|(path, serial)| {
+                disk.as_deref() == Some(format!("{path}:{serial}").as_str())
+            }) else {
+                return Ok(Err(invalid()));
+            };
+            if confirm.as_deref() != Some("yes") {
+                return Ok(Err(invalid()));
+            }
+            let unattended = match mode.as_deref() {
+                None | Some("interactive") if !has_account_fields => None,
+                Some("unattended") => {
+                    let computer = computer.as_deref().unwrap_or_default();
+                    // Le format du nom de poste est vérifié plus bas, avec son propre message.
+                    if crate::ansible_hosts::taken(&tx, computer)? {
+                        return Ok(Err(Refusal::invalid("computer_name", crate::ansible_hosts::RULE)));
+                    }
+                    let locale = locale.as_deref().unwrap_or_default();
+                    let password = password.as_deref().unwrap_or_default();
+                    let (settings, message) = if editions.server(&edition) {
+                        if username.is_some() {
+                            return Ok(Err(invalid()));
+                        }
+                        if editions.evaluation(&edition)
+                            && product_key.as_deref().is_some_and(|key| !key.trim().is_empty())
+                        {
+                            return Ok(Err(Refusal::invalid("product_key", "Une ISO d’évaluation n’accepte pas de clé de produit : laissez le champ vide.")));
+                        }
+                        (
+                            Unattended::server(computer, locale, password, product_key.as_deref().unwrap_or_default())?,
+                            "Vérifiez le nom du serveur, la langue, la clé de produit et le mot de passe du compte Administrator : au moins huit caractères, dont trois types parmi majuscules, minuscules, chiffres et symboles, sans le nom du compte Administrator.",
+                        )
+                    } else {
+                        if product_key.is_some() {
+                            return Ok(Err(invalid()));
+                        }
+                        (
+                            Unattended::new(username.as_deref().unwrap_or_default(), computer, locale, password)?,
+                            "Vérifiez le nom du compte, le nom du poste, la langue et le mot de passe de la configuration automatique.",
+                        )
+                    };
+                    let Some(settings) = settings else {
+                        return Ok(Err(Refusal::invalid("", message)));
+                    };
+                    Some(settings)
+                }
+                _ => return Ok(Err(invalid())),
+            };
+            Some(StockPlan {
+                serial,
+                key: crate::random_token()?,
+                expires: crate::now() + 3600,
+                applied: false,
+                first_boot_key: Some(crate::random_token()?),
+                first_boot: false,
+                unattended,
+                provisioning: None,
+            })
+        } else {
+            if mode.is_some() || has_account_fields {
+                return Ok(Err(invalid()));
+            }
+            None
+        };
+        let mut ansible = json!({"ansible_role": model_role, "ansible_extra_vars": model_vars});
+        if let Err(error) = choice.apply(&tx, &mut ansible, can_ansible) {
+            return Ok(Err(Refusal::invalid("", error.to_string())));
+        }
+        let role = ansible["ansible_role"].as_str().map(str::trim).filter(|role| !role.is_empty());
+        if let Some(role) = role.filter(|_| setting(&tx, "ansible_enabled").is_ok_and(|enabled| enabled == "on")) {
+            let Some(plan) = plan.as_mut().filter(|plan| plan.unattended.is_some() && editions.server(&edition)) else {
+                return Ok(Err(Refusal::invalid("", "Le playbook Ansible exige la configuration automatique de Windows Server : choisissez ce mode ou « Installer sans Ansible ».")));
+            };
+            if ansible_access(&tx)?.is_none() {
+                return Ok(Err(Refusal::invalid("", "Configurez la clé publique et le compte technique du module Ansible (20 caractères au plus pour Windows), ou choisissez « Installer sans Ansible ».")));
+            }
+            let receipt = match approved_sources::selected(&tx, &ansible) {
+                Ok(receipt) => receipt,
+                Err(error) => return Ok(Err(Refusal::invalid("", error.to_string()))),
+            };
+            plan.provisioning = Some(Provisioning {
+                role: role.to_owned(),
+                extra_vars: ansible["ansible_extra_vars"].as_str().filter(|vars| !vars.is_empty()).map(str::to_owned),
+                action: None,
+                receipt,
+            });
+        }
+        let binding = Binding {
+            device: id,
+            boot_mac,
+            client: address,
+            edition,
+            served: false,
+            plan,
+        };
+        crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
+    } else if current.is_some_and(|binding| binding.device == id) {
+        revoke(&tx, id)?;
+    }
+    tx.commit()?;
+    Ok(Ok(()))
+}
+
 pub(in crate::web) fn serve(
     db: &Connection,
     path: &Path,
@@ -507,236 +710,21 @@ pub(in crate::web) fn serve(
     can_ansible: bool,
     input: Option<&[u8]>,
 ) -> Result<Reply, ErrorBox> {
-    let unavailable = || {
-        render(id,
-        "<p>Relancez la découverte en UEFI amd64 sur un réseau servi par PXE Tools, puis sélectionnez un modèle Windows.</p>",
-        StatusCode::CONFLICT)
-    };
+    let unavailable = || render(id, &format!("<p>{UNAVAILABLE}</p>"), StatusCode::CONFLICT);
     let missing = || render(id, "<p>Cible introuvable.</p>", StatusCode::NOT_FOUND);
     if let Some(form) = input {
-        let invalid = || {
-            render(
-                id,
-                "<p>Vérifiez le modèle, le mode d’installation, le disque et la confirmation d’effacement.</p>",
-                StatusCode::UNPROCESSABLE_ENTITY,
-            )
-        };
-        let (mut preset, mut disk, mut confirm) = (None, None, None);
-        let (mut mode, mut username, mut computer, mut locale, mut password, mut product_key) =
-            (None, None, None, None, None, None);
-        let (mut ansible_mode, mut ansible_role, mut ansible_vars) = (None, None, None);
-        for (key, value) in form_urlencoded::parse(form) {
-            let slot = match key.as_ref() {
-                "preset" => &mut preset,
-                "disk" => &mut disk,
-                "confirm" => &mut confirm,
-                "setup_mode" => &mut mode,
-                "username" => &mut username,
-                "computer_name" => &mut computer,
-                "locale" => &mut locale,
-                "password" => &mut password,
-                "product_key" => &mut product_key,
-                "ansible_mode" => &mut ansible_mode,
-                "ansible_role" => &mut ansible_role,
-                "ansible_extra_vars" => &mut ansible_vars,
-                _ => return Ok(invalid()),
-            };
-            if slot.replace(value).is_some() {
-                return Ok(invalid());
-            }
-        }
-        let has_account_fields = [&username, &computer, &locale, &password, &product_key]
-            .iter()
-            .any(|field| field.is_some());
-        let choice = Override {
-            ansible_mode: ansible_mode.map(String::from).unwrap_or_default(),
-            ansible_role: ansible_role.map(|role| role.trim().to_owned()).unwrap_or_default(),
-            ansible_extra_vars: ansible_vars.map(String::from).unwrap_or_default(),
-        };
-        let has_ansible_fields = !(choice.ansible_mode.is_empty()
-            && choice.ansible_role.is_empty()
-            && choice.ansible_extra_vars.is_empty());
-        let selection = match preset.as_deref() {
-            Some("clear")
-                if disk.is_none() && confirm.is_none() && mode.is_none() && !has_account_fields
-                    && !has_ansible_fields =>
-            {
-                None
-            }
-            Some(value) => match value.parse::<i64>() {
-                Ok(value) if value > 0 => Some(value),
-                _ => return Ok(invalid()),
-            },
-            None => return Ok(invalid()),
-        };
-        let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = serde_json::from_str::<Binding>(&setting(&tx, BINDING)?).ok();
-        if let Some(device) = provisioning_active(&tx)? {
-            return Ok(render(
-                id,
-                &format!("<p>L’installation Windows Server de la cible #{device} attend encore son provisionnement Ansible : attendez sa fin ou annulez son action avant de modifier l’affectation Windows.</p>"),
-                StatusCode::CONFLICT,
-            ));
-        }
-        if let Some(preset) = selection {
-            let Some(device) = Device::get(&tx, id)? else {
-                return Ok(missing());
-            };
-            let Some((address, boot_mac)) = target(&device, client) else {
-                return Ok(unavailable());
-            };
-            if !schedule_allowed(&tx, id, &device, None)?
-                || !crate::boot_networks::contains_client(&tx, address)?
-            {
-                return Ok(render(
-                    id,
-                    "<p>La cible ou le réseau PXE est indisponible.</p>",
-                    StatusCode::CONFLICT,
-                ));
-            }
-            let model: Option<(String, String, String)> = tx.query_row(
-                "SELECT COALESCE(version_full,''),COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,'')
-                 FROM presets WHERE id=?1 AND distro='windows' AND variant=?2",
-                params![preset, deployment_model::VARIANT], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).optional()?;
-            let Some((edition, model_role, model_vars)) = model else {
-                return Ok(render(
-                    id,
-                    "<p>Le média WinPE de ce modèle est indisponible.</p>",
-                    StatusCode::CONFLICT,
-                ));
-            };
-            let Some(edition) = Some(edition).filter(|edition| {
-                editions.contains(edition)
-                    && (client.is_some() || deployment_model::windows_iso_edition(edition).is_some())
-            }) else {
-                return Ok(render(
-                    id,
-                    "<p>Le média WinPE de ce modèle est indisponible.</p>",
-                    StatusCode::CONFLICT,
-                ));
-            };
-            let mut plan = if deployment_model::windows_iso_edition(&edition).is_some() {
-                let Some((_, serial)) = disks(&device).find(|(path, serial)| {
-                    disk.as_deref() == Some(format!("{path}:{serial}").as_str())
-                }) else {
-                    return Ok(invalid());
-                };
-                if confirm.as_deref() != Some("yes") {
-                    return Ok(invalid());
-                }
-                let unattended = match mode.as_deref() {
-                    None | Some("interactive") if !has_account_fields => None,
-                    Some("unattended") => {
-                        let computer = computer.as_deref().unwrap_or_default();
-                        let locale = locale.as_deref().unwrap_or_default();
-                        let password = password.as_deref().unwrap_or_default();
-                        let (settings, message) = if editions.server(&edition) {
-                            if username.is_some() {
-                                return Ok(invalid());
-                            }
-                            if editions.evaluation(&edition)
-                                && product_key.as_deref().is_some_and(|key| !key.trim().is_empty())
-                            {
-                                return Ok(render(
-                                    id,
-                                    "<p>Une ISO d’évaluation n’accepte pas de clé de produit : laissez le champ vide.</p>",
-                                    StatusCode::UNPROCESSABLE_ENTITY,
-                                ));
-                            }
-                            (
-                                Unattended::server(computer, locale, password, product_key.as_deref().unwrap_or_default())?,
-                                "<p>Vérifiez le nom du serveur, la langue, la clé de produit et le mot de passe du compte Administrator : au moins huit caractères, dont trois types parmi majuscules, minuscules, chiffres et symboles, sans le nom du compte Administrator.</p>",
-                            )
-                        } else {
-                            if product_key.is_some() {
-                                return Ok(invalid());
-                            }
-                            (
-                                Unattended::new(username.as_deref().unwrap_or_default(), computer, locale, password)?,
-                                "<p>Vérifiez le nom du compte, le nom du poste, la langue et le mot de passe de la configuration automatique.</p>",
-                            )
-                        };
-                        let Some(settings) = settings else {
-                            return Ok(render(id, message, StatusCode::UNPROCESSABLE_ENTITY));
-                        };
-                        Some(settings)
-                    }
-                    _ => return Ok(invalid()),
-                };
-                Some(StockPlan {
-                    serial,
-                    key: crate::random_token()?,
-                    expires: crate::now() + 3600,
-                    applied: false,
-                    first_boot_key: Some(crate::random_token()?),
-                    first_boot: false,
-                    unattended,
-                    provisioning: None,
-                })
-            } else {
-                if mode.is_some() || has_account_fields {
-                    return Ok(invalid());
-                }
-                None
-            };
-            let mut ansible = json!({"ansible_role": model_role, "ansible_extra_vars": model_vars});
-            if let Err(error) = choice.apply(&tx, &mut ansible, can_ansible) {
+        return Ok(match assign(path, id, editions, client, can_ansible, form)? {
+            Ok(()) => redirect(
+                StatusCode::SEE_OTHER,
+                format!("/admin/inventaire/{id}/install/windows"),
+            ),
+            Err(refusal) => {
                 let mut message = String::from("<p>");
-                escape(&mut message, &error.to_string());
+                escape(&mut message, &refusal.message);
                 message.push_str("</p>");
-                return Ok(render(id, &message, StatusCode::UNPROCESSABLE_ENTITY));
+                render(id, &message, refusal.status)
             }
-            let role = ansible["ansible_role"].as_str().map(str::trim).filter(|role| !role.is_empty());
-            if let Some(role) = role.filter(|_| setting(&tx, "ansible_enabled").is_ok_and(|enabled| enabled == "on")) {
-                let Some(plan) = plan.as_mut().filter(|plan| plan.unattended.is_some() && editions.server(&edition)) else {
-                    return Ok(render(
-                        id,
-                        "<p>Le playbook Ansible exige la configuration automatique de Windows Server : choisissez ce mode ou « Installer sans Ansible ».</p>",
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                    ));
-                };
-                if ansible_access(&tx)?.is_none() {
-                    return Ok(render(
-                        id,
-                        "<p>Configurez la clé publique et le compte technique du module Ansible (20 caractères au plus pour Windows), ou choisissez « Installer sans Ansible ».</p>",
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                    ));
-                }
-                let receipt = match approved_sources::selected(&tx, &ansible) {
-                    Ok(receipt) => receipt,
-                    Err(error) => {
-                        let mut message = String::from("<p>");
-                        escape(&mut message, &error.to_string());
-                        message.push_str("</p>");
-                        return Ok(render(id, &message, StatusCode::UNPROCESSABLE_ENTITY));
-                    }
-                };
-                plan.provisioning = Some(Provisioning {
-                    role: role.to_owned(),
-                    extra_vars: ansible["ansible_extra_vars"].as_str().filter(|vars| !vars.is_empty()).map(str::to_owned),
-                    action: None,
-                    receipt,
-                });
-            }
-            let binding = Binding {
-                device: id,
-                boot_mac,
-                client: address,
-                edition,
-                served: false,
-                plan,
-            };
-            crate::web::onboarding::store(&tx, BINDING, &serde_json::to_string(&binding)?)?;
-        } else if current.is_some_and(|binding| binding.device == id) {
-            revoke(&tx, id)?;
-        }
-        tx.commit()?;
-        return Ok(redirect(
-            StatusCode::SEE_OTHER,
-            format!("/admin/inventaire/{id}/install/windows"),
-        ));
+        });
     }
 
     let Some(device) = Device::get(db, id)? else {
@@ -861,6 +849,82 @@ pub(in crate::web) fn serve(
 <button>Affecter le modèle à cette cible</button></form>"#);
     }
     Ok(render(id, &html, StatusCode::OK))
+}
+
+/// Ce que la nouvelle console propose à une cible UEFI amd64.
+pub(in crate::web) fn options(
+    db: &Connection,
+    editions: &Editions,
+    client: Option<Ipv4Addr>,
+    id: i64,
+    device: &Device,
+) -> Result<Option<serde_json::Value>, ErrorBox> {
+    if target(device, client).is_none() {
+        return Ok(None);
+    }
+    let mut models = Vec::new();
+    let mut statement = db.prepare(
+        "SELECT id,name,COALESCE(version_full,'') FROM presets
+         WHERE distro='windows' AND variant=?1 ORDER BY name,id",
+    )?;
+    let mut rows = statement.query([deployment_model::VARIANT])?;
+    while let Some(row) = rows.next()? {
+        let edition: String = row.get(2)?;
+        let from_iso = deployment_model::windows_iso_edition(&edition).is_some();
+        if editions.contains(&edition) && (from_iso || client.is_some()) {
+            models.push(json!({
+                "id": row.get::<_, i64>(0)?.to_string(),
+                "name": row.get::<_, String>(1)?,
+                "label": editions.label(&edition).unwrap_or(&edition),
+                "server": editions.server(&edition),
+                "evaluation": editions.evaluation(&edition),
+                "iso": from_iso,
+            }));
+        }
+    }
+    // Le serveur ne prépare qu’un Windows à la fois : celui qui attend encore serait remplacé.
+    let replaces = match serde_json::from_str::<Binding>(&setting(db, BINDING)?) {
+        Ok(binding) if binding.device != id && !binding.served => Device::get(db, binding.device)?
+            .map(|other| json!({"id": binding.device.to_string(), "name": other.name()})),
+        _ => None,
+    };
+    let languages: Vec<_> = LOCALES
+        .iter()
+        .map(|(code, label)| json!({"code": code, "label": label}))
+        .collect();
+    Ok(Some(json!({"models": models, "languages": languages, "replaces": replaces})))
+}
+
+/// L’affectation WinPE de cette cible et son avancement, sans aucun de ses secrets.
+pub(in crate::web) fn assignment(
+    db: &Connection,
+    editions: &Editions,
+    id: i64,
+) -> Result<serde_json::Value, ErrorBox> {
+    let binding = serde_json::from_str::<Binding>(&setting(db, BINDING)?)
+        .ok()
+        .filter(|binding| binding.device == id);
+    let Some(binding) = binding else {
+        return Ok(json!({"assignment": null}));
+    };
+    let plan = binding.plan.as_ref();
+    let expires_at = match plan {
+        Some(plan) => Some(db.query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',?1,'unixepoch')",
+            [plan.expires],
+            |row| row.get::<_, String>(0),
+        )?),
+        None => None,
+    };
+    Ok(json!({"assignment": {
+        "label": editions.label(&binding.edition).unwrap_or(&binding.edition),
+        "unattended": plan.is_some_and(|plan| plan.unattended.is_some()),
+        "playbook": plan.and_then(|plan| plan.provisioning.as_ref()).map(|provisioning| provisioning.role.clone()),
+        "served": binding.served,
+        "applied": plan.is_some_and(|plan| plan.applied),
+        "first_boot": plan.is_some_and(|plan| plan.first_boot),
+        "expires_at": expires_at,
+    }}))
 }
 
 pub(in crate::web) fn binding(db: &Connection) -> rusqlite::Result<String> {

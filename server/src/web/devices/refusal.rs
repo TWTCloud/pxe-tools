@@ -4,10 +4,14 @@ use super::escape;
 use hyper::StatusCode;
 use std::{borrow::Cow, collections::HashMap};
 
+pub(in crate::web) const DISK_CHANGED: &str = "disk_changed";
+
 // Why a form was refused, and the field to correct when there is a single one.
 #[derive(Debug)]
 pub(in crate::web) struct Refusal {
     pub(in crate::web) status: StatusCode,
+    // Ce que lit la nouvelle console ; les pages ne montrent que la phrase.
+    pub(in crate::web) code: &'static str,
     pub(in crate::web) field: &'static str,
     pub(in crate::web) message: Cow<'static, str>,
 }
@@ -16,6 +20,7 @@ impl Refusal {
     pub(in crate::web) fn invalid(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "invalid_request",
             field,
             message: message.into(),
         }
@@ -24,7 +29,30 @@ impl Refusal {
     pub(in crate::web) fn conflict(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             status: StatusCode::CONFLICT,
+            code: "refused",
             ..Self::invalid(field, message)
+        }
+    }
+
+    pub(in crate::web) fn unconfirmed(message: &'static str) -> Self {
+        Self {
+            code: "confirmation_required",
+            ..Self::invalid("confirm", message)
+        }
+    }
+
+    pub(in crate::web) fn disk_changed(message: &'static str) -> Self {
+        Self {
+            code: DISK_CHANGED,
+            ..Self::conflict("", message)
+        }
+    }
+
+    pub(in crate::web) fn missing() -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            ..Self::invalid("", "Appareil introuvable.")
         }
     }
 }
@@ -46,6 +74,23 @@ impl Draft {
 
     pub(in crate::web) fn value<'a>(&'a self, field: &str, default: &'a str) -> &'a str {
         self.values.get(field).map_or(default, String::as_str)
+    }
+
+    // Une première ouverture dont certains champs partent d’une valeur déjà connue.
+    pub(in crate::web) fn prefill<K: Into<String>>(values: impl IntoIterator<Item = (K, String)>) -> Self {
+        Self {
+            values: values.into_iter().map(|(field, value)| (field.into(), value)).collect(),
+            refusal: None,
+        }
+    }
+
+    pub(in crate::web) fn first_opening(&self) -> bool {
+        self.refusal.is_none() && self.values.is_empty()
+    }
+
+    // An unchecked box posts nothing: only the first opening of a form takes the default.
+    pub(in crate::web) fn keeps_checked(&self, field: &str) -> bool {
+        self.refusal.is_none() || self.values.contains_key(field)
     }
 
     // Selects the submitted choice again in options that are already rendered.
