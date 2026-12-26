@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Ce qui entoure tous les écrans : menu latéral, barre du haut, aide, recherche, thème. */
-import { COMPTE, expect, test } from "./outils/essai.ts";
+import { COMPTE, INDICATEUR_REFUSE, expect, test } from "./outils/essai.ts";
 import { ouvreEtFermeAuClavier, ouvrir, parcourirAuClavier, sansDebordement, verifierOuverture } from "./outils/controles.ts";
 
 const TELEPHONE = { width: 390, height: 844 };
@@ -103,4 +103,17 @@ test("une adresse inconnue le dit et ramène à l’accueil", async ({ page }) =
 test("un écran pas encore porté renvoie à l’ancienne console", async ({ page }) => {
   await verifierOuverture(page, "/reglages", "Réglages");
   await expect(page.getByRole("link", { name: "Ouvrir l’ancienne console" })).toHaveAttribute("href", "/admin/");
+});
+
+test("l’indicateur de chargement respecte la politique de sécurité", async ({ page, browserName }) => {
+  test.fail(browserName === "firefox", "Défaut de main : Firefox refuse l’animation du trait de l’indicateur de Kumo (style-src).");
+  const refus: string[] = [];
+  page.on("console", (m) => {
+    if (INDICATEUR_REFUSE.test(m.text())) refus.push(m.text());
+  });
+  await ouvrir(page, "/appareils/5/suivi", /^Installation/);
+  await expect(page.locator("animate").first()).toBeAttached();
+  // Deux images rendues suffisent à lancer l’animation.
+  await page.evaluate(() => new Promise((rendre) => requestAnimationFrame(() => requestAnimationFrame(rendre))));
+  expect(refus).toEqual([]);
 });

@@ -61,6 +61,8 @@ test("supprimer demande de saisir le mot exact", async ({ page, serveur, surveil
   const { id, nom } = await declarer(serveur);
   await ouvrir(page, "/appareils", "Appareils");
   await page.getByPlaceholder("Nom, adresse IP ou MAC").fill(nom);
+  // La recherche part après un court délai : cliquer avant viserait une ligne qui bouge.
+  await expect(page.getByText("1 appareil affiché")).toBeVisible();
   await page.getByRole("checkbox", { name: `Sélectionner ${nom}` }).click();
   await page.getByRole("button", { name: "Supprimer…" }).click();
   const fenetre = page.getByRole("alertdialog", { name: `Supprimer ${nom} ?` });

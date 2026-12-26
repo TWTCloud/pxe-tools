@@ -35,7 +35,9 @@ async function copier(page: Page, geste: "clic" | "clavier") {
 }
 
 for (const geste of ["clic", "clavier"] as const)
-  test(`en HTTPS, une adresse se copie au ${geste}`, async ({ page }) => {
+  test(`en HTTPS, une adresse se copie au ${geste}`, async ({ page, browserName }) => {
+    // Chrome accorde l’écriture à l’onglet actif ; le Chromium sans fenêtre de la CI la refuse si on ne la lui donne pas.
+    if (browserName === "chromium") await page.context().grantPermissions(["clipboard-write"]);
     await copier(page, geste);
     expect(await page.evaluate(() => window.isSecureContext)).toBe(true);
   });
@@ -49,9 +51,11 @@ test.describe("en HTTP, sous un nom non local", () => {
       const page = await contexte.newPage();
       const erreurs = surveiller(page, origine);
       await use(page);
+      // Relevées avant la fermeture : la capture que Playwright prend alors ajoute sa propre erreur sous WebKit.
+      const relevees = erreurs();
       await contexte.close();
       relais.fermer();
-      expect(erreurs(), "erreurs relevées dans le navigateur").toEqual([]);
+      expect(relevees, "erreurs relevées dans le navigateur").toEqual([]);
     },
   });
 
