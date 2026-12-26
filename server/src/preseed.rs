@@ -207,7 +207,7 @@ impl Profile {
                 "distribution non prise en charge par le preseed Rust.",
             ));
         }
-        let net = network::Network::new(config)
+        let net = network::Network::new(config, Some(&machine.mac))
             .ok_or_else(|| invalid("plan réseau non pris en charge par le preseed Rust."))?;
         if let Some((link, dhcp)) = crate::dhcp_server::configured(db)? {
             for address in crate::dhcp_server::static_addresses(config) {
@@ -412,9 +412,9 @@ impl Profile {
                 STANDARD.encode(format!("{script}\n"))
             ));
         }
-        if !self.network.secondary.is_empty() {
+        if !self.network.target.is_empty() {
             late.push("in-target /bin/mkdir -p /etc/network/interfaces.d".into());
-            late.extend(self.network.secondary.iter().cloned());
+            late.extend(self.network.target.iter().cloned());
         }
         late.push(phase("late-command", "success"));
         late.push(phase("finished", "success"));
@@ -627,7 +627,7 @@ impl Profile {
         include.extend(self.network.packages.iter().copied().map(String::from));
         if tracked {
             include.extend(["curl", "iproute2"].map(String::from));
-        } else if !self.network.secondary.is_empty() {
+        } else if !self.network.target.is_empty() {
             include.push("iproute2".into());
         }
         if self.ansible.is_some() {
