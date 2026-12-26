@@ -19,12 +19,14 @@ RAID 1 et RAID 1 + LVM en UEFI, Secure Boot compris : une partition EFI sur chaq
 ## Choix
 
 1. **Recette.** En grappe, chaque disque commence par son amorçage : BIOS (`biosgrub`) comme aujourd’hui, ou EFI (`efi`, `/boot/efi`, taille fixe). Jamais les deux. Puis les membres RAID. Disques identiques.
-2. **Réponse d’installation.** Aucun `mountpoint{}` sur les partitions EFI d’une grappe. `grub-installer/bootdev` reste `default` : en UEFI, le disque passé à `grub-install` est ignoré.
+2. **Réponse d’installation.** Aucun `mountpoint{}` sur les partitions EFI d’une grappe. `grub-installer/bootdev` vaut `default` dans la réponse ; `disk-guard.sh` le remplace par le premier disque de la grappe. En UEFI, `grub-install` ignore ce disque, mais `grub-installer` en lit ensuite la table de partitions (`ensure-active`) et échoue si elle manque : `default` désigne le premier disque de la machine, même étranger à la grappe.
 3. **Entretien** (`pxe-tools-esp-sync`, posé sur la machine installée) : pour chaque disque de la grappe qui porte `/boot`, `grub-install --force-extra-removable --no-nvram` sur sa partition EFI. La source est toujours les paquets installés, jamais une autre partition : un disque revenu en retard ne peut pas écraser une version récente. Un témoin par partition évite de réécrire sans changement de paquet.
 4. **Déclencheurs** : `DPkg::Post-Invoke` (après toute opération APT) et un service au démarrage.
 5. **Disque absent** : `/boot/efi` passe en `nofail` ; le script monte à sa place la première partition EFI présente, pour que les mises à jour suivantes fonctionnent.
 6. **Secure Boot** : rien de propre à PXE Tools, `grub-install` pose la chaîne signée de Debian (`shim`, GRUB).
 7. **Sans entrées NVRAM en plus** : le chargeur de repli `EFI/BOOT/BOOTX64.EFI` de chaque disque suffit par la norme UEFI.
+
+8. **Disques renommés entre l’inventaire et l’installateur** : `disk-guard.sh` retrouve chaque membre par son identifiant unique (WWID, sinon numéro de série) et réécrit `partman-auto/disk`, `partman-auto-raid/recipe` et `grub-installer/bootdev`, ou refuse tout. Après un refus, `partman-auto/disk` nomme un disque inexistant et la recette de la grappe est vide : l’installateur continue une fois l’erreur validée. `auto-raidcfg` relit la recette dans debconf après `partman/early_command` : la réécriture est prise en compte.
 
 ## Fichiers
 
@@ -62,3 +64,5 @@ L’essai installe Debian avec une réponse reprenant les directives du généra
 - [x] Code et tests.
 - [x] Essais sur machine (Hyper-V).
 - [ ] Parcours complet depuis un serveur PXE Tools.
+- [ ] Trois disques dont un témoin, renommés par le noyau, en UEFI et en BIOS (Hyper-V, par WWID).
+- [ ] Même essai par numéro de série : essai réel à faire sur machine physique.

@@ -144,3 +144,18 @@ jobs:
       # Keycloak listens on 127.0.0.1 only; the test generates every secret for the run.
       - name: Sign in through a disposable Keycloak
         run: python3 tests/integration/test_oidc_keycloak.py --binary server/target/debug/pxe-tools-server
+      - name: Build the test environment
+        run: docker build --tag pxe-tools-application-test:local tests/ci
+      # Same binary, run in Debian 13 without any route out and without privileges.
+      - name: Exercise first-run setup, private ACME and image reservation
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --user www-data --env HOME=/tmp --env PYTHONDONTWRITEBYTECODE=1 \
+            --tmpfs /tmp:rw,nosuid,nodev,exec,size=512m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/source,readonly" \
+            --workdir /source pxe-tools-application-test:local bash -ec '
+              binary=/source/server/target/debug/pxe-tools-server
+              python3 tests/integration/test_server_image_reservation.py "$binary"
+              python3 tests/integration/test_server_acme_pebble.py --binary "$binary"
+              python3 tests/integration/test_server_initial_setup.py --binary "$binary"
+            '

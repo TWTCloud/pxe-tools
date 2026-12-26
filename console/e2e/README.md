@@ -69,9 +69,6 @@ ligne. Aujourd’hui :
 | --- | --- | --- |
 | `copie` : au clic et au clavier, en HTTP | Pas de repli quand le navigateur retire `navigator.clipboard` | PR 449 |
 | `coquille` : « Mon compte » se ferme quand on choisit une entrée | Le menu reste ouvert et masque la page | PR 417 |
-| `fiche` : détail technique de chaque disque à 320 px | Le CID et le CSD d’une mémoire eMMC sont coupés | à faire |
-| `coquille` : indicateur de chargement, sous Firefox seulement | La politique de sécurité (`style-src`) refuse l’animation SVG du trait, à chaque image | à faire |
-| `installer` : long nom de modèle à 320 px | La liste « Modèle d’installation » sort de la carte | à faire |
 
 ## Copier en HTTP
 
@@ -79,6 +76,12 @@ ligne. Aujourd’hui :
 ouvre donc la console à `http://console-pxe.test`, un nom réservé aux essais, à travers le relais de `outils/relais.ts`,
 et vérifie d’abord que `window.isSecureContext` vaut `false`. Le relais est nécessaire parce que le serveur renvoie
 toujours HTTP vers HTTPS. La copie est jugée en collant dans un champ, comme le ferait une personne.
+
+## Avant la première session
+
+`testNeuf` (`outils/essai.ts`) donne à chaque essai son propre serveur, jamais configuré, sans session : les écrans du
+premier démarrage changent l’état du serveur et ne peuvent pas se le partager. `ouvrirEntree` ouvre leur adresse, qui est
+celle du serveur et non une ancre de `/app/`.
 
 ## Ce que cette suite ne couvre pas
 

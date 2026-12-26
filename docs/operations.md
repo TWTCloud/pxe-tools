@@ -138,6 +138,25 @@ Après une mise à jour qui change la version d’Alpine, l’ancienne reste en 
 jusqu’à ce que la nouvelle soit vérifiée. Elle est ensuite conservée : aucune
 version n’est effacée automatiquement, seul le retrait le fait.
 
+## Grappe RAID : disques renommés au démarrage de l’installateur
+
+Le noyau peut nommer les disques autrement que pendant l’inventaire. Avant tout
+partitionnement, l’installateur Debian retrouve chaque membre de la grappe par
+l’identifiant relevé à l’inventaire (numéro de série, ou WWID pour un disque virtuel
+Hyper-V sans numéro), puis remplace les anciens noms dans la liste des disques, la
+recette RAID et la liste des disques qui reçoivent GRUB. Le journal de l’installateur
+garde la correspondance (`pxe-disk-guard`, « remappes: /dev/sda=/dev/sdc »).
+
+L’installation s’arrête sans rien écrire sur les disques si un seul membre :
+
+- est introuvable (`wwid-absent`, `numero-absent-illisible-ou-different`) ;
+- correspond à deux disques (`wwid-en-double`, `numero-serie-ambigu`) ;
+- n’a aucun identifiant (`identite-absente-de-l-inventaire`) ;
+- a changé de nom et montre un WWID que l’inventaire n’avait pas relevé
+  (`wwid-non-releve-a-l-inventaire`) : le WWID fait foi, relancez l’inventaire.
+
+Plusieurs disques en LVM sans grappe sont aussi refusés s’ils changent de nom.
+
 ## Grappe RAID en UEFI : remplacer un disque
 
 Une grappe RAID 1 installée en UEFI porte une partition EFI sur chaque disque, hors
