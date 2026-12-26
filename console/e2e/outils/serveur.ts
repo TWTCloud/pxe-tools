@@ -7,7 +7,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,10 +30,15 @@ export interface Serveur {
   fermer: () => Promise<void>;
 }
 
+// Sous les ports que le système donne aux connexions sortantes, et une plage par worker : un port trouvé libre le reste
+// jusqu’au démarrage du serveur.
+let prochainPort = 20_000 + Number(process.env.TEST_PARALLEL_INDEX ?? 0) * 200;
+
 async function portLibre(): Promise<number> {
+  const port = prochainPort++;
   const ecoute = createServer();
-  await new Promise<void>((pret) => ecoute.listen(0, "127.0.0.1", pret));
-  const { port } = ecoute.address() as AddressInfo;
+  const libre = await new Promise<boolean>((rendre) => ecoute.once("error", () => rendre(false)).listen(port, "127.0.0.1", () => rendre(true)));
+  if (!libre) return portLibre();
   await new Promise((fini) => ecoute.close(fini));
   return port;
 }
