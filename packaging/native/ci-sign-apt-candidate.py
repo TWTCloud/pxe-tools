@@ -9,6 +9,7 @@ key must not be present in the supplied key material.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import os
 from pathlib import Path
@@ -74,6 +75,63 @@ def sign_stable(args, home: Path, signing: str, password_file: Path) -> Path:
     return args.destination / 'dists/stable/InRelease'
 
 
+def gpg_command(home: Path) -> list[str]:
+    return ['gpg', '--homedir', str(home), '--batch', '--no-tty']
+
+
+@contextmanager
+def signing_home(primary: str, signing: str):
+    """Yield a temporary keyring holding only the protected subkey, and its passphrase file."""
+    if not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', x) for x in (primary, signing)):
+        raise ValueError('complete primary and subkey fingerprints are required')
+    if primary == signing:
+        raise ValueError('the signing subkey must differ from the primary')
+    armored = os.environ.pop('APT_SIGNING_KEY', None)
+    passphrase = os.environ.pop('APT_SIGNING_PASSPHRASE', None)
+    if not armored or not passphrase or '\n' in passphrase or '\r' in passphrase or '\0' in passphrase:
+        raise ValueError('protected signing subkey and single-line passphrase are required')
+    if len(armored) > 131072 or not armored.startswith('-----BEGIN PGP PRIVATE KEY BLOCK-----'):
+        raise ValueError('an ASCII-armored secret subkey is required')
+    with tempfile.TemporaryDirectory(prefix='pxe-ci-sign-') as temp:
+        root = Path(temp)
+        home = root / 'gnupg'
+        home.mkdir(mode=0o700)
+        password_file = root / 'passphrase'
+        fd = os.open(password_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(passphrase + '\n')
+        del passphrase
+        common = gpg_command(home)
+        try:
+            run(common + ['--pinentry-mode', 'loopback', '--passphrase-file', str(password_file), '--import'],
+                data=armored.encode('ascii'))
+            del armored
+            def records(*options: str) -> list[list[str]]:
+                output = run(common + ['--with-colons', '--with-fingerprint', '--with-subkey-fingerprint', *options])
+                return [line.split(':') for line in output.decode('utf-8').splitlines()]
+
+            secret_rows = records('--list-secret-keys', primary)
+            main = [x for x in secret_rows if x[0] == 'sec']
+            subs = [x for x in secret_rows if x[0] == 'ssb']
+            secret_fprs = [x[9].upper() for x in secret_rows if x[0] == 'fpr']
+            if (len(main) != 1 or len(main[0]) <= 14 or main[0][14] != '#'
+                    or len(subs) != 1 or secret_fprs != [primary, signing]
+                    or 's' not in subs[0][11].lower()):
+                raise ValueError('CI keyring must contain only the selected signing subkey, without the primary secret')
+            public_rows = records('--list-keys', primary)
+            if [x[9].upper() for x in public_rows if x[0] == 'fpr'] != [primary, signing]:
+                raise ValueError('CI keyring contains an unexpected public key or subkey')
+            # Only one primary key may be present; do not accept an unrelated
+            # key hidden in the imported secret bundle.
+            all_public = records('--list-keys')
+            if len([x for x in all_public if x[0] == 'pub']) != 1:
+                raise ValueError('CI keyring must contain exactly one primary key')
+            yield home, password_file
+        finally:
+            subprocess.run(['gpgconf', '--homedir', str(home), '--kill', 'gpg-agent'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('package', type=Path, nargs='?')
@@ -109,71 +167,25 @@ def main() -> None:
         parser.error('Test signing takes an unsigned Test snapshot instead of Stable arguments')
     primary = args.primary_fingerprint.upper()
     signing = args.signing_fingerprint.upper()
-    if not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', x) for x in (primary, signing)):
-        raise ValueError('complete primary and subkey fingerprints are required')
-    if primary == signing:
-        raise ValueError('the signing subkey must differ from the primary')
-    armored = os.environ.pop('APT_SIGNING_KEY', None)
-    passphrase = os.environ.pop('APT_SIGNING_PASSPHRASE', None)
-    if not armored or not passphrase or '\n' in passphrase or '\r' in passphrase or '\0' in passphrase:
-        raise ValueError('protected signing subkey and single-line passphrase are required')
-    if len(armored) > 131072 or not armored.startswith('-----BEGIN PGP PRIVATE KEY BLOCK-----'):
-        raise ValueError('an ASCII-armored secret subkey is required')
-    with tempfile.TemporaryDirectory(prefix='pxe-ci-sign-') as temp:
-        root = Path(temp)
-        home = root / 'gnupg'
-        home.mkdir(mode=0o700)
-        password_file = root / 'passphrase'
-        fd = os.open(password_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            f.write(passphrase + '\n')
-        del passphrase
-        common = ['gpg', '--homedir', str(home), '--batch', '--no-tty']
-        try:
-            run(common + ['--pinentry-mode', 'loopback', '--passphrase-file', str(password_file), '--import'],
-                data=armored.encode('ascii'))
-            del armored
-            def records(*options: str) -> list[list[str]]:
-                output = run(common + ['--with-colons', '--with-fingerprint', '--with-subkey-fingerprint', *options])
-                return [line.split(':') for line in output.decode('utf-8').splitlines()]
-
-            secret_rows = records('--list-secret-keys', primary)
-            main = [x for x in secret_rows if x[0] == 'sec']
-            subs = [x for x in secret_rows if x[0] == 'ssb']
-            secret_fprs = [x[9].upper() for x in secret_rows if x[0] == 'fpr']
-            if (len(main) != 1 or len(main[0]) <= 14 or main[0][14] != '#'
-                    or len(subs) != 1 or secret_fprs != [primary, signing]
-                    or 's' not in subs[0][11].lower()):
-                raise ValueError('CI keyring must contain only the selected signing subkey, without the primary secret')
-            public_rows = records('--list-keys', primary)
-            if [x[9].upper() for x in public_rows if x[0] == 'fpr'] != [primary, signing]:
-                raise ValueError('CI keyring contains an unexpected public key or subkey')
-            # Only one primary key may be present; do not accept an unrelated
-            # key hidden in the imported secret bundle.
-            all_public = records('--list-keys')
-            if len([x for x in all_public if x[0] == 'pub']) != 1:
-                raise ValueError('CI keyring must contain exactly one primary key')
-            if args.test_snapshot is None:
-                release = sign_stable(args, home, signing, password_file)
-            else:
-                release = sign_test(args.test_snapshot, home, signing, password_file)
-            status = run(common + ['--status-fd', '1', '--verify', str(release)]).decode('utf-8')
-            signatures = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] VALIDSIG ')]
-            if len(signatures) != 1 or signatures[0][2] != signing or signatures[0][-1] != primary:
-                raise RuntimeError('signed metadata does not match the expected primary and subkey')
-            if args.public_key_output is not None:
-                output = args.public_key_output
-                if not output.is_absolute() or not output.parent.is_dir() or output.parent.is_symlink():
-                    raise ValueError('public key output must be an absolute path in an existing directory')
-                public = run(common + ['--export', primary])
-                if not public:
-                    raise ValueError('public key export is empty')
-                descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-                with os.fdopen(descriptor, 'wb') as key_file:
-                    key_file.write(public)
-        finally:
-            subprocess.run(['gpgconf', '--homedir', str(home), '--kill', 'gpg-agent'],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    with signing_home(primary, signing) as (home, password_file):
+        if args.test_snapshot is None:
+            release = sign_stable(args, home, signing, password_file)
+        else:
+            release = sign_test(args.test_snapshot, home, signing, password_file)
+        status = run([*gpg_command(home), '--status-fd', '1', '--verify', str(release)]).decode('utf-8')
+        signatures = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] VALIDSIG ')]
+        if len(signatures) != 1 or signatures[0][2] != signing or signatures[0][-1] != primary:
+            raise RuntimeError('signed metadata does not match the expected primary and subkey')
+        if args.public_key_output is not None:
+            output = args.public_key_output
+            if not output.is_absolute() or not output.parent.is_dir() or output.parent.is_symlink():
+                raise ValueError('public key output must be an absolute path in an existing directory')
+            public = run([*gpg_command(home), '--export', primary])
+            if not public:
+                raise ValueError('public key export is empty')
+            descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(descriptor, 'wb') as key_file:
+                key_file.write(public)
     print('Signed APT candidate verified locally with the selected CI subkey; no publication performed.')
 
 

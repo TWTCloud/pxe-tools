@@ -22,7 +22,9 @@ CORE = 'pxe-tools'
 MODULE = 'pxe-tools-ansible'
 SOURCE = Path('/etc/apt/sources.list.d/pxe-tools.sources')
 KEYRING = Path('/etc/apt/keyrings/pxe-tools-archive-keyring.gpg')
-LEGACY_SOURCE = Path('/etc/apt/sources.list.d/pxe-tools.list')
+# The installer's one-line source and the older private layout share this path;
+# their keyrings tell them apart.
+LIST_SOURCE = Path('/etc/apt/sources.list.d/pxe-tools.list')
 LEGACY_KEYRING = Path('/usr/share/keyrings/pxe-tools-archive-keyring.gpg')
 RUNTIME = Path('/run/pxe-tools-apt-update')
 REBOOT_REQUIRED = Path('/run/reboot-required')
@@ -76,11 +78,23 @@ def official_architectures():
     return None
 
 
+def one_line_architectures():
+    try:
+        if not (trusted_file(LIST_SOURCE) and trusted_file(KEYRING)):
+            return None
+        text = LIST_SOURCE.read_text()
+    except FileNotFoundError:
+        return None
+    line = (rf'deb \[arch=amd64 signed-by={re.escape(str(KEYRING))}\] '
+            rf'{re.escape(REPOSITORY)}/? (?:{"|".join(CHANNELS)}) main\n')
+    return ('amd64',) if re.fullmatch(line, text) else None
+
+
 def legacy_source():
     try:
-        if not (trusted_file(LEGACY_SOURCE) and trusted_file(LEGACY_KEYRING)):
+        if not (trusted_file(LIST_SOURCE) and trusted_file(LEGACY_KEYRING)):
             return False
-        lines = [line.strip() for line in LEGACY_SOURCE.read_text().splitlines()]
+        lines = [line.strip() for line in LIST_SOURCE.read_text().splitlines()]
     except FileNotFoundError:
         return False
     entries = [line for line in lines if line and not line.startswith('#')]
@@ -92,6 +106,8 @@ def configured_apt(channel, work, *, standalone=False):
     if channel not in CHANNELS:
         raise ValueError('Unknown PXE Tools APT channel')
     architectures = official_architectures()
+    if architectures is None:
+        architectures = one_line_architectures()
     if architectures is not None:
         keyring = KEYRING
     elif legacy_source():

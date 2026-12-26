@@ -138,8 +138,12 @@ window.addEventListener('load', () => {
   const stages = [...list.children];
   const labels = stages.map(step => step.firstElementChild.textContent);
   const selected = stages.indexOf(list.querySelector('[aria-current="step"]')) + 1;
+  const states = stages.map(step => step.lastElementChild.textContent);
+  const expectedStates = stages.map((_, index) =>
+    index + 1 < EXPECTED_STEP ? 'Terminée' : index + 1 === EXPECTED_STEP ? 'En cours' : 'À venir');
   const root = document.documentElement;
   if (labels.join('|') !== 'Code|Compte|Réseau PXE|Options|Vérification'
+      || states.join('|') !== expectedStates.join('|')
       || selected !== EXPECTED_STEP || !list.getAttribute('aria-label').endsWith(`Étape ${selected} sur 5`)
       || root.scrollWidth > root.clientWidth + 1
       || stages.some(item => item.clientWidth && item.scrollWidth > item.clientWidth + 1)) return;

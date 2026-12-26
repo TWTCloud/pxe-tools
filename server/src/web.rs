@@ -52,7 +52,7 @@ pub(crate) use console_port::{
 };
 pub(crate) use onboarding::{
     activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
-    refresh_pxe_address, ACTIVATE_PXE,
+    refresh_pxe_address, ACTIVATE_PXE, DEFERRED_NETWORK,
 };
 pub(crate) use setup::adopt_existing_database;
 pub(crate) use updates::schedule_automatic_check;
@@ -284,7 +284,7 @@ pub(crate) fn admin_addresses() -> Result<Vec<Ipv4Addr>, ErrorBox> {
     }
     #[cfg(target_os = "linux")]
     {
-        let output = std::process::Command::new("/usr/bin/ip")
+        let output = std::process::Command::new(crate::boot_networks::ip_command())
             .args(["-j", "-4", "address", "show", "up", "scope", "global"])
             .output()
             .map_err(|error| format!("LAN address inspection: {error}"))?;
@@ -371,7 +371,7 @@ fn validate_interface(ip: Ipv4Addr, interface: &str) -> Result<(), ErrorBox> {
     {
         return Err("Invalid PXE interface or address".into());
     }
-    let output = Command::new("/usr/bin/ip")
+    let output = Command::new(crate::boot_networks::ip_command())
         .args(["-j", "-4", "addr", "show", "up", "dev", interface])
         .output()
         .map_err(|error| format!("PXE interface inspection: {error}"))?;
@@ -745,6 +745,14 @@ async fn dispatch(
     }
     if path == "/healthz" && readable {
         return plain(StatusCode::OK, "ok\n");
+    }
+    // Même contrat que la console PHP, pour les sondes déjà réglées sur cette adresse.
+    if path == "/api/health" && readable {
+        return Response::builder()
+            .header("Content-Type", "application/json")
+            .header("Cache-Control", "no-store")
+            .body(bytes(r#"{"status":"ok"}"#))
+            .expect("valid health response");
     }
     if path.starts_with(api::PREFIX) {
         if !secure {

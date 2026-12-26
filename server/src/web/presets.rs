@@ -4,6 +4,11 @@ mod debian_fields;
 mod native;
 mod options;
 
+pub(super) use debian_fields::accepted as valid_model_field;
+pub(super) use options::{
+    config_key, option as select_option, parsed_setting, within_limits, Control, GROUPS,
+};
+
 use super::{
     access::{Account, Permission},
     admin::escape,
@@ -57,8 +62,7 @@ pub(super) const GUIDED: &str = "distro='debian' AND variant='debian' AND networ
                  )
                )
            )
-         ELSE 0 END
-     AND (COALESCE(admin_user_pwhash,'')<>'' OR COALESCE(admin_user_pubkeys,'')<>'')";
+         ELSE 0 END";
 
 #[derive(Clone, Copy)]
 pub(super) enum Route {
@@ -887,7 +891,7 @@ pub(super) fn git_conflict(db: &Connection, id: i64) -> rusqlite::Result<Option<
     ).optional()
 }
 
-fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {
+pub(super) fn enqueue(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i64> {
     if let Some(existing) = db
         .query_row(
             "SELECT id FROM init_jobs WHERE job_type=?1 AND status='pending' ORDER BY id LIMIT 1",
@@ -1267,5 +1271,14 @@ mod tests {
         let body = form(&[("preset_json_raw", &payload.to_string())]);
         let page = html(import(&file.0, body.as_bytes(), true).unwrap());
         assert!(page.contains("Configuration du modèle d’installation réseau invalide"));
+
+        payload["name"] = json!("Reserve");
+        payload["distro"] = json!("windows");
+        payload["version_full"] = json!(format!("iso:{}:1", "6".repeat(64)));
+        payload["admin_user_login"] = json!("");
+        payload["hostname_pattern"] = json!("All");
+        let body = form(&[("preset_json_raw", &payload.to_string())]);
+        let page = html(import(&file.0, body.as_bytes(), true).unwrap());
+        assert!(page.contains(crate::ansible_hosts::RULE), "{page}");
     }
 }

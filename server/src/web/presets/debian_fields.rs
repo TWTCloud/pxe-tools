@@ -32,6 +32,13 @@ pub(super) fn accepts(name: &str) -> bool {
     FIELDS.iter().any(|&(key, _, _)| name == key)
 }
 
+// The rule of a model field, for the value an installation gives in its place.
+pub(in crate::web) fn accepted(name: &str, value: &str) -> bool {
+    FIELDS
+        .iter()
+        .any(|&(key, _, limit)| name == key && value.len() <= limit && valid(key, value))
+}
+
 fn current(db: &Connection, id: i64) -> rusqlite::Result<HashMap<&'static str, String>> {
     let columns = FIELDS
         .iter()
@@ -152,6 +159,9 @@ pub(super) fn save(
         }
         if value.len() > limit || !valid(key, value) {
             return Err(format!("Vérifiez le champ « {label} ».").into());
+        }
+        if key == "hostname_pattern" && crate::ansible_hosts::taken(db, value)? {
+            return Err(crate::ansible_hosts::RULE.into());
         }
         updates.insert(key, value);
     }
