@@ -62,6 +62,8 @@ test("le secret du webhook s’affiche une fois, se copie, et ne revient pas apr
   const partie = ansible.getByRole("button", { name: "Redéploiement automatique (facultatif)" });
   if ((await partie.getAttribute("aria-expanded")) !== "true") await partie.click();
   await ansible.getByRole("button", { name: "Générer un secret" }).click();
+  // Le formulaire se redessine une fois le secret enregistré.
+  await expect(ansible.getByText("Un secret est enregistré. Laissez vide pour le garder.")).toBeVisible();
   const annonce = ansible.getByRole("status").filter({ hasText: "Nouveau secret, affiché cette seule fois" });
   const copier = annonce.getByRole("button", { name: /^Copier/ });
   const secret = (await copier.textContent())?.trim() ?? "";

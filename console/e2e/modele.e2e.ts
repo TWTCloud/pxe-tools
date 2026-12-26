@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Serveur } from "./outils/essai.ts";
-import { champSecret, ouvreEtFermeAuClavier, ouvrir, sansDebordement, verifierOuverture } from "./outils/controles.ts";
+import { champSecret, ouvreEtFermeAuClavier, ouvrir, saisirSecret, sansDebordement, verifierOuverture } from "./outils/controles.ts";
 import { dupliquerModele, nomDEssai, trouverModele } from "./outils/modeles.ts";
 
 const LISTE = "Modèles d’installation";
@@ -114,12 +114,12 @@ test("un modèle se crée depuis la liste", async ({ page, serveur }) => {
   await fenetre.getByLabel("Nom du modèle").fill(nom);
   await fenetre.getByLabel("Compte à créer").fill("atelier");
   const secret = motDePasse();
-  await champSecret(fenetre, "Mot de passe").fill(secret);
-  await champSecret(fenetre, "Le même mot de passe").fill(`${secret}x`);
+  await saisirSecret(fenetre, "Mot de passe", secret);
+  await saisirSecret(fenetre, "Le même mot de passe", `${secret}x`);
   await sansDebordement(page);
   await creer.click();
   await expect(champSecret(fenetre, "Le même mot de passe")).toHaveAttribute("aria-invalid", "true");
-  await champSecret(fenetre, "Le même mot de passe").fill(secret);
+  await saisirSecret(fenetre, "Le même mot de passe", secret);
   await creer.click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(nom);
   expect(trouverModele(serveur, nom)).toMatchObject({ distro: "debian" });
@@ -152,7 +152,7 @@ test("un modèle s’exporte sans secret, puis s’importe sous un autre nom", a
   await expect(importation.getByText("« Debian 13 · Standard » existe déjà : ses réglages seront remplacés.")).toBeVisible();
   await sansDebordement(page);
   await contenu.fill(JSON.stringify({ ...(JSON.parse(texte) as object), name: nom }));
-  await champSecret(importation, "Mot de passe du compte").fill(motDePasse());
+  await saisirSecret(importation, "Mot de passe du compte", motDePasse());
   await importation.getByRole("button", { name: "Importer", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(nom);
   expect(trouverModele(serveur, nom)).toBeDefined();

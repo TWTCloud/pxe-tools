@@ -2,7 +2,7 @@
 /** Les comptes et leurs droits, « Mon compte », et les jetons d’accès. */
 import { randomBytes } from "node:crypto";
 import { COMPTE, expect, surveiller, test, type Page, type Serveur } from "./outils/essai.ts";
-import { champSecret, ouvreEtFermeAuClavier, ouvrir, sansDebordement, verifierOuverture } from "./outils/controles.ts";
+import { champSecret, ouvreEtFermeAuClavier, ouvrir, saisirSecret, sansDebordement, verifierOuverture } from "./outils/controles.ts";
 import { colle } from "./outils/presse-papiers.ts";
 import { LECTURE_TROP_TOT, ouvrirSection } from "./outils/reglages.ts";
 
@@ -70,10 +70,10 @@ test("un compte se crée, change de droits, se désactive, se réactive, et le j
   await expect(valider).toBeDisabled();
   await creation.getByLabel("Identifiant").fill(nom);
   const initial = champSecret(creation, "Mot de passe initial");
-  await initial.fill("court");
+  await saisirSecret(creation, "Mot de passe initial", "court");
   await valider.click();
   await expect(initial).toHaveAttribute("aria-invalid", "true");
-  await initial.fill(motDePasse());
+  await saisirSecret(creation, "Mot de passe initial", motDePasse());
   await creation.getByRole("checkbox").nth(1).click();
   await valider.click();
   await expect(creation).toBeHidden();
@@ -157,6 +157,7 @@ test("un jeton s’affiche une seule fois, se copie, se renouvelle et se révoqu
 });
 
 test("un compte limité ne voit que ses écrans, et change lui-même son mot de passe", async ({ browser, serveur, baseURL }) => {
+  test.slow();
   const { nom, secret } = await creerCompte(serveur, ["devices.read"]);
   const contexte = await browser.newContext({ storageState: { cookies: [], origins: [] } });
   const page = await contexte.newPage();
@@ -170,18 +171,19 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
 
   await ouvrir(page, "/compte", "Mon compte");
   await expect(page.getByText(`Compte « ${nom} », accès personnalisé.`)).toBeVisible();
-  const [actuel, nouveau, encore] = ["Mot de passe actuel", "Nouveau mot de passe", "Le même, encore une fois"].map((l) => champSecret(page, l));
+  const [actuel, nouveau, encore] = ["Mot de passe actuel", "Nouveau mot de passe", "Le même, encore une fois"] as const;
   const changer = page.getByRole("button", { name: "Changer le mot de passe" });
   const suivant = motDePasse();
-  await actuel!.fill("ce-n-est-pas-lui");
-  await nouveau!.fill(suivant);
-  await encore!.fill(suivant);
+  await saisirSecret(page, actuel, "ce-n-est-pas-lui");
+  await saisirSecret(page, nouveau, suivant);
+  await saisirSecret(page, encore, suivant);
   await changer.click();
-  await expect(actuel!).toHaveAttribute("aria-invalid", "true");
-  await actuel!.fill(secret);
+  await expect(champSecret(page, actuel)).toHaveAttribute("aria-invalid", "true");
+  await saisirSecret(page, actuel, secret);
   await changer.click();
-  await expect(page.getByText("Mot de passe changé")).toBeVisible();
-  await expect(nouveau!).toHaveValue("");
+  // Compilé sans optimisation, le serveur met plusieurs secondes à vérifier puis à protéger un mot de passe.
+  await expect(page.getByText("Mot de passe changé")).toBeVisible({ timeout: 30_000 });
+  await expect(champSecret(page, nouveau)).toHaveValue("");
   const relevees = erreurs().filter((e) => !/status of 4\d\d.*(\/me\/password|\/settings|\/accounts)/.test(e));
   await contexte.close();
   expect(relevees, "erreurs relevées dans le navigateur").toEqual([]);

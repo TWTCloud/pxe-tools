@@ -107,3 +107,10 @@ export async function ouvreEtFermeAuClavier(page: Page, declencheur: Locator, co
 
 /** Le vrai champ d’un secret : sans le focus, Kumo le recouvre d’un masque qui porte le même nom. */
 export const champSecret = (dans: Page | Locator, libelle: string) => dans.getByLabel(libelle, { exact: true }).and(dans.locator("input"));
+
+/** Saisit un secret. Déjà rempli, le champ est en lecture seule sous son masque : il faut d’abord l’ouvrir. */
+export async function saisirSecret(dans: Page | Locator, libelle: string, valeur: string) {
+  const champ = champSecret(dans, libelle);
+  if (!(await champ.isEditable())) await dans.getByRole("button", { name: new RegExp(`^${libelle}, `) }).click();
+  await champ.fill(valeur);
+}

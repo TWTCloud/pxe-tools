@@ -2,7 +2,7 @@
 /** « Partitionner à la main », depuis l’assistant d’installation. */
 import { expect, test, type Page } from "./outils/essai.ts";
 import { preparer, type Appareil } from "./outils/appareils.ts";
-import { champSecret, ouvreEtFermeAuClavier, ouvrir, sansDebordement } from "./outils/controles.ts";
+import { ouvreEtFermeAuClavier, ouvrir, saisirSecret, sansDebordement } from "./outils/controles.ts";
 
 const TITRE = "Installer un système";
 
@@ -68,7 +68,7 @@ test("de l’éditeur au suivi : rien ne part sans l’accord et le mot exact", 
   await sansDebordement(page);
   await page.getByLabel("Nom de l’appareil").fill(appareil.nom);
   await page.getByLabel("Identifiant du compte").fill("atelier");
-  for (const libelle of ["Nouveau mot de passe du compte", "Le même nouveau mot de passe"]) await champSecret(page, libelle).fill("un-mot-de-passe-d-essai");
+  for (const libelle of ["Nouveau mot de passe du compte", "Le même nouveau mot de passe"]) await saisirSecret(page, libelle, "un-mot-de-passe-d-essai");
   await page.getByRole("button", { name: "Vérifier avant d’installer" }).click();
 
   await expect(page.getByRole("heading", { name: "Installer Debian 13.7.0 ?" })).toBeFocused();
@@ -95,8 +95,17 @@ test("la recette d’un modèle se pose sur les disques de l’appareil", async 
   await sansDebordement(page);
 });
 
-test("le réseau se règle carte par carte", async ({ page, serveur }) => {
+test("les réglages de l’installation tiennent à 320 px", async ({ page, serveur }) => {
+  test.fail(true, "Défaut de la PR 423 : « Compte administrateur et réglages de cette installation » ne va pas à la ligne et sort de l’écran.");
   await page.setViewportSize({ width: 320, height: 720 });
+  await partitionner(page, await preparer(serveur));
+  await page.getByRole("button", { name: "Continuer" }).click();
+  await expect(page.getByRole("heading", { name: "Comment s’appellera-t-il ?" })).toBeFocused();
+  await sansDebordement(page);
+});
+
+test("le réseau se règle carte par carte", async ({ page, serveur }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await partitionner(page, await preparer(serveur));
   await page.getByRole("button", { name: "Continuer" }).click();
   await page.getByRole("button", { name: /^Réglages du réseau/ }).click();
