@@ -243,6 +243,16 @@ if [[ "$variant" == apt ]]; then
     source /usr/lib/pxe-tools/native/default.env
     source /var/lib/pxe-tools-native/runtime.env
     set +a
+    # Applying the network restarted the worker: let its queued network jobs finish,
+    # then stop it, so that only the service itself starts dnsmasq below.
+    for _ in {1..90}; do
+        jobs=$(sqlite3 -cmd '.timeout 5000' /var/lib/pxe-tools/pxe-tools.sqlite \
+            "SELECT count(*) FROM init_jobs WHERE job_type LIKE 'bootstrap:%' AND status IN ('pending','running')")
+        [[ "$jobs" == 0 ]] && break
+        sleep 1
+    done
+    test "$jobs" = 0
+    systemctl stop pxe-tools-worker.service
 fi
 waiting="$(dirname "${PXE_DNSMASQ_CONFIG:-/etc/dnsmasq.d/pxe.conf}")/.alpine-required"
 sockets() { ss -Hlun '( sport = :67 or sport = :69 or sport = :4011 )'; }
