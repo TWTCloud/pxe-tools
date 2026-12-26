@@ -11,6 +11,7 @@ import { ADRESSES } from "./reseau.ts";
 import { Git } from "./git.tsx";
 import { MiseAJour } from "./mise-a-jour.tsx";
 import { NouveauPort } from "./nouveau-port.tsx";
+import { Reinitialisation } from "./reinitialisation.tsx";
 import { Reseau } from "./reseau.tsx";
 import { lireConfiguration, lireSonde, quitterVers, type Configuration, type Sonde } from "./serveur.ts";
 import { Usage } from "./usage.tsx";
@@ -19,6 +20,8 @@ import { Verification } from "./verification.tsx";
 const ETAPES: Etape[] = [{ titre: "Accès au serveur", valeur: "Code accepté" }, { titre: "Votre compte" }, { titre: "Usage", adresse: "/init/usage" }, { titre: "Réseau", adresse: "/init/network?usage=reseau" }, { titre: "Vérification" }];
 
 export function Entree({ duLien }: { duLien: string | undefined }) {
+  // Le serveur n’ouvre `/init` que pour un premier démarrage ou une réinitialisation : son état les départage.
+  if (window.location.pathname === "/init" && !duLien) return <Cadrage titre="Réinitialisation" sousTitre={SERVEUR}><Reinitialisation /></Cadrage>;
   switch (window.location.pathname) {
     case "/login":
       return <Cadrage titre="Console d’administration" sousTitre={SERVEUR}><Connexion /></Cadrage>;
