@@ -5,11 +5,6 @@
 # SELinux exige le noyau d'un système installé, un conteneur ne peut pas le prouver.
 vm     tests/integration/test_el10_selinux.sh
 
-# En échec : se passe de VM, mais n'a pas suivi le produit depuis son retrait de la CI (18/12/2026).
-# Attend encore /settings/images après l'ajout d'une image, renvoyé vers ?view=transfers depuis le 16/12.
-# À réparer puis brancher à côté de test_server_acme_pebble.py.
-echec  tests/integration/test_server_initial_setup.py
-
 # Périmé : ancienne console PHP, absente des paquets et de l'image livrés.
 perime tests/unit/test_theme.cjs
 perime tests/integration/test_existing_worker_ansible_volume.py
