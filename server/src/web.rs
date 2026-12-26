@@ -27,6 +27,7 @@ mod hostnames;
 mod images;
 mod jobs;
 mod linux_boot;
+mod login;
 mod media_upload;
 mod notifications;
 mod oidc;
@@ -867,12 +868,24 @@ async fn dispatch(
         }
         return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
     }
+    if let Some(route) = path.strip_prefix(login::API) {
+        if !secure || site.console_app.is_none() {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        return login::serve(site, route, &parts, peer, body, setup_on_console).await;
+    }
     if matches!(path, "/login" | "/logout") {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if path == "/login" && readable {
-            return site.admin.login(&parts, peer, &site.database, None).await;
+            let page = site.admin.login(&parts, peer, &site.database, None).await;
+            return match site.console_app {
+                Some(app) if listener.port() == https_port && !page.status().is_redirection() => {
+                    app.entrance()
+                }
+                _ => page,
+            };
         }
         if parts.method != Method::POST {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
