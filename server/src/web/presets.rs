@@ -1002,7 +1002,7 @@ pub(super) fn resolve_conflict(
 
 pub(super) use options::option as playbook_option;
 
-pub(super) fn valid_playbook(role: &str) -> bool {
+pub(crate) fn valid_playbook(role: &str) -> bool {
     role.len() <= 128
         && role
             .as_bytes()
