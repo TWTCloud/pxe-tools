@@ -75,6 +75,7 @@ python3 tests/unit/test_windows_netboot.py
 python3 tests/unit/test_disk_guard.py
 python3 tests/unit/test_esp_sync.py
 python3 tests/unit/test_rpm_package.py
+python3 tests/unit/test_collect_rust_notices.py
 echo '::endgroup::'
 
 echo '::group::Signed Debian netboot freshness and integrity'
