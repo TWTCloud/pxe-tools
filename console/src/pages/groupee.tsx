@@ -1,13 +1,13 @@
 /** L’installation groupée : le serveur vérifie d’abord chaque appareil, puis programme ceux qu’il a acceptés. */
 import { source } from "@donnees";
-import { Banner, Checkbox, Input, LayerDialog, LinkButton, Loader, Select, Switch } from "@cloudflare/kumo";
+import { Banner, Checkbox, LayerDialog, LinkButton, Loader, Select, Switch } from "@cloudflare/kumo";
 import { CheckCircleIcon, ProhibitIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { SessionTerminee } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { AppareilResume, ResultatGroupe, SelectionGroupee, VerificationGroupee } from "../api/types.ts";
-import { nomAppareil } from "../composants.tsx";
+import { ChampConfirmation, nomAppareil } from "../composants.tsx";
 import { creerGarde, messageDEchec } from "../envoi.ts";
 import { lien } from "../route.ts";
 
@@ -129,7 +129,7 @@ export function InstallationGroupee({ appareils, fermer }: { appareils: Appareil
                 <>
                   <Checkbox checked={etat.accord} onCheckedChange={(v) => setEtat((e) => ({ ...e, accord: Boolean(v) }))}
                     label={prets.length > 1 ? `J’accepte que les disques de ces ${prets.length} appareils soient effacés` : "J’accepte que le disque de cet appareil soit effacé"} />
-                  {efface && <Input label="Saisissez EFFACER pour confirmer l’effacement préalable" value={etat.saisie} onChange={(e) => setEtat((avant) => ({ ...avant, saisie: e.target.value }))} autoComplete="off" spellCheck={false} />}
+                  {efface && <ChampConfirmation mot="EFFACER" suite="pour confirmer l’effacement préalable" valeur={etat.saisie} surSaisie={(saisie) => setEtat((avant) => ({ ...avant, saisie }))} />}
                 </>
               )}
               {verification && prets.length === 0 && <Banner size="sm" variant="alert" title="Aucun appareil ne peut être programmé avec ce modèle." />}
