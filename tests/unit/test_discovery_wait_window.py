@@ -1,5 +1,6 @@
 """Exercise the real polling loop at simulated deadline ticks with inert power commands."""
 from pathlib import Path
+import re
 import subprocess
 import unittest
 
@@ -48,6 +49,102 @@ sleep() {
                 self.assertNotIn('action_timeout_poweroff',output)
         for unsupported in ('99999999999999', '86401', '1.5', '1e2', '12x', '-1', '"1"', '01', ''):
             self.assertIn('action_timeout_poweroff 3600',self.run_loop(unsupported,3600,''))
+
+
+class DiscoveryIdentify(unittest.TestCase):
+    """The device number on screen, and the banner asked from the console."""
+
+    def test_poll_learns_number_and_banner(self):
+        source = TEMPLATE.read_text()
+        loop = source[source.index('FRESH_POLL=0\nACTION=""'):]
+        stubs = """
+discovery_uptime() { printf '%s' "$ATTEMPTS"; }
+ATTEMPTS=0; WAIT_STARTED=0; MAX_ATTEMPTS=3600; WINDOW_RECEIVED=0; TICKS_SINCE_POLL=5
+RENDERED_ONCE=0; VT_SWITCHED=1; DEVICE_ID=""; IDENTIFY=""
+media_timeout() { shift; "$@"; }
+render_status() {
+    if [ "$FRESH_POLL" = 1 ]; then
+        echo "$ATTEMPTS device=$DEVICE_ID identify=$IDENTIFY redraw=$((1 - RENDERED_ONCE)) switch=$((1 - VT_SWITCHED))"
+    fi
+    RENDERED_ONCE=1; VT_SWITCHED=1
+}
+ping_phase() { :; }
+poweroff() { :; }
+reboot() { :; }
+halt() { :; }
+sleep() { :; }
+wget() {
+    case "$ATTEMPTS" in
+        0) printf '{"action":"wait","remaining_seconds":3600}' ;;
+        5) printf '{"action":"wait","device":42,"remaining_seconds":3595}' ;;
+        10) printf '{"action":"wait","device":42,"identify":7,"remaining_seconds":3590}' ;;
+        15) printf '{"action":"wait","device":42,"identify":8,"remaining_seconds":3585}' ;;
+        20) : ;;
+        *) printf '{"action":"reboot","remaining_seconds":0}' ;;
+    esac
+}
+"""
+        output = subprocess.run(['/bin/sh'], input='POLL_INTERVAL=5\n'+stubs+loop, env={'PATH':'/usr/bin:/bin'},
+                                text=True, capture_output=True, check=True, timeout=30).stdout
+        self.assertEqual(output.splitlines()[:5], [
+            '0 device= identify= redraw=1 switch=0',
+            '5 device=42 identify= redraw=1 switch=0',
+            '10 device=42 identify=7 redraw=1 switch=1',
+            # A second request brings the screen back, even while the banner still runs.
+            '15 device=42 identify=8 redraw=1 switch=1',
+            # An unreachable server ends the banner but the number stays true.
+            '20 device=42 identify= redraw=1 switch=0',
+        ])
+
+    def screen(self, device, identify, strip=True):
+        source = TEMPLATE.read_text()
+        start = source.index('# Banner sur l')
+        functions = source[start:source.index('\nif [ "$posted" -eq 1 ]; then\n    echo "Inventaire', start)]
+        functions = functions[functions.index('render_status() {') if 'big_number() {' not in functions
+                              else functions.index('# Chiffres en grand'):]
+        setup = f"""
+posted=1; MAC=02:00:00:00:00:2a; IP_ADDR=192.0.2.42; CONSOLE_URL=http://192.0.2.1/admin/inventaire
+REMAINING=600; RENDERED_ONCE=0; VT_SWITCHED=0; HAVE_CHVT=0; PADY=0; LPAD=""; B_COLS=80
+DEVICE_ID="{device}"; IDENTIFY="{identify}"
+"""
+        script = (setup + functions + '\nrender_status\n').replace('/dev/tty4', '/dev/stdout').replace(
+            '> /dev/stdout 2>/dev/null', '')
+        output = subprocess.run(['/bin/sh'], input=script, env={'PATH':'/usr/bin:/bin'},
+                                text=True, capture_output=True, check=True, timeout=10).stdout
+        self.assertTrue(output.isascii())
+        if strip:
+            output = re.sub(r'\x1b(c|\[[0-9;?]*[A-Za-z])', '', output)
+        return output.splitlines()
+
+    @staticmethod
+    def visible(lines):
+        """What an 80x25 text console still shows: long lines wrap, the first ones scroll away."""
+        rows = [line[i:i+80] for line in lines for i in range(0, len(line) or 1, 80)]
+        return '\n'.join(rows[-24:])
+
+    def test_waiting_screen_keeps_the_number_in_sight(self):
+        lines = self.screen('42', '')
+        shown = self.visible(lines)
+        for expected in ('Appareil 42', '02:00:00:00:00:2a', '192.0.2.42', '##  ##   ######'):
+            self.assertIn(expected, shown)
+        self.assertNotIn('CETTE MACHINE', shown)
+        self.assertNotIn('Appareil ', '\n'.join(self.screen('', '')).replace('Appareil ajoute', ''))
+
+    def test_waiting_screen_fits_800x600_and_erases_what_it_overwrites(self):
+        raw = self.screen('42', '', strip=False)
+        lines = [line for line in raw if 'Appareil' in line or 'MAC' in line or 'Arret' in line]
+        # A redraw over a scrolled screen must not leave the end of the previous lines behind.
+        self.assertTrue(lines and all(line.endswith('\x1b[K') for line in lines), lines)
+        self.assertLessEqual(len(self.screen('42', '')), 36)
+
+    def test_banner_fits_a_small_console(self):
+        lines = self.screen('42', '7')
+        self.assertLessEqual(len(lines), 24)
+        self.assertLessEqual(max(map(len, lines)), 79)
+        shown = '\n'.join(lines)
+        for expected in ('CETTE MACHINE', 'Appareil 42', '02:00:00:00:00:2a', '192.0.2.42', '##  ##   ######'):
+            self.assertIn(expected, shown)
+        self.assertNotIn('Arret automatique', shown)
 
 
 if __name__ == '__main__':

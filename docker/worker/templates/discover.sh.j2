@@ -1171,6 +1171,9 @@ VT_SWITCHED=0
 # Récupère IP / hostname pour le banner (best-effort)
 IP_ADDR=$(ip -4 -o addr show 2>/dev/null | awk '!/127\.0\.0\.1/ {print $4; exit}' | cut -d/ -f1)
 IP_ADDR=${IP_ADDR:-"(DHCP en cours)"}
+# Numéro de l'appareil et demande « Identifier », appris de l'interrogation du serveur.
+DEVICE_ID=""
+IDENTIFY=""
 
 # Banner sur l'écran machine pendant l'attente d'action.
 # Contraintes : d-i contrôle tty1 (dialog newt plein écran) — on ne peut pas
@@ -1219,7 +1222,61 @@ PADX=$(( (B_COLS - 100) / 2 )); [ "$PADX" -lt 0 ] && PADX=0
 PADY=$(( (B_ROWS - 37) / 2 )); [ "$PADY" -lt 0 ] && PADY=0
 LPAD=""; [ "$PADX" -gt 0 ] && LPAD=$(printf "%${PADX}s" "")
 
+# Chiffres en grand (3 x 5 points, chaque point sur deux colonnes), lisibles de loin.
+big_number() {
+    awk -v number="$1" 'BEGIN {
+        split("111101101101111 010110010010111 111001111100111 111001111001111 101101111001001 111100111001111 111100111101111 111001001001001 111101111101111 111101111001111", font, " ")
+        for (row = 0; row < 5; row++) {
+            line = ""
+            for (i = 1; i <= length(number); i++) {
+                glyph = font[substr(number, i, 1) + 1]
+                for (col = 1; col <= 3; col++) line = line (substr(glyph, row * 3 + col, 1) == "1" ? "##" : "  ")
+                line = line "   "
+            }
+            print line
+        }
+    }'
+}
+
+# Demande « Identifier » de la console : tout l'écran en inverse vidéo, 24 lignes au plus.
+banner_line() { printf '%-78s\n' "$1"; }
+render_banner() {
+    if [ "$RENDERED_ONCE" -eq 0 ]; then
+        printf '\033c\033[2J\033[H\033[?25l' > /dev/tty4 2>/dev/null
+        RENDERED_ONCE=1
+    else
+        printf '\033[H' > /dev/tty4 2>/dev/null
+    fi
+    printf '\033[7m' > /dev/tty4 2>/dev/null
+    {
+        banner_line ""
+        banner_line "  ##########################################################################"
+        banner_line ""
+        banner_line "                              C'EST CETTE MACHINE"
+        banner_line ""
+        banner_line "                                  Appareil $DEVICE_ID"
+        banner_line ""
+        big_number "$DEVICE_ID" | while IFS= read -r _row; do banner_line "                              $_row"; done
+        banner_line ""
+        banner_line "                            MAC : $MAC"
+        banner_line "                            IP  : $IP_ADDR"
+        banner_line ""
+        banner_line "  ##########################################################################"
+        banner_line ""
+    } | sed "s/^/$LPAD/" > /dev/tty4 2>/dev/null || true
+    printf '\033[0m\033[J' > /dev/tty4 2>/dev/null
+    # Un retour sur cet écran par demande, même après Ctrl+Alt+F1.
+    if [ "$HAVE_CHVT" -eq 1 ] && [ "$VT_SWITCHED" -eq 0 ]; then
+        /tmp/chvt 4 2>/dev/null || true
+        VT_SWITCHED=1
+    fi
+}
+
 render_status() {
+    if [ -n "$IDENTIFY" ] && [ -n "$DEVICE_ID" ]; then
+        render_banner
+        return
+    fi
     MM=$((REMAINING / 60))
     SS=$((REMAINING % 60))
     # Escapes terminal en brut (jamais préfixés par le padding horizontal).
@@ -1234,10 +1291,13 @@ render_status() {
     {
         # PADY lignes vides en haut = centrage vertical.
         _i=0; while [ "$_i" -lt "$PADY" ]; do echo; _i=$((_i + 1)); done
-        echo
-        echo
-        echo
-        echo
+        # Le numéro prend la place de ces lignes vides : l'écran tient toujours sur 37 lignes.
+        if [ -z "$DEVICE_ID" ]; then
+            echo
+            echo
+            echo
+            echo
+        fi
         # The surrounding sed adds the outer centering for screens > 100 columns.
         _heading_cols=$B_COLS
         [ "$_heading_cols" -le 100 ] || _heading_cols=100
@@ -1274,6 +1334,12 @@ render_status() {
         echo
         echo "                      MAC : $MAC"
         echo "                      IP  : $IP_ADDR"
+        # Ce qu'on tape dans la console pour retrouver cette machine ; assez bas pour rester sur 25 lignes.
+        if [ -n "$DEVICE_ID" ]; then
+            echo
+            echo "                      Appareil $DEVICE_ID"
+            big_number "$DEVICE_ID" | sed 's/^/                      /'
+        fi
         echo
         if [ "$posted" -eq 1 ]; then
             echo "                    En attente d'une action depuis la console :"
@@ -1290,7 +1356,7 @@ render_status() {
         echo "                  ================================================================"
         echo "                    (Ctrl+Alt+F1 pour revenir au menu d-i / Ctrl+Alt+F4 pour ici)"
         echo "                  ================================================================"
-    } | sed "s/^/$LPAD/" > /dev/tty4 2>/dev/null || true
+    } | sed "s/^/$LPAD/;s/\$/$(printf '\033[K')/" > /dev/tty4 2>/dev/null || true
     # Purge ce qui dépasse en hauteur (escape brut, hors padding horizontal).
     printf '\033[J' > /dev/tty4 2>/dev/null
     # Switch once on entry; repeated switches trap users who try Ctrl+Alt+F1.
@@ -1337,6 +1403,15 @@ while :; do
             WINDOW_RECEIVED=1
         fi
         REMAINING=${REMAINING_API:-$REMAINING}
+        _device=$(echo "$RESP" | sed -n 's/.*"device"[[:space:]]*:[[:space:]]*\([1-9][0-9]*\)[[:space:]]*[,}].*/\1/p')
+        _identify=$(echo "$RESP" | sed -n 's/.*"identify"[[:space:]]*:[[:space:]]*\([1-9][0-9]*\)[[:space:]]*[,}].*/\1/p')
+        # L'écran change de forme avec le numéro ou le bandeau : on l'efface avant de le redessiner.
+        if [ "${_device:-$DEVICE_ID}/$_identify" != "$DEVICE_ID/$IDENTIFY" ]; then
+            RENDERED_ONCE=0
+            [ -z "$_identify" ] || VT_SWITCHED=0
+        fi
+        DEVICE_ID=${_device:-$DEVICE_ID}
+        IDENTIFY=$_identify
         TICKS_SINCE_POLL=0
         FRESH_POLL=1
     else
