@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LGPL-3.0-only
-# Install, upgrade and remove the Enterprise Linux 10 package in a disposable
-# systemd container. Needs Docker and two packages of increasing version.
+# Install, upgrade and remove the package in a disposable systemd container,
+# AlmaLinux 10 unless a Fedora image is named. Needs Docker and two packages of increasing version.
 # Covers neither SELinux, firewalld nor any PXE boot.
-# Usage: test_el10_package.sh OLD.rpm NEW.rpm
+# Usage: test_el10_package.sh OLD.rpm NEW.rpm [FEDORA_IMAGE]
 set -euo pipefail
 old=$(realpath "${1:?old package}")
 new=$(realpath "${2:?new package}")
+base=${3:-almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375}
+repositories=epel-release
+if [[ "$base" == fedora:* ]]; then repositories=; fi
 image="pxe-el10-systemd-$$"
 container="pxe-el10-package-$$"
 cleanup() {
@@ -19,9 +22,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker build --quiet --tag "$image" - >/dev/null <<'DOCKERFILE'
-FROM almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
-RUN dnf -y install systemd epel-release && dnf clean all
+docker build --quiet --tag "$image" - >/dev/null <<DOCKERFILE
+FROM $base
+RUN dnf -y install systemd $repositories && dnf clean all
 DOCKERFILE
 docker run -d --name "$container" --privileged --cgroupns private \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
@@ -61,4 +64,4 @@ if systemctl is-active --quiet pxe-tools-pxe-http.service; then exit 1; fi
 test ! -e /usr/lib/pxe-tools
 test ! -e /opt/pxe-tools
 test -d /var/lib/pxe-tools'
-echo 'Paquet EL10 : installation, mise à niveau et suppression réussies.'
+echo "Paquet RPM sur ${base%@*} : installation, mise à niveau et suppression réussies."

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 pub(super) mod activity;
+pub(super) mod alpine;
 pub(super) mod device_actions;
 pub(super) mod devices;
 pub(super) mod home;
 pub(super) mod install;
 pub(super) mod server_jobs;
+pub(super) mod presets;
+pub(super) mod systems;
 
 use super::{
     access::Account,
@@ -67,7 +70,7 @@ async fn answer(
                 None,
             ));
         }
-        Some(read_json(parts, body).await?)
+        Some(read_json(parts, body, presets::body_limit(route).unwrap_or(MAX_BODY)).await?)
     };
     let action = match route {
         "me" if readable => Action::Me,
@@ -106,6 +109,20 @@ async fn find(
     if let Some(action) = server_jobs::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiJobs(action));
     }
+    // Avant `systems/{id}`, qui prendrait « service » pour un identifiant.
+    if let Some(action) = alpine::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiAlpine(action, site.assets.http_root().to_owned()));
+    }
+    if let Some(action) = systems::Route::find(route, method, data.as_ref())? {
+        // La préparation Proxmox grave dans le média l’adresse et le certificat de ce serveur.
+        let profile = site.pxe_ip.map(|address| {
+            format!("{address}:{}:{}", site.console_port.access(0).0, site.tls.pin())
+        });
+        return Ok(Action::ApiSystems(action, profile));
+    }
+    if let Some(action) = presets::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiPresets(action, site.assets.http_root().to_owned()));
+    }
     Ok(Action::ApiDevices(devices::Route::find(route, method, data)?))
 }
 
@@ -119,7 +136,7 @@ async fn library(site: &Site) -> Library {
     }
 }
 
-async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
+async fn read_json(parts: &Parts, body: Incoming, limit: usize) -> Result<Value, Reply> {
     if !has_media_type(&parts.headers, "application/json") {
         return Err(error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -129,7 +146,7 @@ async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
         ));
     }
     let (status, code, message) =
-        match timeout(Duration::from_secs(5), Limited::new(body, MAX_BODY).collect()).await {
+        match timeout(Duration::from_secs(5), Limited::new(body, limit).collect()).await {
             Ok(Ok(data)) => match serde_json::from_slice(&data.to_bytes()) {
                 Ok(value) => return Ok(value),
                 Err(_) => (
@@ -319,6 +336,10 @@ mod tests {
                 site,
                 database,
             }
+        }
+
+        pub(super) fn http_root(&self) -> std::path::PathBuf {
+            self.site.assets.http_root().to_owned()
         }
 
         fn session(&self, user: &str, hash: &str) -> String {

@@ -14,7 +14,7 @@ use base64::{
 use hyper::{body::Bytes, header, Response, StatusCode};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, fmt::Write, sync::LazyLock};
+use std::{cell::RefCell, cmp::Ordering, fmt::Write, sync::LazyLock};
 
 const MARK: &str = "/console-assets/mark.svg?v=2";
 const STYLE: &[u8] = include_bytes!("ui/style.css");
@@ -285,10 +285,24 @@ fn wizard_document(
         write!(layout, r#"<ol class="wizard-steps" role="list" aria-label="Étapes de configuration · Étape {number} sur {total}">"#)
             .expect("write to String");
         for (index, phase) in WizardStep::ALL.into_iter().enumerate() {
-            let attributes = if index == current {
-                r#" aria-current="step""#
-            } else {
-                ""
+            // aria-current annonce déjà l'étape en cours aux lecteurs d'écran.
+            let (attributes, state) = match index.cmp(&current) {
+                Ordering::Less => (
+                    r#" data-stage="done""#,
+                    format!(
+                        r#"<span class="wizard-step-state">{}Terminée</span>"#,
+                        icon(CHECK)
+                    ),
+                ),
+                Ordering::Equal => (
+                    r#" aria-current="step""#,
+                    r#"<span class="wizard-step-state" aria-hidden="true">En cours</span>"#
+                        .to_owned(),
+                ),
+                Ordering::Greater => (
+                    "",
+                    r#"<span class="wizard-step-state">À venir</span>"#.to_owned(),
+                ),
             };
             let label = phase.title();
             write!(layout, "<li{attributes}>").expect("write to String");
@@ -297,9 +311,7 @@ fn wizard_document(
             } else {
                 write!(layout, "<div>{label}</div>").expect("write to String");
             }
-            if index < current {
-                layout.push_str(r#"<span class="sr-only">Terminée</span>"#);
-            }
+            layout.push_str(&state);
             layout.push_str("</li>");
         }
         layout.push_str("</ol>");

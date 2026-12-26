@@ -89,15 +89,27 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `GET systems` | **agrégation à écrire** : images, Windows, RHEL, Proxmox, Alpine ; état, progression, taille connue, actions permises avec motif | images.read | `managed_images`, `winpe::image_library`, `linux_boot::available` | A5 |
 | `GET systems/{id}/usages` | modèles et appareils avec la raison | presets.read ou devices.read | `images::model_references` | A5 |
 | `PUT systems/{id}`, `POST …/download`, `DELETE systems/{id}` | activer, relancer, supprimer (asynchrone, refus motivés) | images.write | `images::change` | A5 |
+| `GET systems/service` | Alpine : état, progression, raison d’un échec, versions précédentes, place, actions permises avec motif | images.read | `alpine::latest`, `alpine::retained` | A5 |
 | `POST systems/service/prepare` | système de service | images.write | `alpine::queue` | A5 |
+| `DELETE systems/service` | retirer Alpine : `{"confirm":"Alpine"}`, refusé tant que PXE en a besoin (asynchrone) | images.write | `alpine::queue_removal` | A5 |
 | `GET catalog` | familles, versions, architectures, actualisation, automatique, `pxe_ready` | images.read | `catalog()` | A5 |
 | `POST catalog/selection`, `catalog/refresh`, `PUT catalog/auto` | | images.write | `queue_image`, `refresh_catalog`, `auto_refresh` | A5 |
 | `POST media`, `media/rhel`, `media/windows-evaluation` | import par nom de fichier, lien ou jeton → 202 | images.write | `media`, `rhel::queue` | A5 |
 | `POST /api/media/upload` (existe) | binaire, `application/octet-stream` imposé | images.write | tel quel | A5 |
-| `GET jobs?ids=` | état, progression, message, octets quand connus | jobs.read, ou images.write pour les médias | `web/jobs.rs` | A5 |
 | `GET`/`PUT storage`, `GET`/`POST storage/folders` | dossier d'import | administrateur | `browse_storage`, `create_storage` | A5 |
 
+Fait en A5 : `GET systems` porte aussi les préparations de médias et le système de service (pas de
+`GET jobs?ids=`), et `GET catalog` les distributions et Proxmox VE. Restent dans la console actuelle : le jeton
+Red Hat, l’évaluation de Windows Server et le dossier d’import (`storage`).
+
 ### Modèles d'installation
+
+Fait : toutes les routes du tableau, et `GET presets/options` (séries Debian, éditions Windows, playbooks).
+`GET`/`PUT presets/{id}/deployment` porte les réglages Debian champ par champ : `PUT {"fields": {…}}`
+n’enregistre que les champs envoyés, et les quatre plans restent des textes JSON. L’export ne contient ni
+empreinte, ni mot de passe chiffré, ni identifiants de proxy, ni appareil de référence ; l’import d’un modèle
+de même nom et de même famille garde le mot de passe en place. Un modèle Debian créé par la console est un
+modèle Debian ordinaire : ses réglages se complètent ensuite.
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
