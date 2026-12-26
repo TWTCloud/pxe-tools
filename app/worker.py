@@ -1874,7 +1874,8 @@ def run_ansible_retry_job(job: dict) -> None:
 
 PLAYBOOK_TIMEOUT_S = 30 * 60  # for every playbook, whatever asked for it
 PLAYBOOK_STOP_GRACE_S = 10
-PLAYBOOK_TIMED_OUT = f"playbook arrêté, car toujours en cours après {PLAYBOOK_TIMEOUT_S // 60} minutes"
+PLAYBOOK_TIMED_OUT = (f"le serveur a arrêté le playbook après {PLAYBOOK_TIMEOUT_S // 60} minutes ; "
+                      "une commande déjà lancée sur la machine peut encore s’y terminer")
 
 
 def run_ansible_redeploy_job(job: dict) -> None:

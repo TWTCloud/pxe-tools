@@ -1005,6 +1005,7 @@ if (location.hash === '#suppression-modele') {
 
   function renderResult(update) {
     install.elements.plan.value = update.plan;
+    channel.elements.channel.value = update.channel;
     reviewOpen.hidden = install.hidden = !update.available;
     if (!update.available && (review.contains(document.activeElement) || document.activeElement === reviewOpen)) {
       if (review.open) review.close();
