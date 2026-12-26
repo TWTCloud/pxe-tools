@@ -11,7 +11,7 @@ tranche du plan.
 
 ## Connexion et premier démarrage
 
-Hors périmètre le 22 décembre 2026, dessinés le 26 et **à valider par l'auteur** : connexion locale, annuaire (OIDC) et
+Hors périmètre le 22 décembre 2026, dessinés et validés le 26 : connexion locale, annuaire (OIDC) et
 compte de secours, échec OIDC et « accès à demander », expiration de session, limite d'essais, premier démarrage (code,
 mise à jour, administrateur, réseau et options, réinitialisation en cours), confirmation d'un nouveau port. Chaque
 fonction a sa ligne dans [`NOTES.md`](reference/src/maquette/NOTES.md). Jusqu'à leur réalisation, la nouvelle console
