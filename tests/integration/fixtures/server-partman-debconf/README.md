@@ -45,8 +45,8 @@ Pour chaque passage, restaurer le point propre et vérifier l’identité du cli
 | Cas | Traces attendues |
 |---|---|
 | `positive` | `INITIAL` lie la MAC, les deux WWID et les anciennes valeurs Debconf égales au disque témoin. Les deux écritures sont acceptées. `REPORT success`, `EXIT 0` et les deux clés désignent la cible. `AFTER_EARLY` puis `BEFORE_COMMIT` attestent la poursuite et le témoin s’immobilise avant les écritures. |
-| `partman-auto/disk` | Le double refuse cette seule clé pour le disque cible. Le garde annonce `failed`, retourne 1 et ne tente aucune écriture GRUB. La vraie valeur Partman est la sentinelle d’invalidation et GRUB reste sur le témoin. |
-| `grub-installer/bootdev` | Partman accepte d’abord la cible, puis le double refuse l’écriture GRUB pour cette cible. Le garde annonce `failed`, retourne 1, invalide Partman et laisse GRUB sur le témoin. |
+| `partman-auto/disk` | Le double refuse cette seule clé pour le disque cible. GRUB a déjà reçu la cible, écrite avant Partman. Le garde annonce `failed` et retourne 1. La vraie valeur Partman est la sentinelle d’invalidation. |
+| `grub-installer/bootdev` | Le double refuse l’écriture GRUB pour la cible, avant toute écriture Partman. Le garde annonce `failed`, retourne 1, écrit la sentinelle dans Partman et laisse GRUB sur le témoin. |
 
 Après un refus, le hook remplace les étapes `init.d` de Partman qui suivent `early_command`, dont le témoin `AFTER_EARLY`, par un échec : `partman-base` doit sortir avec le code 10. Vérifier aussi qu’une relance de Partman depuis le menu principal échoue de même.
 

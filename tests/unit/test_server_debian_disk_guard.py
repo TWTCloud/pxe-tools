@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PARTMAN = "partman-auto/disk"
 GRUB = "grub-installer/bootdev"
 INVALID = "/dev/pxe-disque-introuvable"
+NO_RAID = "partman-auto-raid/recipe="
 STEPS = ("01early_command", "10umount_target", "30parted")
 NAA = "naa.60022480000000000000000000000001"
 
@@ -123,25 +124,24 @@ exit 18
         self.assertTrue(any("status=success" in report for report in self.read("report")))
         self.assertFalse(any("status=failed" in report for report in self.read("report")))
 
-    def test_partman_refusal_leaves_stale_target_and_never_calls_grub(self):
+    def test_partman_refusal_leaves_stale_target(self):
         result = self.invoke(refuse=PARTMAN)
         self.assert_rejected(result, PARTMAN)
         self.assertEqual(self.read("partman-auto"), ["/dev/sda"])
-        self.assertEqual(self.read("grub-installer"), ["/dev/sda"])
-        self.assertEqual(self.read("calls"), [f"{PARTMAN}=/dev/sdb", f"{PARTMAN}={INVALID}"])
+        self.assertEqual(self.read("calls"),
+                         [f"{GRUB}=/dev/sdb", f"{PARTMAN}=/dev/sdb", f"{PARTMAN}={INVALID}", NO_RAID])
 
-    def test_grub_refusal_invalidates_partman_after_accepted_remap(self):
+    def test_grub_refusal_never_gives_partman_the_target(self):
         result = self.invoke(refuse=GRUB, boot="/dev/sda", path="/dev/sda")
         self.assert_rejected(result, GRUB)
         self.assertEqual(self.read("partman-auto"), [INVALID])
         self.assertEqual(self.read("grub-installer"), ["/dev/sda"])
-        self.assertEqual(self.read("calls"),
-                         [f"{PARTMAN}=/dev/sdb", f"{GRUB}=/dev/sdb", f"{PARTMAN}={INVALID}"])
+        self.assertEqual(self.read("calls"), [f"{GRUB}=/dev/sdb", f"{PARTMAN}={INVALID}", NO_RAID])
 
     def test_grub_default_single_disk_refusal_stops_even_if_invalidation_fails(self):
         result = self.invoke(refuse=GRUB, invalidation=True)
         self.assert_rejected(result, GRUB)
-        self.assertEqual(self.read("partman-auto"), ["/dev/sdb"])
+        self.assertEqual(self.read("partman-auto"), ["/dev/sda"])
         self.assertEqual(self.read("grub-installer"), ["/dev/sda"])
         self.assertIn(f"{PARTMAN}={INVALID}", self.read("calls"))
         self.assertTrue(any("cible-partman-non-invalidee" in item for item in self.read("log")))
