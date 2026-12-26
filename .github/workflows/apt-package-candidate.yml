@@ -15,6 +15,7 @@ on:
       - server/src/web/updates.rs
       - tools/windows-pxe/**
       - tests/integration/test_apt_console_update.py
+      - tests/integration/test_native_dhcp_server.sh
       - tests/integration/test_server_*distribution.sh
   workflow_dispatch:
   workflow_call:

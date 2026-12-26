@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Build the experimental Enterprise Linux 10 package without publishing it.
+"""Build the experimental RPM of Enterprise Linux 10 and Fedora without publishing it.
 
 The payload is the guided Debian one: only the metadata, the scriptlets and the
-APT pieces differ. Run on the Enterprise Linux release the package targets.
+APT pieces differ. Run on Enterprise Linux 10: Fedora 44 and 45 have a newer
+glibc and install the same file.
 """
 import argparse
 import importlib.util
@@ -20,7 +21,8 @@ native = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(native)
 
 ARCHITECTURES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
-# Several of these come from EPEL, which the administrator enables first.
+# On Enterprise Linux, several of these come from EPEL, which the administrator
+# enables first. Fedora has them all: its wget is wget2, and gnupg2 brings gpgv.
 # apt, dpkg and debian-keyring verify and unpack the signed Debian boot files.
 REQUIRES = (
     'python3 >= 3.11', '7zip', 'apt', 'ca-certificates', 'cpio', 'curl', 'debian-keyring', 'diffutils',
