@@ -55,6 +55,11 @@ déléguées à un autre hôte, de collecte de faits (`setup`) ou locales (`debu
 pour cela son greffon `pxe_provision_receipt` devant les chemins de greffons
 que donne `ansible-config` : ceux de l’`ansible.cfg` du dépôt restent chargés.
 
+Un playbook encore en cours au bout de 30 minutes est arrêté avec tous les
+processus qu’il a lancés sur le serveur, et son exécution passe en échec, après
+une installation comme à la relance. Cette limite n’arrête rien sur la machine
+cible : une commande qui y est déjà lancée peut encore s’y terminer.
+
 Le nom d’hôte d’un appareil doit être celui d’une machine de l’inventaire :
 le playbook n’agit que sur elle. Il ne contient que des lettres, chiffres, `.`,
 `_` et `-`, et n’est ni `all`, ni `ungrouped`, ni `localhost`, ni `127.0.0.1`.
