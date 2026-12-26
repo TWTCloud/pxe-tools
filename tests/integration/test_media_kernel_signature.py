@@ -465,6 +465,40 @@ class MediaKernelSignature(unittest.TestCase):
             MEDIA.prepare(request, self.http, lambda percent: None, share)
         self.assertEqual(victim.stat().st_mode & 0o777, 0o755)
 
+    def test_folder_of_a_share_may_keep_its_mode_but_not_a_local_one(self):
+        # As a server that squashes root does: nobody may change what root owns.
+        refused = patch.object(os, 'fchmod', side_effect=PermissionError(errno.EPERM, os.strerror(errno.EPERM)))
+        content = str(self.rhel_dvd(UPSTREAM)).encode()
+        volume = directory(self.root, 'volume')
+        _, digest = self.inbox_file(volume, 'rhel.iso', content)
+        with refused, self.assertRaises(PermissionError):
+            self.import_from(volume, 'rhel9', digest, 'rhel.iso')
+        share = self.share()
+        self.inbox_file(share, 'rhel.iso', content)
+        with refused:
+            self.assertIn('RHEL 9.9 amd64', self.import_from(share, 'rhel9', digest, 'rhel.iso'))
+        self.assert_signed(self.http / 'media/rhel9' / digest / 'images/pxeboot/vmlinuz')
+
+    @unittest.skipUnless('PXE_SQUASHED_SHARE' in os.environ, 'needs a real NFS mount: see application-ci.yml')
+    def test_media_are_imported_from_a_real_share_that_squashes_root(self):
+        export, share = Path(os.environ['PXE_SQUASHED_EXPORT']), Path(os.environ['PXE_SQUASHED_SHARE'])
+        (self.root / 'bin/findmnt').unlink()  # the real one reads the real mount
+        inbox = directory(export, 'inbox')
+        inbox.chmod(0o755)
+        with self.assertRaises(PermissionError):
+            (share / 'inbox').chmod(0o700)
+        windows = self.root / 'windows'
+        (directory(windows, 'sources') / 'install.wim').write_bytes(APPROVED_IMAGE)
+        for kind, name, dvd in (('rhel9', 'rhel.iso', self.rhel_dvd(UPSTREAM)), ('windows-iso', 'windows.iso', windows)):
+            with self.subTest(kind=kind):
+                _, digest = self.inbox_file(export, name, str(dvd).encode())
+                request = {'kind': kind, 'sha256': digest, 'profile': '', 'source': name, 'remote': False}
+                MEDIA.prepare(request, self.http, lambda percent: None, share)
+        self.assert_signed(next((self.http / 'media/rhel9').glob('*/images/pxeboot/vmlinuz')))
+        cached = list((self.http / 'media/windows-cache').glob('*/install.wim'))
+        self.assertEqual([image.read_bytes() for image in cached], [APPROVED_IMAGE])
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o755)
+
     def test_share_is_not_taken_for_a_local_disk_through_its_own_links(self):
         share = self.share()
         (share / 'file.iso').symlink_to(self.kernel)
