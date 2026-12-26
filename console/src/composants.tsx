@@ -1,5 +1,5 @@
 import { Badge, Button, Input, LayerCard, LayerDialog, Loader, Table, Text, Tooltip, cn } from "@cloudflare/kumo";
-import { CheckIcon, CopyIcon, CopySimpleIcon, DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
+import { CheckIcon, CopySimpleIcon, DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
 import { useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { SessionTerminee } from "./api/client.ts";
 import type { AppareilResume, EtatAppareil, Famille, GenreOperation, Issue } from "./api/types.ts";
@@ -343,8 +343,8 @@ export function Confirmation({ ouvert, fermer, titre, texte, action, danger, blo
 }
 
 /**
- * Toute confirmation par saisie passe par ce champ : le mot attendu s’affiche dans une pastille
- * qui le copie et rend la main au champ. Le champ n’est jamais prérempli.
+ * Toute confirmation par saisie passe par ce champ : le mot attendu s’affiche comme un texte
+ * qui se copie d’un clic et rend la main au champ. Le champ n’est jamais prérempli.
  */
 export function ChampConfirmation({ mot, suite = "pour confirmer", valeur, surSaisie }: { mot: string; suite?: string; valeur: string; surSaisie: (valeur: string) => void }) {
   const champ = useRef<HTMLInputElement>(null);
@@ -361,13 +361,15 @@ export function ChampConfirmation({ mot, suite = "pour confirmer", valeur, surSa
             <button
               {...bouton}
               title="Copier"
-              className="inline-flex cursor-pointer select-none items-center gap-1 rounded border-0 bg-kumo-tint px-1.5 py-0 font-mono text-[0.9em] text-kumo-default hover:bg-kumo-fill focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
+              className={cn(
+                "cursor-pointer select-none rounded-xs border-0 bg-transparent p-0 text-left font-mono text-[0.95em] text-kumo-default underline decoration-kumo-line decoration-dotted underline-offset-4 hover:decoration-current focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none",
+                copie && "opacity-0",
+              )}
             >
               <span data-valeur className="select-all">{mot}</span>
-              <CopyIcon aria-hidden="true" className="size-3 shrink-0 text-kumo-subtle" />
             </button>
-            {/* Posé sur la pastille : au-dessus, le corps défilant de la fenêtre le rognerait. */}
-            <span role="status" className={copie ? "pointer-events-none absolute inset-0 flex select-none items-center justify-center overflow-hidden rounded bg-kumo-tint text-sm whitespace-nowrap text-kumo-default" : "sr-only"}>
+            {/* À la place du mot : au-dessus, le corps défilant de la fenêtre le rognerait. */}
+            <span role="status" className={copie ? "pointer-events-none absolute inset-0 flex select-none items-center justify-center text-sm whitespace-nowrap text-kumo-default" : "sr-only"}>
               {copie ? "Copié" : ""}
             </span>
           </span>{" "}
