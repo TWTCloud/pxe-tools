@@ -9,12 +9,13 @@ n'a été rejouée, voir « À rejouer avant la bascule ». Entre parenthèses :
 `server/src/web/`, puis droit requis. Une ligne non cochée dit ce qui lui manque. Le titre de chaque partie donne sa
 tranche du plan.
 
-## Restent des pages du serveur (rien à dessiner)
+## Connexion et premier démarrage
 
-Connexion locale, fournisseur OIDC et compte de secours, échec OIDC et « accès à demander », expiration de
-session, limite d'essais, premier démarrage (code, mise à jour, administrateur, assistant réseau et options,
-réinitialisation en cours), confirmation d'un nouveau port. La nouvelle console doit seulement y renvoyer
-proprement (401, déconnexion).
+Hors périmètre le 22 décembre 2026, dessinés le 26 et **à valider par l'auteur** : connexion locale, annuaire (OIDC) et
+compte de secours, échec OIDC et « accès à demander », expiration de session, limite d'essais, premier démarrage (code,
+mise à jour, administrateur, réseau et options, réinitialisation en cours), confirmation d'un nouveau port. Chaque
+fonction a sa ligne dans [`NOTES.md`](reference/src/maquette/NOTES.md). Jusqu'à leur réalisation, la nouvelle console
+renvoie proprement aux pages du serveur (401, déconnexion).
 
 ## Commun à toute la console (S1, S3)
 
