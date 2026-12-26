@@ -1,6 +1,6 @@
 import { Badge, Button, Input, LayerCard, LayerDialog, Loader, Table, Text, Tooltip, cn } from "@cloudflare/kumo";
 import { CheckIcon, CopySimpleIcon, DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
-import { useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ComponentProps, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { SessionTerminee } from "./api/client.ts";
 import type { AppareilResume, EtatAppareil, Famille, GenreOperation, Issue } from "./api/types.ts";
 import { copier, filtrerClics } from "./copie.ts";
@@ -104,7 +104,8 @@ function useCopie(texte: string, retour?: RefObject<HTMLElement | null>) {
     copie,
     bouton: {
       type: "button" as const,
-      onPointerDown: (e: PointerEvent) => clics.appui(e),
+      // Pas `onPointerDown` : après un glissé, WebKit peut envoyer un clic sans `pointerdown`.
+      onMouseDown: (e: MouseEvent) => clics.appui(e),
       onClick: (e: MouseEvent<HTMLButtonElement>) => {
         // Retenu tout de suite : `currentTarget` est vide quand le délai s’achève.
         const bouton = e.currentTarget;
