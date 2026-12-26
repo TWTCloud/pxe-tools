@@ -16,6 +16,7 @@ Requires:       @@REQUIRES@@
 Requires(pre):  python3
 Requires(post): python3, systemd
 Requires:       (policycoreutils if selinux-policy-targeted)
+Suggests:       nfs-utils
 
 %description
 Web administration and PXE services. Experimental: this host is not supported yet.
@@ -75,11 +76,11 @@ fi
 if [ "$1" = 0 ]; then
     if [ -d /run/systemd/system ]; then
         systemctl stop pxe-tools.target pxe-tools-admin.target
-        for unit in pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-pxe-http.service \
+        for unit in pxe-tools-worker.service pxe-tools-nfs.service pxe-tools-dnsmasq-tail.service pxe-tools-pxe-http.service \
             pxe-tools-monitor.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
             if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
         done
-        systemctl disable --quiet pxe-tools.target pxe-tools-admin.target pxe-tools-monitor.service
+        systemctl disable --quiet pxe-tools.target pxe-tools-admin.target pxe-tools-monitor.service pxe-tools-nfs.service
     fi
     find /usr/lib/pxe-tools /opt/pxe-tools -name __pycache__ -type d -prune -exec rm -rf {} +
 fi
@@ -99,5 +100,6 @@ fi
 /usr/share/doc/pxe-tools
 /usr/lib/sysusers.d/pxe-tools.conf
 /usr/lib/firewalld/services/pxe-tools.xml
+/usr/lib/firewalld/services/pxe-tools-nfs.xml
 /usr/share/selinux/packages/targeted/pxe-tools.cil
 @@UNITS@@

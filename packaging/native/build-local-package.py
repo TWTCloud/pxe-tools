@@ -42,6 +42,7 @@ Architecture: {architecture}
 Maintainer: {maintainer}
 Pre-Depends: python3 (>= 3.11)
 Depends: adduser, ca-certificates, cpio, curl, debian-archive-keyring, {guided_dependencies}dnsmasq-base, gettext-base, git, gpgv, {grub_dependencies}, iproute2, ipxe, mokutil, {nginx_dependency}openssh-client, openssl, {php_dependencies}pxelinux, python3-jinja2, python3-nacl, sbsigntool, {shim_dependency}sqlite3, sshpass, syslinux-common, syslinux-efi, systemd, util-linux, wget, xorriso, xz-utils, 7zip | p7zip-full
+Suggests: nfs-kernel-server
 Section: admin
 Priority: optional
 Description: {description}
@@ -153,7 +154,7 @@ set -eu
 ''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     systemctl stop pxe-tools.target pxe-tools-admin.target
-    for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service "$monitor" "$legacy_monitor" pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
+    for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-nfs.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service "$monitor" "$legacy_monitor" pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
         if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
     done
 fi
@@ -179,6 +180,10 @@ if [ "$1" = configure ] && [ -n "${2:-}" ]; then
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reload
+    # firewalld ignores a new service until it reloads.
+    if firewall-cmd --quiet --state 2>/dev/null && ! firewall-cmd --get-services | grep -qw pxe-tools-nfs; then
+        firewall-cmd --quiet --reload
+    fi
     recovered=$(python3 /usr/lib/pxe-tools/native/ownership-provenance.py recover-initialization)
     [ "$recovered" = recovered ] || [ "$recovered" = unchanged ] || { echo 'Invalid initialization recovery result.' >&2; exit 1; }
     if [ "$recovered" = unchanged ]; then
@@ -227,6 +232,7 @@ if [ "$1" = remove ] || [ "$1" = purge ]; then
     if command -v systemctl >/dev/null 2>&1; then
         disable_monitor "$legacy_monitor"
         disable_monitor "$monitor"
+        disable_monitor pxe-tools-nfs.service
     fi
     if [ "${DPKG_ROOT:-/}" = / ]; then
         prune_runtime "${legacy_monitor%.service}" http.sock
@@ -235,7 +241,7 @@ if [ "$1" = remove ] || [ "$1" = purge ]; then
         prune_runtime pxe-tools-guided cert.pem key.pem setup-code
     fi
     if command -v python3 >/dev/null 2>&1; then
-        prune_activation_links "$legacy_monitor" "$monitor" pxe-tools.target pxe-tools-admin.target
+        prune_activation_links "$legacy_monitor" "$monitor" pxe-tools-nfs.service pxe-tools.target pxe-tools-admin.target
     else
         echo 'PXE Tools: Python is unavailable. Check the PXE activation links in /etc/systemd/system.' >&2
     fi
@@ -417,6 +423,9 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             if rust_guided and unit.name in ('pxe-tools-php.service', 'pxe-tools-nginx.service'):
                 continue
             shutil.copy2(checked(unit), units/unit.name)
+        firewall = root/'usr/lib/firewalld/services/pxe-tools-nfs.xml'
+        firewall.parent.mkdir(parents=True)
+        shutil.copyfile(checked(ROOT/'packaging/native/pxe-tools-nfs.firewalld.xml'), firewall)
         rust_assets = ROOT/'server/packaging'
         if rust_binary is not None:
             binary = root/'usr/lib/pxe-tools/pxe-tools-server'
