@@ -40,7 +40,7 @@ export const test = base.extend<{ surveillance: Surveillance }, { serveur: Serve
 export const testNeuf = test.extend<{ neuf: Serveur }>({
   neuf: [
     async ({}, use) => {
-      const serveur = await demarrer({ configure: false });
+      const serveur = await demarrer({ vide: true, configure: false });
       await use(serveur);
       await serveur.fermer();
     },
@@ -48,6 +48,11 @@ export const testNeuf = test.extend<{ neuf: Serveur }>({
   ],
   baseURL: ({ neuf }, use) => use(neuf.origine),
   storageState: ({}, use) => use({ cookies: [], origins: [] }),
+  page: async ({ page }, use) => {
+    await use(page);
+    // Une réponse que l’essai réécrit peut encore être en route quand il se termine.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  },
 });
 
 /**
