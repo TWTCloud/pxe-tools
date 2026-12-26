@@ -149,8 +149,8 @@ class IsoShare(unittest.TestCase):
                 self.assertNotIn('rw', options)
                 identifiers.add(next(option for option in options if option.startswith('fsid=')))
         self.assertEqual(len(identifiers), 2)
-        self.assertNotIn('mountpoint', lines[0])
-        self.assertIn('mountpoint', lines[1])
+        # test_iso_share_nfs.py shows why: that option hides a bind mount of the same file system.
+        self.assertNotIn('mountpoint', self.exports.read_text())
         for scope in self.host.zones.values():
             self.assertEqual(scope['public'], [RULE.format('192.0.2.0/24'), RULE.format('198.51.100.7')])
         self.assertIn("ufw allow from 198.51.100.7 to any port 2049 proto tcp comment 'PXE Tools NFS'", self.host.ufw)

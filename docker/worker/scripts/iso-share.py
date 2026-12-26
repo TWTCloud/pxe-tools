@@ -217,8 +217,9 @@ class Share:
     def write_exports(self, clients, names):
         lines = []
         for path in [self.share, *(self.share / SOURCES / name for name in names)]:
-            # An unmounted image directory must not be exported in place of its image.
-            options = f'{EXPORT_OPTIONS},fsid={file_system_id(path)}' + ('' if path == self.share else ',mountpoint')
+            # No `mountpoint` option: the NFS server does not see a mount point in a bind mount
+            # from the same file system, and would leave the client with the empty directory below.
+            options = f'{EXPORT_OPTIONS},fsid={file_system_id(path)}'
             lines.append(' '.join([f'"{path}"', *(f'{client}({options})' for client in clients)]))
         publish(self.exports, ('\n'.join(lines) + '\n').encode(), mode=0o644)
         self.run('exportfs', '-ra')
