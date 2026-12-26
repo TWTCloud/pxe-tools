@@ -273,6 +273,7 @@ export const source: Source = {
   portConsole: async () => portDemo(),
   essayerPort: async (port) => essaiDemo(port),
   annulerEssai: async () => essaiDemo(null),
+  verifierMisesAJour: async () => {},
   misesAJour: async () => misesAJourDemo(),
   rechercherMisesAJour: async () => majDemo({ checked_at: Math.floor(Date.now() / 1000) }),
   installerMisesAJour: async () => majDemo({ phase: "installed", available: false, candidates: {} }),

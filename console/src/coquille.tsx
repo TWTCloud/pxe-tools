@@ -1,12 +1,14 @@
 import { source } from "@donnees";
-import { Banner, Breadcrumbs, Button, DropdownMenu, Popover, Sidebar, cn, useSidebar } from "@cloudflare/kumo";
+import { Banner, Breadcrumbs, Button, DropdownMenu, Popover, Sidebar, Switch, cn, useSidebar } from "@cloudflare/kumo";
 import {
   BellIcon, BookOpenIcon, CaretUpDownIcon, CheckCircleIcon, ClockCounterClockwiseIcon, DesktopTowerIcon,
   GearSixIcon, HouseIcon, InfoIcon, KeyboardIcon, KeyIcon, LifebuoyIcon, ListIcon, MagnifyingGlassIcon, MonitorIcon, MoonIcon,
   PowerIcon, SignOutIcon, StackIcon, SunIcon, UserCircleIcon, UserIcon, WarningIcon, WarningOctagonIcon,
 } from "@phosphor-icons/react";
-import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AideDemarrage, AideRaccourcis } from "./aide.tsx";
+import { afficher, alerter, alertesActives, alertesBloquees, alertesPossibles, reglerAlertes, retenir } from "./annonces.ts";
+import { repeter, type Onglet } from "./api/actualisation.ts";
 import { ErreurApi, useConnexion } from "./api/client.ts";
 import { useLecture } from "./api/lecture.ts";
 import type { Moi, Notification } from "./api/types.ts";
@@ -236,9 +238,45 @@ const TON_NOTIFICATION: Record<Notification["tone"], ReactNode> = {
   info: <InfoIcon size={16} className="text-kumo-subtle" />,
 };
 
-function Notifications() {
-  const { donnees, erreur } = useLecture(source.notifications, 15_000);
+/** Pour être alerté pendant que l’onglet est caché, il faut continuer à lire. */
+const TOUJOURS: Onglet = { hidden: false, addEventListener() {}, removeEventListener() {} };
+
+function Notifications({ moi }: { moi: Moi }) {
+  const compte = String(moi.id ?? "externe");
+  const [alertes, setAlertes] = useState(() => alertesActives(compte));
+  const { donnees, erreur } = useLecture(source.notifications, 15_000, alertes ? TOUJOURS : document);
   const [ouvert, setOuvert] = useState(false);
+  const attente = useRef<Notification[]>([]);
+  const montrer = useEffectEvent(() => {
+    if (document.hidden) return;
+    if (!ouvert) afficher(attente.current);
+    attente.current = [];
+  });
+  const recevoir = useEffectEvent((arrivees: Notification[]) => {
+    const nouvelles = retenir(compte, arrivees);
+    if (!nouvelles.length) return;
+    if (document.hidden && alertes) alerter(nouvelles);
+    attente.current.push(...nouvelles);
+    montrer();
+  });
+  // Les messages, le stockage et les alertes du navigateur sont hors de React : ils suivent chaque lecture.
+  useEffect(() => {
+    if (donnees) recevoir(donnees);
+  }, [donnees]);
+  // Ce qui est arrivé pendant que l’onglet était caché s’affiche au retour ; seul le navigateur annonce ce retour.
+  useEffect(() => {
+    const surRetour = () => montrer();
+    document.addEventListener("visibilitychange", surRetour);
+    return () => document.removeEventListener("visibilitychange", surRetour);
+  }, []);
+  const chercheMisesAJour = moi.sections.includes("updates");
+  // Le serveur n’a pas d’horloge pour cette recherche : c’est une console ouverte qui la déclenche.
+  useEffect(() => {
+    if (!chercheMisesAJour) return;
+    const chercher = () => void source.verifierMisesAJour().catch(() => {});
+    chercher();
+    return repeter(chercher, 15 * 60_000, document);
+  }, [chercheMisesAJour]);
   // Le choix « lu » vit dans le stockage du navigateur : ce compteur redessine après l’avoir changé.
   const [, redessiner] = useState(0);
   const notifications = donnees ?? [];
@@ -294,6 +332,13 @@ function Notifications() {
               );
             })}
           </ul>
+        )}
+        {alertesPossibles() && (
+          <div className="border-t border-kumo-hairline px-4 py-3">
+            {alertesBloquees()
+              ? <p className="m-0 text-sm text-kumo-subtle">Les alertes du navigateur sont bloquées dans les réglages du site.</p>
+              : <Switch label="M’alerter quand cet onglet est caché" checked={alertes} onCheckedChange={(v) => void reglerAlertes(compte, v).then(() => setAlertes(alertesActives(compte)))} />}
+          </div>
         )}
       </Popover.Content>
     </Popover>
@@ -397,7 +442,7 @@ function BarreHaut({ moi }: { moi: Moi | undefined }) {
         </Button>
       )}
       <MenuAide />
-      <Notifications />
+      {moi && <Notifications key={moi.id} moi={moi} />}
       <MenuCompte moi={moi} />
     </div>
   );
