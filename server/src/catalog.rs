@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     env,
     error::Error,
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
     path::Path,
@@ -63,6 +63,31 @@ pub(crate) fn rpm_repository(distro: &str, version: &str, arch: &str) -> Option<
         "centos" => format!("{root}{version}-stream/BaseOS/{upstream}/os"),
         _ => format!("{root}{version}/BaseOS/{upstream}/os"),
     })
+}
+
+const RPM_BOOT: [&str; 2] = ["images/pxeboot/vmlinuz", "images/pxeboot/initrd.img"];
+
+/// Le dépôt, puis les empreintes amont du noyau et de l’initrd. Les images préparées avant la
+/// signature du noyau n’ont que le dépôt.
+pub(crate) fn rpm_marker(folder: &Path) -> Option<String> {
+    let marker = folder.join(".rpm-verified");
+    fs::symlink_metadata(&marker)
+        .is_ok_and(|file| file.is_file() && file.len() <= 512)
+        .then(|| fs::read_to_string(marker).ok())
+        .flatten()
+}
+
+pub(crate) fn rpm_signed(marker: &str) -> bool {
+    RPM_BOOT.iter().all(|name| checksum(marker, name).is_some())
+}
+
+/// Le niveau x86-64 exigé par la distribution ; Fedora et EL8 acceptent tout processeur 64 bits.
+pub(crate) fn rpm_cpu_level(distro: &str, version: &str) -> u64 {
+    match (distro, version.parse::<u32>()) {
+        ("almalinux" | "centos" | "rocky", Ok(9)) => 2,
+        ("almalinux" | "centos" | "rocky", Ok(10..)) => 3,
+        _ => 1,
+    }
 }
 
 pub(crate) struct DebianRelease {
@@ -398,24 +423,24 @@ fn ubuntu_versions(
     )
 }
 
-fn rpm_bootable(index: &str) -> bool {
-    let mut checksums = index
+fn rpm_checksum<'a>(index: &'a str, file: &str) -> Option<&'a str> {
+    index
         .lines()
         .skip_while(|line| line.trim() != "[checksums]")
         .skip(1)
         .take_while(|line| !line.trim().starts_with('['))
-        .filter_map(|line| {
+        .find_map(|line| {
             let (name, value) = line.split_once('=')?;
             let digest = value.trim().strip_prefix("sha256:")?;
-            (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                .then_some(name.trim())
-        });
-    let (mut kernel, mut initrd) = (false, false);
-    checksums.any(|name| {
-        kernel |= name == "images/pxeboot/vmlinuz";
-        initrd |= name == "images/pxeboot/initrd.img";
-        kernel && initrd
-    })
+            (name.trim() == file
+                && digest.len() == 64
+                && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then_some(digest)
+        })
+}
+
+fn rpm_bootable(index: &str) -> bool {
+    RPM_BOOT.iter().all(|file| rpm_checksum(index, file).is_some())
 }
 
 fn rpm(distro: &str, fetch: &(impl Fn(&str) -> Option<String> + Sync)) -> Vec<Entry> {
@@ -513,6 +538,7 @@ pub(crate) fn refresh(config: &Path) -> Result<(), ErrorBox> {
         .filter(|dir| !dir.is_empty())
         .unwrap_or_else(|| "/srv/http".into());
     requeue_outdated_images(&db, Path::new(&http), |url| fetch_text(url, "10"))?;
+    requeue_outdated_rpm(&db, Path::new(&http), |url| fetch_text(url, "10"))?;
     let message = if proxmox.is_some() {
         format!("Catalogue à jour ({total} entrées découvertes)")
     } else {
@@ -677,6 +703,53 @@ fn requeue_outdated_images(
     Ok(())
 }
 
+/// Le dépôt d’une version majeure suit la dernière mineure : un noyau préparé avant elle ne
+/// correspond plus à l’installateur que ce dépôt fournit.
+fn requeue_outdated_rpm(
+    db: &Connection,
+    http: &Path,
+    fetch: impl Fn(&str) -> Option<String>,
+) -> Result<(), ErrorBox> {
+    let images = db
+        .prepare(
+            "SELECT id,distro,version_full,arch FROM os_images
+             WHERE distro IN ('fedora','centos','almalinux','rocky') AND status='downloaded'
+             AND enabled=1 AND extract_method='direct' AND version_full IS NOT NULL",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, distro, version, arch) in images {
+        let Some(repo) = rpm_repository(&distro, &version, &arch) else {
+            continue;
+        };
+        let Some(index) = fetch(&format!("{repo}/.treeinfo")).filter(|index| rpm_bootable(index))
+        else {
+            continue;
+        };
+        let folder = http.join("netboot").join(&distro).join(&version).join(&arch);
+        let marker = rpm_marker(&folder).unwrap_or_default();
+        if RPM_BOOT.iter().all(|file| checksum(&marker, file) == rpm_checksum(&index, file)) {
+            continue;
+        }
+        if db.execute(
+            "UPDATE os_images SET status='pending',error_msg=NULL,progress_percent=0,updated_at=CURRENT_TIMESTAMP
+             WHERE id=?1 AND status='downloaded'",
+            [id],
+        )? > 0
+        {
+            println!("Rust queued a verified replacement for outdated {distro} netboot {version}/{arch}");
+        }
+    }
+    Ok(())
+}
+
 fn checksum<'a>(contents: &'a str, relative: &str) -> Option<&'a str> {
     contents.lines().find_map(|record| {
         let mut fields = record.split_ascii_whitespace();
@@ -712,4 +785,66 @@ fn sha256(file: &Path) -> io::Result<String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Tree(std::path::PathBuf);
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_new_minor_release_prepares_the_rpm_image_again() {
+        let tree = Tree(env::temp_dir().join(format!(
+            "pxe-rpm-test-{}",
+            crate::random_hex::<16>().unwrap()
+        )));
+        let (kernel, initrd) = ("a".repeat(64), "b".repeat(64));
+        let current = format!(
+            "\n{kernel}  images/pxeboot/vmlinuz\n{initrd}  images/pxeboot/initrd.img\n"
+        );
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        for (distro, version, recorded) in [
+            ("almalinux", "10", current.clone()),
+            ("rocky", "9", current.replace(&kernel, &"c".repeat(64))),
+            ("centos", "9", "\n".to_owned()),
+            ("fedora", "45", "\n".to_owned()),
+        ] {
+            db.execute(
+                "INSERT INTO os_images(distro,version,version_full,arch,enabled,status)
+                 VALUES(?1,?2,?2,'amd64',1,'downloaded')",
+                [distro, version],
+            )
+            .unwrap();
+            let folder = tree.0.join("netboot").join(distro).join(version).join("amd64");
+            fs::create_dir_all(&folder).unwrap();
+            let repo = rpm_repository(distro, version, "amd64").unwrap();
+            fs::write(folder.join(".rpm-verified"), repo + &recorded).unwrap();
+        }
+
+        requeue_outdated_rpm(&db, &tree.0, |url| {
+            // An unreachable mirror proves nothing about the prepared image.
+            (!url.contains("fedora")).then(|| format!(
+                "[checksums]\nimages/pxeboot/initrd.img = sha256:{initrd}\nimages/pxeboot/vmlinuz = sha256:{kernel}\n"
+            ))
+        })
+        .unwrap();
+
+        let status = |distro: &str| -> String {
+            db.query_row("SELECT status FROM os_images WHERE distro=?1", [distro], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(status("almalinux"), "downloaded");
+        assert_eq!(status("rocky"), "pending");
+        assert_eq!(status("centos"), "pending");
+        assert_eq!(status("fedora"), "downloaded");
+    }
 }
