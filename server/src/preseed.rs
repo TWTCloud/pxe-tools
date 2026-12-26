@@ -5,7 +5,9 @@ mod partition;
 pub(crate) use partition::{recipe_renderable, whole_disk};
 
 use crate::install::{self, Machine};
-use crate::pxe::{array_values, is_php_array, log_event, normalize_mac, parse_subnet};
+use crate::pxe::{
+    array_values, is_php_array, log_event, normalize_mac, owners_of_mac, parse_subnet, SHARED_CARD,
+};
 use crate::{header, php_string, php_trim, php_truthy, response, setting, HttpResponse, TEXT};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{Connection, TransactionBehavior};
@@ -55,7 +57,18 @@ pub fn serve(
         return Ok(reply(400, "# ERREUR : MAC manquante (?mac=...)\n"));
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(machine) = install::machine(&tx, raw_mac, false)? else {
+    let owners = owners_of_mac(&tx, &mac)?;
+    if owners.len() > 1 {
+        for id in &owners {
+            log_event(&tx, *id, "warning", SHARED_CARD, None, None)?;
+        }
+        tx.commit()?;
+        return Ok(reply(
+            409,
+            format!("# ERREUR : la MAC {mac} correspond à plusieurs appareils\n"),
+        ));
+    }
+    let Some(machine) = install::machine(&tx, raw_mac, true)? else {
         return Ok(reply(
             404,
             format!("# ERREUR : appareil introuvable pour MAC {mac}\n"),
@@ -93,6 +106,12 @@ pub fn serve(
             || source != expected
             || crate::dhcp_server::reserved_address(&tx, machine.id)? != expected
         {
+            // La réservation DHCP suit la carte de la fiche : une autre carte ne la reçoit pas.
+            if !machine.mac.eq_ignore_ascii_case(&mac) {
+                log_event(&tx, machine.id, "warning", "Installation refusée : l’adresse IPv4 réservée appartient à la carte de la fiche.", None, None)?;
+                tx.commit()?;
+                return Ok(reply(409, format!("# ERREUR : l’adresse IPv4 réservée appartient à la carte {} : démarrez par elle, ou reprogrammez l’installation sans réservation.\n", machine.mac)));
+            }
             return Ok(reply(409, "# ERREUR : l’appareil doit recevoir son adresse IPv4 réservée par DHCP avant l’installation.\n"));
         }
     }
@@ -113,7 +132,7 @@ pub fn serve(
     {
         return Ok(reply(503, "# ERREUR : jeton d'action invalide\n"));
     }
-    let seed = match Profile::new(&tx, &machine, &config) {
+    let seed = match Profile::new(&tx, &machine, &config, &mac) {
         Ok(profile) => profile,
         Err(ProfileError::Db(error)) => return Err(error),
         Err(ProfileError::Invalid(reason)) => {
@@ -166,7 +185,7 @@ pub(crate) fn validate_plan(
     machine: &Machine,
     config: &Value,
 ) -> rusqlite::Result<Result<(), &'static str>> {
-    match Profile::new(db, machine, config) {
+    match Profile::new(db, machine, config, &machine.mac) {
         Ok(_) => Ok(Ok(())),
         Err(ProfileError::Invalid(message)) => Ok(Err(message)),
         Err(ProfileError::Db(error)) => Err(error),
@@ -192,7 +211,13 @@ struct Profile {
 }
 
 impl Profile {
-    fn new(db: &Connection, machine: &Machine, config: &Value) -> Result<Self, ProfileError> {
+    // `boot` : la carte démarrée, qui n’est pas forcément celle de la fiche.
+    fn new(
+        db: &Connection,
+        machine: &Machine,
+        config: &Value,
+        boot: &str,
+    ) -> Result<Self, ProfileError> {
         let invalid = ProfileError::Invalid;
         let distro = distro_codename(config);
         if !matches!(
@@ -207,7 +232,7 @@ impl Profile {
                 "distribution non prise en charge par le preseed Rust.",
             ));
         }
-        let net = network::Network::new(config)
+        let net = network::Network::new(config, Some(boot))
             .ok_or_else(|| invalid("plan réseau non pris en charge par le preseed Rust."))?;
         if let Some((link, dhcp)) = crate::dhcp_server::configured(db)? {
             for address in crate::dhcp_server::static_addresses(config) {
@@ -229,8 +254,10 @@ impl Profile {
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default()
         };
-        let bootdev = fallback(&advanced["bootloader"]["bootdev"], "default");
-        if bootdev != "default" && !partitions.contains_disk(&bootdev) {
+        let mut bootdev = fallback(&advanced["bootloader"]["bootdev"], "default");
+        if bootdev == "default" {
+            bootdev.clone_from(&partitions.default_bootdev);
+        } else if !partitions.contains_disk(&bootdev) {
             return Err(invalid(
                 "la cible GRUB doit correspondre au disque vérifié.",
             ));
@@ -410,9 +437,9 @@ impl Profile {
                 STANDARD.encode(format!("{script}\n"))
             ));
         }
-        if !self.network.secondary.is_empty() {
+        if !self.network.target.is_empty() {
             late.push("in-target /bin/mkdir -p /etc/network/interfaces.d".into());
-            late.extend(self.network.secondary.iter().cloned());
+            late.extend(self.network.target.iter().cloned());
         }
         late.push(phase("late-command", "success"));
         late.push(phase("finished", "success"));
@@ -625,7 +652,7 @@ impl Profile {
         include.extend(self.network.packages.iter().copied().map(String::from));
         if tracked {
             include.extend(["curl", "iproute2"].map(String::from));
-        } else if !self.network.secondary.is_empty() {
+        } else if !self.network.target.is_empty() {
             include.push("iproute2".into());
         }
         if self.ansible.is_some() {
@@ -914,4 +941,142 @@ fn substitute(template: &str, blocks: HashMap<&str, String>) -> String {
     }
     result.push_str(rest);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const PRIMARY: &str = "02:00:00:00:00:01";
+    const SECOND: &str = "02:00:00:00:00:02";
+
+    fn device() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            r#"INSERT INTO settings(key,value) VALUES
+               ('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1');
+               INSERT INTO machines(id,mac,status,hostname,inventory_json,install_config_json)
+               VALUES(1,'02:00:00:00:00:01','configured','srv-demo',
+                 '{"interfaces":[{"name":"enp1s0","mac":"02:00:00:00:00:01"},{"name":"enp2s0","mac":"02-00-00-00-00-02"}]}',
+                 '{"distro":"debian","codename":"trixie","system_disk_path":"/dev/sda",
+                   "system_disk_identity":{"kind":"serial","value":"DEMO-01","status":"valid"},
+                   "admin_user_login":"demo","admin_user_pwhash":"$6$fixture$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./abcdefghijklmnopqrstuv",
+                   "root_login_mode":"disabled"}');"#,
+        )
+        .unwrap();
+        db
+    }
+
+    fn request(db: &mut Connection, mac: &str) -> (u16, String) {
+        let reply = serve(db, Some("192.0.2.50".parse().unwrap()), mac, None).unwrap();
+        let status = reply.status_code().0;
+        let body = String::from_utf8(reply.into_reader().into_inner()).unwrap();
+        (status, body)
+    }
+
+    #[test]
+    fn the_device_is_recognised_by_any_recorded_card_and_installs_through_it() {
+        for card in [PRIMARY, SECOND] {
+            let mut db = device();
+
+            let (status, body) = request(&mut db, card);
+
+            assert_eq!(status, 200, "{body}");
+            assert!(
+                body.contains(&format!("d-i netcfg/choose_interface select {card}\n")),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unrecorded_or_shared_card_receives_nothing() {
+        let mut db = device();
+        let (status, body) = request(&mut db, "02:00:00:00:00:03");
+        assert_eq!(status, 404, "{body}");
+
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,inventory_json)
+               VALUES(2,'02:00:00:00:00:09','{"interfaces":[{"mac":"02:00:00:00:00:02"}]}');"#,
+        )
+        .unwrap();
+        let (status, body) = request(&mut db, SECOND);
+        assert_eq!(status, 409, "{body}");
+        assert!(!body.contains("$6$"), "{body}");
+        let refusals: i64 = db
+            .query_row(
+                "SELECT count(*) FROM machine_events WHERE message=?1",
+                [SHARED_CARD],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(refusals, 2);
+        // La carte que le premier appareil est seul à porter reste servie.
+        assert_eq!(request(&mut db, PRIMARY).0, 200);
+    }
+
+    #[test]
+    fn a_reserved_address_stays_tied_to_the_card_of_the_record() {
+        let mut db = device();
+        db.execute_batch(
+            "UPDATE machines SET install_config_json=json_set(install_config_json,'$.dhcp_reserved_ip','192.0.2.60');",
+        )
+        .unwrap();
+
+        let (status, body) = request(&mut db, SECOND);
+
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains(&format!("appartient à la carte {PRIMARY}")), "{body}");
+    }
+
+    // GRUB on a single member leaves a mirror that does not boot from the other disk.
+    #[test]
+    fn every_raid_disk_receives_grub_unless_one_is_chosen() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let machine = Machine {
+            id: 1,
+            mac: "02:00:00:00:00:01".into(),
+            status: "configured".into(),
+            config: None,
+            hostname: None,
+            domain: None,
+            root_hash: None,
+        };
+        let member = |path: &str, id: &str| {
+            json!({"path":path,"partitions":[
+                {"id":format!("{id}1"),"fs":"biosgrub","size_mb":1},
+                {"id":format!("{id}2"),"fs":"raid-member","fill":true},
+            ]})
+        };
+        let plan = json!({
+            "target_disks": ["/dev/sda", "/dev/sdb"],
+            "target_disk_identities": {
+                "/dev/sda": {"kind":"serial","value":"DEMO-A"},
+                "/dev/sdb": {"kind":"serial","value":"DEMO-B"},
+            },
+            "disks": [member("/dev/sda", "a"), member("/dev/sdb", "b")],
+            "raid_arrays": [{"name":"md0","level":1,"members":["a2","b2"]}],
+        });
+        let seed = |bootdev: &str| {
+            let config = json!({
+                "partition_mode": "custom",
+                "partition_custom_json": plan.to_string(),
+                "advanced": {"bootloader": {"bootdev": bootdev}},
+            });
+            let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac) else {
+                panic!("RAID profile refused");
+            };
+            profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)
+        };
+
+        let everywhere = seed("default");
+        assert!(everywhere.contains("d-i grub-installer/bootdev string /dev/sda /dev/sdb\n"));
+        assert!(everywhere.contains(" '/dev/sda /dev/sdb' "));
+        assert!(seed("/dev/sdb").contains("d-i grub-installer/bootdev string /dev/sdb\n"));
+    }
 }

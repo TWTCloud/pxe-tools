@@ -339,6 +339,7 @@ async fn console_navigation_matrix() {
         ),
         ("/nimporte-quoi", [missing, welcome], [missing; 2], missing),
         ("/healthz", [ok; 2], [ok; 2], ok),
+        ("/api/health", [ok; 2], [ok; 2], ok),
         (
             "/api/v1/devices",
             [unauthorized; 2],
@@ -408,6 +409,8 @@ async fn console_navigation_matrix() {
                             assert!(reply.body.is_empty(), "{context}");
                         } else if path == "/healthz" {
                             assert_eq!(reply.body, "ok\n", "{context}");
+                        } else if path == "/api/health" {
+                            assert_eq!(reply.body, r#"{"status":"ok"}"#, "{context}");
                         } else if expected == unauthorized && !path.starts_with("/api/") {
                             assert_eq!(reply.body, "Authentication required\n", "{context}");
                         } else if expected == missing

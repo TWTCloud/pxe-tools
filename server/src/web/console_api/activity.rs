@@ -462,21 +462,22 @@ fn disks(db: &Connection, action: i64, kind: &str) -> Result<Vec<Value>, ErrorBo
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some((disks, mode)) = wipe else {
+    let Some((disks, overall)) = wipe else {
         return Ok(Vec::new());
     };
     let disks: Value = serde_json::from_str(&disks).unwrap_or_default();
-    let mode = match mode.as_str() {
-        "full" => "Effacement complet",
-        _ => "Effacement rapide",
-    };
     Ok(crate::pxe::array_values(&disks)
-        .filter_map(|disk| disk.as_str().or_else(|| disk["disk"].as_str()))
-        .map(|disk| {
-            json!({
-                "disk": disk, "mode": mode, "percent": null, "pass": null,
+        .filter_map(|disk| {
+            // Les lignes héritées de PHP peuvent ne porter que le chemin, sans mode par disque.
+            let name = disk.as_str().or_else(|| disk["name"].as_str())?;
+            let mode = match disk["mode"].as_str().unwrap_or(&overall) {
+                "full" => "Effacement complet",
+                _ => "Effacement rapide",
+            };
+            Some(json!({
+                "disk": name, "mode": mode, "percent": null, "pass": null,
                 "bad_blocks": null, "eta_seconds": null,
-            })
+            }))
         })
         .collect())
 }
