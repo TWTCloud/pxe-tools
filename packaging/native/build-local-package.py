@@ -293,7 +293,8 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
           maintainer: str = 'PXE Tools local test <maintainers@example.invalid>',
           rust_binary: Path | None = None, rust_guided: bool = False,
           rust_notices: Path | None = None, windows_helper: Path | None = None,
-          upgrade_fixture: bool = False) -> None:
+          upgrade_fixture: bool = False, pack=None) -> None:
+    """Stage the payload and write it as a Debian package, or hand it to pack(root, temporary)."""
     if package_name not in ('pxe-tools-local-test', 'pxe-tools'):
         raise ValueError('unsupported package name')
     if architecture not in GRUB_DEPENDENCIES:
@@ -490,8 +491,11 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         if rust_binary is not None:
             # The only intentional symlink in the payload. Keep it relative for dpkg roots.
             binary.with_name('pxe-tools-rust').symlink_to(binary.name)
-        archive=Path(temporary)/'package.deb'
-        subprocess.run(['dpkg-deb','--build','--root-owner-group',str(root),str(archive)],check=True,stdout=subprocess.DEVNULL)
+        if pack is None:
+            archive=Path(temporary)/'package.deb'
+            subprocess.run(['dpkg-deb','--build','--root-owner-group',str(root),str(archive)],check=True,stdout=subprocess.DEVNULL)
+        else:
+            archive = pack(root, Path(temporary))
         # Exclusive open prevents destroying a previously produced artifact.
         with destination.open('xb') as output, archive.open('rb') as source:
             shutil.copyfileobj(source,output)
