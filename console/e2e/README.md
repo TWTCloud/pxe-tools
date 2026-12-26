@@ -53,7 +53,8 @@ test("le menu se ferme avec Échap et rend le focus", async ({ page }) => {
 - `test` vient de `outils/essai.ts` : il fournit la session, le serveur, et fait échouer l’essai sur toute erreur
   dans la console du navigateur ou demande vers l’extérieur. `surveillance.tolerer(/…/)` accepte une erreur provoquée exprès.
 - Chaque processus d’essai a son serveur et sa base, mais les essais d’un même processus les partagent. Un essai qui
-  écrit crée son appareil avec `declarer` ou `preparer` (`outils/appareils.ts`) au lieu de changer ceux des données d’essai.
+  écrit crée son appareil avec `declarer` ou `preparer` (`outils/appareils.ts`), son système avec `ajouterSysteme`
+  (`outils/systemes.ts`), au lieu de changer ceux des données d’essai.
 - Le résultat d’une écriture se vérifie dans la base : `serveur.base((b) => b.prepare("SELECT …").get(id))`.
 - Cherchez les éléments par leur rôle et leur nom, comme un lecteur d’écran. Pas de pause fixe, pas de reprise automatique.
 - Un écran modifié par une PR change ses essais dans la même PR.
@@ -90,13 +91,11 @@ toujours HTTP vers HTTPS. La copie est jugée en collant dans un champ, comme le
 
 | Parcours | PR |
 | --- | --- |
-| Systèmes et catalogue | 409 |
-| Modèles d’installation : liste, édition, import | 410, 412 |
+| Modèles d’installation : création, édition, import | 412 |
 | Réglages du serveur | 414 |
 | Ansible | 416 |
 | Comptes, jetons et « Mon compte » | 417 |
 | Partitionner à la main | 423 |
-| Téléchargement resté bloqué : « bloqué », puis « Relancer le téléchargement » | 409 |
 | Confirmation par saisie : le mot se copie au clic et au clavier, « Copié » s’affiche, le focus revient au champ, le mot reste sélectionnable | 442 |
 | Le même parcours en HTTP hors contexte sécurisé | 449 |
 
