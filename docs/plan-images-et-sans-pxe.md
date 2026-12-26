@@ -78,3 +78,27 @@ Ce que cela change pour les serveurs distants (plan `docs/plan-provisionnement-s
 
 Hors périmètre tant que ce n'est pas demandé : planification des playbooks, Terraform, création de machines
 virtuelles chez un fournisseur tiers.
+
+### Ajouter un serveur existant : parcours sans friction
+
+PXE Tools doit toujours pouvoir joindre le serveur en SSH ; l'inverse n'est jamais exigé, car une console de
+gestion n'a pas à être exposée sur Internet. L'écran d'ajout pose deux choix, avec le plus sûr présélectionné.
+
+Donner l'accès à PXE Tools :
+
+1. Coller la commande de préparation sur le serveur (présélectionné).
+2. Déposer la clé publique de PXE Tools chez l'hébergeur à la création du serveur : rien à coller ensuite.
+3. Saisir une fois le mot de passe du serveur, quand ni l'un ni l'autre n'est possible. Il sert à installer la
+   clé, n'est jamais enregistré ni journalisé, et l'écran conseille de le changer ensuite.
+
+Vérifier l'identité du serveur :
+
+1. Automatique, quand la commande de préparation a pu joindre PXE Tools.
+2. Coller la ligne affichée par la commande.
+3. Saisir l'empreinte, si on la possède déjà (panneau de l'hébergeur, autre outil), ou la passer par l'API.
+4. Accepter l'empreinte présentée à la première connexion. L'écran l'affiche et dit ce que ce choix laisse
+   sans protection ; le choix est noté dans le journal avec son auteur. Par l'API, il doit être demandé
+   explicitement pour chaque serveur.
+
+Dans tous les cas, l'empreinte retenue ne change plus : un changement bloque les playbooks jusqu'à une
+nouvelle validation par un administrateur.
