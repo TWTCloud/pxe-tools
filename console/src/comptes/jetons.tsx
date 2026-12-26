@@ -1,12 +1,12 @@
 /** Jetons d’accès à l’API : les siens sur « Mon compte », ceux de tous les comptes depuis les réglages. */
 import { source } from "@donnees";
-import { Button, ClipboardText, DropdownMenu, Input, LayerDialog, Select } from "@cloudflare/kumo";
+import { Button, DropdownMenu, Input, LayerDialog, Select } from "@cloudflare/kumo";
 import { ArrowsClockwiseIcon, DotsThreeIcon, PlusIcon, ProhibitIcon } from "@phosphor-icons/react";
 import { useCallback, useState } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { DroitConnu, Jeton, Jetons as VueJetons, SaisieJeton } from "../api/types.ts";
-import { Confirmation } from "../composants.tsx";
+import { Confirmation, Copiable } from "../composants.tsx";
 import { annoncer } from "../messages.ts";
 import { enErreur } from "../modeles/champs.tsx";
 import { Echec, useEnvoi } from "../modeles/fenetres.tsx";
@@ -75,7 +75,7 @@ export function SecretAffiche({ secret }: { secret: string }) {
   return (
     <div className="flex flex-col gap-3">
       <p className="m-0 text-base text-pretty text-kumo-default">Il ne sera plus jamais affiché. Rangez-le dans un endroit sûr.</p>
-      <ClipboardText text={secret} labels={{ copyAction: "Copier le jeton" }} tooltip={{ text: "Copier", copiedText: "Copié" }} />
+      <Copiable valeur={secret} nom="Copier le jeton" encadre />
     </div>
   );
 }
