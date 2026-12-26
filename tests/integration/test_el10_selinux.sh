@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LGPL-3.0-only
-# Install the package on a throwaway Enterprise Linux 10 machine with its own
-# kernel, serve DHCP, TFTP and HTTP on an isolated veth, and accept no SELinux
+# Install the package on a throwaway Enterprise Linux 10 or Fedora machine with
+# its own kernel, serve DHCP, TFTP and HTTP on an isolated veth, and accept no SELinux
 # denial. A container cannot prove this. Never run it on a machine in use.
 # Usage (root): test_el10_selinux.sh PACKAGE.rpm DHCP_CLIENT.py [NEWER.rpm]
 set -Eeuo pipefail
@@ -65,6 +65,17 @@ apply_network() {
     echo "Application du réseau : $state" >&2
     return 1
 }
+# A small image with its recorded digests: the boot network refuses to start without one.
+publish_alpine() (
+    version=$(python3 -c 'import json; print(json.load(open("/opt/pxe-tools/scripts/alpine-release.json"))["version"])')
+    for arch in amd64 arm64; do
+        install -d -m 0755 "$1/netboot/alpine-service/$version/$arch"
+        cd "$1/netboot/alpine-service/$version/$arch"
+        for file in linux initrd.gz modloop service.apkovl.tar.gz; do printf 'fixture' >"$file"; done
+        { printf '%s\n' "$version"; sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready
+    done
+)
+publish_alpine "$(. /var/lib/pxe-tools-native/runtime.env; printf '%s' "$HTTP_ROOT")"
 lan="network_address_0=$server%7C$address"
 apply_network "role=server&$lan&dhcp_first=192.0.2.100&dhcp_last=192.0.2.120&dhcp_gateway=192.0.2.254&dhcp_dns=192.0.2.253&dhcp_confirm=yes"
 systemctl is-active --quiet pxe-tools-dnsmasq.service
@@ -104,4 +115,4 @@ if [[ -n "$found" ]]; then
     printf 'Refus SELinux :\n%s\n' "$found" >&2
     exit 1
 fi
-echo 'EL10, SELinux enforcing : installation, pare-feu, DHCP, TFTP et HTTP sans refus.'
+echo "$(. /etc/os-release; echo "$PRETTY_NAME"), SELinux enforcing : installation, pare-feu, DHCP, TFTP et HTTP sans refus."

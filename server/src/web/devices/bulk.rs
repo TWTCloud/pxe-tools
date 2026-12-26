@@ -299,6 +299,9 @@ fn make_plan(
             "Définissez un nom d’hôte valide dans l’assistant individuel.",
         )));
     }
+    if crate::ansible_hosts::names_other_hosts(db, &hostname)? {
+        return Ok(Err(Rejection::adapt(crate::ansible_hosts::RULE)));
+    }
     let Some(arch @ ("amd64" | "arm64")) = device.arch.as_deref() else {
         return Ok(Err(Rejection::block("Inventaire PXE requis.")));
     };

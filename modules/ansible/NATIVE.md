@@ -55,11 +55,26 @@ déléguées à un autre hôte, de collecte de faits (`setup`) ou locales (`debu
 pour cela son greffon `pxe_provision_receipt` devant les chemins de greffons
 que donne `ansible-config` : ceux de l’`ansible.cfg` du dépôt restent chargés.
 
+Le nom d’hôte d’un appareil doit être celui d’une machine de l’inventaire :
+le playbook n’agit que sur elle. Il ne contient que des lettres, chiffres, `.`,
+`_` et `-`, et n’est ni `all`, ni `ungrouped`, ni `localhost`, ni `127.0.0.1`.
+Un groupe peut porter le même nom qu’une machine, pas en tenir lieu. Le worker
+le vérifie avec `ansible-inventory` avant chaque lancement et refuse sinon de
+lancer le playbook. La console refuse ces noms à la saisie, ainsi que ceux des
+groupes sans machine homonyme, tels que lus au dernier lancement.
+
 Un redéploiement reçoit les mêmes variables que l’installation. Quand
 l’approbation des sources est activée, il n’exécute que les fichiers approuvés
 pour le rôle. Il est refusé tant que le dépôt a avancé depuis l’approbation, y
 compris après un envoi reçu par le webhook : approuvez les fichiers, puis
 relancez.
+
+Le service web ne lit pas le clone des playbooks, privé au compte Ansible. Un
+envoi limité à `host_vars/<machine>` relance cette machine. Un envoi de portée
+globale, ou dont l’inventaire ou le playbook est illisible, relance tous les
+appareils dont le redéploiement automatique est activé. Quand la portée n’a pas
+pu être lue, le journal du service, la tâche et l’historique de chaque appareil
+l’indiquent.
 
 Avec l’approbation activée, installation et redéploiement exigent un inventaire
 désigné par `ANSIBLE_INVENTORY`, placé **hors du dépôt cloné** : Ansible charge

@@ -241,7 +241,8 @@ async fn reglages_partiels() {
 /// Le même changement laisse la même base, événements et menus compris, que l’ancienne page.
 #[tokio::test]
 async fn les_reglages_font_comme_l_ancienne_page() {
-    const DATES: &str = "UPDATE machine_events SET created_at=''; UPDATE init_jobs SET created_at=''; UPDATE machines SET created_at='';";
+    // Le déclencheur remettrait l’heure courante dans `updated_at` pendant cet effacement.
+    const DATES: &str = "DROP TRIGGER machines_updated; UPDATE machine_events SET created_at=''; UPDATE init_jobs SET created_at=''; UPDATE machines SET created_at='',updated_at='';";
     let (page, api) = (bench(), bench());
     submit(&page, "/admin/inventaire/4", "_method=PUT&boot_mode=tftp&local_boot_source=manual&notes=Baie+3").await;
     accepted(&api, "PATCH", "/4", json!({"boot_mode": "tftp", "local_boot_source": "manual", "notes": "Baie 3"}), 204).await;

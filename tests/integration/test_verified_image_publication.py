@@ -71,6 +71,8 @@ done
 import sys
 import urllib.request
 args = sys.argv[1:]
+if '-L' in args:
+    sys.exit("Unknown option '-L'")  # like wget2, the wget of Fedora
 output = args[args.index('-O') + 1]
 with urllib.request.urlopen(args[-1], timeout=10) as response, open(output, 'wb') as target:
     while chunk := response.read(65536):
