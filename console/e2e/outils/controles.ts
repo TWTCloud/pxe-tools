@@ -104,3 +104,6 @@ export async function ouvreEtFermeAuClavier(page: Page, declencheur: Locator, co
   await expect(contenu).toBeHidden();
   await expect(declencheur).toBeFocused();
 }
+
+/** Le vrai champ d’un secret : sans le focus, Kumo le recouvre d’un masque qui porte le même nom. */
+export const champSecret = (dans: Page | Locator, libelle: string) => dans.getByLabel(libelle, { exact: true }).and(dans.locator("input"));

@@ -2,8 +2,9 @@
 /** Ansible : les réglages du module, et les commandes sur la fiche d’un appareil. */
 import { randomBytes } from "node:crypto";
 import { expect, test, type Page } from "./outils/essai.ts";
-import { ouvrir, sansDebordement } from "./outils/controles.ts";
+import { champSecret, ouvrir, sansDebordement } from "./outils/controles.ts";
 import { colle } from "./outils/presse-papiers.ts";
+import { LECTURE_TROP_TOT, dossierInstalle, ouvrirSection } from "./outils/reglages.ts";
 import { jouer, modifierReponse } from "./outils/reponses.ts";
 
 interface Vue {
@@ -11,13 +12,12 @@ interface Vue {
   approval: unknown;
 }
 const REGLAGES = "/admin/api/settings/ansible";
-const ouvrirAnsible = async (page: Page) => {
-  await ouvrir(page, "/reglages/ansible", "Réglages");
-  return page.locator("#s-ansible");
-};
+const ouvrirAnsible = (page: Page) => ouvrirSection(page, "ansible");
+
+test.beforeEach(({ surveillance }) => surveillance.tolerer(LECTURE_TROP_TOT));
 
 test("tout déplié, le module tient à 320 px en clair et en sombre", async ({ page }) => {
-  await modifierReponse<Vue>(page, REGLAGES, (r) => ({ ...r, module: { ...r.module, workdir: "/var/lib/pxe-tools-ansible/workspace" } }));
+  await dossierInstalle(page);
   await page.setViewportSize({ width: 320, height: 720 });
   const ansible = await ouvrirAnsible(page);
   for (const partie of ["Profil PXE (facultatif)", "Publication sur GitHub (facultative)", "Redéploiement automatique (facultatif)"]) {
@@ -67,6 +67,7 @@ test("le secret du webhook s’affiche une fois, se copie, et ne revient pas apr
   const secret = (await copier.textContent())?.trim() ?? "";
   expect(secret.length).toBeGreaterThan(20);
   await copier.click();
+  await expect(annonce.getByRole("button", { name: "Copié", exact: true })).toBeVisible();
   expect(await colle(page)).toBe(secret);
   await page.reload();
   await expect(ansible.getByText("Un secret est enregistré. Laissez vide pour le garder.")).toBeVisible();
@@ -99,7 +100,7 @@ test("les sources à approuver se relisent à 320 px, puis s’approuvent une pa
 test("le mot de passe du coffre part au serveur et quitte le champ", async ({ page }) => {
   const demandes = await jouer(page, "POST", `${REGLAGES}/vault`, {});
   const ansible = await ouvrirAnsible(page);
-  const champ = ansible.getByLabel("Mot de passe du coffre");
+  const champ = champSecret(ansible, "Mot de passe du coffre");
   await champ.fill("coffre-d-essai");
   await ansible.getByRole("button", { name: "Déverrouiller" }).click();
   await expect(page.getByText("Mot de passe transmis")).toBeVisible();

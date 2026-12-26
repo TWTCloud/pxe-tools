@@ -2,7 +2,7 @@
 /** « Partitionner à la main », depuis l’assistant d’installation. */
 import { expect, test, type Page } from "./outils/essai.ts";
 import { preparer, type Appareil } from "./outils/appareils.ts";
-import { ouvreEtFermeAuClavier, ouvrir, sansDebordement } from "./outils/controles.ts";
+import { champSecret, ouvreEtFermeAuClavier, ouvrir, sansDebordement } from "./outils/controles.ts";
 
 const TITRE = "Installer un système";
 
@@ -67,8 +67,8 @@ test("de l’éditeur au suivi : rien ne part sans l’accord et le mot exact", 
   await expect(page.getByRole("heading", { name: "Comment s’appellera-t-il ?" })).toBeFocused();
   await sansDebordement(page);
   await page.getByLabel("Nom de l’appareil").fill(appareil.nom);
-  await page.getByLabel("Compte à créer").fill("atelier");
-  await page.getByLabel(/^Mot de passe/).first().fill("un-mot-de-passe-d-essai");
+  await page.getByLabel("Identifiant du compte").fill("atelier");
+  for (const libelle of ["Nouveau mot de passe du compte", "Le même nouveau mot de passe"]) await champSecret(page, libelle).fill("un-mot-de-passe-d-essai");
   await page.getByRole("button", { name: "Vérifier avant d’installer" }).click();
 
   await expect(page.getByRole("heading", { name: "Installer Debian 13.7.0 ?" })).toBeFocused();

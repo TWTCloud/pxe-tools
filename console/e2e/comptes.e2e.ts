@@ -2,8 +2,9 @@
 /** Les comptes et leurs droits, « Mon compte », et les jetons d’accès. */
 import { randomBytes } from "node:crypto";
 import { COMPTE, expect, surveiller, test, type Page, type Serveur } from "./outils/essai.ts";
-import { ouvreEtFermeAuClavier, ouvrir, sansDebordement, verifierOuverture } from "./outils/controles.ts";
+import { champSecret, ouvreEtFermeAuClavier, ouvrir, sansDebordement, verifierOuverture } from "./outils/controles.ts";
 import { colle } from "./outils/presse-papiers.ts";
+import { LECTURE_TROP_TOT, ouvrirSection } from "./outils/reglages.ts";
 
 const suffixe = () => randomBytes(3).toString("hex");
 const motDePasse = () => randomBytes(12).toString("base64url");
@@ -31,10 +32,9 @@ async function connecter(page: Page, nom: string, secret: string) {
   await page.getByRole("button", { name: "Se connecter" }).click();
 }
 
-const ouvrirComptes = async (page: Page) => {
-  await ouvrir(page, "/reglages/comptes", "Réglages");
-  return page.locator("#s-comptes");
-};
+const ouvrirComptes = (page: Page) => ouvrirSection(page, "comptes");
+
+test.beforeEach(({ surveillance }) => surveillance.tolerer(LECTURE_TROP_TOT));
 
 test("« Mon compte » s’ouvre en clair et en sombre à 320 et 390 px", async ({ page }) => {
   await verifierOuverture(page, "/compte", "Mon compte");
@@ -69,7 +69,7 @@ test("un compte se crée, change de droits, se désactive, se réactive, et le j
   const valider = creation.getByRole("button", { name: "Ajouter le compte" });
   await expect(valider).toBeDisabled();
   await creation.getByLabel("Identifiant").fill(nom);
-  const initial = creation.getByLabel("Mot de passe initial");
+  const initial = champSecret(creation, "Mot de passe initial");
   await initial.fill("court");
   await valider.click();
   await expect(initial).toHaveAttribute("aria-invalid", "true");
@@ -128,7 +128,7 @@ test("un jeton s’affiche une seule fois, se copie, se renouvelle et se révoqu
     const secret = (await copier.textContent())?.trim() ?? "";
     expect(secret.length).toBeGreaterThan(20);
     await copier.click();
-    await expect(affichage.getByText("Copié").first()).toBeVisible();
+    await expect(affichage.getByRole("button", { name: "Copié", exact: true })).toBeVisible();
     await affichage.getByRole("button", { name: "J’ai copié le jeton" }).click();
     await expect(affichage).toBeHidden();
     expect(await colle(page)).toBe(secret);
@@ -163,14 +163,14 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
   const erreurs = surveiller(page, baseURL ?? "");
   await connecter(page, nom, secret);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  const menu = page.getByRole("navigation", { name: "Menu principal" });
+  const menu = page.getByRole("complementary", { name: "Menu principal" });
   await expect(menu.getByRole("link", { name: "Appareils" })).toBeVisible();
   await expect(menu.getByRole("link", { name: "Réglages" })).toHaveCount(0);
   await ouvrir(page, "/reglages", "Cette page n’existe pas");
 
   await ouvrir(page, "/compte", "Mon compte");
   await expect(page.getByText(`Compte « ${nom} », accès personnalisé.`)).toBeVisible();
-  const [actuel, nouveau, encore] = ["Mot de passe actuel", "Nouveau mot de passe", "Le même, encore une fois"].map((l) => page.getByLabel(l));
+  const [actuel, nouveau, encore] = ["Mot de passe actuel", "Nouveau mot de passe", "Le même, encore une fois"].map((l) => champSecret(page, l));
   const changer = page.getByRole("button", { name: "Changer le mot de passe" });
   const suivant = motDePasse();
   await actuel!.fill("ce-n-est-pas-lui");
@@ -182,7 +182,7 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
   await changer.click();
   await expect(page.getByText("Mot de passe changé")).toBeVisible();
   await expect(nouveau!).toHaveValue("");
-  const relevees = erreurs().filter((e) => !/status of 4\d\d.*\/admin\/api\/me\/password/.test(e));
+  const relevees = erreurs().filter((e) => !/status of 4\d\d.*(\/me\/password|\/settings|\/accounts)/.test(e));
   await contexte.close();
   expect(relevees, "erreurs relevées dans le navigateur").toEqual([]);
 

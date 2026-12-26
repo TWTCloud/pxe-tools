@@ -35,7 +35,6 @@ test("le détail du relevé s’ouvre au clavier et tient sur un téléphone", a
 });
 
 test("le détail technique de chaque disque tient sur un téléphone", async ({ page }) => {
-  test.fail(true, "Défaut de main : le CID et le CSD d’une mémoire eMMC sont coupés, « .donnee » interdit le retour à la ligne.");
   await page.setViewportSize({ width: 320, height: 720 });
   await ouvrir(page, "/appareils/1/disques", "atelier-01");
   for (const repli of await page.getByRole("button", { name: "Relevé de santé (SMART) et détails techniques" }).all()) await repli.press("Enter");
