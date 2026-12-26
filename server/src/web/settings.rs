@@ -14,11 +14,13 @@ use hyper::{body::Bytes, Response, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{collections::HashMap, net::Ipv4Addr, path::Path};
 
+mod iso_share;
 #[cfg(test)]
 mod refusal_tests;
 
 pub(super) const NETWORK: &str = "/settings/network";
 pub(super) const IPXE: &str = "/settings/ipxe";
+const ISO_SHARE: &str = "/settings/iso-share";
 const CONFIGURATION_TASKS: &str = "/settings/configuration/tasks";
 const IPXE_TASKS: &str = "/settings/ipxe/tasks";
 const CONFIGURATION_JOB_IDS: &str = "appliance_last_job_ids";
@@ -47,6 +49,7 @@ pub(super) enum Route {
     Dns,
     Ipxe,
     IpxeTasks,
+    IsoShare,
     RebuildGrub,
     RegenerateMok,
     Apply,
@@ -67,6 +70,7 @@ impl Route {
             "/settings/default-dns" => Self::Dns,
             IPXE => Self::Ipxe,
             IPXE_TASKS => Self::IpxeTasks,
+            ISO_SHARE => Self::IsoShare,
             "/settings/rebuild-grub" => Self::RebuildGrub,
             "/settings/regenerate-mok" => Self::RegenerateMok,
             "/settings/apply-config" => Self::Apply,
@@ -105,6 +109,9 @@ impl Route {
         }
         if matches!(self, Self::Ansible | Self::VaultUnlock) {
             return ansible_settings::serve(db, db_path, matches!(self, Self::VaultUnlock), form);
+        }
+        if matches!(self, Self::IsoShare) {
+            return iso_share::serve(db, db_path, form);
         }
         let can_logs = account.allows(super::access::Permission::Logs);
         let task_feed = match self {
@@ -162,7 +169,7 @@ impl Route {
         let target = match self {
             Self::Updates | Self::UpdateStatus => unreachable!("handled above"),
             Self::Ansible | Self::VaultUnlock => unreachable!("handled above"),
-            Self::ConfigurationTasks | Self::IpxeTasks => unreachable!("handled above"),
+            Self::ConfigurationTasks | Self::IpxeTasks | Self::IsoShare => unreachable!("handled above"),
             Self::ResetDevices | Self::FactoryReset => unreachable!("handled above"),
             Self::General => {
                 let [(key, value)] = input.as_slice() else {
