@@ -159,6 +159,7 @@ test("un port déjà pris se dit, et la console garde le sien", async ({ page, s
   // Un autre programme tient le port : c’est le vrai serveur qui refuse de l’ouvrir.
   const occupant = createServer();
   await new Promise<void>((pret) => occupant.listen(0, "127.0.0.1", pret));
+  await dossierInstalle(page);
   const pris = String((occupant.address() as AddressInfo).port);
   await ouvrir(page, "/reglages/acces", TITRE);
   const acces = section(page, "acces");
