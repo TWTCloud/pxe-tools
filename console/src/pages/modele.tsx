@@ -15,7 +15,7 @@ import { annoncer } from "../messages.ts";
 import { ChampVersion, ChampsAcces, ChampsPlaybook, enErreur, type Refus } from "../modeles/champs.tsx";
 import { EditeurDisques } from "../modeles/disques.tsx";
 import { Echec, Exporter, useEnvoi } from "../modeles/fenetres.tsx";
-import { ecrireRecette, ecrireReseau, lirePlan, lireRecette, lireReseau, type Plan, type Recette } from "../modeles/recette.ts";
+import { ADRESSE_FIXE_EN_ATTENTE, ecrireRecette, ecrireReseau, lirePlan, lireRecette, lireReseau, type Plan, type Recette } from "../modeles/recette.ts";
 import { EditeurReseau } from "../modeles/reseau.tsx";
 import { confirmation, debian, familleModele, modification, nomFamille, saisieDe, type Saisie } from "../modeles/saisie.ts";
 import { lien } from "../route.ts";
@@ -57,11 +57,13 @@ interface Sujet {
 
 const remplis = (champs: ChampReglage[]) => champs.filter((c) => c.value).length;
 
+const modeSansPlan = (reglages: ReglagesDebian, valeur: (cle: string, origine: string) => string) =>
+  valeur("network_mode", reglages.groups.find((g) => g.id === "network")?.fields.find((c) => c.key === "network_mode")?.value ?? "");
+
 /** Chaque sujet en quelques mots : la page d’un modèle dit ce qu’il fera sans l’ouvrir. */
 export function sujetsDe(fiche: FicheModele, reglages: ReglagesDebian, valeur: (cle: string, origine: string) => string): Sujet[] {
   const modifies = (n: number) => (n === 0 ? "Valeurs d’origine" : n > 1 ? `${n} réglages renseignés` : "1 réglage renseigné");
-  const groupe = (id: string) => reglages.groups.find((g) => g.id === id);
-  const reseau = valeur("network_plan", reglages.network_plan) ? "Cartes réglées une par une" : valeur("network_mode", groupe("network")?.fields.find((c) => c.key === "network_mode")?.value ?? "") === "static" ? "Adresse fixe" : "Adresse automatique (DHCP)";
+  const reseau = valeur("network_plan", reglages.network_plan) ? "Cartes réglées une par une" : modeSansPlan(reglages, valeur) === "static" ? `Adresse fixe, ${ADRESSE_FIXE_EN_ATTENTE}` : "Adresse automatique (DHCP)";
   return [
     { id: "general", titre: "Nom, compte et accès", groupe: "Essentiel", resume: `Compte « ${fiche.login} »` },
     { id: "disks", titre: "Disques", groupe: "Essentiel", resume: valeur("partition_mode", reglages.partition_mode) === "custom" ? "Sur mesure" : "Disque entier" },
@@ -283,7 +285,7 @@ function Disques({ id, reglages, valeur, regler, choisirReference }: PropsPlans 
 function Cartes({ id, reglages, valeur, regler, choisirReference }: PropsPlans & { id: string; choisirReference: (id: string) => void }) {
   const plan = essayer(() => lireReseau(valeur("network_plan", reglages.network_plan)));
   if (!plan) return <Illisible id={id} />;
-  return <EditeurReseau cartes={plan.lu.cartes} principale={plan.lu.principale} changer={(cartes, principale) => regler({ network_plan: ecrireReseau(cartes, principale) })} reference={reglages.reference} choisirReference={choisirReference} />;
+  return <EditeurReseau cartes={plan.lu.cartes} principale={plan.lu.principale} modeSansPlan={modeSansPlan(reglages, valeur)} changer={(cartes, principale) => regler({ network_plan: ecrireReseau(cartes, principale) })} reference={reglages.reference} choisirReference={choisirReference} />;
 }
 
 function Brut({ reglages, valeur, regler, refus }: PropsPlans & { refus: Refus }): ReactNode {

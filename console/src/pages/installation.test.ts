@@ -3,7 +3,7 @@ import fiche from "../../contract/device.json";
 import options from "../../contract/install-options.json";
 import { ErreurApi, ErreurCoupure } from "../api/client.ts";
 import type { FicheAppareil, OptionsInstallation } from "../api/types.ts";
-import { apresRefus, demandeDe, disquesDe, erreursDe, modeleRetenu, modelesDe, reglagesInitiaux, systemesDe, type Choix } from "./installation.ts";
+import { apresRefus, demandeDe, disquesDe, erreursDe, libelleReseau, modeleRetenu, modelesDe, reglagesInitiaux, systemesDe, type Choix } from "./installation.ts";
 
 const OPTIONS = options as OptionsInstallation;
 const DISQUE = (fiche as FicheAppareil).inventory!.disks[0]!;
@@ -34,6 +34,12 @@ test("seule_l_adresse_fixe_envoie_ses_champs", () => {
   expect(demande.corps).toMatchObject({ network_mode: "static", static_ip: "192.0.2.80", static_cidr: "24" });
   expect(erreursDe(choix({ reseau: "static", ip: "300.0.0.1" })).ip).toBeDefined();
   expect(erreursDe(choix()).ip).toBeUndefined();
+});
+
+test("la_verification_n_annonce_pas_une_adresse_fixe_que_le_moteur_n_applique_pas", () => {
+  expect(libelleReseau(choix({ reseau: "static", ip: "192.0.2.80" }))).toContain("DHCP au premier démarrage");
+  expect(libelleReseau(choix())).toContain("DHCP au premier démarrage");
+  expect(libelleReseau(choix({ reseau: "dhcp" }))).toBe("Automatique (DHCP)");
 });
 
 test("un_disque_que_le_moteur_ne_vise_pas_est_refuse", () => {

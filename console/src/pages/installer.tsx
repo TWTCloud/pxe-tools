@@ -17,7 +17,7 @@ import { aller, lien } from "../route.ts";
 import { famille } from "../systemes.ts";
 import { FenetreAction, type DemandeAction } from "./actions.tsx";
 import {
-  apresRefus, choisitSonDisque, demandeDe, disquesDe, erreursDe, estServeurWindows, modeleRetenu, modelesDe, prepareWindows, reglagesInitiaux, systemesDe,
+  apresRefus, choisitSonDisque, demandeDe, disquesDe, erreursDe, estServeurWindows, libelleReseau, modeleRetenu, modelesDe, prepareWindows, reglagesInitiaux, systemesDe,
   type Choix as Saisie, type DisquePropose, type Etape, type ModeleChoix, type Reglages, type Systeme,
 } from "./installation.ts";
 
@@ -487,6 +487,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
               <Input label="Adresse IPv4 à réserver" required={false} className="font-mono" value={r.ip} onChange={(e) => changer({ ip: e.target.value.trim() })} placeholder="192.0.2.50" inputMode="decimal"
                 {...aide("ip", "Vide : l’adresse fixe prévue par le modèle.")} {...montrer(erreurs.ip)} />
             )}
+            {r.reseau === "static" && <Banner variant="alert" title="L’adresse fixe n’est pas encore appliquée" description="Le système installé demandera une adresse automatique (DHCP) au premier démarrage." />}
             {r.reseau === "static" && (
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2"><Input label="Adresse IP" className="font-mono" value={r.ip} onChange={(e) => changer({ ip: e.target.value.trim() })} placeholder="192.0.2.40" inputMode="decimal" {...montrer(erreurs.ip)} /></div>
@@ -528,13 +529,6 @@ function EtapeReglages({ fiche, options, saisie, modeles, changer, suite, retour
 }
 
 /* -------------------------------------------------------------------- Vérification */
-
-function libelleReseau({ systeme, reglages: r }: Saisie): string {
-  if (systeme.type !== "debian") return "Automatique (DHCP)";
-  if (r.reseau === "static") return `Adresse fixe ${r.ip}/${r.prefixe}`;
-  if (r.reseau === "reservation") return r.ip ? `${r.ip}, réservée par PXE Tools` : "Réservée par PXE Tools";
-  return r.reseau === "dhcp" ? "Automatique (DHCP)" : "Selon le modèle";
-}
 
 function compte(saisie: Saisie): string {
   const { systeme, modele, reglages: r } = saisie;

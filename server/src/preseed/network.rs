@@ -190,6 +190,17 @@ impl<'a> Bond<'a> {
     }
 }
 
+// L’adresse fixe de la carte principale ne part que dans les directives netcfg, et un preseed chargé
+// par le réseau arrive après la configuration réseau de l’installateur : le système garde un bail
+// DHCP. À retirer, avec les mentions de la console, dès que `late_command` écrit cette carte (#420).
+pub(crate) fn fixed_address_unapplied(plan: &Value) -> bool {
+    let primary = usize::try_from(decimal(&php_string(&plan["primary"])))
+        .ok()
+        .and_then(|index| array_values(&plan["interfaces"]).nth(index));
+    // Le script d’un agrégat, lui, écrit déjà l’adresse sur le système installé.
+    primary.is_some_and(|card| card["mode"] == "static" && !php_truthy(&card["bond"]))
+}
+
 fn mode(interface: &Value) -> Option<&str> {
     match interface["mode"].as_str().unwrap_or("dhcp") {
         mode @ ("dhcp" | "static" | "disabled") => Some(mode),
@@ -314,4 +325,48 @@ fn interface_stanza(name: &str, iface: &Value) -> Option<String> {
         stanza.push_str(&format!("iface {name} inet dhcp\n"));
     }
     Some(stanza)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn card(mac: &str, mode: &str) -> Value {
+        json!({"match_by":"mac", "match":{"mac":mac}, "mode":mode,
+            "static":{"ip":"198.51.100.30","cidr":24,"gateway":"198.51.100.1","dns":["198.51.100.53"]}})
+    }
+
+    fn plan(cards: Vec<Value>) -> (Network, bool) {
+        let config = json!({"network":{"interfaces":cards,"primary":0}});
+        let unapplied = fixed_address_unapplied(&config["network"]);
+        (Network::new(&config).unwrap(), unapplied)
+    }
+
+    // Le constat et le rendu vont ensemble : une carte principale fixe que rien n’écrit sur le
+    // système installé doit être signalée, et ne plus l’être dès qu’elle y est écrite.
+    #[test]
+    fn a_fixed_primary_address_is_reported_as_long_as_nothing_writes_it() {
+        const BOOT: &str = "02:00:00:00:00:07";
+        const OTHER: &str = "02:00:00:00:00:08";
+
+        let (network, unapplied) = plan(vec![card(BOOT, "static"), card(OTHER, "disabled")]);
+        assert!(network
+            .installer
+            .contains("netcfg/get_ipaddress string 198.51.100.30"));
+        assert!(network.secondary.is_empty());
+        assert!(unapplied);
+
+        let (_, unapplied) = plan(vec![card(BOOT, "dhcp"), card(OTHER, "static")]);
+        assert!(!unapplied);
+
+        let member = |mac, role: &str| {
+            let mut card = card(mac, "static");
+            card["bond"] = json!({"name":"bond0","role":role,"mode":"active-backup"});
+            card
+        };
+        let (network, unapplied) = plan(vec![member(BOOT, "master"), member(OTHER, "slave")]);
+        assert_eq!(network.secondary.len(), 1);
+        assert!(!unapplied);
+    }
 }

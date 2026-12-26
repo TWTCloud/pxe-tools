@@ -666,7 +666,11 @@ fn static_network(settings: &Value) -> Option<(Ipv4Addr, u8, Ipv4Addr)> {
 }
 
 pub(super) fn network_review(plan: &Value, html: &mut String) {
-    html.push_str("<h2>Réseau de l’appareil</h2><ul>");
+    html.push_str("<h2>Réseau de l’appareil</h2>");
+    if preseed::fixed_address_unapplied(plan) {
+        html.push_str("<p><strong>L’adresse fixe de la carte de démarrage n’est pas encore appliquée :</strong> au premier démarrage, le système demandera une adresse automatique (DHCP).</p>");
+    }
+    html.push_str("<ul>");
     for interface in pxe::array_values(&plan["interfaces"]) {
         html.push_str("<li>");
         let nic = interface["match"]["mac"]
@@ -728,6 +732,24 @@ mod tests {
         page.split('<')
             .find(|tag| (tag.starts_with("input") || tag.starts_with("select")) && tag.contains(&name))
             .expect("form field")
+    }
+
+    #[test]
+    fn the_review_says_when_the_fixed_address_will_not_be_applied() {
+        let review = |mode: &str| {
+            let mut html = String::new();
+            network_review(
+                &json!({"primary":0, "interfaces":[
+                    {"match_by":"mac", "match":{"mac":"02:00:00:00:00:07"}, "mode":mode,
+                     "static":{"ip":"192.0.2.80","cidr":24,"gateway":"192.0.2.1","dns":["192.0.2.1"]}},
+                    {"match_by":"mac", "match":{"mac":"02:00:00:00:00:08"}, "mode":"disabled"}]}),
+                &mut html,
+            );
+            html
+        };
+
+        assert!(review("static").contains("n’est pas encore appliquée"));
+        assert!(!review("dhcp").contains("n’est pas encore appliquée"));
     }
 
     #[test]

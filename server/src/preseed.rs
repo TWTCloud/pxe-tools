@@ -2,6 +2,7 @@
 
 mod network;
 mod partition;
+pub(crate) use network::fixed_address_unapplied;
 pub(crate) use partition::{recipe_renderable, whole_disk};
 
 use crate::install::{self, Machine};

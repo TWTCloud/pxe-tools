@@ -185,6 +185,19 @@ export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle
   };
 }
 
+/**
+ * Le moteur n’écrit pas encore l’adresse fixe de la carte de démarrage sur le système installé (voir
+ * `fixed_address_unapplied` dans `server/src/preseed/network.rs`). À retirer avec elle, une fois #420
+ * et, pour l’adresse saisie sans plan de cartes, #422 fusionnées.
+ */
+export const ADRESSE_FIXE_EN_ATTENTE = "pas encore appliquée : DHCP au premier démarrage";
+
+export function adresseFixeEnAttente(cartes: CarteReseau[], principale: number, modeSansPlan: string): boolean {
+  if (cartes.length === 0) return modeSansPlan === "static";
+  const c = cartes[principale];
+  return c?.mode === "static" && !c.groupe;
+}
+
 export function refusCartes(cartes: CarteReseau[], principale: number): string[] {
   const refus: string[] = [];
   const nom = (c: CarteReseau, i: number) => c.mac || `Carte ${i + 1}`;
