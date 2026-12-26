@@ -54,3 +54,27 @@ Pourquoi la règle 3 : un serveur PXE sans image de découverte laisse une machi
 - Téléchargement d'Alpine interrompu : le serveur PXE reste éteint.
 - Retrait d'Alpine avec PXE actif : refus ; avec PXE désactivé : réussite, puis réactivation qui la retélécharge.
 - Machine BIOS et machine UEFI démarrées pendant le téléchargement : aucune réponse du serveur.
+
+## Direction du produit (précisée le 26 décembre 2026)
+
+PXE Tools est un outil tout en un : il installe une machine physique ou virtuelle par le réseau, puis la
+configure par Ansible, et il configure aussi des machines qu'il n'a pas installées. Il n'y a pas de second
+outil à côté pour jouer les playbooks. Tout ce qui se fait dans la console doit pouvoir se faire par l'API,
+pour qu'un script ou un autre service commande une installation ou une configuration à partir d'un modèle.
+
+Ce que cela change pour les serveurs distants (plan `docs/plan-provisionnement-sans-pxe.md`) :
+
+- L'identité d'un serveur ne peut pas dépendre d'un copier-coller, puisqu'un script doit pouvoir l'ajouter.
+- Ordre des moyens, du plus automatique au plus manuel :
+  1. Machine installée par PXE Tools : l'installateur déclare son empreinte, comme aujourd'hui.
+  2. Machine virtuelle créée par PXE Tools sur un hyperviseur : PXE Tools fournit lui-même la clé d'hôte à la
+     création, il la connaît donc avant la première connexion.
+  3. Serveur existant qui peut joindre PXE Tools : la commande de préparation déclare l'empreinte avec un code
+     à usage unique.
+  4. Serveur existant qui ne peut pas joindre PXE Tools : la commande affiche une ligne à recoller dans la
+     console, ou l'empreinte est passée dans l'appel d'API.
+- Jamais de vérification coupée par défaut. La confiance au premier contact reste un choix explicite, par
+  serveur, noté dans le journal.
+
+Hors périmètre tant que ce n'est pas demandé : planification des playbooks, Terraform, création de machines
+virtuelles chez un fournisseur tiers.
