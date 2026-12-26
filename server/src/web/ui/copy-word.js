@@ -24,7 +24,8 @@ function selectWord(button) {
 
 let copyWordPress = {x: 0, y: 0};
 let copyWordWait;
-document.addEventListener('pointerdown', event => {
+// mousedown et non pointerdown : après un glissé, WebKit peut envoyer un clic sans pointerdown.
+document.addEventListener('mousedown', event => {
   clearTimeout(copyWordWait);
   copyWordPress = {x: event.clientX, y: event.clientY};
 }, true);

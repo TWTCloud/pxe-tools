@@ -24,28 +24,6 @@ REFUSED = HTTP + "Document.prototype.execCommand = () => false;"
 SETTLED = 700
 
 
-# A button that copies some time after a click, without any code of the console.
-WITNESS = """<textarea>mot</textarea><button onclick="const start = performance.now(); setTimeout(() => {
-document.querySelector('textarea').select(); const copied = document.execCommand('copy');
-document.title = copied + ' après ' + Math.round(performance.now() - start) + ' ms'; }, DELAY)">Copier</button>"""
-TRACE = """for (const type of ['pointerdown', 'click', 'dblclick']) addEventListener(type, event => {
-(window.copyTrace ??= []).push(`${type}${event.detail} ${Math.round(performance.now())}`); }, true);
-const exec = Document.prototype.execCommand; Document.prototype.execCommand = function (...args) {
-const result = exec.apply(this, args); (window.copyTrace ??= []).push(`copie ${result} ${Math.round(performance.now())}`);
-return result; };"""
-
-
-def witness(browser, delay):
-    page = browser.new_page()
-    try:
-        page.set_content(WITNESS.replace("DELAY", str(delay)))
-        page.locator("button").click()
-        page.wait_for_function("document.title !== ''")
-        return f"{delay} ms : {page.title()}, {page.evaluate('document.visibilityState')}"
-    finally:
-        page.close()
-
-
 def selection(page):
     return page.evaluate("getSelection().toString()")
 
@@ -72,7 +50,7 @@ def exercise(page, field, word, refused):
         try:
             page.wait_for_function("node => node.textContent === 'Copié'", arg=status.element_handle(), timeout=2000)
         except PlaywrightTimeout:
-            return f"aucun « Copié », sélection {selection(page)!r}, {page.evaluate('window.copyTrace.slice(-4)')}"
+            return f"aucun « Copié », sélection {selection(page)!r}"
         if not field.evaluate("node => node === document.activeElement && node.value === ''"):
             return "le champ vide n’a pas repris le focus"
         page.keyboard.press("ControlOrMeta+v")
@@ -116,7 +94,6 @@ def check(browser, origin, state, mode, script):
     try:
         page = context.new_page()
         page.set_default_timeout(10000)
-        page.add_init_script(TRACE)
         if script:
             page.add_init_script(script)
         for path, selector, opener, word in FIELDS:
@@ -152,7 +129,6 @@ def main():
                     setup(initializer, capture=False)
                     state = initializer.context.storage_state()
                     initializer.context.close()
-                print(engine.name, *(witness(browser, delay) for delay in (0, 200, 400, 700)), sep="\n  ")
                 for mode, script in (("HTTPS", None), ("HTTP", HTTP), ("copie refusée", REFUSED)):
                     failures += check(browser, origin, state, mode, script)
             finally:
