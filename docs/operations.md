@@ -148,6 +148,13 @@ les autres médias. Prévoyez-y la taille de l’ISO, en plus de l’extraction.
 copie ne protège pas la racine HTTP, où PXE Tools extrait et signe : ne la
 placez pas sur un partage que quelqu’un d’autre administre.
 
+PXE Tools réserve `inbox` à root (mode `0700`). Un serveur NFS qui applique
+`root_squash` le refuse : le dossier garde alors son mode, et c’est à vous de
+limiter l’accès au partage. PXE Tools y lit comme un utilisateur sans droits :
+donnez le mode `0755` au dossier `inbox` et `0644` aux fichiers. Il ne peut rien
+y écrire : pour conserver les ISO Ubuntu et Proxmox sur ce volume, exportez-le
+avec `no_root_squash` vers le seul serveur PXE Tools.
+
 Les ISO conservées pour Ubuntu et Proxmox restent sur le volume choisi. PXE
 Tools garde sur le serveur l’empreinte de chaque mégaoctet du fichier vérifié et
 la contrôle avant de l’envoyer à un installateur. Si l’ISO change sur le volume,
