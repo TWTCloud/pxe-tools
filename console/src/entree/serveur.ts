@@ -102,6 +102,18 @@ export const lireConnexion = () => demander<OptionsConnexion>("/login/api/option
 /** `next` : l’adresse demandée avant de devoir se connecter. Le serveur la contrôle, et rend celle à ouvrir. */
 export const seConnecter = (username: string, password: string, next: string | null) => demander<Suite>("/login/api/session", { username, password, next });
 
+export interface EssaiPort {
+  /** Le port de cette page. */
+  port: number;
+  /** Le port gardé. */
+  active: number;
+  /** `token` : seulement pour la personne qui a lancé l’essai. */
+  trial: { port: number; mine: boolean; token: string | null } | null;
+}
+
+export const lireEssaiPort = () => demander<EssaiPort>("/settings/console/trial");
+export const garderPort = (confirm: string) => demander<EssaiPort>("/settings/console/trial", { confirm });
+
 export type Role = "console" | "external" | "proxy" | "server";
 
 export interface Interface {
