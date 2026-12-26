@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Les réglages du serveur : réseau, mises à jour, accès, découverte, menu de démarrage, zone de danger. */
+import { createServer, type AddressInfo } from "node:net";
 import { expect, test, type Page } from "./outils/essai.ts";
 import { ouvrir, sansDebordement, verifierOuverture } from "./outils/controles.ts";
 import { LECTURE_TROP_TOT, dossierInstalle } from "./outils/reglages.ts";
@@ -141,14 +142,40 @@ test("le port de la console s’essaie avant d’être gardé", async ({ page })
   const port = acces.getByLabel("Port de la console");
   const essayer = acces.getByRole("button", { name: "Essayer" });
   await port.fill("8080");
-  await expect(acces.getByText("Ce port sert déjà au démarrage des appareils.")).toBeVisible();
+  await expect(acces.getByText("Le port 8080 sert déjà au démarrage des appareils.")).toBeVisible();
   await expect(essayer).toBeDisabled();
   await port.fill("9443");
+  await expect(acces.getByText("Autorisez d’abord le port 9443")).toBeVisible();
   trial = { port: 9443, seconds_left: 90, mine: true };
   await essayer.click();
-  await expect(acces.getByText("Essai du port 9443")).toBeVisible();
-  await expect(acces.getByRole("link", { name: /:9443\/settings\/console$/ })).toBeVisible();
+  await expect(acces.getByText("Le port 9443 est ouvert à l’essai pendant deux minutes.")).toBeVisible();
+  await expect(acces.getByRole("link", { name: "Ouvrir le port 9443" })).toHaveAttribute("href", /:9443\/settings\/console$/);
+  await expect(acces.getByRole("button", { name: "Annuler l’essai" })).toBeVisible();
   expect(demandes.map((d) => JSON.parse(d) as object)).toEqual([{ port: 9443 }]);
+});
+
+test("un port déjà pris se dit, et la console garde le sien", async ({ page, serveur, surveillance }) => {
+  surveillance.tolerer(/status of 409/);
+  // Un autre programme tient le port : c’est le vrai serveur qui refuse de l’ouvrir.
+  const occupant = createServer();
+  await new Promise<void>((pret) => occupant.listen(0, "127.0.0.1", pret));
+  const pris = String((occupant.address() as AddressInfo).port);
+  await ouvrir(page, "/reglages/acces", TITRE);
+  const acces = section(page, "acces");
+  await acces.getByLabel("Port de la console").fill(pris);
+  await acces.getByRole("button", { name: "Essayer" }).click();
+  await expect(acces.getByRole("alert")).toContainText(`La console reste sur le port ${new URL(serveur.origine).port}.`);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await sansDebordement(page);
+  await new Promise((fini) => occupant.close(fini));
+});
+
+test("derrière un proxy, le port ne se change pas", async ({ page }) => {
+  await modifierReponse<object>(page, "/admin/api/settings/console-port", (r) => ({ ...r, direct: false, trial: null }));
+  await ouvrir(page, "/reglages/acces", TITRE);
+  const acces = section(page, "acces");
+  await expect(acces.getByText("Vous passez par un proxy.")).toBeVisible();
+  await expect(acces.getByLabel("Port de la console")).toHaveCount(0);
 });
 
 test("iPXE se propose dans le menu, et la clé Secure Boot ne se renouvelle qu’après confirmation", async ({ page, serveur }) => {

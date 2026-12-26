@@ -15,7 +15,8 @@ test("le_port_a_l_essai_se_confirme_sur_le_nouveau_port", () => {
   const autre = port({ trial: { port: 9443, mine: false, seconds_left: 60 } });
   expect(autre).toContain("Un autre administrateur");
   expect(autre).not.toContain(":9443/");
-  expect(port({ direct: false, trial: null })).toContain("sans relais");
+  expect(port({ trial: { port: 443, mine: true, seconds_left: 60 } })).toContain('href="https://pxe.exemple.test/settings/console"');
+  expect(port({ direct: false, trial: null })).toContain("Vous passez par un proxy");
 });
 
 test("le_certificat_dit_son_origine_et_son_avancement", () => {
