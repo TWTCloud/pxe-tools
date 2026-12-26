@@ -51,9 +51,9 @@ test("la connexion ramène à la page demandée", async ({ dehors, surveillance 
 
 test("trop d’essais imposent une pause", async ({ dehors, surveillance }) => {
   surveillance.tolerer(/status of 429/);
-  await dehors.goto("/login");
-  const Origin = new URL(dehors.url()).origin;
-  for (let i = 0; i < 20; i += 1) await dehors.request.post("/login/api/session", { data: { username: "inconnu", password: "faux" }, headers: { Origin } });
+  // Vingt vérifications de mot de passe, lentes exprès, dépasseraient le délai : `login.rs` prouve la vraie limite.
+  await dehors.route("**/login/api/session", (r) => r.fulfill({ status: 429, headers: { "Retry-After": "60" }, json: { error: "rate_limited", message: "" } }));
+  await ouvrirEntree(dehors, "/login", TITRE);
   await seConnecter(dehors);
   await expect(dehors.getByRole("button", { name: /^Réessayer dans \d+ s$/ })).toBeDisabled();
   await expect(dehors.getByText("Trop d’essais depuis cette adresse.")).toBeVisible();
