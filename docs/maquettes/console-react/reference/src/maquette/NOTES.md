@@ -174,7 +174,7 @@ La maquette promettait trop ; corrigé :
 
 ## Connexion et premier démarrage
 
-Dessinés le 26 décembre 2026. **À valider par l’auteur avant tout code.** Le menu « Maquette » de l’en-tête ouvre chaque état ; il est masqué sur les captures. Depuis la console : « Se déconnecter », ou « Maquette » en bas de page.
+Dessinés le 26 décembre 2026. **Écrans et recommandations validés le même jour.** Le menu « Maquette » de l’en-tête ouvre chaque état ; il est masqué sur les captures. Depuis la console : « Se déconnecter », ou « Maquette » en bas de page.
 
 ### Choix
 
@@ -227,7 +227,7 @@ Dessinés le 26 décembre 2026. **À valider par l’auteur avant tout code.** L
 | Port : confirmation et ses refus | Page ouverte sur le nouveau port | 190 à 195 |
 | Port impossible à ouvrir, console derrière un proxy | Réglages, Accès à la console | 196, 197 |
 
-### Abandons proposés
+### Abandons validés le 26 décembre 2026
 
 | Candidate | Raison |
 |---|---|
@@ -257,17 +257,17 @@ La capture 134 montre où « Configurer des serveurs déjà installés » prendr
 
 ### Écarts constatés avec le moteur
 
-- **Mot de passe** : 8 caractères pour le premier compte, 12 pour tous les autres et pour le changement de mot de passe. La maquette suit le moteur.
+- **Mot de passe** : 8 caractères pour le premier compte, 12 pour tous les autres et pour le changement de mot de passe. Tranché : 12 pour tous.
 - **Essai d’un port** : la capture 85 proposait de confirmer depuis l’ancien port, ce que le moteur refuse. Corrigé : « Ouvrir le port 8443 ».
 - **Réinitialisation** : la capture 84 demandait de garder le code sous la main, alors qu’il peut changer. Elle donne maintenant la commande qui l’affiche.
 
-### Questions pour l’auteur
+### Tranché le 26 décembre 2026
 
-1. L’étape « Usage » séparée, ou « Découvrir la console » laissée parmi les choix du réseau ? Recommandé : séparée.
-2. Le premier compte doit-il demander 12 caractères comme les autres ? Recommandé : oui, avec un changement du moteur.
-3. Les cinq abandons ci-dessus conviennent-ils ?
-4. L’usage sans PXE : attendre le moteur pour l’afficher ? Recommandé : oui.
-5. Ces écrans en React, ou en pages du serveur rhabillées ? Recommandé : React ; coûts comparés dans [`PLAN.md`](../../../PLAN.md).
+1. L’étape « Usage » est séparée du réseau.
+2. Le premier compte demande 12 caractères, comme les autres : le moteur change.
+3. Les cinq abandons ci-dessus sont acceptés.
+4. L’usage sans PXE ne s’affiche que lorsque le moteur sait le faire.
+5. Ces écrans sont réalisés en React : [`PLAN-PREMIER-DEMARRAGE.md`](../../../PLAN-PREMIER-DEMARRAGE.md).
 
 ## Tranché le 22 décembre 2026
 
