@@ -206,13 +206,13 @@ fn retry(db_path: &Path, id: i64) -> Result<Reply, ErrorBox> {
 }
 
 /// Remet en attente une tâche en échec. Une préparation de RHEL redemande son jeton, et une tâche
-/// réseau passe par les réglages.
+/// réseau passe par les réglages. Un serveur distant se relance par une nouvelle tâche.
 pub(super) fn requeue(db: &Connection, id: i64) -> rusqlite::Result<bool> {
     Ok(db.execute(
         "UPDATE init_jobs SET status='pending', created_at=CURRENT_TIMESTAMP, started_at=NULL, ended_at=NULL,
            updated_at=NULL, progress_percent=0, message=NULL,
            log=CASE WHEN job_type LIKE 'image:delete:%' THEN log ELSE '' END
-         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4)
+         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4) AND job_type NOT GLOB 'remote:*'
            AND NOT EXISTS (
              SELECT 1 FROM init_jobs AS active
              WHERE active.job_type=init_jobs.job_type AND active.status IN ('pending','running')
@@ -244,6 +244,7 @@ pub(super) fn retryable(db: &Connection, id: i64, kind: &str, status: &str) -> r
     let windows = kind == media::JOB && media::WindowsJob::load(db, id)?.is_some();
     Ok(status == "failed"
         && !windows
+        && !kind.starts_with("remote:")
         && ![media::REDHAT_JOB, APPLY_NETWORK, crate::iso_storage::CREATE_JOB].contains(&kind))
 }
 
@@ -309,6 +310,8 @@ pub(super) fn title(kind: &str) -> &str {
         kind if kind.starts_with("machine:reboot:") || kind.starts_with("action:reboot:") => {
             "Redémarrage à distance"
         }
+        kind if kind.starts_with("remote:verify:") => "Vérification d’un serveur distant",
+        kind if kind.starts_with("remote:provision:") => "Exécution d’Ansible sur un serveur distant",
         kind if kind.starts_with("machine:shutdown:") => "Arrêt à distance",
         _ => "Tâche de l’appliance",
     }

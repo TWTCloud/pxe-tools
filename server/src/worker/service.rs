@@ -264,7 +264,7 @@ fn next_init(db: &Connection, vault_locked: bool) -> rusqlite::Result<Option<(i6
     let catalog_blocked = schedule::catalog_blocked(db, false)?;
     db.query_row(
         "SELECT id,job_type FROM init_jobs WHERE status='pending'
-         AND NOT (?1 AND job_type GLOB 'machine:ansible_redeploy:*')
+         AND NOT (?1 AND (job_type GLOB 'machine:ansible_redeploy:*' OR job_type GLOB 'remote:provision:*'))
          AND NOT (?2 AND job_type IN (?3, ?4))
          AND NOT (job_type=?4 AND EXISTS(
              SELECT 1 FROM init_jobs WHERE job_type IN ('bootstrap:generate_mok','bootstrap:regen_mok')
@@ -373,7 +373,9 @@ impl Worker<'_> {
                 return self.python("job", Some(database), Some(id));
             }
             fail_job(database, id, "Synchronisation Git désactivée ou dépôt absent.")?;
-        } else if kind == "ansible_repo:pull" || kind.starts_with("machine:ansible_redeploy:") {
+        } else if kind == "ansible_repo:pull" || kind.starts_with("machine:ansible_redeploy:")
+            || kind.starts_with("remote:")
+        {
             if ansible_enabled {
                 return self.python("job", Some(database), Some(id));
             }

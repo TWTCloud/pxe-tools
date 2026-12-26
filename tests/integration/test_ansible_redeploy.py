@@ -79,7 +79,9 @@ print(json.dumps({{"_meta": {{"hostvars": {{}}}}, "all": {{"children": ["ungroup
 '''
 
 
-class Redeploy(unittest.TestCase):
+class Appliance(unittest.TestCase):
+    """A repository, its approvals and stand-ins for Ansible, shared with test_remote_hosts.py."""
+
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix='pxe-redeploy-')).resolve()
         self.addCleanup(shutil.rmtree, self.home)
@@ -234,6 +236,8 @@ class Redeploy(unittest.TestCase):
         self.assertFalse(self.record.exists(), 'ansible-playbook ran')
         self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
 
+
+class Redeploy(Appliance):
     def test_the_variables_of_the_machine_reach_the_playbook_but_not_the_log(self):
         done = self.redeploy()
         self.assertEqual(done['status'], 'success', done)

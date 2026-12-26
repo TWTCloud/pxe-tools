@@ -274,3 +274,71 @@ fn the_shell_computes_the_same_proof() {
         .unwrap();
     assert_eq!(String::from_utf8(output.stdout).unwrap().split(' ').next(), Some(proof("c0de", &key).as_str()));
 }
+
+/// La commande collée, avec des doublures pour ce qui demande root ou un vrai serveur SSH.
+#[test]
+fn the_pasted_command_installs_the_key_and_declares_the_host_key() {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    let db = setup();
+    let host = added(&db);
+    let root = std::env::temp_dir().join(format!("pxe-prepare-{}", random_token().unwrap()));
+    fs::create_dir_all(root.join("home/.ssh")).unwrap();
+    fs::create_dir(root.join("bin")).unwrap();
+    let keys = root.join("home/.ssh/authorized_keys");
+    fs::write(&keys, "ssh-ed25519 AAAAother someone\n").unwrap();
+    fs::write(root.join("host.pub"), format!("{} root@vps\n", host_key(1))).unwrap();
+    let path = root.display();
+    for (name, body) in [
+        ("id", "case \"$*\" in '-u') echo 0;; '-u ansible') echo 1001;; esac".to_owned()),
+        ("su", format!("cd {path}/home; HOME={path}/home exec sh -c \"$4\"")),
+        ("sudo", "echo 0".into()),
+        ("visudo", format!("cp \"$2\" {path}/checked")),
+        ("install", format!("cp \"$7\" {path}/sudoers; echo \"$8\" > {path}/sudoers_path")),
+        ("sshd", format!("echo hostkey {path}/host")),
+        ("sha256sum", "exec shasum -a 256".into()),
+        ("restorecon", String::new()),
+        ("getent", format!("echo ansible:x:1001:1001::{path}/home:/bin/sh")),
+        ("curl", format!("for word; do case $word in @*) cp \"${{word#@}}\" {path}/body;; esac; done; printf 200")),
+    ] {
+        let file = root.join("bin").join(name);
+        fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let run = |script: &str| {
+        let output = Command::new("sh")
+            .args(["-c", script])
+            .env("PATH", format!("{path}/bin:/usr/bin:/bin"))
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{shown}{}", String::from_utf8_lossy(&output.stderr));
+        shown
+    };
+    let prepare = || prepare::command(&db, &host, "https://192.0.2.1", None, "local:admin");
+    run(&prepare().unwrap_or_else(|_| panic!("command")));
+    let shown = run(&prepare().unwrap_or_else(|_| panic!("command")));
+    assert!(shown.contains(&key::fingerprint(&host_key(1)).unwrap()), "{shown}");
+
+    let public = key::public(&db).unwrap();
+    assert_eq!(
+        fs::read_to_string(&keys).unwrap(),
+        format!("ssh-ed25519 AAAAother someone\n{public}\n"),
+        "a second run replaces the key instead of adding it"
+    );
+    assert_eq!(fs::read_to_string(root.join("sudoers")).unwrap(), "ansible ALL=(ALL:ALL) NOPASSWD: ALL\n");
+    assert_eq!(fs::read_to_string(root.join("sudoers_path")).unwrap(), "/etc/sudoers.d/pxe-tools-ansible\n");
+    let body: Value = serde_json::from_slice(&fs::read(root.join("body")).unwrap()).unwrap();
+    assert_eq!(body["key"], host_key(1));
+    let declared = declare(&db, body["host"].as_i64().unwrap(), body["key"].as_str().unwrap(), body["proof"].as_str().unwrap());
+    assert_eq!(declared.unwrap(), Declared::Accepted);
+
+    // Sans la console, la ligne affichée suffit.
+    fs::remove_file(root.join("bin/curl")).unwrap();
+    fs::write(root.join("bin/curl"), "#!/bin/sh\nexit 7\n").unwrap();
+    fs::set_permissions(root.join("bin/curl"), fs::Permissions::from_mode(0o700)).unwrap();
+    db.execute("DELETE FROM init_jobs", []).unwrap();
+    let shown = run(&prepare().unwrap_or_else(|_| panic!("command")));
+    let line = shown.lines().find(|line| line.starts_with("pxe-identity ")).unwrap();
+    trust(&db, &host, &Identity::Line(line.into()), "local:admin").unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
