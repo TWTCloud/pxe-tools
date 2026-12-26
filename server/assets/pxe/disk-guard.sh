@@ -55,7 +55,9 @@ report() {
 # L'erreur validée, D-I continue : sans disque il ne partitionne rien, mais propose encore de monter
 # la grappe sur les anciens noms de la recette, qui désignent peut-être un disque étranger.
 refuse() {
-    debconf-set partman-auto/disk /dev/pxe-disque-introuvable
+    if ! debconf-set partman-auto/disk /dev/pxe-disque-introuvable; then
+        logger -t pxe-disk-guard "cible-partman-non-invalidee"
+    fi
     debconf-set partman-auto-raid/recipe ''
     logger -t pxe-disk-guard "$1"
     report failed "$1"
@@ -169,15 +171,15 @@ if [ "$MODE" = strict ] && [ -n "$changes" ]; then
         refuse "identite-refusee-reecriture-debconf-incomplete:$changes"
     fi
 elif [ "$new_boot" != "$BOOTDEV" ]; then
-    debconf-set grub-installer/bootdev "$new_boot"
+    debconf-set grub-installer/bootdev "$new_boot" || refuse "debconf-refuse-grub-installer/bootdev"
 fi
 # Avec « default », grub-installer prend le premier disque de la machine, même étranger au plan, et
 # échoue s'il n'a pas de table de partitions, y compris en UEFI où grub-install ignore ce disque.
 if [ "$BOOTDEV" = default ]; then
     first="${final_list# }"
-    debconf-set grub-installer/bootdev "${first%% *}"
+    debconf-set grub-installer/bootdev "${first%% *}" || refuse "debconf-refuse-grub-installer/bootdev"
 fi
-debconf-set partman-auto/disk "${final_list# }"
+debconf-set partman-auto/disk "${final_list# }" || refuse "debconf-refuse-partman-auto/disk"
 logger -t pxe-disk-guard "identite confirmee :$final_list remappes:$changes"
 report success "identite confirmee:$final_list remappes:$changes"
 exit 0
