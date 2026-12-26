@@ -79,11 +79,16 @@ export interface Notification {
   key: string;
   title: string;
   detail: string;
+  /** Adresse dans les pages HTML. */
   href: string;
+  /** Écran de la nouvelle console, à passer à `lien`. */
+  app: string;
   tone: "info" | "success" | "error";
   /** Secondes depuis 1970, ou rien quand le moteur ne date pas l’élément. */
   at: number | null;
 }
+
+export type Notifications = Notification[];
 
 /** L’état affiché, calculé par le serveur. */
 export type EtatAppareil =
@@ -717,4 +722,287 @@ export interface VerificationGroupee {
 export interface ResultatGroupe {
   results: { id: number; ok: boolean; action_id?: number; reason?: string }[];
   started_count: number;
+}
+
+/*
+ * Suivi, activité, tâches du serveur et accueil.
+ */
+
+export type Issue = "pending" | "running" | "success" | "failed" | "cancelled" | "closed" | "skipped" | "aborted" | "needs_confirmation";
+
+export type GenreOperation = "install" | "wipe" | "disktest" | "inventory" | "other";
+
+export interface AppareilVise {
+  id: string;
+  name: string;
+}
+
+export interface Activite {
+  /** `action` s’ouvre par son identifiant ; les autres viennent d’opérations sans action. */
+  source: "action" | "installation" | "wipe" | "disktest" | "inventory";
+  id: string;
+  kind: GenreOperation;
+  outcome: Issue;
+  device: AppareilVise;
+  author: string | null;
+  message: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  ended_at: string | null;
+}
+
+/** `GET /admin/api/activity` */
+export interface ListeActivite {
+  items: Activite[];
+  page: number;
+  has_more: boolean;
+}
+
+export interface RequeteActivite {
+  type?: "install" | "wipe" | "disktest" | "inventory";
+  status?: Issue;
+  device?: string;
+  q?: string;
+  page: number;
+}
+
+export type EtatEtape = "done" | "current" | "waiting" | "failed" | "unreported" | "upcoming" | "unreached";
+
+export interface Etape {
+  code: string;
+  label: string;
+  state: EtatEtape;
+  /** Le signal ouvre une étape longue au lieu d’en fermer une courte. */
+  long: boolean;
+  /** Supposée par le serveur, sans signal de l’appareil. */
+  assumed: boolean;
+  at: string | null;
+}
+
+export interface Echec {
+  step: string | null;
+  message: string;
+  explanation: string;
+  remedies: string[];
+  /** Le dernier message d’erreur reçu de l’appareil. */
+  reported: string | null;
+  /** L’ancien système n’existe plus. */
+  disk_erased: boolean;
+}
+
+export interface DisqueSuivi {
+  disk: string;
+  mode: string;
+  percent: number | null;
+  pass: number | null;
+  bad_blocks: number | null;
+  eta_seconds: number | null;
+}
+
+/** `GET /admin/api/actions/{id}` */
+export interface SuiviAction {
+  id: string;
+  kind: GenreOperation;
+  outcome: Issue;
+  device: AppareilVise;
+  author: string | null;
+  created_at: string | null;
+  ended_at: string | null;
+  last_signal_at: string | null;
+  steps: Etape[];
+  failure: Echec | null;
+  ansible_failed: boolean;
+  events: { at: string | null; level: string; message: string }[];
+  disks: DisqueSuivi[];
+  /** Effacement et test de disques seulement, avec le droit `logs.read`. */
+  log: string | null;
+  downloads: ("install" | "ansible")[];
+  actions: {
+    cancel: boolean;
+    close: boolean;
+    reschedule: "install" | "wipe" | "disktest" | "ansible" | null;
+  };
+}
+
+/** `POST /admin/api/actions/{id}/cancel` */
+export interface AnnulationSuivi {
+  device_status: string;
+}
+
+/** `POST /admin/api/actions/{id}/close` */
+export interface ClotureSuivi {
+  device_status: string;
+  outcome_unknown: boolean;
+}
+
+export interface Tache {
+  id: string;
+  title: string;
+  status: string;
+  message: string | null;
+  progress: number;
+  updated_at: string | null;
+}
+
+export interface AlerteService {
+  /** `delayed` : le service répond, mais n’a pas commencé une tâche. */
+  kind: "silent" | "delayed";
+  title: string;
+  text: string;
+}
+
+export interface RequeteTaches {
+  filter?: "running" | "failed" | "success" | "pending" | "needs_confirmation";
+  page: number;
+}
+
+/** `GET /admin/api/jobs` */
+export interface ListeTaches {
+  items: Tache[];
+  page: number;
+  has_more: boolean;
+  worker: AlerteService | null;
+}
+
+/** `GET /admin/api/jobs/{id}` */
+export interface DetailTache extends Tache {
+  started_at: string | null;
+  ended_at: string | null;
+  log: string;
+  network: { title: string; detail: string; failure: string | null } | null;
+  retryable: boolean;
+  redhat_token: boolean;
+}
+
+/** `GET /admin/api/home` : chaque partie est nulle sans le droit qui l’ouvre. */
+export interface Accueil {
+  network: {
+    active: boolean;
+    ready: boolean;
+    tone: string;
+    state: string;
+    summary: string;
+    role: string;
+    role_details: string;
+    networks: { interface: string; address: string; subnet: string; tone: string; status: string }[];
+  } | null;
+  worker: AlerteService | null;
+  setup: { message: string; action: string; page: string } | null;
+  images: { family: Famille; name: string; version: string; arch: string; tone: string; status: string }[] | null;
+}
+
+
+export type EtatSysteme =
+  "ready" | "pending" | "downloading" | "stalled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
+
+export interface ActionSysteme {
+  allowed: boolean;
+  reason: string | null;
+}
+
+/** Une image gérée par le serveur. `actions` est nul quand rien n’est possible pour ce compte ou pendant un travail. */
+export interface Systeme {
+  id: string;
+  distro: string;
+  title: string;
+  version: string;
+  arch: string;
+  state: EtatSysteme;
+  enabled: boolean;
+  progress: number | null;
+  error: string | null;
+  size_bytes: number | null;
+  downloaded_at: string | null;
+  updated_at: string | null;
+  iso_retained: boolean | null;
+  actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
+}
+
+export interface PreparationMedia {
+  job: string;
+  title: string;
+  source: string | null;
+  state: "pending" | "running" | "failed";
+  message: string | null;
+  received_bytes: number | null;
+  total_bytes: number | null;
+}
+
+export interface Systemes {
+  images: Systeme[];
+  windows: { title: string; editions: string[] }[];
+  preparations: PreparationMedia[];
+  service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
+  active: boolean;
+}
+
+/** `null` : le compte n’a pas le droit de voir cette liste. */
+export interface UsagesSysteme {
+  models: { id: string; name: string }[] | null;
+  devices: { id: string; label: string; reason: string }[] | null;
+}
+
+export type EtatCatalogue =
+  | "available"
+  | "pending"
+  | "downloading"
+  | "preparing"
+  | "downloaded"
+  | "other_languages"
+  | "deleting"
+  | "failed"
+  | "unsupported";
+
+export interface CaseCatalogue {
+  value: string;
+  state: EtatCatalogue;
+}
+
+export interface VersionCatalogue {
+  version: string;
+  latest: boolean;
+  archived: boolean;
+  /** Intel / AMD puis ARM. */
+  cells: (CaseCatalogue | null)[];
+}
+
+export interface FamilleCatalogue {
+  code: string;
+  title: string;
+  series: { name: string | null; channel: string | null; versions: VersionCatalogue[] }[];
+}
+
+export interface Catalogue {
+  families: FamilleCatalogue[];
+  refresh: { running: boolean; failed: boolean };
+  auto: { enabled: boolean; interval_hours: number };
+  proxmox_unavailable: boolean;
+  pxe_ready: boolean;
+}
+
+export interface ImportMedia {
+  kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
+  source: string;
+  sha256: string;
+  profile: string;
+}
+
+export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
+
+export interface Modele {
+  id: string;
+  name: string;
+  /** Vide pour un compte qui ne peut que consulter. */
+  description: string;
+  family: string;
+  version: string;
+  method: MethodeModele;
+  devices: number;
+  /** Le dépôt Git a changé depuis la dernière synchronisation : un choix est attendu. */
+  git_conflict: boolean;
+  actions: { duplicate: boolean; delete: ActionSysteme } | null;
+}
+
+export interface Modeles {
+  presets: Modele[];
 }

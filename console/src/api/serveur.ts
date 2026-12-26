@@ -1,10 +1,13 @@
 import { client } from "./client.ts";
 import { surveillerSession } from "./session.ts";
+import { resumerSystemes } from "./systemes-prets.ts";
+import { envoyerFichier } from "./televersement.ts";
 import { invalider } from "./signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
 import type {
-  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, Notification, OperationCreee, RequeteListe,
-  ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee,
+  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi, Notification, OperationCreee, RequeteListe,
+  ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache, ListeActivite,
+  ListeTaches, SuiviAction, Catalogue, Systemes, UsagesSysteme,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -20,14 +23,17 @@ function lues(): string[] {
 
 const adresseAppareil = (id: string) => `/admin/api/devices/${encodeURIComponent(id)}`;
 
-function lireListe(requete: RequeteListe): Promise<ListeAppareils> {
-  const parametres = new URLSearchParams(Object.entries(requete).map(([cle, valeur]): [string, string] => [cle, String(valeur)]));
-  return client.lire<ListeAppareils>(`/admin/api/devices?${parametres}`);
-}
+const parametres = (requete: object) =>
+  new URLSearchParams(Object.entries(requete).map(([cle, valeur]): [string, string] => [cle, String(valeur)]));
+
+const lireListe = (requete: RequeteListe): Promise<ListeAppareils> => client.lire<ListeAppareils>(`/admin/api/devices?${parametres(requete)}`);
+const adresseAction = (id: string) => `/admin/api/actions/${encodeURIComponent(id)}`;
+const adresseSysteme = (id: string) => `/admin/api/systems/${encodeURIComponent(id)}`;
+const lireBibliotheque = () => client.lire<Systemes>("/admin/api/systems");
 
 export const source: Source = {
   moi: () => client.lire<Moi>("/admin/api/me"),
-  notifications: () => client.lire<Notification[]>("/admin/notifications"),
+  notifications: () => client.lire<Notification[]>("/admin/notifications?app"),
   lues: {
     lire: lues,
     marquer(cles) {
@@ -56,9 +62,33 @@ export const source: Source = {
   modelesGroupes: () => client.lire<ModelesGroupes>("/admin/api/bulk/models"),
   verifierGroupee: (selection) => client.ecrire<VerificationGroupee>("POST", "/admin/api/bulk/preflight", selection),
   installerGroupee: (selection) => client.ecrire<ResultatGroupe>("POST", "/admin/api/bulk/install", selection),
+  accueil: () => client.lire<Accueil>("/admin/api/home"),
+  activite: (requete) => client.lire<ListeActivite>(`/admin/api/activity?${parametres(requete)}`),
+  suivi: (action) => client.lire<SuiviAction>(adresseAction(action)),
+  annulerSuivi: (action) => client.ecrire<AnnulationSuivi>("POST", `${adresseAction(action)}/cancel`),
+  cloturerSuivi: (action) => client.ecrire<ClotureSuivi>("POST", `${adresseAction(action)}/close`, { confirm: true }),
+  telechargerJournal: (action, journal) => window.location.assign(`/actions/${encodeURIComponent(action)}/log/${journal}`),
+  taches: (requete) => client.lire<ListeTaches>(`/admin/api/jobs?${parametres(requete)}`),
+  tache: (id) => client.lire<DetailTache>(`/admin/api/jobs/${encodeURIComponent(id)}`),
+  relancerTache: (id) => client.ecrire<void>("POST", `/admin/api/jobs/${encodeURIComponent(id)}/retry`),
   // Le serveur répond par un fichier joint : la page reste en place.
   telechargerReleve: (id) => window.location.assign(`${adresseAppareil(id)}/inventory.json`),
-  systemes: async () => null,
+  systemes: async () => resumerSystemes(await lireBibliotheque()),
+  bibliotheque: lireBibliotheque,
+  usagesSysteme: (id) => client.lire<UsagesSysteme>(`${adresseSysteme(id)}/usages`),
+  activerSysteme: (id, enabled) => client.ecrire<void>("PUT", adresseSysteme(id), { enabled }),
+  telechargerSysteme: (id) => client.ecrire<void>("POST", `${adresseSysteme(id)}/download`),
+  supprimerSysteme: (id) => client.ecrire<void>("DELETE", adresseSysteme(id)),
+  preparerService: () => client.ecrire<void>("POST", "/admin/api/systems/service/prepare"),
+  catalogue: () => client.lire<Catalogue>("/admin/api/catalog"),
+  choisirImages: (images) => client.ecrire<void>("POST", "/admin/api/catalog/selection", { images }),
+  actualiserCatalogue: () => client.ecrire<void>("POST", "/admin/api/catalog/refresh"),
+  automatiserCatalogue: (reglage) => client.ecrire<void>("PUT", "/admin/api/catalog/auto", reglage),
+  importerMedia: (media) => client.ecrire<void>("POST", "/admin/api/media", media),
+  envoyerMedia: (fichier, champs, progression, signal) => envoyerFichier(new XMLHttpRequest(), fichier, champs, progression, signal),
+  modeles: () => client.lire<Modeles>("/admin/api/presets"),
+  dupliquerModele: (id, name) => client.ecrire<void>("POST", `/admin/api/presets/${encodeURIComponent(id)}/duplicate`, { name }),
+  supprimerModele: (id) => client.ecrire<void>("DELETE", `/admin/api/presets/${encodeURIComponent(id)}`),
   deconnecter() {
     // Un envoi de formulaire, comme l’ancienne console : le serveur efface le cookie et ouvre la connexion.
     const formulaire = document.createElement("form");

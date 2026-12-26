@@ -12,6 +12,9 @@ function proche(date: Date): "aujourd’hui" | "hier" | undefined {
   return date.toDateString() === reference.toDateString() ? "hier" : undefined;
 }
 
+/** « 14:05 », pour une date du contrat. */
+export const heureDe = (iso: string): string => heure(new Date(iso));
+
 /** « il y a 4 min », « hier à 17:30 », puis la date. `at` : secondes depuis 1970. */
 export function quand(at: number): string {
   const date = new Date(at * 1000);

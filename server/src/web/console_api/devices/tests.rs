@@ -118,7 +118,8 @@ async fn resultat_inconnu_apres_cloture() {
     submit(&bench, "/admin/inventaire/1/status", "status=installing").await;
     let corrected = device(&bench, ROOT, 1).await;
     assert_eq!(corrected["display_state"], "installation");
-    assert_eq!(corrected["last_operation"]["outcome"], "cancelled");
+    // La clôture reste un fait de l’opération, même après la correction de l’état.
+    assert_eq!(corrected["last_operation"]["outcome"], "closed");
 }
 
 #[tokio::test]
@@ -465,7 +466,10 @@ async fn ajout_refuse() {
     bench
         .database
         .open()
-        .execute_batch("INSERT INTO machines(mac) VALUES('02:00:00:00:00:99');")
+        .execute_batch(
+            "INSERT INTO machines(mac) VALUES('02:00:00:00:00:99');
+             INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),('ansible_inventory_groups','[\"serveurs-web\"]');",
+        )
         .unwrap();
     let mac = "02:00:00:00:00:01";
     for (body, status, code, field) in [
@@ -476,6 +480,8 @@ async fn ajout_refuse() {
         (json!({"mac": mac, "hostname": "srv_01"}), 422, "invalid_hostname", "hostname"),
         (json!({"mac": mac, "hostname": "-srv"}), 422, "invalid_hostname", "hostname"),
         (json!({"mac": mac, "hostname": "a".repeat(64)}), 422, "invalid_hostname", "hostname"),
+        (json!({"mac": mac, "hostname": "all"}), 422, "invalid_hostname", "hostname"),
+        (json!({"mac": mac, "hostname": "serveurs-web"}), 422, "invalid_hostname", "hostname"),
         (json!({"mac": mac, "status": "installed"}), 422, "invalid_request", ""),
         (json!({"mac": 2}), 422, "invalid_request", ""),
         (json!([mac, "srv-01"]), 422, "invalid_request", ""),

@@ -240,7 +240,8 @@ async fn reglages_partiels() {
 /// Le même changement laisse la même base, événements et menus compris, que l’ancienne page.
 #[tokio::test]
 async fn les_reglages_font_comme_l_ancienne_page() {
-    const DATES: &str = "UPDATE machine_events SET created_at=''; UPDATE init_jobs SET created_at=''; UPDATE machines SET created_at='';";
+    // Le déclencheur remettrait l’heure courante dans `updated_at` pendant cet effacement.
+    const DATES: &str = "DROP TRIGGER machines_updated; UPDATE machine_events SET created_at=''; UPDATE init_jobs SET created_at=''; UPDATE machines SET created_at='',updated_at='';";
     let (page, api) = (bench(), bench());
     submit(&page, "/admin/inventaire/4", "_method=PUT&boot_mode=tftp&local_boot_source=manual&notes=Baie+3").await;
     accepted(&api, "PATCH", "/4", json!({"boot_mode": "tftp", "local_boot_source": "manual", "notes": "Baie 3"}), 204).await;
@@ -574,6 +575,32 @@ async fn effacement_programme() {
         let sheet = get(&bench, ROOT, &format!("{LIST}/4")).await;
         assert_ne!(sheet["pending_request"]["cancellable"], true);
     }
+}
+
+// Ce que la programmation enregistre, le suivi doit le relire.
+#[tokio::test]
+async fn le_suivi_nomme_les_disques_vises() {
+    async fn followed(path: &str, body: Value) -> Vec<(String, String)> {
+        let bench = bench();
+        let reply = accepted(&bench, "POST", path, body, 201).await;
+        let action = reply["action_id"].as_str().unwrap();
+        let tracked = get(&bench, ROOT, &format!("/admin/api/actions/{action}")).await;
+        tracked["disks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|disk| (disk["disk"].as_str().unwrap().into(), disk["mode"].as_str().unwrap().into()))
+            .collect()
+    }
+
+    // La réparation d’un disque passe par ce même test.
+    let tested: Vec<_> = followed("/4/disktests", writing_test()).await.into_iter().map(|(disk, _)| disk).collect();
+    assert_eq!(tested, ["/dev/sdb", "sda"]);
+
+    let wiped = json!({"targets": [{"disk": DISK, "mode": "full"}, {"disk": OTHER_DISK, "mode": "partial"}], "confirm": "EFFACER"});
+    let expected = [("sda", "Effacement complet"), ("/dev/sdb", "Effacement rapide")]
+        .map(|(disk, mode)| (disk.to_owned(), mode.to_owned()));
+    assert_eq!(followed("/4/wipes", wiped).await, expected);
 }
 
 /// Une machine virtuelle : des WWID, ou un seul disque sans aucun identifiant.

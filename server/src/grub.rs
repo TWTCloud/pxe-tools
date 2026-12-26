@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use crate::pxe::{
-    log_event, machine_for_mac, menu_label, normalize_mac, parse_subnet, set_machine_status,
+    log_event, menu_label, normalize_mac, owners_of_mac, parse_subnet, set_machine_status,
+    SHARED_CARD,
 };
 use crate::{header, linux_install, response, setting, HttpResponse, TEXT};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -17,7 +18,6 @@ const DISK_TEST: &str = include_str!("../assets/pxe/grub-disktest.cfg").trim_asc
 const WIPE: &str = include_str!("../assets/pxe/grub-wipe.cfg").trim_ascii_end();
 
 struct Machine {
-    mac: String,
     status: String,
     hostname: String,
     architecture: Option<String>,
@@ -75,27 +75,32 @@ pub fn serve(
     };
 
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut id = match mac.as_deref() {
-        Some(mac) => machine_for_mac(&tx, mac)?,
-        None => None,
+    // Une carte commune à plusieurs appareils n’en désigne aucun : ni action, ni nouvelle fiche.
+    let owners = match mac.as_deref() {
+        Some(mac) => owners_of_mac(&tx, mac)?,
+        None => Vec::new(),
     };
+    let shared = owners.len() > 1;
+    for owner in owners.iter().filter(|_| shared) {
+        log_event(&tx, *owner, "warning", SHARED_CARD, None, None)?;
+    }
+    let mut id = owners.first().copied().filter(|_| !shared);
     let machine =
         if let Some(id) = id {
             Some(tx.query_row(
-            "SELECT m.mac, m.status, COALESCE(m.hostname,''), m.boot_arch, p.codename, p.distro,
+            "SELECT m.status, COALESCE(m.hostname,''), m.boot_arch, p.codename, p.distro,
                     m.install_config_json, COALESCE(m.boot_mode,'http'), COALESCE(m.rescue_mode,0),
                     COALESCE(m.local_boot_source,'none')
              FROM machines m LEFT JOIN presets p ON p.id = m.preset_id WHERE m.id = ?",
             [id],
             |row| Ok(Machine {
-                mac: row.get(0)?, status: row.get(1)?, hostname: row.get(2)?,
-                architecture: row.get(3)?, codename: row.get(4)?, preset_distro: row.get(5)?,
-                config: row.get(6)?, protocol: row.get(7)?, rescue: row.get::<_,i64>(8)? == 1,
-                local_boot: row.get(9)?,
+                status: row.get(0)?, hostname: row.get(1)?, architecture: row.get(2)?,
+                codename: row.get(3)?, preset_distro: row.get(4)?, config: row.get(5)?,
+                protocol: row.get(6)?, rescue: row.get::<_,i64>(7)? == 1, local_boot: row.get(8)?,
             }),
         )?)
         } else {
-            if let Some(mac) = mac.as_deref() {
+            if let Some(mac) = mac.as_deref().filter(|_| !shared) {
                 tx.execute(
                     "INSERT INTO machines (mac,status,last_seen_at,boot_arch)
                  VALUES (?,'inventorying',CURRENT_TIMESTAMP,?)",
@@ -238,9 +243,6 @@ pub fn serve(
         } else {
             &hostname
         };
-        let mac = machine
-            .and_then(|m| normalize_mac(&m.mac))
-            .unwrap_or_default();
         let distro = machine.and_then(machine_codename).unwrap_or(default_distro);
         let install_image = machine
             .filter(|_| selected == "install")
@@ -280,7 +282,8 @@ pub fn serve(
                 ),
             )
             .replace("$orch_ip", &server.to_string())
-            .replace("$mac", &mac)
+            // La carte démarrée : le preseed prépare le réseau à partir d’elle.
+            .replace("$mac", mac.as_deref().unwrap_or_default())
             .replace("$signal", &signal(selected))
             .replace("$kernel_opts", kernel)
     };
@@ -633,5 +636,49 @@ mod tests {
             assert!(body.contains(&format!("if chainloader {loader}; then")), "{body}");
             assert_eq!(body.matches("/EFI/").count(), body.matches(loader).count(), "{body}");
         }
+    }
+
+    #[test]
+    fn a_recorded_secondary_card_gets_the_install_menu_unless_it_is_shared() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            r#"INSERT INTO settings(key,value) VALUES
+               ('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1');
+               INSERT INTO machines(id,mac,hostname,status,inventory_json,install_config_json)
+               VALUES(1,'02:00:00:00:00:01','cible','configured',
+                 '{"interfaces":[{"mac":"02:00:00:00:00:02"}]}',
+                 '{"distro":"debian","codename":"trixie","system_disk_path":"/dev/sda",
+                   "system_disk_identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}');
+               INSERT INTO actions(machine_id,type,status,token)
+               VALUES(1,'install_only','pending',printf('%064d',0));
+               UPDATE machines SET install_config_json=json_set(install_config_json,'$._pending_action_id',1);"#,
+        )
+        .unwrap();
+        let second = "02:00:00:00:00:02";
+        let menu = |db: &mut Connection| {
+            let response = serve(db, Some(Ipv4Addr::new(192, 0, 2, 10).into()), second, "amd64", None)
+                .unwrap();
+            String::from_utf8(response.into_reader().into_inner()).unwrap()
+        };
+        let devices = |db: &Connection| {
+            db.query_row("SELECT count(*) FROM machines", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+
+        let body = menu(&mut db);
+        assert!(body.contains(&format!("/pxe/preseed.cfg?mac={second}")), "{body}");
+        assert_eq!(devices(&db), 1);
+
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,inventory_json)
+               VALUES(2,'02:00:00:00:00:09','{"interfaces":[{"mac":"02:00:00:00:00:02"}]}');"#,
+        )
+        .unwrap();
+        let body = menu(&mut db);
+        assert!(!body.contains("/pxe/preseed.cfg"), "{body}");
+        assert!(body.contains("Identification du matériel"), "{body}");
+        assert_eq!(devices(&db), 2, "a shared card must not create a third record");
     }
 }

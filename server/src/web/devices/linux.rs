@@ -471,6 +471,9 @@ pub(in crate::web) fn schedule(
     if distro != "proxmox" && !valid_hostname(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
+    if crate::ansible_hosts::names_other_hosts(&tx, &hostname)? {
+        return Ok(Err(Refusal::invalid("hostname", crate::ansible_hosts::RULE)));
+    }
     let (login, hash, email) = if let Some(preset) = preset {
         let record = tx.query_row(
             "SELECT distro,COALESCE(version_full,''),admin_user_login,COALESCE(admin_user_pwhash,''),advanced_config_json
