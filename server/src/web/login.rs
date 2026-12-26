@@ -8,12 +8,14 @@ use super::{
     console,
     console_api::{error, method_not_allowed, not_found, received, MAX_BODY},
     jobs::json_reply,
-    oidc::LOGIN_PREFIX,
-    sessions, Reply, Site,
+    oidc::{Outcome, LOGIN_PREFIX},
+    sessions,
+    setup::redirect,
+    Reply, Site,
 };
 use hyper::{
     body::Incoming,
-    header::{HeaderValue, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS},
+    header::{HeaderValue, RETRY_AFTER, SET_COOKIE, X_CONTENT_TYPE_OPTIONS},
     http::request::Parts,
     StatusCode,
 };
@@ -106,10 +108,9 @@ async fn sign_in(site: &Site, parts: &Parts, peer: IpAddr, data: &Value) -> Resu
             ));
         }
     }
-    let next = match sessions::local_next(data["next"].as_str().unwrap_or_default()) {
-        "/admin/" => console::HOME,
-        next => next,
-    };
+    let next = home(sessions::local_next(
+        data["next"].as_str().unwrap_or_default(),
+    ));
     let (token, next) = site
         .admin
         .authenticate(
@@ -125,6 +126,42 @@ async fn sign_in(site: &Site, parts: &Parts, peer: IpAddr, data: &Value) -> Resu
     let mut reply = success(json!({ "next": next }));
     sessions::set_cookie(&mut reply, &token);
     Ok(reply)
+}
+
+/// Hands the end of a provider's round trip to the sign-in screen. The session opens from there: the
+/// browser withholds a `SameSite=Strict` cookie from a page reached by redirection from the provider.
+pub(super) fn outcome(reply: Reply, provider: &str) -> Reply {
+    let Some(outcome) = reply.extensions().get::<Outcome>() else {
+        return reply;
+    };
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    let location = match outcome {
+        Outcome::Failed(cause) => {
+            query
+                .append_pair("failed", cause)
+                .append_pair("provider", provider);
+            format!("/login?{}", query.finish())
+        }
+        // In the fragment, the code stays out of the logs of the proxies on the way.
+        Outcome::Unknown(code) => format!("/login?access=unknown#code={code}"),
+        Outcome::Opened(next) => {
+            query.append_pair("opened", home(next));
+            format!("/login?{}", query.finish())
+        }
+    };
+    let mut handed = redirect(StatusCode::SEE_OTHER, location);
+    for cookie in reply.headers().get_all(SET_COOKIE) {
+        handed.headers_mut().append(SET_COOKIE, cookie.clone());
+    }
+    handed
+}
+
+/// The default page after a sign-in is the React console.
+fn home(next: &str) -> &str {
+    match next {
+        "/admin/" => console::HOME,
+        next => next,
+    }
 }
 
 fn refused(refusal: SignInRefusal) -> Reply {
@@ -174,6 +211,7 @@ mod tests {
     use super::*;
     use crate::web::{
         console::tests::{assert_header, Bench, APP, ENTRANCE, NAVIGATION},
+        oidc,
         testing::{send_request, RoutingFixture, RoutingReply},
     };
     use std::net::Ipv4Addr;
@@ -280,6 +318,46 @@ mod tests {
         let limited = sign_in(&bench, ORIGIN, account).await;
         assert_eq!(limited.status, 429);
         assert_header(&limited, "retry-after: 60");
+    }
+
+    #[tokio::test]
+    async fn a_failed_round_trip_is_shown_by_the_sign_in_screen() {
+        for (app, status) in [(Some(&APP), 303), (None, 404)] {
+            let bench = Bench::new(app);
+            let _database = RoutingFixture::finish_setup(&bench.site.database);
+            let reply = bench.get("/login/oidc/exemple", NAVIGATION).await;
+            assert_eq!(reply.status, status);
+            if app.is_some() {
+                assert_header(&reply, "location: /login?failed=absent&provider=exemple");
+            } else {
+                assert!(reply
+                    .body
+                    .contains("Ce fournisseur d’identité n’est pas configuré."));
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_round_trip_keeps_its_cookies() {
+        let location = |reply: &Reply| reply.headers()["location"].to_str().unwrap().to_owned();
+        let handed = outcome(oidc::unknown("7KQ2-M9XD-4HTR"), "exemple");
+        assert_eq!(
+            location(&handed),
+            "/login?access=unknown#code=7KQ2-M9XD-4HTR"
+        );
+        assert!(
+            handed.headers().contains_key(SET_COOKIE),
+            "the round trip is forgotten"
+        );
+
+        let mut opened = success(json!({}));
+        opened
+            .extensions_mut()
+            .insert(Outcome::Opened("/admin/".into()));
+        sessions::set_cookie(&mut opened, "jeton");
+        let handed = outcome(opened, "exemple");
+        assert_eq!(location(&handed), "/login?opened=%2Fapp%2F");
+        assert!(handed.headers().contains_key(SET_COOKIE));
     }
 
     #[tokio::test]

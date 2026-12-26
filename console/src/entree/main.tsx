@@ -17,8 +17,9 @@ window.addEventListener("hashchange", () => {
   if (porteUnCode(window.location.hash)) window.location.reload();
 });
 const duLien = codeDuLien(window.location.hash);
-// Le code ne reste pas dans l’adresse affichée, ni dans ce que la touche Retour rouvre.
-if (porteUnCode(window.location.hash)) window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+// Le code ne reste pas dans l’adresse affichée, ni dans ce que la touche Retour rouvre. À la connexion, `#code=` porte
+// un code d’accès à transmettre, qui n’ouvre rien : il doit survivre à un rechargement.
+if (window.location.pathname !== "/login" && porteUnCode(window.location.hash)) window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
 
 const racine = document.getElementById("root");
 if (racine)

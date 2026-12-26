@@ -935,12 +935,19 @@ async fn dispatch(
         let Some(origin) = public_origin(&parts.headers, peer, site) else {
             return plain(StatusCode::FORBIDDEN, "Invalid host\n");
         };
+        let shown = |reply, provider| {
+            if site.console_app.is_some() {
+                login::outcome(reply, provider)
+            } else {
+                reply
+            }
+        };
         return match route {
             oidc::Route::Start(provider) => {
-                site.admin.oidc_start(&parts, peer, provider, &origin).await
+                shown(site.admin.oidc_start(&parts, peer, provider, &origin).await, provider)
             }
             oidc::Route::Callback(provider) => {
-                site.admin.oidc_callback(&parts, &site.database, provider).await
+                shown(site.admin.oidc_callback(&parts, &site.database, provider).await, provider)
             }
             oidc::Route::Link(provider) => {
                 if !admin_origin(&parts.headers, peer, site) {

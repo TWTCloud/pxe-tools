@@ -414,10 +414,10 @@ impl Console {
             return reply;
         }
         if !self.sign_in.knows(provider) {
-            return oidc::failure(StatusCode::NOT_FOUND, "Ce fournisseur d’identité n’est pas configuré.");
+            return oidc::failure("absent", StatusCode::NOT_FOUND, "Ce fournisseur d’identité n’est pas configuré.");
         }
         if self.reserve_start(peer).is_none() {
-            return rate_limited();
+            return busy(rate_limited());
         }
         let query = request.uri.query().unwrap_or_default();
         // The page after the callback must not start another round trip by itself.
@@ -534,7 +534,7 @@ impl Console {
             Err(reply) => return reply,
         };
         let Ok(_permit) = self.jobs.try_acquire() else {
-            return oidc::failure(StatusCode::SERVICE_UNAVAILABLE, "La console est occupée. Recommencez la connexion.");
+            return oidc::failure("busy", StatusCode::SERVICE_UNAVAILABLE, "La console est occupée. Recommencez la connexion.");
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
@@ -550,6 +550,7 @@ impl Console {
                         }
                         if !touch_login(&db, &username, &hash, epoch).ok()? {
                             return Some(oidc::failure(
+                                "changed",
                                 StatusCode::CONFLICT,
                                 "Le compte a changé pendant la connexion. Recommencez.",
                             ));
@@ -561,11 +562,13 @@ impl Console {
                             "<p>Connexion réussie.</p>",
                             &next,
                         );
+                        reply.extensions_mut().insert(oidc::Outcome::Opened(next));
                         sessions::set_cookie(&mut reply, &token);
                         oidc::forget_pending(&mut reply);
                         reply
                     }
                     oidc::Linked::Disabled => oidc::failure(
+                        "disabled",
                         StatusCode::FORBIDDEN,
                         "Le compte PXE Tools lié à cette identité est désactivé.",
                     ),
@@ -581,6 +584,7 @@ impl Console {
                         sessions::SessionAccess::Active { .. }
                     ) {
                         return Some(oidc::failure(
+                            "expired",
                             StatusCode::CONFLICT,
                             "Votre session PXE Tools a pris fin pendant la liaison. Reconnectez-vous puis recommencez.",
                         ));
@@ -588,6 +592,7 @@ impl Console {
                     let notice = match oidc::link_signed_in(&mut db, &identity, user_id, epoch).ok()? {
                         oidc::ProfileLink::AccountChanged => {
                             return Some(oidc::failure(
+                                "changed",
                                 StatusCode::CONFLICT,
                                 "Votre compte a changé pendant la liaison. Reconnectez-vous puis recommencez.",
                             ))
@@ -612,7 +617,7 @@ impl Console {
             }
         })
         .await;
-        result.ok().flatten().unwrap_or_else(auth_unavailable)
+        result.ok().flatten().unwrap_or_else(|| busy(auth_unavailable()))
     }
 
     pub(super) async fn logout(&self, headers: &hyper::HeaderMap) -> Reply {
@@ -1008,6 +1013,12 @@ enum LinkCheck {
     Verified { id: i64, epoch: i64 },
     WrongPassword,
     LastBreakGlass,
+}
+
+/// These refusals are plain text; the React console has a screen for them.
+fn busy(mut reply: Reply) -> Reply {
+    reply.extensions_mut().insert(oidc::Outcome::Failed("busy"));
+    reply
 }
 
 /// OIDC works with local sessions: the Authentik proxy mode keeps its own sign-in.

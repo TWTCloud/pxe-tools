@@ -317,12 +317,14 @@ impl SignIn {
     ) -> Result<(String, String), Reply> {
         let (Some(oidc), Some(client)) = (&self.oidc, &self.client) else {
             return Err(failure(
+                "absent",
                 StatusCode::NOT_FOUND,
                 "Aucun fournisseur d’identité n’est configuré.",
             ));
         };
         if !self.knows(provider) {
             return Err(failure(
+                "absent",
                 StatusCode::NOT_FOUND,
                 "Ce fournisseur d’identité n’est pas configuré.",
             ));
@@ -335,11 +337,12 @@ impl SignIn {
             Ok(begin) => begin,
             Err(error) => {
                 eprintln!("OIDC sign-in with {provider} could not start: {error}");
-                return Err(failure(StatusCode::BAD_GATEWAY, UNREACHABLE));
+                return Err(failure("unreachable", StatusCode::BAD_GATEWAY, UNREACHABLE));
             }
         };
         let unavailable = || {
             failure(
+                "busy",
                 StatusCode::SERVICE_UNAVAILABLE,
                 "La connexion est momentanément indisponible.",
             )
@@ -370,6 +373,7 @@ impl SignIn {
     ) -> Result<Finished, Reply> {
         let (Some(oidc), Some(client)) = (&self.oidc, &self.client) else {
             return Err(failure(
+                "absent",
                 StatusCode::NOT_FOUND,
                 "Aucun fournisseur d’identité n’est configuré.",
             ));
@@ -378,6 +382,7 @@ impl SignIn {
             sessions::token_named(headers, PENDING_COOKIE).and_then(|key| self.take(&key))
         else {
             return Err(failure(
+                "expired",
                 StatusCode::BAD_REQUEST,
                 "Cette connexion a expiré, a déjà servi ou a commencé dans un autre navigateur. Recommencez.",
             ));
@@ -396,18 +401,20 @@ impl SignIn {
                 eprintln!("OIDC sign-in with {provider} refused: {error}");
                 Err(match error {
                     one_auth::Error::Denied { .. } => {
-                        failure(StatusCode::FORBIDDEN, "Le fournisseur d’identité a refusé la connexion.")
+                        failure("denied", StatusCode::FORBIDDEN, "Le fournisseur d’identité a refusé la connexion.")
                     }
                     one_auth::Error::Unreachable { .. }
                     | one_auth::Error::Status { .. }
-                    | one_auth::Error::Unreadable { .. } => failure(StatusCode::BAD_GATEWAY, UNREACHABLE),
+                    | one_auth::Error::Unreadable { .. } => failure("unreachable", StatusCode::BAD_GATEWAY, UNREACHABLE),
                     // Unreadable groups refuse the sign-in rather than grant none: the rights
                     // they carry must not lapse or linger because of a broken mapping.
                     one_auth::Error::InvalidGroups => failure(
+                        "groups",
                         StatusCode::FORBIDDEN,
                         "Les groupes transmis par le fournisseur d’identité sont illisibles : la connexion est refusée. Un administrateur doit corriger le fournisseur (liste de noms attendue ; Entra ID n’en transmet plus au-delà de 200).",
                     ),
                     _ => failure(
+                        "invalid",
                         StatusCode::BAD_REQUEST,
                         "La réponse du fournisseur d’identité est invalide. Recommencez la connexion.",
                     ),
@@ -497,11 +504,20 @@ pub(super) fn forget_pending(reply: &mut Reply) {
     pending_cookie(reply, "");
 }
 
-pub(super) fn failure(status: StatusCode, message: &str) -> Reply {
+/// How a round trip ended, carried by its page for the React console, which shows its own.
+#[derive(Clone)]
+pub(super) enum Outcome {
+    Failed(&'static str),
+    Unknown(String),
+    Opened(String),
+}
+
+pub(super) fn failure(cause: &'static str, status: StatusCode, message: &str) -> Reply {
     let mut html = String::from(r#"<p class="notice" role="alert">"#);
     escape(&mut html, message);
     html.push_str(r#"</p><p><a href="/login">Revenir à la connexion</a></p>"#);
     let mut reply = ui::guest("Connexion impossible", &html, status);
+    reply.extensions_mut().insert(Outcome::Failed(cause));
     forget_pending(&mut reply);
     reply
 }
@@ -514,6 +530,7 @@ pub(super) fn unknown(code: &str) -> Reply {
 <p class="sign-in-code"><code>{code}</code></p><p><a href="/login">Revenir à la connexion</a></p>"#
     );
     let mut reply = ui::guest("Accès à demander", &html, StatusCode::FORBIDDEN);
+    reply.extensions_mut().insert(Outcome::Unknown(code.to_owned()));
     forget_pending(&mut reply);
     reply
 }
