@@ -5,6 +5,7 @@ import { COMPTE, expect, surveiller, test, type Page, type Serveur } from "./out
 import { champSecret, ouvreEtFermeAuClavier, ouvrir, saisirSecret, sansDebordement, verifierOuverture } from "./outils/controles.ts";
 import { colle } from "./outils/presse-papiers.ts";
 import { LECTURE_TROP_TOT, ouvrirSection } from "./outils/reglages.ts";
+import { jouer } from "./outils/reponses.ts";
 
 const suffixe = () => randomBytes(3).toString("hex");
 const motDePasse = () => randomBytes(12).toString("base64url");
@@ -173,6 +174,8 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
   await expect(page.getByText(`Compte « ${nom} », accès personnalisé.`)).toBeVisible();
   const [actuel, nouveau, encore] = ["Mot de passe actuel", "Nouveau mot de passe", "Le même, encore une fois"] as const;
   const changer = page.getByRole("button", { name: "Changer le mot de passe" });
+  // Sans ce rappel d’activité, l’essai ne dépend pas du défaut que garde l’essai suivant.
+  await jouer(page, "POST", "/admin/session", { remaining: 3600 });
   const suivant = motDePasse();
   await saisirSecret(page, actuel, "ce-n-est-pas-lui");
   await saisirSecret(page, nouveau, suivant);
@@ -195,4 +198,40 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
   await connecter(retour, nom, suivant);
   await expect(retour).toHaveURL(/\/app\//);
   await autre.close();
+});
+
+test("changer son mot de passe ne renvoie pas à la connexion", async ({ browser, serveur }) => {
+  test.fail(true, "Défaut de la PR 417 : un rappel d’activité parti pendant le changement porte l’ancienne session, son refus ramène à la connexion.");
+  test.slow();
+  const { nom, secret } = await creerCompte(serveur, ["devices.read"]);
+  const contexte = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const page = await contexte.newPage();
+  await connecter(page, nom, secret);
+  await ouvrir(page, "/compte", "Mon compte");
+  // Le serveur ferme l’ancienne session avant que la page ait reçu la nouvelle : ce moment est tenu ouvert ici.
+  let rappele = () => {};
+  const rappel = new Promise<void>((rendre) => (rappele = rendre));
+  let enCours = false;
+  await page.route("**/admin/session", async (route) => {
+    if (!enCours) return route.continue();
+    await route.fulfill({ status: 401, headers: { "x-pxe-login-required": "1" }, body: "Authentication required\n" });
+    rappele();
+  });
+  await page.route("**/admin/api/me/password", async (route) => {
+    enCours = true;
+    // La console envoie son rappel au plus toutes les cinq secondes ; sans rappel, le changement suit son cours.
+    await Promise.race([rappel, new Promise((rendre) => setTimeout(rendre, 7000))]);
+    await route.continue();
+    enCours = false;
+  });
+  const suivant = motDePasse();
+  await saisirSecret(page, "Mot de passe actuel", secret);
+  for (const libelle of ["Nouveau mot de passe", "Le même, encore une fois"]) await saisirSecret(page, libelle, suivant);
+  await page.getByRole("button", { name: "Changer le mot de passe" }).click();
+  const annonce = page.getByText("Mot de passe changé");
+  await expect(annonce.or(page.getByRole("heading", { name: "Connexion", exact: true }))).toBeVisible({ timeout: 30_000 });
+  const reussi = await annonce.isVisible();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await contexte.close();
+  expect(reussi, "la page annonce le changement").toBe(true);
 });

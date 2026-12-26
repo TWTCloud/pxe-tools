@@ -74,6 +74,7 @@ ligne. Aujourd’hui :
 | `reglages` : un lien direct arrive sur sa section | La page défile avant l’arrivée des données, qui repoussent la section hors de l’écran | PR 414 |
 | `reglages` : la liste et le sommaire mènent à la section choisie | Deux défilements s’annulent, la page ne bouge pas | PR 414 |
 | `ansible` : un long dossier de playbooks à 320 px | Le chemin ne va pas à la ligne | PR 416 |
+| `comptes` : changer son mot de passe ne renvoie pas à la connexion | Un rappel d’activité parti pendant le changement porte l’ancienne session, et son refus ramène à la connexion | PR 417 |
 | `partitionner` : le choix du disque et les réglages de l’installation à 320 px | Deux boutons ne vont pas à la ligne | PR 423 |
 
 ## Copier en HTTP
