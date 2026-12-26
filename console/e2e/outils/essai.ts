@@ -54,5 +54,5 @@ export function surveiller(page: Page, origine: string): () => string[] {
   page.on("request", (r) => {
     if (!r.url().startsWith(`${origine}/`) && !/^(data|blob|about):/.test(r.url())) erreurs.push(`demande vers l’extérieur : ${r.url()}`);
   });
-  return () => erreurs;
+  return () => [...erreurs];
 }
