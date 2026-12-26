@@ -114,7 +114,7 @@ fn finish(db: &Connection, job: i64, status: &str, message: &str) -> Result<(), 
     Ok(())
 }
 
-fn trusted_http_root(http: &Path) -> Result<(), ErrorBox> {
+pub(super) fn trusted_http_root(http: &Path) -> Result<(), ErrorBox> {
     // The installed worker owns the on-disk assets. The SQLite reservation
     // runs with the web account, which cannot write these directories.
     if unsafe { libc::geteuid() } != 0 {

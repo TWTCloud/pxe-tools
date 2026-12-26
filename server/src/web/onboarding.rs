@@ -30,7 +30,7 @@ use std::{collections::HashMap, fmt::Write, net::Ipv4Addr, path::Path};
 
 const NETWORK_DRAFT: &str = "rust_wizard_network";
 const OPTIONS_DRAFT: &str = "rust_wizard_options";
-pub(super) const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
+pub(crate) const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
 pub(crate) const ACTIVATE_PXE: &str = "bootstrap:activate_initial_pxe";
 pub(super) const PENDING_PXE_ADDRESS: &str = "pending_pxe_address";
 

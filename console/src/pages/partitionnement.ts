@@ -92,6 +92,14 @@ export function partirDe(modele: ModeleDepart | undefined, disques: DisquesDeLAp
   };
 }
 
+/** Un disque qui quitte la recette (déplacé, retiré, exemple repris) perd son effacement : il n’est plus choisi. */
+export function changerRecette(plan: Partitionnement, recette: Recette): Partitionnement {
+  const gardes = recette.disques.map((d) => d.chemin);
+  const quittes = plan.recette.disques.map((d) => d.chemin).filter((chemin) => !gardes.includes(chemin));
+  const effacements = Object.fromEntries(Object.entries(plan.effacements).filter(([valeur]) => !quittes.some((chemin) => valeur.startsWith(`${chemin}:`))));
+  return { ...plan, recette, effacements };
+}
+
 /** Ce que le moteur refuserait à coup sûr, dit avant d’envoyer. */
 export function refusPartitionnement(recette: Recette, chemins: string[], demarrage: string | null): string[] {
   // En RAID, /boot et / sont portés par les grappes : le moteur seul sait en juger, hors la présence des disques.
