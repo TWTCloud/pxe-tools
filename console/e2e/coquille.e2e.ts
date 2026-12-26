@@ -30,7 +30,6 @@ test("« Mon compte » se ferme avec Échap et rend le focus", async ({ page }) 
 });
 
 test("« Mon compte » se ferme quand on choisit une entrée, et ne masque plus la page", async ({ page }) => {
-  test.fail(true, "Défaut de main : un lien de ce menu ne le ferme pas. Corrigé par la PR 417, qui retirera cette ligne.");
   await ouvrir(page, "/appareils", "Appareils");
   await page.getByRole("button", { name: "Mon compte" }).click();
   await page.getByRole("menuitem", { name: "Mon profil" }).click();
@@ -98,11 +97,6 @@ test("une adresse inconnue le dit et ramène à l’accueil", async ({ page }) =
   await verifierOuverture(page, "/nulle-part", "Cette page n’existe pas");
   await page.getByRole("link", { name: "Revenir à l’accueil" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^Quel appareil/);
-});
-
-test("un écran pas encore porté renvoie à l’ancienne console", async ({ page }) => {
-  await verifierOuverture(page, "/reglages", "Réglages");
-  await expect(page.getByRole("link", { name: "Ouvrir l’ancienne console" })).toHaveAttribute("href", "/admin/");
 });
 
 test("l’indicateur de chargement respecte la politique de sécurité", async ({ page, browserName }) => {

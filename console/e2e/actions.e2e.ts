@@ -61,3 +61,19 @@ test("un test de disques se demande", async ({ page, serveur }) => {
   await expect(page.getByText("Test demandé")).toBeVisible();
   expect(serveur.base((b) => b.prepare("SELECT type FROM actions WHERE machine_id=?").get(id))).toMatchObject({ type: "disktest" });
 });
+
+test("plusieurs disques se testent en même temps quand on le demande", async ({ page, serveur }) => {
+  const { id, nom } = await preparer(serveur);
+  await ouvrir(page, `/appareils/${id}`, nom);
+  const fenetre = await demander(page, "Effacer des disques…");
+  await fenetre.getByRole("radio", { name: /^Tester en écrivant/ }).click();
+  const ensemble = fenetre.getByRole("switch", { name: "Tester tous les disques en même temps" });
+  await fenetre.getByRole("checkbox").nth(0).click();
+  await expect(ensemble).toHaveCount(0);
+  await fenetre.getByRole("checkbox").nth(1).click();
+  await ensemble.click();
+  await fenetre.getByRole("textbox", { name: /^Saisissez DETRUIRE/ }).fill("DETRUIRE");
+  const [demande] = await Promise.all([page.waitForRequest((r) => r.method() === "POST" && r.url().includes(`/devices/${id}/`)), fenetre.getByRole("button", { name: /2 disques/ }).click()]);
+  expect(demande.postDataJSON()).toMatchObject({ parallel: true });
+  await expect(fenetre).toBeHidden();
+});
