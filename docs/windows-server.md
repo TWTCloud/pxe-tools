@@ -52,9 +52,9 @@ signe le shim d'iPXE et `wimboot`, et celle de Windows, qui signe
 ### Sur Hyper-V
 
 Chaque modèle Secure Boot d'une VM de génération 2 n'accepte qu'une des deux :
-« Microsoft Windows » refuse le shim, et « Autorité de certification UEFI
-Microsoft » refuse le chargeur de Windows. Installez donc avec Secure Boot
-désactivé, puis activez-le :
+`MicrosoftWindows` refuse le shim, et `MicrosoftUEFICertificateAuthority` refuse
+le chargeur de Windows. Installez donc avec Secure Boot désactivé, puis
+activez-le :
 
 1. VM éteinte, désactivez Secure Boot :
 
