@@ -8,6 +8,7 @@ use hyper::{header, http::request::Parts, Response, StatusCode};
 use std::{env, net::IpAddr};
 
 pub(super) const ASSETS: &str = "/app/assets/";
+pub(super) const HOME: &str = "/app/";
 
 /// The result of `npm run build`: a page, and files whose names change with their content.
 pub(super) struct App {

@@ -11,7 +11,7 @@ pub(super) use dhcp_form::accepts as dhcp_server_field;
 use super::{
     admin::escape,
     ansible_settings::{self, Activation},
-    console::App,
+    console::{self, App},
     images, plain,
     setup::redirect,
     ui::{self, WizardStep},
@@ -521,7 +521,8 @@ fn field<'a>(fields: &'a HashMap<String, String>, name: &str) -> &'a str {
 
 fn view(db: &Connection, endpoint: &str, app: Option<&App>) -> Result<Reply, ErrorBox> {
     if !pending(db)? {
-        return Ok(redirect(StatusCode::FOUND, "/admin/inventaire"));
+        let home = app.map_or("/admin/inventaire", |_| console::HOME);
+        return Ok(redirect(StatusCode::FOUND, home));
     }
     if let (Some(app), "/init/usage" | "/init/network") = (app, endpoint) {
         return Ok(app.entrance());
@@ -533,9 +534,17 @@ fn view(db: &Connection, endpoint: &str, app: Option<&App>) -> Result<Reply, Err
     let Some(plan) = plan else {
         return Ok(redirect(StatusCode::FOUND, "/init/network"));
     };
+    if let Some(app) = app {
+        // The console asks for the options on the summary itself.
+        match endpoint {
+            "/init/done" => return Ok(app.entrance()),
+            "/init/images" | options::ROUTE => return Ok(redirect(StatusCode::FOUND, "/init/done")),
+            _ => {}
+        }
+    }
     match endpoint {
         "/init/images" => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
-        "/init/options" => options::page(db, None, None),
+        options::ROUTE => options::page(db, None, None),
         "/init/done" => match draft_options(db)? {
             Some(options) => done_page(&plan, &options),
             None => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
@@ -689,7 +698,8 @@ fn change(
     if let Some(feedback) = options.problem(&tx)? {
         return options::page(&tx, Some(&options), Some(feedback));
     }
-    let destination = match ansible_settings::configure_activation(&tx, options.ansible)? {
+    let activation = apply(&tx, &plan, &options)?;
+    let destination = match activation {
         Activation::Saved => "/overview?setup=complete",
         Activation::Installing => super::updates::ROUTE,
         Activation::Busy => {
@@ -701,39 +711,48 @@ fn change(
             ));
         }
     };
-    store(&tx, crate::iso_storage::KEY, &options.directory)?;
-    store(&tx, "preset_git_enabled", if options.git { "on" } else { "off" })?;
-    store(&tx, "ansible_repo_url", &options.repository)?;
+    tx.commit()?;
+    Ok(redirect(StatusCode::SEE_OTHER, destination))
+}
+
+/// Everything the wizard was told, in the transaction of the caller. `Busy` changes nothing.
+fn apply(tx: &Connection, plan: &Network, options: &options::Options) -> Result<Activation, ErrorBox> {
+    let activation = ansible_settings::configure_activation(tx, options.ansible)?;
+    if matches!(activation, Activation::Busy) {
+        return Ok(activation);
+    }
+    store(tx, crate::iso_storage::KEY, &options.directory)?;
+    store(tx, "preset_git_enabled", if options.git { "on" } else { "off" })?;
+    store(tx, "ansible_repo_url", &options.repository)?;
     if options.git {
-        store(&tx, "ansible_repo_branch", &options.branch)?;
-        store(&tx, "ansible_repo_profile", &options.profile)?;
+        store(tx, "ansible_repo_branch", &options.branch)?;
+        store(tx, "ansible_repo_profile", &options.profile)?;
     }
     if plan.enabled() && !crate::alpine::all_ready() {
-        store(&tx, "pxe_enabled", "off")?;
-        store(&tx, "dhcp_proxy_enabled", "off")?;
-        store(&tx, dhcp_server::KEY, "")?;
-        store(&tx, DEFERRED_NETWORK, &serde_json::to_string(&plan)?)?;
-        crate::alpine::queue(&tx, true)?;
-        queue_initial_activation(&tx)?;
+        store(tx, "pxe_enabled", "off")?;
+        store(tx, "dhcp_proxy_enabled", "off")?;
+        store(tx, dhcp_server::KEY, "")?;
+        store(tx, DEFERRED_NETWORK, &serde_json::to_string(plan)?)?;
+        crate::alpine::queue(tx, true)?;
+        queue_initial_activation(tx)?;
     } else {
-        apply_network(&tx, &plan)?;
+        apply_network(tx, plan)?;
     }
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_entries)", [], |row| row.get::<_, bool>(0))? {
-        images::refresh_catalog(&tx)?;
+        images::refresh_catalog(tx)?;
     }
     if options.git {
-        enqueue(&tx, "preset:pull_github", "Import des modèles d’installation depuis Git")?;
+        enqueue(tx, "preset:pull_github", "Import des modèles d’installation depuis Git")?;
     }
-    store(&tx, "https_enabled", "on")?;
-    store(&tx, "network_override", "off")?;
-    store(&tx, "wizard_completed", "1")?;
-    git_probe::clear(&tx)?;
+    store(tx, "https_enabled", "on")?;
+    store(tx, "network_override", "off")?;
+    store(tx, "wizard_completed", "1")?;
+    git_probe::clear(tx)?;
     tx.execute(
         "DELETE FROM settings WHERE key IN (?1, ?2, 'rust_wizard_image', 'rust_wizard_additional_images', 'init_completed')",
         params![NETWORK_DRAFT, OPTIONS_DRAFT],
     )?;
-    tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, destination))
+    Ok(activation)
 }
 
 fn apply_network(db: &Connection, plan: &Network) -> Result<(), ErrorBox> {

@@ -3,10 +3,15 @@
 //! What the setup screens of the React console read and write once the first account exists. The
 //! checks and the drafts are those of the wizard pages.
 
-use super::{checked_network, draft, options, pending, store, Network, NetworkForm, NETWORK_DRAFT};
+use super::{
+    apply, checked_network, draft, options, pending, store, Network, NetworkForm, NETWORK_DRAFT,
+    OPTIONS_DRAFT,
+};
 use crate::{
-    boot_networks, connect,
+    boot_networks, connect, iso_storage,
     web::{
+        ansible_settings::{self, Activation},
+        console,
         console_api::{error, method_not_allowed, not_found},
         jobs::json_reply,
         ErrorBox, Reply,
@@ -17,9 +22,13 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path};
 
+const SUMMARY: &str = "/init/done";
+
 pub(in crate::web) enum Route {
     State,
     Network(HashMap<String, String>),
+    Options(Value),
+    Complete(String),
 }
 
 impl Route {
@@ -27,7 +36,11 @@ impl Route {
         match (route, data) {
             ("setup", None) => Ok(Self::State),
             ("network", Some(data)) => Ok(Self::Network(network_fields(data))),
-            ("setup" | "network", _) => Err(method_not_allowed()),
+            ("options", Some(data)) => Ok(Self::Options(data.clone())),
+            ("complete", Some(data)) => Ok(Self::Complete(
+                data["revision"].as_str().unwrap_or_default().to_owned(),
+            )),
+            ("setup" | "network" | "options" | "complete", _) => Err(method_not_allowed()),
             _ => Err(not_found()),
         }
     }
@@ -42,6 +55,8 @@ impl Route {
             Self::State if !pending(db)? => Ok(closed()),
             Self::State => Ok(json_reply(StatusCode::OK, state(db, username)?)?),
             Self::Network(fields) => keep_network(path, fields),
+            Self::Options(data) => keep_options(path, username, data),
+            Self::Complete(revision) => complete(path, revision),
         }
     }
 }
@@ -69,11 +84,26 @@ fn state(db: &Connection, username: &str) -> Result<Value, ErrorBox> {
             })
         })
         .collect();
+    let network = draft(db)?;
+    let options = options::Options::current(db)?;
     Ok(json!({
         "user": username,
         "interfaces": interfaces,
-        "network": draft(db)?.map(|plan| choices(&plan, &detected)),
+        "network": network.as_ref().map(|plan| choices(plan, &detected)),
+        "options": {
+            "directory": options.directory,
+            "inbox": iso_storage::inbox(&options.directory),
+            "ansible": options.ansible,
+            "ansible_available": ansible_settings::module_available(db)?,
+        },
+        "alpine_ready": crate::alpine::all_ready(),
+        "revision": network.map(|plan| revision(&plan, &options)).transpose()?,
     }))
+}
+
+/// What the summary showed: applying anything else needs another look.
+fn revision(plan: &Network, options: &options::Options) -> Result<String, ErrorBox> {
+    Ok(serde_json::to_string(&(plan, options))?)
 }
 
 /// The saved answers, under the names a write uses.
@@ -162,10 +192,86 @@ fn keep_network(path: &Path, fields: &HashMap<String, String>) -> Result<Reply, 
     };
     store(&tx, NETWORK_DRAFT, &serde_json::to_string(&plan)?)?;
     tx.commit()?;
-    Ok(json_reply(
-        StatusCode::OK,
-        json!({ "next": options::ROUTE }),
-    )?)
+    Ok(json_reply(StatusCode::OK, json!({ "next": SUMMARY }))?)
+}
+
+fn keep_options(path: &Path, username: &str, data: &Value) -> Result<Reply, ErrorBox> {
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !pending(&tx)? {
+        return Ok(closed());
+    }
+    let mut options = options::Options::current(&tx)?;
+    if let Some(directory) = data["directory"].as_str() {
+        options.directory = directory.to_owned();
+    }
+    if let Some(ansible) = data["ansible"].as_bool() {
+        options.ansible = ansible;
+    }
+    if let Some(refusal) = options_problem(&tx, &options)? {
+        return Ok(refusal);
+    }
+    store(&tx, OPTIONS_DRAFT, &serde_json::to_string(&options)?)?;
+    let state = state(&tx, username)?;
+    tx.commit()?;
+    Ok(json_reply(StatusCode::OK, state)?)
+}
+
+fn options_problem(db: &Connection, options: &options::Options) -> Result<Option<Reply>, ErrorBox> {
+    // Installing the module takes minutes and restarts the console: the settings do that.
+    if options.ansible
+        && !ansible_settings::module_available(db)?
+        && !options::ansible_configured(db)?
+    {
+        return Ok(Some(error(
+            StatusCode::CONFLICT,
+            "invalid_options",
+            "Ansible n’est pas installé sur ce serveur. Vous pourrez l’ajouter depuis les réglages.",
+            Some("ansible"),
+        )));
+    }
+    Ok(options
+        .problem(db)?
+        .map(|(status, message)| error(status, "invalid_options", message, None)))
+}
+
+fn complete(path: &Path, shown: &str) -> Result<Reply, ErrorBox> {
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !pending(&tx)? {
+        return Ok(closed());
+    }
+    let refused = |code, message| Ok(error(StatusCode::CONFLICT, code, message, None));
+    let Some(plan) = draft(&tx)? else {
+        return refused("network", "Choisissez d’abord comment utiliser PXE Tools.");
+    };
+    let options = options::Options::current(&tx)?;
+    if shown != revision(&plan, &options)? {
+        return refused(
+            "changed",
+            "La configuration a changé depuis l’affichage du récapitulatif.",
+        );
+    }
+    if !plan.assigned() {
+        return refused(
+            "network",
+            "L’adresse IPv4 sélectionnée a changé. Confirmez de nouveau le réseau.",
+        );
+    }
+    if !plan.reservations_fit(&tx)? {
+        return refused(
+            "network",
+            "Les réservations ont changé. Vérifiez la plage DHCP.",
+        );
+    }
+    if let Some(refusal) = options_problem(&tx, &options)? {
+        return Ok(refusal);
+    }
+    if matches!(apply(&tx, &plan, &options)?, Activation::Busy) {
+        return refused("busy", ansible_settings::APT_BUSY);
+    }
+    tx.commit()?;
+    Ok(json_reply(StatusCode::OK, json!({ "next": console::HOME }))?)
 }
 
 #[cfg(test)]
@@ -197,7 +303,7 @@ mod tests {
         );
 
         let kept = call(&database, "network", Some(json!({ "role": "console" })));
-        assert_eq!(kept, (StatusCode::OK, json!({ "next": "/init/options" })));
+        assert_eq!(kept, (StatusCode::OK, json!({ "next": "/init/done" })));
         let (_, state) = call(&database, "setup", None);
         assert_eq!(state["network"], json!({ "role": "console" }));
         assert_eq!(crate::setting(&database.open(), "pxe_enabled").unwrap(), "");
@@ -263,6 +369,69 @@ mod tests {
         assert_eq!(whole["clients"], "");
         plan.subnet = "192.0.2.0/25".into();
         assert_eq!(choices(&plan, &[link])["clients"], "192.0.2.0/25");
+    }
+
+    #[test]
+    fn only_the_summary_that_was_shown_is_applied() {
+        let database = unfinished();
+        let refused = |sent: Value, code: &str| {
+            let (status, refusal) = call(&database, "complete", Some(sent));
+            assert_eq!(
+                (status, &refusal["error"]),
+                (StatusCode::CONFLICT, &json!(code))
+            );
+            assert_eq!(
+                crate::setting(&database.open(), "wizard_completed").unwrap(),
+                ""
+            );
+        };
+        refused(json!({}), "network");
+        call(&database, "network", Some(json!({ "role": "console" })));
+        refused(json!({}), "changed");
+
+        let shown = call(&database, "setup", None).1["revision"].clone();
+        let db = database.open();
+        crate::web::onboarding::store(&db, iso_storage::KEY, "/srv/autre").unwrap();
+        refused(json!({ "revision": shown }), "changed");
+        crate::web::onboarding::store(&db, iso_storage::KEY, "").unwrap();
+
+        let done = call(&database, "complete", Some(json!({ "revision": shown })));
+        assert_eq!(done, (StatusCode::OK, json!({ "next": "/app/" })));
+        assert_eq!(crate::setting(&db, "wizard_completed").unwrap(), "1");
+        assert_eq!(crate::setting(&db, "pxe_enabled").unwrap(), "off");
+        assert!(draft(&db).unwrap().is_none());
+        assert_eq!(
+            call(&database, "complete", Some(json!({ "revision": shown }))).1["error"],
+            "closed"
+        );
+    }
+
+    #[test]
+    fn an_option_that_cannot_be_applied_is_not_kept() {
+        let database = unfinished();
+        let (status, refusal) = call(&database, "options", Some(json!({ "ansible": true })));
+        assert_eq!(
+            (status, &refusal["field"]),
+            (StatusCode::CONFLICT, &json!("ansible"))
+        );
+        let (status, _) = call(&database, "options", Some(json!({ "directory": "/etc" })));
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(super::super::draft_options(&database.open())
+            .unwrap()
+            .is_none());
+
+        let (status, state) = call(
+            &database,
+            "options",
+            Some(json!({ "directory": "", "ansible": false })),
+        );
+        assert_eq!(
+            (status, &state["options"]["directory"]),
+            (StatusCode::OK, &json!(""))
+        );
+        assert!(super::super::draft_options(&database.open())
+            .unwrap()
+            .is_some());
     }
 
     #[test]
