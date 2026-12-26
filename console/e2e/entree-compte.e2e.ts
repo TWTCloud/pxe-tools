@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** La deuxième étape d’un serveur neuf : le compte qui aura tous les droits. */
-import { CODE, expect, testNeuf, type Page, type Serveur } from "./outils/essai.ts";
+import { expect, testNeuf, type Page, type Serveur } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";
+import { donnerCode } from "./outils/premier-demarrage.ts";
 
 const TITRE = "Créez votre compte";
 const MOT_DE_PASSE = "essai-de-douze";
@@ -9,8 +10,7 @@ const MOT_DE_PASSE = "essai-de-douze";
 /** Le code est donné sans écran : `entree-code.e2e.ts` s’en charge déjà. */
 const test = testNeuf.extend<{ compte: Page }>({
   compte: async ({ page }, use) => {
-    await page.goto("/init/code");
-    expect((await page.request.post("/init/api/code", { data: { code: CODE }, headers: { Origin: new URL(page.url()).origin } })).status()).toBe(200);
+    await donnerCode(page);
     await use(page);
   },
 });
@@ -35,7 +35,7 @@ test("crée un compte administrateur et ouvre sa session", async ({ compte, neuf
   await expect(champ(compte, "Identifiant")).toBeFocused();
   await remplir(compte);
   await champ(compte, "Le même, encore une fois").press("Enter");
-  await expect(compte).toHaveURL(/\/init\/network$/);
+  await expect(compte).toHaveURL(/\/init\/usage$/);
   expect(comptes(neuf)).toMatchObject({ username: "atelier", is_admin: 1 });
   expect((await compte.request.get("/admin/session")).status()).toBeLessThan(300);
   // L’étape est close : y revenir n’en crée pas un second.
@@ -87,7 +87,7 @@ test("une coupure n’efface pas la saisie", async ({ compte, surveillance }) =>
   await expect(champ(compte, "Mot de passe")).toHaveValue(MOT_DE_PASSE);
   await compte.unroute("**/init/api/account");
   await creer(compte).click();
-  await expect(compte).toHaveURL(/\/init\/network$/);
+  await expect(compte).toHaveURL(/\/init\/usage$/);
 });
 
 test("tout se fait au clavier", async ({ compte }) => {
