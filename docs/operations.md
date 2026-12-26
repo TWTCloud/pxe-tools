@@ -126,6 +126,28 @@ Après une mise à jour qui change la version d’Alpine, l’ancienne reste en 
 jusqu’à ce que la nouvelle soit vérifiée. Elle est ensuite conservée : aucune
 version n’est effacée automatiquement, seul le retrait le fait.
 
+## Grappe RAID en UEFI : remplacer un disque
+
+Une grappe RAID 1 installée en UEFI porte une partition EFI sur chaque disque, hors
+de la grappe. `pxe-tools-esp-sync`, posé sur la machine installée, les refait après
+chaque opération APT et à chaque démarrage. La machine démarre avec un disque en
+moins. Après l’échange du disque, sur la machine, avec `/dev/sda` le disque resté et
+`/dev/sdb` le disque neuf (vérifiez avec `lsblk` avant d’écrire) :
+
+```sh
+sudo sfdisk -d /dev/sda | sed '/^label-id/d; s/, uuid=[0-9A-F-]*//' | sudo sfdisk /dev/sdb
+sudo mkfs.vfat -F 32 /dev/sdb1
+sudo mdadm --manage /dev/md0 --add /dev/sdb2
+sudo pxe-tools-esp-sync
+```
+
+Ajoutez aussi les autres membres (`/dev/md1` et `/dev/sdb3` avec LVM) et suivez la
+reconstruction avec `cat /proc/mdstat`.
+
+Si la partition inscrite dans `/etc/fstab` était sur le disque retiré, remplacez-y
+son UUID par celui de la nouvelle (`sudo blkid /dev/sdb1`). Sans cela, la machine
+démarre quand même, mais attend dix secondes le disque disparu à chaque démarrage.
+
 ## Données et limites
 
 La base SQLite, la clé de chiffrement et les fichiers persistants doivent être
