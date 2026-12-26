@@ -43,7 +43,7 @@ use super::{
     plain,
     presets::{valid_playbook, GUIDED},
     setup::redirect,
-    ui::{page, ConsoleSection},
+    ui::{copy_word, page, ConsoleSection},
     ErrorBox, Reply,
 };
 use crate::{ansible_hosts, connect, dhcp_server, disk_identity, preseed, pxe, setting};
@@ -569,8 +569,10 @@ fn detail(db: &Connection, id: i64, device: &Device, account: &Account, draft: &
 <form method="post" action="/admin/inventaire/{id}">
 <input type="hidden" name="_method" value="DELETE">
 <p>La suppression efface la fiche et son historique. Une opération déjà lancée peut continuer sur l’appareil.</p>
-<label>Saisissez SUPPRIMER <input name="confirm" required autocomplete="off"></label>
-<button class="button--danger">Supprimer l’appareil</button></form></details>"#
+<div class="field"><label for="delete-confirm">Saisissez {}</label>
+<input id="delete-confirm" name="confirm" required autocomplete="off"></div>
+<button class="button--danger">Supprimer l’appareil</button></form></details>"#,
+        copy_word("SUPPRIMER")
     )?;
     device_ansible::form(db, id, &mut output)?;
     output.push_str(&history);
