@@ -59,6 +59,8 @@ async function lireFocus(): Promise<{ nom: string; visible: boolean }> {
   if (!(e instanceof HTMLElement) || e === document.body) return { nom: "", visible: false };
   const attendre = () => new Promise((rendre) => setTimeout(rendre, 40));
   const apparence = () => {
+    // Une transition ne part qu’au rendu suivant : sur une machine chargée, on lirait encore l’apparence d’avant.
+    for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
     const lu: string[] = [];
     // Un champ montre souvent son contour sur le cadre qui l’entoure.
     for (let n: Element | null = e, rang = 0; n && rang < 3; n = n.parentElement, rang += 1)

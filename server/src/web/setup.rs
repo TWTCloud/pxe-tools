@@ -349,7 +349,7 @@ impl Wizard {
                 || username.len() > 256
                 || username.contains(':')
                 || username.chars().any(char::is_control);
-            let invalid_password = !(8..=72).contains(&password.len()) || password.contains('\0');
+            let invalid_password = !valid_password(&password);
             let mismatch = password != confirm;
             if invalid_user || invalid_password || mismatch {
                 return account_page(
@@ -358,7 +358,7 @@ impl Wizard {
                         invalid_user.then_some(
                             "Choisissez un identifiant sans deux-points ni caractère de contrôle.",
                         ),
-                        invalid_password.then_some("Choisissez un mot de passe d’au moins 8 caractères et raccourcissez-le si nécessaire."),
+                        invalid_password.then_some("Choisissez un mot de passe d’au moins 12 caractères et de 72 octets maximum."),
                         mismatch.then_some("Les deux mots de passe doivent correspondre."),
                     ],
                 );
@@ -408,6 +408,11 @@ impl Wizard {
     }
 }
 
+/// The rule of every other account (`profile.rs`, `access.rs`); bcrypt ignores what follows 72 bytes.
+fn valid_password(password: &str) -> bool {
+    password.chars().count() >= 12 && password.len() <= 72 && !password.contains('\0')
+}
+
 fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
     let mut html = String::new();
     if errors.iter().any(Option::is_some) {
@@ -426,14 +431,14 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
             "setup-password",
             "password",
             "Mot de passe",
-            r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+            r#"type="password" autocomplete="new-password" minlength="12" maxlength="72""#,
             Some("le mot de passe"),
         ),
         (
             "setup-confirm",
             "password_confirm",
             "Confirmer le mot de passe",
-            r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+            r#"type="password" autocomplete="new-password" minlength="12" maxlength="72""#,
             Some("la confirmation du mot de passe"),
         ),
     ]
@@ -467,7 +472,7 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         super::admin::escape(
             &mut html,
             errors[index].unwrap_or(if index == 1 {
-                "Au moins 8 caractères."
+                "Au moins 12 caractères."
             } else {
                 ""
             }),
@@ -547,6 +552,16 @@ mod tests {
         );
         assert_eq!(attempts.check(now + CODE_RETRY_DELAY, true), Ok(true));
         assert_eq!(attempts.check(now + CODE_RETRY_DELAY, false), Ok(false));
+    }
+
+    #[test]
+    fn the_first_account_needs_twelve_characters_like_the_others() {
+        assert!(!valid_password("onze-lettre"));
+        assert!(valid_password("douze-lettre"));
+        assert!(!valid_password("éééééé"), "twelve bytes are not twelve characters");
+        assert!(valid_password(&"a".repeat(72)));
+        assert!(!valid_password(&"a".repeat(73)));
+        assert!(!valid_password("douze\0lettres"));
     }
 
     #[test]

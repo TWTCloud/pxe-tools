@@ -36,13 +36,16 @@ export const test = base.extend<{ surveillance: Surveillance }, { serveur: Serve
   ],
 });
 
+/** Firefox note une police dont la page a été quittée avant la fin du chargement (`NS_BINDING_ABORTED`). Une police absente a un autre code. */
+const POLICE_ABANDONNEE = /downloadable font: download failed .*status=2152398850\b/;
+
 /** Relève les erreurs de la page et toute demande qui sortirait du serveur. */
 export function surveiller(page: Page, origine: string): () => string[] {
   const erreurs: string[] = [];
   page.on("pageerror", (e) => erreurs.push(`exception : ${e.message}`));
   page.on("console", (m) => {
     // Un serveur occupé répond 503 et la console refait la lecture (`client.ts`) : le navigateur le note quand même.
-    if (m.type() === "error" && !/status of 503/.test(m.text())) erreurs.push(`console : ${m.text()} (${m.location().url})`);
+    if (m.type() === "error" && !/status of 503/.test(m.text()) && !POLICE_ABANDONNEE.test(m.text())) erreurs.push(`console : ${m.text()} (${m.location().url})`);
   });
   page.on("request", (r) => {
     if (!r.url().startsWith(`${origine}/`) && !/^(data|blob|about):/.test(r.url())) erreurs.push(`demande vers l’extérieur : ${r.url()}`);
