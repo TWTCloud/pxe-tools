@@ -197,23 +197,71 @@ class DiskGuard(unittest.TestCase):
 
         self.assert_refused(code, "disque-designe-deux-fois")
 
-    def test_a_renamed_member_known_only_by_serial_is_refused(self):
+    SERIAL_MEMBERS = [by_serial("/dev/sda", "DEMO-A"), by_serial("/dev/sdb", "DEMO-B")]
+
+    def test_a_renamed_array_known_by_serial_is_installed_on_its_own_disks(self):
         self.disk("sda", serial="DEMO-B")
+        self.disk("sdb", serial="WITNESS")
+        self.disk("sdc", serial="DEMO-A")
+
+        code = self.guard(self.SERIAL_MEMBERS, self.MIRROR, "/dev/sda /dev/sdb")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.debconf(DISK), "/dev/sdc /dev/sda")
+        self.assertEqual(self.debconf(RECIPE), "1 2 0 ext4 / /dev/sdc2#/dev/sda2 .")
+        self.assertEqual(self.debconf(BOOTDEV), "/dev/sdc /dev/sda")
+
+    def test_an_array_may_mix_wwid_and_serial(self):
+        self.disk("sda", serial="DEMO-B")
+        self.disk("sdb", 9)
         self.disk("sdc", 1)
 
-        code = self.guard([self.MEMBERS[0], by_serial("/dev/sdb", "DEMO-B")], self.MIRROR)
+        code = self.guard([self.MEMBERS[0], self.SERIAL_MEMBERS[1]], self.MIRROR)
 
-        self.assert_refused(code, "remappage-interdit-en-raid-sans-wwid")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.debconf(RECIPE), "1 2 0 ext4 / /dev/sdc2#/dev/sda2 .")
+
+    def test_a_serial_seen_twice_refuses_the_whole_array(self):
+        self.disk("sda", serial="DEMO-B")
+        self.disk("sdb", serial="DEMO-A")
+        self.disk("sdc", serial="DEMO-A")
+
+        self.assert_refused(self.guard(self.SERIAL_MEMBERS, self.MIRROR), "numero-serie-ambigu")
+
+    def test_a_missing_serial_refuses_the_whole_array(self):
+        self.disk("sda", serial="WITNESS")
+        self.disk("sdb")
+        self.disk("sdc", serial="DEMO-A")
+
+        self.assert_refused(self.guard(self.SERIAL_MEMBERS, self.MIRROR), "numero-absent")
+
+    def test_a_member_without_any_identifier_refuses_the_whole_array(self):
+        self.disk("sdb")
+        self.disk("sdc", serial="DEMO-A")
+        size = base64.b64encode(str(41943040 * 512).encode()).decode()
+
+        for unidentified, reason in (
+            ("/dev/sdb:-", "identite-absente"),
+            (f"/dev/sdb:single={size}", "disque-sans-identifiant"),
+        ):
+            with self.subTest(reason):
+                code = self.guard([self.SERIAL_MEMBERS[0], unidentified], self.MIRROR)
+                self.assert_refused(code, reason)
+
+    # The WWID is authoritative: one the inventory never recorded cannot be checked.
+    def test_a_serial_never_overrules_the_wwid_of_a_renamed_disk(self):
+        self.disk("sda", serial="DEMO-B")
+        self.disk("sdc", 7, serial="DEMO-A")
+
+        self.assert_refused(
+            self.guard(self.SERIAL_MEMBERS, self.MIRROR), "wwid-non-releve-a-l-inventaire"
+        )
 
     def test_members_known_by_serial_still_install_under_their_names(self):
         self.disk("sda", serial="DEMO-A")
         self.disk("sdb", serial="DEMO-B")
 
-        code = self.guard(
-            [by_serial("/dev/sda", "DEMO-A"), by_serial("/dev/sdb", "DEMO-B")], self.MIRROR
-        )
-
-        self.assertEqual(code, 0)
+        self.assertEqual(self.guard(self.SERIAL_MEMBERS, self.MIRROR), 0)
 
     def test_a_recipe_naming_another_disk_is_refused(self):
         self.three_renamed_disks()

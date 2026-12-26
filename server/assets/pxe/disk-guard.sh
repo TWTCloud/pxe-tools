@@ -83,7 +83,7 @@ if [ -n "$EXPECTED_BOOT_MODE" ]; then
         refuse "firmware-refuse-attendu-$EXPECTED_BOOT_MODE-observe-$actual_boot_mode"
     fi
 fi
-final_list=""; new_boot="$BOOTDEV"; bad=""; changes=""; target_count=0; diagnostic=""; pairs=""; only_wwid=1
+final_list=""; new_boot="$BOOTDEV"; bad=""; changes=""; target_count=0; diagnostic=""; pairs=""
 for spec in "$@"; do
     path="${spec%%:*}"; encoded="${spec#*:}"; target_count=$((target_count + 1))
     case "$path" in /dev/[A-Za-z0-9]*) ;; *) bad="$bad $path"; diagnostic="chemin-cible-invalide"; continue ;; esac
@@ -94,7 +94,6 @@ for spec in "$@"; do
         # Seul disque de l'inventaire, sans numéro de série ni WWID : sa taille en octets.
         single=*) kind=single; encoded="${encoded#single=}" ;;
     esac
-    [ "$kind" = wwid ] || only_wwid=0
     decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null || printf '%s' "$encoded" | base64 -D 2>/dev/null)
     want=$(norm "$decoded")
     if [ "$kind" = wwid ]; then
@@ -142,6 +141,9 @@ for spec in "$@"; do
             *:0) diagnostic="numero-absent-illisible-ou-different" ;;
             *) diagnostic="numero-serie-ambigu" ;;
         esac
+    # Le WWID fait foi : un numéro de série ne suffit pas à suivre un disque qui en montre un.
+    elif [ "$MODE" = strict ] && [ "$kind" != wwid ] && [ "/dev/$found" != "$path" ] && valid_wwid "$(wwid_for "$SYS/$found")"; then
+        bad="$bad $path"; diagnostic="wwid-non-releve-a-l-inventaire"
     else
         case "$final_list " in *" /dev/$found "*) bad="$bad $path"; diagnostic="disque-designe-deux-fois"; continue ;; esac
         final_list="$final_list /dev/$found"; pairs="$pairs $path=/dev/$found"
@@ -153,7 +155,6 @@ done
 [ "$target_count" -gt 0 ] || refuse "aucun-disque-cible-avec-identite"
 if [ "$MODE" = strict ] && [ -n "$changes" ]; then
     # La recette de la grappe nomme ses partitions : un ancien nom y désignerait un autre disque.
-    [ "$only_wwid" = 1 ] || refuse "identite-refusee-remappage-interdit-en-raid-sans-wwid:$changes"
     recipe=$(debconf-get partman-auto-raid/recipe)
     if [ -z "$recipe" ] || ! new_recipe=$(rename_disks "$recipe") || ! new_boot=$(rename_disks "$BOOTDEV"); then
         refuse "identite-refusee-recette-raid-absente-ou-non-remappable:$changes"

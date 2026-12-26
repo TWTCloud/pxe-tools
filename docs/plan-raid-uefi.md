@@ -26,7 +26,7 @@ RAID 1 et RAID 1 + LVM en UEFI, Secure Boot compris : une partition EFI sur chaq
 6. **Secure Boot** : rien de propre à PXE Tools, `grub-install` pose la chaîne signée de Debian (`shim`, GRUB).
 7. **Sans entrées NVRAM en plus** : le chargeur de repli `EFI/BOOT/BOOTX64.EFI` de chaque disque suffit par la norme UEFI.
 
-8. **Disques renommés entre l’inventaire et l’installateur** : `disk-guard.sh` retrouve les membres par WWID et réécrit `partman-auto/disk`, `partman-auto-raid/recipe` et `grub-installer/bootdev`, ou refuse tout. `auto-raidcfg` relit la recette dans debconf après `partman/early_command` : la réécriture est prise en compte.
+8. **Disques renommés entre l’inventaire et l’installateur** : `disk-guard.sh` retrouve chaque membre par son identifiant unique (WWID, sinon numéro de série) et réécrit `partman-auto/disk`, `partman-auto-raid/recipe` et `grub-installer/bootdev`, ou refuse tout. `auto-raidcfg` relit la recette dans debconf après `partman/early_command` : la réécriture est prise en compte.
 
 ## Fichiers
 
@@ -64,4 +64,5 @@ L’essai installe Debian avec une réponse reprenant les directives du généra
 - [x] Code et tests.
 - [x] Essais sur machine (Hyper-V).
 - [ ] Parcours complet depuis un serveur PXE Tools.
-- [ ] Trois disques dont un témoin, renommés par le noyau, en UEFI et en BIOS.
+- [ ] Trois disques dont un témoin, renommés par le noyau, en UEFI et en BIOS (Hyper-V, par WWID).
+- [ ] Même essai par numéro de série : essai réel à faire sur machine physique.

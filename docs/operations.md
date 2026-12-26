@@ -107,17 +107,21 @@ les disques sélectionnés par leur identité.
 ## Grappe RAID : disques renommés au démarrage de l’installateur
 
 Le noyau peut nommer les disques autrement que pendant l’inventaire. Avant tout
-partitionnement, l’installateur Debian retrouve chaque membre de la grappe par son
-WWID, puis remplace les anciens noms dans la liste des disques, la recette RAID et la
-liste des disques qui reçoivent GRUB. Le journal de l’installateur garde la
-correspondance (`pxe-disk-guard`, « remappes: /dev/sda=/dev/sdc »).
+partitionnement, l’installateur Debian retrouve chaque membre de la grappe par
+l’identifiant relevé à l’inventaire (numéro de série, ou WWID pour un disque virtuel
+Hyper-V sans numéro), puis remplace les anciens noms dans la liste des disques, la
+recette RAID et la liste des disques qui reçoivent GRUB. Le journal de l’installateur
+garde la correspondance (`pxe-disk-guard`, « remappes: /dev/sda=/dev/sdc »).
 
-L’installation s’arrête sans rien écrire sur les disques si un seul membre est absent
-(`wwid-absent`), présent deux fois (`wwid-en-double`), ou s’il a fallu renommer une
-grappe dont un membre n’est connu que par son numéro de série
-(`remappage-interdit-en-raid-sans-wwid`). Dans ce dernier cas, relancez l’inventaire,
-puis l’installation. Plusieurs disques en LVM sans grappe sont aussi refusés s’ils
-changent de nom.
+L’installation s’arrête sans rien écrire sur les disques si un seul membre :
+
+- est introuvable (`wwid-absent`, `numero-absent-illisible-ou-different`) ;
+- correspond à deux disques (`wwid-en-double`, `numero-serie-ambigu`) ;
+- n’a aucun identifiant (`identite-absente-de-l-inventaire`) ;
+- a changé de nom et montre un WWID que l’inventaire n’avait pas relevé
+  (`wwid-non-releve-a-l-inventaire`) : le WWID fait foi, relancez l’inventaire.
+
+Plusieurs disques en LVM sans grappe sont aussi refusés s’ils changent de nom.
 
 ## Grappe RAID en UEFI : remplacer un disque
 
