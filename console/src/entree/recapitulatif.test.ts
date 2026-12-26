@@ -4,12 +4,12 @@ import { creerDossier, type Configuration } from "./serveur.ts";
 
 const VIDE: Configuration = {
   user: "atelier", interfaces: [], network: null, alpine_ready: false, revision: null,
-  options: { directory: "", inbox: "/srv/http/media/inbox", ansible: false, ansible_available: false },
+  options: { directory: "", inbox: "/srv/http/media/inbox", git: null, ansible: false, ansible_available: false },
 };
 
 test("le_bouton_replie_dit_ce_qui_a_change", () => {
   expect(optionsChoisies(VIDE)).toBe("");
-  expect(optionsChoisies({ ...VIDE, options: { ...VIDE.options, directory: "/mnt/iso", ansible: true } })).toBe("dossier des ISO, Ansible");
+  expect(optionsChoisies({ ...VIDE, options: { ...VIDE.options, directory: "/mnt/iso", ansible: true, git: { repository: "git@git.example.test:a/b.git", branch: "main", profile: "" } } })).toBe("dossier des ISO, Ansible, modèles depuis Git");
 });
 
 test("decouvrir_la_console_n_est_pas_installer_par_le_reseau", () => {

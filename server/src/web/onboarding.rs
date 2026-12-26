@@ -435,6 +435,7 @@ pub(super) fn is_route(path: &str) -> bool {
     matches!(
         path,
         "/init/usage"
+            | "/init/git"
             | "/init/network"
             | "/init/options"
             | "/init/images"
@@ -539,13 +540,13 @@ fn view(db: &Connection, endpoint: &str, app: Option<&App>) -> Result<Reply, Err
     if let Some(app) = app {
         // The console asks for the options on the summary itself.
         match endpoint {
-            "/init/done" => return Ok(app.entrance()),
+            "/init/done" | "/init/git" => return Ok(app.entrance()),
             "/init/images" | options::ROUTE => return Ok(redirect(StatusCode::FOUND, "/init/done")),
             _ => {}
         }
     }
     match endpoint {
-        "/init/images" => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
+        "/init/images" | "/init/git" => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
         options::ROUTE => options::page(db, None, None),
         "/init/done" => match draft_options(db)? {
             Some(options) => done_page(&plan, &options),

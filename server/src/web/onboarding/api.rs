@@ -4,8 +4,8 @@
 //! checks and the drafts are those of the wizard pages.
 
 use super::{
-    apply, checked_network, draft, options, pending, store, Network, NetworkForm, NETWORK_DRAFT,
-    OPTIONS_DRAFT,
+    apply, checked_network, draft, git_probe, options, pending, store, Network, NetworkForm,
+    NETWORK_DRAFT, OPTIONS_DRAFT,
 };
 use crate::{
     boot_networks, connect, iso_storage,
@@ -28,6 +28,7 @@ pub(in crate::web) enum Route {
     State,
     Network(HashMap<String, String>),
     Options(Value),
+    Git(Option<Value>),
     Complete(String),
 }
 
@@ -37,6 +38,7 @@ impl Route {
             ("setup", None) => Ok(Self::State),
             ("network", Some(data)) => Ok(Self::Network(network_fields(data))),
             ("options", Some(data)) => Ok(Self::Options(data.clone())),
+            ("git", data) => Ok(Self::Git(data.cloned())),
             ("complete", Some(data)) => Ok(Self::Complete(
                 data["revision"].as_str().unwrap_or_default().to_owned(),
             )),
@@ -56,6 +58,8 @@ impl Route {
             Self::State => Ok(json_reply(StatusCode::OK, state(db, username)?)?),
             Self::Network(fields) => keep_network(path, fields),
             Self::Options(data) => keep_options(path, username, data),
+            Self::Git(None) => Ok(json_reply(StatusCode::OK, current_probe(db)?)?),
+            Self::Git(Some(data)) => probe_repository(path, data),
             Self::Complete(revision) => complete(path, revision),
         }
     }
@@ -93,6 +97,11 @@ fn state(db: &Connection, username: &str) -> Result<Value, ErrorBox> {
         "options": {
             "directory": options.directory,
             "inbox": iso_storage::inbox(&options.directory),
+            "git": options.git.then(|| json!({
+                "repository": options.repository,
+                "branch": options.branch,
+                "profile": options.profile,
+            })),
             "ansible": options.ansible,
             "ansible_available": ansible_settings::module_available(db)?,
         },
@@ -208,6 +217,29 @@ fn keep_options(path: &Path, username: &str, data: &Value) -> Result<Reply, Erro
     if let Some(ansible) = data["ansible"].as_bool() {
         options.ansible = ansible;
     }
+    match &data["git"] {
+        Value::Null if data.get("git").is_some() => {
+            options.git = false;
+            options.repository.clear();
+            options.branch.clear();
+            options.profile.clear();
+        }
+        Value::Object(git) => {
+            let Some(probe) = git_probe::fresh(&tx)? else {
+                return Ok(unverified());
+            };
+            options.git = true;
+            options.repository = probe.repository;
+            options.branch.clear();
+            options.profile = text(git.get("profile"));
+            let whole = git.get("whole") == Some(&Value::Bool(true));
+            let id = text(git.get("probe"));
+            if !git_probe::resolve(&tx, &mut options, &id, &probe.requested_profile, whole)? {
+                return Ok(unverified());
+            }
+        }
+        _ => {}
+    }
     if let Some(refusal) = options_problem(&tx, &options)? {
         return Ok(refusal);
     }
@@ -215,6 +247,70 @@ fn keep_options(path: &Path, username: &str, data: &Value) -> Result<Reply, Erro
     let state = state(&tx, username)?;
     tx.commit()?;
     Ok(json_reply(StatusCode::OK, state)?)
+}
+
+fn text(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn unverified() -> Reply {
+    error(
+        StatusCode::CONFLICT,
+        "unverified",
+        "La vérification n’est plus disponible. Vérifiez à nouveau le dépôt.",
+        None,
+    )
+}
+
+/// The latest check, with what it was asked: a reloaded page starts from it.
+fn current_probe(db: &Connection) -> Result<Value, ErrorBox> {
+    let Some(probe) = git_probe::fresh(db)? else {
+        return Ok(Value::Null);
+    };
+    let Some(probe) = git_probe::current(db, &probe.repository)? else {
+        return Ok(Value::Null);
+    };
+    let mut described = git_probe::describe(db, &probe)?;
+    described["repository"] = json!(probe.repository);
+    described["requested_branch"] = json!(probe.requested_branch);
+    described["requested_profile"] = json!(probe.requested_profile);
+    Ok(described)
+}
+
+fn probe_repository(path: &Path, data: &Value) -> Result<Reply, ErrorBox> {
+    let repository = options::normalized_repository(&text(data.get("repository")));
+    let branch = text(data.get("branch"));
+    let profile = text(data.get("profile"));
+    let refused = |field, message| {
+        Ok(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_git",
+            message,
+            Some(field),
+        ))
+    };
+    if !options::repository_url(&repository) {
+        return refused("repository", git_probe::INVALID_REPOSITORY);
+    }
+    if !branch.is_empty() && !ansible_settings::valid_branch(&branch) {
+        return refused("branch", "Choisissez une branche valide.");
+    }
+    if !ansible_settings::valid_profile(&profile) {
+        return refused("profile", "Indiquez un chemin relatif au dépôt.");
+    }
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !pending(&tx)? {
+        return Ok(closed());
+    }
+    git_probe::start(&tx, &repository, &branch, &profile)?;
+    let probe = current_probe(&tx)?;
+    tx.commit()?;
+    Ok(json_reply(StatusCode::ACCEPTED, probe)?)
 }
 
 fn options_problem(db: &Connection, options: &options::Options) -> Result<Option<Reply>, ErrorBox> {
@@ -271,7 +367,10 @@ fn complete(path: &Path, shown: &str) -> Result<Reply, ErrorBox> {
         return refused("busy", ansible_settings::APT_BUSY);
     }
     tx.commit()?;
-    Ok(json_reply(StatusCode::OK, json!({ "next": console::HOME }))?)
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({ "next": console::HOME }),
+    )?)
 }
 
 #[cfg(test)]
@@ -432,6 +531,70 @@ mod tests {
         assert!(super::super::draft_options(&database.open())
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn a_repository_is_kept_only_once_checked() {
+        let database = unfinished();
+        let refused = call(
+            &database,
+            "git",
+            Some(json!({ "repository": "https://jeton@git.example.test/a/b.git" })),
+        );
+        assert_eq!(
+            (refused.0, &refused.1["field"]),
+            (StatusCode::UNPROCESSABLE_ENTITY, &json!("repository"))
+        );
+        assert_eq!(call(&database, "git", None), (StatusCode::OK, Value::Null));
+
+        let repository = "https://git.example.test/equipe/modeles.git";
+        let (status, probe) = call(&database, "git", Some(json!({ "repository": repository })));
+        assert_eq!(
+            (status, &probe["state"]),
+            (StatusCode::ACCEPTED, &json!("pending"))
+        );
+        let keep = |git: Value| call(&database, "options", Some(json!({ "git": git })));
+        assert_eq!(
+            keep(json!({ "probe": probe["id"] })).1["error"],
+            "unverified"
+        );
+
+        // What the worker writes once it has read the repository.
+        let db = database.open();
+        let mut found = git_probe::fresh(&db).unwrap().unwrap();
+        found.state = git_probe::State::Ready;
+        found.branches = vec!["main".into()];
+        found.inspected_branch = Some("main".into());
+        found.profile_state = Some(git_probe::ProfileState::Found);
+        found.profiles = vec![git_probe::Profile {
+            name: "Atelier".into(),
+            path: "atelier/profil.json".into(),
+        }];
+        crate::web::onboarding::store(
+            &db,
+            "rust_wizard_git_probe",
+            &serde_json::to_string(&found).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(keep(json!({ "probe": "autre" })).1["error"], "unverified");
+        assert_eq!(
+            keep(json!({ "probe": found.id, "profile": "ailleurs.json" })).1["error"],
+            "unverified"
+        );
+        let (status, state) = keep(json!({ "probe": found.id }));
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            state["options"]["git"],
+            json!({ "repository": repository, "branch": "main", "profile": "atelier/profil.json" })
+        );
+        // Another option leaves it in place; an explicit null removes it.
+        assert_eq!(
+            call(&database, "options", Some(json!({ "ansible": false }))).1["options"]["git"]
+                ["branch"],
+            "main"
+        );
+        assert_eq!(keep(Value::Null).1["options"]["git"], Value::Null);
     }
 
     #[test]

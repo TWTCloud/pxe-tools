@@ -1,11 +1,11 @@
 /** Qui donne les adresses, et sur quelle prise PXE Tools répond. Rien ne s’applique avant la dernière étape. */
-import { Banner, Button, Checkbox, Collapsible, Input, Radio, cn } from "@cloudflare/kumo";
-import { CaretRightIcon, WarningIcon } from "@phosphor-icons/react";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { Banner, Button, Checkbox, Input, Radio } from "@cloudflare/kumo";
+import { WarningIcon } from "@phosphor-icons/react";
+import { useState, type FormEvent } from "react";
 import { invalider } from "../api/signal.ts";
 import { Copiable } from "../composants.tsx";
 import { creerGarde } from "../envoi.ts";
-import { Actions, Carte, Retour } from "./cadrage.tsx";
+import { Actions, Carte, Depliable, Retour } from "./cadrage.tsx";
 import { CHAMPS, cle, demande, erreursDuReseau, limitable, prisesRetenues, saisieInitiale, type Erreurs, type RoleReseau, type Saisie } from "./reseau.ts";
 import { garderReseau, Refus, type Configuration } from "./serveur.ts";
 
@@ -127,17 +127,5 @@ export function Reseau({ configuration }: { configuration: Configuration }) {
         <div className="-mt-6"><Retour vers="/init/usage"><Button type="submit" variant="primary" loading={envoi}>Continuer</Button></Retour></div>
       </form>
     </Carte>
-  );
-}
-
-/** `force` : une erreur à l’intérieur ne doit pas rester cachée. */
-function Depliable({ titre, depart, force, children }: { titre: string; depart: boolean; force: boolean; children: ReactNode }) {
-  const [ouvert, setOuvert] = useState(depart);
-  const montre = ouvert || force;
-  return (
-    <Collapsible.Root open={montre} onOpenChange={setOuvert}>
-      <Collapsible.Trigger render={<Button type="button" variant="ghost" size="sm" className="-ml-2.5"><CaretRightIcon size={12} className={cn("transition-transform duration-200", montre && "rotate-90")} />{titre}</Button>} />
-      <Collapsible.Panel><div className="flex flex-col gap-4 pt-3">{children}</div></Collapsible.Panel>
-    </Collapsible.Root>
   );
 }

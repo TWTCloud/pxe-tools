@@ -160,5 +160,5 @@ test("tout se fait au clavier", async ({ decouverte }) => {
   await ouvrirEntree(decouverte, ROUTE, TITRE);
   await parcourirAuClavier(decouverte, [/^Options avancées/]);
   await decouverte.keyboard.press("Enter");
-  await parcourirAuClavier(decouverte, ["Changer…", "Ansible", "Retour", "Appliquer et ouvrir la console"]);
+  await parcourirAuClavier(decouverte, ["Changer…", "Ansible", "Relier…", "Retour", "Appliquer et ouvrir la console"]);
 });
