@@ -11,8 +11,15 @@ import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, o
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
 import {
+  choixModelesDemo, creerModeleDemo, dupliquerModeleDemo, exporterModeleDemo, ficheModeleDemo, importerModeleDemo, modelesDemo,
+  modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, supprimerModeleDemo,
+} from "./modeles.ts";
+import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
+import {
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
+} from "./systemes.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -168,6 +175,38 @@ export const source: Source = {
   },
   telechargerReleve: () => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info"),
   systemes: async () => (etat.parc === "vide" ? SYSTEMES.slice(0, 1) : SYSTEMES),
+  bibliotheque: async () => bibliothequeDemo(etat.parc === "vide"),
+  usagesSysteme: async (id) => usagesDemo(id),
+  activerSysteme: async (id, enabled) => activerDemo(id, enabled),
+  telechargerSysteme: async (id) => telechargerDemo(id),
+  supprimerSysteme: async (id) => supprimerSystemeDemo(id),
+  preparerService: async () => {},
+  catalogue: async () => catalogueDemo(),
+  choisirImages: async (valeurs) => choisirDemo(valeurs),
+  actualiserCatalogue: async () => {},
+  automatiserCatalogue: async (reglage) => automatiserDemo(reglage),
+  importerMedia: async () => {},
+  envoyerMedia: async (_fichier, _champs, progression) => progression(1),
+  modeles: async () => modelesDemo(etat.parc === "vide"),
+  dupliquerModele: async (id, nom) => {
+    dupliquerModeleDemo(id, nom);
+    invalider();
+  },
+  supprimerModele: async (id) => {
+    supprimerModeleDemo(id);
+    invalider();
+  },
+  choixModeles: async () => choixModelesDemo(),
+  ficheModele: async (id) => ficheModeleDemo(id),
+  creerModele: async (saisie) => creerModeleDemo(saisie),
+  modifierModele: async (id, saisie) => modifierModeleDemo(id, saisie),
+  reglagesModele: async (id) => reglagesModeleDemo(id),
+  reglerModele: async (id, champs) => reglerModeleDemo(id, champs),
+  exporterModele: async (id) => exporterModeleDemo(id),
+  importerModele: async (preset) => importerModeleDemo(preset),
+  synchroniserModeles: async () => ({ job_id: "1" }),
+  publierModele: async () => ({ job_id: "1" }),
+  resoudreModele: async () => ({ job_id: "1" }),
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {
     suivreAdresse();

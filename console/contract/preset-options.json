@@ -1,0 +1,5 @@
+{
+  "series": [{ "value": "trixie", "label": "Debian 13 · Trixie" }],
+  "editions": [],
+  "ansible": { "mode": "local", "playbooks": [] }
+}

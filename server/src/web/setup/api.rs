@@ -7,7 +7,7 @@ use super::{
     read_stage, setup_cookie, valid_password, valid_username, Refusal, SetupCodeHelp, Stage, Wizard,
 };
 use crate::web::{
-    console_api::{error, method_not_allowed, not_found, received},
+    console_api::{error, method_not_allowed, not_found, received, MAX_BODY},
     jobs::json_reply,
     sessions, Reply, Site,
 };
@@ -48,7 +48,7 @@ async fn answer(
     if !matches!(route, "access" | "code" | "account") {
         return Err(not_found());
     }
-    match (route, received(site, parts, peer, body).await?) {
+    match (route, received(site, parts, peer, body, MAX_BODY).await?) {
         ("access", None) => {
             still_open(&site.database).await?;
             Ok(site.setup.access(&parts.headers))

@@ -27,6 +27,9 @@ const choisirDisque = async (page, taille) => {
 
 const appareilNeuf = "/appareils/02-00-00-00-00-07";
 
+const etatInit = (id, titre, route, options = {}) => ({ id, titre, route: `/init/${route}`, entier: true, ...options });
+const deplier = (page, nom) => page.getByRole("button", { name: nom }).click();
+
 const verifier = (page) => clic(page, "Vérifier avant d’installer");
 const jusquauxReglages = async (page, systeme = "Debian 13.8", taille = "512 Go") => {
   await choisirSysteme(page, systeme);
@@ -630,4 +633,113 @@ export const SCENARIOS = [
   { id: "99-menu-compte", titre: "Menu du compte", route: "/", gestes: (page) => clic(page, "Mon compte") },
   { id: "100-menu-reduit", titre: "Menu latéral réduit", route: "/appareils?menu=reduit", largeurs: [1440] },
   { id: "101-menu-mobile", titre: "Menu sur téléphone", route: "/", largeurs: [390], gestes: (page) => clic(page, "Ouvrir le menu") },
+
+  /* Premier démarrage */
+  etatInit("110-demarrage-code", "Premier démarrage : code à saisir", "code"),
+  etatInit("111-demarrage-code-lien", "Code repris du lien d’installation", "code?etat=lien"),
+  etatInit("112-demarrage-code-docker", "Code, serveur dans un conteneur", "code?etat=conteneur"),
+  etatInit("113-demarrage-code-refuse", "Code refusé", "code?etat=refuse"),
+  etatInit("114-demarrage-code-attente", "Trop d’essais, attente avant le suivant", "code?etat=attente"),
+  etatInit("115-demarrage-code-redemande", "Code redemandé au bout de 15 minutes", "code?etat=expire"),
+  etatInit("116-demarrage-occupe", "Configuration ou mise à jour déjà en cours", "code?etat=occupe"),
+  etatInit("120-demarrage-maj-recherche", "Recherche d’une mise à jour", "mise-a-jour?etat=recherche"),
+  etatInit("121-demarrage-maj-proposee", "Mise à jour proposée", "mise-a-jour"),
+  etatInit("122-demarrage-maj-docker", "Mise à jour proposée, avec Docker", "mise-a-jour?etat=docker"),
+  etatInit("123-demarrage-maj-telechargement", "Mise à jour : téléchargement", "mise-a-jour?etat=telechargement"),
+  etatInit("124-demarrage-maj-reconnexion", "Mise à jour : la console redémarre", "mise-a-jour?etat=reconnexion"),
+  etatInit("125-demarrage-maj-nouveau-code", "Mise à jour terminée, nouveau code", "code?etat=mis-a-jour"),
+  etatInit("126-demarrage-maj-indisponible", "Recherche de mise à jour impossible", "mise-a-jour?etat=indisponible"),
+  etatInit("127-demarrage-maj-echec", "Mise à jour échouée", "mise-a-jour?etat=echec"),
+  etatInit("128-demarrage-maj-occupe", "Mise à jour : serveur occupé", "mise-a-jour?etat=occupe"),
+  etatInit("129-demarrage-maj-muette", "Mise à jour : la console ne revient pas", "mise-a-jour?etat=muette"),
+  etatInit("130-demarrage-compte", "Création du compte administrateur", "compte"),
+  etatInit("131-demarrage-compte-erreurs", "Compte : champs à corriger", "compte", {
+    gestes: async (page) => {
+      await page.getByRole("textbox", { name: "Identifiant" }).fill("admin:1");
+      await clic(page, "Créer le compte");
+    },
+  }),
+  etatInit("132-demarrage-usage", "Choix de l’usage", "usage"),
+  etatInit("133-demarrage-reprise", "Reprise après une interruption", "usage?etat=reprise"),
+  etatInit("134-demarrage-usage-sans-pxe", "Choix de l’usage, avec l’usage sans PXE (à venir)", "usage?etat=distance"),
+  etatInit("140-demarrage-reseau", "Réseau : la box donne les adresses", "reseau"),
+  etatInit("141-demarrage-reseau-dhcp-regle", "Réseau : DHCP déjà réglé pour le PXE", "reseau", { gestes: (page) => page.getByRole("radio", { name: /^Un serveur DHCP/ }).click() }),
+  etatInit("142-demarrage-reseau-dhcp", "Réseau : PXE Tools donne les adresses", "reseau", { gestes: (page) => page.getByRole("radio", { name: /^PXE Tools/ }).click() }),
+  etatInit("143-demarrage-reseau-dhcp-erreurs", "Réseau : plage à corriger", "reseau", {
+    gestes: async (page) => {
+      await page.getByRole("radio", { name: /^PXE Tools/ }).click();
+      await page.getByLabel("Dernière adresse à donner").fill("192.0.2.50");
+      await clic(page, "Continuer");
+    },
+  }),
+  etatInit("144-demarrage-reseau-adresse-variable", "Réseau : le serveur n’a pas d’adresse fixe", "reseau?etat=adresse-variable"),
+  etatInit("145-demarrage-reseau-prises", "Réseau : plusieurs prises", "reseau?etat=prises"),
+  etatInit("146-demarrage-reseau-sans-prise", "Réseau : aucune prise utilisable", "reseau?etat=sans-prise"),
+  etatInit("147-demarrage-reseau-avance", "Réseau : limiter à une partie du réseau", "reseau", { gestes: (page) => deplier(page, "Limiter à une partie du réseau") }),
+  etatInit("148-demarrage-reseau-muet", "Réseau : le serveur ne répond pas", "reseau?etat=muet"),
+  etatInit("149-demarrage-reseau-change", "Réseau : l’adresse du serveur a changé", "reseau?etat=change"),
+  etatInit("150-demarrage-verification", "Vérification avant d’appliquer", "verification"),
+  etatInit("151-demarrage-verification-avance", "Vérification : options avancées", "verification", { gestes: (page) => deplier(page, /^Options avancées/) }),
+  etatInit("152-demarrage-verification-change", "Vérification : réglages changés entre-temps", "verification?etat=change"),
+  etatInit("153-demarrage-verification-decouvrir", "Vérification sans le réseau", "usage", { gestes: (page) => page.getByRole("button", { name: /^Découvrir la console/ }).click() }),
+  etatInit("154-demarrage-dossier-iso", "Choix du dossier des ISO", "verification", {
+    entier: false,
+    gestes: async (page) => {
+      await deplier(page, /^Options avancées/);
+      await clic(page, "Changer…");
+    },
+  }),
+  etatInit("155-demarrage-git", "Modèles depuis Git", "modeles"),
+  etatInit("156-demarrage-git-trouve", "Modèles depuis Git : dépôt vérifié", "modeles", {
+    gestes: async (page) => {
+      await page.getByLabel("Adresse du dépôt").fill("https://git.exemple.test/equipe/modeles.git");
+      await clic(page, "Vérifier le dépôt");
+    },
+    apres: 2000,
+  }),
+  etatInit("157-demarrage-git-prive", "Modèles depuis Git : dépôt inaccessible", "modeles?etat=prive"),
+  etatInit("158-demarrage-git-plusieurs", "Modèles depuis Git : plusieurs profils", "modeles?etat=plusieurs"),
+  etatInit("159-demarrage-git-aucun", "Modèles depuis Git : aucun profil", "modeles?etat=aucun"),
+  { id: "160-arrivee", titre: "Arrivée dans la console, serveur en préparation", route: "/?parc=vide&montrer=arrivee", entier: true },
+  { id: "161-arrivee-echec", titre: "Arrivée : préparation interrompue", route: "/?parc=vide&montrer=arrivee-echec", entier: true },
+  { id: "162-arrivee-sans-reseau", titre: "Arrivée sans démarrage par le réseau", route: "/?parc=vide&montrer=reseau-coupe", entier: true },
+  etatInit("165-reinitialisation", "Réinitialisation en cours", "reinitialisation"),
+  etatInit("166-reinitialisation-reconnexion", "Réinitialisation : la console redémarre", "reinitialisation?etat=reconnexion"),
+  etatInit("167-reinitialisation-interrompue", "Réinitialisation interrompue", "reinitialisation?etat=interrompue"),
+  etatInit("168-reinitialisation-reseau-actif", "Réinitialisation interrompue, réseau encore actif", "reinitialisation?etat=reseau-actif"),
+
+  /* Connexion */
+  { id: "170-connexion", titre: "Connexion", route: "/connexion" },
+  { id: "171-connexion-refusee", titre: "Identifiants refusés", route: "/connexion?etat=refuse" },
+  { id: "172-connexion-limite", titre: "Trop d’essais de connexion", route: "/connexion?etat=limite" },
+  { id: "173-connexion-inactivite", titre: "Déconnexion après inactivité", route: "/connexion?etat=inactivite" },
+  { id: "174-connexion-duree", titre: "Session arrivée à sa durée maximale", route: "/connexion?etat=duree" },
+  { id: "175-connexion-inachevee", titre: "Configuration à terminer", route: "/connexion?etat=inachevee" },
+  { id: "176-connexion-indisponible", titre: "Connexion indisponible", route: "/connexion?etat=occupe" },
+  { id: "180-connexion-annuaire", titre: "Connexion par annuaire ou mot de passe", route: "/connexion?etat=annuaire" },
+  { id: "181-connexion-deux-annuaires", titre: "Connexion avec deux annuaires", route: "/connexion?etat=deux" },
+  { id: "182-connexion-secours", titre: "Annuaire seul, compte de secours ouvert", route: "/connexion?etat=secours", gestes: (page) => clic(page, "Compte de secours") },
+  { id: "183-connexion-groupes", titre: "Compte géré par l’annuaire", route: "/connexion?etat=groupes", entier: true },
+  { id: "184-connexion-annuaire-en-panne", titre: "Réglages de l’annuaire invalides", route: "/connexion?etat=reglages", entier: true },
+  { id: "185-connexion-passage", titre: "Retour de l’annuaire", route: "/connexion?etat=passage" },
+  { id: "186-connexion-proxy", titre: "Connexion par un portail", route: "/connexion?etat=proxy" },
+  { id: "187-connexion-acces", titre: "Accès à demander", route: "/connexion/acces" },
+  { id: "188-connexion-echec-injoignable", titre: "Connexion impossible : annuaire injoignable", route: "/connexion/echec?etat=injoignable" },
+  { id: "189-connexion-echec-desactive", titre: "Connexion impossible : compte désactivé", route: "/connexion/echec?etat=desactive" },
+
+  /* Nouveau port */
+  { id: "190-port-confirmer", titre: "Nouveau port à confirmer", route: "/nouveau-port" },
+  { id: "191-port-confirme", titre: "Nouveau port confirmé", route: "/nouveau-port?etat=confirme" },
+  { id: "192-port-termine", titre: "Essai de port terminé", route: "/nouveau-port?etat=termine" },
+  { id: "193-port-proxmox", titre: "Nouveau port : installation en cours", route: "/nouveau-port?etat=proxmox" },
+  { id: "194-port-echec", titre: "Nouveau port : enregistrement échoué", route: "/nouveau-port?etat=echec" },
+  { id: "195-port-autre", titre: "Essai lancé par un autre administrateur", route: "/nouveau-port?etat=autre" },
+  {
+    id: "196-reglages-port-occupe", titre: "Réglages : port impossible à ouvrir", route: "/reglages/acces?montrer=port-occupe", hauteur: 1100,
+    gestes: async (page) => {
+      await page.getByLabel("Port de la console").fill("8443");
+      await clic(page, "Essayer");
+    },
+  },
+  { id: "197-reglages-port-proxy", titre: "Réglages : console ouverte par un proxy", route: "/reglages/acces?montrer=console-proxy", hauteur: 1100 },
 ];
