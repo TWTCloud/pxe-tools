@@ -99,3 +99,6 @@ l’administrateur doit vérifier ces accès sur une machine existante.
 Les collections, les installations sur des cibles SSH réelles et les autres
 versions de distribution nécessitent leurs propres validations. Le module et
 le socle doivent être compatibles : ce paquet demande la branche 0.1 du socle.
+
+Un serveur que PXE Tools n’a pas installé se configure avec
+[`pxe-tools remote`](REMOTE.md).
