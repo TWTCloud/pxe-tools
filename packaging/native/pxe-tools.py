@@ -139,19 +139,30 @@ def configure_web_port(port):
     print(f'Port HTTPS {int(port)} enregistré pour le prochain démarrage de PXE Tools.')
 
 
+def remote(arguments):
+    """The command runs as the service account, which owns the database and the Vault file."""
+    os.execv('/usr/sbin/runuser', ['runuser', '-u', 'www-data', '--', BINARY, '--remote-hosts', DB_CONF, *arguments])
+
+
 def main():
     parser = argparse.ArgumentParser(prog='pxe-tools', description='Administration locale de PXE Tools')
     subcommands = parser.add_subparsers(dest='commande', required=True)
     subcommands.add_parser('setup', help='affiche le lien et le code de configuration')
     web_port = subcommands.add_parser('web-port', help='définit le port HTTPS pour le prochain démarrage')
     web_port.add_argument('port')
-    args = parser.parse_args()
+    # Listed for the help only: its arguments belong to the server binary.
+    subcommands.add_parser('remote', help='configure un serveur que PXE Tools n’a pas installé', add_help=False)
+    args, extra = parser.parse_known_args()
+    if extra and args.commande != 'remote':
+        parser.error(f'arguments inconnus : {" ".join(extra)}')
     if os.geteuid() != 0:
-        command = 'setup' if args.commande == 'setup' else 'web-port PORT'
+        command = {'setup': 'setup', 'remote': 'remote'}.get(args.commande, 'web-port PORT')
         parser.exit(1, f'Exécutez sudo pxe-tools {command} sur le serveur.\n')
     try:
         if args.commande == 'setup':
             show_setup()
+        elif args.commande == 'remote':
+            remote(sys.argv[2:])
         else:
             configure_web_port(args.port)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
