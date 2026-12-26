@@ -78,6 +78,12 @@ export function Verification({ configuration }: { configuration: Configuration }
                 <Switch aria-label="Ansible" checked={options.ansible} disabled={envoi !== undefined} onCheckedChange={(ansible) => envoyer("option", () => garderOptions({ ansible }).then(invalider))} />
               </Option>
             )}
+            <Option titre="Modèles depuis Git" texte={options.git ? <><span className="block break-all">{options.git.repository}</span>Branche {options.git.branch}</> : "Si vos modèles d’installation sont déjà dans un dépôt."}>
+              <span className="flex gap-1 max-sm:flex-col">
+                {options.git && <Button size="sm" variant="ghost" disabled={envoi !== undefined} onClick={() => envoyer("option", () => garderOptions({ git: null }).then(invalider))}>Retirer</Button>}
+                <LinkButton href="/init/git" size="sm" variant="secondary">{options.git ? "Modifier…" : "Relier…"}</LinkButton>
+              </span>
+            </Option>
           </div>
         </Collapsible.Panel>
       </Collapsible.Root>

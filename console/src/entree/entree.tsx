@@ -7,8 +7,9 @@ import { Actions, Cadrage, Carte, Repere, type Etape } from "./cadrage.tsx";
 import { Code } from "./code.tsx";
 import { Compte } from "./compte.tsx";
 import { ADRESSES } from "./reseau.ts";
+import { Git } from "./git.tsx";
 import { Reseau } from "./reseau.tsx";
-import { lireConfiguration, quitterVers, type Configuration } from "./serveur.ts";
+import { lireConfiguration, lireSonde, quitterVers, type Configuration, type Sonde } from "./serveur.ts";
 import { Usage } from "./usage.tsx";
 import { Verification } from "./verification.tsx";
 
@@ -19,6 +20,7 @@ export function Entree({ duLien }: { duLien: string | undefined }) {
     case "/init/usage":
     case "/init/network":
     case "/init/done":
+    case "/init/git":
       return <Reglages />;
     case "/init/admin":
       return <Ecran etapes={ETAPES} etape={1}><Compte /></Ecran>;
@@ -38,7 +40,11 @@ function Ecran({ etapes, etape, pied, children }: { etapes: Etape[]; etape: numb
 const parametres = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
 
 /** L’étape du réseau suppose un usage : après une reconnexion, on le redemande plutôt que de le deviner. */
-async function lireEtape(): Promise<Configuration> {
+async function lireEtape(): Promise<Configuration & { sonde?: Sonde | null }> {
+  if (window.location.pathname === "/init/git") {
+    const [configuration, sonde] = await Promise.all([lireConfiguration(), lireSonde()]);
+    return { ...configuration, sonde };
+  }
   const configuration = await lireConfiguration();
   const sansReseau = configuration.network === null || configuration.network.role === "console";
   if (window.location.pathname === "/init/network" && sansReseau && parametres.get("usage") !== "reseau") return quitterVers("/init/usage?reprise=1");
@@ -50,7 +56,7 @@ function Reglages() {
   const etape = { "/init/usage": 2, "/init/network": 3 }[window.location.pathname] ?? 4;
   return (
     <Ecran {...reperes(configuration, etape)} pied={etape === 3 ? "Rien ne change sur votre réseau avant la dernière étape." : etape === 2 ? "Vous pourrez changer d’avis dans les réglages." : undefined}>
-      {configuration ? (etape === 2 ? <Usage configuration={configuration} reprise={parametres.has("reprise")} /> : etape === 3 ? <Reseau configuration={configuration} /> : <Verification configuration={configuration} />)
+      {configuration ? (etape === 2 ? <Usage configuration={configuration} reprise={parametres.has("reprise")} /> : etape === 3 ? <Reseau configuration={configuration} /> : configuration.sonde !== undefined ? <Git configuration={configuration} sonde={configuration.sonde} /> : <Verification configuration={configuration} />)
         : erreur ? <Carte titre="Impossible de lire la configuration" texte={erreur.message}><Actions><Button variant="primary" onClick={invalider}>Réessayer</Button></Actions></Carte>
         : <div className="flex justify-center py-16"><Loader aria-label="Chargement" /></div>}
     </Ecran>

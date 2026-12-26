@@ -1,7 +1,7 @@
 /** Le plein écran des parcours d’entrée, avant toute session : le sujet, l’étape du moment, l’avancement. */
-import { Button, LinkButton, cn } from "@cloudflare/kumo";
+import { Button, Collapsible, LinkButton, cn } from "@cloudflare/kumo";
 import { ArrowLeftIcon, CaretRightIcon, CheckCircleIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import marque from "../assets/marque.svg";
 import { Cadre } from "../composants.tsx";
 
@@ -93,6 +93,18 @@ export function Choix({ icone, titre, texte, choisi, bloque, surClic }: { icone:
         <CaretRightIcon size={14} className="shrink-0 text-kumo-subtle transition-transform group-hover:translate-x-0.5" />
       </button>
     </li>
+  );
+}
+
+/** `force` : une erreur à l’intérieur ne doit pas rester cachée. */
+export function Depliable({ titre, depart, force, children }: { titre: string; depart: boolean; force: boolean; children: ReactNode }) {
+  const [ouvert, setOuvert] = useState(depart);
+  const montre = ouvert || force;
+  return (
+    <Collapsible.Root open={montre} onOpenChange={setOuvert}>
+      <Collapsible.Trigger render={<Button type="button" variant="ghost" size="sm" className="-ml-2.5"><CaretRightIcon size={12} className={cn("transition-transform duration-200", montre && "rotate-90")} />{titre}</Button>} />
+      <Collapsible.Panel><div className="flex flex-col gap-4 pt-3">{children}</div></Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 

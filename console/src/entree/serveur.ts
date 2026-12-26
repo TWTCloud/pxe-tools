@@ -48,15 +48,15 @@ async function demander<T>(chemin: string, corps?: unknown): Promise<T> {
   // Ce que répond un relais quand le serveur derrière lui redémarre.
   if ([502, 504].includes(reponse.status)) throw new Muet();
   if (reponse.status === 401) return quitterVers(`/login?${new URLSearchParams({ next: window.location.pathname })}`);
-  let donnees: { error?: string; message?: string; field?: string };
+  let donnees: { error?: string; message?: string; field?: string } | null;
   try {
     donnees = JSON.parse(texte) as typeof donnees;
   } catch {
     throw new Refus(reponse.status, "Le serveur a renvoyé une réponse illisible.");
   }
   // L’étape s’est terminée ailleurs : le serveur sait quelle page montrer.
-  if (donnees.error === "closed") return quitterVers("/init");
-  if (!reponse.ok) throw new Refus(reponse.status, donnees.message ?? "La demande a échoué.", donnees.error, donnees.field, Number(reponse.headers.get("retry-after")) || 0);
+  if (donnees?.error === "closed") return quitterVers("/init");
+  if (!reponse.ok) throw new Refus(reponse.status, donnees?.message ?? "La demande a échoué.", donnees?.error, donnees?.field, Number(reponse.headers.get("retry-after")) || 0);
   return donnees as T;
 }
 
@@ -102,6 +102,7 @@ export interface Configuration {
     directory: string;
     /** Où déposer les fichiers, d’après `directory`. */
     inbox: string;
+    git: { repository: string; branch: string; profile: string } | null;
     ansible: boolean;
     ansible_available: boolean;
   };
@@ -121,8 +122,29 @@ export interface DemandeReseau {
 export const lireConfiguration = () => demander<Configuration>("/init/api/setup");
 /** Garde la réponse pour la suite : rien n’est appliqué avant la dernière étape. */
 export const garderReseau = (reseau: DemandeReseau) => demander<Suite>("/init/api/network", reseau);
-export const garderOptions = (options: { directory?: string; ansible?: boolean }) => demander<Configuration>("/init/api/options", options);
+/** `null` retire le dépôt ; sinon, `probe` désigne la vérification qui l’a lu. */
+type ChoixGit = { probe: string; profile: string; whole: boolean } | null;
+export const garderOptions = (options: { directory?: string; ansible?: boolean; git?: ChoixGit }) => demander<Configuration>("/init/api/options", options);
 export const appliquer = (revision: string) => demander<Suite>("/init/api/complete", { revision });
+
+export interface Sonde {
+  id: string;
+  repository: string;
+  state: "pending" | "running" | "ready" | "failed" | "git_unavailable" | "ssh_unavailable";
+  branches: string[];
+  default_branch: string | null;
+  inspected_branch: string | null;
+  requested_branch: string;
+  requested_profile: string;
+  profile_state: "found" | "missing" | "invalid" | "unavailable" | null;
+  profiles: { name: string; path: string }[];
+  /** Le dépôt peut servir sans profil. */
+  whole_allowed: boolean;
+  message: string;
+}
+
+export const lireSonde = () => demander<Sonde | null>("/init/api/git");
+export const verifierDepot = (depot: { repository: string; branch: string; profile: string }) => demander<Sonde>("/init/api/git", depot);
 
 export interface Dossier {
   path: string | null;
