@@ -4,7 +4,7 @@
 
 use super::{escape, inventory, page, plain, redirect, Device, Draft, ErrorBox, Refusal, Reply};
 use crate::web::{preset_ansible::Choices, presets, ui::ConsoleSection};
-use crate::{connect, migrations, preset_import};
+use crate::{connect, migrations, preset_import, pxe};
 use hyper::StatusCode;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Map, Value};
@@ -40,7 +40,11 @@ pub(super) struct Proposal {
 }
 
 // `None` : aucune installation Debian à enregistrer.
-pub(super) fn proposal(db: &Connection, id: i64) -> Result<Option<Proposal>, ErrorBox> {
+pub(super) fn proposal(
+    db: &Connection,
+    id: i64,
+    device: &Device,
+) -> Result<Option<Proposal>, ErrorBox> {
     let config = inventory::planned(db, id)?;
     if !reusable(&config) {
         return Ok(None);
@@ -52,7 +56,7 @@ pub(super) fn proposal(db: &Connection, id: i64) -> Result<Option<Proposal>, Err
         series: text("codename"),
         layout: layout(&config),
         account: text("admin_user_login"),
-        network: network(&config).label(),
+        network: network(&config, &boot_mac(device)).label(),
         playbook: Some(role).filter(|role| !role.is_empty()),
         playbook_dropped,
         settings: !sections(&config).is_empty(),
@@ -66,7 +70,7 @@ pub(super) fn form(
     device: &Device,
     draft: &Draft,
 ) -> Result<Reply, ErrorBox> {
-    let Some(proposal) = proposal(db, id)? else {
+    let Some(proposal) = proposal(db, id, device)? else {
         return Ok(plain(
             StatusCode::CONFLICT,
             "Aucune installation Debian de cet appareil à enregistrer\n",
@@ -145,7 +149,7 @@ pub(super) fn save(path: &Path, id: i64, data: &[u8]) -> Result<Reply, ErrorBox>
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
     };
-    match record(&tx, id, field(NAME), field(KEYS))? {
+    match record(&tx, id, &device, field(NAME), field(KEYS))? {
         Ok(model_id) => {
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("/presets/{model_id}")))
@@ -158,6 +162,7 @@ pub(super) fn save(path: &Path, id: i64, data: &[u8]) -> Result<Reply, ErrorBox>
 pub(super) fn record(
     tx: &Transaction<'_>,
     id: i64,
+    device: &Device,
     name: &str,
     keys: &str,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
@@ -189,7 +194,7 @@ pub(super) fn record(
     }
     let (role, vars) = ansible(tx, id, &config)?;
     let roles = [role.clone()];
-    let model = model(id, &config, name, &keys, &role, &vars);
+    let model = model(id, &config, &boot_mac(device), name, &keys, &role, &vars);
     let model_id = match preset_import::ingest(tx, &model, Some(&roles)) {
         Ok((model_id, _, _)) => model_id,
         // Les disques ou les cartes relevés depuis l’installation ont changé.
@@ -206,7 +211,22 @@ pub(super) fn record(
 }
 
 // Liste blanche : ni mot de passe, ni empreinte, ni identité de disque n’y entre.
-fn model(id: i64, config: &Value, name: &str, keys: &str, role: &str, vars: &str) -> Value {
+fn boot_mac(device: &Device) -> String {
+    device.inventory["boot_mac"]
+        .as_str()
+        .and_then(pxe::normalize_mac)
+        .unwrap_or_else(|| device.mac.clone())
+}
+
+fn model(
+    id: i64,
+    config: &Value,
+    boot: &str,
+    name: &str,
+    keys: &str,
+    role: &str,
+    vars: &str,
+) -> Value {
     let mut model = json!({
         "name": name,
         "description": "Enregistré depuis une installation.",
@@ -237,7 +257,7 @@ fn model(id: i64, config: &Value, name: &str, keys: &str, role: &str, vars: &str
         model["partition_custom_json"] = migrations::partition_plan(&recipe(config));
     }
     let mut advanced = sections(config);
-    match network(config) {
+    match network(config, boot) {
         Network::Dhcp => model["network_mode"] = json!("dhcp"),
         Network::Static(settings) => {
             model["network_mode"] = json!("static");
@@ -301,13 +321,16 @@ impl Network {
     }
 }
 
-// La carte principale redevient « la carte de démarrage » : son adresse MAC n’a pas sa place dans un modèle.
-fn network(config: &Value) -> Network {
-    // Une réservation tient à cet appareil : le modèle reste en DHCP.
-    if !config["dhcp_reserved_ip"].is_null() {
+// La carte principale redevient « la carte de démarrage » : son adresse MAC n’a pas sa place dans
+// un modèle. Une principale sur une autre carte reste désignée par la sienne.
+fn network(config: &Value, boot: &str) -> Network {
+    let plan = &config["network"];
+    // Une réservation tient à cet appareil : sans autres cartes à retenir, le modèle reste en DHCP.
+    if !config["dhcp_reserved_ip"].is_null()
+        && plan["interfaces"].as_array().is_none_or(|list| list.len() <= 1)
+    {
         return Network::Dhcp;
     }
-    let plan = &config["network"];
     let Some(interfaces) = plan["interfaces"].as_array().filter(|list| !list.is_empty()) else {
         return if config["network_mode"] == "static" {
             Network::Static(json!({
@@ -322,12 +345,21 @@ fn network(config: &Value) -> Network {
         .and_then(|index| usize::try_from(index).ok())
         .unwrap_or_default();
     let mut interfaces = interfaces.clone();
-    if let Some(nic) = interfaces.get_mut(primary).filter(|nic| nic["bond"].is_null()) {
+    let elsewhere = |nic: &Value| {
+        nic["match"]["mac"]
+            .as_str()
+            .and_then(pxe::normalize_mac)
+            .is_some_and(|mac| mac != boot)
+    };
+    if let Some(nic) = interfaces
+        .get_mut(primary)
+        .filter(|nic| nic["bond"].is_null() && !elsewhere(nic))
+    {
         nic["match_by"] = json!("primary");
         nic["match"] = Value::Null;
     }
     match interfaces.as_slice() {
-        [nic] if nic["vlan"].is_null() && nic["bond"].is_null() => {
+        [nic] if nic["vlan"].is_null() && nic["bond"].is_null() && !elsewhere(nic) => {
             if nic["mode"] == "static" {
                 Network::Static(nic["static"].clone())
             } else {
@@ -595,6 +627,21 @@ mod tests {
                 assert!(!value.contains(leaked), "{column} : {value}");
             }
         }
+    }
+
+    #[test]
+    fn a_primary_card_other_than_the_boot_one_stays_named_in_the_model() {
+        let config = json!({"dhcp_reserved_ip":"192.0.2.60","network":{"primary":1,"interfaces":[
+            {"match_by":"mac","match":{"mac":"02:00:00:00:00:07"},"mode":"dhcp","vlan":null,"bond":null},
+            {"match_by":"mac","match":{"mac":"02:00:00:00:00:08"},"mode":"dhcp","vlan":{"id":20},"bond":null}]}});
+
+        let Network::Plan(plan) = network(&config, "02:00:00:00:00:07") else {
+            panic!("le plan des cartes devait être gardé");
+        };
+
+        assert_eq!(plan["primary"], 1);
+        assert_eq!(plan["interfaces"][1]["match_by"], "mac");
+        assert_eq!(plan["interfaces"][1]["match"]["mac"], "02:00:00:00:00:08");
     }
 
     #[test]
