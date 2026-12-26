@@ -1446,7 +1446,7 @@ export interface ReglagesAnsible {
     token_saved: boolean;
   };
   /** Nul si aucune approbation n’est exigée. */
-  approval: { candidate: SourcesAApprouver | null } | null;
+  approval: { candidate: SourcesAApprouver | null; variables: VariablesAApprouver[] } | null;
   /** Un mot de passe du coffre attend la prochaine exécution. */
   vault_pending: boolean;
 }
@@ -1462,6 +1462,20 @@ export interface SourcesAApprouver {
     /** Ce qui diffère de la dernière approbation ; nul s’il n’y en a pas eu. */
     changes: { added: string[]; modified: string[]; removed: string[] } | null;
   }[];
+}
+
+/** Les variables supplémentaires d’un modèle ou d’un appareil. */
+export interface VariablesAApprouver {
+  playbook: string;
+  /** « modèle … » ou « appareil … ». */
+  used_by: string[];
+  /** L’objet JSON qu’Ansible recevra, ou le texte saisi s’il ne s’approuve pas. Hors ASCII : `\u{…}`. */
+  text: string;
+  /** À renvoyer avec l’approbation : elle ne vaut que pour le texte montré. */
+  digest: string;
+  /** Faux si elles ne forment pas un objet JSON simple. */
+  approvable: boolean;
+  approved: boolean;
 }
 
 export interface SaisieGit {

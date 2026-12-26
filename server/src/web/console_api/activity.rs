@@ -488,13 +488,12 @@ fn disks(db: &Connection, action: i64, kind: &str) -> Result<Vec<Value>, ErrorBo
                 "full" => "Effacement complet",
                 _ => "Effacement rapide",
             };
-            Some((name, mode))
-        })
-        .map(|(name, mode)| {
-            json!({
-                "disk": name, "mode": mode, "percent": progress.next().flatten(),
+            Some(json!({
+                "disk": name,
+                "mode": mode,
+                "percent": progress.next().flatten(),
                 "pass": null, "bad_blocks": null, "eta_seconds": null,
-            })
+            }))
         })
         .collect())
 }
