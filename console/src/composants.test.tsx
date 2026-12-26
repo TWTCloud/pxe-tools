@@ -8,6 +8,9 @@ test("copiable_ne_selectionne_que_la_valeur", () => {
   // Dans le bouton `select-all`, le « Copié » annoncé partirait avec la valeur.
   expect(html.slice(html.indexOf("<button"), html.indexOf("</button>"))).not.toContain("aria-live");
   expect(html).toContain("aria-live");
+  // Seule la valeur est sélectionnable : ni la marque ni le bouton qui l’entoure.
+  expect(html).toContain('<span data-valeur="true" class="select-all">10.0.0.12</span>');
+  expect(html.match(/select-all/g)).toHaveLength(1);
 });
 
 test("cases_annoncees_en_francais", () => {

@@ -3,7 +3,7 @@ import { CheckIcon, CopyIcon, CopySimpleIcon, DesktopTowerIcon, HardDrivesIcon, 
 import { useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { SessionTerminee } from "./api/client.ts";
 import type { AppareilResume, EtatAppareil, Famille, GenreOperation, Issue } from "./api/types.ts";
-import { copier } from "./copie.ts";
+import { copier, filtrerClics } from "./copie.ts";
 import { creerGarde, messageDEchec } from "./envoi.ts";
 import { famille } from "./systemes.ts";
 
@@ -74,23 +74,25 @@ export function Aide({ children, sujet }: { children: ReactNode; sujet: string }
   );
 }
 
+/** La valeur seule : sélectionner le bouton emporterait un blanc de mise en page sous Firefox et WebKit. */
+function selectionner(bouton: HTMLElement) {
+  const valeur = bouton.querySelector("[data-valeur]");
+  if (valeur) getSelection()?.selectAllChildren(valeur);
+}
+
 /** Clic sur un texte copiable : « Copié » seulement si la copie a réussi, sinon le texte reste sélectionné. */
 function useCopie(texte: string, retour?: RefObject<HTMLElement | null>) {
-  const appui = useRef({ x: 0, y: 0 });
+  const [clics] = useState(filtrerClics);
   const retrait = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [copie, setCopie] = useState(false);
 
-  const cliquer = async (e: MouseEvent<HTMLButtonElement>) => {
-    // Un glissé à la souris et un double-clic sélectionnent le texte : ne pas défaire cette sélection.
-    const glisse = Math.hypot(e.clientX - appui.current.x, e.clientY - appui.current.y) > 4;
-    if (e.detail > 1 || (e.detail === 1 && glisse)) return;
-    const bouton = e.currentTarget;
+  const cliquer = async (bouton: HTMLButtonElement) => {
     const reussie = await copier(texte, bouton.parentElement ?? bouton);
     clearTimeout(retrait.current);
     setCopie(reussie);
     if (!reussie) {
       bouton.focus({ preventScroll: true });
-      getSelection()?.selectAllChildren(bouton);
+      selectionner(bouton);
       return;
     }
     retrait.current = setTimeout(() => setCopie(false), 2000);
@@ -101,10 +103,17 @@ function useCopie(texte: string, retour?: RefObject<HTMLElement | null>) {
     copie,
     bouton: {
       type: "button" as const,
-      onPointerDown: (e: PointerEvent) => { appui.current = { x: e.clientX, y: e.clientY }; },
-      onClick: (e: MouseEvent<HTMLButtonElement>) => void cliquer(e),
+      onPointerDown: (e: PointerEvent) => clics.appui(e),
+      onClick: (e: MouseEvent<HTMLButtonElement>) => {
+        // Retenu tout de suite : `currentTarget` est vide quand le délai s’achève.
+        const bouton = e.currentTarget;
+        clics.clic(e, () => void cliquer(bouton));
+      },
       // La sélection d’un mot dans un bouton diffère d’un navigateur à l’autre : la poser nous-mêmes.
-      onDoubleClick: (e: MouseEvent<HTMLButtonElement>) => getSelection()?.selectAllChildren(e.currentTarget),
+      onDoubleClick: (e: MouseEvent<HTMLButtonElement>) => {
+        clics.annuler();
+        selectionner(e.currentTarget);
+      },
     },
   };
 }
@@ -116,17 +125,17 @@ export function Copiable({ valeur, nom = `Copier ${valeur}`, encadre = false }: 
   return (
     // Pas les composants de copie de Kumo : sans `navigator.clipboard` ou sur un refus, ils ne copient pas toujours.
     <span className="contents">
-      {/* `select-all` : Chrome ne démarre pas toujours une sélection dans un bouton. */}
       <button
         {...bouton}
         aria-label={copie ? "Copié" : nom}
         className={cn(
-          "donnee group/copie flex min-w-0 max-w-full cursor-pointer select-all items-center gap-1 focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none",
+          "donnee group/copie flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none",
           encadre ? "justify-between rounded-lg border border-kumo-line bg-kumo-base px-4 py-2" : "rounded-xs border-0 bg-transparent p-0",
         )}
       >
         <Text variant="mono" as="span" truncate>
-          {valeur}
+          {/* `select-all` : Chrome ne démarre pas toujours une sélection dans un bouton. */}
+          <span data-valeur className="select-all">{valeur}</span>
         </Text>
         <Marque
           aria-hidden="true"
@@ -352,9 +361,9 @@ export function ChampConfirmation({ mot, suite = "pour confirmer", valeur, surSa
             <button
               {...bouton}
               title="Copier"
-              className="inline-flex cursor-pointer select-all items-center gap-1 rounded border-0 bg-kumo-tint px-1.5 py-0 font-mono text-[0.9em] text-kumo-default hover:bg-kumo-fill focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
+              className="inline-flex cursor-pointer select-none items-center gap-1 rounded border-0 bg-kumo-tint px-1.5 py-0 font-mono text-[0.9em] text-kumo-default hover:bg-kumo-fill focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
             >
-              {mot}
+              <span data-valeur className="select-all">{mot}</span>
               <CopyIcon aria-hidden="true" className="size-3 shrink-0 text-kumo-subtle" />
             </button>
             {/* Posé sur la pastille : au-dessus, le corps défilant de la fenêtre le rognerait. */}
