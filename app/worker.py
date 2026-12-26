@@ -1864,6 +1864,11 @@ def run_ansible_retry_job(job: dict) -> None:
     print(f"[worker] action:ansible_retry:{action_id} → success (install_id={install_id})", flush=True)
 
 
+PLAYBOOK_TIMEOUT_S = 30 * 60  # shared by the installation and the redeploy
+PLAYBOOK_STOP_GRACE_S = 10
+PLAYBOOK_TIMED_OUT = f"playbook arrêté, car toujours en cours après {PLAYBOOK_TIMEOUT_S // 60} minutes"
+
+
 def run_subprocess_streaming(
     cmd: list[str],
     cwd: str,
@@ -2135,7 +2140,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
                 cmd, cwd=execution_dir,
                 env=target_receipt_env(execution_env, hostname, receipt,
                                        ansible_executable, execution_dir, ansible_options),
-                timeout_sec=30 * 60,  # 30 min hard cap
+                timeout_sec=PLAYBOOK_TIMEOUT_S,
                 on_line=_log,
                 on_flush=_flush_log,
                 flush_interval_sec=1.0,
@@ -3441,6 +3446,130 @@ def trust_windows_host_key(hostname: str, address: str, host_key: str, options: 
     )
 
 
+# Runs the playbook as a child subreaper: whatever it starts stays below this process, in
+# any session, even once its parent is gone. Told to stop, it outlives all of it.
+PLAYBOOK_SUPERVISOR = """
+import ctypes, os, signal, subprocess, sys
+if sys.platform == "linux" and ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
+    sys.exit("PR_SET_CHILD_SUBREAPER refused")
+stopping = []
+signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+code = subprocess.call(sys.argv[1:], close_fds=False)
+while stopping:
+    try:
+        os.wait()
+    except ChildProcessError:
+        break
+sys.exit(code if code >= 0 else 128 - code)
+"""
+
+
+def process_stat(pid: int) -> tuple[int, bytes, bytes] | None:
+    """Parent, state and start time of `pid`, or None once it is gone."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat_file:
+            fields = stat_file.read().rpartition(b")")[2].split()
+    except OSError:
+        return None
+    return int(fields[1]), fields[0], fields[19]
+
+
+def playbook_descendants(root: int) -> dict[int, bytes]:
+    """Living processes below `root`, each with its start time; none without /proc."""
+    children: dict[int, list] = {}
+    for name in os.listdir("/proc") if os.path.isdir("/proc") else ():
+        if name.isdigit() and (entry := process_stat(int(name))):
+            children.setdefault(entry[0], []).append((int(name), *entry[1:]))
+    found, parents = {}, [root]
+    while parents:
+        for pid, state, started in children.pop(parents.pop(), ()):
+            parents.append(pid)
+            if state != b"Z":
+                found[pid] = started
+    return found
+
+
+def signal_descendants(root: int, number: int) -> bool:
+    """Signal every process below `root`, whatever its session; False when none is left."""
+    found = playbook_descendants(root)
+    for pid, started in found.items():
+        try:
+            handle = os.pidfd_open(pid)
+            try:
+                # The handle pins one process: a number reused since the walk is left alone.
+                if (entry := process_stat(pid)) and entry[2] == started:
+                    signal.pidfd_send_signal(handle, number)
+            finally:
+                os.close(handle)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return bool(found)
+
+
+def run_limited_playbook(cmd: list[str], on_line: Callable[[str], None], **popen_options) -> int | None:
+    """Exit code of ansible-playbook, or None when it was stopped at PLAYBOOK_TIMEOUT_S.
+
+    The output is polled, not read line by line: neither a silent playbook nor a process
+    that outlives it with the output open can postpone the limit."""
+    process = subprocess.Popen([sys.executable, "-I", "-c", PLAYBOOK_SUPERVISOR, *cmd],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               start_new_session=True, **popen_options)
+    pending = b""
+
+    def signal_group(number: int) -> None:
+        try:
+            os.killpg(process.pid, number)
+        except (ProcessLookupError, PermissionError):  # macOS refuses a group of ended processes.
+            pass
+
+    def follow(selector: selectors.BaseSelector, seconds: float) -> bool:
+        """Copy the output until the process ends; False when `seconds` ran out first."""
+        nonlocal pending
+        deadline = time.monotonic() + seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            # Asked before the output is: what an ended process wrote is then already readable.
+            ended = process.poll() is not None
+            if not selector.select(0 if ended else min(remaining, 1)):
+                if ended:
+                    return True
+                continue
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                try:
+                    process.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    return False
+                return True
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                on_line(line.decode("utf-8", "replace") + "\n")
+        return False
+
+    finished = False
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            finished = follow(selector, PLAYBOOK_TIMEOUT_S)
+            if not finished:
+                signal_group(signal.SIGTERM)
+                signal_descendants(process.pid, signal.SIGTERM)
+                follow(selector, PLAYBOOK_STOP_GRACE_S)
+    finally:
+        if not finished:
+            if process.poll() is None:
+                # Frozen, the supervisor cannot exit and let what is left escape its tree.
+                os.kill(process.pid, signal.SIGSTOP)
+                deadline = time.monotonic() + PLAYBOOK_STOP_GRACE_S
+                while signal_descendants(process.pid, signal.SIGKILL) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+            signal_group(signal.SIGKILL)
+        process.stdout.close()
+        process.wait()
+    if pending:
+        on_line(pending.decode("utf-8", "replace"))
+    return process.returncode if finished else None
+
+
 def run_playbook(job: dict) -> None:
     install_id = job["install_id"]
     role = (job.get("ansible_role") or "").strip()
@@ -3648,22 +3777,15 @@ def run_playbook(job: dict) -> None:
                                   ansible_options, vault_fd)
             append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
             cmd[1] = selected_playbook
-            proc = subprocess.Popen(
+            rc = run_limited_playbook(
                 cmd,
+                lambda line: append_install_log(install_id, line),
                 cwd=execution_dir,
                 env=target_receipt_env(execution_env, hostname, receipt,
                                        ansible_executable, execution_dir, ansible_options),
                 pass_fds=(vault_fd, receipt),
                 **ansible_options,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
             )
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                append_install_log(install_id, line)
-            rc = proc.wait()
             untouched = target_untouched(hostname, receipt) if rc == 0 else None
     except VaultLocked:
         append_install_log(install_id, "[worker] Mot de passe Vault absent : exécution reportée.\n")
@@ -3681,7 +3803,12 @@ def run_playbook(job: dict) -> None:
     succeeded = rc == 0 and untouched is None
     final = "success" if succeeded else "failed"
     machine_final = "provisioned" if succeeded else "failed"
-    append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
+    if rc is None:
+        append_install_log(install_id, f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
+        _log_machine_event(job["machine_id"], action_id, "warning",
+                           f"Configuration Ansible en échec : {PLAYBOOK_TIMED_OUT}.")
+    else:
+        append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
     if untouched:
         append_install_log(install_id, f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
 
@@ -3691,9 +3818,10 @@ def run_playbook(job: dict) -> None:
     # Option A : self-block déterministe sinon, badge phase Post-installation
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
     # succès/échec, level=error en cas d'échec.
-    finished = {"returncode": rc}
-    if untouched:
-        finished["error"] = untouched
+    finished = {"returncode": -1 if rc is None else rc}
+    problem = PLAYBOOK_TIMED_OUT if rc is None else untouched
+    if problem:
+        finished["error"] = problem
     send_install_checkpoint(job, "ansible_finished", finished, level=None if succeeded else "error")
 
     update_install(install_id, ansible_status=final)
