@@ -1,13 +1,13 @@
 /** La connexion : l’annuaire d’abord quand il y en a un, le mot de passe ensuite. */
-import { Banner, Button, Collapsible, Input, LinkButton, Loader, cn } from "@cloudflare/kumo";
+import { Banner, Button, Collapsible, InlineCopyText, Input, LinkButton, Loader, cn } from "@cloudflare/kumo";
 import { CaretRightIcon } from "@phosphor-icons/react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import { creerGarde } from "../envoi.ts";
 import { Actions, Carte } from "./cadrage.tsx";
 import { ChampSecret } from "./champ-secret.tsx";
-import { motifDe, versAnnuaire, type Motif } from "./connexion.ts";
+import { issueDe, motifDe, versAnnuaire, type Cause, type Motif } from "./connexion.ts";
 import { useDecompte } from "./decompte.ts";
 import { lireConnexion, Refus, seConnecter, type OptionsConnexion } from "./serveur.ts";
 
@@ -27,6 +27,64 @@ const Indisponible = ({ reessayer }: { reessayer: () => void }) => (
 );
 
 export function Connexion() {
+  const [issue] = useState(() => issueDe(window.location));
+  if (issue?.genre === "echec") return <Echouee cause={issue.cause} annuaire={issue.annuaire} />;
+  if (issue?.genre === "acces") return <AccesADemander code={issue.code} />;
+  if (issue?.genre === "ouverte") return <Ouverte vers={issue.vers} />;
+  return <Entrer />;
+}
+
+/** Pourquoi l’annuaire n’a pas ouvert la console, et ce que la personne peut y faire. */
+const CAUSES: Record<Cause, { titre: string; texte: string; recommencer?: boolean }> = {
+  unreachable: { titre: "L’annuaire ne répond pas", texte: "Réessayez dans quelques minutes. En attendant, un compte de secours permet d’entrer.", recommencer: true },
+  denied: { titre: "L’annuaire a refusé la connexion", texte: "Votre organisation ne vous autorise peut-être pas à ouvrir PXE Tools. Voyez avec la personne qui gère ces accès.", recommencer: true },
+  expired: { titre: "Cette tentative n’est plus valable", texte: "Elle a expiré, a déjà servi, ou a commencé dans un autre navigateur.", recommencer: true },
+  invalid: { titre: "La réponse reçue est inutilisable", texte: "Recommencez. Si cela se répète, un administrateur doit vérifier le réglage de l’annuaire.", recommencer: true },
+  groups: { titre: "Vos groupes sont illisibles", texte: "PXE Tools en déduit vos droits. Un administrateur doit corriger la liste de groupes envoyée par l’annuaire." },
+  disabled: { titre: "Votre compte est désactivé", texte: "Un administrateur de PXE Tools peut le réactiver, dans Réglages, Comptes et droits." },
+  changed: { titre: "Votre compte vient de changer", texte: "Il a été modifié pendant la connexion. Recommencez.", recommencer: true },
+  busy: { titre: "La console est occupée", texte: "Elle n’a pas pu terminer la connexion. Réessayez dans un instant.", recommencer: true },
+  absent: { titre: "Cet annuaire n’est plus relié", texte: "Il a été retiré des réglages de PXE Tools. Choisissez un autre moyen de vous connecter." },
+};
+
+function Echouee({ cause, annuaire }: { cause: Cause; annuaire: string | undefined }) {
+  const { titre, texte, recommencer } = CAUSES[cause];
+  const reprise = recommencer && annuaire;
+  return (
+    <Carte titre={titre} texte={texte}>
+      <Actions>
+        <LinkButton href="/login" variant={reprise ? "ghost" : "primary"} className={reprise ? "sm:mr-auto sm:-ml-3" : ""}>Revenir à la connexion</LinkButton>
+        {reprise && <LinkButton href={annuaire} variant="primary">Recommencer</LinkButton>}
+      </Actions>
+    </Carte>
+  );
+}
+
+const AccesADemander = ({ code }: { code: string }) => (
+  <Carte titre="Il vous manque un accès" texte="Vous êtes bien identifié, mais aucun compte PXE Tools ne vous correspond encore. Donnez ce code à un administrateur.">
+    <div className="flex min-h-20 items-center justify-center rounded-xl bg-kumo-canvas px-4 ring ring-kumo-hairline">
+      <InlineCopyText variant="mono" truncate={false} className="gap-3 whitespace-nowrap [&>span:first-child]:text-xl! sm:[&>span:first-child]:text-2xl! [&_svg]:size-4 [&_svg]:opacity-100" labels={{ copyAction: "Copier le code", copied: "Copié" }}>{code}</InlineCopyText>
+    </div>
+    <p className="mt-4 mb-0 text-base text-pretty text-kumo-default">Dans Réglages, Comptes et droits, il l’associera à votre compte. Vous pourrez alors vous connecter.</p>
+    <p className="mt-1.5 mb-0 text-sm text-pretty text-kumo-subtle">Valable 24 heures. À lui seul, ce code n’ouvre rien.</p>
+    <Actions><LinkButton href="/login" variant="secondary">Revenir à la connexion</LinkButton></Actions>
+  </Carte>
+);
+
+function Ouverte({ vers }: { vers: string }) {
+  // Changer de page agit sur le navigateur, et aucune action de la personne ne le déclenche.
+  useEffect(() => window.location.replace(vers), [vers]);
+  return (
+    <Carte titre="Vous êtes reconnu" texte="La console s’ouvre. Si rien ne se passe, continuez à la main.">
+      <div className="flex items-center justify-between gap-3">
+        <Loader size={18} aria-label="Ouverture de la console" />
+        <LinkButton href={vers} variant="secondary">Continuer</LinkButton>
+      </div>
+    </Carte>
+  );
+}
+
+function Entrer() {
   const { donnees: options, erreur } = useLecture(lireConnexion);
   if (options?.mode === "proxy")
     return (
