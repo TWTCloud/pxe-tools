@@ -27,6 +27,8 @@ export const test = base.extend<{ surveillance: Surveillance }, { serveur: Serve
       const relever = surveiller(page, baseURL ?? "");
       const toleres: RegExp[] = [];
       await use({ tolerer: (motif) => toleres.push(motif) });
+      // Une réponse modifiée en route au moment de la fermeture n’est pas une erreur de l’essai.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       const erreurs = relever().filter((e) => !toleres.some((t) => t.test(e)));
       // Un essai déjà en échec garde sa vraie cause en tête : la capture d’écran de Playwright ajoute elle-même une erreur.
       if (essai.errors.length > 0) await essai.attach("erreurs du navigateur", { body: erreurs.join("\n"), contentType: "text/plain" });

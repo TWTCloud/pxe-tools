@@ -54,7 +54,10 @@ test("le menu se ferme avec Échap et rend le focus", async ({ page }) => {
   dans la console du navigateur ou demande vers l’extérieur. `surveillance.tolerer(/…/)` accepte une erreur provoquée exprès.
 - Chaque processus d’essai a son serveur et sa base, mais les essais d’un même processus les partagent. Un essai qui
   écrit crée son appareil avec `declarer` ou `preparer` (`outils/appareils.ts`), son système avec `ajouterSysteme`
-  (`outils/systemes.ts`), au lieu de changer ceux des données d’essai.
+  (`outils/systemes.ts`), son modèle avec `dupliquerModele` (`outils/modeles.ts`), au lieu de changer ceux des données d’essai.
+- `jouer` et `modifierReponse` (`outils/reponses.ts`) répondent à la place du serveur, seulement quand la vraie réponse
+  changerait la machine ou demanderait un service absent. L’essai vérifie alors ce que la console envoie.
+- Un mot de passe se saisit avec `saisirSecret` (`outils/controles.ts`) : Kumo recouvre le champ d’un masque du même nom.
 - Le résultat d’une écriture se vérifie dans la base : `serveur.base((b) => b.prepare("SELECT …").get(id))`.
 - Cherchez les éléments par leur rôle et leur nom, comme un lecteur d’écran. Pas de pause fixe, pas de reprise automatique.
 - Un écran modifié par une PR change ses essais dans la même PR.
@@ -63,11 +66,7 @@ test("le menu se ferme avec Échap et rend le focus", async ({ page }) => {
 
 `test.fail(true, "Défaut de main : …")` garde un essai juste alors que le produit ne l’est pas encore : l’essai
 s’exécute, son échec est attendu, et il devient **rouge dès que le défaut est corrigé**. La PR qui corrige retire la
-ligne. Aujourd’hui :
-
-| Essai | Défaut | Correction |
-| --- | --- | --- |
-| `copie` : au clic et au clavier, en HTTP | Pas de repli quand le navigateur retire `navigator.clipboard` | PR 449 |
+ligne. Aujourd’hui, aucun essai n’est dans ce cas.
 
 ## Copier en HTTP
 
@@ -86,17 +85,9 @@ celle du serveur et non une ancre de `/app/`.
 
 - La suppression réussie d’un appareil : le serveur exige un dossier TFTP appartenant à root. L’essai vérifie son vrai
   refus, puis joue la réponse d’un serveur installé.
-- Le redémarrage du serveur, les mises à jour et tout ce que fait le service de traitement.
+- L’effet réel des demandes jouées : démarrage par le réseau, port de la console, mises à jour, redémarrage, inventaire
+  effacé, réinitialisation, approbation des sources Ansible, réservation de Windows, dossiers de stockage.
+- Un certificat importé avec succès ou obtenu d’une autorité, un fournisseur d’identité et les droits par groupes.
+- Le téléchargement chez Red Hat ou Microsoft : l’essai s’arrête au choix, sans jeton.
+- Tout ce que fait le service de traitement après une demande.
 - Safari lui-même : WebKit sous Linux partage son moteur, pas son presse-papiers ni ses réglages de clavier.
-
-## À ajouter par la PR qui apporte l’écran
-
-| Parcours | PR |
-| --- | --- |
-| Modèles d’installation : création, édition, import | 412 |
-| Réglages du serveur | 414 |
-| Ansible | 416 |
-| Comptes, jetons et « Mon compte » | 417 |
-| Partitionner à la main | 423 |
-| Confirmation par saisie : le mot se copie au clic et au clavier, « Copié » s’affiche, le focus revient au champ, le mot reste sélectionnable | 442 |
-| Le même parcours en HTTP hors contexte sécurisé | 449 |
