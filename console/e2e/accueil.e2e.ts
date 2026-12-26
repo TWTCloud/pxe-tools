@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { expect, surveiller, test } from "./outils/essai.ts";
-import { ouvreEtFermeAuClavier, ouvrir, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";
+import { ouvreEtFermeAuClavier, ouvrir, parcourirAuClavier, verifierOuverture, sansDebordement } from "./outils/controles.ts";
+import { modifierReponse } from "./outils/reponses.ts";
 import { demarrer } from "./outils/serveur.ts";
 
 const TITRE = /^Quel appareil voulez-vous installer/;
@@ -44,4 +45,19 @@ test("un serveur neuf explique comment démarrer un premier appareil", async ({ 
     await contexte.close();
     await serveur.fermer();
   }
+});
+
+test("les réseaux écoutés s’affichent sans rien couper à 320 px", async ({ page }) => {
+  // Le serveur d’essai n’écoute que sur la boucle locale : ses réseaux sont joués.
+  await modifierReponse<{ network: { networks: object[] } }>(page, "/admin/api/home", (r) => ({
+    ...r, network: { ...r.network, networks: [
+      { interface: "enp3s0f0np0", address: "192.0.2.10", subnet: "192.0.2.0/24", status: "Actif", tone: "success" },
+      { interface: "vlan-atelier", address: "198.51.100.200", subnet: "198.51.100.128/25", status: "Interface débranchée", tone: "failed" },
+    ] },
+  }));
+  await page.setViewportSize({ width: 320, height: 720 });
+  await ouvrir(page, "/", /^Quel appareil/);
+  await expect(page.getByRole("heading", { name: "Réseaux écoutés" })).toBeVisible();
+  await expect(page.getByText("Interface débranchée", { exact: true })).toBeVisible();
+  await sansDebordement(page);
 });
