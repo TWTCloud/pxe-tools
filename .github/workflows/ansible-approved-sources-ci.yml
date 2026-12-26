@@ -3,6 +3,12 @@ name: Approved Ansible sources qualification
 on:
   push:
     branches: [codex/ansible-approved-sources]
+  pull_request:
+    paths:
+      - app/ansible_approved_sources.py
+      - app/worker.py
+      - tests/integration/test_approved_ansible_provision.py
+      - .github/workflows/ansible-approved-sources-ci.yml
 
 permissions:
   contents: read
