@@ -8,6 +8,10 @@ set -euo pipefail
 }
 export PXE_APP_DIR="$PWD/app" PYTHONDONTWRITEBYTECODE=1
 
+echo '::group::Every test file is run by CI or listed as VM or obsolete'
+python3 tests/ci/check-test-inventory.py
+echo '::endgroup::'
+
 echo '::group::First boot and master key preservation'
 python3 tests/test_master_key_bootstrap.py
 echo '::endgroup::'
