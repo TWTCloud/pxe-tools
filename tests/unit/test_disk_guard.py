@@ -130,6 +130,30 @@ class DiskGuard(unittest.TestCase):
         written = (self.state / "written").read_text().split()
         self.assertEqual(written, [DISK, RECIPE, BOOTDEV, DISK])
 
+    # Left to "default", grub-installer takes the first disk by kernel name and fails when that
+    # disk has no partition table, even in UEFI where grub-install ignores it.
+    def test_a_uefi_array_never_leaves_the_grub_disk_to_debian(self):
+        self.disk("sda", 9)
+        self.disk("sdb", 2)
+        self.disk("sdc", 1)
+
+        self.assertEqual(self.guard(self.MEMBERS, self.MIRROR, "default"), 0)
+
+        self.assertEqual(self.debconf(DISK), "/dev/sdc /dev/sdb")
+        self.assertEqual(self.debconf(BOOTDEV), "/dev/sdc")
+
+    def test_a_uefi_array_after_another_disk_names_its_own_grub_disk(self):
+        self.disk("sda", 9)
+        self.disk("sdb", 1)
+        self.disk("sdc", 2)
+
+        code = self.guard(
+            [by_wwid("/dev/sdb", 1), by_wwid("/dev/sdc", 2)], "1 2 0 ext4 / /dev/sdb2#/dev/sdc2 ."
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.debconf(BOOTDEV), "/dev/sdb")
+
     def test_every_array_and_spare_of_the_recipe_follows(self):
         for name, number in (("sda", 3), ("sdb", 9), ("sdc", 1), ("sdd", 2)):
             self.disk(name, number)
@@ -147,7 +171,7 @@ class DiskGuard(unittest.TestCase):
             "1 2 1 ext4 /boot /dev/sdc2#/dev/sdd2 /dev/sda2 . "
             "1 2 1 lvm - /dev/sdc3#/dev/sdd3 /dev/sda3 .",
         )
-        self.assertEqual(self.debconf(BOOTDEV), "default")
+        self.assertEqual(self.debconf(BOOTDEV), "/dev/sdc")
 
     def test_names_ending_with_a_digit_keep_their_partition_separator(self):
         self.disk("nvme0n1", 2)
@@ -168,7 +192,7 @@ class DiskGuard(unittest.TestCase):
 
         self.assertEqual(self.guard(self.MEMBERS, self.MIRROR), 0)
 
-        self.assertEqual((self.state / "written").read_text().split(), [DISK])
+        self.assertEqual((self.state / "written").read_text().split(), [BOOTDEV, DISK])
         self.assertEqual(self.debconf(DISK), "/dev/sda /dev/sdb")
 
     def test_a_missing_wwid_refuses_the_whole_array(self):
@@ -282,6 +306,7 @@ class DiskGuard(unittest.TestCase):
         self.assertEqual(self.guard(self.MEMBERS, self.MIRROR), 1)
 
         self.assertEqual(self.debconf(DISK), UNUSABLE)
+        self.assertEqual(self.debconf(BOOTDEV), "default")
         self.assertIn("reecriture-debconf-incomplete", self.syslog())
 
     def test_a_single_disk_still_follows_its_identity(self):

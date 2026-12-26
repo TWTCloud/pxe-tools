@@ -294,7 +294,7 @@ d-i partman-basicfilesystems/no_swap boolean false"
             directives,
             // En BIOS, chaque disque d'une grappe reçoit GRUB, pour démarrer quel que soit le
             // membre lu par le firmware. La garde réécrit cette liste si le noyau a renommé les
-            // disques. En UEFI, grub-install ignore le disque : les partitions EFI s'en chargent.
+            // disques. En UEFI, les partitions EFI s'en chargent : la garde n'y met qu'un seul membre.
             default_bootdev: if raid_layout && !efi_partition {
                 disk
             } else {

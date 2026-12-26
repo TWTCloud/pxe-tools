@@ -168,7 +168,12 @@ if [ "$MODE" = strict ] && [ -n "$changes" ]; then
 elif [ "$new_boot" != "$BOOTDEV" ]; then
     debconf-set grub-installer/bootdev "$new_boot"
 fi
-if [ "$BOOTDEV" = default ] && [ "$target_count" -eq 1 ]; then debconf-set grub-installer/bootdev "${final_list# }"; fi
+# Avec « default », grub-installer prend le premier disque de la machine, même étranger au plan, et
+# échoue s'il n'a pas de table de partitions, y compris en UEFI où grub-install ignore ce disque.
+if [ "$BOOTDEV" = default ]; then
+    first="${final_list# }"
+    debconf-set grub-installer/bootdev "${first%% *}"
+fi
 debconf-set partman-auto/disk "${final_list# }"
 logger -t pxe-disk-guard "identite confirmee :$final_list remappes:$changes"
 report success "identite confirmee:$final_list remappes:$changes"
