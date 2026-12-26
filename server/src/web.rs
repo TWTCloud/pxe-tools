@@ -41,12 +41,13 @@ mod settings;
 mod setup;
 mod startup_updates;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod ui;
 mod updates;
 mod winpe;
 mod worker_status;
 
+pub(crate) use ansible_settings::save_vault;
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
@@ -54,6 +55,7 @@ pub(crate) use onboarding::{
     activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
     refresh_pxe_address, ACTIVATE_PXE,
 };
+pub(crate) use presets::valid_playbook;
 pub(crate) use setup::adopt_existing_database;
 pub(crate) use updates::schedule_automatic_check;
 
