@@ -34,17 +34,17 @@ import stat
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager, nullcontext
-from typing import Callable, Optional
+from contextlib import contextmanager, nullcontext, suppress
+from typing import Callable
 from database_selection import select_database
 from image_delete import (cleanup_committed, components as image_delete_components,
                           open_image_dir, require_trusted_docker_http_root,
                           require_trusted_http_root, restore_staged, stage_files, validate_files)
 from pxe_menu_lock import menu_lock
+import remote_hosts
 
 from ansible_vault import (
     VaultLocked,
@@ -230,7 +230,8 @@ def fetch_pending_init_job(vault_locked: bool = False) -> dict | None:
         # Disabled Ansible requests must be claimed so the dispatcher can
         # report their refusal instead of leaving them pending forever.
         if is_ansible_enabled():
-            vault_filter += "AND job_type NOT GLOB 'machine:ansible_redeploy:*' "
+            vault_filter += ("AND job_type NOT GLOB 'machine:ansible_redeploy:*' "
+                             "AND job_type NOT GLOB 'remote:provision:*' ")
     with db_connect() as db:
         # Dépendance build_grub → generate_mok : build_grub signe le binaire GRUB
         # avec /etc/pxe-tools/mok/MOK.key, produite par generate_mok. Au factory
@@ -424,7 +425,8 @@ def run_bootstrap_job(job: dict) -> None:
 
     preset_job = job_type.startswith(("preset:push_github:", "preset:delete_github:", "preset:pull_github"))
     optional_ansible_job = (job_type == "ansible_repo:pull"
-                            or job_type.startswith(("machine:ansible_redeploy:", "action:ansible_retry:")))
+                            or job_type.startswith(("machine:ansible_redeploy:", "action:ansible_retry:",
+                                                    "remote:")))
     if (preset_job and not preset_git_enabled()) or (optional_ansible_job and not is_ansible_enabled()):
         message = ("Synchronisation Git désactivée ou dépôt absent."
                    if preset_job else "Module Ansible désactivé ; aucune synchronisation ou exécution.")
@@ -477,6 +479,12 @@ def run_bootstrap_job(job: dict) -> None:
         return
     if job_type.startswith("machine:ansible_redeploy:"):
         run_ansible_redeploy_job(job)
+        return
+    if job_type.startswith("remote:verify:"):
+        run_remote_verify_job(job)
+        return
+    if job_type.startswith("remote:provision:"):
+        run_remote_provision_job(job)
         return
     if job_type == "ansible_repo:pull":
         run_ansible_repo_pull_job(job)
@@ -1864,118 +1872,9 @@ def run_ansible_retry_job(job: dict) -> None:
     print(f"[worker] action:ansible_retry:{action_id} → success (install_id={install_id})", flush=True)
 
 
-PLAYBOOK_TIMEOUT_S = 30 * 60  # shared by the installation and the redeploy
+PLAYBOOK_TIMEOUT_S = 30 * 60  # for every playbook, whatever asked for it
 PLAYBOOK_STOP_GRACE_S = 10
 PLAYBOOK_TIMED_OUT = f"playbook arrêté, car toujours en cours après {PLAYBOOK_TIMEOUT_S // 60} minutes"
-
-
-def run_subprocess_streaming(
-    cmd: list[str],
-    cwd: str,
-    env: Optional[dict],
-    timeout_sec: int,
-    on_line: Callable[[str], None],
-    on_flush: Callable[[], None],
-    flush_interval_sec: float = 1.0,
-    should_abort: Optional[Callable[[], bool]] = None,
-    process_kwargs: Optional[dict] = None,
-) -> int:
-    """Lance un subprocess avec capture stdout line-by-line. Appelle `on_line`
-    pour chaque ligne (avec son `\\n`) et `on_flush` toutes les
-    `flush_interval_sec` secondes (pour persister incrémentalement le log en
-    DB). Timeout via threading.Timer qui kill le process si dépassé.
-
-    stdout + stderr sont fusionnés (stderr=STDOUT) pour préserver l'ordre
-    temporel — ansible-playbook écrit progressivement sur les deux flux, les
-    intercaler garantit un log lisible.
-
-    `should_abort` (optionnel) : interrogé au fil des lignes (throttlé à
-    flush_interval_sec). S'il répond True → SIGTERM (déclenche le trap de
-    nettoyage du script enfant : les scripts de téléchargement tuent leurs processus et
-    ses curls, rc 130) puis SIGKILL après 10 s de grâce si le process
-    l'ignore. ⚠️ vérifié seulement quand le process ÉMET (readline bloquant) —
-    suffisant pour la sync miroir dont le monitor bat toutes les 4 s.
-
-    Pattern utilisé par run_ansible_redeploy_job pour permettre le suivi en
-    direct côté UI (page /jobs/{id} polling 2s).
-    """
-    proc = subprocess.Popen(
-        cmd, cwd=cwd, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
-        **(process_kwargs or {}),
-    )
-
-    killed = {"value": False}
-    def _kill_on_timeout() -> None:
-        killed["value"] = True
-        try:
-            proc.kill()
-        except OSError:
-            pass
-    def _hard_kill() -> None:
-        # SIGKILL de grâce après un abort ignoré — sans poser le flag timeout
-        # (le message « Timeout dépassé » serait mensonger).
-        try:
-            proc.kill()
-        except OSError:
-            pass
-    timer = threading.Timer(float(timeout_sec), _kill_on_timeout)
-    timer.start()
-    grace_timer: Optional[threading.Timer] = None
-    aborted = False
-
-    last_flush = time.monotonic()
-    last_abort_check = time.monotonic()
-    try:
-        for line in iter(proc.stdout.readline, ""):
-            if not line:
-                break
-            on_line(line)
-            now_t = time.monotonic()
-            if (should_abort is not None and not aborted
-                    and now_t - last_abort_check >= flush_interval_sec):
-                last_abort_check = now_t
-                try:
-                    abort_now = bool(should_abort())
-                except Exception:
-                    abort_now = False
-                if abort_now:
-                    aborted = True
-                    on_line("\n[worker] Arrêt demandé — SIGTERM envoyé, le script nettoie ses téléchargements en cours.\n")
-                    try:
-                        proc.terminate()
-                    except OSError:
-                        pass
-                    grace_timer = threading.Timer(10.0, _hard_kill)
-                    grace_timer.start()
-            if now_t - last_flush >= flush_interval_sec:
-                try:
-                    on_flush()
-                except Exception:
-                    # Un échec de flush ne doit jamais tuer le job.
-                    pass
-                last_flush = now_t
-    finally:
-        try:
-            proc.stdout.close()
-        except OSError:
-            pass
-        proc.wait()
-        timer.cancel()
-        if grace_timer is not None:
-            grace_timer.cancel()
-
-    if killed["value"]:
-        on_line(f"\n[worker] Timeout {timeout_sec}s dépassé, process killé.\n")
-
-    # Flush final (au cas où la dernière fenêtre serait < flush_interval).
-    try:
-        on_flush()
-    except Exception:
-        pass
-
-    return proc.returncode
 
 
 def run_ansible_redeploy_job(job: dict) -> None:
@@ -2043,6 +1942,110 @@ def run_ansible_redeploy_job(job: dict) -> None:
                            "Redéploiement Ansible refusé : aucun rôle configuré pour cette machine.")
         return
 
+    run_standalone_playbook(
+        job_id, hostname, role, cfg.get("ansible_extra_vars"), title="Redéploiement Ansible",
+        record=lambda level, message: _log_machine_event(machine_id, None, level, message))
+
+
+@contextmanager
+def remote_session(job: dict):
+    """The server of a remote job, reached once its host key is the retained one.
+
+    Another key blocks the server here, before any connection is opened."""
+    host_id = int(job["job_type"].rsplit(":", 1)[-1])
+    with db_connect() as db:
+        row = db.execute("SELECT * FROM remote_hosts WHERE id=?", (host_id,)).fetchone()
+    if row is None:
+        raise RemoteRefused("Ce serveur distant n’existe plus.")
+    host = dict(row)
+    if host["state"] == "blocked":
+        raise RemoteRefused("Serveur bloqué : son empreinte a changé et attend la décision d’un administrateur.")
+    uid, gid, options = ansible_execution_identity()
+    try:
+        accepted, host_key = remote_hosts.accepted_key(host, options)
+    except remote_hosts.HostKeyChanged as error:
+        with db_connect() as db:
+            # A decision taken since the row was read is newer than this observation.
+            changed = db.execute(
+                "UPDATE remote_hosts SET state='blocked', presented_fingerprint=?, code_cipher=NULL, "
+                "code_expires_at=NULL WHERE id=? AND fingerprint=?",
+                (error.presented, host_id, host["fingerprint"])).rowcount
+            if changed:
+                db.execute("INSERT INTO access_events(actor,operation,target) VALUES(?,?,?)",
+                           ("worker", "remote.identity_changed", f"{host['name']} · {error.presented}"))
+        raise
+    if host["fingerprint"] is None:
+        with db_connect() as db:
+            if not db.execute(
+                    "UPDATE remote_hosts SET fingerprint=? WHERE id=? AND fingerprint IS NULL "
+                    "AND identity_source='first_contact'", (accepted, host_id)).rowcount:
+                raise RemoteRefused("L’identité du serveur vient d’être modifiée : relancez la vérification.")
+            db.execute("INSERT INTO access_events(actor,operation,target) VALUES(?,?,?)",
+                       (host["identity_by"], "remote.first_contact", f"{host['name']} · {accepted}"))
+        host["fingerprint"] = accepted
+    from crypto import decrypt
+    with remote_hosts.session(host, host_key, decrypt(db_setting("remote_ssh_key")), uid, gid) as opened:
+        yield opened
+
+
+def run_remote_verify_job(job: dict) -> None:
+    """Handler 'remote:verify:N' : identité, connexion, sudo, Python et système d'un serveur distant."""
+    job_id = job["id"]
+    update_init_job(job_id, status="running", started_at=now(), updated_at=now())
+    try:
+        with remote_session(job) as opened:
+            host = opened.host
+            checks = remote_hosts.probe(opened, ansible_execution_identity()[2])
+        problem = remote_hosts.missing(checks)
+    except remote_hosts.Unreachable as error:
+        host, checks, problem = None, {"detail": str(error)}, str(error)
+    except (remote_hosts.HostKeyChanged, RemoteRefused) as error:
+        update_init_job(job_id, status="failed", message=str(error), ended_at=now(), updated_at=now())
+        return
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+        logging.exception("Remote verification failed")
+        update_init_job(job_id, status="failed", message=f"Vérification interrompue : {type(error).__name__}",
+                        ended_at=now(), updated_at=now())
+        return
+    with db_connect() as db:
+        # Checks made under one identity say nothing of another one chosen meanwhile.
+        db.execute("UPDATE remote_hosts SET state=?, checks_json=?, checked_at=? "
+                   "WHERE id=? AND state<>'blocked' AND (? IS NULL OR fingerprint=?)",
+                   ("failed" if problem else "ready", json.dumps(checks, ensure_ascii=False), now(),
+                    int(job["job_type"].rsplit(":", 1)[-1]), *([host and host["fingerprint"]] * 2)))
+    log = "".join(f"{name} : {value}\n" for name, value in checks.items())
+    update_init_job(job_id, status="failed" if problem else "success", log=log, ended_at=now(), updated_at=now(),
+                    message=f"Vérification en échec : {problem}" if problem else "Serveur prêt à être configuré")
+
+
+def run_remote_provision_job(job: dict) -> None:
+    """Handler 'remote:provision:N' : le playbook d'un serveur que PXE Tools n'a pas installé.
+
+    L'historique de ce serveur est la liste de ses tâches : `record` n'a rien à y ajouter."""
+    job_id = job["id"]
+    update_init_job(job_id, status="running", started_at=now(), updated_at=now())
+    try:
+        with remote_session(job) as opened:
+            host = opened.host
+            if host["state"] != "ready":
+                raise RemoteRefused("Le serveur n’est pas vérifié : lancez d’abord sa vérification.")
+            run_standalone_playbook(job_id, host["name"], host["playbook"], host["variables"],
+                                    title="Provisionnement Ansible", record=lambda *_: None, remote=opened)
+    except (remote_hosts.Unreachable, remote_hosts.HostKeyChanged, RemoteRefused) as error:
+        update_init_job(job_id, status="failed", message=str(error), ended_at=now(), updated_at=now())
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+        logging.exception("Remote provisioning failed")
+        update_init_job(job_id, status="failed", message=f"Provisionnement interrompu : {type(error).__name__}",
+                        ended_at=now(), updated_at=now())
+
+
+def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: str | None, *, title: str,
+                            record: Callable[[str, str], None], remote: remote_hosts.Session | None = None) -> None:
+    """Run a playbook on one machine for an init_job that belongs to no installation.
+
+    Every such run goes through the same controls: approval of the sources and of the variables,
+    exact target, duration limit, proof of work. `record` keeps the outcome where the target has
+    its history. `remote` is the open session of a server PXE Tools did not install."""
     try:
         ansible_executable, ansible_uid, ansible_gid, ansible_options = resolve_ansible_runtime()
     except RuntimeError as error:
@@ -2054,7 +2057,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
     def _log(msg: str) -> None:
         log_buffer.append(msg)
 
-    _log(f"[worker] Redéploiement Ansible : machine={hostname} role={role}\n")
+    _log(f"[worker] {title} : machine={hostname} role={role}\n")
 
     if not ensure_ansible_repository_current(_log):
         update_init_job(job_id, status="failed", message="Actualisation du dépôt Ansible impossible",
@@ -2068,7 +2071,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
         _log(f"[worker] {message}\n")
         update_init_job(job_id, status="failed", message=message,
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "warning", f"Redéploiement Ansible refusé : {message}")
+        record("warning", f"{title} refusé : {message}")
 
     if names_other_hosts(hostname):
         _refuse(TARGET_REFUSED.format(hostname))
@@ -2082,7 +2085,7 @@ def run_ansible_redeploy_job(job: dict) -> None:
             current = _repository_scope_module().approved_sources(
                 WORKDIR, db_setting("ansible_repo_profile", "").strip())
             with db_connect() as db:
-                approved = standing_workspace(db, role, current, cfg.get("ansible_extra_vars"))
+                approved = standing_workspace(db, role, current, extra_vars)
     except UnapprovedVariables:
         _refuse("Variables Ansible non approuvées. Approuvez-les dans les réglages Ansible, puis relancez.")
         return
@@ -2109,20 +2112,34 @@ def run_ansible_redeploy_job(job: dict) -> None:
                             log="".join(log_buffer), ended_at=now(), updated_at=now())
             return
 
-    target_user = ansible_target_user()
+    target_user = remote.host["account"] if remote else ansible_target_user()
     if target_user is None:
         update_init_job(job_id, status="failed", message="Nom du compte technique invalide dans les paramètres Ansible.",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
         return
-    extra_vars = cfg.get("ansible_extra_vars")
     if approved is not None:
         extra_vars = executed_variables(extra_vars)
-    cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user, extra_vars)
+    if remote and (extra_vars or "").strip():
+        extra_vars = "@" + remote.variables_file(extra_vars)
+    cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user, extra_vars,
+                                        remote.key if remote else None)
+    if remote:
+        # Last, and as an extra variable: neither the repository nor the variables above replace it.
+        host_key_control = ["-e", json.dumps(remote.ansible_ssh)]
+        cmd, display_cmd = cmd + host_key_control, display_cmd + host_key_control
 
     # Flush incrémental du log en DB toutes les ~1s pour permettre le suivi
     # live côté UI (page /jobs/{id} qui poll toutes les 2s).
-    def _flush_log() -> None:
-        update_init_job(job_id, log="".join(log_buffer), updated_at=now())
+    flushed = time.monotonic()
+
+    def _log_live(line: str) -> None:
+        nonlocal flushed
+        _log(line)
+        if time.monotonic() - flushed >= 1:
+            flushed = time.monotonic()
+            # A busy database must not end a playbook at work: the next line tries again.
+            with suppress(sqlite3.Error):
+                update_init_job(job_id, log="".join(log_buffer), updated_at=now())
 
     try:
         workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
@@ -2133,18 +2150,23 @@ def run_ansible_redeploy_job(job: dict) -> None:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
                 execution_env = approved_environment(execution_env, execution_dir)
-            require_single_target(hostname, ansible_executable, execution_dir, execution_env,
-                                  ansible_options, vault_fd)
+            if remote:
+                execution_env["ANSIBLE_INVENTORY"] = ",".join([
+                    *configured_inventories(ansible_executable, execution_dir, execution_env, ansible_options),
+                    remote.inventory])
+            hostvars = require_single_target(
+                hostname, ansible_executable, execution_dir, execution_env, ansible_options, vault_fd,
+                os.path.dirname(os.path.join(execution_dir, playbook_relpath)) if remote else None)
+            if remote and (diverted := remote.diverted(hostvars)):
+                raise TargetRefused(f"Le dépôt Ansible redéfinit {', '.join(diverted)} pour {hostname} : "
+                                    "la connexion ne suivrait plus la fiche du serveur.")
             _log(f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
-            returncode = run_subprocess_streaming(
-                cmd, cwd=execution_dir,
+            returncode = run_limited_playbook(
+                cmd, _log_live, cwd=execution_dir,
                 env=target_receipt_env(execution_env, hostname, receipt,
                                        ansible_executable, execution_dir, ansible_options),
-                timeout_sec=PLAYBOOK_TIMEOUT_S,
-                on_line=_log,
-                on_flush=_flush_log,
-                flush_interval_sec=1.0,
-                process_kwargs={**ansible_options, 'pass_fds': (vault_fd, receipt)},
+                pass_fds=(vault_fd, receipt),
+                **ansible_options,
             )
             untouched = target_untouched(hostname, receipt) if returncode == 0 else None
     except VaultLocked:
@@ -2156,32 +2178,34 @@ def run_ansible_redeploy_job(job: dict) -> None:
     except Exception as e:
         _log(f"[worker] Exception lancement ansible-playbook : {e}\n")
         update_init_job(job_id, status="failed",
-                        message=f"Redéploiement Ansible : exception {type(e).__name__}",
+                        message=f"{title} : exception {type(e).__name__}",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "warning",
-                           f"Redéploiement Ansible : exception {e}")
+        record("warning", f"{title} : exception {e}")
+        return
+    if returncode is None:
+        _log(f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
+        update_init_job(job_id, status="failed", message=f"{title} ({hostname}/{role}) : {PLAYBOOK_TIMED_OUT}",
+                        log="".join(log_buffer), ended_at=now(), updated_at=now())
+        record("warning", f"{title} en échec (playbook {role}.yml) : {PLAYBOOK_TIMED_OUT}")
         return
     _log(f"\n[worker] ansible-playbook exit code = {returncode}\n")
 
     if untouched:
         _log(f"[worker] Échec : ansible-playbook s’est terminé sans erreur, mais {untouched}.\n")
         update_init_job(job_id, status="failed",
-                        message=f"Redéploiement Ansible sans effet ({hostname}/{role}) : {untouched}",
+                        message=f"{title} sans effet ({hostname}/{role}) : {untouched}",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "warning",
-                           f"Redéploiement Ansible en échec (playbook {role}.yml) : {untouched}")
+        record("warning", f"{title} en échec (playbook {role}.yml) : {untouched}")
     elif returncode == 0:
         update_init_job(job_id, status="success",
-                        message=f"Redéploiement Ansible OK ({hostname}/{role})",
+                        message=f"{title} OK ({hostname}/{role})",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "action",
-                           f"Redéploiement Ansible terminé avec succès ({hostname}, playbook {role}.yml)")
+        record("action", f"{title} terminé avec succès ({hostname}, playbook {role}.yml)")
     else:
         update_init_job(job_id, status="failed",
-                        message=f"Redéploiement Ansible KO rc={returncode} ({hostname}/{role})",
+                        message=f"{title} KO rc={returncode} ({hostname}/{role})",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        _log_machine_event(machine_id, None, "warning",
-                           f"Redéploiement Ansible en échec (rc={returncode}, playbook {role}.yml)")
+        record("warning", f"{title} en échec (rc={returncode}, playbook {role}.yml)")
 
 
 def run_ansible_repo_pull_job(job: dict) -> None:
@@ -2437,7 +2461,7 @@ def git_pull_workdir(log_callback) -> tuple[bool, str]:
 
 
 def playbook_command(executable: str, playbook: str, hostname: str, target_user: str,
-                     extra_vars: str | None) -> tuple[list[str], list[str]]:
+                     extra_vars: str | None, private_key: str | None = None) -> tuple[list[str], list[str]]:
     """The command of an installation and of its redeploy, with the copy fit for the logs."""
     # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
     cmd = [executable, playbook, "--limit", hostname, "-u", target_user]
@@ -2445,7 +2469,7 @@ def playbook_command(executable: str, playbook: str, hostname: str, target_user:
     # qui s'expanse en /root/.ssh/... car le worker tourne en root, alors que la clé
     # est dans /home/ansible/.ssh/...). La CLI ansible-playbook a priorité sur les
     # group_vars/host_vars, contrairement à la var d'env ANSIBLE_PRIVATE_KEY_FILE.
-    ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
+    ansible_key = private_key or os.path.join(ansible_home(), ".ssh", "ansible_automation")
     if os.path.exists(ansible_key):
         cmd += ["--private-key", ansible_key]
     extra = (extra_vars or "").strip()
@@ -2466,6 +2490,10 @@ TARGET_UNKNOWN = ("Aucune machine nommée « {} » dans l’inventaire Ansible :
                   "Ajoutez-la à l’inventaire sous ce nom, puis relancez.")
 
 
+class RemoteRefused(RuntimeError):
+    """A remote job that must not open a connection; the message says why."""
+
+
 class TargetRefused(RuntimeError):
     """`--limit` would not select the one machine that bears this name."""
 
@@ -2475,19 +2503,21 @@ def names_other_hosts(hostname: str) -> bool:
 
 
 def require_single_target(hostname: str, executable: str, cwd: str, env: dict, options: dict,
-                          vault_fd: int) -> None:
+                          vault_fd: int, playbook_dir: str | None = None) -> dict:
     """Refuse a name that the inventory of this run does not give to a machine, before anything runs.
 
-    Ansible would read it as a group, or find nothing. A machine wins over a group of the same name."""
+    Ansible would read it as a group, or find nothing. A machine wins over a group of the same name.
+    Returns the variables of that machine, with those next to the playbook when `playbook_dir` is given."""
     try:
         listing = subprocess.run(
-            [os.path.join(os.path.dirname(executable), "ansible-inventory"), "--list"],
+            [os.path.join(os.path.dirname(executable), "ansible-inventory"), "--list",
+             *(["--playbook-dir", playbook_dir] if playbook_dir else [])],
             # Ansible writes its verbose and debug messages on stdout, before the listing.
             cwd=cwd, env={**env, "ANSIBLE_VERBOSITY": "0", "ANSIBLE_DEBUG": "0"}, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, check=True, timeout=300, pass_fds=(vault_fd,), **options,
         )
         document = json.loads(listing.stdout)
-        document.pop("_meta", None)
+        hostvars = document.pop("_meta", {}).get("hostvars", {}).get(hostname, {})
         # An empty group has no entry of its own: its parent still names it.
         groups = set(document).union(*(group.get("children", []) for group in document.values()))
         hosts = set().union(*(group.get("hosts", []) for group in document.values()))
@@ -2502,6 +2532,7 @@ def require_single_target(hostname: str, executable: str, cwd: str, env: dict, o
     db_set_setting("ansible_inventory_groups", json.dumps(sorted(groups - hosts)))
     if hostname not in hosts:
         raise TargetRefused((TARGET_REFUSED if hostname in groups else TARGET_UNKNOWN).format(hostname))
+    return hostvars
 
 
 def ensure_ansible_repository_current(log_callback) -> bool:
@@ -2629,16 +2660,33 @@ def target_receipt():
         os.close(descriptor)
 
 
-def configured_callback_plugins(executable: str, cwd: str, env: dict, options: dict) -> list[str]:
-    """Callback paths of this run, from an ansible.cfg, the environment or Ansible's defaults."""
+def ansible_setting(name: str, executable: str, cwd: str, env: dict, options: dict):
+    """A setting of this run, from an ansible.cfg, the environment or Ansible's defaults."""
+    dump = subprocess.run(
+        [os.path.join(os.path.dirname(executable), "ansible-config"), "dump", "--format", "json"],
+        cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        check=True, timeout=60, **options,
+    )
+    return next(item["value"] for item in json.loads(dump.stdout) if item["name"] == name)
+
+
+def configured_inventories(executable: str, cwd: str, env: dict, options: dict) -> list[str]:
+    """ANSIBLE_INVENTORY replaces the configured inventories: a remote server is added to them,
+    so that it receives the variables of its group."""
     try:
-        dump = subprocess.run(
-            [os.path.join(os.path.dirname(executable), "ansible-config"), "dump", "--format", "json"],
-            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            check=True, timeout=60, **options,
-        )
-        paths = next(item["value"] for item in json.loads(dump.stdout)
-                     if item["name"] == "DEFAULT_CALLBACK_PLUGIN_PATH")
+        paths = ansible_setting("DEFAULT_HOST_LIST", executable, cwd, env, options)
+        if isinstance(paths, list) and all(isinstance(path, str) and "," not in path for path in paths):
+            return [path for path in paths if os.path.exists(os.path.join(cwd, path))]
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, subprocess.SubprocessError) as error:
+        raise TargetRefused("Configuration Ansible illisible : l’inventaire du dépôt ne peut pas être "
+                            "complété, le playbook n’est pas lancé.") from error
+    raise TargetRefused("Un chemin d’inventaire Ansible contient une virgule : le serveur ne peut pas y être ajouté.")
+
+
+def configured_callback_plugins(executable: str, cwd: str, env: dict, options: dict) -> list[str]:
+    """Callback paths of this run."""
+    try:
+        paths = ansible_setting("DEFAULT_CALLBACK_PLUGIN_PATH", executable, cwd, env, options)
         if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
             return paths
     except (OSError, ValueError, TypeError, KeyError, StopIteration, subprocess.SubprocessError) as error:
@@ -4233,6 +4281,7 @@ def rust_worker_step(step: str, config: str, database: str = "", identifier: str
         raise RuntimeError("Configuration SQLite modifiée ; tâche suspendue")
     DB_PATH = selected
     if step == "startup" and not identifier:
+        remote_hosts.purge_sessions()
         bootstrap_ansible_workspace()
     elif step == "onboarding-git" and not identifier:
         process_wizard_git_probe()

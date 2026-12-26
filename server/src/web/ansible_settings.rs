@@ -979,7 +979,7 @@ fn vault_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/dev/shm/pxe-vault"))
 }
 
-fn save_vault(password: &[u8]) -> io::Result<()> {
+pub(crate) fn save_vault(password: &[u8]) -> io::Result<()> {
     let directory = vault_dir();
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
         Ok(()) => {}
