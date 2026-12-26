@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ErreurApi } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import type {
-  ActionAppareil, CommandesAnsible, CorrectionEtat, DemandeEnAttente, DerniereOperation, DisqueAppareil, EtatAppareil, FicheAppareil, HistoriqueAppareil, Inventaire, Moi, ReglagesAppareil,
+  ActionAppareil, AffectationWindows, CommandesAnsible, CorrectionEtat, DemandeEnAttente, DerniereOperation, DisqueAppareil, EtatAppareil, FicheAppareil, HistoriqueAppareil, Inventaire, Moi, ReglagesAppareil,
 } from "../api/types.ts";
 import { Aide, BadgeEtat, BadgeIssue, Carte, Copiable, Details, ETATS, GENRES, Page, de, iconeAppareil, nomAppareil } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
@@ -19,7 +19,9 @@ import { dateAjout, dateListe, depuis, quandExact } from "../temps.ts";
 import { FenetreAction, disquesVisables, type DemandeAction, type NomAction } from "./actions.tsx";
 import { estInstallable, nomSysteme, presenceDe, suiviDe } from "./appareils.tsx";
 import { Introuvable } from "./introuvable.tsx";
+import { BoutonEnvoi, EMPILEE } from "./pieces-fiche.tsx";
 import { ARCHITECTURES, Schema } from "./schema.tsx";
+import { BanniereWindows } from "./windows.tsx";
 
 const ONGLETS = [
   { value: "", label: "Vue d’ensemble" },
@@ -48,6 +50,9 @@ export function Fiche({ id }: { id: string }) {
   // L’historique ne sert qu’à ces deux onglets : inutile de le relire sur les autres.
   const avecHistorique = segments[2] === "disques" || segments[2] === "activite";
   const historique = useLecture(avecHistorique ? lireHistorique : null, 5000);
+  const lireWindows = useCallback(() => source.affectationWindows(id), [id]);
+  const auRepos = donnees?.display_state === "pret" || donnees?.display_state === "installe";
+  const windows = useLecture(auRepos && peut(moi, "deployments.write") ? lireWindows : null, 5000);
 
   if (erreur instanceof ErreurApi && erreur.statut === 404) return <Introuvable />;
   if (!donnees)
@@ -56,13 +61,14 @@ export function Fiche({ id }: { id: string }) {
         {erreur ? <p role="alert" className="m-0 text-base text-kumo-default">{erreur.message}</p> : <div className="flex justify-center py-14"><Loader aria-label="Chargement de la fiche" /></div>}
       </Page>
     );
-  return <VueFiche moi={moi} fiche={donnees} historique={historique.donnees} erreur={erreur ?? (avecHistorique ? historique.erreur : undefined)} onglet={segments[2] ?? ""} />;
+  return <VueFiche moi={moi} fiche={donnees} historique={historique.donnees} erreur={erreur ?? (avecHistorique ? historique.erreur : undefined)} windows={auRepos ? windows.donnees?.assignment : null} onglet={segments[2] ?? ""} />;
 }
 
-export function VueFiche({ moi, fiche: a, historique, erreur, onglet: demande }: {
+export function VueFiche({ moi, fiche: a, historique, windows, erreur, onglet: demande }: {
   moi: Moi | undefined;
   fiche: FicheAppareil;
   historique: HistoriqueAppareil | undefined;
+  windows?: AffectationWindows["assignment"] | undefined;
   erreur?: Error | undefined;
   onglet: string;
 }) {
@@ -107,7 +113,7 @@ export function VueFiche({ moi, fiche: a, historique, erreur, onglet: demande }:
       <Page>
         <h1 className="sr-only">{nomAppareil(a)}</h1>
         {erreur && <Banner className="mb-4" variant="alert" title="La fiche n’a pas pu être actualisée" description={erreur.message} />}
-        <Situation a={a} moi={moi} agir={agir} />
+        <Situation a={a} moi={moi} windows={windows} agir={agir} />
         {onglet === "" && <VueEnsemble a={a} moi={moi} />}
         {onglet === "materiel" && <Materiel a={a} moi={moi} />}
         {onglet === "disques" && <Disques a={a} historique={historique} agir={agir} />}
@@ -156,20 +162,7 @@ function Entree({ separe, children }: { separe: boolean; children: ReactNode }) 
   return <>{separe && <DropdownMenu.Separator />}{children}</>;
 }
 
-/** Un bouton qui écrit sans fenêtre : grisé le temps de l’envoi. */
-function BoutonEnvoi({ envoyer, variant, children }: { envoyer: () => Promise<unknown>; variant: "secondary" | "ghost"; children: ReactNode }) {
-  const [envoi, setEnvoi] = useState(false);
-  return (
-    <Button size="sm" variant={variant} disabled={envoi} onClick={() => { setEnvoi(true); void envoyer().finally(() => setEnvoi(false)); }}>
-      {children}
-    </Button>
-  );
-}
-
 /* ---------------------------------------------------------------------- Situation */
-
-// Kumo garde les actions à droite du texte, qui devient une colonne illisible sur un téléphone.
-const EMPILEE = "max-sm:[&>div]:flex-col max-sm:[&>div]:items-start max-sm:[&>div]:gap-3";
 
 const DEMANDES: Record<DemandeEnAttente["kind"], { titre: string; explication: string }> = {
   reboot: { titre: "Redémarrage demandé", explication: "S’il ne redémarre pas dans quelques minutes, faites-le à la main." },
@@ -187,7 +180,7 @@ const PHASES: Record<DemandeEnAttente["phase"], string> = {
 };
 
 /** Ce qui se passe maintenant, et quoi faire. Une seule bannière à la fois. */
-function Situation({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; agir: (nom: NomAction) => void }) {
+function Situation({ a, moi, windows, agir }: { a: FicheAppareil; moi: Moi | undefined; windows: AffectationWindows["assignment"] | undefined; agir: (nom: NomAction) => void }) {
   const demande = a.pending_request;
   const nature = a.last_operation?.kind;
   const rate = a.last_operation?.outcome === "failed" ? nature : undefined;
@@ -269,6 +262,8 @@ function Situation({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; a
     );
   } else if (a.presence?.kind === "rescue")
     banniere = <Banner className={EMPILEE} icon={<LifebuoyIcon size={18} />} title="Mode récupération" description="L’appareil lance le système de secours à chaque démarrage par le réseau." action={commande(a.actions.rescue_exit, "quitter-secours", "Quitter ce mode") ?? undefined} />;
+  // Une fois l’appareil noté installé, le premier démarrage n’est plus une nouvelle.
+  else if (windows && !(windows.first_boot && a.display_state === "installe")) banniere = <BanniereWindows a={a} affectation={windows} />;
 
   const Icone = iconeAppareil(a);
   const presence = presenceDe(a.presence);
