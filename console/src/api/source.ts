@@ -8,6 +8,7 @@ import type {
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
   ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
   ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
+  ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -70,10 +71,23 @@ export interface Source {
   importerMedia(media: ImportMedia): Promise<void>;
   /** `part` va de 0 à 1 ; `signal` interrompt l’envoi. */
   envoyerMedia(fichier: File, champs: ChampsEnvoi, progression: (part: number) => void, signal: AbortSignal): Promise<void>;
-  /** Les modèles d’installation ; les créer et les modifier reste à la console actuelle. */
   modeles(): Promise<Modeles>;
+  choixModeles(): Promise<ChoixModeles>;
+  ficheModele(id: string): Promise<FicheModele>;
+  creerModele(saisie: SaisieModele): Promise<{ id: string }>;
+  modifierModele(id: string, saisie: SaisieModele): Promise<void>;
   dupliquerModele(id: string, nom: string): Promise<void>;
   supprimerModele(id: string): Promise<void>;
+  reglagesModele(id: string): Promise<ReglagesDebian>;
+  /** N’enregistre que les champs donnés. */
+  reglerModele(id: string, champs: Record<string, string>): Promise<void>;
+  /** Le modèle complet, sans empreinte ni mot de passe. */
+  exporterModele(id: string): Promise<Record<string, unknown>>;
+  importerModele(preset: Record<string, unknown>, password: string): Promise<{ id: string; replaced: boolean }>;
+  synchroniserModeles(): Promise<{ job_id: string }>;
+  publierModele(id: string): Promise<{ job_id: string }>;
+  /** `keep` garde la version de Git, `overwrite` celle d’ici. */
+  resoudreModele(id: string, choix: "keep" | "overwrite", conflit: string): Promise<{ job_id: string }>;
   deconnecter(): void;
   /** Ce qui doit tourner tant que la page est ouverte. */
   demarrer(): void;

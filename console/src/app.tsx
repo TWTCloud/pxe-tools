@@ -10,6 +10,7 @@ import { Appareils } from "./pages/appareils.tsx";
 import { Fiche, estOnglet } from "./pages/fiche.tsx";
 import { ChoisirAppareil, Installer } from "./pages/installer.tsx";
 import { Introuvable } from "./pages/introuvable.tsx";
+import { PageModele } from "./pages/modele.tsx";
 import { Modeles } from "./pages/modeles.tsx";
 import { Suivi } from "./pages/suivi.tsx";
 import { Systemes } from "./pages/systemes.tsx";
@@ -51,6 +52,9 @@ function Ecran() {
     if (reste !== undefined) return <Introuvable />;
     if (estOnglet(sous)) return <Fiche key={identifiant} id={identifiant} />;
     return sous === "suivi" || sous === "operation" ? <Suivi key={identifiant} id={identifiant} /> : <Introuvable />;
+  }
+  if (racine === "systemes" && identifiant === "modeles" && sous !== "") {
+    return /^\d+$/.test(sous) && segments.length <= 4 ? <PageModele key={sous} id={sous} section={reste} /> : <Introuvable />;
   }
   if (racine === "systemes" && sous === "") {
     if (identifiant === undefined) return <Systemes />;
