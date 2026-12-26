@@ -38,5 +38,5 @@ export function Depliable({ titre, ouvertAuDepart = false, children }: { titre: 
 
 /** En attendant la première réponse du serveur, ou à sa place s’il refuse. */
 export function Attente({ erreur }: { erreur: Error | undefined }) {
-  return erreur ? <p role="alert" className="m-0 px-4 py-3.5 text-base text-kumo-danger">{erreur.message}</p> : <div className="flex justify-center py-6"><Loader aria-label="Chargement" /></div>;
+  return erreur ? <p role="alert" className="m-0 px-4 py-3.5 text-base text-kumo-danger">{erreur.message}</p> : <div data-attente className="flex justify-center py-6"><Loader aria-label="Chargement" /></div>;
 }

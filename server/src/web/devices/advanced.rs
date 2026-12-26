@@ -5,7 +5,10 @@ use super::{
     save_domain, saved, Device, Draft, ErrorBox, Overrides, Refusal, Reply, Saved, CONSENT,
     HOSTNAME_RULE,
 };
-use crate::web::{preset_ansible, ui::ConsoleSection};
+use crate::web::{
+    preset_ansible,
+    ui::{copy_word, ConsoleSection},
+};
 use crate::{connect, install, migrations, preseed, pxe};
 use hyper::StatusCode;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -579,7 +582,8 @@ fn summary(id: i64, device: &Device, examined: &Examined, draft: &Draft) -> Resu
     if !wipe.is_empty() {
         write!(
             html,
-            r#"<div class="field"><label for="review-erase">Saisissez EFFACER pour confirmer le pré-effacement</label><input id="review-erase" name="erase" autocomplete="off" spellcheck="false"{} required>"#,
+            r#"<div class="field"><label for="review-erase">Saisissez {} pour confirmer le pré-effacement</label><input id="review-erase" name="erase" autocomplete="off" spellcheck="false"{} required>"#,
+            copy_word("EFFACER"),
             draft.attributes("erase", "")
         )?;
         draft.problem(&mut html, "erase");

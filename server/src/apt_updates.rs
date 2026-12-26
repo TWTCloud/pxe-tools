@@ -16,6 +16,9 @@ pub(crate) struct State {
     pub phase: Phase,
     pub channel: Channel,
     pub candidate_channel: Channel,
+    /// Last suite the updater read in the server's own APT source. A different
+    /// suite is a newer decision than `channel`. The console only carries it over.
+    pub source_channel: Channel,
     pub installed: BTreeMap<String, String>,
     pub candidates: BTreeMap<String, String>,
     pub checked_at: i64,
@@ -189,4 +192,19 @@ pub(crate) fn dispatch(db: &Connection, startup: bool) -> Result<bool, ErrorBox>
         phase,
         Phase::InstallQueued | Phase::Installing | Phase::RebootQueued | Phase::Rebooting
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_writes_keep_the_last_suite_seen_in_the_source() {
+        let mut state: State =
+            serde_json::from_str(r#"{"channel":"test","source_channel":"test"}"#).unwrap();
+        state.channel = Channel::Stable;
+        let stored = serde_json::to_value(&state).unwrap();
+        assert_eq!(stored["channel"], "stable");
+        assert_eq!(stored["source_channel"], "test");
+    }
 }
