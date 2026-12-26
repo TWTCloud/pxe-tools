@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 const BASE: &str = include_str!("../../docker/worker/templates/preseed-base.cfg.j2");
+const ESP_SYNC: &str = include_str!("../assets/pxe/esp-sync.sh");
 const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
 const FIRST_BOOT: &str = include_str!("../assets/pxe/first-boot.sh").trim_ascii_end();
 const INSTALL_LOG: &str = include_str!("../assets/pxe/install-log.sh").trim_ascii_end();
@@ -428,6 +429,9 @@ impl Profile {
         late.push("in-target /bin/sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config".into());
         if let Some(command) = self.partitions.reserve_blocks() {
             late.push(command);
+        }
+        if self.partitions.esp_per_disk {
+            late.extend(esp_sync_commands());
         }
         if let Some((_, token)) = action {
             let script = first_boot_script(pxe, 80, mac, token);
@@ -905,6 +909,28 @@ pub(crate) fn public_key(key: &str) -> bool {
             }))
 }
 
+// Debian n’entretient que la partition EFI montée : ce script tient celles de tous les disques de
+// la grappe, après chaque opération APT et à chaque démarrage.
+fn esp_sync_commands() -> [String; 7] {
+    const SCRIPT: &str = "/usr/local/sbin/pxe-tools-esp-sync";
+    let hook = format!(
+        "DPkg::Post-Invoke {{ \"if [ -x {SCRIPT} ]; then {SCRIPT} || echo 'PXE Tools : partitions EFI à vérifier.' >&2; fi\"; }};\n"
+    );
+    let unit = format!(
+        "[Unit]\nDescription=PXE Tools : partitions EFI de la grappe\nAfter=boot-efi.mount\n\n[Service]\nType=oneshot\nExecStart={SCRIPT}\n\n[Install]\nWantedBy=multi-user.target\n"
+    );
+    [
+        write_target(SCRIPT, ESP_SYNC),
+        write_target("/etc/apt/apt.conf.d/99pxe-tools-esp-sync", hook),
+        write_target("/etc/systemd/system/pxe-tools-esp-sync.service", unit),
+        format!("in-target /bin/chmod 0755 {SCRIPT}"),
+        "in-target /bin/systemctl enable pxe-tools-esp-sync.service || exit 1".to_owned(),
+        // Disque absent : le démarrage continue sans sa partition EFI.
+        "in-target /bin/sed -i '/[[:space:]].boot.efi[[:space:]]/s/umask=0077/&,nofail,x-systemd.device-timeout=10s/' /etc/fstab && in-target /bin/grep -q '.boot.efi.*nofail' /etc/fstab || exit 1".to_owned(),
+        format!("in-target {SCRIPT} || exit 1"),
+    ]
+}
+
 fn write_target(file: &str, text: impl AsRef<[u8]>) -> String {
     format!(
         "in-target /bin/sh -c 'echo {} | base64 -d > {file}'",
@@ -1032,9 +1058,8 @@ mod tests {
         assert!(body.contains(&format!("appartient à la carte {PRIMARY}")), "{body}");
     }
 
-    // GRUB on a single member leaves a mirror that does not boot from the other disk.
-    #[test]
-    fn every_raid_disk_receives_grub_unless_one_is_chosen() {
+    // Two mirrored disks, each starting with its BIOS or EFI boot partition.
+    fn raid_seed(uefi: bool, bootdev: &str) -> String {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
             .unwrap();
@@ -1048,8 +1073,13 @@ mod tests {
             root_hash: None,
         };
         let member = |path: &str, id: &str| {
+            let boot = if uefi {
+                json!({"id":format!("{id}1"),"fs":"efi","mount":"/boot/efi","size_mb":512})
+            } else {
+                json!({"id":format!("{id}1"),"fs":"biosgrub","size_mb":1})
+            };
             json!({"path":path,"partitions":[
-                {"id":format!("{id}1"),"fs":"biosgrub","size_mb":1},
+                boot,
                 {"id":format!("{id}2"),"fs":"raid-member","fill":true},
             ]})
         };
@@ -1062,21 +1092,45 @@ mod tests {
             "disks": [member("/dev/sda", "a"), member("/dev/sdb", "b")],
             "raid_arrays": [{"name":"md0","level":1,"members":["a2","b2"]}],
         });
-        let seed = |bootdev: &str| {
-            let config = json!({
-                "partition_mode": "custom",
-                "partition_custom_json": plan.to_string(),
-                "advanced": {"bootloader": {"bootdev": bootdev}},
-            });
-            let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac) else {
-                panic!("RAID profile refused");
-            };
-            profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)
+        let config = json!({
+            "partition_mode": "custom",
+            "partition_custom_json": plan.to_string(),
+            "advanced": {"bootloader": {"bootdev": bootdev}},
+        });
+        let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac) else {
+            panic!("RAID profile refused");
         };
+        profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)
+    }
+
+    // GRUB on a single member leaves a mirror that does not boot from the other disk.
+    #[test]
+    fn every_raid_disk_receives_grub_unless_one_is_chosen() {
+        let seed = |bootdev: &str| raid_seed(false, bootdev);
 
         let everywhere = seed("default");
         assert!(everywhere.contains("d-i grub-installer/bootdev string /dev/sda /dev/sdb\n"));
         assert!(everywhere.contains(" '/dev/sda /dev/sdb' "));
         assert!(seed("/dev/sdb").contains("d-i grub-installer/bootdev string /dev/sdb\n"));
+        assert!(!everywhere.contains("pxe-tools-esp-sync"));
+    }
+
+    // Debian n’entretient qu’une partition EFI : la machine installée doit tenir les autres.
+    #[test]
+    fn a_uefi_array_keeps_an_efi_partition_on_every_disk() {
+        let seed = raid_seed(true, "default");
+
+        // En UEFI, grub-install ignore le disque : la liste des deux ne sert à rien.
+        assert!(seed.contains("d-i grub-installer/bootdev string default\n"));
+        for command in [
+            "> /usr/local/sbin/pxe-tools-esp-sync'",
+            "> /etc/apt/apt.conf.d/99pxe-tools-esp-sync'",
+            "> /etc/systemd/system/pxe-tools-esp-sync.service'",
+            "in-target /bin/systemctl enable pxe-tools-esp-sync.service || exit 1",
+            "in-target /usr/local/sbin/pxe-tools-esp-sync || exit 1",
+            "nofail,x-systemd.device-timeout=10s",
+        ] {
+            assert!(seed.contains(command), "{command}");
+        }
     }
 }
