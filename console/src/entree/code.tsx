@@ -1,10 +1,11 @@
 /** La première étape : le code affiché par le serveur prouve que la personne y a accès. */
 import { Banner, Button, ClipboardText, Input } from "@cloudflare/kumo";
 import { CheckCircleIcon } from "@phosphor-icons/react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { creerGarde } from "../envoi.ts";
 import { Actions, Carte, Occupe } from "./cadrage.tsx";
+import { useDecompte } from "./decompte.ts";
 import { mettreEnForme } from "./lien.ts";
 import { donnerCode, lireAcces, Refus } from "./serveur.ts";
 
@@ -41,18 +42,8 @@ export function Code({ duLien }: { duLien: string | undefined }) {
   const [redemande] = useState(dejaDonne);
   const [code, setCode] = useState(duLien ?? "");
   const [echec, setEchec] = useState<Echec>();
-  const [reste, setReste] = useState(0);
+  const [reste, setReste] = useDecompte();
   const [envoi, setEnvoi] = useState(false);
-
-  // Le décompte suit l’horloge, pas une action : il lui faut une minuterie.
-  useEffect(() => {
-    if (reste === 0) return;
-    const minuterie = setTimeout(() => {
-      setReste(reste - 1);
-      if (reste === 1) setEchec(undefined);
-    }, 1000);
-    return () => clearTimeout(minuterie);
-  }, [reste]);
 
   if (echec?.genre === "occupe") return <Occupe reessayer={() => setEchec(undefined)} />;
 
@@ -85,7 +76,7 @@ export function Code({ duLien }: { duLien: string | undefined }) {
     );
   };
 
-  const sousLeChamp = echec && SOUS_LE_CHAMP[echec.genre];
+  const sousLeChamp = echec && (echec.genre !== "pause" || reste > 0) ? SOUS_LE_CHAMP[echec.genre] : undefined;
   return (
     <Carte
       titre={duLien ? "Votre code est déjà rempli" : "Entrez le code de configuration"}
