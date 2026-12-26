@@ -80,7 +80,8 @@ pub(super) enum Action {
     Activity(super::activity::View, Arc<crate::monitoring::Catalog>),
     Settings(super::settings::Route, Option<Bytes>),
     ConsolePort(super::console_port::Visit),
-    Setup(String, Option<Bytes>),
+    Setup(String, Option<Bytes>, Option<&'static super::console::App>),
+    ApiSetup(super::onboarding::ApiRoute),
     Certificates(Arc<super::certificates::Certificates>, Option<Bytes>),
     Acme(Arc<super::certificates::Certificates>, Bytes),
     Users(Option<Bytes>),
@@ -104,6 +105,7 @@ pub(super) enum Action {
     ApiJobs(super::console_api::server_jobs::Route),
     ApiSystems(super::console_api::systems::Route, Option<String>),
     ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
+    ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
     ApiAlpine(super::console_api::alpine::Route, std::path::PathBuf),
     ApiHome(
         Option<Ipv4Addr>,
@@ -134,6 +136,7 @@ impl Action {
             Self::ApiJobs(route) => route.permission(),
             Self::ApiSystems(route, _) => route.permission(),
             Self::ApiPresets(route, _) => route.permission(),
+            Self::ApiSettings(route, _) => route.permission(),
             Self::ApiAlpine(route, _) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
@@ -191,6 +194,7 @@ impl Action {
             Self::Settings(..)
             | Self::ConsolePort(..)
             | Self::Setup(..)
+            | Self::ApiSetup(..)
             | Self::Certificates(..)
             | Self::Acme(..)
             | Self::Users(..) => Admin,
@@ -777,6 +781,9 @@ impl Console {
                 if let Action::ApiJobs(route) = &action {
                     return route.serve(&db, &db_path, &account, &query).ok();
                 }
+                if let Action::ApiSettings(route, context) = &action {
+                    return route.serve(&db, &db_path, &account, &username, context).ok();
+                }
                 if let Action::ApiPresets(route, root) = &action {
                     return route.serve(&db, &db_path, &account, root).ok();
                 }
@@ -874,12 +881,16 @@ impl Console {
                         proxmox.as_deref(),
                     ));
                 }
-                if let Action::Setup(endpoint, form) = &action {
+                if let Action::ApiSetup(route) = &action {
+                    return route.serve(&db, &db_path, &username).ok();
+                }
+                if let Action::Setup(endpoint, form, app) = &action {
                     return Some(super::onboarding::serve(
                         &db,
                         &db_path,
                         endpoint,
                         form.as_deref(),
+                        *app,
                     ));
                 }
                 if let Action::Acme(tls, form) = &action {

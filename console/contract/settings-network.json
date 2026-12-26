@@ -1,0 +1,11 @@
+{
+  "role": "server",
+  "addresses": [
+    { "value": "eth0|192.0.2.10", "interface": "eth0", "address": "192.0.2.10", "subnet": "192.0.2.0/24", "selected": true }
+  ],
+  "missing_interfaces": false,
+  "custom_subnet": null,
+  "proxy_subnet": null,
+  "dhcp": { "first": "192.0.2.100", "last": "192.0.2.150", "gateway": "192.0.2.1", "dns": ["192.0.2.53"] },
+  "pending": false
+}
