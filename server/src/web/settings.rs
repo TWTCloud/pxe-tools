@@ -6,7 +6,7 @@ use super::{
     devices::{Draft, Refusal},
     onboarding, plain, sessions,
     setup::redirect,
-    ui::{page, ConsoleSection},
+    ui::{copy_word, page, ConsoleSection},
     updates, ErrorBox, Reply,
 };
 use crate::{connect, setting, worker::{bootstrap, factory_reset as reset_job}};
@@ -477,7 +477,7 @@ impl Route {
 <div class="form-actions"><button>Enregistrer le délai</button></div></form></section>"#));
         }
         if account.admin {
-            html.push_str(RESET_CONTROLS);
+            html.push_str(&RESET_CONTROLS.replace("{mot}", &copy_word("REINITIALISER")));
         }
         let mut reply = page(ConsoleSection::Settings, "Paramètres PXE", &html);
         *reply.status_mut() = session_feedback.map_or(draft.status(), |(status, _)| status);
@@ -524,7 +524,7 @@ const RESET_CONTROLS: &str = r##"
 <header class="account-dialog-header"><h2 id="reset-inventory-title" tabindex="-1" autofocus>Effacer l’inventaire</h2></header>
 <div class="account-dialog-body form-stack">
 <p>Les fiches et l’historique des découvertes, des installations et des opérations seront supprimés. PXE Tools demandera ensuite le nettoyage des menus propres à chaque appareil.</p>
-<div class="field"><label for="reset-devices">Saisissez <code>REINITIALISER</code> pour confirmer</label>
+<div class="field"><label for="reset-devices">Saisissez {mot} pour confirmer</label>
 <input id="reset-devices" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div></div>
 <footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
 <button class="button--danger" type="submit">Effacer définitivement</button></footer></form></dialog>
@@ -536,7 +536,7 @@ const RESET_CONTROLS: &str = r##"
 <div class="form-stack" data-reset-confirmation>
 <p>Cette opération supprime l’inventaire, les comptes et leurs jetons, les paramètres, les modèles, le catalogue local et les fichiers de démarrage. Les clés d’enrôlement Secure Boot (MOK) gérées par cette instance seront aussi supprimées.</p>
 <p>Le démarrage PXE sera désactivé. Munissez-vous du code de configuration pour recréer un compte dans l’assistant.</p>
-<div class="field"><label for="factory-reset">Saisissez <code>REINITIALISER</code> pour confirmer</label>
+<div class="field"><label for="factory-reset">Saisissez {mot} pour confirmer</label>
 <input id="factory-reset" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div>
 <p class="account-dialog-error" role="alert" tabindex="-1" hidden></p></div>
 <div class="reset-progress" data-reset-progress hidden>

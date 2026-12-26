@@ -22,9 +22,9 @@ Retenu par défaut, validé avec le plan :
 - quand le moteur fait autrement que la maquette, **le texte s'adapte au moteur** ; il ne change que pour la
   clôture et les causes d'échec en français ;
 - connexion, premier démarrage (`/init/*`) et confirmation d'un nouveau port **passent au nouveau style** (décision
-  du 26 décembre 2026, qui remplace « restent des pages du serveur, inchangées »). Leurs écrans sont proposés dans
-  la maquette et attendent la validation de l'auteur ; d'ici là, les pages du serveur restent en service. Voir
-  « Connexion et premier démarrage » ;
+  du 26 décembre 2026, qui remplace « restent des pages du serveur, inchangées »). Leurs écrans sont dessinés dans
+  la maquette et validés le même jour. Les pages du serveur restent en service jusqu'à la bascule. Voir
+  [`PLAN-PREMIER-DEMARRAGE.md`](PLAN-PREMIER-DEMARRAGE.md) ;
 - jusqu'à la bascule, `/app/` n'est servie que si `PXE_TOOLS_CONSOLE_APP=1` ;
 - l'installation groupée reste derrière la sélection, les mots de confirmation ne changent pas, les tailles sont
   en Go, JetBrains Mono reste. La police de texte est Hanken Grotesk depuis le 23 décembre 2026 ; les captures de
@@ -272,8 +272,8 @@ serveur local à base fictive (`tools/ui-audit/seed.py`). Ses écrans dessinés 
 
 ### Connexion et premier démarrage
 
-Proposition du 26 décembre 2026. **Rien n'est codé avant que l'auteur ait validé les écrans** (captures `84`, `85` et
-`110` à `197`, notes dans [`NOTES.md`](reference/src/maquette/NOTES.md)). Deux façons de les réaliser :
+Écrans et réalisation en React **validés par l'auteur le 26 décembre 2026** (captures `84`, `85` et
+`110` à `197`, notes dans [`NOTES.md`](reference/src/maquette/NOTES.md)). Les deux voies comparées :
 
 | | Pages du serveur rhabillées | Écrans React |
 |---|---|---|
@@ -283,18 +283,11 @@ Proposition du 26 décembre 2026. **Rien n'est codé avant que l'auteur ait vali
 | Sans JavaScript | possible | impossible, comme pour la console |
 | Coût | trois tâches d'interface, puis une double maintenance à chaque évolution du style | deux tâches de moteur, deux d'interface, une relecture de sécurité ; ensuite, une seule base à tenir |
 
-**Recommandation : les écrans React.** Le coût de départ est plus élevé, mais ces écrans se servent des mêmes composants
+**Retenu : les écrans React.** Le coût de départ est plus élevé, mais ces écrans se servent des mêmes composants
 que la console et n'en divergeront pas. Trois points restent au serveur : les redirections de l'annuaire (OIDC), la pose
 des cookies et les limites d'essais, qui répondent en JSON avec `Retry-After`.
 
-Ordre conseillé, chaque étape étant utilisable seule :
-
-1. page d'entrée sans session, connexion et ses refus. L'ancienne page de connexion reste accessible tant que la bascule
-   n'est pas faite, pour ne jamais enfermer un administrateur dehors ;
-2. confirmation du nouveau port, avec la correction de l'écran des réglages (capture `85`) ;
-3. premier démarrage et réinitialisation. L'étape « Usage » n'est qu'un regroupement à l'écran : le moteur garde le rôle
-   `console` ;
-4. arrivée dans la console.
+Lots, ordre et ce que chacun demande au moteur : [`PLAN-PREMIER-DEMARRAGE.md`](PLAN-PREMIER-DEMARRAGE.md).
 
 ### Phase 3 : bascule
 
