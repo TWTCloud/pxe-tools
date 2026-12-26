@@ -8,6 +8,7 @@ import { Code } from "./code.tsx";
 import { Compte } from "./compte.tsx";
 import { ADRESSES } from "./reseau.ts";
 import { Git } from "./git.tsx";
+import { MiseAJour } from "./mise-a-jour.tsx";
 import { Reseau } from "./reseau.tsx";
 import { lireConfiguration, lireSonde, quitterVers, type Configuration, type Sonde } from "./serveur.ts";
 import { Usage } from "./usage.tsx";
@@ -22,6 +23,8 @@ export function Entree({ duLien }: { duLien: string | undefined }) {
     case "/init/done":
     case "/init/git":
       return <Reglages />;
+    case "/init/update":
+      return <Ecran etapes={ETAPES} etape={0}><MiseAJour /></Ecran>;
     case "/init/admin":
       return <Ecran etapes={ETAPES} etape={1}><Compte /></Ecran>;
     default:

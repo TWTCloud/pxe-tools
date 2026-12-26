@@ -4,7 +4,7 @@ import { CaretRightIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { invalider } from "../api/signal.ts";
 import { creerGarde } from "../envoi.ts";
-import { Carte, Retour } from "./cadrage.tsx";
+import { Carte, Retour, Valeur } from "./cadrage.tsx";
 import { optionsChoisies, parLeReseau } from "./recapitulatif.ts";
 import { appliquer, garderOptions, Muet, Refus, type Configuration, type ReseauGarde } from "./serveur.ts";
 import { FenetreStockage } from "./stockage.tsx";
@@ -95,13 +95,6 @@ export function Verification({ configuration }: { configuration: Configuration }
     </Carte>
   );
 }
-
-const Valeur = ({ libelle, children }: { libelle: string; children: ReactNode }) => (
-  <div className="flex gap-4 border-t border-kumo-hairline px-4 py-2.5 text-base first:border-t-0">
-    <dt className="w-28 shrink-0 text-kumo-subtle">{libelle}</dt>
-    <dd className="m-0 min-w-0 flex-1 text-kumo-default">{children}</dd>
-  </div>
-);
 
 function Adresses({ reseau: { role, dhcp } }: { reseau: ReseauGarde }) {
   if (role === "external") return "Données par votre serveur DHCP";

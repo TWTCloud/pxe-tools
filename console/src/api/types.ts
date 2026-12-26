@@ -877,6 +877,8 @@ export interface DetailTache extends Tache {
 /** `GET /admin/api/home` : chaque partie est nulle sans le droit qui l’ouvre. */
 export interface Accueil {
   network: {
+    /** Ce que le serveur finit seul après l’assistant de premier démarrage ; `null` ensuite. */
+    preparation: { step: "alpine" | "activation"; failed: boolean; progress: number | null; job: number | null } | null;
     active: boolean;
     ready: boolean;
     tone: string;

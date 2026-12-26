@@ -65,6 +65,8 @@ export interface Acces {
   container: boolean;
   /** Ce navigateur a déjà donné le bon code. */
   granted: boolean;
+  /** La version que ce premier démarrage vient d’installer : le redémarrage a changé le code. */
+  updated_to: string | null;
 }
 
 export const lireAcces = () => demander<Acces>("/init/api/access");
@@ -72,6 +74,20 @@ export const lireAcces = () => demander<Acces>("/init/api/access");
 interface Suite { next: string }
 export const donnerCode = (code: string) => demander<Suite>("/init/api/code", { code });
 export const creerCompte = (username: string, password: string) => demander<Suite>("/init/api/account", { username, password });
+
+export interface EtatMiseAJour {
+  state: "none" | "checking" | "unavailable" | "current" | "available" | "installing" | "restarting" | "installed" | "busy" | "changed" | "failed";
+  installed?: string | null;
+  candidate?: string | null;
+  /** Avec Docker, l’image à indiquer : la mise à jour se fait hors de la console. */
+  image?: string | null;
+  step?: "verify" | "download" | "prepare" | "apply" | null;
+  progress?: number | null;
+}
+
+export const lireMiseAJour = () => demander<EtatMiseAJour>("/init/api/update");
+/** Une version : l’installer. Sans version : chercher de nouveau. */
+export const lancerMiseAJour = (version?: string) => demander<EtatMiseAJour>("/init/api/update", version ? { install: version } : {});
 
 export type Role = "console" | "external" | "proxy" | "server";
 

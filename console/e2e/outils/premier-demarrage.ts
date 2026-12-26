@@ -41,3 +41,9 @@ export async function remplacerEtat(page: Page, changer: (etat: Reponse) => Repo
 
 /** Les prises dépendent de la machine d’essai. */
 export const brancher = (page: Page, prises: Prise[]) => remplacerEtat(page, () => ({ interfaces: prises }));
+
+/** Applique ce qui a été choisi : la console s’ouvre. */
+export async function terminer(page: Page) {
+  const { revision } = (await (await page.request.get("/init/api/setup")).json()) as { revision: string };
+  await envoyer(page, "complete", { revision });
+}
