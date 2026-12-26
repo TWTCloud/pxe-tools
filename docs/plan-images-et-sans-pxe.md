@@ -155,8 +155,11 @@ Lot 12, à partir de `main` pour le serveur et l'écran de découverte, après l
 - Afficher en grand, sur l'écran d'attente de la découverte, le numéro de l'appareil (celui que la console et
   l'API utilisent déjà), avec l'adresse MAC et l'adresse IP. Pas de nouveau code à inventer : ce numéro est
   court, unique, jamais réutilisé, et se tape au clavier. Ce n'est pas un secret, seulement un repère.
-- Afficher ce numéro dans la liste et sur la fiche, et le faire trouver par la recherche (`42` ou `#42`), ainsi
-  que le nom d'hôte quand il existe.
+- Afficher ce numéro dans la liste et sur la fiche, toujours écrit « Appareil 42 » ou `#42`, jamais le nombre
+  seul, pour qu'on sache qu'il désigne une machine.
+- Recherche : un nombre seul (`42`) place en tête l'appareil qui porte exactement ce numéro, avant les
+  adresses MAC, adresses IP et numéros de série qui contiennent ces chiffres. Avec le préfixe (`#42`), seul cet
+  appareil sort. Le nom d'hôte est cherché aussi quand il existe.
 - Bouton « Identifier » sur la fiche : la machine, qui interroge déjà le serveur toutes les quelques secondes,
   affiche un bandeau bien visible pendant une minute. C'est le chemin inverse, de la console vers l'écran.
 - Dans la liste, tri possible par dernière apparition, pour voir en tête les machines qui viennent de démarrer.
