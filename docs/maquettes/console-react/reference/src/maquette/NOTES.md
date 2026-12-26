@@ -172,6 +172,103 @@ La maquette promettait trop ; corrigé :
 - La tâche Git en cours après « Synchroniser » ou « Publier » : seulement une notification, puis la page Activité.
 - Les données d’une recette que l’éditeur ne connaît pas : « Données brutes » ne les garde pas dans la maquette, l’API devra les garder ou les refuser.
 
+## Connexion et premier démarrage
+
+Dessinés le 26 décembre 2026. **À valider par l’auteur avant tout code.** Le menu « Maquette » de l’en-tête ouvre chaque état ; il est masqué sur les captures. Depuis la console : « Se déconnecter », ou « Maquette » en bas de page.
+
+### Choix
+
+- **Le cadre de l’installation, repris tel quel** : le sujet à gauche, une décision au centre, l’avancement à droite. Une personne qui a fini le premier démarrage sait déjà installer un appareil. Ici, les étapes terminées ont une coche verte et leur réponse ; sur téléphone, une barre les compte.
+- **Le code d’abord, la mise à jour ensuite.** Le moteur propose la mise à jour avant le code, puis demande le code pour l’autoriser. Dans l’autre ordre, l’écran « Autoriser la mise à jour » disparaît. Rien à changer dans le moteur : un code accepté autorise déjà la mise à jour.
+- **La mise à jour n’est pas une étape** : elle n’apparaît que s’il y en a une, et ne bloque jamais. Après elle, le code a changé ; l’écran le dit et montre la commande.
+- **Une étape « Usage » avant le réseau.** Le moteur range « Tester la console » parmi les réglages DHCP, où une personne qui découvre ne la cherche pas. Posée en premier, la question évite toute l’étape réseau à qui veut seulement regarder.
+- **Le réseau avec les mots des Réglages** (« Qui donne les adresses sur votre réseau ? »). Une seule prise branchée : elle est annoncée, pas demandée. Plusieurs : on choisit.
+- **Pas d’étape « Options »** : dossier des ISO, Ansible et Git sont repliés sous la vérification, avec leur valeur d’origine. Personne n’a à les refuser pour avancer.
+- **Alpine est annoncée avant d’appliquer, puis suivie à l’arrivée.** Le réseau ne s’active qu’avec une image vérifiée. L’accueil montre donc trois étapes honnêtes : le serveur se prépare, choisissez un système, démarrez l’appareil.
+- **Connexion : l’annuaire en premier quand il existe**, le mot de passe ensuite. Quand le mot de passe est réservé au secours, il est replié.
+- **Chaque échec dit quoi faire et par qui** : recommencer, prévenir un administrateur, ou passer par un compte de secours. Une réponse fausse ne dit pas si c’est l’identifiant ou le mot de passe.
+- **Le nouveau port se confirme depuis le nouveau port.** Y arriver prouve qu’il fonctionne ; c’est aussi la règle du moteur.
+- **Le mot à saisir se copie d’un clic dans la phrase** (réinitialisation, 84), sans apparence de bouton, avec « Copié », même en HTTP.
+
+### Où est chaque fonction
+
+| Fonction du moteur | À l’écran | Captures |
+|---|---|---|
+| Code : saisie, lien d’installation, conteneur | Accès au serveur | 110, 111, 112 |
+| Code refusé, attente après cinq échecs, validation de 15 minutes, serveur occupé | Accès au serveur | 113, 114, 115, 116 |
+| Recherche de mise à jour, proposée, impossible | Accès au serveur, après le code | 120, 121, 126 |
+| Mise à jour avec Docker : image et commande | Deux commandes à copier, en entier | 122 |
+| Téléchargement, installation, reconnexion, nouveau code | Avancement en trois temps | 123, 124, 125 |
+| Mise à jour échouée, serveur occupé, version changée, délai dépassé | Un écran par cause | 127, 128, 129 ; « Version changée » par le menu |
+| Compte administrateur et ses erreurs | Votre compte | 130, 131 |
+| « Tester la console » | Usage, « Découvrir la console d’abord » | 132, 153, 162 |
+| DHCP en place, déjà réglé pour le PXE, ou tenu par PXE Tools | Réseau | 140, 141, 142 |
+| Plage à corriger, adresse du serveur non fixe | Réseau | 143, 144 |
+| Interfaces : une, plusieurs, aucune | Réseau | 140, 145, 146 |
+| Sous-réseaux acceptés et annoncés | Réseau, « Limiter à une partie du réseau » | 147 |
+| Adresse ou réglages changés avant d’appliquer | Bandeau sur l’étape concernée | 149, 152 |
+| Serveur qui ne répond pas à un envoi | Bandeau, réponses gardées | 148 |
+| Récapitulatif et « Appliquer » | Vérification | 150, 153 |
+| Dossier des ISO, Ansible | Vérification, « Options avancées » | 151, 154 |
+| Git : vérifier, dépôt privé, plusieurs profils, aucun, dépôt entier, branche, chemin | Vérification, « Relier… » | 155 à 159 |
+| Préparation d’Alpine, activation du réseau, échec | Accueil à l’arrivée | 160, 161 |
+| Reprise après interruption | Connexion, puis l’étape à faire | 175, 133 |
+| Réinitialisation : en cours, reconnexion, interrompue | Écran seul | 84, 165 à 168 |
+| Connexion locale, refus, 20 essais par minute | Connexion | 170, 171, 172 |
+| Session inactive, durée de 8 heures | Bandeau sur la connexion | 173, 174 |
+| Authentification indisponible (503) | Écran seul, au lieu d’un texte brut | 176 |
+| Un ou plusieurs fournisseurs OIDC, compte de secours | Connexion | 180, 181, 182 |
+| Compte géré par ses groupes, réglages OIDC invalides | Bandeau sur la connexion | 183, 184 |
+| Page de passage de l’annuaire | Écran seul | 185 |
+| Connexion par un proxy (Authentik) | Écran seul, au lieu d’un texte brut | 186 |
+| Accès à demander | Code à copier | 187 |
+| Connexion impossible : neuf causes | Un écran, un texte par cause | 188, 189 ; les autres par le menu |
+| Port : essai, ouverture, annulation | Réglages, Accès à la console | 85 |
+| Port : confirmation et ses refus | Page ouverte sur le nouveau port | 190 à 195 |
+| Port impossible à ouvrir, console derrière un proxy | Réglages, Accès à la console | 196, 197 |
+
+### Abandons proposés
+
+| Candidate | Raison |
+|---|---|
+| Page de bienvenue | elle ne demande rien ; sa phrase utile est sous le premier champ |
+| Écran « Autoriser la mise à jour » | inutile quand le code passe en premier |
+| « Retour au code » depuis le compte | le code est déjà accepté ; y revenir ne corrige rien |
+| Étape « Options », avec « Passer les options » et « Continuer sans Git » | les options repliées gardent leur valeur d’origine sans qu’on ait à les passer |
+| « Installer Ansible maintenant » pendant l’assistant | l’interrupteur l’installe à la fin ; attendre un module facultatif au milieu du parcours n’apporte rien |
+
+### Écarté
+
+- **Une page de connexion centrée avec un grand logo** : le cadre commun montre plutôt l’adresse du serveur, utile quand on en gère plusieurs.
+- **Huit cases séparées pour le code** : coller un code y échoue souvent, et le moteur accepte aussi d’anciens codes plus longs.
+- **Une jauge de force du mot de passe** : elle promettrait une règle que le moteur n’a pas.
+- **Un assistant sur une seule page** : l’erreur d’un champ réseau s’y perdrait, et la reprise n’aurait plus d’étape où revenir.
+- **Afficher la version avant la connexion** : elle renseigne un inconnu sur les failles à essayer.
+
+### L’usage sans PXE
+
+La capture 134 montre où « Configurer des serveurs déjà installés » prendra place : un choix de plus à l’étape « Usage », qui saute le réseau et n’exige pas Alpine. **Le moteur ne le fait pas encore** ; ce choix ne doit pas être codé avant lui. Aujourd’hui, l’écran est celui de la capture 132.
+
+### Idées qui demandent un changement du moteur
+
+- Le temps restant de l’essai d’un port : le serveur le connaît, la page ne le reçoit pas.
+- Un refus de connexion par limite d’essais en page ou en JSON, au lieu d’un texte brut ; de même pour l’authentification indisponible et le proxy.
+- Vérifier l’accès à Internet avant d’appliquer, pour annoncer tout de suite qu’Alpine ne pourra pas être téléchargée.
+
+### Écarts constatés avec le moteur
+
+- **Mot de passe** : 8 caractères pour le premier compte, 12 pour tous les autres et pour le changement de mot de passe. La maquette suit le moteur.
+- **Essai d’un port** : la capture 85 proposait de confirmer depuis l’ancien port, ce que le moteur refuse. Corrigé : « Ouvrir le port 8443 ».
+- **Réinitialisation** : la capture 84 demandait de garder le code sous la main, alors qu’il peut changer. Elle donne maintenant la commande qui l’affiche.
+
+### Questions pour l’auteur
+
+1. L’étape « Usage » séparée, ou « Découvrir la console » laissée parmi les choix du réseau ? Recommandé : séparée.
+2. Le premier compte doit-il demander 12 caractères comme les autres ? Recommandé : oui, avec un changement du moteur.
+3. Les cinq abandons ci-dessus conviennent-ils ?
+4. L’usage sans PXE : attendre le moteur pour l’afficher ? Recommandé : oui.
+5. Ces écrans en React, ou en pages du serveur rhabillées ? Recommandé : React ; coûts comparés dans [`PLAN.md`](../../../PLAN.md).
+
 ## Tranché le 22 décembre 2026
 
 - La nouvelle console ne remplace l’ancienne qu’à fonctions égales : les écrans manquants sont à dessiner d’abord.
