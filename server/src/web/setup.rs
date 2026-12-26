@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod api;
+
+pub(super) use api::{serve as serve_api, PREFIX as API};
+
 use super::{
-    bytes, credential_directory, plain, sessions,
+    bytes, console, credential_directory, plain, sessions,
     ui::{self, SetupCodeHelp, WizardStep},
     ErrorBox, Reply,
 };
@@ -73,6 +77,13 @@ impl CodeAttempts {
     }
 }
 
+/// Why a code was not even compared.
+enum Refusal {
+    /// Seconds before the next attempt.
+    Wait(u64),
+    Unavailable,
+}
+
 impl Wizard {
     pub(super) fn new() -> Self {
         let code = credential_directory()
@@ -127,6 +138,7 @@ impl Wizard {
         config: &Path,
         headers: &HeaderMap,
         pxe_active: bool,
+        app: Option<&console::App>,
     ) -> Reply {
         match (read_stage(config).await, path) {
             (Some(Stage::Resetting), _) => ui::wizard_reset_waiting(),
@@ -134,12 +146,15 @@ impl Wizard {
             (Some(Stage::Admin), "/init") if pxe_active => ui::wizard_reset_waiting(),
             _ if pxe_active => not_found(),
             (Some(Stage::Database | Stage::Admin), "/init/welcome") | (Some(Stage::Database), "/init") => {
+                if let Some(app) = app {
+                    return app.entrance();
+                }
                 ui::wizard_welcome(&super::startup_updates::welcome_notice(config).await)
             }
             (Some(Stage::Admin), "/init") => redirect(StatusCode::FOUND, "/init/welcome"),
-            (Some(Stage::ResetFailed), "/init/welcome") => self.code_page(StatusCode::OK),
-            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
-                self.code_page(StatusCode::OK)
+            (Some(Stage::ResetFailed), "/init/welcome")
+            | (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
+                app.map_or_else(|| self.code_page(StatusCode::OK), console::App::entrance)
             }
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin")
                 if self.authorized(headers) =>
@@ -199,19 +214,27 @@ impl Wizard {
     }
 
     fn check_code(&self, supplied: &str) -> Result<bool, Reply> {
+        self.attempt(supplied).map_err(|refusal| {
+            let Refusal::Wait(seconds) = refusal else {
+                return unavailable();
+            };
+            let mut reply = self.code_page(StatusCode::TOO_MANY_REQUESTS);
+            reply.headers_mut().insert(RETRY_AFTER, seconds.into());
+            reply
+        })
+    }
+
+    fn attempt(&self, supplied: &str) -> Result<bool, Refusal> {
         let matches_code = normalize_setup_code(supplied)
             .zip(self.code.as_ref())
             .is_some_and(|(supplied, expected)| {
                 bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
             });
         let Ok(mut attempts) = self.code_attempts.lock() else {
-            return Err(unavailable());
+            return Err(Refusal::Unavailable);
         };
         attempts.check(Instant::now(), matches_code).map_err(|delay| {
-            let mut reply = self.code_page(StatusCode::TOO_MANY_REQUESTS);
-            let seconds = delay.as_secs() + u64::from(delay.subsec_nanos() != 0);
-            reply.headers_mut().insert(RETRY_AFTER, seconds.into());
-            reply
+            Refusal::Wait(delay.as_secs() + u64::from(delay.subsec_nanos() != 0))
         })
     }
 
@@ -260,31 +283,39 @@ impl Wizard {
     }
 
     async fn validate_code(&self, config: &Path) -> Reply {
+        match self.grant(config).await {
+            Ok(token) => setup_cookie(&token, "/init/admin"),
+            Err(refusal) => refusal,
+        }
+    }
+
+    /// Opens the next steps to the browser that gave the code.
+    async fn grant(&self, config: &Path) -> Result<String, Reply> {
         let Ok(_permit) = self.write.try_acquire() else {
-            return plain(StatusCode::CONFLICT, "Configuration en cours\n");
+            return Err(plain(StatusCode::CONFLICT, "Configuration en cours\n"));
         };
         match read_stage(config).await {
             Some(Stage::Database | Stage::Admin | Stage::ResetFailed) => {}
-            Some(Stage::Closed) => return closed(),
-            Some(Stage::Resetting) => return resetting(),
-            None => return unavailable(),
+            Some(Stage::Closed) => return Err(closed()),
+            Some(Stage::Resetting) => return Err(resetting()),
+            None => return Err(unavailable()),
         }
         let Ok(token) = crate::random_token() else {
-            return unavailable();
+            return Err(unavailable());
         };
         let Ok(mut grants) = self.grants.lock() else {
-            return unavailable();
+            return Err(unavailable());
         };
         let now = Instant::now();
         grants.retain(|_, deadline| *deadline > now);
         if grants.len() == MAX_GRANTS {
-            return plain(
+            return Err(plain(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Trop de validations de code en cours\n",
-            );
+            ));
         }
         grants.insert(token.clone(), now + Duration::from_secs(GRANT_AGE));
-        setup_cookie(&token, "/init/admin")
+        Ok(token)
     }
 
     pub(super) async fn submit(

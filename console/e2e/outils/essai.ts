@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 /** Le `test` de cette suite : un serveur par processus, une session ouverte, et une page surveillée. */
 import { test as base, expect, type Page } from "@playwright/test";
-import { COMPTE, demarrer, type Serveur } from "./serveur.ts";
+import { CODE, COMPTE, demarrer, type Serveur } from "./serveur.ts";
 
-export { COMPTE, expect };
+export { CODE, COMPTE, expect };
 export type { Page, Serveur };
 
 interface Surveillance {
@@ -34,6 +34,25 @@ export const test = base.extend<{ surveillance: Surveillance }, { serveur: Serve
     },
     { auto: true },
   ],
+});
+
+/** Le même `test`, mais chaque essai a son propre serveur, jamais configuré, et aucune session. */
+export const testNeuf = test.extend<{ neuf: Serveur }>({
+  neuf: [
+    async ({}, use) => {
+      const serveur = await demarrer({ configure: false });
+      await use(serveur);
+      await serveur.fermer();
+    },
+    { timeout: 60_000 },
+  ],
+  baseURL: ({ neuf }, use) => use(neuf.origine),
+  storageState: ({}, use) => use({ cookies: [], origins: [] }),
+  page: async ({ page }, use) => {
+    await use(page);
+    // Une réponse que l’essai réécrit peut encore être en route quand il se termine.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  },
 });
 
 /** Firefox note une police dont la page a été quittée avant la fin du chargement (`NS_BINDING_ABORTED`). Une police absente a un autre code. */
