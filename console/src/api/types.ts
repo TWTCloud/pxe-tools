@@ -891,3 +891,202 @@ export interface Accueil {
   images: { family: Famille; name: string; version: string; arch: string; tone: string; status: string }[] | null;
 }
 
+
+export type EtatSysteme =
+  "ready" | "pending" | "downloading" | "stalled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
+
+export interface ActionSysteme {
+  allowed: boolean;
+  reason: string | null;
+}
+
+/** Une image gérée par le serveur. `actions` est nul quand rien n’est possible pour ce compte ou pendant un travail. */
+export interface Systeme {
+  id: string;
+  distro: string;
+  title: string;
+  version: string;
+  arch: string;
+  state: EtatSysteme;
+  enabled: boolean;
+  progress: number | null;
+  error: string | null;
+  size_bytes: number | null;
+  downloaded_at: string | null;
+  updated_at: string | null;
+  iso_retained: boolean | null;
+  actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
+}
+
+export interface PreparationMedia {
+  job: string;
+  title: string;
+  source: string | null;
+  state: "pending" | "running" | "failed";
+  message: string | null;
+  received_bytes: number | null;
+  total_bytes: number | null;
+}
+
+export interface Systemes {
+  images: Systeme[];
+  windows: { title: string; editions: string[] }[];
+  preparations: PreparationMedia[];
+  service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
+  active: boolean;
+}
+
+/** `null` : le compte n’a pas le droit de voir cette liste. */
+export interface UsagesSysteme {
+  models: { id: string; name: string }[] | null;
+  devices: { id: string; label: string; reason: string }[] | null;
+}
+
+export type EtatCatalogue =
+  | "available"
+  | "pending"
+  | "downloading"
+  | "preparing"
+  | "downloaded"
+  | "other_languages"
+  | "deleting"
+  | "failed"
+  | "unsupported";
+
+export interface CaseCatalogue {
+  value: string;
+  state: EtatCatalogue;
+}
+
+export interface VersionCatalogue {
+  version: string;
+  latest: boolean;
+  archived: boolean;
+  /** Intel / AMD puis ARM. */
+  cells: (CaseCatalogue | null)[];
+}
+
+export interface FamilleCatalogue {
+  code: string;
+  title: string;
+  series: { name: string | null; channel: string | null; versions: VersionCatalogue[] }[];
+}
+
+export interface Catalogue {
+  families: FamilleCatalogue[];
+  refresh: { running: boolean; failed: boolean };
+  auto: { enabled: boolean; interval_hours: number };
+  proxmox_unavailable: boolean;
+  pxe_ready: boolean;
+}
+
+export interface ImportMedia {
+  kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
+  source: string;
+  sha256: string;
+  profile: string;
+}
+
+export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
+
+export interface Modele {
+  id: string;
+  name: string;
+  /** Vide pour un compte qui ne peut que consulter. */
+  description: string;
+  family: string;
+  version: string;
+  method: MethodeModele;
+  devices: number;
+  /** Le dépôt Git a changé depuis la dernière synchronisation : un choix est attendu. */
+  git_conflict: boolean;
+  actions: { duplicate: boolean; delete: ActionSysteme } | null;
+}
+
+export interface Modeles {
+  presets: Modele[];
+  /** Un dépôt Git des modèles est réglé. */
+  git: boolean;
+}
+
+export interface FicheModele {
+  id: string;
+  name: string;
+  description: string;
+  method: MethodeModele;
+  family: string;
+  /** Faux pour un modèle Proxmox VE d’avant la migration. */
+  editable: boolean;
+  /** Série Debian, version, ou identifiant de l’édition Windows. */
+  version: string;
+  login: string;
+  has_password: boolean;
+  email: string;
+  /** Modèles Windows seulement. */
+  edition: { label: string; server: boolean; available: boolean } | null;
+  playbook: string;
+  /** Nul sans le droit Ansible. */
+  ansible: { role: string; vars: string } | null;
+  git: { configured: boolean; conflict: string | null };
+  devices: number;
+}
+
+export interface Choix {
+  value: string;
+  label: string;
+}
+
+export interface ChoixModeles {
+  series: Choix[];
+  editions: (Choix & { server: boolean })[];
+  /** Nul sans le droit Ansible. */
+  ansible: { mode: "local" | "profile" | "pending"; playbooks: string[] } | null;
+}
+
+export interface ChampReglage {
+  key: string;
+  label: string;
+  type: "text" | "choice" | "lines";
+  value: string;
+  help: string;
+  choices: Choix[];
+}
+
+export interface GroupeReglages {
+  id: string;
+  title: string;
+  fields: ChampReglage[];
+}
+
+/** Les réglages d’un modèle Debian, avec les libellés et les choix du serveur. */
+export interface ReglagesDebian {
+  groups: GroupeReglages[];
+  partition_mode: string;
+  /** Les quatre plans sont des textes JSON, vides quand rien n’est réglé. */
+  partition_recipe: string;
+  network_plan: string;
+  disk_constraints: string;
+  wipe_plan: string;
+  /** Nul sans le droit de consulter les appareils. */
+  reference: {
+    selected: string;
+    devices: { id: string; name: string }[];
+    disks: { path: string; model: string; serial: string; size_bytes: number }[];
+    interfaces: { name: string; mac: string }[];
+  } | null;
+}
+
+/** Ce que la console envoie pour créer ou modifier un modèle. */
+export interface SaisieModele {
+  family?: string;
+  name: string;
+  description?: string;
+  codename?: string;
+  version?: string;
+  login?: string;
+  /** Absent ou vide à la modification : le mot de passe enregistré reste. */
+  password?: string;
+  email?: string;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
+}
