@@ -628,7 +628,7 @@ async fn dispatch(
             | startup_updates::STATUS
             | startup_updates::RETRY
             | startup_updates::INSTALL
-    );
+    ) || path.starts_with(setup::API);
     let onboarding_route = onboarding::is_route(path);
     let setup_entry = matches!(path, "/admin/" | "/login");
     if secure
@@ -791,6 +791,12 @@ async fn dispatch(
         if !secure || !setup_network || (pxe_active && !reset_view) {
             return setup::not_found();
         }
+        if let Some(route) = path.strip_prefix(setup::API) {
+            if site.console_app.is_none() || !setup_on_console {
+                return setup::not_found();
+            }
+            return setup::serve_api(site, route, &parts, peer, body).await;
+        }
         if matches!(path, startup_updates::RETRY | startup_updates::INSTALL) {
             if !setup_on_console || !setup::before_account(&site.database).await {
                 return setup::not_found();
@@ -826,7 +832,13 @@ async fn dispatch(
             }
             return site
                 .setup
-                .page(path, &site.database, &parts.headers, pxe_active)
+                .page(
+                    path,
+                    &site.database,
+                    &parts.headers,
+                    pxe_active,
+                    site.console_app,
+                )
                 .await;
         }
         if parts.method == Method::POST && matches!(path, "/init/code" | "/init/db" | "/init/admin")
