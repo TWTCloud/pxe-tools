@@ -1005,4 +1005,205 @@ export interface Modele {
 
 export interface Modeles {
   presets: Modele[];
+  /** Un dépôt Git des modèles est réglé. */
+  git: boolean;
+}
+
+export interface FicheModele {
+  id: string;
+  name: string;
+  description: string;
+  method: MethodeModele;
+  family: string;
+  /** Faux pour un modèle Proxmox VE d’avant la migration. */
+  editable: boolean;
+  /** Série Debian, version, ou identifiant de l’édition Windows. */
+  version: string;
+  login: string;
+  has_password: boolean;
+  email: string;
+  /** Modèles Windows seulement. */
+  edition: { label: string; server: boolean; available: boolean } | null;
+  playbook: string;
+  /** Nul sans le droit Ansible. */
+  ansible: { role: string; vars: string } | null;
+  git: { configured: boolean; conflict: string | null };
+  devices: number;
+}
+
+export interface Choix {
+  value: string;
+  label: string;
+}
+
+export interface ChoixModeles {
+  series: Choix[];
+  editions: (Choix & { server: boolean })[];
+  /** Nul sans le droit Ansible. */
+  ansible: { mode: "local" | "profile" | "pending"; playbooks: string[] } | null;
+}
+
+export interface ChampReglage {
+  key: string;
+  label: string;
+  type: "text" | "choice" | "lines";
+  value: string;
+  help: string;
+  choices: Choix[];
+}
+
+export interface GroupeReglages {
+  id: string;
+  title: string;
+  fields: ChampReglage[];
+}
+
+/** Les réglages d’un modèle Debian, avec les libellés et les choix du serveur. */
+export interface ReglagesDebian {
+  groups: GroupeReglages[];
+  partition_mode: string;
+  /** Les quatre plans sont des textes JSON, vides quand rien n’est réglé. */
+  partition_recipe: string;
+  network_plan: string;
+  disk_constraints: string;
+  wipe_plan: string;
+  /** Nul sans le droit de consulter les appareils. */
+  reference: {
+    selected: string;
+    devices: { id: string; name: string }[];
+    disks: { path: string; model: string; serial: string; size_bytes: number }[];
+    interfaces: { name: string; mac: string }[];
+  } | null;
+}
+
+/** Ce que la console envoie pour créer ou modifier un modèle. */
+export interface SaisieModele {
+  family?: string;
+  name: string;
+  description?: string;
+  codename?: string;
+  version?: string;
+  login?: string;
+  /** Absent ou vide à la modification : le mot de passe enregistré reste. */
+  password?: string;
+  email?: string;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
+}
+
+/**
+ * Réglages (A7). Les règles sont celles des pages : le serveur refuse ce que le compte ne peut pas
+ * changer, `editable` ne sert qu’à griser.
+ */
+export interface ReglagesGeneraux {
+  editable: { general: boolean; administrator: boolean; session: boolean };
+  boot_protocol: "http" | "tftp";
+  discovery_wait_minutes: number;
+  dns: string[];
+  ipxe: boolean;
+  session: { idle_minutes: number; max_minutes: number };
+}
+
+export interface ServiceServeur {
+  id: string;
+  name: string;
+  details: string;
+  tone: string;
+  state: string;
+}
+
+export interface ServicesServeur {
+  services: ServiceServeur[];
+}
+
+export type RoleReseau = "console" | "external" | "proxy" | "server";
+
+export interface AdresseReseau {
+  /** `interface|adresse`, à renvoyer tel quel. */
+  value: string;
+  interface: string;
+  address: string;
+  subnet: string;
+  selected: boolean;
+}
+
+export interface ReseauPxe {
+  role: RoleReseau;
+  addresses: AdresseReseau[];
+  /** Une interface enregistrée n’est plus détectée. */
+  missing_interfaces: boolean;
+  custom_subnet: string | null;
+  proxy_subnet: string | null;
+  dhcp: { first: string; last: string; gateway: string | null; dns: string[] } | null;
+  /** Une application du réseau est en file ou en cours. */
+  pending: boolean;
+}
+
+export interface SaisieReseau {
+  role: RoleReseau;
+  addresses: string[];
+  custom_subnet: string | null;
+  proxy_subnet: string | null;
+  dhcp: { first: string; last: string; gateway: string; dns: string[]; confirm: boolean } | null;
+}
+
+export interface TachesLancees {
+  job_ids: string[];
+}
+
+export type ModeAcme = "off" | "staging" | "production" | "private";
+
+export interface CertificatConsole {
+  certificate: { kind: "instance" | "imported" | "acme"; names: string[]; host: string | null; expires: string | null };
+  acme: {
+    managed_by_service: boolean;
+    mode: ModeAcme;
+    contact: string;
+    host: string | null;
+    directory: string | null;
+    root_ca: string | null;
+    /** Le service définit déjà une autorité privée : ses deux champs peuvent rester vides. */
+    service_authority: boolean;
+    progress: "waiting" | "issuing" | "failed" | "active" | null;
+  };
+}
+
+export interface SaisieAcme {
+  mode: ModeAcme;
+  contact: string;
+  host: string;
+  directory: string;
+  root_ca: string;
+  terms: boolean;
+}
+
+export interface PortConsole {
+  port: number;
+  http_port: number;
+  /** Faux derrière un proxy inverse, d’où le port ne se change pas. */
+  direct: boolean;
+  trial: { port: number; mine: boolean; seconds_left: number } | null;
+}
+
+export type PhaseMiseAJour =
+  | "idle" | "queued" | "checking" | "install_queued" | "installing" | "available" | "up_to_date" | "installed"
+  | "busy" | "changed" | "failed" | "unavailable" | "reboot_queued" | "rebooting" | "reboot_busy" | "reboot_failed";
+
+/** `/settings/updates/status`, servi aussi aux pages. */
+export interface EtatMisesAJour {
+  phase: PhaseMiseAJour;
+  available: boolean;
+  message: string;
+  blockers: { title: string; href: string; detail: string | null }[];
+  progress: number | null;
+  reboot_required: boolean;
+  release_notes: string;
+  installed: Record<string, string>;
+  candidates: Record<string, string>;
+  /** À renvoyer pour installer ce qui a été montré, et rien d’autre. */
+  plan: string;
+  channel: "stable" | "test";
+  /** Secondes depuis 1970 ; 0 si aucune recherche n’a abouti. */
+  checked_at: number;
+  auto_check: boolean;
 }

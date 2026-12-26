@@ -8,6 +8,8 @@ import type {
   AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi, Notification, OperationCreee, RequeteListe,
   ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache, ListeActivite,
   ListeTaches, SuiviAction, Catalogue, Systemes, UsagesSysteme,
+  ChoixModeles, FicheModele, ReglagesDebian,
+  CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, ServicesServeur, TachesLancees,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -29,6 +31,7 @@ const parametres = (requete: object) =>
 const lireListe = (requete: RequeteListe): Promise<ListeAppareils> => client.lire<ListeAppareils>(`/admin/api/devices?${parametres(requete)}`);
 const adresseAction = (id: string) => `/admin/api/actions/${encodeURIComponent(id)}`;
 const adresseSysteme = (id: string) => `/admin/api/systems/${encodeURIComponent(id)}`;
+const adresseModele = (id: string) => `/admin/api/presets/${encodeURIComponent(id)}`;
 const lireBibliotheque = () => client.lire<Systemes>("/admin/api/systems");
 
 export const source: Source = {
@@ -87,8 +90,46 @@ export const source: Source = {
   importerMedia: (media) => client.ecrire<void>("POST", "/admin/api/media", media),
   envoyerMedia: (fichier, champs, progression, signal) => envoyerFichier(new XMLHttpRequest(), fichier, champs, progression, signal),
   modeles: () => client.lire<Modeles>("/admin/api/presets"),
-  dupliquerModele: (id, name) => client.ecrire<void>("POST", `/admin/api/presets/${encodeURIComponent(id)}/duplicate`, { name }),
-  supprimerModele: (id) => client.ecrire<void>("DELETE", `/admin/api/presets/${encodeURIComponent(id)}`),
+  choixModeles: () => client.lire<ChoixModeles>("/admin/api/presets/options"),
+  ficheModele: (id) => client.lire<FicheModele>(adresseModele(id)),
+  creerModele: (saisie) => client.ecrire<{ id: string }>("POST", "/admin/api/presets", saisie),
+  modifierModele: (id, saisie) => client.ecrire<void>("PUT", adresseModele(id), saisie),
+  dupliquerModele: (id, name) => client.ecrire<void>("POST", `${adresseModele(id)}/duplicate`, { name }),
+  supprimerModele: (id) => client.ecrire<void>("DELETE", adresseModele(id)),
+  reglagesModele: (id) => client.lire<ReglagesDebian>(`${adresseModele(id)}/deployment`),
+  reglerModele: (id, fields) => client.ecrire<void>("PUT", `${adresseModele(id)}/deployment`, { fields }),
+  exporterModele: (id) => client.lire<Record<string, unknown>>(`${adresseModele(id)}/export`),
+  importerModele: (preset, password) =>
+    client.ecrire<{ id: string; replaced: boolean }>("POST", "/admin/api/presets/import", password ? { preset, password } : { preset }),
+  synchroniserModeles: () => client.ecrire<{ job_id: string }>("POST", "/admin/api/presets/git/pull"),
+  publierModele: (id) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/publish`),
+  resoudreModele: (id, choice, conflict) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/resolve`, { choice, conflict }),
+  reglages: () => client.lire<ReglagesGeneraux>("/admin/api/settings"),
+  services: () => client.lire<ServicesServeur>("/admin/api/settings/services"),
+  reglerDecouverte: (reglage) => client.ecrire<void>("PATCH", "/admin/api/settings/discovery", reglage),
+  reglerDns: (addresses) => client.ecrire<void>("PUT", "/admin/api/settings/dns", { addresses }),
+  reglerIpxe: (enabled) => client.ecrire<TachesLancees>("PUT", "/admin/api/settings/ipxe", { enabled }),
+  reglerSession: (idle_minutes) => client.ecrire<void>("PUT", "/admin/api/settings/session", { idle_minutes }),
+  reseau: () => client.lire<ReseauPxe>("/admin/api/settings/network"),
+  reglerReseau: (saisie) => client.ecrire<TachesLancees>("PUT", "/admin/api/settings/network", saisie),
+  appliquerReseau: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/pxe/apply"),
+  reconstruireChargeur: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/pxe/rebuild-grub"),
+  renouvelerCle: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/secure-boot/renew", { confirm: true }),
+  certificat: () => client.lire<CertificatConsole>("/admin/api/settings/certificate"),
+  importerCertificat: (certificate, private_key) => client.ecrire<void>("PUT", "/admin/api/settings/certificate", { certificate, private_key }),
+  retirerCertificat: () => client.ecrire<void>("DELETE", "/admin/api/settings/certificate"),
+  reglerAcme: (saisie) => client.ecrire<void>("PUT", "/admin/api/settings/certificate/acme", saisie),
+  portConsole: () => client.lire<PortConsole>("/admin/api/settings/console-port"),
+  essayerPort: (port) => client.ecrire<PortConsole>("POST", "/admin/api/settings/console-port", { port }),
+  annulerEssai: () => client.ecrire<PortConsole>("DELETE", "/admin/api/settings/console-port"),
+  misesAJour: () => client.lire<EtatMisesAJour>("/settings/updates/status"),
+  rechercherMisesAJour: () => client.formulaire<void>("/settings/updates", { action: "check" }),
+  installerMisesAJour: (plan) => client.formulaire<void>("/settings/updates", { action: "install", plan }),
+  redemarrerServeur: () => client.formulaire<void>("/settings/updates", { action: "reboot" }),
+  choisirCanal: (channel) => client.formulaire<void>("/settings/updates", { action: "set-channel", channel }),
+  rechercheAutomatique: (active) => client.formulaire<void>("/settings/updates", { action: active ? "auto-enable" : "auto-disable" }),
+  effacerInventaire: (confirm) => client.ecrire<TachesLancees>("POST", "/admin/api/settings/reset-inventory", { confirm }),
+  reinitialiser: (confirm) => client.formulaire<void>("/settings/factory-reset", { confirm }),
   deconnecter() {
     // Un envoi de formulaire, comme l’ancienne console : le serveur efface le cookie et ouvre la connexion.
     const formulaire = document.createElement("form");

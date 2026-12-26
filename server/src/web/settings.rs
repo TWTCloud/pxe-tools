@@ -6,7 +6,7 @@ use super::{
     devices::{Draft, Refusal},
     onboarding, plain, sessions,
     setup::redirect,
-    ui::{page, ConsoleSection},
+    ui::{copy_word, page, ConsoleSection},
     updates, ErrorBox, Reply,
 };
 use crate::{connect, setting, worker::{bootstrap, factory_reset as reset_job}};
@@ -21,9 +21,15 @@ pub(super) const NETWORK: &str = "/settings/network";
 pub(super) const IPXE: &str = "/settings/ipxe";
 const CONFIGURATION_TASKS: &str = "/settings/configuration/tasks";
 const IPXE_TASKS: &str = "/settings/ipxe/tasks";
-const CONFIGURATION_JOB_IDS: &str = "appliance_last_job_ids";
-const IPXE_JOB_IDS: &str = "ipxe_job_ids";
-const APPLY_NETWORK: &[(&str, &str)] = &[
+pub(super) const CONFIGURATION_JOB_IDS: &str = "appliance_last_job_ids";
+pub(super) const IPXE_JOB_IDS: &str = "ipxe_job_ids";
+pub(super) const REBUILD_GRUB: &[(&str, &str)] = &[("bootstrap:rebuild_grub", "Reconstruction du chargeur UEFI")];
+pub(super) const RENEW_KEY: &[(&str, &str)] = &[
+    ("bootstrap:regen_mok", "Régénération de la clé Secure Boot"),
+    ("bootstrap:rebuild_grub", "Reconstruction du chargeur UEFI avec la nouvelle clé"),
+];
+pub(super) const RENDER_MENUS: &[(&str, &str)] = &[("bootstrap:render_templates", "Préparation des menus iPXE")];
+pub(super) const APPLY_NETWORK: &[(&str, &str)] = &[
     ("bootstrap:build_grub", "Préparation du chargeur UEFI"),
     (
         "bootstrap:render_templates",
@@ -149,7 +155,8 @@ impl Route {
                 return Ok(invalid());
             }
             return match reset(db_path, factory, wants_json)? {
-                Ok(reply) => Ok(reply),
+                Ok(Reset::Inventory(job)) => Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}"))),
+                Ok(Reset::Factory(reply)) => Ok(reply),
                 // The reset dialog shows this text in place.
                 Err(reason) if wants_json => Ok(plain(StatusCode::CONFLICT, reason)),
                 Err(reason) => Self::General.general(
@@ -244,47 +251,28 @@ impl Route {
                         Some((&fields, field)),
                     ),
                 };
-                if !plan.reservations_fit(&tx)? {
-                    return rejected("La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres.");
+                if let Err((status, message)) = apply_network(&tx, &plan)? {
+                    return self.network(&tx, Some((status, message)));
                 }
-                if tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
-                    [bootstrap::APPLY_NETWORK], |row| row.get::<_, bool>(0),
-                )? {
-                    return self.network(&tx, Some((StatusCode::CONFLICT, "Une application du réseau est déjà en cours. Réessayez quand elle est terminée.")));
-                }
-                plan.save(&tx)?;
-                enqueue(
-                    &tx,
-                    &[(bootstrap::APPLY_NETWORK, "Application des réglages réseau enregistrés")],
-                    CONFIGURATION_JOB_IDS,
-                )?;
                 NETWORK
             }
             Self::Dns => {
-                let mut addresses = Vec::new();
                 if input.iter().any(|(name, _)| !matches!(name.as_ref(), "default_dns" | "default_dns[]")) {
                     return Ok(invalid());
                 }
-                for (index, (_, value)) in input.iter().enumerate() {
-                    let value = value.trim();
-                    if value.is_empty() {
-                        continue;
-                    }
-                    let Ok(address) = value.parse::<Ipv4Addr>() else {
+                let addresses = match dns_addresses(input.iter().map(|(_, value)| value.as_ref())) {
+                    Ok(addresses) => addresses,
+                    Err(refused) => {
                         let entries = DnsEntries {
                             values: input.iter().map(|(_, value)| value.to_string()).collect(),
-                            refused: index,
+                            refused,
                         };
-                        let refusal = Refusal::invalid(DNS_FIELD, "Indiquez une adresse IPv4, par exemple 192.0.2.53, ou laissez le champ vide.");
+                        let refusal = Refusal::invalid(DNS_FIELD, DNS_PROBLEM);
                         return Self::General.general(
                             &tx, can_logs, account, None, &Draft::new(b"", refusal), Some(&entries),
                         );
-                    };
-                    if !addresses.contains(&address) {
-                        addresses.push(address);
                     }
-                }
+                };
                 super::onboarding::store(&tx, "default_dns", &serde_json::to_string(&addresses)?)?;
                 "/settings"
             }
@@ -299,27 +287,13 @@ impl Route {
                     _ => return Ok(invalid()),
                 };
                 super::onboarding::store(&tx, "ipxe_enabled", value)?;
-                enqueue(
-                    &tx,
-                    &[("bootstrap:render_templates", "Préparation des menus iPXE")],
-                    IPXE_JOB_IDS,
-                )?;
+                enqueue(&tx, RENDER_MENUS, IPXE_JOB_IDS)?;
                 "/settings/ipxe"
             }
             Self::RebuildGrub | Self::RegenerateMok | Self::Apply => {
                 let jobs: &[(&str, &str)] = match self {
-                    Self::RebuildGrub if input.is_empty() => {
-                        &[("bootstrap:rebuild_grub", "Reconstruction du chargeur UEFI")]
-                    }
-                    Self::RegenerateMok if matches!(input.as_slice(),[(field,value)] if field == "confirm" && value == "yes") => {
-                        &[
-                            ("bootstrap:regen_mok", "Régénération de la clé Secure Boot"),
-                            (
-                                "bootstrap:rebuild_grub",
-                                "Reconstruction du chargeur UEFI avec la nouvelle clé",
-                            ),
-                        ]
-                    }
+                    Self::RebuildGrub if input.is_empty() => REBUILD_GRUB,
+                    Self::RegenerateMok if matches!(input.as_slice(),[(field,value)] if field == "confirm" && value == "yes") => RENEW_KEY,
                     Self::Apply if input.is_empty() => APPLY_NETWORK,
                     _ => return Ok(invalid()),
                 };
@@ -477,7 +451,7 @@ impl Route {
 <div class="form-actions"><button>Enregistrer le délai</button></div></form></section>"#));
         }
         if account.admin {
-            html.push_str(RESET_CONTROLS);
+            html.push_str(&RESET_CONTROLS.replace("{mot}", &copy_word("REINITIALISER")));
         }
         let mut reply = page(ConsoleSection::Settings, "Paramètres PXE", &html);
         *reply.status_mut() = session_feedback.map_or(draft.status(), |(status, _)| status);
@@ -524,7 +498,7 @@ const RESET_CONTROLS: &str = r##"
 <header class="account-dialog-header"><h2 id="reset-inventory-title" tabindex="-1" autofocus>Effacer l’inventaire</h2></header>
 <div class="account-dialog-body form-stack">
 <p>Les fiches et l’historique des découvertes, des installations et des opérations seront supprimés. PXE Tools demandera ensuite le nettoyage des menus propres à chaque appareil.</p>
-<div class="field"><label for="reset-devices">Saisissez <code>REINITIALISER</code> pour confirmer</label>
+<div class="field"><label for="reset-devices">Saisissez {mot} pour confirmer</label>
 <input id="reset-devices" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div></div>
 <footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
 <button class="button--danger" type="submit">Effacer définitivement</button></footer></form></dialog>
@@ -536,7 +510,7 @@ const RESET_CONTROLS: &str = r##"
 <div class="form-stack" data-reset-confirmation>
 <p>Cette opération supprime l’inventaire, les comptes et leurs jetons, les paramètres, les modèles, le catalogue local et les fichiers de démarrage. Les clés d’enrôlement Secure Boot (MOK) gérées par cette instance seront aussi supprimées.</p>
 <p>Le démarrage PXE sera désactivé. Munissez-vous du code de configuration pour recréer un compte dans l’assistant.</p>
-<div class="field"><label for="factory-reset">Saisissez <code>REINITIALISER</code> pour confirmer</label>
+<div class="field"><label for="factory-reset">Saisissez {mot} pour confirmer</label>
 <input id="factory-reset" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div>
 <p class="account-dialog-error" role="alert" tabindex="-1" hidden></p></div>
 <div class="reset-progress" data-reset-progress hidden>
@@ -547,8 +521,41 @@ const RESET_CONTROLS: &str = r##"
 <button class="button--danger" type="submit">Confirmer la réinitialisation</button></footer></form></dialog>
 "##;
 
+/// Enregistre le réseau demandé et lance son application, sauf si une autre est en cours.
+pub(super) fn apply_network(
+    db: &Connection,
+    plan: &onboarding::Network,
+) -> Result<Result<Vec<i64>, (StatusCode, &'static str)>, ErrorBox> {
+    if !plan.reservations_fit(db)? {
+        return Ok(Err((StatusCode::UNPROCESSABLE_ENTITY, "La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres.")));
+    }
+    if network_pending(db)? {
+        return Ok(Err((StatusCode::CONFLICT, "Une application du réseau est déjà en cours. Réessayez quand elle est terminée.")));
+    }
+    plan.save(db)?;
+    Ok(Ok(enqueue(
+        db,
+        &[(bootstrap::APPLY_NETWORK, "Application des réglages réseau enregistrés")],
+        CONFIGURATION_JOB_IDS,
+    )?))
+}
+
+pub(super) fn network_pending(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running'))",
+        [bootstrap::APPLY_NETWORK],
+        |row| row.get(0),
+    )
+}
+
+pub(super) enum Reset {
+    /// La tâche qui retire les menus propres à chaque appareil.
+    Inventory(i64),
+    Factory(Reply),
+}
+
 // A refused reset says why, so that it can be shown in the console or in the dialog.
-fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reply, &'static str>, ErrorBox> {
+pub(super) fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reset, &'static str>, ErrorBox> {
     let _menus = match crate::menu_store::Menus::lock_configured() {
         Ok(menus) => menus,
         Err(error) => {
@@ -562,7 +569,7 @@ fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reply, &
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if factory {
-        return factory_reset(tx, wants_json);
+        return Ok(factory_reset(tx, wants_json)?.map(Reset::Factory));
     }
     tx.execute("DELETE FROM machines", [])?;
     tx.execute(
@@ -572,7 +579,7 @@ fn reset(path: &Path, factory: bool, wants_json: bool) -> Result<Result<Reply, &
     )?;
     let job = tx.last_insert_rowid();
     tx.commit()?;
-    Ok(Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{job}"))))
+    Ok(Ok(Reset::Inventory(job)))
 }
 
 fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Result<Reply, &'static str>, ErrorBox> {
@@ -621,6 +628,23 @@ fn factory_reset(tx: rusqlite::Transaction<'_>, wants_json: bool) -> Result<Resu
 }
 
 const DNS_FIELD: &str = "default_dns[]";
+pub(super) const DNS_PROBLEM: &str = "Indiquez une adresse IPv4, par exemple 192.0.2.53, ou laissez le champ vide.";
+
+/// Les DNS saisis, sans doublon ; les cases vides sont ignorées. L’erreur donne la position refusée.
+pub(super) fn dns_addresses<'a>(values: impl Iterator<Item = &'a str>) -> Result<Vec<Ipv4Addr>, usize> {
+    let mut addresses = Vec::new();
+    for (index, value) in values.enumerate() {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let address = value.parse::<Ipv4Addr>().map_err(|_| index)?;
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    Ok(addresses)
+}
 
 // The DNS servers of a refused form, in the order they were entered.
 struct DnsEntries {
@@ -638,7 +662,7 @@ fn invalid() -> Reply {
     reply
 }
 
-fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<(), ErrorBox> {
+pub(super) fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<Vec<i64>, ErrorBox> {
     let mut ids = Vec::new();
     super::onboarding::store(db, "appliance_request_revision", &crate::random_token()?)?;
     for (kind, label) in jobs {
@@ -649,7 +673,7 @@ fn enqueue(db: &Connection, jobs: &[(&str, &str)], tracking: &str) -> Result<(),
         ids.push(db.last_insert_rowid());
     }
     super::onboarding::store(db, tracking, &serde_json::to_string(&ids)?)?;
-    Ok(())
+    Ok(ids)
 }
 
 fn add_jobs(

@@ -78,9 +78,10 @@ export function creerClient(dependances: Dependances) {
       headers: {
         Accept: "application/json",
         "X-PXE-Console-Request": "1",
-        ...(corps === undefined ? {} : { "Content-Type": "application/json" }),
+        // Pour un formulaire des pages, `fetch` écrit lui-même le type.
+        ...(corps === undefined || corps instanceof URLSearchParams ? {} : { "Content-Type": "application/json" }),
       },
-      ...(corps === undefined ? {} : { body: JSON.stringify(corps) }),
+      ...(corps === undefined ? {} : { body: corps instanceof URLSearchParams ? corps : JSON.stringify(corps) }),
       ...(signal ? { signal } : {}),
     });
 
@@ -158,6 +159,8 @@ export function creerClient(dependances: Dependances) {
     ecrire: <T>(methode: "POST" | "PUT" | "PATCH" | "DELETE", chemin: string, corps?: unknown) =>
       // L’API n’accepte une écriture qu’en JSON, même sans donnée ; les anciennes routes n’attendent alors aucun corps.
       requete<T>(methode, chemin, corps === undefined && chemin.startsWith("/admin/api/") ? {} : corps),
+    /** Pour les routes qui n’existent que pour les formulaires des pages (mises à jour, réinitialisation). */
+    formulaire: <T>(chemin: string, champs: Record<string, string>) => requete<T>("POST", chemin, new URLSearchParams(champs)),
     connexion: () => connexion,
     abonner(prevenir: () => void) {
       abonnes.add(prevenir);

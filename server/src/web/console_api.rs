@@ -8,6 +8,7 @@ pub(super) mod home;
 pub(super) mod install;
 pub(super) mod server_jobs;
 pub(super) mod presets;
+pub(super) mod settings;
 pub(super) mod systems;
 
 use super::{
@@ -29,14 +30,14 @@ use hyper::{
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{net::IpAddr, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 pub(super) const PREFIX: &str = "/admin/api/";
-const MAX_BODY: usize = 64 * 1024;
+pub(super) const MAX_BODY: usize = 64 * 1024;
 
 pub(super) async fn serve(
-    site: &Site,
+    site: &Arc<Site>,
     route: &str,
     parts: &Parts,
     peer: IpAddr,
@@ -52,26 +53,15 @@ pub(super) async fn serve(
 }
 
 async fn answer(
-    site: &Site,
+    site: &Arc<Site>,
     route: &str,
     parts: &Parts,
     peer: IpAddr,
     body: Incoming,
 ) -> Result<Reply, Reply> {
-    let readable = matches!(parts.method, Method::GET | Method::HEAD);
-    let data = if readable {
-        None
-    } else {
-        if !admin_origin(&parts.headers, peer, site) {
-            return Err(error(
-                StatusCode::FORBIDDEN,
-                "invalid_origin",
-                "Cette demande ne vient pas de la console.",
-                None,
-            ));
-        }
-        Some(read_json(parts, body).await?)
-    };
+    let limit = presets::body_limit(route).unwrap_or(MAX_BODY);
+    let data = received(site, parts, peer, body, limit).await?;
+    let readable = data.is_none();
     let action = match route {
         "me" if readable => Action::Me,
         "me" => return Err(method_not_allowed()),
@@ -81,17 +71,44 @@ async fn answer(
             site.assets.http_root().to_owned(),
         ),
         "home" => return Err(method_not_allowed()),
-        _ => find(site, route, &parts.method, data).await?,
+        _ => {
+            let direct = !(site.admin.trusted_proxy(peer)
+                && parts.headers.contains_key("x-forwarded-host"));
+            find(site, route, &parts.method, data, direct).await?
+        }
     };
     Ok(authorized(site, parts, peer, action).await)
 }
 
+/// What a write sends, once its origin is known to be the console; nothing for a read.
+pub(super) async fn received(
+    site: &Site,
+    parts: &Parts,
+    peer: IpAddr,
+    body: Incoming,
+    limit: usize,
+) -> Result<Option<Value>, Reply> {
+    if matches!(parts.method, Method::GET | Method::HEAD) {
+        return Ok(None);
+    }
+    if !admin_origin(&parts.headers, peer, site) {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "invalid_origin",
+            "Cette demande ne vient pas de la console.",
+            None,
+        ));
+    }
+    read_json(parts, body, limit).await.map(Some)
+}
+
 /// Le domaine qui reconnaît l’adresse ; les appareils répondent aux adresses inconnues.
 async fn find(
-    site: &Site,
+    site: &Arc<Site>,
     route: &str,
     method: &Method,
     data: Option<Value>,
+    direct: bool,
 ) -> Result<Action, Reply> {
     if let Some(action) = device_actions::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiDeviceActions(action));
@@ -120,8 +137,12 @@ async fn find(
         });
         return Ok(Action::ApiSystems(action, profile));
     }
+    if let Some(action) = settings::Route::find(route, method, data.as_ref())? {
+        let context = settings::Context { site: site.clone(), direct };
+        return Ok(Action::ApiSettings(action, context));
+    }
     if let Some(action) = presets::Route::find(route, method, data.as_ref())? {
-        return Ok(Action::ApiPresets(action));
+        return Ok(Action::ApiPresets(action, site.assets.http_root().to_owned()));
     }
     Ok(Action::ApiDevices(devices::Route::find(route, method, data)?))
 }
@@ -136,7 +157,7 @@ async fn library(site: &Site) -> Library {
     }
 }
 
-async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
+async fn read_json(parts: &Parts, body: Incoming, limit: usize) -> Result<Value, Reply> {
     if !has_media_type(&parts.headers, "application/json") {
         return Err(error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -146,7 +167,7 @@ async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
         ));
     }
     let (status, code, message) =
-        match timeout(Duration::from_secs(5), Limited::new(body, MAX_BODY).collect()).await {
+        match timeout(Duration::from_secs(5), Limited::new(body, limit).collect()).await {
             Ok(Ok(data)) => match serde_json::from_slice(&data.to_bytes()) {
                 Ok(value) => return Ok(value),
                 Err(_) => (
@@ -199,7 +220,7 @@ async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) ->
     refusal
 }
 
-fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> Reply {
+pub(super) fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> Reply {
     let mut body = json!({ "error": code, "message": message });
     if let Some(field) = field {
         body["field"] = field.into();
@@ -207,7 +228,7 @@ fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> 
     json_reply(status, body).expect("valid API error")
 }
 
-fn not_found() -> Reply {
+pub(super) fn not_found() -> Reply {
     error(
         StatusCode::NOT_FOUND,
         "not_found",
@@ -216,7 +237,7 @@ fn not_found() -> Reply {
     )
 }
 
-fn method_not_allowed() -> Reply {
+pub(super) fn method_not_allowed() -> Reply {
     error(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",
