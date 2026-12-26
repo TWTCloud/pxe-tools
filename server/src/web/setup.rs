@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod api;
+
+pub(super) use api::{serve as serve_api, PREFIX as API};
+
 use super::{
-    bytes, credential_directory, plain, sessions,
+    bytes, console, credential_directory, plain, sessions,
     ui::{self, SetupCodeHelp, WizardStep},
     ErrorBox, Reply,
 };
@@ -73,6 +77,13 @@ impl CodeAttempts {
     }
 }
 
+/// Why a code was not even compared.
+enum Refusal {
+    /// Seconds before the next attempt.
+    Wait(u64),
+    Unavailable,
+}
+
 impl Wizard {
     pub(super) fn new() -> Self {
         let code = credential_directory()
@@ -127,6 +138,7 @@ impl Wizard {
         config: &Path,
         headers: &HeaderMap,
         pxe_active: bool,
+        app: Option<&console::App>,
     ) -> Reply {
         match (read_stage(config).await, path) {
             (Some(Stage::Resetting), _) => ui::wizard_reset_waiting(),
@@ -134,17 +146,20 @@ impl Wizard {
             (Some(Stage::Admin), "/init") if pxe_active => ui::wizard_reset_waiting(),
             _ if pxe_active => not_found(),
             (Some(Stage::Database | Stage::Admin), "/init/welcome") | (Some(Stage::Database), "/init") => {
+                if let Some(app) = app {
+                    return app.entrance();
+                }
                 ui::wizard_welcome(&super::startup_updates::welcome_notice(config).await)
             }
             (Some(Stage::Admin), "/init") => redirect(StatusCode::FOUND, "/init/welcome"),
-            (Some(Stage::ResetFailed), "/init/welcome") => self.code_page(StatusCode::OK),
-            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
-                self.code_page(StatusCode::OK)
+            (Some(Stage::ResetFailed), "/init/welcome")
+            | (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
+                app.map_or_else(|| self.code_page(StatusCode::OK), console::App::entrance)
             }
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin")
                 if self.authorized(headers) =>
             {
-                account_page("", [None; 3])
+                app.map_or_else(|| account_page("", [None; 3]), console::App::entrance)
             }
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin") => {
                 redirect(StatusCode::FOUND, "/init/code")
@@ -199,19 +214,27 @@ impl Wizard {
     }
 
     fn check_code(&self, supplied: &str) -> Result<bool, Reply> {
+        self.attempt(supplied).map_err(|refusal| {
+            let Refusal::Wait(seconds) = refusal else {
+                return unavailable();
+            };
+            let mut reply = self.code_page(StatusCode::TOO_MANY_REQUESTS);
+            reply.headers_mut().insert(RETRY_AFTER, seconds.into());
+            reply
+        })
+    }
+
+    fn attempt(&self, supplied: &str) -> Result<bool, Refusal> {
         let matches_code = normalize_setup_code(supplied)
             .zip(self.code.as_ref())
             .is_some_and(|(supplied, expected)| {
                 bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
             });
         let Ok(mut attempts) = self.code_attempts.lock() else {
-            return Err(unavailable());
+            return Err(Refusal::Unavailable);
         };
         attempts.check(Instant::now(), matches_code).map_err(|delay| {
-            let mut reply = self.code_page(StatusCode::TOO_MANY_REQUESTS);
-            let seconds = delay.as_secs() + u64::from(delay.subsec_nanos() != 0);
-            reply.headers_mut().insert(RETRY_AFTER, seconds.into());
-            reply
+            Refusal::Wait(delay.as_secs() + u64::from(delay.subsec_nanos() != 0))
         })
     }
 
@@ -260,31 +283,39 @@ impl Wizard {
     }
 
     async fn validate_code(&self, config: &Path) -> Reply {
+        match self.grant(config).await {
+            Ok(token) => setup_cookie(&token, "/init/admin"),
+            Err(refusal) => refusal,
+        }
+    }
+
+    /// Opens the next steps to the browser that gave the code.
+    async fn grant(&self, config: &Path) -> Result<String, Reply> {
         let Ok(_permit) = self.write.try_acquire() else {
-            return plain(StatusCode::CONFLICT, "Configuration en cours\n");
+            return Err(plain(StatusCode::CONFLICT, "Configuration en cours\n"));
         };
         match read_stage(config).await {
             Some(Stage::Database | Stage::Admin | Stage::ResetFailed) => {}
-            Some(Stage::Closed) => return closed(),
-            Some(Stage::Resetting) => return resetting(),
-            None => return unavailable(),
+            Some(Stage::Closed) => return Err(closed()),
+            Some(Stage::Resetting) => return Err(resetting()),
+            None => return Err(unavailable()),
         }
         let Ok(token) = crate::random_token() else {
-            return unavailable();
+            return Err(unavailable());
         };
         let Ok(mut grants) = self.grants.lock() else {
-            return unavailable();
+            return Err(unavailable());
         };
         let now = Instant::now();
         grants.retain(|_, deadline| *deadline > now);
         if grants.len() == MAX_GRANTS {
-            return plain(
+            return Err(plain(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Trop de validations de code en cours\n",
-            );
+            ));
         }
         grants.insert(token.clone(), now + Duration::from_secs(GRANT_AGE));
-        setup_cookie(&token, "/init/admin")
+        Ok(token)
     }
 
     pub(super) async fn submit(
@@ -345,11 +376,8 @@ impl Wizard {
             let username = username.trim().to_owned();
             let password = fields.remove("password").unwrap_or_default();
             let confirm = fields.remove("password_confirm").unwrap_or_default();
-            let invalid_user = username.is_empty()
-                || username.len() > 256
-                || username.contains(':')
-                || username.chars().any(char::is_control);
-            let invalid_password = !(8..=72).contains(&password.len()) || password.contains('\0');
+            let invalid_user = !valid_username(&username);
+            let invalid_password = !valid_password(&password);
             let mismatch = password != confirm;
             if invalid_user || invalid_password || mismatch {
                 return account_page(
@@ -358,43 +386,71 @@ impl Wizard {
                         invalid_user.then_some(
                             "Choisissez un identifiant sans deux-points ni caractère de contrôle.",
                         ),
-                        invalid_password.then_some("Choisissez un mot de passe d’au moins 8 caractères et raccourcissez-le si nécessaire."),
+                        invalid_password.then_some("Choisissez un mot de passe d’au moins 12 caractères et de 72 octets maximum."),
                         mismatch.then_some("Les deux mots de passe doivent correspondre."),
                     ],
                 );
             }
             Some((username, password))
         };
+        if let Some((username, password)) = credentials {
+            let browser = granted.then(|| (sessions.clone(), sessions::token(headers)));
+            return self
+                .open_account(config, username, password, browser, "/init/network")
+                .await;
+        }
+        self.write_setup(config, |config| match stage(config)? {
+            Stage::Database => {
+                initialize_database(config, None)?;
+                Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
+            }
+            Stage::Admin | Stage::ResetFailed => {
+                Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
+            }
+            Stage::Resetting => Ok(resetting()),
+            Stage::Closed => Ok(closed()),
+        })
+        .await
+    }
+
+    /// Creates the first account. `browser` receives its session, when the code came from there,
+    /// and goes on to `next`.
+    async fn open_account(
+        &self,
+        config: &Path,
+        username: String,
+        password: String,
+        browser: Option<(sessions::Sessions, Option<String>)>,
+        next: &'static str,
+    ) -> Reply {
+        let grants = self.grants.clone();
+        self.write_setup(config, move |config| {
+            let mut reply = create_admin(config, &username, &password, browser.as_ref(), next)?;
+            if reply.status() == StatusCode::SEE_OTHER {
+                if let Ok(mut grants) = grants.lock() {
+                    grants.clear();
+                }
+                set_setup_cookie(&mut reply, "");
+            }
+            Ok(reply)
+        })
+        .await
+    }
+
+    /// One change at a time.
+    async fn write_setup(
+        &self,
+        config: &Path,
+        change: impl FnOnce(&Path) -> Result<Reply, ErrorBox> + Send + 'static,
+    ) -> Reply {
         let Ok(permit) = self.write.clone().try_acquire_owned() else {
             return plain(StatusCode::CONFLICT, "Configuration en cours\n");
         };
         let config = config.to_owned();
-        let grants = self.grants.clone();
-        let session = granted.then(|| (sessions.clone(), sessions::token(headers)));
-        let reply = task::spawn_blocking(move || -> Result<Reply, ErrorBox> {
+        let reply = task::spawn_blocking(move || {
             // Retain the permit even if the HTTP client disconnects.
             let _permit = permit;
-            if let Some((username, password)) = credentials {
-                let mut reply = create_admin(&config, &username, &password, session.as_ref())?;
-                if reply.status() == StatusCode::SEE_OTHER {
-                    if let Ok(mut grants) = grants.lock() {
-                        grants.clear();
-                    }
-                    set_setup_cookie(&mut reply, "");
-                }
-                return Ok(reply);
-            }
-            match stage(&config)? {
-                Stage::Database => {
-                    initialize_database(&config, None)?;
-                    Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
-                }
-                Stage::Admin | Stage::ResetFailed => {
-                    Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
-                }
-                Stage::Resetting => Ok(resetting()),
-                Stage::Closed => Ok(closed()),
-            }
+            change(&config)
         })
         .await;
         match reply {
@@ -406,6 +462,18 @@ impl Wizard {
             Err(_) => unavailable(),
         }
     }
+}
+
+fn valid_username(username: &str) -> bool {
+    !username.is_empty()
+        && username.len() <= 256
+        && !username.contains(':')
+        && !username.chars().any(char::is_control)
+}
+
+/// The rule of every other account (`profile.rs`, `access.rs`); bcrypt ignores what follows 72 bytes.
+fn valid_password(password: &str) -> bool {
+    password.chars().count() >= 12 && password.len() <= 72 && !password.contains('\0')
 }
 
 fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
@@ -426,14 +494,14 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
             "setup-password",
             "password",
             "Mot de passe",
-            r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+            r#"type="password" autocomplete="new-password" minlength="12" maxlength="72""#,
             Some("le mot de passe"),
         ),
         (
             "setup-confirm",
             "password_confirm",
             "Confirmer le mot de passe",
-            r#"type="password" autocomplete="new-password" minlength="8" maxlength="72""#,
+            r#"type="password" autocomplete="new-password" minlength="12" maxlength="72""#,
             Some("la confirmation du mot de passe"),
         ),
     ]
@@ -467,7 +535,7 @@ fn account_page(username: &str, errors: [Option<&str>; 3]) -> Reply {
         super::admin::escape(
             &mut html,
             errors[index].unwrap_or(if index == 1 {
-                "Au moins 8 caractères."
+                "Au moins 12 caractères."
             } else {
                 ""
             }),
@@ -547,6 +615,16 @@ mod tests {
         );
         assert_eq!(attempts.check(now + CODE_RETRY_DELAY, true), Ok(true));
         assert_eq!(attempts.check(now + CODE_RETRY_DELAY, false), Ok(false));
+    }
+
+    #[test]
+    fn the_first_account_needs_twelve_characters_like_the_others() {
+        assert!(!valid_password("onze-lettre"));
+        assert!(valid_password("douze-lettre"));
+        assert!(!valid_password("éééééé"), "twelve bytes are not twelve characters");
+        assert!(valid_password(&"a".repeat(72)));
+        assert!(!valid_password(&"a".repeat(73)));
+        assert!(!valid_password("douze\0lettres"));
     }
 
     #[test]
@@ -749,6 +827,7 @@ fn create_admin(
     username: &str,
     password: &str,
     browser: Option<&(sessions::Sessions, Option<String>)>,
+    next: &str,
 ) -> Result<Reply, ErrorBox> {
     match stage(config)? {
         Stage::Database => initialize_database(config, None)?,
@@ -791,7 +870,7 @@ fn create_admin(
         "" | "local"
     ) {
         match first_session(&db, username, &hash, sessions, obsolete.as_deref()) {
-            Ok(token) => return Ok(sessions::cookie(&token, "/init/network")),
+            Ok(token) => return Ok(sessions::cookie(&token, next)),
             Err(error) => eprintln!("Initial browser session: {error}"),
         }
     }
