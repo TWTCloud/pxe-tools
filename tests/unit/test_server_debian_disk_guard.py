@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PARTMAN = "partman-auto/disk"
 GRUB = "grub-installer/bootdev"
 INVALID = "/dev/pxe-disque-introuvable"
+STEPS = ("01early_command", "10umount_target", "30parted")
 NAA = "naa.60022480000000000000000000000001"
 
 
@@ -77,6 +78,12 @@ printf '%s\n' "$*" >> "$FIXTURE/report"
 printf 'exit 0\n'
 exit 18
 """)
+        steps = self.root / "init.d"
+        steps.mkdir(exist_ok=True)
+        for name in STEPS:
+            (steps / name).write_text("#!/bin/sh\nexit 0\n")
+            (steps / name).chmod(0o700)
+        command = command.replace("/usr/lib/partman/init.d", shlex.quote(str(steps)))
         env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "PXE_GUARD_SYSFS": str(self.block),
@@ -93,6 +100,9 @@ exit 18
         )
         return result
 
+    def step_statuses(self):
+        return [subprocess.run([self.root / "init.d" / name]).returncode for name in STEPS]
+
     def read(self, name):
         path = self.root / name
         return path.read_text().splitlines() if path.exists() else []
@@ -100,6 +110,7 @@ exit 18
     def assert_rejected(self, result, failed_key):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "continued").exists())
+        self.assertEqual(self.step_statuses(), [0, 1, 1])
         self.assertTrue(any("status=failed" in report for report in self.read("report")))
         self.assertFalse(any("status=success" in report for report in self.read("report")))
         self.assertFalse(any("identite confirmee" in item for item in self.read("log")))
@@ -108,6 +119,7 @@ exit 18
     def assert_accepted(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / "continued").exists())
+        self.assertEqual(self.step_statuses(), [0, 0, 0])
         self.assertTrue(any("status=success" in report for report in self.read("report")))
         self.assertFalse(any("status=failed" in report for report in self.read("report")))
 
@@ -159,6 +171,7 @@ exit 18
         result = self.invoke(decode_error=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "continued").exists())
+        self.assertEqual(self.step_statuses(), [0, 1, 1])
         self.assertEqual(self.read("calls"), [])
 
 

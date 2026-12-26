@@ -462,7 +462,9 @@ impl Profile {
             early.push('\n');
         }
         let guard = STANDARD.encode(DISK_GUARD.replace("__BOOTMODE__", self.partitions.firmware));
-        early.push_str(&format!("d-i partman/early_command string \\\n    echo {guard} | base64 -d > /tmp/pxe-disk-guard.sh && /bin/sh /tmp/pxe-disk-guard.sh {} '{phase_url}' '{}' '{base_url}/static-bin/smartctl' {}",
+        // d-i resumes Partman once its error dialog is acknowledged, and Partman has already
+        // listed its init.d steps by then: a failed guard makes the remaining ones fail.
+        early.push_str(&format!("d-i partman/early_command string \\\n    echo {guard} | base64 -d > /tmp/pxe-disk-guard.sh && /bin/sh /tmp/pxe-disk-guard.sh {} '{phase_url}' '{}' '{base_url}/static-bin/smartctl' {} || {{ for s in /usr/lib/partman/init.d/*; do case $s in *early_command) ;; *) [ ! -f \"$s\" ] || {{ echo '#!/bin/sh'; echo 'exit 1'; }} >\"$s\" ;; esac; done; false; }}",
             self.partitions.guard_mode(), self.bootdev, self.partitions.guard_specs()));
         let blocks = [
             ("EARLY_COMMAND_BLOCK", early),

@@ -15,6 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = Path(__file__).with_name("fixtures") / "server-partman-debconf"
+PARTMAN_LOCK = ("|| { for s in /usr/lib/partman/init.d/*; do case $s in *early_command) ;; "
+                "*) [ ! -f \"$s\" ] || { echo '#!/bin/sh'; echo 'exit 1'; } >\"$s\" ;; esac; done; false; }")
 CASES = ("positive", "partman-auto/disk", "grub-installer/bootdev")
 WWID = re.compile(r"NAA\.[A-F0-9]{32}")
 ARTIFACTS = {
@@ -40,9 +42,9 @@ def validate_hook(rendered, wwid, server, client_mac, guard):
     match = re.fullmatch(
         r"echo ([A-Za-z0-9+/=]+) \| base64 -d > /tmp/pxe-disk-guard.sh && (.+)", hooks[0]
     )
-    if not match or base64.b64decode(match[1], validate=True) != guard.replace(b"__BOOTMODE__", b""):
+    if not match or not match[2].endswith(" " + PARTMAN_LOCK) or base64.b64decode(match[1], validate=True) != guard.replace(b"__BOOTMODE__", b""):
         raise ValueError("the embedded guided disk guard differs from the application candidate")
-    args = shlex.split(match[2])
+    args = shlex.split(match[2].removesuffix(PARTMAN_LOCK))
     identity = base64.b64encode(wwid.encode()).decode()
     phase = f"http://{server}/api/task-phase?task=install&mac={client_mac}"
     if (len(args) != 7 or args[:3] != ["/bin/sh", "/tmp/pxe-disk-guard.sh", "remap"]
@@ -52,7 +54,7 @@ def validate_hook(rendered, wwid, server, client_mac, guard):
         raise ValueError("the rendered hook is not the expected single-disk Hyper-V plan")
     expected = (f"echo {match[1]} | base64 -d > /tmp/pxe-disk-guard.sh && "
                 f"/bin/sh /tmp/pxe-disk-guard.sh remap '{phase}' 'default' "
-                f"'{args[5]}' '{args[6]}'")
+                f"'{args[5]}' '{args[6]}' {PARTMAN_LOCK}")
     if hooks[0] != expected:
         raise ValueError("the candidate used unexpected shell quoting")
     return expected
