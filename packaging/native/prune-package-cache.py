@@ -18,7 +18,7 @@ MODULES = {
                            'uninstall-apt', 'upgrade-lifecycle'},
     'app/__pycache__': {'worker', 'ansible_vault', 'database_selection',
                          'repository_scope', 'crypto', 'ansible_runtime',
-                         'image_delete', 'pxe_menu_lock'},
+                         'image_delete', 'pxe_menu_lock', 'remote_hosts'},
     'app/backup/__pycache__': {'__init__', 'recovery', 'assets', 'openpgp'},
     'app/cli/__pycache__': {'recovery-backup'},
 }
