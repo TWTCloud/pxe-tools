@@ -410,8 +410,8 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
             </>
           )}
           {debian && !enTest && (
-            <Button variant="ghost" className="mt-3 -ml-3" onClick={() => { partitionner(partirDe(undefined, appareil)); changer({ modeleId: "", autreImage: false }); }}>
-              Partitionner à la main, avec ou sans modèle<CaretRightIcon size={14} />
+            <Button variant="ghost" className="mt-3 -ml-3 h-auto min-h-9 max-w-full py-1.5 text-left" onClick={() => { partitionner(partirDe(undefined, appareil)); changer({ modeleId: "", autreImage: false }); }}>
+              Partitionner à la main, avec ou sans modèle<CaretRightIcon size={14} className="shrink-0" />
             </Button>
           )}
           <Retour vers={() => setEtape("systeme")} />
@@ -466,7 +466,7 @@ function LigneDisque({ propose: { disque: d, refus }, choisi, dernier, surClic }
 function Repli({ ouvert, ouvrir, titre, children }: { ouvert: boolean; ouvrir: (o: boolean) => void; titre: string; children: ReactNode }) {
   return (
     <Collapsible.Root open={ouvert} onOpenChange={ouvrir}>
-      <Collapsible.Trigger render={<Button type="button" variant="ghost" size="sm" className="-ml-2.5 self-start"><CaretRightIcon size={12} className={cn("transition-transform duration-200", ouvert && "rotate-90")} />{titre}</Button>} />
+      <Collapsible.Trigger render={<Button type="button" variant="ghost" size="sm" className="-ml-2.5 h-auto min-h-6.5 max-w-full self-start py-1 text-left"><CaretRightIcon size={12} className={cn("shrink-0 transition-transform duration-200", ouvert && "rotate-90")} />{titre}</Button>} />
       <Collapsible.Panel>
         <div className="flex flex-col gap-4 pt-3 pb-1">{children}</div>
       </Collapsible.Panel>
