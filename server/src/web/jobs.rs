@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::{fmt::Write, path::Path};
 
-const PAGE_SIZE: u32 = 50;
+pub(super) const PAGE_SIZE: u32 = 50;
 const FILTERS: &[(&str, &str)] = &[
     ("", "Toutes"),
     ("running", "En cours"),
@@ -26,6 +26,11 @@ const FILTERS: &[(&str, &str)] = &[
 ];
 const STATUS: &str =
     "SELECT id,job_type,status,progress_percent,message,started_at,ended_at,updated_at FROM init_jobs";
+/// Les tâches d’un état, ou toutes : celles qui attendent ou tournent d’abord.
+pub(super) const LIST: &str =
+    "SELECT id,job_type,status,message,COALESCE(updated_at,ended_at,created_at),progress_percent
+     FROM init_jobs WHERE (?1='' OR status=?1)
+     ORDER BY status IN ('pending','running') DESC,id DESC LIMIT ?2 OFFSET ?3";
 
 pub(super) enum View {
     List,
@@ -196,7 +201,14 @@ fn retry(db_path: &Path, id: i64) -> Result<Reply, ErrorBox> {
         db_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    db.execute(
+    requeue(&db, id)?;
+    Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
+}
+
+/// Remet en attente une tâche en échec. Une préparation de RHEL redemande son jeton, et une tâche
+/// réseau passe par les réglages.
+pub(super) fn requeue(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(db.execute(
         "UPDATE init_jobs SET status='pending', created_at=CURRENT_TIMESTAMP, started_at=NULL, ended_at=NULL,
            updated_at=NULL, progress_percent=0, message=NULL,
            log=CASE WHEN job_type LIKE 'image:delete:%' THEN log ELSE '' END
@@ -211,8 +223,47 @@ fn retry(db_path: &Path, id: i64) -> Result<Reply, ErrorBox> {
             APPLY_NETWORK,
             crate::iso_storage::CREATE_JOB
         ],
-    )?;
-    Ok(redirect(StatusCode::SEE_OTHER, format!("/jobs/{id}")))
+    )? != 0)
+}
+
+/// Le nom d’une tâche dans une liste. Un média Windows porte le sien.
+pub(super) fn name(db: &Connection, id: i64, kind: &str) -> rusqlite::Result<String> {
+    let windows = if kind == media::JOB {
+        media::WindowsJob::load(db, id)?
+    } else {
+        None
+    };
+    Ok(match &windows {
+        Some(windows) => windows.title().to_string(),
+        None => title(kind).to_string(),
+    })
+}
+
+/// La relance proposée : une préparation de média se reprend depuis son écran.
+pub(super) fn retryable(db: &Connection, id: i64, kind: &str, status: &str) -> rusqlite::Result<bool> {
+    let windows = kind == media::JOB && media::WindowsJob::load(db, id)?.is_some();
+    Ok(status == "failed"
+        && !windows
+        && ![media::REDHAT_JOB, APPLY_NETWORK, crate::iso_storage::CREATE_JOB].contains(&kind))
+}
+
+/// Ce que dit l’application du réseau PXE dans cet état, avec l’échec relevé dans son journal.
+pub(super) fn network_phase<'a>(
+    status: &str,
+    log: &'a str,
+) -> (&'static str, &'static str, Option<&'a str>) {
+    let (_, title, detail) = NETWORK_PHASES
+        .iter()
+        .find(|(state, _, _)| *state == status)
+        .unwrap_or(&NETWORK_PHASES[3]);
+    let failure = (status == "failed")
+        .then(|| {
+            log.lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("Échec de l’application du réseau PXE · "))
+        })
+        .flatten();
+    (title, detail, failure)
 }
 
 pub(super) fn json_reply(code: StatusCode, value: impl Serialize) -> Result<Reply, ErrorBox> {
@@ -369,11 +420,7 @@ fn list(
     account: &Account,
     content: ListContent,
 ) -> Result<Reply, ErrorBox> {
-    let mut statement = db.prepare(
-        "SELECT id,job_type,status,message,COALESCE(updated_at,ended_at,created_at)
-         FROM init_jobs WHERE (?1='' OR status=?1)
-         ORDER BY status IN ('pending','running') DESC,id DESC LIMIT ?2 OFFSET ?3",
-    )?;
+    let mut statement = db.prepare(LIST)?;
     let mut rows = statement.query(rusqlite::params![
         filter,
         u64::from(PAGE_SIZE) + 1,
@@ -581,20 +628,13 @@ fn task_detail(html: &mut String, job: &Job, log: &str, account: &Account) -> st
         write!(html, r#"<p class="record-meta">{}</p>"#, windows.source.label())?;
     }
     if network {
-        let (_, title, detail) = NETWORK_PHASES
-            .iter()
-            .find(|(state, _, _)| *state == job.status)
-            .unwrap_or(&NETWORK_PHASES[3]);
+        let (title, detail, failure) = network_phase(&job.status, log);
         write!(
             html,
             r#"<div class="job-network-result"><p><strong>{title}</strong></p><p>{detail}</p>"#
         )?;
         if job.status == "failed" {
-            if let Some(failure) = log
-                .lines()
-                .rev()
-                .find_map(|line| line.strip_prefix("Échec de l’application du réseau PXE · "))
-            {
+            if let Some(failure) = failure {
                 html.push_str(r#"<p class="job-diagnostic">"#);
                 escape(html, failure);
                 html.push_str("</p>");

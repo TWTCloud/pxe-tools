@@ -5,7 +5,9 @@
 import type { ComponentType } from "react";
 import type {
   AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi,
-  NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques,
+  NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
+  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
+  ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -31,6 +33,24 @@ export interface Source {
   testerDisques(id: string, test: TestDisques): Promise<OperationCreee>;
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
+  /** Les images, modèles et disques proposés à cet appareil. */
+  optionsInstallation(id: string): Promise<OptionsInstallation>;
+  /** Programme seulement : rien ne redémarre sans `start_now`. */
+  installer(id: string, demande: DemandeInstallation): Promise<void>;
+  modelesGroupes(): Promise<ModelesGroupes>;
+  verifierGroupee(selection: SelectionGroupee): Promise<VerificationGroupee>;
+  installerGroupee(selection: SelectionGroupee): Promise<ResultatGroupe>;
+  accueil(): Promise<Accueil>;
+  activite(requete: RequeteActivite): Promise<ListeActivite>;
+  /** Une opération sur un appareil : ses étapes, ses disques, ce qui reste permis. */
+  suivi(action: string): Promise<SuiviAction>;
+  annulerSuivi(action: string): Promise<AnnulationSuivi>;
+  /** N’arrête rien sur l’appareil : le serveur cesse seulement d’attendre. */
+  cloturerSuivi(action: string): Promise<ClotureSuivi>;
+  telechargerJournal(action: string, journal: "install" | "ansible"): void;
+  taches(requete: RequeteTaches): Promise<ListeTaches>;
+  tache(id: string): Promise<DetailTache>;
+  relancerTache(id: string): Promise<void>;
   /** Le relevé complet, en fichier ; réservé aux administrateurs. */
   telechargerReleve(id: string): void;
   /** `null` : le moteur ne sert pas encore cette lecture (A5). */

@@ -9,6 +9,10 @@ import { annoncer } from "../messages.ts";
 import { aller, analyser } from "../route.ts";
 import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
+import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
+import {
+  accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
+} from "./suivi.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -90,6 +94,12 @@ function connu(id: string) {
   return appareil;
 }
 
+/** La vérification et l’envoi groupés doivent désigner les mêmes appareils par les mêmes nombres. */
+const verifierDemo = (ids: string[]) => verificationDemo(ids.map((id) => ({ id, fiche: connu(id) })));
+
+const programmerDemo = (id: string) =>
+  modifierDemo(id, () => ({ display_state: "programmee", last_operation: { id: `op-install-${id}`, kind: "install", outcome: "pending", at: new Date().toISOString() } }));
+
 export const source: Source = {
   moi: async () => MOI,
   notifications: async () => (etat.parc === "vide" ? [] : notifications()),
@@ -130,6 +140,32 @@ export const source: Source = {
   testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
   annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
   effacerDisques: async (id) => ({ action_id: operationDemo(id, "wipe") }),
+  optionsInstallation: async (id) => optionsDemo(connu(id)),
+  installer: async (id) => programmerDemo(id),
+  modelesGroupes: async () => ({ models: MODELES.map(({ id, name, series, version }) => ({ id, name, series, version })) }),
+  verifierGroupee: async ({ machine_ids }) => verifierDemo(machine_ids),
+  installerGroupee: async ({ machine_ids }) => {
+    const { targets } = verifierDemo(machine_ids);
+    const results = targets.map((t) => {
+      const appareil = machine_ids[t.id]!;
+      if (t.state !== "ready") return { id: t.id, ok: false, reason: t.reasons.join(" ") };
+      programmerDemo(appareil);
+      return { id: t.id, ok: true };
+    });
+    return { results, started_count: 0 };
+  },
+  accueil: async () => accueilDemo(etat.parc === "vide", etat.traitementArrete),
+  activite: async (requete) => activiteDemo(tous(), requete),
+  suivi: async (action) => suiviDemo(tous(), action),
+  annulerSuivi: async (action) => annulerSuiviDemo(tous(), action),
+  cloturerSuivi: async (action) => cloturerSuiviDemo(tous(), action),
+  telechargerJournal: () => annoncer("Maquette", "Le journal serait téléchargé.", "info"),
+  taches: async (requete) => tachesDemo(requete, etat.traitementArrete),
+  tache: async (id) => detailTacheDemo(id),
+  relancerTache: async (id) => {
+    relancerDemo(id);
+    invalider();
+  },
   telechargerReleve: () => annoncer("Maquette", "Le relevé complet serait téléchargé (JSON).", "info"),
   systemes: async () => (etat.parc === "vide" ? SYSTEMES.slice(0, 1) : SYSTEMES),
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
