@@ -159,7 +159,7 @@ impl Wizard {
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin")
                 if self.authorized(headers) =>
             {
-                account_page("", [None; 3])
+                app.map_or_else(|| account_page("", [None; 3]), console::App::entrance)
             }
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin") => {
                 redirect(StatusCode::FOUND, "/init/code")
@@ -376,10 +376,7 @@ impl Wizard {
             let username = username.trim().to_owned();
             let password = fields.remove("password").unwrap_or_default();
             let confirm = fields.remove("password_confirm").unwrap_or_default();
-            let invalid_user = username.is_empty()
-                || username.len() > 256
-                || username.contains(':')
-                || username.chars().any(char::is_control);
+            let invalid_user = !valid_username(&username);
             let invalid_password = !valid_password(&password);
             let mismatch = password != confirm;
             if invalid_user || invalid_password || mismatch {
@@ -396,36 +393,60 @@ impl Wizard {
             }
             Some((username, password))
         };
+        if let Some((username, password)) = credentials {
+            let browser = granted.then(|| (sessions.clone(), sessions::token(headers)));
+            return self.open_account(config, username, password, browser).await;
+        }
+        self.write_setup(config, |config| match stage(config)? {
+            Stage::Database => {
+                initialize_database(config, None)?;
+                Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
+            }
+            Stage::Admin | Stage::ResetFailed => {
+                Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
+            }
+            Stage::Resetting => Ok(resetting()),
+            Stage::Closed => Ok(closed()),
+        })
+        .await
+    }
+
+    /// Creates the first account. `browser` receives its session, when the code came from there.
+    async fn open_account(
+        &self,
+        config: &Path,
+        username: String,
+        password: String,
+        browser: Option<(sessions::Sessions, Option<String>)>,
+    ) -> Reply {
+        let grants = self.grants.clone();
+        self.write_setup(config, move |config| {
+            let mut reply = create_admin(config, &username, &password, browser.as_ref())?;
+            if reply.status() == StatusCode::SEE_OTHER {
+                if let Ok(mut grants) = grants.lock() {
+                    grants.clear();
+                }
+                set_setup_cookie(&mut reply, "");
+            }
+            Ok(reply)
+        })
+        .await
+    }
+
+    /// One change at a time.
+    async fn write_setup(
+        &self,
+        config: &Path,
+        change: impl FnOnce(&Path) -> Result<Reply, ErrorBox> + Send + 'static,
+    ) -> Reply {
         let Ok(permit) = self.write.clone().try_acquire_owned() else {
             return plain(StatusCode::CONFLICT, "Configuration en cours\n");
         };
         let config = config.to_owned();
-        let grants = self.grants.clone();
-        let session = granted.then(|| (sessions.clone(), sessions::token(headers)));
-        let reply = task::spawn_blocking(move || -> Result<Reply, ErrorBox> {
+        let reply = task::spawn_blocking(move || {
             // Retain the permit even if the HTTP client disconnects.
             let _permit = permit;
-            if let Some((username, password)) = credentials {
-                let mut reply = create_admin(&config, &username, &password, session.as_ref())?;
-                if reply.status() == StatusCode::SEE_OTHER {
-                    if let Ok(mut grants) = grants.lock() {
-                        grants.clear();
-                    }
-                    set_setup_cookie(&mut reply, "");
-                }
-                return Ok(reply);
-            }
-            match stage(&config)? {
-                Stage::Database => {
-                    initialize_database(&config, None)?;
-                    Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
-                }
-                Stage::Admin | Stage::ResetFailed => {
-                    Ok(redirect(StatusCode::SEE_OTHER, "/init/admin"))
-                }
-                Stage::Resetting => Ok(resetting()),
-                Stage::Closed => Ok(closed()),
-            }
+            change(&config)
         })
         .await;
         match reply {
@@ -437,6 +458,13 @@ impl Wizard {
             Err(_) => unavailable(),
         }
     }
+}
+
+fn valid_username(username: &str) -> bool {
+    !username.is_empty()
+        && username.len() <= 256
+        && !username.contains(':')
+        && !username.chars().any(char::is_control)
 }
 
 /// The rule of every other account (`profile.rs`, `access.rs`); bcrypt ignores what follows 72 bytes.

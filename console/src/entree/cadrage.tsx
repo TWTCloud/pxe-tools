@@ -1,5 +1,5 @@
 /** Le plein écran des parcours d’entrée, avant toute session : le sujet, l’étape du moment, l’avancement. */
-import { cn } from "@cloudflare/kumo";
+import { Button, cn } from "@cloudflare/kumo";
 import { CheckCircleIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, type ReactNode } from "react";
 import marque from "../assets/marque.svg";
@@ -61,6 +61,12 @@ export function Carte({ titre, texte, children }: { titre: string; texte?: React
 /** Les actions d’une carte : la principale à droite, sur toute la largeur d’un téléphone. */
 export const Actions = ({ children }: { children: ReactNode }) => (
   <div className="mt-7 flex items-center justify-end gap-3 max-sm:flex-col-reverse max-sm:items-stretch max-sm:[&>*]:w-full max-sm:[&>*]:justify-center">{children}</div>
+);
+
+export const Occupe = ({ reessayer }: { reessayer: () => void }) => (
+  <Carte titre="Le serveur est occupé" texte="Une configuration ou une mise à jour est déjà en cours, peut-être dans un autre onglet. Attendez qu’elle se termine.">
+    <Actions><Button variant="primary" onClick={reessayer}>Réessayer</Button></Actions>
+  </Carte>
 );
 
 /** L’avancement : la liste des étapes à droite, une barre sur téléphone. */
