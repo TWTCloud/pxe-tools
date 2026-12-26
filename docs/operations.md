@@ -32,10 +32,16 @@ importer ou émettre un certificat qui le couvre depuis **Certificats TLS**.
 
 ### Canaux APT et promotion
 
-Stable est le canal par défaut. Sur une instance de validation qui dispose du
-réglage, sélectionnez **Test** dans **Paramètres → Mises à jour → Canal de mise à
-jour**, puis enregistrez le canal. La console vérifie les offres dans la suite
-sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
+Stable est le canal par défaut. L’installateur en une ligne accepte `--test`
+pour installer depuis Test, sur un serveur de test seulement :
+
+```sh
+curl -fsSL https://www.pxetools.com/install.sh | bash -s -- --test
+```
+
+Sur une instance de validation installée depuis Stable, sélectionnez **Test**
+dans **Paramètres → Mises à jour → Canal de mise à jour**, puis enregistrez le
+canal. La console vérifie les offres dans la suite sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
 publication d’une version Stable plus récente.
 
 Pour utiliser APT directement, modifiez la source PXE Tools existante sur le
@@ -57,6 +63,12 @@ Ansible, ajoutez `"pxe-tools-ansible=VERSION"` à la même commande. Si vous
 utilisez le terminal pour revenir à Stable, rétablissez la suite `stable` dans
 la source et actualisez les index. Une installation d’une version inférieure
 demande une décision explicite et une commande distincte.
+
+La console lit la suite de la source à chaque vérification et avant chaque
+installation. La dernière décision s’applique : une suite modifiée dans la source
+devient le canal de la console, et un canal enregistré ensuite dans la console
+reste en vigueur même si la source indique l’autre suite. La console ne réécrit
+jamais la source ; `apt upgrade` dans un terminal suit toujours celle-ci.
 
 L’équipe prépare et fusionne une PR de version. Le numéro exact paraît d’abord
 dans Test. Après l’avoir validé, William lance **Promote APT version** sur
