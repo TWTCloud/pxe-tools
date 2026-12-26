@@ -103,7 +103,7 @@ Vérifier l'identité du serveur :
 Dans tous les cas, l'empreinte retenue ne change plus : un changement bloque les playbooks jusqu'à une
 nouvelle validation par un administrateur.
 
-## Piste : PXE Tools comme source unique des images pour un hyperviseur (non décidée)
+## PXE Tools comme source unique des images pour un hyperviseur (décidé le 26 décembre 2026)
 
 Idée du 26 décembre 2026 : ne stocker chaque ISO qu'une fois. PXE Tools les télécharge et les vérifie déjà ;
 il les exposerait en lecture seule (NFS) pour qu'un hyperviseur Proxmox VE s'en serve comme stockage d'ISO.
@@ -121,3 +121,22 @@ Deux voies pour une machine virtuelle, complémentaires :
 À vérifier par un essai réel avant de décider : Proxmox VE accepte-t-il un stockage NFS en lecture seule dont
 l'arborescence `template/iso/` existe déjà ; quels systèmes gardent une ISO complète utilisable telle quelle ;
 qui a le droit de monter le partage (restriction par adresse, jamais ouvert à tout le réseau).
+
+Ce qui est décidé :
+
+- PXE Tools expose ses ISO conservées par un partage NFS en lecture seule. L'hyperviseur n'a jamais de droit
+  d'écriture : c'est PXE Tools qui ajoute les images.
+- On peut ajouter une ISO quelconque depuis la console, comme dans Proxmox VE : une adresse de téléchargement
+  et son empreinte, vérifiée avant que l'image soit publiée sur le partage. Une image dont l'empreinte ne
+  correspond pas n'est jamais visible.
+- L'accès au partage se règle dans la console par adresses ou par sous-réseau (par exemple le réseau réservé
+  aux hyperviseurs), jamais ouvert par défaut.
+
+Lots, après les lots 1 à 7 :
+
+| Lot | Contenu | Dépend de |
+|---|---|---|
+| 8. Essai préalable | Proxmox VE monté sur un partage NFS en lecture seule déjà rempli : lecture, création d'une machine virtuelle, comportement quand le partage est absent. | rien |
+| 9. Partage | Service NFS optionnel, désactivé par défaut, arborescence attendue par Proxmox VE, liste d'adresses et de sous-réseaux autorisés, pare-feu. | 8 |
+| 10. ISO libre | Ajout par adresse et empreinte, progression, retrait (lot 5), place disponible vérifiée avant le téléchargement. | 9 |
+| 11. Écrans et API | Réglages du partage, liste des images partagées, mêmes actions par l'API. | 10 et pile de la console |
