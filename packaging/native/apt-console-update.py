@@ -51,7 +51,7 @@ def trusted_file(path):
     return stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
 
 
-def official_architectures():
+def official_source():
     try:
         if not (trusted_file(SOURCE) and trusted_file(KEYRING)):
             return None
@@ -74,11 +74,11 @@ def official_architectures():
             and suite in CHANNELS and fields == {
                 'types': 'deb', 'components': 'main', 'signed-by': str(KEYRING),
             }):
-        return tuple(sorted(arches))
+        return suite, tuple(sorted(arches))
     return None
 
 
-def one_line_architectures():
+def one_line_source():
     try:
         if not (trusted_file(LIST_SOURCE) and trusted_file(KEYRING)):
             return None
@@ -86,34 +86,47 @@ def one_line_architectures():
     except FileNotFoundError:
         return None
     line = (rf'deb \[arch=amd64 signed-by={re.escape(str(KEYRING))}\] '
-            rf'{re.escape(REPOSITORY)}/? (?:{"|".join(CHANNELS)}) main\n')
-    return ('amd64',) if re.fullmatch(line, text) else None
+            rf'{re.escape(REPOSITORY)}/? ({"|".join(CHANNELS)}) main\n')
+    match = re.fullmatch(line, text)
+    return (match[1], ('amd64',)) if match else None
 
 
 def legacy_source():
     try:
         if not (trusted_file(LIST_SOURCE) and trusted_file(LEGACY_KEYRING)):
-            return False
+            return None
         lines = [line.strip() for line in LIST_SOURCE.read_text().splitlines()]
     except FileNotFoundError:
-        return False
+        return None
     entries = [line for line in lines if line and not line.startswith('#')]
     prefix = f'deb [signed-by={LEGACY_KEYRING}] {REPOSITORY}'
-    return any(entries in ([f'{prefix} {suite} main'], [f'{prefix}/ {suite} main']) for suite in CHANNELS)
+    for suite in CHANNELS:
+        if entries in ([f'{prefix} {suite} main'], [f'{prefix}/ {suite} main']):
+            return suite, ()
+    return None
+
+
+def recognized_source():
+    """Return the suite, architectures and keyring of the server's own PXE Tools source."""
+    if source := official_source() or one_line_source():
+        return *source, KEYRING
+    if source := legacy_source():
+        return *source, LEGACY_KEYRING
+    return None
+
+
+def source_channel():
+    source = recognized_source()
+    return source[0] if source else None
 
 
 def configured_apt(channel, work, *, standalone=False):
     if channel not in CHANNELS:
         raise ValueError('Unknown PXE Tools APT channel')
-    architectures = official_architectures()
-    if architectures is None:
-        architectures = one_line_architectures()
-    if architectures is not None:
-        keyring = KEYRING
-    elif legacy_source():
-        keyring = LEGACY_KEYRING
-    else:
+    recognized = recognized_source()
+    if recognized is None:
         return None
+    _, architectures, keyring = recognized
     # Keep the system file (including any installer ownership proof) intact.
     # The per-operation lists directory cannot contain entries from another suite.
     source = work / 'pxe-tools.sources'
@@ -352,6 +365,19 @@ def set_state(db, state, **values):
     db.commit()
 
 
+def follow_source(db, state):
+    """Return the channel to use: the latest decision, in the source or in the console.
+
+    The console never rewrites the source, so a suite that differs from the last
+    one seen was written by the installer or by hand after the saved choice. A
+    server never checked before counts as last seen on Stable, the default.
+    """
+    suite = source_channel()
+    if suite is not None and suite != state.get('source_channel', 'stable'):
+        set_state(db, state, channel=suite, source_channel=suite)
+    return state.get('channel', 'stable')
+
+
 def installation_complete(db, state, installed, **values):
     if state.get('install_module') is True and state.get('activate_module') is True and MODULE in installed:
         db.execute(
@@ -410,17 +436,18 @@ def process(db, select_apt, blockers, *, recover=False):
     initial_setup = state.get('initial_setup') is True
     install_module = installing and state.get('install_module') is True
     approved = state.get('candidates', {})
-    channel = state.get('channel', 'stable')
     set_state(db, state, phase='installing' if installing else 'checking',
               step='verify', progress=None, blockers=[])
     try:
+        channel = follow_source(db, state)
         if channel not in CHANNELS:
             raise ValueError('Unknown PXE Tools APT channel')
         if initial_setup:
             flags = dict(db.execute(
                 "SELECT key,value FROM settings WHERE key IN "
                 "('rust_setup_pending','admin_created','wizard_completed','pxe_enabled')"))
-            if (not installing or install_module or channel != 'stable' or set(approved) != {CORE}
+            if (not installing or install_module or set(approved) != {CORE}
+                    or channel != state.get('source_channel', 'stable')
                     or flags != {'rust_setup_pending': '1', 'admin_created': '0',
                                  'wizard_completed': '0', 'pxe_enabled': 'off'}
                     or db.execute('SELECT EXISTS(SELECT 1 FROM users)').fetchone()[0]):
@@ -497,11 +524,12 @@ def probe_available():
     if installed is None:
         raise ValueError('Source APT officielle indisponible')
     with tempfile.TemporaryDirectory(prefix='pxe-apt-startup-') as work:
-        apt = configured_apt('stable', Path(work), standalone=True)
+        channel = source_channel()
+        apt = configured_apt(channel, Path(work), standalone=True) if channel else None
         if apt is None:
             raise ValueError('Source APT officielle indisponible')
         candidate = apt.candidates({CORE: installed}, timeout=18).get(CORE)
-    print(json.dumps({'installed': installed, 'candidate': candidate}))
+    print(json.dumps({'installed': installed, 'candidate': candidate, 'channel': channel}))
 
 
 def main():
