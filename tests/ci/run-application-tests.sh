@@ -93,6 +93,7 @@ python3 tests/unit/test_pxe_menu_rows.py
 python3 tests/unit/test_native_pxe_http_bind.py
 python3 tests/unit/test_network_activation.py
 python3 tests/unit/test_alpine_required.py
+python3 tests/unit/test_iso_share.py
 python3 tests/unit/test_native_upgrade_lifecycle.py
 python3 tests/unit/test_native_nginx_ownership.py
 python3 tests/unit/test_native_ownership_provenance.py
