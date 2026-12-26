@@ -14,7 +14,7 @@ pub(super) mod systems;
 use super::{
     access::Account,
     admin::Action,
-    admin_origin,
+    admin_origin, admin_origin_on,
     devices::systems::Library,
     has_media_type,
     jobs::json_reply,
@@ -24,7 +24,7 @@ use super::{
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::{
     body::Incoming,
-    header::{HeaderValue, X_CONTENT_TYPE_OPTIONS},
+    header::{HeaderValue, HOST, X_CONTENT_TYPE_OPTIONS},
     http::request::Parts,
     Method, StatusCode,
 };
@@ -88,10 +88,26 @@ pub(super) async fn received(
     body: Incoming,
     limit: usize,
 ) -> Result<Option<Value>, Reply> {
+    received_on(site, parts, peer, None, body, limit).await
+}
+
+/// `trial`: the port being tried, whose pages have their own origin.
+pub(super) async fn received_on(
+    site: &Site,
+    parts: &Parts,
+    peer: IpAddr,
+    trial: Option<u16>,
+    body: Incoming,
+    limit: usize,
+) -> Result<Option<Value>, Reply> {
     if matches!(parts.method, Method::GET | Method::HEAD) {
         return Ok(None);
     }
-    if !admin_origin(&parts.headers, peer, site) {
+    let same_origin = match trial {
+        None => admin_origin(&parts.headers, peer, site),
+        Some(port) => admin_origin_on(&parts.headers, HOST.as_str(), site, Some(port)),
+    };
+    if !same_origin {
         return Err(error(
             StatusCode::FORBIDDEN,
             "invalid_origin",

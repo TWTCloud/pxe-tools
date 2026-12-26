@@ -6,7 +6,7 @@
 use super::{
     admin::{outside_local_mode, SignInRefusal},
     console,
-    console_api::{error, method_not_allowed, not_found, received, MAX_BODY},
+    console_api::{error, method_not_allowed, not_found, received_on, MAX_BODY},
     jobs::json_reply,
     oidc::{Outcome, LOGIN_PREFIX},
     sessions,
@@ -31,8 +31,9 @@ pub(super) async fn serve(
     peer: IpAddr,
     body: Incoming,
     setup_reachable: bool,
+    trial: Option<u16>,
 ) -> Reply {
-    let mut reply = answer(site, route, parts, peer, body, setup_reachable)
+    let mut reply = answer(site, route, parts, peer, body, setup_reachable, trial)
         .await
         .unwrap_or_else(|refusal| refusal);
     reply
@@ -48,8 +49,9 @@ async fn answer(
     peer: IpAddr,
     body: Incoming,
     setup_reachable: bool,
+    trial: Option<u16>,
 ) -> Result<Reply, Reply> {
-    let data = received(site, parts, peer, body, MAX_BODY).await?;
+    let data = received_on(site, parts, peer, trial, body, MAX_BODY).await?;
     match (route, data) {
         ("options", None) => Ok(success(options(site))),
         ("session", Some(data)) => {
