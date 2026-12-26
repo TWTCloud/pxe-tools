@@ -23,7 +23,7 @@ ASSISTANT_HASH = {
 }
 
 
-def prepare(request, root, download, fingerprint, directory, error, progress, iso_storage=None):
+def prepare(request, root, download, fingerprint, directory, sign_kernel, error, progress, iso_storage=None):
     arch = request["source"]
     version = request.get("proxmox_version", LEGACY_VERSION)
     sha256 = request["sha256"]
@@ -54,6 +54,7 @@ def prepare(request, root, download, fingerprint, directory, error, progress, is
                 and on_selected_volume
                 and all(asset.is_file() and not asset.is_symlink() and asset.stat().st_size
                         for asset in (target / "linux", target / "initrd.gz", cached_iso))):
+            sign_kernel(target / "linux")
             return f"Proxmox VE {version} {arch} est déjà prêt."
         # Do not overwrite externally prepared media under the same version and architecture.
         if not marker.is_file() or marker.is_symlink():
@@ -108,6 +109,8 @@ def prepare(request, root, download, fingerprint, directory, error, progress, is
                 original.rename(publication / name)
             else:
                 shutil.copyfile(original, publication / name)
+            if name == "linux":
+                sign_kernel(publication / name)
             (publication / name).chmod(0o444)
         progress(95)
         (publication / ".managed-answer").write_text(metadata)

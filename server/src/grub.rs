@@ -314,7 +314,7 @@ pub fn serve(
         "wipe" => body.push_str(&render(WIPE, menu, machine.as_ref())),
         "local" => {
             let local = render(LOCAL, menu, machine.as_ref());
-            let loader = match (config["distro"].as_str().and_then(rpm_efi_folder), arch) {
+            let loader = match (config["distro"].as_str().and_then(efi_folder), arch) {
                 (Some(folder), "arm64") => format!("/EFI/{folder}/shimaa64.efi"),
                 (Some(folder), _) => format!("/EFI/{folder}/shimx64.efi"),
                 (None, "arm64") => "/EFI/debian/grubaa64.efi".into(),
@@ -332,13 +332,15 @@ pub fn serve(
     Ok(reply(200, body))
 }
 
-fn rpm_efi_folder(distro: &str) -> Option<&'static str> {
+fn efi_folder(distro: &str) -> Option<&'static str> {
     match distro {
         "almalinux" => Some("almalinux"),
         "centos" => Some("centos"),
         "fedora" => Some("fedora"),
+        "proxmox" => Some("proxmox"),
         "rhel" => Some("redhat"),
         "rocky" => Some("rocky"),
+        "ubuntu" => Some("ubuntu"),
         _ => None,
     }
 }
@@ -621,6 +623,11 @@ mod tests {
         for (distro, arch, loader) in [
             ("almalinux", "amd64", "/EFI/almalinux/shimx64.efi"),
             ("rocky", "arm64", "/EFI/rocky/shimaa64.efi"),
+            ("rhel", "amd64", "/EFI/redhat/shimx64.efi"),
+            ("ubuntu", "amd64", "/EFI/ubuntu/shimx64.efi"),
+            ("ubuntu", "arm64", "/EFI/ubuntu/shimaa64.efi"),
+            ("proxmox", "amd64", "/EFI/proxmox/shimx64.efi"),
+            ("proxmox", "arm64", "/EFI/proxmox/shimaa64.efi"),
             ("debian", "amd64", "/EFI/debian/shimx64.efi"),
             ("debian", "arm64", "/EFI/debian/grubaa64.efi"),
         ] {

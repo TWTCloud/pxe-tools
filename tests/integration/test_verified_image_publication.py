@@ -16,6 +16,8 @@ import threading
 import time
 import unittest
 
+from fixtures import secure_boot_tools
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / 'docker/worker/scripts'
@@ -87,6 +89,7 @@ for arg in "$@"; do
 done
 cp "$PXE_FAKE_KERNEL" "$dest/vmlinuz"
 cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
+cp "$PXE_FAKE_INITRD" "$dest/initrd"
 ''', encoding='ascii')
         (self.bin / '7z').chmod(0o755)
         self.keyring = self.root / 'fixture.gpg'
@@ -108,6 +111,7 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
                         HTTP_ROOT=str(self.http), IMAGE_ID='1',
                         DEBIAN_ARCHIVE_KEYRING=str(self.keyring),
                         DEBIAN_CD_KEYRING=str(self.keyring),
+                        UBUNTU_CD_KEYRING=str(self.keyring),
                         PXE_VERIFY_ENTERED=str(self.entered),
                         PXE_VERIFY_RELEASE=str(self.release),
                         PXE_FAKE_RELEASE=str(self.root / 'Release'),
@@ -209,25 +213,26 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
             if process.poll() is None:
                 process.kill(); process.wait()
 
-    def seed_iso(self):
+    def seed_iso(self, distro='debian', version='13.5.0', kernel=b'fixture-kernel'):
         iso_dir = self.mirror / 'iso'
         iso_dir.mkdir()
-        iso = iso_dir / 'debian-13.5.0-amd64-netinst.iso'
+        iso = iso_dir / f'{distro}-{version}-amd64.iso'
         iso.write_bytes(b'fixture-iso')
         (iso_dir / 'SHA256SUMS').write_text(hashlib.sha256(iso.read_bytes()).hexdigest()
                                                + '  ' + iso.name + '\n', encoding='ascii')
-        (iso_dir / 'SHA256SUMS.sign').write_bytes(b'fixture-signature')
+        for signature in ('SHA256SUMS.sign', 'SHA256SUMS.gpg'):
+            (iso_dir / signature).write_bytes(b'fixture-signature')
         (self.root / 'Release').write_text('unused', encoding='ascii')
-        fake_kernel = self.root / 'vmlinuz'; fake_kernel.write_bytes(b'fixture-kernel')
+        fake_kernel = self.root / 'vmlinuz'; fake_kernel.write_bytes(kernel)
         fake_initrd = self.root / 'initrd.gz'; fake_initrd.write_bytes(b'fixture-initrd')
         self.env['PXE_FAKE_KERNEL'] = str(fake_kernel)
         self.env['PXE_FAKE_INITRD'] = str(fake_initrd)
         with closing(sqlite3.connect(self.db_path)) as db:
             with db:
                 db.execute('INSERT INTO os_images (id,distro,version,version_full,arch,iso_url,status,extract_method) '
-                           'VALUES (1,?,?,?,?,?,?,?)', ('debian','trixie','13.5.0','amd64',
+                           'VALUES (1,?,?,?,?,?,?,?)', (distro, 'fixture', version, 'amd64',
                            self.base_url + '/iso/' + iso.name, 'pending', 'iso_extract'))
-        destination = self.http / 'netboot/debian/13.5.0/amd64'
+        destination = self.http / 'netboot' / distro / version / 'amd64'
         return destination, iso
 
     def test_iso_image_stays_private_until_verification(self):
@@ -255,6 +260,27 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
         self.run_download('bootstrap-download-image-iso.sh', destination, accepted=True)
         self.assertEqual((destination / 'source.iso').read_bytes(), iso.read_bytes())
 
+    def install_signing_tools(self):
+        mok = self.root / 'mok'
+        mok.mkdir()
+        self.env['MOK_DIR'] = str(mok)
+        secure_boot_tools.install(self.bin)
+
+    def test_ubuntu_kernel_is_unpacked_and_signed_after_verification(self):
+        self.install_signing_tools()
+        destination, _ = self.seed_iso('ubuntu', '24.04.5', gzip.compress(b'MZ fixture-kernel'))
+        self.run_download('bootstrap-download-image-iso.sh', destination, accepted=True)
+        self.assertEqual((destination / 'linux').read_bytes(), b'MZ fixture-kernel signed')
+
+    def test_ubuntu_kernel_that_cannot_be_signed_is_not_published(self):
+        self.install_signing_tools()
+        destination, _ = self.seed_iso('ubuntu', '24.04.5', b'not a PE image')
+        self.run_download('bootstrap-download-image-iso.sh', destination, accepted=False)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            status, error = db.execute('SELECT status, error_msg FROM os_images').fetchone()
+        self.assertEqual(status, 'failed')
+        self.assertIn('Secure Boot', error)
+
     def seed_rpm(self, kernel):
         repository = 'repo.almalinux.org/almalinux/8/BaseOS/aarch64/os'
         tree = self.mirror / repository
@@ -267,9 +293,7 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
         (tree / '.treeinfo').write_text('[checksums]\n' + ''.join(
             f'images/pxeboot/{name} = sha256:{digest}\n' for name, digest in self.digests.items()),
             encoding='ascii')
-        mok = self.root / 'mok'
-        mok.mkdir()
-        self.env['MOK_DIR'] = str(mok)
+        self.install_signing_tools()
         self.env['PXE_FAKE_MIRROR'] = str(self.mirror)
         # The size probes get no answer, as with a mirror that hides Content-Length.
         (self.bin / 'curl').write_text('''#!/usr/bin/env python3
@@ -279,21 +303,7 @@ output = args[args.index('-o') + 1] if '-o' in args else '/dev/null'
 if output != '/dev/null':
     shutil.copyfile(pathlib.Path(os.environ['PXE_FAKE_MIRROR'], args[-1].removeprefix('https://')), output)
 ''', encoding='ascii')
-        # Like the real tool, the stand-in only signs PE images.
-        (self.bin / 'sbsign').write_text('''#!/usr/bin/env python3
-import os, pathlib, sys
-args = sys.argv[1:]
-image = pathlib.Path(args[-1]).read_bytes()
-if not image.startswith(b'MZ') or args[args.index('--key') + 1] != os.environ['MOK_DIR'] + '/MOK.key':
-    sys.exit(1)
-pathlib.Path(args[args.index('--output') + 1]).write_bytes(image + b' signed')
-''', encoding='ascii')
-        (self.bin / 'sbverify').write_text('''#!/usr/bin/env python3
-import pathlib, sys
-sys.exit(not pathlib.Path(sys.argv[-1]).read_bytes().endswith(b' signed'))
-''', encoding='ascii')
-        for tool in ('curl', 'sbsign', 'sbverify'):
-            (self.bin / tool).chmod(0o755)
+        (self.bin / 'curl').chmod(0o755)
         self.repository = 'https://' + repository
         with closing(sqlite3.connect(self.db_path)) as db:
             with db:

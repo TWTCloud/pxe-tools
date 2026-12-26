@@ -39,8 +39,9 @@ la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au b
   AlmaLinux 8 et Rocky 8 arm64 publient un noyau gzip : il est décompressé avant.
 - Limite : régénérer la clé de l'instance ne signe pas à nouveau les images déjà
   préparées (vrai aussi pour Alpine). Il faut relancer leur téléchargement.
-- Une image préparée avant ce changement reste utilisable sans Secure Boot. Avec
-  Secure Boot actif, la programmation est refusée et demande un nouveau téléchargement.
+- Une image préparée avant ce changement, ou avant une régénération de la clé, reste
+  utilisable sans Secure Boot. Avec Secure Boot actif, la programmation lit la signature
+  du noyau, refuse l'image et demande un nouveau téléchargement.
 - Démarrage local : le chargeur est cherché dans le dossier EFI du système installé.
 
 ## Fichier de réponse
