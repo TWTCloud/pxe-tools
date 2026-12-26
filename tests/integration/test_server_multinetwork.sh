@@ -97,6 +97,17 @@ test "$("${auth[@]}" "${form[@]}" --data-urlencode "network_address_0=$a|203.0.1
 test "$("${auth[@]}" "${form[@]}" --data-urlencode "network_address_0=$a|203.0.113.2" \
     --data-urlencode "network_address_1=$b|198.19.77.2" "$origin/settings/network")" = 303
 
+# A small image with its recorded digests: the boot network refuses to start without one.
+publish_alpine() (
+    version=$(python3 -c 'import json; print(json.load(open("/opt/pxe-tools/scripts/alpine-release.json"))["version"])')
+    for arch in amd64 arm64; do
+        install -d -m 0755 "$1/netboot/alpine-service/$version/$arch"
+        cd "$1/netboot/alpine-service/$version/$arch"
+        for file in linux initrd.gz modloop service.apkovl.tar.gz; do printf 'fixture' >"$file"; done
+        { printf '%s\n' "$version"; sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready
+    done
+)
+publish_alpine "${HTTP_ROOT:-/srv/http}"
 bash /opt/pxe-tools/scripts/bootstrap-render-templates.sh
 bash /opt/pxe-tools/scripts/bootstrap-restart-dnsmasq.sh
 test "$(curl -fsS --retry 6 --retry-connrefused --max-time 4 http://127.0.0.1/healthz)" = ok

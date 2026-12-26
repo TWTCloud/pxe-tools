@@ -12,9 +12,10 @@ client_namespace=pxe-dhcp-client
 outside_namespace=pxe-dhcp-outside
 server_interface=pxe-dhcp0
 fixture=$(mktemp -d)
+http=$(. /var/lib/pxe-tools-native/runtime.env; printf '%s' "$HTTP_ROOT")
 trap 'ip netns delete "$outside_namespace" 2>/dev/null || true
       ip netns delete "$client_namespace" 2>/dev/null || true
-      rm -rf -- "$fixture"' EXIT
+      rm -rf -- "$fixture" "${http:?}/netboot/alpine-service"' EXIT
 trap 'printf "DHCP integration failed at line %s\n" "$LINENO" >&2
       journalctl -u pxe-tools-dnsmasq.service --no-pager -n 25 >&2
       tail -n 45 /var/lib/pxe-tools-native/log/dnsmasq.log >&2 || true' ERR
@@ -38,6 +39,18 @@ wait_network() {
     printf 'Network job %s still %s\n' "$job" "$state" >&2
     return 1
 }
+
+# A small image with its recorded digests: the boot network refuses to start without one.
+publish_alpine() (
+    version=$(python3 -c 'import json; print(json.load(open("/opt/pxe-tools/scripts/alpine-release.json"))["version"])')
+    for arch in amd64 arm64; do
+        install -d -m 0755 "$1/netboot/alpine-service/$version/$arch"
+        cd "$1/netboot/alpine-service/$version/$arch"
+        for file in linux initrd.gz modloop service.apkovl.tar.gz; do printf 'fixture' >"$file"; done
+        { printf '%s\n' "$version"; sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready
+    done
+)
+publish_alpine "$http"
 
 ip netns add "$client_namespace"
 ip link add "$server_interface" type veth peer name pxe-dhcp-peer

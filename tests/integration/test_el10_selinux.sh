@@ -65,6 +65,17 @@ apply_network() {
     echo "Application du réseau : $state" >&2
     return 1
 }
+# A small image with its recorded digests: the boot network refuses to start without one.
+publish_alpine() (
+    version=$(python3 -c 'import json; print(json.load(open("/opt/pxe-tools/scripts/alpine-release.json"))["version"])')
+    for arch in amd64 arm64; do
+        install -d -m 0755 "$1/netboot/alpine-service/$version/$arch"
+        cd "$1/netboot/alpine-service/$version/$arch"
+        for file in linux initrd.gz modloop service.apkovl.tar.gz; do printf 'fixture' >"$file"; done
+        { printf '%s\n' "$version"; sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready
+    done
+)
+publish_alpine "$(. /var/lib/pxe-tools-native/runtime.env; printf '%s' "$HTTP_ROOT")"
 lan="network_address_0=$server%7C$address"
 apply_network "role=server&$lan&dhcp_first=192.0.2.100&dhcp_last=192.0.2.120&dhcp_gateway=192.0.2.254&dhcp_dns=192.0.2.253&dhcp_confirm=yes"
 systemctl is-active --quiet pxe-tools-dnsmasq.service
