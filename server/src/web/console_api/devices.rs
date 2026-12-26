@@ -12,7 +12,7 @@ use crate::{
         access::{Account, Permission},
         activity, device_ansible,
         device_operations::Operation,
-        device_settings::{boot_hint, Presence, PRESENCE},
+        device_settings::{self, boot_hint, Presence, PRESENCE},
         devices::{
             self,
             command_status::{self, Kind, Phase},
@@ -116,6 +116,12 @@ const ORDERS: &[(&str, &str)] = &[
     ("state", "wanted.key,d.name COLLATE NOCASE,d.id"),
     ("name", "d.name COLLATE NOCASE,d.id"),
     ("recent", "d.created_at DESC,d.id DESC"),
+    // Dernière apparition : l’inventaire ou le démarrage réseau, le plus récent des deux.
+    (
+        "seen",
+        "MAX(COALESCE(d.last_seen_at,''),
+             COALESCE((SELECT MAX(served_at) FROM boot_sessions WHERE machine_id=d.id),'')) DESC,d.id DESC",
+    ),
 ];
 const SIZES: &[i64] = &[25, 50, 100];
 
@@ -195,7 +201,10 @@ const LAST_ACTION: &str =
     "LEFT JOIN actions a ON a.id=(SELECT MAX(id) FROM actions WHERE machine_id=d.id)";
 
 struct Filter {
-    pattern: String,
+    /// Absent pour `#42`, qui désigne un appareil et lui seul.
+    pattern: Option<String>,
+    /// Le numéro d’appareil saisi, avec ou sans `#` : il passe en tête des résultats.
+    number: Option<i64>,
     group: &'static str,
     state: Option<&'static str>,
     order: &'static str,
@@ -207,7 +216,8 @@ impl Filter {
     fn parse(query: &str) -> Self {
         let mut search = String::new();
         let mut filter = Self {
-            pattern: String::new(),
+            pattern: None,
+            number: None,
             group: ALL,
             state: None,
             order: ORDERS[0].1,
@@ -238,7 +248,12 @@ impl Filter {
                 _ => {}
             }
         }
-        filter.pattern = fleet::like_pattern(&search);
+        let digits = search.strip_prefix('#').unwrap_or(&search);
+        filter.number = Some(digits)
+            .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(device_id);
+        let exact = filter.number.is_some() && search.starts_with('#');
+        filter.pattern = (!exact).then(|| fleet::like_pattern(&search));
         filter
     }
 
@@ -267,22 +282,22 @@ fn list(db: &Connection, account: &Account, filter: &Filter) -> Result<Reply, Er
     // La position d’un état dans la liste reçue donne aussi son rang dans le tri.
     let states = json!(filter.states()).to_string();
     let matching = "FROM fleet d JOIN json_each(?1) wanted ON wanted.value=d.display_state";
-    let search = "WHERE ?2='%%' OR d.name LIKE ?2 ESCAPE '!' OR d.mac LIKE ?2 ESCAPE '!'
+    let search = "WHERE ?2='%%' OR d.id=?3 OR d.name LIKE ?2 ESCAPE '!' OR d.mac LIKE ?2 ESCAPE '!'
         OR d.ip LIKE ?2 ESCAPE '!' OR d.vendor||' '||d.model LIKE ?2 ESCAPE '!' OR d.serial LIKE ?2 ESCAPE '!'";
     let total: i64 = db.query_row(
         &format!("{fleet} SELECT COUNT(*) {matching} {search}"),
-        [&states, &filter.pattern],
+        params![states, filter.pattern, filter.number],
         |row| row.get(0),
     )?;
     let page = filter.page.min(((total + filter.size - 1) / filter.size).max(1));
     let devices = db
         .prepare(&format!(
-            "{fleet} SELECT {} {matching} {LAST_ACTION} {search} ORDER BY {} LIMIT ?3 OFFSET ?4",
+            "{fleet} SELECT {} {matching} {LAST_ACTION} {search} ORDER BY (d.id IS ?3) DESC,{} LIMIT ?4 OFFSET ?5",
             summary_columns(),
             filter.order
         ))?
         .query_map(
-            params![states, filter.pattern, filter.size, (page - 1) * filter.size],
+            params![states, filter.pattern, filter.number, filter.size, (page - 1) * filter.size],
             |row| summary(row, account),
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -328,6 +343,7 @@ fn summary(row: &Row<'_>, account: &Account) -> rusqlite::Result<Value> {
     };
     Ok(json!({
         "id": row.get::<_, i64>("id")?.to_string(),
+        "number": row.get::<_, i64>("id")?,
         "hostname": row.get::<_, Option<String>>("hostname")?,
         "mac": row.get::<_, String>("mac")?,
         "ip": hardware("ip")?,
@@ -542,6 +558,7 @@ fn actions(
     let untested = diagnostics::active(db, id)?
         .is_none()
         .then_some(diagnostics::NO_TEST);
+    let absent = (!device_settings::discovering(db, id)?).then_some(device_settings::NOT_DISCOVERING);
     let no_disk = device.disks().next().is_none();
     let unreserved = (!reserved).then_some("Aucune adresse n’est réservée pour cet appareil.");
     Ok(json!({
@@ -552,6 +569,7 @@ fn actions(
         "rediscover": action(Power, operation(Operation::Rediscover)?),
         "rescue": action(Admin, operation(Operation::Rescue)?),
         "rescue_exit": action(Admin, operation(Operation::ExitRescue)?),
+        "identify": action(Power, absent),
         "disktest": action(Disks, diagnostics::refusal(db, id, device)?.or(no_disk.then_some(diagnostics::NO_DISK))),
         "cancel_disktest": action(Disks, untested),
         "wipe": action(Wipe, wipe::refusal(db, id, device)?.or(no_disk.then_some(wipe::NO_DISK))),

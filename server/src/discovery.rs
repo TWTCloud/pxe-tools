@@ -21,6 +21,9 @@ const CONFLICT: &str = "Conflit de découverte multi-NIC : plusieurs fiches corr
 
 pub const WAIT_KEY: &str = "discovery_wait_minutes";
 
+/// Code de l’événement qu’écrit « Identifier » : il porte la demande, qui s’éteint avec lui.
+pub const IDENTIFY: &str = "identify_requested";
+
 pub fn wait_minutes(db: &Connection) -> rusqlite::Result<i64> {
     Ok(match crate::setting(db, WAIT_KEY)?.as_str() {
         "720" => 720,
@@ -251,13 +254,14 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
              VALUES (?,'discovered',CURRENT_TIMESTAMP,datetime('now',? || ' minutes'))",
             params![mac, minutes],
         )?;
-        log_event(&tx, tx.last_insert_rowid(), "warning",
+        let machine = tx.last_insert_rowid();
+        log_event(&tx, machine, "warning",
             "Appareil réinscrit dans l’inventaire après suppression. Choisissez une action ou attendez l’arrêt automatique.",
             None, None)?;
         tx.commit()?;
         return Ok((
             200,
-            json!({"action":"wait","remaining_seconds":minutes * 60}),
+            json!({"action":"wait","remaining_seconds":minutes * 60,"device":machine}),
         ));
     };
     let (action, mut deadline): (Option<String>, Option<String>) = tx.query_row(
@@ -265,7 +269,16 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
         [machine],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let mut reply = json!({"action":"wait","remaining_seconds":0});
+    let mut reply = json!({"action":"wait","remaining_seconds":0,"device":machine});
+    // Le numéro de la demande : une nouvelle, même pendant le bandeau, ramène la machine sur son écran.
+    if let Some(request) = tx.query_row(
+        "SELECT MAX(id) FROM machine_events WHERE machine_id = ? AND checkpoint = ?
+         AND created_at > datetime('now','-60 seconds')",
+        params![machine, IDENTIFY],
+        |row| row.get::<_, Option<i64>>(0),
+    )? {
+        reply["identify"] = json!(request);
+    }
     if let Some(action) = action.filter(|s| !s.is_empty() && s != "0") {
         tx.execute("UPDATE machines SET next_action = NULL,
                     awaiting_action_until = CASE WHEN ? = 'poweroff' THEN CURRENT_TIMESTAMP END WHERE id = ?",
@@ -441,5 +454,30 @@ mod wait_tests {
         assert_eq!(poll(&mut writer, MAC).unwrap().1["action"], "wait");
         drop(writer);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn poll_names_the_device_and_relays_identify() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let (_, registered) = poll(&mut db, MAC).unwrap();
+        let id: i64 = db
+            .query_row("SELECT id FROM machines", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(registered["device"], id);
+        let (_, waiting) = poll(&mut db, MAC).unwrap();
+        assert_eq!(waiting["device"], id);
+        assert!(waiting.get("identify").is_none());
+        log_event(&db, id, "action", "Identification", Some(IDENTIFY), None).unwrap();
+        let first = poll(&mut db, MAC).unwrap().1["identify"].as_i64().unwrap();
+        log_event(&db, id, "action", "Identification", Some(IDENTIFY), None).unwrap();
+        assert!(poll(&mut db, MAC).unwrap().1["identify"].as_i64().unwrap() > first);
+        db.execute(
+            "UPDATE machine_events SET created_at=datetime('now','-61 seconds')",
+            [],
+        )
+        .unwrap();
+        assert!(poll(&mut db, MAC).unwrap().1.get("identify").is_none());
     }
 }

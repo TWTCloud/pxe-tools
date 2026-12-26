@@ -101,6 +101,8 @@ pub(super) const PRESENCE: &str =
            ELSE COALESCE(julianday(awaiting_action_until)<=julianday('now'),0)
              AND status NOT IN ('inventorying','installing','wiping','testing','failed') END AS offline";
 
+pub(super) const NOT_DISCOVERING: &str = "Cet appareil n’attend pas en découverte : démarrez-le par le réseau.";
+
 pub(super) enum Presence {
     Rescue,
     Waiting,
@@ -119,6 +121,18 @@ impl Presence {
             None
         })
     }
+}
+
+/// L’appareil attend dans le petit système de découverte, et interroge donc le serveur.
+pub(super) fn discovering(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        &format!("SELECT status,{PRESENCE} FROM machines WHERE id=?1"),
+        [id],
+        |row| {
+            let status: String = row.get("status")?;
+            Ok(matches!(Presence::read(row, &status)?, Some(Presence::Waiting)))
+        },
+    )
 }
 
 pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, ErrorBox> {

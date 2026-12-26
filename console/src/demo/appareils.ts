@@ -181,6 +181,7 @@ function fiche({ n, nom, etat, ip, vu, ajoute, releve: r, operation, plus }: Exe
   const adresse = ip ? `192.0.2.${20 + n}` : null;
   return {
     id: nom ?? mac.replaceAll(":", "-"),
+    number: n,
     hostname: nom,
     mac,
     ip: adresse,
@@ -206,6 +207,7 @@ function fiche({ n, nom, etat, ip, vu, ajoute, releve: r, operation, plus }: Exe
     pending_request: null,
     actions: {
       install: ACTION, cancel_install: ACTION, reboot: ACTION, shutdown: ACTION, rediscover: ACTION, rescue: ACTION, rescue_exit: ACTION,
+      identify: plus?.presence?.kind === "waiting" ? ACTION : { allowed: false, reason: "Cet appareil n’attend pas en découverte : démarrez-le par le réseau." },
       disktest: ACTION, cancel_disktest: ACTION, wipe: ACTION, remove_reservation: ACTION, correct_status: ACTION, delete: ACTION,
       save_model: plus?.system?.family === "debian" ? ACTION : { allowed: false, reason: "Aucune installation Debian de cet appareil à enregistrer." },
     },
@@ -320,13 +322,17 @@ const simplifier = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0
 
 export function listeDemo(tous: FicheAppareil[], { q, group, state, sort, page, per_page }: RequeteListe): ListeAppareils {
   const cherche = simplifier(q?.trim() ?? "");
+  const [, diese, chiffres] = /^(#?)(\d+)$/.exec(cherche) ?? [];
+  const porte = (a: FicheAppareil) => a.number === Number(chiffres);
   const retenus = tous
     .filter((a) => (!group || GROUPES[group].includes(a.display_state)) && (!state || a.display_state === state))
-    .filter((a) => !cherche || [a.hostname, a.mac, a.ip, `${a.vendor} ${a.model}`, a.serial].some((champ) => simplifier(champ ?? "").includes(cherche)))
+    .filter((a) => !cherche || porte(a) || (!diese && [a.hostname, a.mac, a.ip, `${a.vendor} ${a.model}`, a.serial].some((champ) => simplifier(champ ?? "").includes(cherche))))
     .sort((a, b) =>
-      sort === "state" ? PRIORITE.indexOf(a.display_state) - PRIORITE.indexOf(b.display_state)
+      Number(porte(b)) - Number(porte(a)) ||
+      (sort === "seen" ? Date.parse(b.last_boot_at ?? "1970-01-01") - Date.parse(a.last_boot_at ?? "1970-01-01")
+        : sort === "state" ? PRIORITE.indexOf(a.display_state) - PRIORITE.indexOf(b.display_state)
         : sort === "recent" ? Date.parse(b.created_at) - Date.parse(a.created_at)
-          : (a.hostname ?? a.mac).localeCompare(b.hostname ?? b.mac, "fr"),
+          : (a.hostname ?? a.mac).localeCompare(b.hostname ?? b.mac, "fr")),
     );
   const compte = (etats: EtatAppareil[]) => tous.filter((a) => etats.includes(a.display_state)).length;
   const derniere = Math.max(1, Math.ceil(retenus.length / per_page));
@@ -344,7 +350,7 @@ export function declarerDemo(tous: FicheAppareil[], { mac, hostname }: NouvelApp
   if (tous.some((a) => a.mac === mac)) throw new ErreurApi(409, "Cet appareil est déjà dans la liste.", "taken", "mac");
   const ajoute = fiche({ n: 0, nom: hostname ?? null, etat: "attendu", ip: false, vu: null, ajoute: new Date().toISOString() });
   const id = hostname ?? mac.replaceAll(":", "-");
-  DECLARES.push({ ...ajoute, id, mac });
+  DECLARES.push({ ...ajoute, id, mac, number: Math.max(0, ...tous.map((a) => a.number)) + 1 });
   return { id };
 }
 

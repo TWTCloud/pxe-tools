@@ -127,6 +127,7 @@ async fn chaque_route_demande_son_droit() {
         ("POST", "/4/status", json!({"status": "failed"}), Permission::DevicesEdit),
         ("POST", "/delete", deletion, Permission::DevicesDelete),
         ("POST", "/4/actions/reboot", json!({}), Permission::Power),
+        ("POST", "/4/actions/identify", json!({}), Permission::Power),
         ("POST", "/4/actions/shutdown", json!({}), Permission::Power),
         ("POST", "/4/actions/rediscover", json!({}), Permission::Power),
         ("POST", "/4/actions/rescue", json!({}), Permission::Admin),
@@ -359,6 +360,27 @@ async fn actions_d_alimentation() {
         let state: String = one(&db, "SELECT status FROM machines WHERE id=4");
         assert_eq!(state, if action == "rediscover" { "inventorying" } else { "discovered" });
     }
+}
+
+/// Seule une machine en découverte, qui interroge le serveur, peut afficher le bandeau.
+#[tokio::test]
+async fn identifier_un_appareil_en_decouverte() {
+    let bench = bench();
+    let db = bench.database.open();
+    let route = ("POST", "/4/actions/identify");
+    let sheet = get(&bench, ROOT, &format!("{LIST}/4")).await;
+    assert_eq!(sheet["actions"]["identify"]["allowed"], false);
+    refused(&bench, route, json!({}), (409, "refused", ""), crate::web::device_settings::NOT_DISCOVERING).await;
+    assert!(events(&db).is_empty());
+
+    db.execute_batch("UPDATE machines SET awaiting_action_until=datetime('now','+30 minutes');").unwrap();
+    let sheet = get(&bench, ROOT, &format!("{LIST}/4")).await;
+    assert_eq!(sheet["actions"]["identify"], json!({"allowed": true, "reason": null}));
+    accepted(&bench, route.0, route.1, json!({}), 204).await;
+    assert_eq!(events(&db), ["action Identification demandée : l’écran de l’appareil affiche un bandeau pendant une minute"]);
+    let mut db = bench.database.open();
+    assert!(crate::discovery::poll(&mut db, "02:00:00:00:00:04").unwrap().1["identify"].is_i64());
+    assert_eq!(crate::discovery::poll(&mut db, "02:00:00:00:00:07").unwrap().1.get("identify"), None);
 }
 
 #[tokio::test]

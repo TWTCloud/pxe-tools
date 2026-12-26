@@ -5,7 +5,7 @@ mod tests;
 
 use super::{devices::device_id, error, method_not_allowed, not_found};
 use crate::{
-    connect,
+    connect, discovery,
     menu_store::Menus,
     pxe::log_event,
     web::{
@@ -33,6 +33,7 @@ pub(in crate::web) enum Route {
     Status(i64, Option<Correction>),
     Delete(Option<Deletion>),
     Power(i64, Operation, Option<Nothing>),
+    Identify(i64, Option<Nothing>),
     CancelCommand(i64, Option<Nothing>),
     Test(i64, Option<DiskTest>),
     CancelTest(i64, Option<Nothing>),
@@ -146,6 +147,9 @@ impl Route {
                 (Method::PATCH, Self::Settings(device(id)?, read(body)))
             }
             ["devices", id, "status"] => (Method::POST, Self::Status(device(id)?, read(body))),
+            ["devices", id, "actions", "identify"] => {
+                (Method::POST, Self::Identify(device(id)?, read(body)))
+            }
             ["devices", id, "actions", name] => {
                 let operation = match name {
                     "reboot" => Operation::Reboot,
@@ -179,7 +183,7 @@ impl Route {
             Self::Settings(..) | Self::Status(..) => Permission::DevicesEdit,
             Self::Delete(_) => Permission::DevicesDelete,
             Self::Power(_, Operation::Rescue | Operation::ExitRescue, _) => Permission::Admin,
-            Self::Power(..) | Self::CancelCommand(..) => Permission::Power,
+            Self::Power(..) | Self::CancelCommand(..) | Self::Identify(..) => Permission::Power,
             Self::Test(_, Some(test)) if test.disks.iter().any(|disk| disk.mode.ends_with("_rw")) => {
                 Permission::Wipe
             }
@@ -196,6 +200,7 @@ impl Route {
             }
             Self::Delete(Some(deletion)) => delete(path, deletion, Menus::lock_configured)?,
             Self::Power(id, operation, Some(_)) => power(path, *id, operation)?,
+            Self::Identify(id, Some(_)) => identify(path, *id)?.map(|()| done()),
             Self::CancelCommand(id, Some(_)) => cancel_command(path, *id)?.map(|()| done()),
             Self::Test(id, Some(test)) => created(start_test(path, *id, test, username)?)?,
             Self::CancelTest(id, Some(_)) => cancel_test(path, *id)?.map(|()| done()),
@@ -328,6 +333,27 @@ fn power(
         StatusCode::ACCEPTED,
         json!({"queued_for": queued_for}),
     )?))
+}
+
+fn identify(path: &Path, id: i64) -> Result<Result<(), Refusal>, ErrorBox> {
+    let mut db = open(path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if Device::get(&tx, id)?.is_none() {
+        return Ok(Err(Refusal::missing()));
+    }
+    if !device_settings::discovering(&tx, id)? {
+        return Ok(Err(Refusal::conflict("", device_settings::NOT_DISCOVERING)));
+    }
+    log_event(
+        &tx,
+        id,
+        "action",
+        "Identification demandée : l’écran de l’appareil affiche un bandeau pendant une minute",
+        Some(discovery::IDENTIFY),
+        None,
+    )?;
+    tx.commit()?;
+    Ok(Ok(()))
 }
 
 fn cancel_command(path: &Path, id: i64) -> Result<Result<(), Refusal>, ErrorBox> {
