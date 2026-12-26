@@ -1,0 +1,41 @@
+# Fichiers de test que la CI GitHub ne lance pas. Vérifié par tests/ci/check-test-inventory.py.
+# Une ligne « vm chemin », « perime chemin » ou « echec chemin » ; le reste après # est un commentaire.
+
+# VM : installe ou démarre un système, essai à faire sur une vraie machine.
+# SELinux exige le noyau d'un système installé, un conteneur ne peut pas le prouver.
+vm     tests/integration/test_el10_selinux.sh
+
+# Périmé : ancienne console PHP, absente des paquets et de l'image livrés.
+perime tests/unit/test_theme.cjs
+perime tests/integration/test_existing_worker_ansible_volume.py
+perime tests/integration/test_native_ansible_systemd.py
+
+# Périmé : bancs QEMU abandonnés (le projet n'utilise plus QEMU).
+perime tests/integration/test_appliance_discovery_install_chain_isolated.py
+perime tests/integration/test_appliance_discovery_pxe_isolated.py
+perime tests/integration/test_appliance_pxe_full_install_isolated.py
+perime tests/integration/test_native_discovery_install_chain_isolated.py
+perime tests/integration/test_native_server_debian_pxe.py
+perime tests/integration/test_private_full_debian_install.py
+perime tests/integration/test_private_guard_real_partman.py
+perime tests/integration/test_private_pxe_debian_install.py
+perime tests/integration/test_server_debian_pxe_qemu.py
+perime tests/integration/test_server_proxmox_first_boot.py
+perime tests/integration/test_windows_pxe_isolated.py
+
+# Périmé : essaie le miroir Debian qui ne sert qu'aux bancs QEMU ci-dessus.
+perime tests/integration/test_full_install_mirror.py
+
+# Périmé : bancs QEMU du prototype.
+perime tests/support/prototype/tests/integration/test_qemu_backup_guest.py
+perime tests/support/prototype/tests/integration/test_qemu_debian_package.py
+perime tests/support/prototype/tests/integration/test_qemu_discovery_guest.py
+perime tests/support/prototype/tests/integration/test_qemu_discovery_pxe.py
+perime tests/support/prototype/tests/integration/test_qemu_disk_identity.py
+perime tests/support/prototype/tests/integration/test_qemu_dnsmasq_tftp.py
+perime tests/support/prototype/tests/integration/test_qemu_docker_console.py
+perime tests/support/prototype/tests/integration/test_qemu_partman_flow.py
+perime tests/support/prototype/tests/integration/test_qemu_project_menu.py
+perime tests/support/prototype/tests/integration/test_qemu_proxy_boot.py
+perime tests/support/prototype/tests/integration/test_qemu_runtime_manager.py
+perime tests/support/prototype/tests/integration/test_qemu_runtime_proxy_boot.py
