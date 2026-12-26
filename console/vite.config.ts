@@ -15,7 +15,12 @@ export default defineConfig(({ mode }) => {
       alias: { "@donnees": resolve(import.meta.dirname, demo ? "src/demo/source.tsx" : "src/api/serveur.ts") },
     },
     // La politique de contenu du serveur refuse tout ce qui est écrit dans la page : aucune ressource en `data:`.
-    build: { assetsInlineLimit: 0, outDir: demo ? "dist-demo" : "dist" },
+    build: {
+      assetsInlineLimit: 0,
+      outDir: demo ? "dist-demo" : "dist",
+      // `entree.html` : les écrans d’avant la session. La démonstration n’a pas de serveur à qui parler.
+      rolldownOptions: { input: demo ? ["index.html"] : ["index.html", "entree.html"] },
+    },
     test: { environment: "node" },
   }
 })

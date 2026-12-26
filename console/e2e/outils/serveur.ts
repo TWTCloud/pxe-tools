@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { request, type APIRequestContext, type APIResponse } from "@playwright/test";
 
 const DEPOT = resolve(import.meta.dirname, "../../..");
-const CODE = "31826574";
+export const CODE = "31826574";
 export const COMPTE = "operateur-essai";
 
 export type Session = Awaited<ReturnType<APIRequestContext["storageState"]>>;
@@ -63,7 +63,8 @@ async function configurer(api: APIRequestContext) {
   await etape("/init/complete", { plan: champCache(revue, "plan"), options: champCache(revue, "options"), confirmation: "yes" });
 }
 
-export async function demarrer({ vide = false } = {}): Promise<Serveur> {
+/** `configure: false` laisse le serveur à son premier démarrage, avant le code de configuration. */
+export async function demarrer({ vide = false, configure = true } = {}): Promise<Serveur> {
   const binaire = process.env.E2E_SERVEUR ?? join(DEPOT, "server/target/debug/pxe-tools-server");
   if (!existsSync(binaire)) throw new Error(`Serveur absent : ${binaire}. Voir console/e2e/README.md.`);
   const racine = realpathSync(mkdtempSync(join(tmpdir(), "pxe-e2e-")));
@@ -125,8 +126,9 @@ export async function demarrer({ vide = false } = {}): Promise<Serveur> {
       if (essai === 100 || processus.exitCode !== null) throw new Error("Le serveur n’a pas démarré.");
       await new Promise((rendre) => setTimeout(rendre, 100));
     }
-    await configurer(api);
-    if ((await api.get("/app/")).headers()["content-type"] !== "text/html; charset=utf-8" || !(await (await api.get("/app/")).text()).includes('id="root"'))
+    if (configure) await configurer(api);
+    const page = await api.get(configure ? "/app/" : "/init/code");
+    if (page.headers()["content-type"] !== "text/html; charset=utf-8" || !(await page.text()).includes('id="root"'))
       throw new Error("Le serveur ne sert pas la console : construisez console/dist avant de le compiler.");
   } catch (erreur) {
     const trace = readFileSync(cheminJournal, "utf8");
@@ -143,7 +145,7 @@ export async function demarrer({ vide = false } = {}): Promise<Serveur> {
     }
   };
   // Le serveur est déjà lié à la boucle locale : le réglage ne sert plus qu’à permettre de programmer une installation.
-  base((b) => b.exec("UPDATE settings SET value='on' WHERE key='pxe_enabled'"));
+  if (configure) base((b) => b.exec("UPDATE settings SET value='on' WHERE key='pxe_enabled'"));
   const session = await api.storageState();
   return { origine, session, cookie: session.cookies.map((c) => `${c.name}=${c.value}`).join("; "), api, base, fermer };
 }
