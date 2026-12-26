@@ -141,6 +141,9 @@ Lots, après les lots 1 à 7 :
 | 10. ISO libre | Ajout par adresse et empreinte, progression, retrait (lot 5), place disponible vérifiée avant le téléchargement. | 9 |
 | 11. Écrans et API | Réglages du partage, liste des images partagées, mêmes actions par l'API. | 10 et pile de la console |
 
+Lot 9 codé avant l'essai du lot 8, faute de machine : le partage reste désactivé par défaut, et ce que l'essai
+doit confirmer est listé dans [partage-nfs-images.md](partage-nfs-images.md).
+
 ## Repérer une machine en découverte (demandé le 26 décembre 2026)
 
 Besoin : dix machines virtuelles démarrent en découverte en même temps ; l'opérateur doit retrouver dans la

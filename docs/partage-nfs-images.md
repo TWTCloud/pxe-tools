@@ -1,0 +1,89 @@
+# Partager les ISO conservées avec un hyperviseur (NFS)
+
+PXE Tools peut exposer ses ISO par NFS, en lecture seule, pour qu'un hyperviseur Proxmox VE s'en serve comme
+stockage. Chaque ISO n'est stockée qu'une fois.
+
+> **Pas encore essayé sur un vrai Proxmox VE.** Le partage est désactivé par défaut. Les points à confirmer
+> sont en fin de page.
+
+## Conditions
+
+- PXE Tools installé par paquet (Debian, Ubuntu, Red Hat et dérivés), pas dans Docker.
+- Le serveur NFS du système : `nfs-kernel-server` sur Debian et Ubuntu, `nfs-utils` sur Red Hat. Le paquet de
+  PXE Tools le suggère sans l'installer. Sur Debian et Ubuntu, son installation démarre aussi le serveur NFS du
+  système, sans rien exporter.
+- Au moins une ISO Debian ou Ubuntu téléchargée et conservée. Celle de Proxmox VE n'est pas partagée : elle est
+  préparée pour ce serveur et installe sans rien demander.
+
+## Régler le partage
+
+Il n'y a pas encore d'écran (lot 11 du [plan](plan-images-et-sans-pxe.md)). Le réglage passe par
+`/settings/iso-share`, réservé aux administrateurs.
+
+`GET` renvoie l'état :
+
+```json
+{
+  "enabled": true,
+  "clients": ["192.0.2.0/24"],
+  "unavailable": null,
+  "export": "/var/lib/pxe-tools-share",
+  "mount_options": "vers=4.2",
+  "job": { "id": "12", "status": "success", "error": null }
+}
+```
+
+`POST` reçoit un formulaire : `enabled` (`on` ou `off`) et `clients`, répété pour chaque adresse ou sous-réseau.
+
+| Réponse | Sens |
+|---|---|
+| 202 | Réglage enregistré, tâche d'application lancée |
+| 200 | Réglage enregistré, rien à appliquer (partage déjà arrêté) |
+| 409 | Ce serveur ne peut pas partager : la raison est dans `message` |
+| 422 | Valeur refusée : le champ est dans `field` |
+
+Règles de la liste : IPv4 seulement, 32 entrées au plus, sous-réseau écrit par son adresse de réseau
+(`192.0.2.0/24`, pas `192.0.2.7/24`), jamais plus large que `/8`. Une liste vide ne partage rien et empêche
+l'activation.
+
+## Déclarer le stockage dans Proxmox VE
+
+```bash
+pvesm add nfs pxe-tools --server ADRESSE_DE_PXE_TOOLS --export /var/lib/pxe-tools-share --content iso --options vers=4.2
+```
+
+Garder `iso` comme seul contenu : le partage est en lecture seule. Garder `vers=4.2` : sans cette option,
+Proxmox VE cherche le partage par des services que PXE Tools n'ouvre pas.
+
+## Ce qui est posé sur le serveur
+
+- L'unité `pxe-tools-nfs.service`, et l'export dans `/etc/exports.d/pxe-tools.exports`.
+- `/var/lib/pxe-tools-share/template/iso/` : un lien par image. `sources/` : le répertoire de chaque image, monté
+  en lecture seule.
+- Avec `firewalld` ou `ufw`, une règle par adresse autorisée vers le port 2049/tcp. Sans pare-feu local, c'est la
+  liste de l'export NFS qui filtre.
+
+L'arrêt du partage, la remise à zéro et le retrait du paquet enlèvent l'export, les montages et les règles. Les
+images ne sont jamais modifiées. Si l'application échoue, le partage est retiré plutôt que laissé à moitié posé.
+
+## Limites
+
+- Une image conservée sur un volume réseau n'est pas partagée : raccorder l'hyperviseur à ce volume.
+- Arrêter le partage avant de démonter un disque qui contient des images.
+- NFS n'authentifie pas les machines et ne chiffre rien : réserver le partage à un réseau de confiance.
+- Avec `firewalld`, les règles vont dans la zone par défaut. Si `firewalld` est arrêté au moment du retrait, ses
+  règles permanentes restent, sans export derrière.
+
+## À confirmer sur un vrai Proxmox VE (lot 8)
+
+Chaque point tient dans une constante : en tête de `docker/worker/scripts/iso-share.py`, ou dans
+`server/src/web/settings/iso_share.rs` pour les options de montage.
+
+1. Les liens de `template/iso` et les répertoires montés sous `sources` sont suivis, dans la liste des ISO comme
+   au démarrage d'une machine virtuelle (`ISO_DIRECTORY`, `SOURCES`).
+2. Un stockage en lecture seule est accepté quand `template/iso` existe déjà et que son seul contenu est `iso`.
+3. `vers=4.2` et le seul port 2049/tcp suffisent (`MOUNT_OPTIONS`, `PORT`).
+4. La lecture passe avec `all_squash` et `subtree_check` (`EXPORT_OPTIONS`).
+5. Les ISO Debian et Ubuntu conservées démarrent telles quelles (`ORIGINAL_ISOS`).
+6. L'hyperviseur reste utilisable quand le partage est absent, puis le retrouve ; le retrait du stockage démonte
+   aussi les sous-montages.
