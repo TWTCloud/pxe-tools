@@ -9,10 +9,10 @@
   "login": "",
   "has_password": false,
   "email": "",
-  "edition": { "label": "Windows 11 Professionnel", "server": false, "available": true },
+  "edition": { "label": "Windows 11 Professionnel", "server": false, "available": false },
   "playbook": "",
   "ansible": { "role": "", "vars": "" },
   "git": { "configured": false, "conflict": null },
   "devices": 0,
-  "media": null
+  "media": { "ready": false, "missing": [] }
 }

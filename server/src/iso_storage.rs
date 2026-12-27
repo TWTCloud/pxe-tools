@@ -158,7 +158,17 @@ pub(crate) fn retained_directory(root: &Path, image: &Path) -> io::Result<Option
 }
 
 pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) -> io::Result<Option<File>> {
-    let Some((volume, relative, _)) = retained(root, image, record)? else {
+    retained_directory_in(root, image, image, record)
+}
+
+/// `folder` porte la fiche : celui de l’image, ou le même mis de côté pendant son retrait.
+pub(crate) fn retained_directory_in(
+    root: &Path,
+    image: &Path,
+    folder: &Path,
+    record: &str,
+) -> io::Result<Option<File>> {
+    let Some((volume, relative, _)) = retained(root, image, folder, record)? else {
         return Ok(None);
     };
     on_volume(Path::new(&volume.clone()), move || kept(&volume, &relative)).map(Some)
@@ -166,7 +176,12 @@ pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) ->
 
 /// What the record of an image says: the volume that keeps its ISO, where the ISO is in it,
 /// and what verifies it. Only the server's own disk is read here.
-fn retained(root: &Path, image: &Path, record: &str) -> io::Result<Option<(String, PathBuf, String)>> {
+fn retained(
+    root: &Path,
+    image: &Path,
+    folder: &Path,
+    record: &str,
+) -> io::Result<Option<(String, PathBuf, String)>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Emplacement de l’ISO invalide");
     let relative = image.strip_prefix(root.join("netboot")).map_err(|_| invalid())?;
     let mut components = relative.iter().map(|part| part.to_str().unwrap_or(""));
@@ -176,11 +191,11 @@ fn retained(root: &Path, image: &Path, record: &str) -> io::Result<Option<(Strin
     {
         return Ok(None);
     }
-    match fs::symlink_metadata(image.join(record)) {
+    match fs::symlink_metadata(folder.join(record)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => { other?; }
     }
-    let image_directory = storage::directory(image, false)?.ok_or_else(invalid)?;
+    let image_directory = storage::directory(folder, false)?.ok_or_else(invalid)?;
     let content = storage::protected_content(&image_directory, record, RECORD_LIMIT)?;
     let content = String::from_utf8(content).map_err(|_| invalid())?;
     let (volume, verification) = content.split_once('\n').ok_or_else(invalid)?;
@@ -261,7 +276,7 @@ impl RetainedIso {
 }
 
 pub(crate) fn open_retained(root: &Path, image: &Path) -> io::Result<Option<RetainedIso>> {
-    let Some((volume, relative, verification)) = retained(root, image, RETAINED)? else {
+    let Some((volume, relative, verification)) = retained(root, image, image, RETAINED)? else {
         return Ok(None);
     };
     on_volume(Path::new(&volume.clone()), move || {

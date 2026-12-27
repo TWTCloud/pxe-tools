@@ -11,6 +11,7 @@ mod dhcp_server;
 mod disk_identity;
 mod grub;
 mod images;
+mod imported_media;
 mod install;
 mod iso_storage;
 mod instance_secrets;

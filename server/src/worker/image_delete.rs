@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod media;
+
 use super::storage;
-use crate::{connect, images::ImageKey, iso_storage};
+use crate::{connect, images::ImageKey, imported_media::MediaKey, iso_storage};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     env,
@@ -20,35 +22,32 @@ type ErrorBox = Box<dyn Error + Send + Sync>;
 const FILES: [&str; 3] = ["linux", "initrd.gz", "firmware.cpio.gz"];
 
 pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<(), ErrorBox> {
-    let id: i64 = kind
+    let target = kind
         .strip_prefix("image:delete:")
-        .ok_or("Type de tâche de suppression invalide")?
-        .parse()?;
-    if id <= 0 || kind != format!("image:delete:{id}") {
-        return Err("Identifiant d’image invalide".into());
-    }
+        .ok_or("Type de tâche de suppression invalide")?;
     let mut db = connect(
         database,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let snapshot: Option<String> = tx
-        .query_row(
-            "SELECT log FROM init_jobs WHERE id=?1 AND job_type=?2 AND status='pending'",
-            params![job, kind],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(snapshot) = snapshot else {
+    if let Some(media) = MediaKey::parse(target) {
+        if claim(&mut db, job, kind)?.is_none() {
+            return Ok(());
+        }
+        trusted_http_root(http)?;
+        let (status, message) = match media::remove(&mut db, job, http, &media)? {
+            media::Outcome::Removed(freed) => ("success", media::report(freed)),
+            media::Outcome::Refused(reason) => ("failed", format!("Retrait refusé. {reason}")),
+        };
+        return finish(&db, job, status, &message);
+    }
+    let id: i64 = target.parse()?;
+    if id <= 0 || kind != format!("image:delete:{id}") {
+        return Err("Identifiant d’image invalide".into());
+    }
+    let Some(snapshot) = claim(&mut db, job, kind)? else {
         return Ok(());
     };
     let key = ImageKey::from_deletion(&snapshot, id)?;
-    tx.execute(
-        "UPDATE init_jobs SET status='running',started_at=CURRENT_TIMESTAMP,
-         updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-        [job],
-    )?;
-    tx.commit()?;
 
     trusted_http_root(http)?;
     let image = key.path(http)?;
@@ -82,10 +81,35 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
         }
         return Err(error);
     }
+    finish(&db, job, "success", "Image et fichiers locaux supprimés.")
+}
+
+fn claim(db: &mut Connection, job: i64, kind: &str) -> Result<Option<String>, ErrorBox> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let snapshot = tx
+        .query_row(
+            "SELECT COALESCE(log,'') FROM init_jobs WHERE id=?1 AND job_type=?2 AND status='pending'",
+            params![job, kind],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if snapshot.is_some() {
+        tx.execute(
+            "UPDATE init_jobs SET status='running',started_at=CURRENT_TIMESTAMP,
+             updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+            [job],
+        )?;
+        tx.commit()?;
+    }
+    Ok(snapshot)
+}
+
+fn finish(db: &Connection, job: i64, status: &str, message: &str) -> Result<(), ErrorBox> {
     db.execute(
-        "UPDATE init_jobs SET status='success', message='Image et fichiers locaux supprimés.',
-         progress_percent=100, ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-        [job],
+        "UPDATE init_jobs SET status=?2, message=?3,
+         progress_percent=CASE WHEN ?2='success' THEN 100 ELSE progress_percent END,
+         ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+        params![job, status, message],
     )?;
     Ok(())
 }
