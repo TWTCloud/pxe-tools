@@ -104,6 +104,9 @@ else
         --env PXE_TEST_RUST_BINARY=/usr/lib/pxe-tools/pxe-tools-server \
         --mount "type=bind,src=$PWD/tests/integration/test_partial_model_seed.py,dst=/tmp/test_partial_model_seed.py,readonly" \
         "$image" -B /tmp/test_partial_model_seed.py -v
+    # Time zones are only accepted when this list names them.
+    docker run --rm --network none --entrypoint awk "$image" \
+        -F '\t' '$3 == "Europe/Paris" { found = 1 } END { exit !found }' /usr/share/zoneinfo/zone.tab
     PXE_RUST_GUIDED_DOCKER_IMAGE="$image" bash tests/integration/test_server_fresh_distribution.sh docker
     docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Size}} bytes {{.Id}}' "$image"
     docker run -d --name "$name" "$image" >/dev/null

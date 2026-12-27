@@ -398,6 +398,7 @@ fn native<'a>(family: &'a str, model: &'a Model) -> pages::Native<'a> {
         email: text(&model.email),
         role: model.ansible_role.as_deref(),
         extra: model.ansible_extra_vars.as_deref(),
+        regional: None,
     }
 }
 
