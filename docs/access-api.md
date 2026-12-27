@@ -60,7 +60,7 @@ Les collections utilisent `?page=1` avec 100 entrées par page et renvoient `ite
 
 Un jeton absent, expiré ou révoqué renvoie `401`. Un jeton valide dont les droits sont insuffisants renvoie `403` avec le droit attendu dans `scope`. Les autres refus renvoient `error`, un code stable, et selon le cas `message`, une phrase en français, et `field`, le champ en cause. Une réponse peut gagner de nouveaux champs : ignorez ceux que vous ne connaissez pas.
 
-Chaque ajout, commande, vérification, lancement ou annulation figure dans le journal des accès, avec le compte et le jeton.
+Chaque ajout, commande, vérification, lancement ou annulation figure dans le journal des accès, avec le compte et le jeton. Une demande refusée, ou renvoyée avec la même clé, ne fait rien et n’y ajoute rien.
 
 Un jeton émis avant une mise à jour garde ses droits : pour lui en ajouter, renouvelez-le ou créez-en un autre.
 

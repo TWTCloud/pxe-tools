@@ -178,13 +178,18 @@ jeton d'avant la mise à jour. Le lot 4 fait de même pour `ansible.run`, `remot
 | 2. Installation | Modèles, options d'un appareil, lancement, suivi, annulation. Essai réel sur une machine virtuelle avant la fusion. | 1 | Fusionné (PR 509) |
 | 3. Comptes de service | Compte sans connexion, jetons créés par un administrateur | 1 | Fusionné (PR 510) |
 | 5. Description OpenAPI | Fichier servi par l'API, avec un test qui échoue si une route manque | 2 | Fusionné (PR 511) |
-| 4. Ansible et serveurs existants | Ajout avec empreinte, playbook approuvé, résultat | PR 467 | Cette PR (515) |
+| 4. Ansible et serveurs existants | Ajout avec empreinte, playbook approuvé, résultat | PR 467 | Fait (PR 515) |
 | 6. Autres systèmes | Autres Linux, Debian personnalisé, Windows | 2, et le démarrage réseau de ces systèmes | Plus tard |
 
 Essai du lot 2, le 27 décembre 2026, sur Hyper-V : installation de Debian 13.8 lancée et suivie jusqu'au premier
 démarrage, demande renvoyée sans doublon, annulation avant le début avec un disque intact. Sur ce client BIOS, trois
 étapes sont restées `unreported` alors qu'elles avaient eu lieu : `dhcp_request_install`,
 `grub_config_served_install` et `install_reboot_done`. Le résultat final reste juste.
+
+Essai du lot 4, le 27 décembre 2026, entre deux machines virtuelles Debian 13 ARM64 : serveur ajouté avec son empreinte,
+vérifié, puis configuré par un playbook approuvé ; demande renvoyée sans rejouer le playbook ; clé d'hôte remplacée,
+serveur bloqué sans aucune connexion, débloqué seulement par la commande locale ; playbook modifié ou approbation
+désactivée, refus sans effet. La relance d'Ansible sur une machine installée n'a été vérifiée que par les tests.
 
 ## Plus tard : raccordement à un hyperviseur
 
