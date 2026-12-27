@@ -62,6 +62,12 @@ pub(super) fn wipe(http: &Path, tftp: &Path, mok: &Path, scripts: &Path) -> io::
     if !off.success() {
         return Err(invalid("Arrêt des services PXE non confirmé"));
     }
+    let unshared = Command::new("/bin/bash")
+        .arg(scripts.join("bootstrap-apply-iso-share.sh"))
+        .status()?;
+    if !unshared.success() {
+        return Err(invalid("Arrêt du partage NFS non confirmé"));
+    }
     clear_directory(&transfer, &[".pxe-menu.lock", "pxelinux.cfg"])?;
     clear_directory(&bios_menus, &[])?;
     for directory in [images, scripts_by_network, keys].into_iter().flatten() {

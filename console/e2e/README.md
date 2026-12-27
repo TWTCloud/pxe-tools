@@ -66,16 +66,7 @@ test("le menu se ferme avec Échap et rend le focus", async ({ page }) => {
 
 `test.fail(true, "Défaut de main : …")` garde un essai juste alors que le produit ne l’est pas encore : l’essai
 s’exécute, son échec est attendu, et il devient **rouge dès que le défaut est corrigé**. La PR qui corrige retire la
-ligne. Aujourd’hui :
-
-| Essai | Défaut | Correction |
-| --- | --- | --- |
-| `reglages` : rien n’est demandé avant de connaître les droits | Ouverte directement, la page lit toutes les sections, même celles que le compte ne voit pas | PR 414 |
-| `reglages` : un lien direct arrive sur sa section | La page défile avant l’arrivée des données, qui repoussent la section hors de l’écran | PR 414 |
-| `reglages` : la liste et le sommaire mènent à la section choisie | Deux défilements s’annulent, la page ne bouge pas | PR 414 |
-| `ansible` : un long dossier de playbooks à 320 px | Le chemin ne va pas à la ligne | PR 416 |
-| `comptes` : changer son mot de passe ne renvoie pas à la connexion | Un rappel d’activité parti pendant le changement porte l’ancienne session, et son refus ramène à la connexion | PR 417 |
-| `partitionner` : le choix du disque et les réglages de l’installation à 320 px | Deux boutons ne vont pas à la ligne | PR 423 |
+ligne. Aujourd’hui, aucun essai n’est dans ce cas.
 
 ## Copier en HTTP
 
@@ -83,6 +74,12 @@ ligne. Aujourd’hui :
 ouvre donc la console à `http://console-pxe.test`, un nom réservé aux essais, à travers le relais de `outils/relais.ts`,
 et vérifie d’abord que `window.isSecureContext` vaut `false`. Le relais est nécessaire parce que le serveur renvoie
 toujours HTTP vers HTTPS. La copie est jugée en collant dans un champ, comme le ferait une personne.
+
+## Avant la première session
+
+`testNeuf` (`outils/essai.ts`) donne à chaque essai son propre serveur, jamais configuré, sans session : les écrans du
+premier démarrage changent l’état du serveur et ne peuvent pas se le partager. `ouvrirEntree` ouvre leur adresse, qui est
+celle du serveur et non une ancre de `/app/`.
 
 ## Ce que cette suite ne couvre pas
 

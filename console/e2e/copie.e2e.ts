@@ -63,6 +63,35 @@ test("un double-clic sélectionne le mot d’une confirmation, sans le copier", 
   await expect(fenetre.getByRole("status").filter({ hasText: "Copié" })).toHaveCount(0);
 });
 
+test("après un glissé, qui sélectionne le mot d’une confirmation sans le copier, un clic le copie encore", async ({ page, browserName }) => {
+  if (browserName === "chromium") await page.context().grantPermissions(["clipboard-write"]);
+  await ouvrir(page, "/appareils/6/reglages", "atelier-06");
+  await page.getByRole("button", { name: "Supprimer…" }).click();
+  const fenetre = page.getByRole("alertdialog", { name: /^Supprimer atelier-06/ });
+  const mot = fenetre.getByTitle("Copier");
+  const copie = fenetre.getByRole("status").filter({ hasText: "Copié" });
+  await expect(mot).toBeVisible();
+  // La fenêtre s’ouvre en grandissant : le mot ne se vise qu’une fois en place.
+  await mot.click({ trial: true });
+  const cadre = (await mot.locator("[data-valeur]").boundingBox())!;
+  const y = cadre.y + cadre.height / 2;
+  await page.mouse.move(cadre.x + 5, y);
+  await page.mouse.down();
+  await page.mouse.move(cadre.x + 40, y, { steps: 6 });
+  await page.mouse.up();
+  // Plus long que l’attente d’un second appui : la copie aurait été annoncée.
+  await page.evaluate(() => new Promise((rendre) => setTimeout(rendre, 600)));
+  await expect(copie).toHaveCount(0);
+  // Selon le navigateur, le glissé prend tout le mot ou une partie.
+  expect("SUPPRIMER").toContain(await page.evaluate(() => getSelection()!.toString().trim() || "rien n’est sélectionné"));
+
+  await page.mouse.click(cadre.x + 20, y);
+  await expect(copie).toBeVisible();
+  await expect(fenetre.getByRole("textbox")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(fenetre.getByRole("textbox")).toHaveValue("SUPPRIMER");
+});
+
 for (const geste of ["clic", "clavier"] as const)
   test(`en HTTPS, une adresse se copie au ${geste}`, async ({ page, browserName }) => {
     // Chrome accorde l’écriture à l’onglet actif ; le Chromium sans fenêtre de la CI la refuse si on ne la lui donne pas.

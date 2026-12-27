@@ -123,7 +123,9 @@ def negotiate(args):
         assert ipaddress.IPv4Address(args.first) <= offered <= ipaddress.IPv4Address(args.last), offered
         assert options.get(3) == socket.inet_aton(args.gateway), options
         assert options.get(6) == socket.inet_aton(args.dns), options
-        filename = options.get(67, bootp[-1]).strip(b'\x00').decode('ascii')
+        # shim only reads the BOOTP field, even though firmware requests and accepts option 67.
+        assert 67 not in options, options
+        filename = bootp[-1].split(b'\x00', 1)[0].decode('ascii')
         assert filename == args.bootfile, filename
         if args.bootfile:
             assert bootp[9] == socket.inet_aton(args.server), bootp

@@ -8,16 +8,16 @@
 mod tests;
 
 use crate::{
-    boot_networks, images,
+    alpine, boot_networks, images, setting,
     web::{
         access::{Account, Permission},
         jobs::json_reply,
         overview::{self, Network, NextStep},
-        worker_status, ErrorBox, Reply,
+        worker_status, ErrorBox, Reply, ACTIVATE_PXE, DEFERRED_NETWORK,
     },
 };
 use hyper::StatusCode;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{net::Ipv4Addr, path::Path};
 
@@ -50,7 +50,7 @@ pub(in crate::web) fn serve(
     json_reply(
         StatusCode::OK,
         json!({
-            "network": state.filter(|_| settings).map(network),
+            "network": state.filter(|_| settings).map(|state| network(db, state)).transpose()?,
             "worker": worker,
             "setup": setup,
             "images": boot_images.map(|(_, images)| images.iter().map(image).collect::<Vec<_>>()),
@@ -58,8 +58,9 @@ pub(in crate::web) fn serve(
     )
 }
 
-fn network(network: Network) -> Value {
-    json!({
+fn network(db: &Connection, network: Network) -> Result<Value, ErrorBox> {
+    Ok(json!({
+        "preparation": preparation(db)?,
         "active": network.active,
         "ready": network.ready,
         "tone": network.tone,
@@ -74,7 +75,37 @@ fn network(network: Network) -> Value {
             "tone": link.tone,
             "status": link.status,
         })).collect::<Vec<_>>(),
-    })
+    }))
+}
+
+/// Ce que le serveur finit seul après l’assistant : télécharger Alpine, puis activer le réseau.
+/// Nul quand rien n’est en attente.
+fn preparation(db: &Connection) -> Result<Value, ErrorBox> {
+    if setting(db, DEFERRED_NETWORK)?.is_empty() {
+        return Ok(Value::Null);
+    }
+    let download = alpine::latest(db)?.filter(|job| !job.removal);
+    if let Some(job) = download.filter(|job| job.status != "success") {
+        return Ok(json!({
+            "step": "alpine",
+            "failed": !job.active(),
+            "progress": job.progress,
+            "job": job.id,
+        }));
+    }
+    let activation = db
+        .query_row(
+            "SELECT id, status FROM init_jobs WHERE job_type=?1 ORDER BY id DESC LIMIT 1",
+            [ACTIVATE_PXE],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    Ok(json!({
+        "step": "activation",
+        "failed": activation.as_ref().is_some_and(|(_, status)| status == "failed"),
+        "progress": null,
+        "job": activation.map(|(id, _)| id),
+    }))
 }
 
 /// L’adresse de la nouvelle console qui correspond à celle des pages HTML.

@@ -56,11 +56,8 @@ test("un long nom de modèle tient à 320 px", async ({ page }) => {
   await ouvrir(page, "/appareils/1/installer", "Installer un système");
   await page.getByRole("button", { name: /^Debian 13\.7\.0/ }).click();
   await page.getByRole("button", { name: /nvme0n1/ }).click();
-  const liste = page.getByRole("combobox", { name: "Modèle d’installation" });
-  await expect(liste).toHaveText(/prévu pour/);
-  // Le reste de l’étape dépasse encore à cette largeur : voir `partitionner.e2e.ts`.
-  const cadre = await liste.boundingBox();
-  expect(cadre!.x + cadre!.width).toBeLessThan(320);
+  await expect(page.getByRole("combobox", { name: "Modèle d’installation" })).toHaveText(/prévu pour/);
+  await sansDebordement(page);
 });
 
 test("chaque système proposé montre ses réglages sans rien couper", async ({ page }) => {

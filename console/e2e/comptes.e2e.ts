@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { COMPTE, expect, surveiller, test, type Page, type Serveur } from "./outils/essai.ts";
 import { champSecret, ouvreEtFermeAuClavier, ouvrir, saisirSecret, sansDebordement, verifierOuverture } from "./outils/controles.ts";
 import { colle } from "./outils/presse-papiers.ts";
-import { LECTURE_TROP_TOT, ouvrirSection } from "./outils/reglages.ts";
+import { ouvrirSection } from "./outils/reglages.ts";
 import { jouer } from "./outils/reponses.ts";
 
 const suffixe = () => randomBytes(3).toString("hex");
@@ -34,8 +34,6 @@ async function connecter(page: Page, nom: string, secret: string) {
 }
 
 const ouvrirComptes = (page: Page) => ouvrirSection(page, "comptes");
-
-test.beforeEach(({ surveillance }) => surveillance.tolerer(LECTURE_TROP_TOT));
 
 test("« Mon compte » s’ouvre en clair et en sombre à 320 et 390 px", async ({ page }) => {
   await verifierOuverture(page, "/compte", "Mon compte");
@@ -174,7 +172,7 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
   await expect(page.getByText(`Compte « ${nom} », accès personnalisé.`)).toBeVisible();
   const [actuel, nouveau, encore] = ["Mot de passe actuel", "Nouveau mot de passe", "Le même, encore une fois"] as const;
   const changer = page.getByRole("button", { name: "Changer le mot de passe" });
-  // Sans ce rappel d’activité, l’essai ne dépend pas du défaut que garde l’essai suivant.
+  // Le vrai rappel d’activité peut être refusé pendant le changement, et le navigateur le noterait : l’essai suivant s’en charge.
   await jouer(page, "POST", "/admin/session", { remaining: 3600 });
   const suivant = motDePasse();
   await saisirSecret(page, actuel, "ce-n-est-pas-lui");
@@ -187,7 +185,7 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
   // Compilé sans optimisation, le serveur met plusieurs secondes à vérifier puis à protéger un mot de passe.
   await expect(page.getByText("Mot de passe changé")).toBeVisible({ timeout: 30_000 });
   await expect(champSecret(page, nouveau)).toHaveValue("");
-  const relevees = erreurs().filter((e) => !/status of 4\d\d.*(\/me\/password|\/settings|\/accounts)/.test(e));
+  const relevees = erreurs().filter((e) => !/status of 4\d\d.*\/me\/password/.test(e));
   await contexte.close();
   expect(relevees, "erreurs relevées dans le navigateur").toEqual([]);
 
@@ -201,7 +199,6 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
 });
 
 test("changer son mot de passe ne renvoie pas à la connexion", async ({ browser, serveur }) => {
-  test.fail(true, "Défaut de la PR 417 : un rappel d’activité parti pendant le changement porte l’ancienne session, son refus ramène à la connexion.");
   test.slow();
   const { nom, secret } = await creerCompte(serveur, ["devices.read"]);
   const contexte = await browser.newContext({ storageState: { cookies: [], origins: [] } });

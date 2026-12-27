@@ -139,7 +139,7 @@ function Module({ r, secret, surSecret }: { r: ReglagesAnsible; secret: string |
     <Bloc titre="Exécution">
       <Input label="Compte SSH sur les appareils (facultatif)" placeholder="ansible" spellCheck={false} value={s.target_user} onChange={(e) => changer({ target_user: e.target.value })} {...(refus.target_user ? enErreur(refus.target_user) : { description: "Vide : le compte ansible, créé à l’installation de Debian quand un playbook et une clé sont réglés." })} />
       <InputArea label="Clé publique SSH (facultatif)" className="font-mono" rows={3} spellCheck={false} value={s.ssh_pubkey} onChange={(e) => changer({ ssh_pubkey: e.target.value })} {...(refus.ssh_pubkey ? enErreur(refus.ssh_pubkey) : { description: `Celle de la clé privée du service Ansible, qui est ${r.module.private_key_on_worker ? "présente" : "indisponible"} sur le serveur.` })} />
-      <p className={note}>Dossier des playbooks : <span className="donnee">{r.module.workdir}</span>. {PLAYBOOKS[playbooks.source]}{playbooks.source === "profile" && (playbooks.names.join(", ") || "aucun")}</p>
+      <p className={note}>Dossier des playbooks : <span className="donnee break-all whitespace-normal">{r.module.workdir}</span>. {PLAYBOOKS[playbooks.source]}{playbooks.source === "profile" && (playbooks.names.join(", ") || "aucun")}</p>
       <Depliable titre="Redéploiement automatique (facultatif)" ouvertAuDepart={r.webhook.enabled || r.webhook.secret_saved || secret !== undefined}>
         <Checkbox label="Activer les redéploiements automatiques" checked={s.webhook_enabled} onCheckedChange={(v) => changer({ webhook_enabled: Boolean(v) })} />
         {refus.webhook_enabled && <p role="alert" className="m-0 text-base text-kumo-danger">{refus.webhook_enabled}</p>}

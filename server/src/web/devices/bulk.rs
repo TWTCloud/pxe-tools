@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{advanced, escape, page, removal, Device, ErrorBox, Reply};
-use crate::web::ui::ConsoleSection;
+use crate::web::ui::{copy_word, ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe, web::jobs::json_reply};
 use hyper::{Method, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
@@ -158,8 +158,13 @@ fn delete_form(db: &Connection, number: u32, query: &str) -> Result<Reply, Error
 <form method="post" action="/admin/inventaire/bulk-delete">"#,
     );
     let next = device_checkboxes(db, number, query, &mut html)?;
-    html.push_str(r#"<p><label>Saisissez SUPPRIMER <input name="confirm" required autocomplete="off"></label></p>
-<button>Supprimer les appareils sélectionnés</button></form>"#);
+    write!(
+        html,
+        r#"<div class="field"><label for="bulk-delete-confirm">Saisissez {}</label>
+<input id="bulk-delete-confirm" name="confirm" required autocomplete="off"></div>
+<button>Supprimer les appareils sélectionnés</button></form>"#,
+        copy_word("SUPPRIMER")
+    )?;
     pagination(&mut html, "/admin/inventaire/bulk-delete", number, next)?;
     Ok(page(ConsoleSection::Devices, "Suppression par lots", &html))
 }
@@ -509,7 +514,12 @@ fn preview_page(selection: &Selection, targets: &[Value], ready: usize) -> Resul
         html.push_str(r#"<input type="hidden" name="wake_now" value="1"><p>Le serveur demandera le redémarrage des appareils prêts.</p>"#);
     }
     if erase {
-        html.push_str(r#"<p><label>Saisissez EFFACER pour confirmer le pré-effacement des disques indiqués <input name="erase" required autocomplete="off"></label></p>"#);
+        write!(
+            html,
+            r#"<div class="field"><label for="bulk-erase">Saisissez {} pour confirmer le pré-effacement des disques indiqués</label>
+<input id="bulk-erase" name="erase" required autocomplete="off"></div>"#,
+            copy_word("EFFACER")
+        )?;
     }
     if ready > 0 {
         write!(html, "<p>Toutes les données des disques indiqués seront effacées au prochain démarrage PXE.</p><button class=\"button--danger\">Effacer les disques et installer {ready} appareil(s)</button>")?;

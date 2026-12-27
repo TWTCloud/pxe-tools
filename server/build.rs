@@ -31,7 +31,11 @@ fn embed() -> String {
         .map(|entry| entry.expect("read console/dist/assets").file_name())
         .collect();
     names.sort();
-    let mut app = format!("Some(App {{ page: {}, assets: &[", include("index.html"));
+    let mut app = format!(
+        "Some(App {{ page: {}, entrance: {}, assets: &[",
+        include("index.html"),
+        include("entree.html")
+    );
     for name in names {
         let name = name.to_str().expect("file name in UTF-8");
         let kind = match Path::new(name).extension().and_then(OsStr::to_str) {
