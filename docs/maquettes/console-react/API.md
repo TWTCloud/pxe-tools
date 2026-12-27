@@ -101,13 +101,14 @@ dernière configuration.
 | `DELETE systems/service` | retirer Alpine : `{"confirm":"Alpine"}`, refusé tant que PXE en a besoin (asynchrone) | images.write | `alpine::queue_removal` | A5 |
 | `GET catalog` | familles, versions, architectures, actualisation, automatique, `pxe_ready` | images.read | `catalog()` | A5 |
 | `POST catalog/selection`, `catalog/refresh`, `PUT catalog/auto` | | images.write | `queue_image`, `refresh_catalog`, `auto_refresh` | A5 |
-| `POST media`, `media/rhel`, `media/windows-evaluation` | import par nom de fichier, lien ou jeton → 202 | images.write | `media`, `rhel::queue` | A5 |
+| `POST media`, `media/rhel`, `media/windows-evaluation` | import par nom de fichier ou lien, DVD avec jeton (`{images, token}`), évaluations (`{versions, language}`) → 202 | images.write | `media`, `images/rhel.rs`, `images/windows_catalog.rs` | A5 |
+| `GET media/offers` | DVD Red Hat et versions d’évaluation proposés, avec leur état et leurs langues | images.write | `catalog_series` | A5 |
 | `POST /api/media/upload` (existe) | binaire, `application/octet-stream` imposé | images.write | tel quel | A5 |
 | `GET`/`PUT storage`, `GET`/`POST storage/folders` | dossier d'import | administrateur | `browse_storage`, `create_storage` | A5 |
 
 Fait en A5 : `GET systems` porte aussi les préparations de médias et le système de service (pas de
-`GET jobs?ids=`), et `GET catalog` les distributions et Proxmox VE. Restent dans la console actuelle : le jeton
-Red Hat, l’évaluation de Windows Server et le dossier d’import (`storage`).
+`GET jobs?ids=`), et `GET catalog` les distributions et Proxmox VE. Le jeton Red Hat, l’évaluation de Windows
+Server (`media/offers` donne les choix) et le dossier d’import (`storage`) sont portés depuis.
 
 ### Modèles d'installation
 
@@ -166,8 +167,8 @@ suppression de l’ancienne clé privée enregistrée en base n’est pas porté
 | `POST group-rights`, `PUT`/`DELETE group-rights/{id}` | droits par groupe ; la liste est rendue par `GET accounts` | administrateur | `web/access.rs`, `web/oidc.rs` | A9 |
 | `GET access-events` | 30 derniers changements de comptes, droits et jetons | administrateur | `web/access.rs` | A9 |
 
-La liaison d’un fournisseur passe par la route de formulaire `POST /admin/profile/oidc/{nom}`, qui ramène à
-l’ancienne page de profil (à reprendre avant la bascule).
+La liaison d’un fournisseur passe par la route de formulaire `POST /admin/profile/oidc/{nom}` ; avec
+`retour=app`, elle ramène à « Mon compte » de la nouvelle console (`#/compte?identity=…`).
 
 ## 4. Ce qui change dans le comportement du moteur
 
