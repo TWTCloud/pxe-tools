@@ -10,7 +10,7 @@ use crate::{
     pxe::normalize_mac,
     web::{
         access::{Account, Permission},
-        activity,
+        activity, device_ansible,
         device_operations::Operation,
         device_settings::{Presence, PRESENCE},
         devices::{
@@ -462,6 +462,14 @@ fn detail(db: &Connection, id: i64, account: &Account) -> Result<Reply, ErrorBox
     sheet["planned_system"] = planned.then(|| system(&config, None)).flatten().into();
     sheet["pending_request"] = pending_request(db, id, &device, account)?;
     sheet["actions"] = actions(db, id, &device, account, &blockers, reservation.is_some())?;
+    sheet["ansible"] = device_ansible::sheet(
+        db,
+        id,
+        &device.status,
+        device.rescue,
+        &config,
+        account.allows(Permission::Ansible),
+    )?;
     sheet["blockers"] = blockers
         .iter()
         .map(|blocker| json!({"code": blocker.code, "message": blocker.reason}))

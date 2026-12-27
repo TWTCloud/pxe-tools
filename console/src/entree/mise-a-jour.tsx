@@ -68,7 +68,7 @@ export function MiseAJour() {
   if (state === "checking")
     return (
       <Carte titre="Recherche d’une version plus récente" texte="Une demi-minute au plus.">
-        <div className="flex items-center gap-3 text-base text-kumo-default" role="status"><Loader size={16} aria-hidden="true" />Le serveur interroge le dépôt de PXE Tools.</div>
+        <div className="flex items-center gap-3 text-base text-kumo-default" role="status"><span className="flex" aria-hidden="true"><Loader size={16} /></span>Le serveur interroge le dépôt de PXE Tools.</div>
         <Actions><LinkButton href={SUITE} variant="ghost">Continuer sans attendre</LinkButton></Actions>
       </Carte>
     );

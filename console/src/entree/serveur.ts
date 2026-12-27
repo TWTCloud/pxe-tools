@@ -89,6 +89,39 @@ export const lireMiseAJour = () => demander<EtatMiseAJour>("/init/api/update");
 /** Une version : l’installer. Sans version : chercher de nouveau. */
 export const lancerMiseAJour = (version?: string) => demander<EtatMiseAJour>("/init/api/update", version ? { install: version } : {});
 
+export interface OptionsConnexion {
+  /** `proxy` : seules entrent les personnes déjà identifiées par le portail placé devant la console. */
+  mode: "local" | "proxy" | "unavailable";
+  providers: { label: string; address: string }[];
+  /** Le mot de passe n’ouvre plus que les comptes de secours. */
+  break_glass_only: boolean;
+  settings_valid: boolean;
+}
+
+export const lireConnexion = () => demander<OptionsConnexion>("/login/api/options");
+/** `next` : l’adresse demandée avant de devoir se connecter. Le serveur la contrôle, et rend celle à ouvrir. */
+export const seConnecter = (username: string, password: string, next: string | null) => demander<Suite>("/login/api/session", { username, password, next });
+
+export interface EtatReinitialisation {
+  /** `ready` : la configuration peut commencer. `idle` : aucune réinitialisation. */
+  state: "pending" | "failed" | "ready" | "idle";
+  network_active: boolean;
+}
+
+export const lireReinitialisation = () => demander<EtatReinitialisation>("/init/reset-status");
+
+export interface EssaiPort {
+  /** Le port de cette page. */
+  port: number;
+  /** Le port gardé. */
+  active: number;
+  /** `token` : seulement pour la personne qui a lancé l’essai. */
+  trial: { port: number; mine: boolean; token: string | null } | null;
+}
+
+export const lireEssaiPort = () => demander<EssaiPort>("/settings/console/trial");
+export const garderPort = (confirm: string) => demander<EssaiPort>("/settings/console/trial", { confirm });
+
 export type Role = "console" | "external" | "proxy" | "server";
 
 export interface Interface {

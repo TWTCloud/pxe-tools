@@ -28,8 +28,8 @@ use std::{
 
 pub(super) const ROUTE: &str = "/settings/ansible";
 pub(super) const VAULT: &str = "/settings/ansible/vault-unlock";
-const DEFAULT_WORKDIR: &str = "/home/ansible/ansible";
-const DEFAULT_TARGET_USER: &str = "ansible";
+pub(super) const DEFAULT_WORKDIR: &str = "/home/ansible/ansible";
+pub(super) const DEFAULT_TARGET_USER: &str = "ansible";
 pub(super) const PROFILE_PATH_HELP: &str = "Indiquez le chemin du fichier JSON depuis la racine du dépôt. Laissez vide pour utiliser le dépôt complet.";
 
 pub(super) enum Activation {
@@ -41,7 +41,7 @@ pub(super) enum Activation {
 pub(super) const APT_BUSY: &str =
     "Une opération APT est en cours. Attendez sa fin, puis enregistrez à nouveau.";
 
-const MODULE_REQUIRED: &str = "Installez le module Ansible avant de configurer son exécution.";
+pub(super) const MODULE_REQUIRED: &str = "Installez le module Ansible avant de configurer son exécution.";
 
 pub(super) fn module_available(db: &Connection) -> Result<bool, ErrorBox> {
     if apt_updates::enabled() {
@@ -101,9 +101,10 @@ pub(super) fn serve(
         if !module_available(db)? {
             return render(db, None, Some(MODULE_REQUIRED));
         }
-        let Some(password) = fields.get("vault_password").filter(|value| {
-            fields.len() == 1 && (1..=1024).contains(&value.len()) && !value.contains('\0')
-        }) else {
+        let Some(password) = fields
+            .get("vault_password")
+            .filter(|value| fields.len() == 1 && valid_vault_password(value))
+        else {
             return Ok(invalid("Mot de passe Vault invalide\n"));
         };
         return Ok(match save_vault(password.as_bytes()) {
@@ -121,14 +122,10 @@ pub(super) fn serve(
             let Some(role) = fields.get("role").filter(|role| super::presets::valid_playbook(role)) else {
                 return Ok(invalid("Playbook invalide\n"));
             };
-            let current = approved_sources::candidate(&tx)?
-                .and_then(|candidate| approved_sources::receipt(&candidate, role));
-            let Some(receipt) = current.filter(|receipt| fields.len() == 2
-                && fields.get("digest").is_some_and(|value| *value == approved_sources::fingerprint(receipt)))
-            else {
+            let digest = fields.get("digest").map_or("", |value| value.as_ref());
+            if fields.len() != 2 || !approve(&tx, role, digest)? {
                 return Ok(plain(StatusCode::CONFLICT, "Les sources ont changé. Relisez les fichiers avant de les approuver.\n"));
-            };
-            store(&tx, &format!("ansible_approved_source:{role}"), &receipt)?;
+            }
             tx.commit()?;
             return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
         }
@@ -161,7 +158,7 @@ pub(super) fn serve(
     };
     let (values, secret) = match mutation {
         Ok(settings) => settings,
-        Err(message) => return Ok(invalid(message)),
+        Err((_, message)) => return Ok(invalid(message)),
     };
     for (key, value) in values {
         store(&tx, key, &value)?;
@@ -235,7 +232,7 @@ fn render(
     render_git(db, &mut html)?;
     render_approved_sources(db, &mut html)?;
     if installed {
-        let pending = if vault_dir().join("unlock").is_file() {
+        let pending = if vault_pending() {
             "Déverrouillage en attente"
         } else {
             "En attente d’un mot de passe"
@@ -483,23 +480,10 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
             html.push_str("</small>");
         }
     }
-    let key_path = env::var_os("PXE_ANSIBLE_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/home/ansible"))
-        .join(".ssh/ansible_automation");
-    let mut public_key = setting(db, "ansible_ssh_pubkey")?;
-    if public_key.is_empty() {
-        if let Ok(file) = fs::File::open(key_path.with_extension("pub")) {
-            let mut raw = String::new();
-            if file.take(8192).read_to_string(&mut raw).is_ok() && valid_pubkey(raw.trim()) {
-                public_key = raw.trim().to_owned();
-            }
-        }
-    }
+    let (public_key, key_on_worker) = ssh_keys(db)?;
     html.push_str(r#"<div class="field"><label for="ansible-ssh-key">Clé publique SSH</label><textarea id="ansible-ssh-key" name="ssh_pubkey" aria-describedby="ansible-ssh-key-help">"#);
     escape(html, &public_key);
-    let key_installed = if key_path.is_file() {
+    let key_installed = if key_on_worker {
         "présente sur le worker"
     } else {
         "indisponible sur le worker"
@@ -601,13 +585,46 @@ pub(super) fn runtime_status(db: &Connection) -> rusqlite::Result<&'static str> 
     )
 }
 
-type Mutation = (Vec<(&'static str, String)>, Option<String>);
-type Fields<'a> = HashMap<std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>>;
+/// La clé publique enregistrée, sinon celle que le service a posée, et la présence de sa clé privée.
+pub(super) fn ssh_keys(db: &Connection) -> rusqlite::Result<(String, bool)> {
+    let key_path = env::var_os("PXE_ANSIBLE_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/home/ansible"))
+        .join(".ssh/ansible_automation");
+    let mut public_key = setting(db, "ansible_ssh_pubkey")?;
+    if public_key.is_empty() {
+        if let Ok(file) = fs::File::open(key_path.with_extension("pub")) {
+            let mut raw = String::new();
+            if file.take(8192).read_to_string(&mut raw).is_ok() && valid_pubkey(raw.trim()) {
+                public_key = raw.trim().to_owned();
+            }
+        }
+    }
+    Ok((public_key, key_path.is_file()))
+}
 
-fn git_settings(
+/// Approuve les fichiers présentés pour un playbook. Faux s’ils ont changé depuis leur lecture.
+pub(super) fn approve(db: &Connection, role: &str, digest: &str) -> Result<bool, ErrorBox> {
+    let current = approved_sources::candidate(db)?
+        .and_then(|candidate| approved_sources::receipt(&candidate, role));
+    let Some(receipt) = current.filter(|receipt| digest == approved_sources::fingerprint(receipt))
+    else {
+        return Ok(false);
+    };
+    store(db, &format!("ansible_approved_source:{role}"), &receipt)?;
+    Ok(true)
+}
+
+type Mutation = (Vec<(&'static str, String)>, Option<String>);
+/// Le champ de formulaire en cause, vide s’il n’y en a pas un seul, et le message.
+pub(super) type Refused = (&'static str, &'static str);
+pub(super) type Fields<'a> = HashMap<std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>>;
+
+pub(super) fn git_settings(
     db: &Connection,
     fields: &Fields<'_>,
-) -> Result<Result<Mutation, &'static str>, ErrorBox> {
+) -> Result<Result<Mutation, Refused>, ErrorBox> {
     if fields.keys().any(|key| {
         !matches!(
             key.as_ref(),
@@ -621,13 +638,13 @@ fn git_settings(
                 | "github_push_token_clear"
         )
     }) {
-        return Ok(Err("Formulaire Git invalide\n"));
+        return Ok(Err(("", "Formulaire Git invalide\n")));
     }
     let value = |key| fields.get(key).map(|value| value.trim());
     let enabled = match value("preset_git_enabled") {
         Some("on") => "on",
         None | Some("off") => "off",
-        _ => return Ok(Err("Choix de synchronisation Git invalide\n")),
+        _ => return Ok(Err(("preset_git_enabled", "Choix de synchronisation Git invalide\n"))),
     };
     let current_repo = setting(db, "ansible_repo_url")?;
     let current_branch = with_default(db, "ansible_repo_branch", "main")?;
@@ -637,18 +654,18 @@ fn git_settings(
     let profile = value("repo_profile").unwrap_or(&current_profile);
     let directory = with_default(db, "ansible_playbooks_dir", DEFAULT_WORKDIR)?;
     if !valid_repository(repo) || (enabled == "on" && repo.is_empty()) {
-        return Ok(Err("URL du dépôt Git invalide\n"));
+        return Ok(Err(("repo_url", "URL du dépôt Git invalide\n")));
     }
     if !valid_branch(branch) {
-        return Ok(Err("Branche Git invalide\n"));
+        return Ok(Err(("repo_branch", "Branche Git invalide\n")));
     }
     if !profile_allowed(profile, &directory) {
-        return Ok(Err("Profil Git invalide ou clone partiel encore actif\n"));
+        return Ok(Err(("repo_profile", "Profil Git invalide ou clone partiel encore actif\n")));
     }
     let approved = match value("approved_sources") {
         Some("on") if !repo.is_empty() && !profile.is_empty() => "on",
         None | Some("off") => "off",
-        _ => return Ok(Err("L’approbation Ansible exige un dépôt et un profil Git.\n")),
+        _ => return Ok(Err(("approved_sources", "L’approbation Ansible exige un dépôt et un profil Git.\n"))),
     };
     let mut values = vec![
         ("ansible_approved_sources", approved.to_owned()),
@@ -667,7 +684,7 @@ fn git_settings(
         "github_push_token",
         &mut values,
     ) {
-        return Ok(Err(message));
+        return Ok(Err(("github_push_token", message)));
     }
     Ok(Ok((values, None)))
 }
@@ -699,11 +716,11 @@ fn save_secret(
     Ok(())
 }
 
-fn settings(
+pub(super) fn settings(
     db: &Connection,
     fields: &Fields<'_>,
     module_only: bool,
-) -> Result<Result<Mutation, &'static str>, ErrorBox> {
+) -> Result<Result<Mutation, Refused>, ErrorBox> {
     let get = |key| fields.get(key).map(|value| value.as_ref());
     let value = |key| get(key).unwrap_or_default().trim();
     if fields.keys().any(|name| {
@@ -737,12 +754,12 @@ fn settings(
         .any(|field| !matches!(value(field), "" | "1"))
         || !matches!(value("webhook_action"), "" | "regen_secret")
     {
-        return Ok(Err("Formulaire invalide ou clé privée SSH fournie\n"));
+        return Ok(Err(("", "Formulaire invalide ou clé privée SSH fournie\n")));
     }
     let enabled = fields.contains_key("ansible_enabled");
     let git = get("preset_git_enabled");
     if git.is_some_and(|value| !matches!(value, "on" | "off")) {
-        return Ok(Err("Choix de synchronisation Git invalide\n"));
+        return Ok(Err(("preset_git_enabled", "Choix de synchronisation Git invalide\n")));
     }
     let rotate = value("webhook_action") == "regen_secret";
     let webhook = fields.contains_key("webhook_enabled");
@@ -750,13 +767,14 @@ fn settings(
     let current_repo = setting(db, "ansible_repo_url")?;
     if rotate {
         if webhook && current_repo.trim().is_empty() {
-            return Ok(Err("Enregistrez le dépôt Git avant d’activer le webhook\n"));
+            return Ok(Err(("webhook_enabled", "Enregistrez le dépôt Git avant d’activer le webhook\n")));
         }
         let secret = crate::random_hex::<32>()?;
         let Ok(encoded) = instance_secrets::seal(secret.as_bytes()) else {
-            return Ok(Err(
+            return Ok(Err((
+                "",
                 "Clé maître de l’instance ou chiffrement indisponible\n",
-            ));
+            )));
         };
         return Ok(Ok((
             vec![
@@ -778,12 +796,12 @@ fn settings(
         let current_branch = with_default(db, "ansible_repo_branch", "main")?;
         let branch = get("repo_branch").unwrap_or(&current_branch).trim();
         if !valid_branch(branch) {
-            return Ok(Err("Branche Git invalide\n"));
+            return Ok(Err(("repo_branch", "Branche Git invalide\n")));
         }
         let current_profile = setting(db, "ansible_repo_profile")?;
         let profile = get("repo_profile").unwrap_or(&current_profile).trim();
         if !profile_allowed(profile, &current_directory) {
-            return Ok(Err("Profil Git invalide ou clone partiel encore actif\n"));
+            return Ok(Err(("repo_profile", "Profil Git invalide ou clone partiel encore actif\n")));
         }
         values.extend([
             ("ansible_repo_branch", branch.to_owned()),
@@ -820,23 +838,27 @@ fn settings(
     if !module_only
         && (!valid_repository(repository) || (git == Some("on") && repository.is_empty()))
     {
-        return Ok(Err("URL du dépôt Git invalide\n"));
+        return Ok(Err(("repo_url", "URL du dépôt Git invalide\n")));
     }
     if webhook && repository.is_empty() {
-        return Ok(Err(
+        return Ok(Err((
+            "webhook_enabled",
             "Désactivez le webhook pour utiliser des playbooks locaux\n",
-        ));
+        )));
     }
     if !preseed::technical_account(user)
         || !directory.starts_with('/')
         || directory.bytes().any(|byte| byte.is_ascii_control())
     {
-        return Ok(Err(
-            "Compte technique ou répertoire des playbooks invalide\n",
-        ));
+        let field = if preseed::technical_account(user) {
+            "playbooks_dir"
+        } else {
+            "target_user"
+        };
+        return Ok(Err((field, "Compte technique ou répertoire des playbooks invalide\n")));
     }
     if !public_key.is_empty() && !valid_pubkey(public_key) {
-        return Ok(Err("Clé publique SSH invalide\n"));
+        return Ok(Err(("ssh_pubkey", "Clé publique SSH invalide\n")));
     }
     values.extend([
         ("ansible_ssh_pubkey", public_key.to_owned()),
@@ -856,7 +878,7 @@ fn settings(
             "github_push_token",
             &mut values,
         ) {
-            return Ok(Err(message));
+            return Ok(Err(("github_push_token", message)));
         }
     }
     if let Err(message) = save_secret(
@@ -866,7 +888,7 @@ fn settings(
         "ansible_repo_webhook_secret",
         &mut values,
     ) {
-        return Ok(Err(message));
+        return Ok(Err(("webhook_secret", message)));
     }
     Ok(Ok((values, None)))
 }
@@ -881,13 +903,13 @@ pub(super) fn workdir(configured: &str) -> PathBuf {
     })
 }
 
-fn workdir_override() -> Option<PathBuf> {
+pub(super) fn workdir_override() -> Option<PathBuf> {
     env::var_os("ANSIBLE_WORKDIR")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
 }
 
-fn with_default(db: &Connection, key: &str, default: &str) -> rusqlite::Result<String> {
+pub(super) fn with_default(db: &Connection, key: &str, default: &str) -> rusqlite::Result<String> {
     let configured = setting(db, key)?;
     Ok(if configured.is_empty() {
         default.to_owned()
@@ -979,6 +1001,15 @@ fn vault_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/dev/shm/pxe-vault"))
 }
 
+pub(super) fn valid_vault_password(password: &str) -> bool {
+    (1..=1024).contains(&password.len()) && !password.contains('\0')
+}
+
+pub(super) fn vault_pending() -> bool {
+    vault_dir().join("unlock").is_file()
+}
+
+/// Déposé en mémoire pour la prochaine exécution, qui le consomme. Rien ne le relit ici.
 pub(crate) fn save_vault(password: &[u8]) -> io::Result<()> {
     let directory = vault_dir();
     match fs::DirBuilder::new().mode(0o700).create(&directory) {

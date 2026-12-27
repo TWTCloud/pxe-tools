@@ -259,7 +259,7 @@ mod tests {
     use super::*;
     use crate::web::{
         console::tests::{assert_header, Bench, APP, ENTRANCE, NAVIGATION},
-        testing::{send_request, RoutingFixture, RoutingReply},
+        testing::{send_request, DatabaseFile, RoutingFixture, RoutingReply},
     };
     use std::{net::Ipv4Addr, sync::Arc};
 
@@ -439,6 +439,50 @@ mod tests {
         assert_eq!(body(&refused)["error"], "closed");
         assert_eq!(bench.get("/init/api/access", "").await.status, 409);
         assert!(!refused.headers.contains("set-cookie"));
+    }
+
+    #[tokio::test]
+    async fn a_reset_is_followed_at_one_address() {
+        let mut bench = bench();
+        let file = DatabaseFile::new(
+            "INSERT INTO settings(key,value) VALUES('db_init_done','1');
+             INSERT INTO init_jobs(job_type,status) VALUES('system:factory_reset_wipe','running');",
+        );
+        let config = json!({ "driver": "sqlite", "path": file.0 }).to_string();
+        std::fs::write(&bench.site.database, config).unwrap();
+
+        let page = bench.get("/init", NAVIGATION).await;
+        assert_eq!((page.status, page.body.as_str()), (200, ENTRANCE));
+        let elsewhere = bench.get("/init/code", NAVIGATION).await;
+        assert_eq!(elsewhere.status, 302);
+        assert!(elsewhere.headers.contains("location: /init"));
+        let state = bench.get("/init/reset-status", "").await;
+        assert_eq!(
+            body(&state),
+            json!({ "state": "pending", "network_active": false })
+        );
+
+        file.open()
+            .execute("UPDATE init_jobs SET status='failed'", [])
+            .unwrap();
+        for path in ["/init", "/init/code"] {
+            let page = bench.get(path, NAVIGATION).await;
+            assert_eq!((page.status, page.body.as_str()), (200, ENTRANCE), "{path}");
+        }
+        let state = bench.get("/init/reset-status", "").await;
+        assert_eq!(
+            body(&state),
+            json!({ "state": "failed", "network_active": false })
+        );
+
+        Arc::get_mut(&mut bench.site).unwrap().console_app = None;
+        let page = bench.get("/init", NAVIGATION).await;
+        assert!(page.body.contains("Réinitialisation interrompue"));
+        file.open()
+            .execute("UPDATE init_jobs SET status='running'", [])
+            .unwrap();
+        let page = bench.get("/init/code", NAVIGATION).await;
+        assert!(page.body.contains("data-reset-progress"));
     }
 
     #[tokio::test]

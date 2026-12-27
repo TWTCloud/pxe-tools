@@ -5,6 +5,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import marque from "../assets/marque.svg";
 import { Cadre } from "../composants.tsx";
 
+/** De quel serveur il s’agit : plusieurs consoles peuvent être ouvertes côte à côte. */
+export const SERVEUR = <>Serveur <span className="donnee">{typeof window === "undefined" ? "" : window.location.hostname}</span></>;
+
 export function Cadrage({ titre, sousTitre, etapes, pied, children }: { titre: string; sousTitre?: ReactNode; etapes?: ReactNode; pied?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex h-dvh flex-col overflow-x-clip overflow-y-auto bg-kumo-canvas" id="contenu">

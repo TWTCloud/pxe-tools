@@ -640,8 +640,9 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
                 assert f'url --url={repo}'.encode() in config and f'inst.repo={repo}'.encode() in chain
             assert b'ignoredisk --only-use=vda\nclearpart --all --initlabel --drives=vda' in config
             assert b'%pre --erroronfail' in config and serial.encode() in config
-            assert b'%packages\n@^minimal-environment\ncurl\n%end' in config
-            assert b'%post --erroronfail' in config and b'/api/install-end' in config
+            environment = b'custom' if image.startswith('fedora-') else b'minimal'
+            assert b'%packages\n@^' + environment + b'-environment\ncurl\n%end' in config
+            assert b'%onerror' in config and b'%post --erroronfail' in config and b'/api/install-end' in config
         with sqlite3.connect(database) as db:
             assert db.execute('SELECT install_status FROM installations WHERE action_id=?', (action,)).fetchall() == [('in_progress',)]
             assert db.execute('SELECT status FROM actions WHERE id=?', (action,)).fetchone() == ('running',)

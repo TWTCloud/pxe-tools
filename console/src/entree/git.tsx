@@ -81,7 +81,7 @@ export function Git({ configuration: { options }, sonde: gardee }: { configurati
         <Input label="Adresse du dépôt" className="font-mono" placeholder="https://git.example.test/equipe/modeles.git" value={depot} disabled={occupe} onChange={(e) => modifier(() => setDepot(e.target.value.trim()))} spellCheck={false} autoComplete="off" inputMode="url"
           {...(adresseRefusee ? { error: adresseRefusee, "aria-invalid": true } : { description: "HTTPS ou SSH, telle que votre hébergeur Git l’affiche." })} />
 
-        {envoi === "lecture" && <p className="m-0 flex items-center gap-3 text-base text-kumo-default" role="status"><Loader size={16} aria-hidden="true" />Le serveur lit le dépôt…</p>}
+        {envoi === "lecture" && <p className="m-0 flex items-center gap-3 text-base text-kumo-default" role="status"><span className="flex" aria-hidden="true"><Loader size={16} /></span>Le serveur lit le dépôt…</p>}
         {echec && <Banner role="alert" variant="error" title="Le dépôt n’a pas été relié" description={echec} />}
         {arret && <Banner role="alert" variant="alert" title={arret.titre} description={arret.texte} />}
         {issue === "trouve" && <p className="m-0 flex items-center gap-2 text-base text-kumo-default" role="status"><CheckCircleIcon size={18} weight="fill" className="shrink-0 text-kumo-success" />Le dépôt répond. Profil trouvé : {sonde?.profiles[0]?.name}.</p>}

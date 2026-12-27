@@ -141,9 +141,19 @@ impl Wizard {
         app: Option<&console::App>,
     ) -> Reply {
         match (read_stage(config).await, path) {
-            (Some(Stage::Resetting), _) => ui::wizard_reset_waiting(),
-            (Some(Stage::ResetFailed), "/init") => ui::wizard_reset_failed(!pxe_active),
-            (Some(Stage::Admin), "/init") if pxe_active => ui::wizard_reset_waiting(),
+            // The React console follows the reset at one address only.
+            (Some(Stage::Resetting), path) if app.is_some() && path != "/init" => {
+                redirect(StatusCode::FOUND, "/init")
+            }
+            (Some(Stage::Resetting), _) => {
+                app.map_or_else(ui::wizard_reset_waiting, console::App::entrance)
+            }
+            (Some(Stage::ResetFailed), "/init") => {
+                app.map_or_else(|| ui::wizard_reset_failed(!pxe_active), console::App::entrance)
+            }
+            (Some(Stage::Admin), "/init") if pxe_active => {
+                app.map_or_else(ui::wizard_reset_waiting, console::App::entrance)
+            }
             _ if pxe_active => not_found(),
             (Some(Stage::Database | Stage::Admin), "/init/welcome") | (Some(Stage::Database), "/init") => {
                 if let Some(app) = app {
@@ -577,7 +587,7 @@ pub(super) async fn reset_status(config: &Path, pxe_active: bool) -> Reply {
         Some(Stage::Closed) => "idle",
         None => return unavailable(),
     };
-    super::jobs::json_reply(StatusCode::OK, serde_json::json!({ "state": state }))
+    super::jobs::json_reply(StatusCode::OK, serde_json::json!({ "state": state, "network_active": pxe_active }))
         .expect("valid factory reset status")
 }
 

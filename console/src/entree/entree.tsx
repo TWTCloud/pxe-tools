@@ -3,12 +3,15 @@ import { Button, Loader } from "@cloudflare/kumo";
 import type { ReactNode } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
-import { Actions, Cadrage, Carte, Repere, type Etape } from "./cadrage.tsx";
+import { Actions, Cadrage, Carte, Repere, SERVEUR, type Etape } from "./cadrage.tsx";
 import { Code } from "./code.tsx";
 import { Compte } from "./compte.tsx";
+import { Connexion } from "./connexion.tsx";
 import { ADRESSES } from "./reseau.ts";
 import { Git } from "./git.tsx";
 import { MiseAJour } from "./mise-a-jour.tsx";
+import { NouveauPort } from "./nouveau-port.tsx";
+import { Reinitialisation } from "./reinitialisation.tsx";
 import { Reseau } from "./reseau.tsx";
 import { lireConfiguration, lireSonde, quitterVers, type Configuration, type Sonde } from "./serveur.ts";
 import { Usage } from "./usage.tsx";
@@ -17,7 +20,13 @@ import { Verification } from "./verification.tsx";
 const ETAPES: Etape[] = [{ titre: "Accès au serveur", valeur: "Code accepté" }, { titre: "Votre compte" }, { titre: "Usage", adresse: "/init/usage" }, { titre: "Réseau", adresse: "/init/network?usage=reseau" }, { titre: "Vérification" }];
 
 export function Entree({ duLien }: { duLien: string | undefined }) {
+  // Le serveur n’ouvre `/init` que pour un premier démarrage ou une réinitialisation : son état les départage.
+  if (window.location.pathname === "/init" && !duLien) return <Cadrage titre="Réinitialisation" sousTitre={SERVEUR}><Reinitialisation /></Cadrage>;
   switch (window.location.pathname) {
+    case "/login":
+      return <Cadrage titre="Console d’administration" sousTitre={SERVEUR}><Connexion /></Cadrage>;
+    case "/settings/console":
+      return <NouveauPort />;
     case "/init/usage":
     case "/init/network":
     case "/init/done":
@@ -34,7 +43,7 @@ export function Entree({ duLien }: { duLien: string | undefined }) {
 
 function Ecran({ etapes, etape, pied, children }: { etapes: Etape[]; etape: number; pied?: string | undefined; children: ReactNode }) {
   return (
-    <Cadrage titre="Premier démarrage" sousTitre={<>Serveur <span className="donnee">{window.location.hostname}</span></>} etapes={<Repere etapes={etapes} etape={etape} />} pied={pied}>
+    <Cadrage titre="Premier démarrage" sousTitre={SERVEUR} etapes={<Repere etapes={etapes} etape={etape} />} pied={pied}>
       {children}
     </Cadrage>
   );

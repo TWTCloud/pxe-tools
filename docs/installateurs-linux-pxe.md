@@ -8,8 +8,11 @@ dans le menu **Installateurs Linux** après leur téléchargement.
 Ubuntu utilise l’ISO officielle et Autoinstall. Les distributions RPM utilisent
 le noyau et l’initrd de l’arbre d’installation officiel. PXE Tools vérifie les
 empreintes de ces deux fichiers dans le `.treeinfo` publié en HTTPS par le
-miroir. L’installateur récupère le reste depuis ce miroir. Relancez le
-téléchargement des images RPM préparées par les anciennes versions de PXE Tools.
+miroir, puis signe le noyau avec la clé Secure Boot du serveur. L’installateur
+récupère le reste depuis ce miroir. L’actualisation du catalogue prépare de
+nouveau les images RPM lorsque le miroir passe à une nouvelle version mineure, et
+celles des anciennes versions de PXE Tools. Après une régénération de la clé
+Secure Boot, relancez vous-même leur téléchargement.
 
 Pour programmer un Autoinstall ou un Kickstart depuis la console, inventoriez
 d’abord le client en UEFI. Le formulaire d’installation Linux propose les disques
@@ -18,6 +21,23 @@ WWID. Un disque sans l’un ni l’autre n’est proposé que s’il est le seul
 machine. L’installateur vérifie le disque et la carte réseau avant le
 partitionnement ; sans numéro de série ni WWID, il refuse s’il voit un autre
 disque, une autre taille ou un identifiant.
+
+## AlmaLinux, Rocky Linux, CentOS Stream et Fedora
+
+L’installation programmée efface un seul disque, en entier, et y crée un LVM
+automatique. Elle installe le système minimal en anglais (clavier US, UTC), avec
+une adresse DHCP, un compte administrateur du groupe `wheel` et `root` verrouillé.
+Le partitionnement choisi, le RAID et le démarrage BIOS ne sont pas proposés.
+
+La programmation est refusée avant tout effacement dans deux cas :
+
+- le processeur est trop ancien : la version 9 d’AlmaLinux, de Rocky Linux et de
+  CentOS Stream demande x86-64-v2, la version 10 x86-64-v3. Le contrôle s’appuie sur
+  l’inventaire : refaites-le pour un appareil inventorié par une ancienne version ;
+- Secure Boot est actif et l’image date d’une ancienne version de PXE Tools.
+
+Si le contrôle du disque ou l’installateur échoue, l’installation passe en échec
+dans la console et ses événements donnent la raison transmise par l’appareil.
 
 ## Proxmox VE
 
