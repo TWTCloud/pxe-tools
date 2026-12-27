@@ -48,16 +48,27 @@ test("un_disque_que_le_moteur_ne_vise_pas_est_refuse", () => {
   expect(disquesDe([{ ...DISQUE, path: "/dev/sda" }], { ...OPTIONS, tested_disks: [] }, DEBIAN)[0]!.refus).toContain("test");
 });
 
-test("sans_numero_de_serie_seul_debian_accepte_le_disque", () => {
-  const image = { id: "7", family: "ubuntu", version: "24.04.4" } as unknown as Extract<Systeme, { type: "linux" }>["image"];
-  const ubuntu = { ...DEBIAN, type: "linux", image } as unknown as Systeme;
-  for (const [kind, value] of [["wwid", "NAA.00112233445566778899AABBCCDDEEFF"], ["single", "64000000000"]] as const) {
-    const disque = { ...DISQUE, path: "/dev/sda", serial: null, identity: { kind, value, status: "valid" as const } };
-    const options = { ...OPTIONS, disks: [`/dev/sda:${value}`] };
+const systeme = (type: "linux" | "windows", famille: string) => ({ ...DEBIAN, type, famille }) as unknown as Systeme;
+const refusDuDisque = (kind: "serial" | "wwid" | "single", value: string, pour: Systeme) => {
+  const disque = { ...DISQUE, path: "/dev/sda", serial: kind === "serial" ? value : null, identity: { kind, value, status: "valid" as const } };
+  return disquesDe([disque], { ...OPTIONS, disks: [`/dev/sda:${value}`] }, pour)[0]!.refus;
+};
 
-    expect(disquesDe([disque], options, DEBIAN)[0]).toEqual({ valeur: `/dev/sda:${value}`, disque });
-    expect(disquesDe([disque], options, ubuntu)[0]!.refus).toContain("Sans numéro de série");
+// Les mêmes règles que `install_disks` et `windows::disks` du serveur.
+test("un_disque_sans_numero_de_serie_s_installe_avec_les_systemes_que_le_serveur_accepte", () => {
+  for (const pour of [DEBIAN, systeme("linux", "ubuntu"), systeme("windows", "windows")]) {
+    expect(refusDuDisque("wwid", "NAA.60022480112233445566778899AABBCC", pour)).toBeUndefined();
+    expect(refusDuDisque("single", "64000000000", pour)).toBeUndefined();
   }
+  expect(refusDuDisque("wwid", "NAA.60022480112233445566778899AABBCC", systeme("linux", "proxmox"))).toBeUndefined();
+});
+
+test("un_disque_que_l_installateur_ne_reconnaitrait_pas_reste_refuse", () => {
+  expect(refusDuDisque("single", "64000000000", systeme("linux", "proxmox"))).toContain("Proxmox VE demande");
+  expect(refusDuDisque("wwid", "NAA.50022480112233445566778899AABBCC", systeme("windows", "windows"))).toContain("Windows ne reconnaît pas");
+  for (const pour of [systeme("linux", "ubuntu"), systeme("windows", "windows")])
+    expect(refusDuDisque("serial", "DEMO 01", pour)).toContain("numéro de série contient");
+  expect(refusDuDisque("serial", "DEMO 01", DEBIAN)).toBeUndefined();
 });
 
 test("un_modele_sans_image_de_sa_version_se_remplace_avec_accord", () => {

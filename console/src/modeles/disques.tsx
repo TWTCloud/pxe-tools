@@ -122,7 +122,7 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
   );
 }
 
-const RAID_A_INSTALLER = "Seul un démarrage BIOS est possible, avec les mêmes partitions sur chaque disque.";
+const RAID_A_INSTALLER = "Chaque disque porte les mêmes partitions : une de démarrage, UEFI ou BIOS, puis les parts RAID.";
 
 /** La place restante. Par défaut sous l’entête d’un disque ou d’un volume réuni. */
 const Place = ({ bilan, classe = "border-b border-kumo-hairline px-4 py-2.5" }: { bilan: Bilan | null | undefined; classe?: string }) =>

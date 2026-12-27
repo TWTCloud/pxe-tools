@@ -124,7 +124,8 @@ export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l
     if (!v.reste && v.taille <= 0) refus.push(`Donnez une taille à « ${v.id} ».`);
     if (avecDossier(v.format) && !v.montage.startsWith("/")) refus.push(`Donnez un dossier à « ${v.id} ». Exemple : /srv`);
   }
-  const montageDouble = double(tous.filter((v) => avecDossier(v.format) && v.montage).map((v) => v.montage));
+  // En RAID, chaque disque a sa partition EFI : le moteur les tient à jour toutes.
+  const montageDouble = double(tous.filter((v) => avecDossier(v.format) && v.montage && !(v.format === "efi" && r.grappes.length > 0)).map((v) => v.montage));
   if (montageDouble) refus.push(`Le dossier ${montageDouble} est utilisé deux fois.`);
   // En RAID, les grappes hors volume réuni portent / — ou /boot quand la racine est dans un volume réuni.
   const miroirs = r.grappes.filter((g) => !g.lvm).length;
@@ -149,8 +150,11 @@ export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l
 /** Ce que le générateur du moteur (`preseed/partition.rs`) exige en plus d’une recette RAID. */
 function refusRaid(r: Recette, miroirs: number): string[] {
   const refus: string[] = [];
-  if (partitionsDe(r).some((p) => p.format !== "biosgrub" && p.format !== "raid-member")) refus.push("Avec RAID, les disques ne portent que la partition de démarrage BIOS et des parts RAID.");
-  if (r.disques.some((d) => d.partitions[0]?.format !== "biosgrub")) refus.push("Avec RAID, chaque disque commence par une partition de démarrage BIOS.");
+  const demarre = (p: Volume | undefined) => p?.format === "efi" || p?.format === "biosgrub";
+  if (partitionsDe(r).some((p) => !demarre(p) && p.format !== "raid-member")) refus.push("Avec RAID, les disques ne portent que la partition de démarrage et des parts RAID.");
+  if (r.disques.some((d) => !demarre(d.partitions[0]))) refus.push("Avec RAID, chaque disque commence par une partition de démarrage, UEFI (EFI) ou BIOS.");
+  if (r.disques.some((d) => d.partitions.filter(demarre).length > 1)) refus.push("Avec RAID, une seule partition de démarrage par disque.");
+  if (partitionsDe(r).some((p) => p.format === "efi" && (p.montage !== "/boot/efi" || p.options.trim() !== ""))) refus.push("Avec RAID, la partition de démarrage UEFI se monte sur /boot/efi, sans option.");
   if (new Set(r.disques.map((d) => JSON.stringify(d.partitions.map((p) => [p.format, p.reste || p.taille])))).size > 1) refus.push("Avec RAID, partitionnez tous les disques à l’identique.");
   if (r.groupes.length === 0) {
     if (miroirs > 1) refus.push("Sans volume réuni, un seul groupe RAID : il porte la racine /.");
@@ -257,8 +261,12 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 const nombre = (ip: string) => ip.split(".").reduce((n, o) => n * 256 + Number(o), 0);
 
-/** Une adresse fixe est complète ou refusée : le moteur veut la passerelle et le DNS. */
-export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle" | "dns">): Partial<Record<"ip" | "prefixe" | "passerelle" | "dns", string>> {
+/** La carte qui porte la route par défaut : la principale, ou celle qui porte l’adresse de son groupe. */
+export const porteLaRoute = (c: Pick<CarteReseau, "groupe" | "porteuse">, principale: boolean, groupePrincipal: string) =>
+  principale || (c.porteuse && c.groupe !== "" && c.groupe === groupePrincipal);
+
+/** Une adresse fixe est complète ou refusée : le moteur veut le DNS, et la passerelle sur la carte qui porte la route par défaut. */
+export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle" | "dns">, route: boolean): Partial<Record<"ip" | "prefixe" | "passerelle" | "dns", string>> {
   const p = Number(c.prefixe);
   const prefixeOk = /^\d+$/.test(c.prefixe) && p >= 1 && p <= 32;
   const bloc = 2 ** (32 - p);
@@ -266,7 +274,7 @@ export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle
   return {
     ...(IPV4.test(c.ip) ? {} : { ip: "Exemple : 192.0.2.40" }),
     ...(prefixeOk ? {} : { prefixe: "De 1 à 32." }),
-    ...(!IPV4.test(c.passerelle) ? { passerelle: "Exemple : 192.0.2.1" } : c.passerelle === c.ip ? { passerelle: "Différente de l’adresse de l’appareil." }
+    ...(!route && c.passerelle === "" ? {} : !IPV4.test(c.passerelle) ? { passerelle: "Exemple : 192.0.2.1" } : c.passerelle === c.ip ? { passerelle: "Différente de l’adresse de l’appareil." }
       : prefixeOk && IPV4.test(c.ip) && Math.floor(nombre(c.ip) / bloc) !== Math.floor(nombre(c.passerelle) / bloc) ? { passerelle: "Elle doit être dans le même réseau que l’adresse." } : {}),
     ...(dns.length > 0 && dns.every((d) => IPV4.test(d)) ? {} : { dns: "Au moins une adresse. Exemple : 192.0.2.1" }),
   };
@@ -280,7 +288,7 @@ export function refusCartes(cartes: CarteReseau[], principale: number): string[]
     if (c.mac && !MAC.test(c.mac)) refus.push(`${nom(c, i)} : adresse MAC incorrecte. Exemple : 02:00:00:00:00:01`);
     if (!c.mac && (c.groupe || (!role && c.mode !== "disabled"))) refus.push(`${nom(c, i)} : indiquez son adresse MAC.`);
     if (role && c.mode === "disabled") refus.push("La carte de démarrage ne peut pas être désactivée.");
-    if (c.mode === "static" && Object.keys(refusAdresse(c)).length > 0) refus.push(`${nom(c, i)} : adresse fixe incomplète.`);
+    if (c.mode === "static" && Object.keys(refusAdresse(c, porteLaRoute(c, role, cartes[principale]?.groupe ?? ""))).length > 0) refus.push(`${nom(c, i)} : adresse fixe incomplète.`);
     if (c.vlan && (role || c.groupe)) refus.push(`${nom(c, i)} : un réseau virtuel (VLAN) est impossible sur la carte de démarrage ou sur une carte réunie.`);
     if (c.vlan && !(/^\d+$/.test(c.vlan) && Number(c.vlan) >= 1 && Number(c.vlan) <= 4094)) refus.push(`${nom(c, i)} : le numéro de VLAN va de 1 à 4094.`);
     if (c.groupe && !/^[a-z][a-z0-9_-]{0,14}$/i.test(c.groupe)) refus.push(`« ${c.groupe} » : 15 caractères au plus, en commençant par une lettre.`);

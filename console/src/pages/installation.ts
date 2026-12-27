@@ -70,16 +70,22 @@ export interface DisquePropose {
   refus?: string;
 }
 
+/** Ce que l’installateur du système ne saurait pas retrouver : les règles de `install_disks`, `windows.rs` et `linux.rs` du moteur. */
+function refusDuSysteme({ type, famille: id }: Systeme, { identity: { kind, value } }: DisqueAppareil): string | undefined {
+  if (type === "debian") return undefined;
+  if (!/^[A-Za-z0-9._-]+$/.test(value ?? "")) return "Son numéro de série contient un caractère que ce système ne sait pas relire.";
+  if (id === "proxmox" && kind === "single") return "Proxmox VE demande un disque avec un numéro de série ou un WWID.";
+  if (type === "windows" && kind === "wwid" && !value!.startsWith("NAA.6")) return "Windows ne reconnaît pas l’identifiant de ce disque.";
+  return undefined;
+}
+
 export function disquesDe(disques: DisqueAppareil[], options: OptionsInstallation, systeme: Systeme): DisquePropose[] {
   return disques.map((disque) => {
     const valeur = options.disks.find((v) => v.startsWith(`${disque.path}:`)) ?? "";
     const refus = !valeur
       ? "Ce disque n’a pas d’identité sûre : il ne peut pas être désigné."
-      : systeme.type !== "debian" && (disque.identity.kind !== "serial" || !/^[A-Za-z0-9._-]+$/.test(disque.identity.value ?? ""))
-        ? "Sans numéro de série lisible : impossible avec ce système."
-        : options.tested_disks && !options.tested_disks.includes(valeur)
-          ? "Le test en cours ne couvre pas ce disque."
-          : undefined;
+      : refusDuSysteme(systeme, disque)
+        ?? (options.tested_disks && !options.tested_disks.includes(valeur) ? "Le test en cours ne couvre pas ce disque." : undefined);
     return { valeur, disque, ...(refus ? { refus } : {}) };
   });
 }
