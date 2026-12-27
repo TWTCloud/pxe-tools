@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{bytes, plain, single, ErrorBox, Reply};
-use futures_util::StreamExt;
+use crate::iso_storage::{RetainedIso, BLOCK};
+use futures_util::{Stream, StreamExt};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::{
-    body::Frame,
+    body::{Bytes, Frame},
     header::{
         HeaderMap, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, IF_RANGE, RANGE,
     },
@@ -14,6 +15,7 @@ use percent_encoding::percent_decode_str;
 use std::{
     io::SeekFrom,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio::{
     fs::{self, File},
@@ -23,6 +25,11 @@ use tokio_util::io::ReaderStream;
 
 pub(super) struct Assets {
     root: PathBuf,
+}
+
+enum Content {
+    File(File),
+    Retained(RetainedIso),
 }
 
 fn script_mime(name: &str) -> Option<&'static str> {
@@ -242,14 +249,21 @@ impl Assets {
             match tokio::task::spawn_blocking(move || crate::iso_storage::open_retained(&root, &image))
                 .await
             {
-                Ok(Ok(Some(file))) => file.metadata().ok().map(|info| (File::from_std(file), info.len())),
-                Ok(Ok(None)) => open(&self.root, base, path).await,
-                _ => None,
+                Ok(Ok(Some(iso))) => {
+                    let size = iso.len();
+                    Some((Content::Retained(iso), size))
+                }
+                Ok(Ok(None)) => open(&self.root, base, path).await.map(|(file, size)| (Content::File(file), size)),
+                Ok(Err(error)) => {
+                    eprintln!("Unable to serve a retained ISO: {error}");
+                    None
+                }
+                Err(_) => None,
             }
         } else {
-            open(&self.root, base, path).await
+            open(&self.root, base, path).await.map(|(file, size)| (Content::File(file), size))
         };
-        let Some((mut file, size)) = result else {
+        let Some((mut content, size)) = result else {
             return Some(plain(StatusCode::NOT_FOUND, "Page introuvable\n"));
         };
         let requested = single(headers, RANGE.as_str()).filter(|_| !headers.contains_key(IF_RANGE));
@@ -272,11 +286,13 @@ impl Assets {
             }
             None => (StatusCode::OK, 0, size, None),
         };
-        if start != 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
-            return Some(plain(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to read asset\n",
-            ));
+        if let Content::File(file) = &mut content {
+            if start != 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+                return Some(plain(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to read asset\n",
+                ));
+            }
         }
         let mut reply = Response::builder()
             .status(status)
@@ -287,17 +303,38 @@ impl Assets {
         if let Some(range) = content_range {
             reply = reply.header(CONTENT_RANGE, range);
         }
-        let body = if head {
-            bytes("")
-        } else {
-            StreamBody::new(
+        let body = match content {
+            _ if head => bytes(""),
+            Content::File(file) => StreamBody::new(
                 ReaderStream::with_capacity(file.take(length), 64 * 1024)
                     .map(|data| data.map(Frame::data)),
             )
-            .boxed_unsync()
+            .boxed_unsync(),
+            Content::Retained(iso) => {
+                StreamBody::new(verified(iso, start, length).map(|data| data.map(Frame::data))).boxed_unsync()
+            }
         };
         Some(reply.body(body).expect("valid asset response"))
     }
+}
+
+/// A block that was changed on the volume ends the answer before any of it is sent.
+fn verified(iso: RetainedIso, start: u64, length: u64) -> impl Stream<Item = std::io::Result<Bytes>> {
+    let iso = Arc::new(iso);
+    let end = start + length;
+    futures_util::stream::iter(start / BLOCK..end.div_ceil(BLOCK)).then(move |index| {
+        let iso = iso.clone();
+        async move {
+            let block = tokio::task::spawn_blocking(move || iso.block(index))
+                .await
+                .map_err(std::io::Error::other)?
+                .inspect_err(|error| eprintln!("Unable to serve a retained ISO: {error}"))?;
+            let offset = index * BLOCK;
+            let mut data = Bytes::from(block);
+            data.truncate((end - offset).min(BLOCK) as usize);
+            Ok::<_, std::io::Error>(data.split_off(start.saturating_sub(offset) as usize))
+        }
+    })
 }
 
 async fn open(root: &Path, base: &Path, path: &Path) -> Option<(File, u64)> {

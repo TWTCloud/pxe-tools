@@ -59,6 +59,11 @@ if not page.exists():
     sys.exit(22)
 sys.stdout.write(page.read_text(encoding='utf-8'))
 '''
+def kept_record(volume, content):
+    """What the server keeps about an ISO of less than one block."""
+    return f'{volume}\n{len(content)}\n{hashlib.sha256(content).hexdigest()}\n'
+
+
 REDHAT_PAGE = (Path(__file__).with_name('fixtures') / 'redhat_rhel_downloads.html').read_text(encoding='utf-8')
 RHEL_9_6 = 'febcc1359fd68faceff82d7eed8d21016e022a17e9c74e0e3f9dc3a78816b2bb'
 RHEL_9_DVDS = {
@@ -391,7 +396,7 @@ class MediaKernelSignature(unittest.TestCase):
         with self.separate_filesystems(share):
             PROXMOX.retain(source, share, ('proxmox', '9.2-1', 'arm64'), record, directory)
         self.assertFalse(source.exists())
-        self.assertEqual(record.read_text(), f'{share}\n')
+        self.assertEqual(record.read_text(), kept_record(share, b'iso'))
 
     def test_iso_kept_on_a_network_share_is_never_written_through_a_link_planted_there(self):
         share = self.share()
@@ -422,6 +427,78 @@ class MediaKernelSignature(unittest.TestCase):
             self.retain_on(share)
         self.assertEqual(list(elsewhere.iterdir()), [])
 
+    def test_proxmox_iso_changed_on_its_volume_is_prepared_again(self):
+        share = self.share()
+        with patch.dict(os.environ, {'PXE_FAKE_KERNEL': ''}), self.separate_filesystems(share):
+            self.prepare_proxmox(UPSTREAM, share)
+            self.assertIn('déjà prêt', self.prepare_proxmox(UPSTREAM, share))
+            retained = share / 'pxe-netboot-iso/proxmox/9.2-1/arm64/source.iso'
+            retained.write_bytes(b'bad')
+            self.assertIn('prêt dans le menu PXE', self.prepare_proxmox(UPSTREAM, share))
+        self.assertEqual(retained.read_bytes(), b'iso')
+
+    def test_iso_grown_on_its_volume_is_refused_without_being_read(self):
+        share = self.share()
+        retained = share / 'source.iso'
+        retained.write_bytes(b'iso')
+        os.truncate(retained, 1 << 40)  # a sparse file costs the owner of the share nothing
+        record = self.http / '.pxe-retained-iso-v1'
+        for content in (kept_record(share, b'iso'), f'{share}\n'):  # with and without digests
+            record.write_text(content)
+            with patch('hashlib.sha256', side_effect=AssertionError('the ISO was read')):
+                self.assertFalse(PROXMOX.matches(record, share, retained))
+
+    def test_server_folder_keeps_its_mode_when_the_share_turns_the_inbox_into_a_link(self):
+        share = self.share()
+        victim = directory(self.root, 'victim')
+        victim.chmod(0o755)
+
+        def swapped_after_its_check(root, relative):
+            path = directory(root, relative)
+            if relative == 'inbox':
+                path.rmdir()
+                path.symlink_to(victim)
+            return path
+
+        request = {'kind': 'rhel9', 'sha256': 'a' * 64, 'profile': '', 'source': 'rhel.iso', 'remote': False}
+        with patch.object(MEDIA, 'directory', swapped_after_its_check), self.assertRaises(OSError):
+            MEDIA.prepare(request, self.http, lambda percent: None, share)
+        self.assertEqual(victim.stat().st_mode & 0o777, 0o755)
+
+    def test_folder_of_a_share_may_keep_its_mode_but_not_a_local_one(self):
+        # As a server that squashes root does: nobody may change what root owns.
+        refused = patch.object(os, 'fchmod', side_effect=PermissionError(errno.EPERM, os.strerror(errno.EPERM)))
+        content = str(self.rhel_dvd(UPSTREAM)).encode()
+        volume = directory(self.root, 'volume')
+        _, digest = self.inbox_file(volume, 'rhel.iso', content)
+        with refused, self.assertRaises(PermissionError):
+            self.import_from(volume, 'rhel9', digest, 'rhel.iso')
+        share = self.share()
+        self.inbox_file(share, 'rhel.iso', content)
+        with refused:
+            self.assertIn('RHEL 9.9 amd64', self.import_from(share, 'rhel9', digest, 'rhel.iso'))
+        self.assert_signed(self.http / 'media/rhel9' / digest / 'images/pxeboot/vmlinuz')
+
+    @unittest.skipUnless('PXE_SQUASHED_SHARE' in os.environ, 'needs a real NFS mount: see application-ci.yml')
+    def test_media_are_imported_from_a_real_share_that_squashes_root(self):
+        export, share = Path(os.environ['PXE_SQUASHED_EXPORT']), Path(os.environ['PXE_SQUASHED_SHARE'])
+        (self.root / 'bin/findmnt').unlink()  # the real one reads the real mount
+        inbox = directory(export, 'inbox')
+        inbox.chmod(0o755)
+        with self.assertRaises(PermissionError):
+            (share / 'inbox').chmod(0o700)
+        windows = self.root / 'windows'
+        (directory(windows, 'sources') / 'install.wim').write_bytes(APPROVED_IMAGE)
+        for kind, name, dvd in (('rhel9', 'rhel.iso', self.rhel_dvd(UPSTREAM)), ('windows-iso', 'windows.iso', windows)):
+            with self.subTest(kind=kind):
+                _, digest = self.inbox_file(export, name, str(dvd).encode())
+                request = {'kind': kind, 'sha256': digest, 'profile': '', 'source': name, 'remote': False}
+                MEDIA.prepare(request, self.http, lambda percent: None, share)
+        self.assert_signed(next((self.http / 'media/rhel9').glob('*/images/pxeboot/vmlinuz')))
+        cached = list((self.http / 'media/windows-cache').glob('*/install.wim'))
+        self.assertEqual([image.read_bytes() for image in cached], [APPROVED_IMAGE])
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o755)
+
     def test_share_is_not_taken_for_a_local_disk_through_its_own_links(self):
         share = self.share()
         (share / 'file.iso').symlink_to(self.kernel)
@@ -440,7 +517,7 @@ class MediaKernelSignature(unittest.TestCase):
         self.assert_signed(published / 'linux')
         retained = share / 'pxe-netboot-iso/proxmox/9.2-1/arm64/source.iso'
         self.assertEqual(retained.read_bytes(), b'iso')
-        self.assertEqual((published / '.pxe-retained-iso-v1').read_text(), f'{share}\n')
+        self.assertEqual((published / '.pxe-retained-iso-v1').read_text(), kept_record(share, b'iso'))
         self.assertEqual(list(retained.parent.iterdir()), [retained])
         self.assertEqual(list(share.glob('.pxe-iso-*')), [])
 
