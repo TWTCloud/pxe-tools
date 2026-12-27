@@ -1,0 +1,82 @@
+# Plan : systèmes serveurs à compléter et à ajouter
+
+Décidé le 27 décembre 2026 : ajouter tous les systèmes de ce plan, XCP-ng et SUSE compris. Le code commence
+après la nouvelle console. L'ordre des lots va du moins au plus de travail.
+
+## Ce qui existe
+
+« Essayé » veut dire installé puis démarré depuis son disque, dans une machine virtuelle. Les résultats marqués
+« version de test » viennent du canal APT Test ou d'un paquet de PR, pas de la version stable `v0.1.0-beta71`.
+Aucun essai sur une machine physique n'est encore consigné.
+
+| Système | Téléchargement par PXE Tools | Essayé |
+| --- | --- | --- |
+| Debian 13 | Automatique | Oui, amd64 et arm64 |
+| Debian 12 et testing | Automatique | Non consigné |
+| Ubuntu Server 24.04, 26.04 | Automatique | Oui, version de test, amd64 |
+| Ubuntu Server 22.04 | Automatique | Installation interactive seulement |
+| Proxmox VE 9.2 | Automatique | Oui, version de test, amd64 |
+| Proxmox VE 9.3 | Automatique | Non consigné |
+| AlmaLinux 10 | Automatique | Oui, version de test, amd64 et arm64 |
+| AlmaLinux 9 | Automatique | Oui, version de test, amd64 |
+| Rocky Linux 9 | Automatique | Oui, version de test, amd64 et arm64 |
+| AlmaLinux 8, Rocky Linux 8 et 10 | Automatique | Non consigné |
+| CentOS Stream 9 et 10, Fedora Server | Automatique | Non consigné |
+| Windows Server 2025 | Évaluation de 180 jours, ou ISO à fournir | Oui, version de test |
+| Windows Server 2022 | Évaluation de 180 jours, ou ISO à fournir | Non consigné |
+| Red Hat Enterprise Linux 9 | Jeton Red Hat ou DVD à fournir | 9.9, avec une ancienne bêta |
+| Windows 11 | Lien Microsoft valable 24 heures, ou ISO | Pro, avec une ancienne bêta |
+| Windows 10 | Lien Microsoft valable 24 heures, ou ISO | Non consigné |
+
+### Écart avec Debian
+
+| Fonction | Debian | Autres Linux |
+| --- | --- | --- |
+| Démarrage BIOS | Oui | Non, UEFI demandé |
+| Choix des partitions, RAID | Oui | Non, un disque entier |
+| Plusieurs machines à la fois | Oui | Non |
+| Playbook Ansible après l'installation | Oui, comme Windows Server | Non |
+
+Pour AlmaLinux, Rocky Linux, CentOS Stream et Fedora, cet écart se réduit avec les lots 2 à 4 de
+[leur plan](plan-appareils-rpm.md). Ubuntu et Proxmox VE n'ont pas encore de lot pour cela.
+
+## Lots
+
+| Lot | Contenu | Pourquoi dans cet ordre |
+| --- | --- | --- |
+| 1 | Essayer chaque ligne « Non consigné », puis refaire Red Hat 9 et Windows 11 sur la version actuelle | Aucun code, sauf défaut trouvé |
+| 2 | Red Hat Enterprise Linux 10 | Même installateur que la version 9 |
+| 3 | Proxmox Backup Server 4 | Même index signé et même outil de préparation que Proxmox VE |
+| 4 | Oracle Linux 9 et 10 | Même Kickstart qu'AlmaLinux, autre source de médias |
+| 5 | XCP-ng 8.3 | Fichier de réponses et démarrage différents |
+| 6 | openSUSE Leap 16, puis SUSE Linux Enterprise Server 16 | Nouvel installateur (Agama), nouveau format de réponses |
+
+Chaque lot livre le téléchargement vérifié, l'installation automatique d'une machine, le suivi jusqu'au premier
+démarrage, les deux architectures quand l'éditeur les publie, et la ligne du README.
+
+## Points à vérifier avant de coder
+
+- **Red Hat 10** : empreintes des DVD publiées par Red Hat, processeur x86-64-v3 (déjà contrôlé pour AlmaLinux 10).
+- **Proxmox Backup Server** : l'installation automatique est
+  [documentée par Proxmox](https://pbs.proxmox.com/docs/installation.html). Contrôler `prepare-iso --pxe` sur cette ISO
+  et le signal de premier démarrage, qui attend aujourd'hui `pveproxy` sur le port 8006.
+- **Oracle Linux** : les ISO sont [publiques](https://yum.oracle.com/oracle-linux-isos.html) et leurs empreintes signées.
+  Les dépôts `BaseOS` essayés ne publient pas de `.treeinfo` : prendre le noyau dans l'ISO, comme pour le DVD Red Hat.
+  Choisir entre le noyau UEK et le noyau compatible Red Hat.
+- **XCP-ng** : [fichier de réponses XML](https://docs.xcp-ng.org/appendix/answerfile), démarrage de Xen avant Linux.
+  Vérifier le démarrage UEFI par GRUB et ce que Secure Boot permet, avant de promettre l'un ou l'autre.
+- **SUSE** : [profil JSON d'Agama](https://documentation.suse.com/sles/16.0/html/SLES-x86-64-agama-automated-installation/index.html).
+  Leap 16 a des ISO publiques avec empreintes signées. Pour SUSE Linux Enterprise Server, vérifier le compte, la clé
+  d'enregistrement et la durée de l'évaluation : le média serait à fournir, comme pour Red Hat.
+
+## Hors de ce plan
+
+- **VMware ESXi** : le téléchargement demande un compte Broadcom, et la version gratuite s'arrête à ESXi 8.
+- **Proxmox Mail Gateway et Proxmox Datacenter Manager** : à revoir après le lot 3, qui en prépare l'essentiel.
+
+## Règles
+
+- Source officielle seulement, signature ou empreinte vérifiée avant de préparer un média.
+- Le disque est désigné par son identifiant, et rien n'est effacé en cas de doute.
+- Un système n'est annoncé « essayé » qu'après une installation complète et un premier démarrage.
+- amd64 sur Hyper-V, arm64 sur une machine ARM. Pas d'émulation.
