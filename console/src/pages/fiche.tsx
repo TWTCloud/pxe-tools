@@ -111,7 +111,7 @@ export function VueFiche({ moi, fiche: a, historique, erreur, onglet: demande }:
         {onglet === "" && <VueEnsemble a={a} moi={moi} />}
         {onglet === "materiel" && <Materiel a={a} moi={moi} />}
         {onglet === "disques" && <Disques a={a} historique={historique} agir={agir} />}
-        {onglet === "activite" && <Activite a={a} historique={historique} />}
+        {onglet === "activite" && <Activite a={a} moi={moi} historique={historique} />}
         {onglet === "reglages" && <Reglages a={a} moi={moi} agir={agir} />}
       </Page>
       <FenetreAction demande={demandee} fermer={() => setAction(null)} />
@@ -263,7 +263,7 @@ function Situation({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; a
       <Banner className={EMPILEE} variant={demande.phase === "failed" ? "error" : "default"} icon={<ClockIcon size={18} />} title={titre}
         description={finie ? PHASES[demande.phase] : `${PHASES[demande.phase]} ${explication}`}
         action={<>
-          {demande.job_id && peut(moi, "jobs.read") && <LinkButton href={lien("/activite/serveur")} size="sm" variant="ghost">Voir la tâche</LinkButton>}
+          {demande.job_id && peut(moi, "jobs.read") && <LinkButton href={lien(`/activite/serveur/${demande.job_id}`)} size="sm" variant="ghost">Voir la tâche</LinkButton>}
           {demande.cancellable && peut(moi, "devices.power") && <BoutonEnvoi variant="secondary" envoyer={() => executer(source.annulerDemande(a.id), "Demande annulée", nomAppareil(a))}>Annuler la demande</BoutonEnvoi>}
         </>} />
     );
@@ -716,11 +716,13 @@ const MENUS: Record<string, string> = {
 
 const ISSUES_INSTALLATION: Record<string, DerniereOperation["outcome"]> = { pending: "pending", in_progress: "running", success: "success", failed: "failed", aborted: "cancelled" };
 
-function Activite({ a, historique }: { a: FicheAppareil; historique: HistoriqueAppareil | undefined }) {
+function Activite({ a, moi, historique }: { a: FicheAppareil; moi: Moi | undefined; historique: HistoriqueAppareil | undefined }) {
   if (!historique) return <div className="flex justify-center py-14"><Loader aria-label="Chargement de l’activité" /></div>;
   const { installations, boots, events } = historique;
+  const activite = peut(moi, "activity.read");
   return (
     <div className="flex flex-col gap-5">
+      {activite && <a href={lien(`/activite?appareil=${a.id}`)} className="self-end text-sm text-kumo-link">Toutes les opérations de cet appareil</a>}
       {!!installations?.length && (
         <Carte titre="Installations" corps="p-0">
           <ul className="m-0 list-none p-0">
@@ -728,6 +730,7 @@ function Activite({ a, historique }: { a: FicheAppareil; historique: HistoriqueA
               <li key={i.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-kumo-hairline px-4 py-3 first:border-t-0">
                 <span className="min-w-0 flex-1 basis-56 text-base text-kumo-default">
                   {i.started_at ? `Commencée ${dateListe(i.started_at)}` : "Pas encore commencée"}
+                  {activite && i.action_id && <> · <a href={lien(`/appareils/${a.id}/suivi?action=${i.action_id}`)} className="text-kumo-link">Ouvrir le suivi</a></>}
                   {i.ansible_status === "failed" && <span className="block text-sm text-kumo-subtle">La configuration Ansible a échoué.</span>}
                 </span>
                 {i.status && ISSUES_INSTALLATION[i.status] && <BadgeIssue issue={ISSUES_INSTALLATION[i.status]!} />}
@@ -819,9 +822,11 @@ function Reglages({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; ag
           {a.boot_hint && <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{a.boot_hint}</p>}
         </Carte>
       )}
-      <Carte titre="Adresse réservée">
+      <Carte titre="Adresse réservée" commande={a.reservation && a.actions.remove_reservation && (
+        <Button size="sm" variant="secondary" disabled={envoi || !a.actions.remove_reservation.allowed} onClick={() => envoyer(source.retirerReservation(a.id), "Réservation retirée", nomAppareil(a))}>Retirer</Button>
+      )}>
         {a.reservation ? (
-          <p className="m-0 text-base text-pretty text-kumo-default"><span className="donnee">{a.reservation.address}</span>, sur le réseau <span className="donnee">{a.reservation.subnet}</span>. PXE Tools donne toujours cette adresse à l’appareil.</p>
+          <p className="m-0 text-base text-pretty text-kumo-default"><span className="donnee">{a.reservation.address}</span>, sur le réseau <span className="donnee">{a.reservation.subnet}</span>. PXE Tools donne toujours cette adresse à l’appareil.{a.actions.remove_reservation?.reason && <span className="mt-2 block text-sm text-kumo-subtle">{a.actions.remove_reservation.reason}</span>}</p>
         ) : (
           <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Elle se réserve au moment d’installer Debian, quand PXE Tools distribue lui-même les adresses du réseau.</p>
         )}
