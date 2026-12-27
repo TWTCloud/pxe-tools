@@ -68,6 +68,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     pulse::watch(config.to_path_buf(), database.clone())?;
     super::recover(&database)?;
     enqueue_initial(&database, &worker.tftp)?;
+    bootstrap::iso_share::resume(&database)?;
     super::windows_boot::watch(config.to_path_buf(), database.clone(), &worker.scripts)?;
     if crate::apt_updates::enabled() {
         if let Err(error) = crate::web::schedule_automatic_check(&database) {
@@ -151,6 +152,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
                         [image],
                     )?;
                 }
+                bootstrap::iso_share::refresh(&database)?;
                 return Ok(true);
             }
             ansible::dispatch_installation(&db, &database, ansible_enabled, unlocked, |id| {
@@ -373,6 +375,7 @@ impl Worker<'_> {
                 )?;
                 return Err(error);
             }
+            bootstrap::iso_share::refresh(database)?;
         } else if kind == "preset:pull_github" || kind.starts_with("preset:pull_github:")
             || kind.starts_with("preset:push_github:") || kind.starts_with("preset:delete_github:")
         {
