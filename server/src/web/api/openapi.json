@@ -1,0 +1,817 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PXE Tools",
+    "version": "1",
+    "description": "API JSON de PXE Tools. L’adresse est celle de votre console, qui n’a pas besoin d’être exposée sur Internet. Une réponse peut gagner de nouveaux champs : ignorez ceux que vous ne connaissez pas.",
+    "license": {"name": "LGPL-3.0-only", "identifier": "LGPL-3.0-only"}
+  },
+  "servers": [
+    {"url": "/api/v1"}
+  ],
+  "security": [
+    {"jeton": []}
+  ],
+  "paths": {
+    "/devices": {
+      "get": {
+        "tags": ["Appareils"],
+        "summary": "Lister les appareils",
+        "security": [{"jeton": ["devices.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page de 100 entrées au plus.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "page", "next_page"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/Device"}},
+                    "page": {"type": "integer"},
+                    "next_page": {"type": ["integer", "null"], "description": "Nul à la dernière page."}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      },
+      "post": {
+        "tags": ["Appareils"],
+        "summary": "Ajouter un appareil",
+        "security": [{"jeton": ["devices.write"]}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/NewDevice"},
+              "example": {"mac": "02:00:00:00:00:21", "hostname": "srv-demo"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Appareil ajouté.",
+            "headers": {"Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/devices/{id}": {
+      "get": {
+        "tags": ["Appareils"],
+        "summary": "Lire un appareil",
+        "security": [{"jeton": ["devices.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "L’élément demandé.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Device"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/devices/{id}/actions/reboot": {
+      "post": {
+        "tags": ["Appareils"],
+        "summary": "Redémarrer un appareil",
+        "security": [{"jeton": ["devices.power"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "202": {
+            "description": "Commande acceptée.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PowerAccepted"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/devices/{id}/actions/shutdown": {
+      "post": {
+        "tags": ["Appareils"],
+        "summary": "Éteindre un appareil",
+        "security": [{"jeton": ["devices.power"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "202": {
+            "description": "Commande acceptée.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PowerAccepted"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/devices/{id}/actions/rediscover": {
+      "post": {
+        "tags": ["Appareils"],
+        "summary": "Relever à nouveau l’inventaire d’un appareil",
+        "security": [{"jeton": ["devices.power"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "202": {
+            "description": "Commande acceptée.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PowerAccepted"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/devices/{id}/deployment-options": {
+      "get": {
+        "tags": ["Installations"],
+        "summary": "Lire ce que l’appareil peut recevoir",
+        "security": [{"jeton": ["deployments.write"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "L’élément demandé.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeploymentOptions"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/presets": {
+      "get": {
+        "tags": ["Modèles"],
+        "summary": "Lister les modèles d’installation",
+        "security": [{"jeton": ["presets.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page de 100 entrées au plus.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "page", "next_page"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/Preset"}},
+                    "page": {"type": "integer"},
+                    "next_page": {"type": ["integer", "null"], "description": "Nul à la dernière page."}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/presets/{id}": {
+      "get": {
+        "tags": ["Modèles"],
+        "summary": "Lire un modèle",
+        "security": [{"jeton": ["presets.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "L’élément demandé.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Preset"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/deployments": {
+      "get": {
+        "tags": ["Installations"],
+        "summary": "Lister les installations demandées",
+        "security": [{"jeton": ["activity.read", "deployments.write"]}],
+        "parameters": [{"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page de 100 entrées au plus.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "page", "next_page"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/DeploymentSummary"}},
+                    "page": {"type": "integer"},
+                    "next_page": {"type": ["integer", "null"], "description": "Nul à la dernière page."}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      },
+      "post": {
+        "tags": ["Installations"],
+        "summary": "Lancer une installation, qui efface le disque choisi",
+        "security": [{"jeton": ["deployments.write"]}],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Une clé par installation voulue. Renvoyez la même demande avec la même clé si la réponse se perd.",
+            "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/NewDeployment"},
+              "example": {
+                "device_id": 7,
+                "preset_id": 3,
+                "image_id": 1,
+                "hostname": "srv-demo",
+                "disk": {"path": "/dev/sda", "kind": "serial", "value": "DEMO-01"},
+                "start_now": true,
+                "confirm": "EFFACER"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Installation programmée.",
+            "headers": {"Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "200": {
+            "description": "La clé avait déjà servi pour cette demande : même installation, rien de nouveau n’est lancé.",
+            "headers": {
+              "Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}},
+              "Idempotency-Replayed": {"description": "`true`", "schema": {"type": "string"}}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/deployments/{id}": {
+      "get": {
+        "tags": ["Installations"],
+        "summary": "Suivre une installation et lire son résultat",
+        "security": [{"jeton": ["activity.read", "deployments.write"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "L’élément demandé.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Deployment"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/deployments/{id}/cancel": {
+      "post": {
+        "tags": ["Installations"],
+        "summary": "Annuler une installation qui n’a pas commencé",
+        "security": [{"jeton": ["deployments.write"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "200": {
+            "description": "Installation annulée.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Cancelled"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/installations": {
+      "get": {
+        "tags": ["Installations"],
+        "summary": "Lister les installations commencées",
+        "security": [{"jeton": ["activity.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page de 100 entrées au plus.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "page", "next_page"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/Installation"}},
+                    "page": {"type": "integer"},
+                    "next_page": {"type": ["integer", "null"], "description": "Nul à la dernière page."}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/installations/{id}": {
+      "get": {
+        "tags": ["Installations"],
+        "summary": "Lire une installation commencée",
+        "security": [{"jeton": ["activity.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "L’élément demandé.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Installation"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/jobs": {
+      "get": {
+        "tags": ["Tâches et images"],
+        "summary": "Lister les tâches du serveur",
+        "security": [{"jeton": ["jobs.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page de 100 entrées au plus.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "page", "next_page"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/Job"}},
+                    "page": {"type": "integer"},
+                    "next_page": {"type": ["integer", "null"], "description": "Nul à la dernière page."}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/jobs/{id}": {
+      "get": {
+        "tags": ["Tâches et images"],
+        "summary": "Lire une tâche",
+        "security": [{"jeton": ["jobs.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "L’élément demandé.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Job"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/images": {
+      "get": {
+        "tags": ["Tâches et images"],
+        "summary": "Lister les images PXE",
+        "security": [{"jeton": ["images.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page de 100 entrées au plus.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "page", "next_page"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/Image"}},
+                    "page": {"type": "integer"},
+                    "next_page": {"type": ["integer", "null"], "description": "Nul à la dernière page."}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/images/{id}": {
+      "get": {
+        "tags": ["Tâches et images"],
+        "summary": "Lire une image PXE",
+        "security": [{"jeton": ["images.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "L’élément demandé.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Image"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": ["Description"],
+        "summary": "Lire cette description",
+        "description": "Tout jeton valide suffit.",
+        "security": [{"jeton": []}],
+        "responses": {
+          "200": {
+            "description": "Cette description, au format OpenAPI.",
+            "content": {"application/json": {"schema": {"type": "object"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "jeton": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "pxe_…",
+        "description": "Jeton d’API créé dans la console. Chaque opération donne les droits qu’il doit porter."
+      }
+    },
+    "parameters": {
+      "id": {"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}},
+      "page": {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1, "default": 1}}
+    },
+    "responses": {
+      "400": {
+        "description": "Demande illisible, ou clé d’unicité absente ou invalide.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "401": {
+        "description": "Jeton absent, expiré ou révoqué.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "403": {
+        "description": "Droit manquant : `scope` donne lequel.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "404": {
+        "description": "Élément inconnu.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "409": {
+        "description": "Refusé dans l’état actuel : appareil occupé, disque absent, ambigu ou différent, modèle ou image qui ne convient plus.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "413": {
+        "description": "Contenu de plus de 4096 octets.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "415": {
+        "description": "`Content-Type: application/json` attendu.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "422": {
+        "description": "Champ invalide, confirmation absente, ou clé d’unicité reprise pour une autre demande.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "503": {
+        "description": "Serveur occupé : réessayer.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {"type": "string", "description": "Code stable, à lire par un programme."},
+          "message": {"type": "string", "description": "Phrase en français, à montrer à une personne."},
+          "field": {"type": "string", "description": "Champ en cause."},
+          "scope": {"type": "string", "description": "Droit manquant, avec un statut 403."}
+        }
+      },
+      "Empty": {"type": "object", "additionalProperties": false, "description": "Un objet vide : `{}`."},
+      "Created": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}},
+      "Device": {
+        "type": "object",
+        "required": ["id", "mac", "hostname", "status", "architecture"],
+        "properties": {
+          "id": {"type": "integer"},
+          "mac": {"type": ["string", "null"]},
+          "hostname": {"type": ["string", "null"]},
+          "status": {"type": ["string", "null"]},
+          "architecture": {"type": ["string", "null"]}
+        }
+      },
+      "NewDevice": {
+        "type": "object",
+        "required": ["mac"],
+        "properties": {
+          "mac": {"type": "string", "description": "Adresse MAC de la carte réseau qui démarre."},
+          "hostname": {"type": "string", "maxLength": 63}
+        },
+        "additionalProperties": false
+      },
+      "PowerAccepted": {
+        "type": "object",
+        "description": "La commande est acceptée. Sa réalisation dépend de l’état de l’appareil.",
+        "required": ["device_id", "accepted"],
+        "properties": {"device_id": {"type": "integer"}, "accepted": {"type": "boolean"}}
+      },
+      "Preset": {
+        "type": "object",
+        "required": ["id", "name", "distribution", "version", "codename", "variant"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": ["string", "null"]},
+          "distribution": {"type": ["string", "null"]},
+          "version": {"type": ["string", "null"]},
+          "codename": {"type": ["string", "null"]},
+          "variant": {"type": ["string", "null"]}
+        }
+      },
+      "Disk": {
+        "type": "object",
+        "description": "Un disque nommé par son identité relevée à l’inventaire.",
+        "required": ["path", "kind", "value"],
+        "properties": {
+          "path": {"type": "string"},
+          "kind": {"type": "string", "description": "Nature de l’identité relevée : numéro de série, WWID…"},
+          "value": {"type": "string"}
+        },
+        "additionalProperties": false
+      },
+      "DeploymentOptions": {
+        "type": "object",
+        "required": ["device_id", "ready", "blockers", "images", "presets", "disks"],
+        "properties": {
+          "device_id": {"type": "integer"},
+          "ready": {"type": "boolean", "description": "Faux tant qu’un blocage empêche l’installation."},
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["code", "message"],
+              "properties": {"code": {"type": "string"}, "message": {"type": "string"}}
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "distribution", "codename", "version"],
+              "properties": {
+                "id": {"type": "integer"},
+                "distribution": {"type": "string"},
+                "codename": {"type": "string"},
+                "version": {"type": "string"}
+              }
+            }
+          },
+          "presets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "hostname_pattern", "image_ids"],
+              "properties": {
+                "id": {"type": "integer"},
+                "name": {"type": ["string", "null"]},
+                "hostname_pattern": {"type": ["string", "null"]},
+                "image_ids": {"type": "array", "items": {"type": "integer"}}
+              }
+            }
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["path", "kind", "value", "size_bytes", "model"],
+              "properties": {
+                "path": {"type": "string"},
+                "kind": {"type": "string"},
+                "value": {"type": "string"},
+                "size_bytes": {"type": ["integer", "null"]},
+                "model": {"type": ["string", "null"]}
+              }
+            }
+          }
+        }
+      },
+      "NewDeployment": {
+        "type": "object",
+        "required": ["device_id", "preset_id", "image_id", "hostname", "disk", "confirm"],
+        "properties": {
+          "device_id": {"type": "integer"},
+          "preset_id": {"type": "integer"},
+          "image_id": {"type": "integer"},
+          "hostname": {"type": "string", "maxLength": 63},
+          "disk": {"$ref": "#/components/schemas/Disk"},
+          "start_now": {
+            "type": "boolean",
+            "description": "Demande le redémarrage de l’appareil. Sinon, l’installation attend le prochain démarrage par le réseau.",
+            "default": false
+          },
+          "confirm": {"type": "string", "description": "L’installation efface le disque choisi.", "const": "EFFACER"}
+        },
+        "additionalProperties": false
+      },
+      "DeploymentSummary": {
+        "type": "object",
+        "required": ["id", "device_id", "status", "requested_by", "created_at", "ended_at"],
+        "properties": {
+          "id": {"type": "integer"},
+          "device_id": {"type": "integer"},
+          "status": {"$ref": "#/components/schemas/DeploymentStatus"},
+          "requested_by": {"type": ["string", "null"]},
+          "created_at": {"type": ["string", "null"]},
+          "ended_at": {"type": ["string", "null"]}
+        }
+      },
+      "DeploymentStatus": {
+        "type": "string",
+        "description": "`pending` attend l’appareil, `running` a commencé. `success`, `failed`, `cancelled` et `closed` (suivi clôturé à la main, résultat inconnu) sont définitifs.",
+        "enum": ["pending", "running", "success", "failed", "cancelled", "closed"]
+      },
+      "Deployment": {
+        "type": "object",
+        "required": [
+          "id",
+          "device_id",
+          "status",
+          "requested_by",
+          "created_at",
+          "ended_at",
+          "last_signal_at",
+          "can_cancel",
+          "steps",
+          "failure",
+          "ansible_failed"
+        ],
+        "properties": {
+          "id": {"type": "integer"},
+          "device_id": {"type": "integer"},
+          "status": {"$ref": "#/components/schemas/DeploymentStatus"},
+          "requested_by": {"type": ["string", "null"]},
+          "created_at": {"type": ["string", "null"], "description": "Date en temps universel, `AAAA-MM-JJTHH:MM:SSZ`."},
+          "ended_at": {"type": ["string", "null"]},
+          "last_signal_at": {"type": ["string", "null"]},
+          "can_cancel": {"type": "boolean"},
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["code", "label", "state", "at"],
+              "properties": {
+                "code": {"type": "string"},
+                "label": {"type": "string"},
+                "state": {
+                  "type": "string",
+                  "enum": ["done", "current", "waiting", "failed", "unreported", "upcoming", "unreached"]
+                },
+                "at": {"type": ["string", "null"]}
+              }
+            }
+          },
+          "failure": {"anyOf": [{"$ref": "#/components/schemas/Failure"}, {"type": "null"}]},
+          "ansible_failed": {"type": "boolean", "description": "Le système est installé, mais le playbook a échoué."}
+        }
+      },
+      "Failure": {
+        "type": "object",
+        "required": ["step", "message", "explanation", "remedies", "reported", "disk_erased"],
+        "properties": {
+          "step": {"type": ["string", "null"]},
+          "message": {"type": "string"},
+          "explanation": {"type": "string"},
+          "remedies": {"type": "array", "items": {"type": "string"}},
+          "reported": {"type": ["string", "null"], "description": "Ce que l’appareil a signalé."},
+          "disk_erased": {"type": "boolean", "description": "Le disque a déjà été effacé."}
+        }
+      },
+      "Cancelled": {
+        "type": "object",
+        "required": ["id", "status"],
+        "properties": {"id": {"type": "integer"}, "status": {"type": "string", "const": "cancelled"}}
+      },
+      "Installation": {
+        "type": "object",
+        "required": ["id", "device_id", "status", "ansible_status", "created_at", "ended_at", "deployment_id"],
+        "properties": {
+          "id": {"type": "integer"},
+          "device_id": {"type": "integer"},
+          "status": {"type": ["string", "null"]},
+          "ansible_status": {"type": ["string", "null"]},
+          "created_at": {"type": ["string", "null"], "description": "Date en temps universel, `AAAA-MM-JJ HH:MM:SS`."},
+          "ended_at": {"type": ["string", "null"]},
+          "deployment_id": {"type": ["integer", "null"]}
+        }
+      },
+      "Job": {
+        "type": "object",
+        "required": ["id", "type", "status", "progress_percent", "created_at", "ended_at"],
+        "properties": {
+          "id": {"type": "integer"},
+          "type": {"type": ["string", "null"]},
+          "status": {"type": ["string", "null"]},
+          "progress_percent": {"type": "integer"},
+          "created_at": {"type": ["string", "null"], "description": "Date en temps universel, `AAAA-MM-JJ HH:MM:SS`."},
+          "ended_at": {"type": ["string", "null"]}
+        }
+      },
+      "Image": {
+        "type": "object",
+        "required": ["id", "distribution", "version", "architecture", "status", "enabled"],
+        "properties": {
+          "id": {"type": "integer"},
+          "distribution": {"type": ["string", "null"]},
+          "version": {"type": ["string", "null"]},
+          "architecture": {"type": ["string", "null"]},
+          "status": {"type": ["string", "null"]},
+          "enabled": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

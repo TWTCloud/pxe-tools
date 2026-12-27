@@ -422,7 +422,7 @@ async fn chaque_route_demande_son_droit() {
     let everything = bench.token(OWNER, &open);
     for route in ROUTES {
         let path = route.path.replace("{id}", "7");
-        assert!(!route.permissions.is_empty(), "{path}");
+        assert_eq!(route.permissions.is_empty(), matches!(route.action, Action::Describe), "{path}");
         for needed in route.permissions {
             let others: Vec<_> = open.iter().copied().filter(|permission| permission != needed).collect();
             let token = bench.token(OWNER, &others);
@@ -530,4 +530,160 @@ async fn chaque_ecriture_laisse_une_trace_sans_secret() {
     assert_eq!(bench.count("SELECT COUNT(*) FROM access_events"), 4);
     let stored = bench.count(&format!("SELECT COUNT(*) FROM access_events WHERE instr(target,'{token}')>0"));
     assert_eq!(stored, 0);
+}
+
+/// Le premier écart entre un contenu et son schéma. Un champ que la description ignore en est un.
+fn mismatch(document: &Value, schema: &Value, value: &Value, place: &str) -> Option<String> {
+    if let Some(reference) = schema["$ref"].as_str() {
+        return match document.pointer(&reference[1..]) {
+            Some(schema) => mismatch(document, schema, value, place),
+            None => Some(format!("{place} : {reference} n’existe pas")),
+        };
+    }
+    if let Some(choices) = schema["anyOf"].as_array() {
+        let failures: Option<Vec<_>> = choices.iter().map(|choice| mismatch(document, choice, value, place)).collect();
+        return failures.map(|failures| failures.join(" ; "));
+    }
+    let kind = match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "integer",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    };
+    let allowed = |list: &Value, wanted: &Value| list == wanted || list.as_array().is_some_and(|list| list.contains(wanted));
+    if !allowed(&schema["type"], &json!(kind)) {
+        return Some(format!("{place} : {kind} inattendu"));
+    }
+    for rule in ["enum", "const"] {
+        if !schema[rule].is_null() && !allowed(&schema[rule], value) {
+            return Some(format!("{place} : valeur {value} inattendue"));
+        }
+    }
+    if let Some(items) = value.as_array() {
+        return items.iter().find_map(|item| mismatch(document, &schema["items"], item, &format!("{place}[]")));
+    }
+    let (fields, properties) = (value.as_object()?, schema["properties"].as_object()?);
+    let missing = crate::pxe::array_values(&schema["required"])
+        .filter_map(Value::as_str)
+        .find(|field| !fields.contains_key(*field));
+    if let Some(field) = missing {
+        return Some(format!("{place}.{field} : absent"));
+    }
+    fields.iter().find_map(|(field, value)| match properties.get(field) {
+        Some(schema) => mismatch(document, schema, value, &format!("{place}.{field}")),
+        None => Some(format!("{place}.{field} : non décrit")),
+    })
+}
+
+fn description() -> Value {
+    serde_json::from_str(DESCRIPTION).unwrap()
+}
+
+#[test]
+fn la_description_donne_chaque_route_et_ses_droits() {
+    let document = description();
+    let routes: Vec<_> = ROUTES
+        .iter()
+        .map(|route| {
+            let scopes: Vec<_> = route.permissions.iter().map(|permission| permission.key()).collect();
+            (format!("/{}", route.path), route.method.as_str().to_lowercase(), json!(scopes))
+        })
+        .collect();
+    let mut described = Vec::new();
+    for (path, operations) in document["paths"].as_object().unwrap() {
+        for (method, operation) in operations.as_object().unwrap() {
+            described.push((path.clone(), method.clone(), operation["security"][0]["jeton"].clone()));
+            let named = crate::pxe::array_values(&operation["parameters"])
+                .any(|parameter| parameter["$ref"] == "#/components/parameters/id");
+            assert_eq!(named, path.contains("{id}"), "{method} {path}");
+        }
+    }
+    for route in &routes {
+        assert!(described.contains(route), "absent de la description : {route:?}");
+    }
+    for route in &described {
+        assert!(routes.contains(route), "décrit mais inconnu de l’API : {route:?}");
+    }
+}
+
+#[test]
+fn l_exemple_de_lancement_est_une_demande_valable() {
+    let document = description();
+    let content = &document["paths"]["/deployments"]["post"]["requestBody"]["content"]["application/json"];
+    assert_eq!(mismatch(&document, &content["schema"], &content["example"], "demande"), None);
+    serde_json::from_value::<deployment::Request>(content["example"].clone()).unwrap();
+}
+
+#[tokio::test]
+async fn les_reponses_sont_celles_de_la_description() {
+    let bench = Bench::new();
+    let document = description();
+    let token = bench.token(OWNER, &[FORMER, &[Permission::Deploy, Permission::PresetsRead]].concat());
+    let check = |route: &str, method: &str, reply: &RoutingReply| {
+        let operation = &document["paths"][format!("/{route}")][method.to_lowercase()];
+        let mut response = &operation["responses"][reply.status.to_string()];
+        if let Some(reference) = response["$ref"].as_str() {
+            response = document.pointer(&reference[1..]).unwrap();
+        }
+        let schema = &response["content"]["application/json"]["schema"];
+        let place = format!("{method} {route} {}", reply.status);
+        assert!(schema.is_object(), "{place} : statut non décrit, {}", reply.body);
+        assert_eq!(mismatch(&document, schema, &parsed(reply), &place), None);
+    };
+    let key = "Idempotency-Key: commande-1\r\n";
+    let launch = with(debian(), "start_now", json!(true)).to_string();
+    for (method, route, path, headers, body, status) in [
+        ("POST", "deployments", "deployments", key, launch.as_str(), 201),
+        ("POST", "deployments", "deployments", key, launch.as_str(), 200),
+        ("POST", "deployments", "deployments", "", launch.as_str(), 400),
+        ("POST", "deployments", "deployments", key, "{}", 422),
+        ("POST", "deployments", "deployments", "Idempotency-Key: commande-2\r\n", launch.as_str(), 409),
+        ("POST", "devices", "devices", "", r#"{"mac":"02:00:00:00:00:21"}"#, 201),
+        ("POST", "devices", "devices", "", r#"{"mac":"02:00:00:00:00:21"}"#, 409),
+        ("POST", "devices/{id}/actions/rediscover", "devices/99/actions/rediscover", "", "{}", 404),
+        ("GET", "deployments/{id}", "deployments/99", "", "", 404),
+    ] {
+        let reply = bench.send(&token, method, path, headers, body).await;
+        assert_eq!(reply.status, status, "{method} {path}: {}", reply.body);
+        check(route, method, &reply);
+    }
+
+    let read = |state: &'static str| {
+        let (bench, token, check) = (&bench, &token, &check);
+        async move {
+            for route in ROUTES.iter().filter(|route| route.method == Method::GET) {
+                let id = if route.path.starts_with("devices") { "7" } else { "1" };
+                let reply = bench.send(token, "GET", &route.path.replace("{id}", id), "", "").await;
+                assert_eq!(reply.status, 200, "{state}, {}: {}", route.path, reply.body);
+                check(route.path, "GET", &reply);
+                let refused = bench.send("pxe_faux", "GET", &route.path.replace("{id}", id), "", "").await;
+                assert_eq!(refused.status, 401);
+                check(route.path, "GET", &refused);
+            }
+        }
+    };
+    bench.run("INSERT INTO installations(machine_id,install_status,action_id) VALUES(7,'installing',1);");
+    read("en cours").await;
+    bench.run(
+        "UPDATE installations SET install_status='failed';
+         INSERT INTO machine_events(machine_id,action_id,level,message) VALUES(7,1,'error','Disque plein');
+         UPDATE actions SET status='failed',ended_at=CURRENT_TIMESTAMP WHERE id=1;",
+    );
+    read("en échec").await;
+
+    bench.run("DELETE FROM installations; DELETE FROM init_jobs; UPDATE actions SET status='cancelled'; UPDATE machines SET status='discovered';");
+    let second = parsed(&bench.launch(&token, "commande-3", &debian()).await)["id"].as_i64().unwrap();
+    for (route, path, status) in [
+        ("deployments/{id}/cancel", format!("deployments/{second}/cancel"), 200),
+        ("deployments/{id}/cancel", format!("deployments/{second}/cancel"), 409),
+        ("devices/{id}/actions/rediscover", "devices/7/actions/rediscover".into(), 202),
+    ] {
+        let reply = bench.send(&token, "POST", &path, "", "{}").await;
+        assert_eq!(reply.status, status, "{path}: {}", reply.body);
+        check(route, "POST", &reply);
+    }
+    let powerless = bench.token(OWNER, &[Permission::DevicesRead]);
+    check("deployments", "POST", &bench.send(&powerless, "POST", "deployments", key, &launch).await);
 }

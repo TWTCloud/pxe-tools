@@ -35,6 +35,9 @@ Envoyez le secret dans l’en-tête `Authorization: Bearer <jeton>` sur la conso
 | `GET /api/v1/installations` et `GET /api/v1/installations/{id}` | `activity.read` |
 | `GET /api/v1/jobs` et `GET /api/v1/jobs/{id}` | `jobs.read` |
 | `GET /api/v1/images` et `GET /api/v1/images/{id}` | `images.read` |
+| `GET /api/v1/openapi.json` | tout jeton valide |
+
+`openapi.json` décrit chaque adresse, ses droits, ses champs et ses erreurs au format OpenAPI 3.1. Donnez-le à un générateur de client ou à un outil d’essai. Le même fichier est lisible dans [le dépôt](../server/src/web/api/openapi.json).
 
 Les collections utilisent `?page=1` avec 100 entrées par page et renvoient `items`, `page` et `next_page`. L’ajout d’un appareil attend un objet contenant `mac` et, éventuellement, `hostname`. Il renvoie `201` et l’identifiant de l’appareil. Les commandes d’alimentation, d’inventaire et d’annulation attendent un objet vide `{}`. Les commandes d’alimentation ou d’inventaire renvoient `202` à l’acceptation. La réalisation de l’opération dépend de l’état de l’appareil.
 
