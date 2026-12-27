@@ -25,6 +25,8 @@ RUN set -eu; \
     python3-jinja2 \
     # libsodium bindings pour app/crypto.py (déchiffrement vault_password)
     python3-nacl \
+    # zone.tab : contrôle des fuseaux horaires saisis.
+    tzdata \
     # Les runtimes Ansible sont installés séparément par choix explicite.
     openssh-client \
     sshpass \
@@ -219,7 +221,7 @@ RUN npm run build
 FROM rust:1.96.0-trixie AS rust-build
 WORKDIR /source
 COPY server/ server/
-COPY tools/windows-pxe/start.cmd tools/windows-pxe/winpeshl.ini tools/windows-pxe/unattend.xml tools/windows-pxe/pxe-tools-ssh.ps1 tools/windows-pxe/
+COPY tools/windows-pxe/start.cmd tools/windows-pxe/bootstrap.cmd tools/windows-pxe/winpeshl.ini tools/windows-pxe/unattend.xml tools/windows-pxe/pxe-tools-ssh.ps1 tools/windows-pxe/
 COPY app/db/schema.sqlite.sql app/db/schema.sqlite.sql
 COPY app/public/favicon.svg app/public/favicon.svg
 COPY app/public/fonts/mona-sans-latin-wght-normal.woff2 app/public/fonts/

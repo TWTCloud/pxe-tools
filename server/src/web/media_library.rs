@@ -80,7 +80,7 @@ fn proxmox(db: &Connection, root: &Path) -> Result<Vec<Item>, ErrorBox> {
                 continue;
             }
             let retained = match iso_storage::open_retained(root, &folder) {
-                Ok(Some(iso)) => iso.metadata()?.len(),
+                Ok(Some(iso)) => iso.len(),
                 _ => 0,
             };
             items.push(Item {

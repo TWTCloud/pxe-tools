@@ -4,27 +4,28 @@ import type { ChangementCompte, Comptes, Jetons, JournalAcces, MoyensDeConnexion
 const DROITS: Comptes["rights"] = [
   ["devices.read", "Consulter l’inventaire", true], ["devices.write", "Ajouter ou modifier des appareils", true],
   ["devices.delete", "Supprimer des appareils", false], ["devices.power", "Commander l’alimentation et le démarrage", true],
-  ["deployments.write", "Programmer les installations", false], ["disks.diagnose", "Programmer des diagnostics non destructifs", false],
-  ["disks.wipe", "Effacer des disques et lancer des diagnostics en écriture", false], ["ansible.run", "Exécuter des opérations Ansible", false],
+  ["deployments.write", "Programmer les installations", true], ["disks.diagnose", "Programmer des diagnostics non destructifs", false],
+  ["disks.wipe", "Effacer des disques et lancer des diagnostics en écriture", false], ["ansible.run", "Exécuter des opérations Ansible", true],
+  ["remote_hosts.read", "Consulter les serveurs distants", true], ["remote_hosts.write", "Ajouter des serveurs distants", true],
   ["activity.read", "Consulter l’activité et les installations", true], ["activity.close", "Clôturer le suivi des opérations", false],
-  ["jobs.read", "Consulter l’état des tâches", true], ["presets.read", "Lister les modèles d’installation", false],
+  ["jobs.read", "Consulter l’état des tâches", true], ["presets.read", "Lister les modèles d’installation", true],
   ["presets.write", "Consulter les données et gérer les modèles", false], ["images.read", "Consulter les images PXE", true],
   ["images.write", "Gérer les images PXE", false], ["settings.read", "Consulter les paramètres généraux", false],
   ["settings.write", "Modifier les paramètres généraux", false], ["logs.read", "Consulter les journaux détaillés", false],
 ].map(([key, label, api]) => ({ key: key as string, label: label as string, api: api as boolean }));
 
-const compte = (id: string, username: string, admin: boolean, rights: string[], current = false): Comptes["accounts"][number] => ({
-  id, username, admin, enabled: true, current, rights, password: true, break_glass: admin, by_groups: false, identities: [],
+const compte = (id: string, username: string, admin: boolean, rights: string[], { current = false, service = false } = {}): Comptes["accounts"][number] => ({
+  id, username, admin, enabled: true, current, rights, password: !service, break_glass: admin, by_groups: false, service, identities: [],
 });
 
 const comptes: Comptes = {
   managed: true, external: false, providers: false, rights: DROITS,
-  accounts: [compte("1", "admin", true, [], true), compte("2", "technicien", false, ["devices.read", "deployments.write"])],
+  accounts: [compte("1", "admin", true, [], { current: true }), compte("2", "technicien", false, ["devices.read", "deployments.write"])],
   group_providers: [], groups: [],
 };
 
 let jetons: Jetons["tokens"] = [
-  { id: "1", name: "Suivi du parc", owner: "admin", own: true, rights: ["devices.read", "activity.read"], state: "active", expires_at: "2027-03-22T09:00:00Z", revoked_at: null },
+  { id: "1", name: "Suivi du parc", owner: "admin", own: true, service: false, rights: ["devices.read", "activity.read"], state: "active", expires_at: "2027-03-22T09:00:00Z", revoked_at: null },
 ];
 let suivant = 3;
 
@@ -32,10 +33,10 @@ const SECRET = "pxe_exemple_de_demonstration";
 
 export const comptesDemo = (): Comptes => ({ ...comptes, accounts: [...comptes.accounts] });
 
-export const jetonsDemo = (): Jetons => ({ rights: DROITS, offered: DROITS.filter((d) => d.api).map((d) => d.key), tokens: [...jetons] });
+export const jetonsDemo = (tous: boolean): Jetons => ({ rights: DROITS, offered: DROITS.filter((d) => d.api).map((d) => d.key), tokens: jetons.filter((j) => tous || j.own) });
 
-export function creerCompteDemo({ username, admin, rights }: SaisieCompte) {
-  comptes.accounts.push(compte(String(suivant++), username, admin, rights));
+export function creerCompteDemo({ username, admin, rights, service }: SaisieCompte) {
+  comptes.accounts.push(compte(String(suivant++), username, admin, rights, { service }));
 }
 
 export function changerCompteDemo(id: string, { enabled, admin, rights }: ChangementCompte) {
@@ -43,9 +44,10 @@ export function changerCompteDemo(id: string, { enabled, admin, rights }: Change
     c.id === id ? { ...c, enabled: enabled ?? c.enabled, admin: admin ?? c.admin, rights: rights ?? c.rights } : c);
 }
 
-export function creerJetonDemo({ name, rights }: SaisieJeton) {
+export function creerJetonDemo({ name, rights, account }: SaisieJeton) {
   const id = String(suivant++);
-  jetons = [{ id, name, owner: "admin", own: true, rights, state: "active", expires_at: null, revoked_at: null }, ...jetons];
+  const service = comptes.accounts.find((c) => c.id === account);
+  jetons = [{ id, name, owner: service?.username ?? "admin", own: !service, service: service !== undefined, rights, state: "active", expires_at: null, revoked_at: null }, ...jetons];
   return { id, secret: SECRET };
 }
 

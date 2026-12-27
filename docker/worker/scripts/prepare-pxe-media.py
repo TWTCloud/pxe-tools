@@ -37,6 +37,8 @@ def load(name, filename):
 native = load("native_media", "validate-native-runtime.py")
 windows = load("windows_media", "cache-windows-image.py")
 windows_netboot = load("windows_netboot", "windows-netboot.py")
+local_disk = load("local_disk", "local_disk.py")
+atomic_publish = load("atomic_publish", "atomic_publish.py")
 SHA256 = windows.SHA256
 CHUNK = 1024 * 1024
 MAX_MEDIA = 64 * 1024**3
@@ -48,7 +50,11 @@ RHEL_FILES = {".treeinfo", ".discinfo", "media.repo", "RPM-GPG-KEY-redhat-releas
 RHEL_PREFIXES = ("BaseOS/", "AppStream/")
 REDHAT_CDN_HOSTS = {"access.cdn.redhat.com", "cdn.redhat.com"}
 REDHAT_JSON_LIMIT = 64 * 1024
-RHEL_BOOT = ("images/install.img", "images/pxeboot/vmlinuz", "images/pxeboot/initrd.img")
+REDHAT_DOWNLOADS = "https://developers.redhat.com/products/rhel/download"
+REDHAT_CHECKSUM = re.compile(r'class="product-version__checksum">SHA-256 checksum: ([0-9a-f]{64})</span>')
+REDHAT_DVD = re.compile(r'data-analytics-fileName="rhel-(?:baseos-)?9\.[0-9]{1,2}-(?:x86_64|aarch64)-dvd\.iso"')
+RHEL_KERNEL = "images/pxeboot/vmlinuz"
+RHEL_BOOT = ("images/install.img", RHEL_KERNEL, "images/pxeboot/initrd.img")
 
 
 class MediaError(Exception):
@@ -140,10 +146,10 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url
             if length is not None and (not length.isdecimal() or int(length) > limit):
                 raise MediaError("La taille annoncée du média dépasse la limite de préparation.")
             length = int(length) if length is not None else None
+            if length and length > shutil.disk_usage(target.parent).free:
+                raise MediaError("Espace insuffisant pour télécharger le média.")
             report = None
             if progress is not None and length:
-                if length > shutil.disk_usage(target.parent).free:
-                    raise MediaError("Espace insuffisant pour télécharger le média.")
                 last = 15
 
                 def report(written):
@@ -222,15 +228,87 @@ def redhat_download_url(sha, offline_token):
         raise MediaError("Red Hat n’a pas fourni de lien pour ce DVD. Réessayez ou importez le DVD.")
     return url
 
-def local_file(inbox, name):
+
+def published_rhel_digests(page):
+    """SHA-256 of each RHEL 9 DVD, read from the row that offers its download."""
+    digests = set()
+    for row in page.split('class="product-version__file-label"')[1:]:
+        checksums = REDHAT_CHECKSUM.findall(row)
+        if len(checksums) == len(REDHAT_DVD.findall(row)) == 1:
+            digests.add(checksums[0])
+    return digests
+
+
+def redhat_rhel_digests():
+    # Red Hat's front end refuses the Python HTTPS client. curl is also what reads the other
+    # catalogues. Redirects are not followed: only redhat.com may vouch for a DVD.
+    page = subprocess.run(
+        ["curl", "--disable", "--fail", "--silent", "--proto", "=https", "--max-time", "60",
+         "--max-filesize", "4194304", REDHAT_DOWNLOADS],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    digests = published_rhel_digests(page.stdout.decode("utf-8", "replace")) if page.returncode == 0 else set()
+    if not digests:
+        raise MediaError("Les empreintes publiées par Red Hat sont indisponibles. Réessayez, ou "
+                         "recommencez l’import en saisissant l’empreinte du DVD.")
+    return digests
+
+
+def make_private(folder):
+    """A share's owner chooses where its links lead: change the mode of a folder reached without following any."""
+    descriptor, _ = atomic_publish._open_parent(folder / "entry")
+    try:
+        os.fchmod(descriptor, 0o700)
+    except PermissionError:
+        # An NFS server that squashes root lets nobody change this mode. Media are copied off a
+        # share before they are checked, so only their confidentiality depends on it.
+        if local_disk.on_local_disk(folder):
+            raise
+    finally:
+        os.close(descriptor)
+
+
+def local_file(inbox, name, stage):
+    """Open a medium once and take it from what was opened: the owner of a share can give its name
+    to a link, a pipe or another file at any moment."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", name):
         raise MediaError("Le nom de fichier dans le dossier privé est invalide.")
+    refusal = MediaError("Le média local doit être un fichier ordinaire protégé appartenant à root.")
     source = inbox / name
-    info = source.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
-            or info.st_mode & 0o022 or not 0 < info.st_size <= MAX_MEDIA):
-        raise MediaError("Le média local doit être un fichier ordinaire protégé appartenant à root.")
-    return source
+    folder, _ = atomic_publish._open_parent(source)
+    try:
+        # Without O_NONBLOCK, a pipe would be waited for before its type could be seen.
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise refusal from None
+        raise
+    finally:
+        os.close(folder)
+    try:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o022 or not 0 < info.st_size <= MAX_MEDIA):
+            raise refusal
+        # On a local disk only root can write there, so the name still stands for this file.
+        if local_disk.on_local_disk(source):
+            return source
+        with os.fdopen(descriptor, "rb", closefd=False) as medium:
+            return private_copy(medium, info.st_size, stage)
+    finally:
+        os.close(descriptor)
+
+
+def private_copy(medium, size, stage):
+    """Copy a medium off a share, whose owner could change it between its check and its extraction."""
+    if size > shutil.disk_usage(stage).free:
+        needed = f"{size / 1024**3:.2f}".replace(".", ",")
+        raise MediaError("Le dossier ISO n’est pas sur un disque local : le média doit d’abord être copié dans le "
+                         f"stockage PXE, qui n’a pas les {needed} Gio libres nécessaires.")
+    copy = stage / "private-copy"
+    with copy.open("xb") as output:
+        copy_bounded(medium, output, size)
+    return copy
 
 
 def claim_upload(directory, name, target):
@@ -307,6 +385,12 @@ def rhel_info(tree):
     return {"version": version, "arch": architecture}
 
 
+def sign_kernel(kernel):
+    script = Path(__file__).with_name("sign-kernel.sh")
+    if subprocess.run(["bash", script, kernel], stdout=subprocess.DEVNULL).returncode:
+        raise MediaError("Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur.")
+
+
 def prepare_rhel(iso, stage, location):
     selected, size = rhel_members(iso)
     if shutil.disk_usage(stage).free < size:
@@ -331,6 +415,7 @@ def prepare_rhel(iso, stage, location):
     if extracted != selected.keys():
         raise MediaError("Il manque des fichiers dans les dépôts extraits du DVD.")
     details = rhel_info(tree)
+    sign_kernel(tree / RHEL_KERNEL)
     (tree / ".pxe-media.json").write_text(json.dumps(details), encoding="utf-8")
     (tree / ".pxe-media.json").chmod(0o444)
     tree.chmod(0o755)
@@ -350,7 +435,11 @@ def prepare_image(source, stage, cache, name, digest):
             raise MediaError("L’image Windows en cache diffère de son empreinte.")
         return
     copy = stage / name
-    shutil.copyfile(source, copy)
+    # A medium already taken into the stage does not have to be twice on this disk.
+    if source.parent == stage:
+        source.rename(copy)
+    else:
+        shutil.copyfile(source, copy)
     if windows.fingerprint(copy) != digest:
         raise MediaError("L’image Windows a changé pendant sa mise en cache.")
     copy.chmod(0o444)
@@ -416,15 +505,16 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
     # authenticates the source and the digest is computed after the download.
     computed = (sha == "" and kind == "windows-iso" and request["remote"] is True
                 and windows_netboot.evaluation_center_link(request["source"]))
+    published = kind == "rhel9" and sha == "" and request.get("redhat_token") is None
     if kind == "proxmox":
         media = directory(root, "media")
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return load("proxmox_media", "proxmox-media.py").prepare(
-                request, root, download, windows.fingerprint, directory, MediaError, progress, iso_storage,
+                request, root, download, windows.fingerprint, directory, sign_kernel, MediaError, progress, iso_storage,
             )
     if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
-            or not (computed or SHA256.fullmatch(sha))
+            or not (computed or published or SHA256.fullmatch(sha))
             or (not re.fullmatch(r"[a-z0-9-]{1,40}", profile) if kind == "winpe" else profile != "")):
         raise MediaError("Le type, l’identifiant ou l’empreinte du média est invalide.")
     offline_token = request.get("redhat_token")
@@ -433,27 +523,41 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
         raise MediaError("Le jeton API Red Hat est invalide.")
     media = directory(root, "media")
     inbox = directory(root, "media/inbox") if iso_storage is None else directory(iso_storage, "inbox")
-    inbox.chmod(0o700)
+    make_private(inbox)
     with (media / ".import-lock").open("a+b") as lock, ExitStack() as temporary:
         fcntl.flock(lock, fcntl.LOCK_EX)
         stage = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix=".prepare-", dir=media)))
+        # A medium is checked, then read again. Only a local disk may hold it in between.
+        volume = iso_storage if iso_storage is not None and local_disk.on_local_disk(iso_storage) else None
+
+        def scratch():
+            if volume is None:
+                return stage
+            return Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=volume)))
+
         uploaded = request.get("uploaded", False)
         source = None
         if uploaded:
             if uploads is None or kind == "rhel9" or offline_token is not None or request["remote"]:
                 raise MediaError("Envoi de média invalide.")
-            workspace = stage if iso_storage is None else Path(temporary.enter_context(
-                tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
-            ))
-            source = claim_upload(uploads, request["source"], workspace / "uploaded-media")
+            source = claim_upload(uploads, request["source"], scratch() / "uploaded-media")
             if kind != "rhel9":
                 progress(85)
             if windows.fingerprint(source) != sha:
                 raise MediaError("Le fichier envoyé diffère de l’empreinte enregistrée. Importez-le de nouveau.")
         cache = directory(root, "media/windows-cache")
-        rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" else None
-        if rhel is not None and (rhel / ".pxe-media.json").is_file():
+
+        def prepared_rhel():
+            if not (rhel / ".pxe-media.json").is_file():
+                return None
+            sign_kernel(rhel / RHEL_KERNEL)
             return "DVD RHEL déjà préparé dans le cache PXE."
+
+        rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" and not published else None
+        if rhel is not None and (message := prepared_rhel()) is not None:
+            return message
+        # Read before a long download, which would be useless without them.
+        rhel_digests = redhat_rhel_digests() if published else None
 
         def done(message):
             return f"{message} · SHA-256 calculée par PXE Tools, non publiée par Microsoft : {sha}" if computed else message
@@ -489,11 +593,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             if marker.is_file() and marker.read_text(encoding="ascii").strip() == sha:
                 return f"Édition Windows {profile} déjà prête."
             raise MediaError("Cet identifiant Windows est déjà utilisé. Choisissez un autre identifiant.")
-        download_stage = stage
-        if iso_storage is not None and (offline_token is not None or request["remote"]):
-            download_stage = Path(temporary.enter_context(
-                tempfile.TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
-            ))
+        download_stage = scratch() if offline_token is not None or request["remote"] else stage
         if offline_token is not None:
             progress(10)
             url = redhat_download_url(sha, offline_token)
@@ -516,7 +616,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             else:
                 source = download(url, download_stage / "download", hosts)
         elif source is None:
-            source = local_file(inbox, request["source"])
+            source = local_file(inbox, request["source"], stage)
         if kind != "rhel9" and not uploaded:
             progress(85)
         if computed:
@@ -525,12 +625,22 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             no_winpe = cache / f"iso-{sha}.no-winpe"
             if (message := prepared_windows_iso()) is not None:
                 return message
+        elif rhel_digests is not None:
+            sha = windows.fingerprint(source)
+            if sha not in rhel_digests:
+                raise MediaError("Ce fichier ne correspond à aucun DVD RHEL 9 publié sur la page de Red Hat : il est "
+                                 "modifié, incomplet, ou sa version n’y figure pas. Pour une version absente, "
+                                 "recommencez l’import en saisissant son empreinte.")
+            rhel = directory(root, "media/rhel9") / sha
+            if (message := prepared_rhel()) is not None:
+                return message
         elif not uploaded and windows.fingerprint(source) != sha:
             raise MediaError("L’empreinte SHA-256 ne correspond pas au média fourni.")
         if rhel is not None:
             if offline_token is not None:
                 progress(95)
-            return prepare_rhel(source, stage, rhel)
+            message = prepare_rhel(source, stage, rhel)
+            return f"{message} Empreinte publiée par Red Hat." if published else message
         if profile_path is not None:
             progress(90)
             with windows_step("Archive WinPE", "vérifiez les fichiers de l’archive et l’image d’installation associée."):

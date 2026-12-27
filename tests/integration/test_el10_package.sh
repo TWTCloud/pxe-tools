@@ -51,6 +51,8 @@ echo '== Installation neuve'
 # EPEL mirrors lag behind the announced index for some minutes after each push.
 guest 'for _ in {1..10}; do if dnf -q makecache >/dev/null 2>&1; then break; fi; sleep 30; done'
 guest 'dnf -y -q install /var/tmp/old.rpm'
+# The Proxmox assistant is fetched at run time, so no file in the package reveals this library.
+guest 'rpm -q --requires pxe-tools | grep -qx libxcrypt-compat; test -e /usr/lib64/libcrypt.so.1'
 guest "$administration"
 guest 'test "$(id -u www-data)" != 0; test -f /usr/lib/firewalld/services/pxe-tools.xml'
 echo '== Mise à niveau'

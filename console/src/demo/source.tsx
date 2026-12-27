@@ -156,6 +156,7 @@ export const source: Source = {
     return { queued_for: commande === "rescue-exit" ? null : "server" };
   },
   annulerDemande: async (id) => modifierDemo(id, () => ({ pending_request: null })),
+  identifier: async () => {},
   retirerReservation: async (id) => modifierDemo(id, () => ({ reservation: null })),
   testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
   annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
@@ -303,7 +304,7 @@ export const source: Source = {
   },
   connexion: async () => connexionDemo(),
   changerMotDePasse: async () => ({ signed_out: false }),
-  jetons: async () => jetonsDemo(),
+  jetons: async (tous) => jetonsDemo(tous),
   creerJeton: async (saisie) => creerJetonDemo(saisie),
   renouvelerJeton: async (id, rights) => renouvelerJetonDemo(id, rights),
   revoquerJeton: async (id) => revoquerJetonDemo(id),

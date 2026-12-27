@@ -60,6 +60,7 @@ export const source: Source = {
   supprimerAppareils: (ids) => client.ecrire<AppareilsSupprimes>("POST", "/admin/api/devices/delete", { ids, confirm: "SUPPRIMER" }),
   commander: (id, commande) => client.ecrire<DemandeAcceptee>("POST", `${adresseAppareil(id)}/actions/${commande}`),
   annulerDemande: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/pending-command`),
+  identifier: (id) => client.ecrire<void>("POST", `${adresseAppareil(id)}/actions/identify`),
   retirerReservation: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/reservation`),
   affectationWindows: (id) => client.lire<AffectationWindows>(`${adresseAppareil(id)}/windows-assignment`),
   retirerWindows: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/windows-assignment`),

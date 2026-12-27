@@ -29,7 +29,11 @@ jobs:
       - name: Exercise the Windows, Linux and Proxmox installer menus
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends p7zip-full genisoimage
+          sudo apt-get install -y -qq --no-install-recommends p7zip-full genisoimage dnsmasq-base
+          sudo unshare --net --mount /bin/bash -ec '
+            mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs /run
+            python3 -B tests/integration/test_dhcp_client_identifier.py
+          '
           sudo unshare --net --mount /bin/bash -ec '
             findmnt -no OPTIONS --target /run
             mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs /run

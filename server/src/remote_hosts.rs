@@ -81,7 +81,7 @@ pub(crate) struct Host {
     address: String,
     port: u16,
     pub(crate) account: String,
-    playbook: String,
+    pub(crate) playbook: String,
     has_variables: bool,
     group: Option<String>,
     state: String,
@@ -93,6 +93,12 @@ pub(crate) struct Host {
     checked_at: Option<String>,
     created_by: String,
     created_at: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Task {
+    Verify,
+    Provision,
 }
 
 const COLUMNS: &str = "SELECT id,name,address,port,account,playbook,variables IS NOT NULL,host_group,state,
@@ -137,6 +143,44 @@ impl Host {
         })
     }
 
+    /// Le texte que reçoit Ansible. Il peut contenir un secret : ne pas l’afficher.
+    pub(crate) fn variables(&self, db: &Connection) -> rusqlite::Result<Option<String>> {
+        db.query_row("SELECT variables FROM remote_hosts WHERE id=?1", [self.id], |row| row.get(0))
+    }
+
+    /// Ce qui empêche une tâche de partir : un code stable, puis la raison.
+    pub(crate) fn obstacle(&self, db: &Connection, task: Task) -> rusqlite::Result<Option<(&'static str, String)>> {
+        let found = |code, reason: &str| Ok(Some((code, reason.to_owned())));
+        if setting(db, "ansible_enabled")? != "on" {
+            return found("ansible_disabled", "Le module Ansible est désactivé.");
+        }
+        if self.state == "blocked" {
+            return Ok(Some(("host_key_changed", format!(
+                "L’empreinte du serveur a changé ({}). Vérifiez-la, puis validez-la pour débloquer le serveur.",
+                self.presented.as_deref().unwrap_or("inconnue"),
+            ))));
+        }
+        if self.busy(db)? {
+            return found("server_busy", "Une tâche de ce serveur est déjà en attente ou en cours.");
+        }
+        match task {
+            Task::Verify if self.identity_source.is_none() => {
+                found("identity_unknown", "L’identité du serveur est inconnue : préparez-le, ou donnez son empreinte.")
+            }
+            Task::Provision if self.state != "ready" => {
+                found("server_not_verified", "Le serveur n’est pas vérifié : lancez d’abord sa vérification.")
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn require_no_obstacle(&self, db: &Connection, task: Task) -> Outcome<()> {
+        match self.obstacle(db, task)? {
+            Some((_, reason)) => Err(reason.into()),
+            None => Ok(()),
+        }
+    }
+
     fn busy(&self, db: &Connection) -> rusqlite::Result<bool> {
         db.query_row(
             "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE job_type IN (?1,?2) AND status IN ('pending','running'))",
@@ -156,6 +200,20 @@ pub(crate) fn find(db: &Connection, name: &str) -> Outcome<Host> {
     db.query_row(&format!("{COLUMNS} WHERE name=?1"), [name], Host::read)
         .optional()?
         .ok_or_else(|| "Aucun serveur distant ne porte ce nom.".into())
+}
+
+pub(crate) fn get(db: &Connection, id: i64) -> rusqlite::Result<Option<Host>> {
+    db.query_row(&format!("{COLUMNS} WHERE id=?1"), [id], Host::read).optional()
+}
+
+/// Vrai si un serveur distant ou un appareil porte déjà ce nom.
+pub(crate) fn name_taken(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM remote_hosts WHERE name=?1)
+             OR EXISTS(SELECT 1 FROM machines WHERE trim(hostname)=?1 COLLATE NOCASE)",
+        [name],
+        |row| row.get(0),
+    )
 }
 
 fn record(db: &Connection, actor: &str, operation: &str, target: &str) -> rusqlite::Result<()> {
@@ -266,12 +324,7 @@ pub(crate) fn add(db: &Connection, host: &NewHost, actor: &str) -> Outcome<i64> 
     if let Some(text) = variables {
         check_variables(text)?;
     }
-    if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM remote_hosts WHERE name=?1)
-             OR EXISTS(SELECT 1 FROM machines WHERE trim(hostname)=?1 COLLATE NOCASE)",
-        [&host.name],
-        |row| row.get(0),
-    )? {
+    if name_taken(db, &host.name)? {
         return Err("Ce nom est déjà celui d’un serveur distant ou d’un appareil.".into());
     }
     key::create_if_absent(db)?;
@@ -422,59 +475,46 @@ fn insert_job(db: &Connection, kind: &str, message: &str) -> rusqlite::Result<i6
     Ok(db.last_insert_rowid())
 }
 
-fn require_available(db: &Connection, host: &Host) -> Outcome<()> {
-    if setting(db, "ansible_enabled")? != "on" {
-        return Err("Le module Ansible est désactivé.".into());
-    }
-    if host.state == "blocked" {
-        return Err(format!(
-            "L’empreinte du serveur a changé ({}). Vérifiez-la, puis validez-la pour débloquer le serveur.",
-            host.presented.as_deref().unwrap_or("inconnue"),
-        )
-        .into());
-    }
-    if host.busy(db)? {
-        return Err("Une tâche de ce serveur est déjà en attente ou en cours.".into());
-    }
-    Ok(())
+/// Le serveur et sa tâche au journal des accès, d’où l’historique relit le demandeur.
+fn job_target(host: &Host, job: impl std::fmt::Display) -> String {
+    format!("{} · tâche {job}", host.name)
 }
 
 pub(crate) fn verify(db: &Connection, host: &Host, actor: &str) -> Outcome<i64> {
-    require_available(db, host)?;
-    if host.identity_source.is_none() {
-        return Err("L’identité du serveur est inconnue : préparez-le, ou donnez son empreinte.".into());
-    }
+    host.require_no_obstacle(db, Task::Verify)?;
     let job = insert_job(
         db,
         &format!("{VERIFY}{}", host.id),
         &format!("Vérification demandée par {actor}"),
     )?;
-    record(db, actor, "remote.verify", &format!("{} · tâche {job}", host.name))?;
+    record(db, actor, "remote.verify", &job_target(host, job))?;
     Ok(job)
 }
 
 /// Lance ou relance : chaque demande crée sa tâche, l’historique garde les précédentes.
 pub(crate) fn provision(db: &Connection, host: &Host, actor: &str) -> Outcome<i64> {
-    require_available(db, host)?;
-    if host.state != "ready" {
-        return Err("Le serveur n’est pas vérifié : lancez d’abord sa vérification.".into());
-    }
+    host.require_no_obstacle(db, Task::Provision)?;
     let job = insert_job(
         db,
         &format!("{PROVISION}{}", host.id),
         &format!("Provisionnement demandé par {actor}"),
     )?;
-    record(db, actor, "remote.run", &format!("{} · tâche {job}", host.name))?;
+    record(db, actor, "remote.run", &job_target(host, job))?;
     Ok(job)
 }
 
 pub(crate) fn history(db: &Connection, host: &Host) -> rusqlite::Result<Vec<Value>> {
+    jobs(db, host, None)
+}
+
+/// Les cent dernières tâches du serveur, ou celle demandée.
+pub(crate) fn jobs(db: &Connection, host: &Host, only: Option<i64>) -> rusqlite::Result<Vec<Value>> {
     db.prepare(
         "SELECT id,job_type,status,message,created_at,started_at,ended_at FROM init_jobs
-         WHERE job_type IN (?1,?2) ORDER BY id DESC LIMIT 100",
+         WHERE job_type IN (?1,?2) AND (?3 IS NULL OR id=?3) ORDER BY id DESC LIMIT 100",
     )?
     .query_map(
-        [format!("{PROVISION}{}", host.id), format!("{VERIFY}{}", host.id)],
+        params![format!("{PROVISION}{}", host.id), format!("{VERIFY}{}", host.id), only],
         |row| {
             let text = |index| row.get::<_, Option<String>>(index);
             Ok(json!({
@@ -484,6 +524,21 @@ pub(crate) fn history(db: &Connection, host: &Host) -> rusqlite::Result<Vec<Valu
         },
     )?
     .collect()
+}
+
+/// Une tâche de l’historique qui vérifie le serveur, et ne lui applique rien.
+pub(crate) fn is_verification(job: &Value) -> bool {
+    job["type"].as_str().is_some_and(|kind| kind.starts_with(VERIFY))
+}
+
+/// Qui a demandé cette tâche, `None` si le journal ne le dit pas.
+pub(crate) fn requester(db: &Connection, host: &Host, job: i64) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT actor FROM access_events WHERE operation IN ('remote.run','remote.verify') AND target=?1",
+        [job_target(host, job)],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// L’historique reste. La clé reste aussi sur le serveur : l’appelant donne la commande de retrait.

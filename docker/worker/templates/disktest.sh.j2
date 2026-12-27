@@ -720,10 +720,12 @@ run_one_test() {
 # Pattern repris de discover.sh (chvt tty4 + reset + cursor home + clear-to-end ;
 # dupliqué sciemment : le banner discovery est couplé à ses propres variables).
 echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
-HAVE_CHVT=0
-if wget -q -O "$WORK_DIR/chvt" "$STATIC_BIN_BASE/chvt" 2>/dev/null; then
+CHVT=$(command -v chvt || true)
+if [ -z "$CHVT" ] && wget -q -O "$WORK_DIR/chvt" "$STATIC_BIN_BASE/chvt" 2>/dev/null; then
     chmod +x "$WORK_DIR/chvt" 2>/dev/null
-    HAVE_CHVT=1
+    if "$WORK_DIR/chvt" --help >/dev/null 2>&1; then
+        CHVT=$WORK_DIR/chvt
+    fi
 fi
 B_COLS=0; B_ROWS=0
 _sz=$(stty -F /dev/tty4 size 2>/dev/null); set -- $_sz
@@ -732,11 +734,18 @@ case "${1:-x}" in ''|*[!0-9]*) ;; *) case "${2:-x}" in ''|*[!0-9]*) ;; *) B_ROWS
 PADX=$(( (B_COLS - 100) / 2 )); [ "$PADX" -lt 0 ] && PADX=0
 PADY=$(( (B_ROWS - 30) / 2 )); [ "$PADY" -lt 0 ] && PADY=0
 LPAD=""; [ "$PADX" -gt 0 ] && LPAD=$(printf "%${PADX}s" "")
+# Marges calibrées pour 100 colonnes ; une console plus étroite (80x25 en mode texte) les rogne.
+RULE_PAD=18; TEXT_PAD=20; LINE_MAX=99
+if [ "$B_COLS" -lt 100 ]; then
+    RULE_PAD=$(( (B_COLS - 64) / 2 )); [ "$RULE_PAD" -lt 1 ] && RULE_PAD=1
+    TEXT_PAD=4; LINE_MAX=$((B_COLS - 1))
+fi
+RULE_PAD=$(printf "%${RULE_PAD}s" ""); TEXT_PAD=$(printf "%${TEXT_PAD}s" "")
 
-# Barre ASCII 30 colonnes (pas d'UTF-8 exotique : console d-i).
+# Barre ASCII 20 colonnes (pas d'UTF-8 exotique : console d-i).
 draw_bar() {
-    f=$(( ${1:-0} * 30 / 100 )); i=0; b=""
-    while [ $i -lt 30 ]; do
+    f=$(( ${1:-0} * 20 / 100 )); i=0; b=""
+    while [ $i -lt 20 ]; do
         if [ $i -lt $f ]; then b="${b}#"; else b="${b}."; fi
         i=$((i+1))
     done
@@ -776,6 +785,19 @@ dt_phase_label() {
     esac
 }
 
+# Ce que fait le test puis le disque concerné, sur deux lignes si une seule déborderait.
+dt_detail() {
+    pad=$(printf '%s%13s' "$TEXT_PAD" "")
+    whole="$pad$1 · $2"
+    # Compté par wc : la longueur de variable du shell ouvrirait un commentaire Jinja.
+    if [ -n "$2" ] && [ "$(printf '%s' "$whole" | wc -c)" -le "$LINE_MAX" ]; then
+        printf '%s\n' "$whole"
+    else
+        printf '%s%s\n' "$pad" "$1"
+        [ -z "$2" ] || printf '%s%s\n' "$pad" "$2"
+    fi
+}
+
 DT_RENDERED_ONCE=0
 render_dt_banner() {
     if [ "$DT_RENDERED_ONCE" -eq 0 ]; then
@@ -787,9 +809,9 @@ render_dt_banner() {
     {
         _i=0; while [ "$_i" -lt "$PADY" ]; do echo; _i=$((_i + 1)); done
         echo
-        echo "                  ================================================================"
-        echo "                                    TESTS DE DISQUE EN COURS"
-        echo "                  ================================================================"
+        echo "${RULE_PAD}================================================================"
+        echo "${RULE_PAD}                  TESTS DE DISQUE EN COURS"
+        echo "${RULE_PAD}================================================================"
         echo
         for st in "$WORK_DIR"/state-*; do
             [ -f "$st" ] || continue
@@ -805,29 +827,29 @@ render_dt_banner() {
             case "$sbad" in ''|*[!0-9]*) sbad=0 ;; esac
             case "$seta" in ''|*[!0-9]*) seta=0 ;; esac
             if [ "$dv" = "-" ]; then
-                printf "                    %-12s REFUSE - identite absente, ambigue ou differente\n" "$d"
-                printf "                    %-12s %s\n" "" "aucun test lance (voir le journal du suivi)"
+                printf "${TEXT_PAD}%-12s REFUSE - identite absente, ambigue ou differente\n" "$d"
+                printf "${TEXT_PAD}%-12s %s\n" "" "aucun test lance (voir le journal du suivi)"
             elif [ -n "$sverdict" ]; then
                 if [ "$sverdict" = "passed" ]; then
-                    printf "                    %-12s [%s] 100%%  OK - aucun defaut\n" "$d" "$(draw_bar 100)"
+                    printf "${TEXT_PAD}%-12s [%s] 100%%  OK - aucun defaut\n" "$d" "$(draw_bar 100)"
                 else
-                    printf "                    %-12s [%s] 100%%  %s - defauts: %s\n" "$d" "$(draw_bar 100)" "$sverdict" "$sbad"
+                    printf "${TEXT_PAD}%-12s [%s] 100%%  %s - defauts: %s\n" "$d" "$(draw_bar 100)" "$sverdict" "$sbad"
                 fi
-                printf "                    %-12s %s%s\n" "" "$(dt_mode_label "$smode")" "${sn:+ · $sk $sn}"
+                dt_detail "$(dt_mode_label "$smode")" "${sn:+$sk $sn}"
             else
                 em=$(( seta / 60 ))
-                printf "                    %-12s [%s] %3s%%  defauts: %-5s reste ~%s min\n" "$d" "$(draw_bar "$spct")" "$spct" "$sbad" "$em"
-                printf "                    %-12s %s · %s%s\n" "" "$(dt_mode_label "$smode")" "$(dt_phase_label "$sphase" "$smode")" "${sn:+ · $sk $sn}"
+                printf "${TEXT_PAD}%-12s [%s] %3s%%  defauts: %-5s reste ~%s min\n" "$d" "$(draw_bar "$spct")" "$spct" "$sbad" "$em"
+                dt_detail "$(dt_mode_label "$smode") · $(dt_phase_label "$sphase" "$smode")" "${sn:+$sk $sn}"
             fi
             echo
         done
         echo
-        echo "                    Suivi detaille : $TRACK_URL"
+        echo "${TEXT_PAD}Suivi detaille : $TRACK_URL"
         echo
-        echo "                  ================================================================"
-    } | sed "s/^/$LPAD/" > /dev/tty4 2>/dev/null || true
+        echo "${RULE_PAD}================================================================"
+    } | sed "s/^/$LPAD/;s/\$/$(printf '\033[K')/" > /dev/tty4 2>/dev/null || true
     printf '\033[J' > /dev/tty4 2>/dev/null
-    [ "$HAVE_CHVT" -eq 1 ] && "$WORK_DIR/chvt" 4 2>/dev/null || true
+    [ -n "$CHVT" ] && "$CHVT" 4 2>/dev/null || true
 }
 
 # END disktest-banner
