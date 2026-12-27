@@ -38,6 +38,7 @@ export interface Source {
   commander(id: string, commande: Commande): Promise<DemandeAcceptee>;
   /** Annule la demande en attente (redémarrage, arrêt, récupération). */
   annulerDemande(id: string): Promise<void>;
+  retirerReservation(id: string): Promise<void>;
   testerDisques(id: string, test: TestDisques): Promise<OperationCreee>;
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
