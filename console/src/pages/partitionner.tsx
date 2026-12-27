@@ -103,7 +103,7 @@ export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r
     { libelle: "Système", valeur: <span className="flex items-center gap-2"><LogoFamille id={systeme.famille} taille={16} />{systeme.nom}</span> },
     { libelle: "Modèle", valeur: modele?.nom ?? "Aucun, parti de zéro" },
     { libelle: "Compte", valeur: v.account },
-    { libelle: "Réseau", valeur: v.network.length ? v.network.join(", ") : "Automatique (DHCP)" },
+    { libelle: "Réseau", valeur: v.network.length > 1 ? <span className="flex flex-col">{v.network.map((ligne) => <span key={ligne}>{ligne}</span>)}</span> : (v.network[0] ?? "Automatique (DHCP)") },
     ...(v.playbook ? [{ libelle: "Ansible", valeur: v.playbook }] : []),
     ...(r.ansible === "off" ? [{ libelle: "Ansible", valeur: "Désactivé pour cette installation" }] : []),
     ...(modele?.remplace ? [{ libelle: "Version", valeur: `${systeme.nom} à la place de ${modele.remplace}` }] : []),
@@ -114,6 +114,7 @@ export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r
     <CarteChoix titre={`Installer ${systeme.nom} ?`} texte="Relisez, puis confirmez. L’installation commencera au prochain démarrage de l’appareil par le réseau.">
       {bandeau}
       <Resume lignes={lignes} />
+      {v.network_notes.map((note) => <p key={note} className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{note}</p>)}
       {propres.length > 0 && (
         <>
           <h3 className="mt-5 mb-2 text-sm font-medium text-kumo-subtle">Propre à cette installation</h3>

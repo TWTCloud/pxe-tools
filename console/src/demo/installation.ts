@@ -42,6 +42,8 @@ export function optionsDemo(a: FicheAppareil): OptionsInstallation {
         : null,
       domain: null,
       settings: REGLAGES_FINS,
+      cards: (a.inventory?.interfaces ?? []).flatMap((n, rang) =>
+        n.mac && n.type !== "wifi" ? [{ mac: n.mac, name: n.name ?? n.mac, speed_mbps: n.speed_mbps, boot: rang === 0 }] : []),
     },
     linux: uefi ? { images: [{ id: "ubuntu-24.04", family: "ubuntu", version: "24.04" }, { id: "proxmox-9", family: "proxmox", version: "9.0" }], models: [] } : null,
     windows: uefi
@@ -87,7 +89,8 @@ export function partitionDemo(a: FicheAppareil, demande: DemandePartition): Veri
     preserved: releves.map((d) => d.path).filter((p) => !touches.includes(p)),
     bootloader: recette.disques[0]?.chemin ?? null,
     erase,
-    network: ["Automatique (DHCP)"],
+    network: demande.network_scope ? ["Réglé carte par carte"] : ["Automatique (DHCP)"],
+    network_notes: demande.network_scope ? ["Les cartes qui n’y figurent pas ne sont pas configurées."] : [],
     password_required: false,
     root_password_required: demande.root_login_mode === "enabled",
     playbook: null,
