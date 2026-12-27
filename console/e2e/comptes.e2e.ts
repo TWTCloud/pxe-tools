@@ -26,11 +26,17 @@ async function creerCompte(serveur: Serveur, rights: string[]) {
   return { nom, secret };
 }
 
-async function connecter(page: Page, nom: string, secret: string) {
+async function demanderEntree(page: Page, nom: string, secret: string) {
   await page.goto("/login?next=/app/");
   await page.getByLabel("Identifiant").fill(nom);
-  await page.getByLabel("Mot de passe").fill(secret);
-  await page.getByRole("button", { name: "Se connecter" }).click();
+  await saisirSecret(page, "Mot de passe", secret);
+  await page.getByRole("button", { name: "Se connecter", exact: true }).click();
+}
+
+async function connecter(page: Page, nom: string, secret: string) {
+  await demanderEntree(page, nom, secret);
+  // L’adresse de la connexion contient elle aussi « /app/ », dans sa demande de retour.
+  await expect(page).toHaveURL(/^[^?]*\/app\//, { timeout: 30_000 });
 }
 
 const ouvrirComptes = (page: Page) => ouvrirSection(page, "comptes");
@@ -191,10 +197,9 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
 
   const autre = await browser.newContext({ storageState: { cookies: [], origins: [] } });
   const retour = await autre.newPage();
-  await connecter(retour, nom, secret);
-  await expect(retour.getByRole("button", { name: "Se connecter" }), "l’ancien mot de passe ne sert plus").toBeVisible();
+  await demanderEntree(retour, nom, secret);
+  await expect(retour.getByText("Identifiant ou mot de passe incorrect."), "l’ancien mot de passe ne sert plus").toBeVisible({ timeout: 30_000 });
   await connecter(retour, nom, suivant);
-  await expect(retour).toHaveURL(/\/app\//);
   await autre.close();
 });
 
@@ -226,7 +231,7 @@ test("changer son mot de passe ne renvoie pas à la connexion", async ({ browser
   for (const libelle of ["Nouveau mot de passe", "Le même, encore une fois"]) await saisirSecret(page, libelle, suivant);
   await page.getByRole("button", { name: "Changer le mot de passe" }).click();
   const annonce = page.getByText("Mot de passe changé");
-  await expect(annonce.or(page.getByRole("heading", { name: "Connexion", exact: true }))).toBeVisible({ timeout: 30_000 });
+  await expect(annonce.or(page.getByRole("heading", { name: "Connectez-vous" }))).toBeVisible({ timeout: 30_000 });
   const reussi = await annonce.isVisible();
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await contexte.close();
