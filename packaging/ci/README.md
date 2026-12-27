@@ -102,6 +102,10 @@ manifeste. Le contrôle applicatif post-fusion réutilise la preuve APT du
 candidat quand il retrouve cette fusion exacte et le run réussi. Dans les
 autres cas, il exécute la suite sur le commit intégré.
 
+Le même workflow lancé sur une autre branche construit les paquets d’une PR à
+essayer, conservés trois jours. La publication refuse un run manuel hors de
+`main`.
+
 Le manifeste peut aussi approuver le module facultatif `pxe-tools-ansible` en
 ajoutant ensemble `ansible_version`, `ansible_package_asset` et
 `ansible_package_sha256`. Il doit être issu du même commit et du même run que
