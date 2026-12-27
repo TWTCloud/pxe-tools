@@ -126,7 +126,7 @@ l'installation.
 | Hyper-V, installation de Windows Server 2025 avec Secure Boot désactivé | essayé avec succès |
 | Hyper-V, démarrage réseau avec `MicrosoftUEFICertificateAuthority` | échec constaté avant WinPE |
 | Hyper-V, Secure Boot activé après l'installation avec `MicrosoftWindows` | essai réel à faire |
-| Hyper-V, chargeur de Microsoft, Secure Boot actif de bout en bout avec `MicrosoftWindows` | essai réel à faire |
+| Hyper-V, chargeur de Microsoft, Secure Boot actif de bout en bout avec `MicrosoftWindows` | essayé avec succès le 27 décembre 2026 : Windows Server 2025, avec le DHCP de PXE Tools et en proxy DHCP. Après l'installation, le micrologiciel n'a envoyé aucun `DHCPREQUEST` : son ACK n'a pas pu être observé |
 | Machine physique qui accepte les deux autorités, Secure Boot actif de bout en bout | essai réel à faire |
 
 La cause de l'échec est déduite des signatures des fichiers et de la

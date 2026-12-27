@@ -7,7 +7,8 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Read, Seek, SeekFrom},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -62,13 +63,40 @@ pub(crate) fn all_ready() -> bool {
     all_ready_at(&http_root())
 }
 
-/// The current version was published with the digests of its verified files.
-/// Only starting the boot network recalculates them (alpine_service.py).
+/// The current version was published with the digests of its verified files and signed with
+/// the current key. Only starting the boot network recalculates the digests (alpine_service.py).
 pub(crate) fn all_ready_at(root: &Path) -> bool {
     ARCHES.iter().all(|arch| {
         let dir = versions(root).join(version()).join(arch);
-        complete(&dir) && recorded(&dir)
+        complete(&dir) && recorded(&dir) && !outdated(root, &dir)
     })
+}
+
+/// Secure Boot refuses a kernel signed before the key was renewed. The signature that
+/// `sbsign` appends contains the certificate of its key.
+fn outdated(root: &Path, dir: &Path) -> bool {
+    const SIGNATURES: u64 = 64 * 1024;
+    let Ok(certificate) = fs::read(root.join("MOK.der")) else {
+        return false;
+    };
+    let tail = || -> io::Result<Vec<u8>> {
+        let mut file = fs::File::open(dir.join("linux"))?;
+        let start = file.metadata()?.len().saturating_sub(SIGNATURES);
+        file.seek(SeekFrom::Start(start))?;
+        let mut tail = Vec::new();
+        file.take(SIGNATURES).read_to_end(&mut tail)?;
+        Ok(tail)
+    };
+    !certificate.is_empty()
+        && !tail().is_ok_and(|tail| {
+            tail.windows(certificate.len())
+                .any(|part| part == certificate)
+        })
+}
+
+/// True once an image has been downloaded, whatever its state.
+pub(crate) fn downloaded(root: &Path) -> bool {
+    ARCHES.iter().any(|arch| in_service(root, arch).is_some())
 }
 
 pub(crate) fn menus_ready(db: &Connection, root: &Path) -> rusqlite::Result<bool> {
@@ -380,6 +408,21 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::{testing::*, *};
+
+    #[test]
+    fn an_image_signed_with_a_renewed_key_is_no_longer_ready() {
+        let root = Root::new();
+        image(&root.0, version(), true);
+        for arch in ARCHES {
+            let kernel = versions(&root.0).join(version()).join(arch).join("linux");
+            fs::write(kernel, "noyau signe par premier-certificat").unwrap();
+        }
+        fs::write(root.0.join("MOK.der"), "premier-certificat").unwrap();
+        assert!(all_ready_at(&root.0));
+        fs::write(root.0.join("MOK.der"), "certificat-renouvele").unwrap();
+        assert!(!all_ready_at(&root.0));
+        assert!(downloaded(&root.0));
+    }
 
     struct Root(PathBuf);
 
