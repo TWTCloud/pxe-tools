@@ -640,6 +640,14 @@ export interface ConfigurationEnregistree {
   disk: string | null;
 }
 
+export interface CarteInstallation {
+  mac: string;
+  name: string;
+  speed_mbps: number | null;
+  /** La carte du démarrage PXE, listée en tête. */
+  boot: boolean;
+}
+
 export interface OptionsInstallation {
   debian: {
     images: ImageDebian[];
@@ -651,6 +659,8 @@ export interface OptionsInstallation {
     domain: string | null;
     /** Réglages fins propres à une installation, sous leur nom de champ `opt_…`. */
     settings: GroupeReglages[];
+    /** Les cartes filaires relevées, réglables une par une pour un partitionnement manuel. */
+    cards: CarteInstallation[];
   };
   /** Nul sans démarrage UEFI. */
   linux: { images: ImageLinux[]; models: ModeleLinux[] } | null;
@@ -720,8 +730,12 @@ export interface DemandePartition {
   ansible_mode?: ModeAnsible;
   ansible_role?: string;
   ansible_extra_vars?: string;
-  /** `wipe_disk_N` : « mode:chemin:numéro de série ». `opt_…` : un réglage fin. */
-  [champ: `wipe_disk_${number}` | `opt_${string}`]: string;
+  /** « cards » : le réseau se règle carte par carte, avec les champs `net_…`. */
+  network_scope?: "cards";
+  /** L’adresse MAC, sans deux-points, de la carte principale. */
+  network_primary?: string;
+  /** `wipe_disk_N` : « mode:chemin:numéro de série ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
+  [champ: `wipe_disk_${number}` | `opt_${string}` | `net_${string}`]: string;
 }
 
 export interface ConfirmationPartition extends DemandePartition {
@@ -753,6 +767,8 @@ export interface VerificationPartition {
   bootloader: string | null;
   erase: { path: string; serial: string; mode: "partial" | "full" }[];
   network: string[];
+  /** Ce que ce réseau change d’autre, à lire avant de confirmer. */
+  network_notes: string[];
   password_required: boolean;
   root_password_required: boolean;
   playbook: string | null;

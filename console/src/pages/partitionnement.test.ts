@@ -126,6 +126,17 @@ test("un_modele_sans_mot_de_passe_ni_cle_demande_le_mot_de_passe", () => {
   expect(erreursDe({ systeme: DEBIAN, modele: sans, reglages: { ...vides, cles: "ssh-ed25519 AAAA demo" } }).secret).toBeUndefined();
 });
 
+test("le_reseau_carte_par_carte_part_sous_les_noms_du_moteur", () => {
+  const plan = partirDe(undefined, DISQUES);
+  const saisie = { ...reglages, parCarte: true, cartes: { network_primary: "020000000008", net_020000000008_mode: "dhcp", net_020000000008_vlan: "20" } };
+
+  expect(demandePartition(DEBIAN, undefined, saisie, plan)).toMatchObject({ network_scope: "cards", ...saisie.cartes });
+  // Revenu au réseau du modèle, rien des cartes ne part.
+  const sans = demandePartition(DEBIAN, undefined, { ...saisie, parCarte: false }, plan);
+  expect(sans).not.toHaveProperty("network_scope");
+  expect(sans).not.toHaveProperty("net_020000000008_vlan");
+});
+
 test("un_refus_ramene_a_l_etape_qui_le_corrige", () => {
   expect(retourPartition(new ErreurApi(422, "La recette dépasse la taille du disque.", "invalid_request", "partition_recipe")).etape).toBe("disque");
   expect(retourPartition(new ErreurApi(409, "Ce disque ne correspond plus à l’inventaire.", "refused")).etape).toBe("disque");
