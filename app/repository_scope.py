@@ -1,5 +1,8 @@
 """A manifest-driven Git checkout for PXE, without shell commands or resets.
 
+The worker starts this file under the account that owns the checkout: every
+Git command and every file change in that directory happens in that process.
+
 Paths are read from committed Git trees, not from a mutable worktree manifest.
 The manifest declares dependencies; every mapped playbook must be included in
 its paths. This module does not infer dynamic Ansible dependencies.
@@ -7,13 +10,17 @@ its paths. This module does not infer dynamic Ansible dependencies.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import shutil
+import socket
 import stat
 import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager
 
@@ -545,3 +552,250 @@ def pull_scoped(workdir, branch="main", profile_path="pxe/profile.json", env=Non
     _finish_bootstrap(root)
     _log(log, "PXE scoped pull complete; untracked and ignored files preserved")
     return profile
+
+
+def verify_remote(workdir, url, branch, push=False):
+    """Require the effective origin and current branch selected by the operator.
+
+    Git expands insteadOf/pushInsteadOf in get-url. Do not report URLs or stderr:
+    an old checkout may contain credentials. No checkout or config is modified.
+    """
+    def git(*args):
+        try:
+            return _git(workdir, list(args)).stdout.decode().splitlines()
+        except (OSError, ValueError) as error:
+            raise ScopeError("Dépôt Git, branche ou origine impossible à vérifier") from error
+
+    if git("check-ref-format", "--branch", branch) != [branch]:
+        raise ScopeError("Branche Git configurée invalide")
+    if git("symbolic-ref", "--quiet", "--short", "HEAD") != [branch]:
+        raise ScopeError("La branche du clone diffère de la branche configurée ; clone conservé")
+    if git("remote", "get-url", "--all", "origin") != [url]:
+        raise ScopeError("L’origine du clone diffère de l’URL configurée ; clone conservé")
+    if push and git("remote", "get-url", "--push", "--all", "origin") != [url]:
+        raise ScopeError("La destination de publication diffère de l’URL configurée ; clone conservé")
+
+
+def clone(workdir, url, branch, profile_path):
+    if profile_path:
+        clone_scoped(url, workdir, branch=branch, profile_path=profile_path)
+        return
+    option = ["--branch", branch] if branch else []
+    subprocess.run(["git", "clone", *option, "--", url, workdir], env=_environment(None),
+                   capture_output=True, timeout=90, check=True)
+
+
+def pull(workdir, branch, profile_path):
+    """The validated profile, or Git's own report for a complete checkout."""
+    if profile_path:
+        return pull_scoped(workdir, branch=branch, profile_path=profile_path)
+    return _git(workdir, ["pull", "--ff-only", "origin", f"refs/heads/{branch}"]).stdout.decode(errors="replace")
+
+
+def head(workdir):
+    return _commit(workdir, "HEAD", None)
+
+
+def history(workdir, since):
+    return _git(workdir, ["log", "--oneline", since + "..HEAD"]).stdout.decode(errors="replace")
+
+
+def _document_target(workdir, relative, *, writing=False, scoped=False):
+    """Profile output must never follow or replace someone else's local file."""
+    root = os.path.realpath(workdir)
+    target = os.path.join(workdir, relative)
+    if os.path.commonpath([root, os.path.realpath(target)]) != root:
+        raise ScopeError("Cible du modèle hors du dépôt")
+    current = workdir
+    for part in relative.split("/"):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise ScopeError("Lien symbolique interdit dans le dossier des modèles")
+    if os.path.lexists(target) and not os.path.isfile(target):
+        raise ScopeError("La cible du modèle n’est pas un fichier ordinaire")
+    if writing and scoped:
+        if os.path.exists(target) and _git(workdir, ["ls-files", "--error-unmatch", "--", relative],
+                                           allowed=(0, 1)).returncode:
+            raise ScopeError("Fichier local non suivi conservé ; publication refusée")
+        if _git(workdir, ["check-ignore", "--quiet", "--", relative], allowed=(0, 1, 128)).returncode == 0:
+            raise ScopeError("Fichier local ignoré conservé ; publication refusée")
+    return target
+
+
+def _document_name(contents):
+    try:
+        payload = json.loads(contents)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(payload, dict) and isinstance(payload.get("name"), str):
+        return payload["name"]
+    return None
+
+
+def _check_document_name(relative, actual, accepted):
+    if actual is None or actual not in accepted:
+        raise ScopeError(
+            f"Collision de nom : {relative} appartient à un autre modèle "
+            "ou son nom est illisible. Fichier conservé."
+        )
+
+
+def fetched_document(workdir, relative, names):
+    """Protect the fetched tree even if a failed publication left HEAD ahead."""
+    def git(*args):
+        return _git(workdir, ["--literal-pathspecs", *args]).stdout
+
+    def read_name(revision, path):
+        return _document_name(git("cat-file", "blob", f"{revision}:{path}"))
+
+    directory = os.path.dirname(relative)
+    fetched = _commit(workdir, "FETCH_HEAD", None)
+    remote = None
+    if git("ls-tree", "-z", fetched, "--", relative):
+        remote = git("cat-file", "blob", f"{fetched}:{relative}")
+        _check_document_name(relative, _document_name(remote), names)
+
+    # A retry publishes the whole local HEAD, including earlier commits.
+    modified = git("diff", "--name-only", "--no-renames", "--diff-filter=MT", "-z",
+                   fetched, "HEAD", "--", directory)
+    for path in os.fsdecode(modified).split("\0"):
+        if path != relative and path.endswith(".json") and os.path.dirname(path) == directory:
+            _check_document_name(path, read_name(fetched, path), {read_name("HEAD", path)})
+    return None if remote is None else base64.b64encode(remote).decode()
+
+
+def documents(workdir, directory, scoped):
+    """The models of a directory, or None without it.
+
+    The contents come from the fetched commit, so an unpublished local commit
+    never becomes the recorded parent of an import. `current` tells whether the
+    local file is the same.
+    """
+    folder = os.path.join(workdir, directory)
+    if not os.path.isdir(folder):
+        return None
+    if scoped:
+        tracked = _git(workdir, ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", directory]).stdout
+        names = [os.path.basename(path) for path in os.fsdecode(tracked).split("\0")
+                 if path.endswith(".json") and os.path.dirname(path) == directory]
+        for name in names:
+            _document_target(workdir, f"{directory}/{name}")
+    else:
+        names = [name for name in os.listdir(folder)
+                 if name.endswith(".json") and os.path.isfile(os.path.join(folder, name))]
+    found = []
+    for name in sorted(names):
+        try:
+            contents = _git(workdir, ["cat-file", "blob", f"FETCH_HEAD:{directory}/{name}"]).stdout
+        except ScopeError:
+            found.append({"name": name, "document": None, "current": False})
+            continue
+        try:
+            current = Path(folder, name).read_bytes() == contents
+        except OSError:
+            current = False
+        found.append({"name": name, "document": base64.b64encode(contents).decode(), "current": current})
+    return found
+
+
+def commit_document(workdir, relative, document, message, scoped, names=None, *, log):
+    """Write a model, or remove it without `document`, and commit only that change."""
+    safe = ("-c", "safe.directory=" + workdir)
+
+    def git(*args, allowed=(0,)):
+        log(f"[worker] $ git {shlex.join(args)}\n")
+        result = subprocess.run(["git", *safe, "-C", workdir, *args], env=_environment(None),
+                                capture_output=True, text=True, errors="replace")
+        for output in (result.stdout, result.stderr):
+            if output:
+                log(output if output.endswith("\n") else output + "\n")
+        if result.returncode not in allowed:
+            raise ScopeError(f"git {args[0]} a échoué (rc={result.returncode})")
+        return result.returncode
+
+    target = _document_target(workdir, relative, writing=True, scoped=scoped)
+    original = original_mode = None
+    if os.path.isfile(target):
+        original = Path(target).read_bytes()
+        original_mode = stat.S_IMODE(os.stat(target).st_mode) & 0o777
+        if names is not None:
+            _check_document_name(relative, _document_name(original), names)
+    elif document is None:
+        return
+    try:
+        if document is None:
+            os.unlink(target)
+            git("add", "-u", "--", relative)
+        else:
+            contents = base64.b64decode(document)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            Path(target).write_bytes(contents)
+            log(f"[worker] wrote {relative} ({len(contents)} bytes)\n")
+            git("add", "--", relative)
+        if git("diff", "--cached", "--quiet", allowed=(0, 1)):
+            identity = ("-c", "user.name=PXE Tools", "-c", "user.email=pxe-tools@example.invalid")
+            log(f"[worker] $ git commit -m {shlex.quote(message)}\n")
+            result = subprocess.run(["git", *safe, "-C", workdir, *identity, "commit", "-q", "-m", message],
+                                    env=_environment(None), capture_output=True, text=True, errors="replace")
+            if result.returncode:
+                log(result.stderr)
+                raise ScopeError(f"git commit a échoué (rc={result.returncode})")
+        else:
+            log("[worker] aucun nouveau changement à committer (preset identique au repo)\n")
+    except BaseException:
+        # Only this job's path was staged; a committed failed push stays ahead
+        # because the actual push happens after this compensated transaction.
+        git("reset", "-q", "HEAD", "--", relative, allowed=range(256))
+        if original is None:
+            if os.path.lexists(target):
+                os.unlink(target)
+        else:
+            Path(target).write_bytes(original)
+            os.chmod(target, original_mode)
+        raise
+
+
+def outgoing(workdir, base):
+    """A Git bundle of the local commits that `base`, the published commit, lacks."""
+    if head(workdir) == base:
+        return None
+    if _git(workdir, ["merge-base", "--is-ancestor", base, "HEAD"], allowed=(0, 1, 128)).returncode:
+        raise ScopeError("Le dépôt distant a changé pendant la publication ; relancer la sauvegarde")
+    return base64.b64encode(_git(workdir, ["bundle", "create", "-", "HEAD", "^" + base]).stdout).decode()
+
+
+OPERATIONS = {
+    "profile": load_profile, "sources": approved_sources, "verify": verify_remote, "clone": clone,
+    "pull": pull, "head": head, "history": history, "fetched": fetched_document,
+    "documents": documents, "commit": commit_document, "outgoing": outgoing,
+}
+
+
+def serve(request):
+    """One JSON request on standard input, one JSON answer on standard output."""
+    lines = []
+    arguments = dict(request["arguments"])
+    if request["operation"] == "commit":
+        arguments["log"] = lines.append
+    try:
+        answer = {"result": OPERATIONS[request["operation"]](request["workdir"], **arguments)}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # A Git command line can contain an authenticated remote URL.
+        safe = isinstance(error, (ScopeError, OSError))
+        answer = {"error": str(error) if safe else f"opération Git refusée ({type(error).__name__})"}
+    return {**answer, "log": lines}
+
+
+def request_ssh(arguments):
+    """Git's ssh command: the worker, which holds the key, opens the connection."""
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.connect(os.environ["PXE_GIT_SSH_SOCKET"])
+        socket.send_fds(connection, [json.dumps(arguments[-2:]).encode()], [0, 1, 2])
+        connection.shutdown(socket.SHUT_WR)
+        return int(connection.recv(16) or b"255")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--ssh"]:
+        sys.exit(request_ssh(sys.argv[2:]))
+    json.dump(serve(json.load(sys.stdin)), sys.stdout)

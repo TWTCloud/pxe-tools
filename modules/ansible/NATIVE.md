@@ -7,6 +7,13 @@ playbooks sous le compte système non privilégié `pxe-tools-ansible`. Son
 répertoire personnel et son espace de travail sont sous
 `/var/lib/pxe-tools-ansible` et restent présents après purge du module.
 
+Le dépôt Git de l’espace de travail appartient à ce compte, y compris après la mise
+à jour d’une installation existante. Pour y lancer Git à la main, utilisez ce compte :
+
+```sh
+sudo -u pxe-tools-ansible git -C /var/lib/pxe-tools-ansible/workspace status
+```
+
 Après avoir configuré le dépôt APT selon le [README](../../README.md#installation-avec-apt), installez le paquet facultatif :
 
 ```sh
