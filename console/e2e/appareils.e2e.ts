@@ -66,7 +66,7 @@ test("supprimer demande de saisir le mot exact", async ({ page, serveur, surveil
   await page.getByRole("checkbox", { name: `Sélectionner ${nom}` }).click();
   await page.getByRole("button", { name: "Supprimer…" }).click();
   const fenetre = page.getByRole("alertdialog", { name: `Supprimer ${nom} ?` });
-  const confirmer = fenetre.getByRole("button", { name: "Supprimer" });
+  const confirmer = fenetre.getByRole("button", { name: "Supprimer", exact: true });
   const champ = fenetre.getByLabel("Saisissez SUPPRIMER pour confirmer");
   await expect(confirmer).toBeDisabled();
   await champ.fill("supprimer");

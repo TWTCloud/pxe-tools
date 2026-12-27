@@ -6,7 +6,7 @@ import { useCallback, useState } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { AppareilResume, DisqueAppareil, Effacement, EtatAppareil, FicheAppareil, ModeTest, Presence, TestDisques } from "../api/types.ts";
-import { Confirmation, nomAppareil } from "../composants.tsx";
+import { ChampConfirmation, Confirmation, nomAppareil } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
 import { annoncer } from "../messages.ts";
 import { lignesPartitions, taille, typeDisque } from "../releve.ts";
@@ -132,7 +132,7 @@ function Suppression({ ouvert, fermer, appareils, apres }: PropsFenetre & { appa
       texte="PXE Tools oublie l’appareil et son historique. L’ordinateur lui-même n’est pas modifié ; il réapparaîtra s’il démarre à nouveau par le réseau.">
       {plusieurs && <p className="mt-0 mb-4 text-base text-kumo-default">{appareils.map(nomAppareil).join(", ")}</p>}
       {operation && <p className="mt-0 mb-4 text-base font-medium text-pretty text-kumo-default">Une opération est en cours ou prévue. La suppression retire aussi son suivi, sans rien arrêter sur l’appareil.</p>}
-      <Input label="Saisissez SUPPRIMER pour confirmer" value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
+      <ChampConfirmation mot="SUPPRIMER" valeur={saisie} surSaisie={setSaisie} />
     </Confirmation>
   );
 }
@@ -306,7 +306,7 @@ function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { apparei
         {operation === "ecrire" && choisis.length > 1 && <Switch label="Tester tous les disques en même temps" checked={ensemble} onCheckedChange={setEnsemble} />}
         <Select label="Quand c’est fini" className="w-full" value={apres} onValueChange={(v) => setApres(v as typeof apres)}
           items={{ poweroff: "Éteindre l’appareil", reboot: "Le redémarrer", ...(operation === "ecrire" && appareil.presence?.kind === "waiting" ? { wait: "Le laisser allumé, en attente" } : {}) }} />
-        <Input label={`Saisissez ${mot} pour confirmer`} value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
+        <ChampConfirmation mot={mot} valeur={saisie} surSaisie={setSaisie} />
       </div>
     </Confirmation>
   );

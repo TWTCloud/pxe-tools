@@ -1,9 +1,9 @@
 /** « Partitionner à la main » : les disques de l’appareil, puis ce qui sera écrit, avant de le programmer. */
-import { Button, Checkbox, Input, Select } from "@cloudflare/kumo";
+import { Button, Checkbox, Select } from "@cloudflare/kumo";
 import { WarningOctagonIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import type { FicheAppareil, ModeleDepart, VerificationPartition } from "../api/types.ts";
-import { LogoFamille, nomAppareil } from "../composants.tsx";
+import { ChampConfirmation, LogoFamille, nomAppareil } from "../composants.tsx";
 import { EditeurDisques } from "../modeles/disques.tsx";
 import { lireRecette } from "../modeles/recette.ts";
 import { identiteDite, taille, typeDisque } from "../releve.ts";
@@ -151,7 +151,7 @@ export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r
       </div>
 
       <div className="mt-5 flex flex-col gap-3">
-        {v.erase.length > 0 && <Input label="Saisissez EFFACER pour confirmer l’effacement préalable" value={mot} onChange={(e) => setMot(e.target.value)} autoComplete="off" spellCheck={false} />}
+        {v.erase.length > 0 && <ChampConfirmation mot="EFFACER" suite="pour confirmer l’effacement préalable" valeur={mot} surSaisie={setMot} />}
         {/* « Non » par défaut : la case n’est jamais cochée d’avance. */}
         <Checkbox checked={accord} onCheckedChange={(x) => setAccord(Boolean(x))} label={`J’ai compris que le contenu de ${perdus.join(", ")} sera perdu`} />
         <Checkbox checked={redemarrer} onCheckedChange={(x) => setRedemarrer(Boolean(x))} label="Demander aussi le redémarrage de l’appareil" />

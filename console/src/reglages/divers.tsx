@@ -6,7 +6,7 @@ import { ErreurApi } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { ReglagesGeneraux } from "../api/types.ts";
-import { Confirmation } from "../composants.tsx";
+import { ChampConfirmation, Confirmation } from "../composants.tsx";
 import { useMoi, voit } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
@@ -132,7 +132,7 @@ export function Danger() {
       <Confirmation ouvert={fenetre !== null} fermer={() => setFenetre(null)} danger bloque={saisie !== MOT} surAction={confirmer}
         titre={tout ? "Réinitialiser PXE Tools ?" : "Effacer l’inventaire ?"} action={tout ? "Tout réinitialiser" : "Effacer l’inventaire"}
         texte={tout ? "Tout sera perdu, y compris votre compte, et le démarrage par le réseau sera coupé. Gardez le code de configuration sous la main : il sert à recréer un compte." : "Les appareils et leur historique seront oubliés. Ils réapparaîtront un par un s’ils démarrent à nouveau par le réseau."}>
-        <Input label={`Saisissez ${MOT} pour confirmer`} value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
+        <ChampConfirmation mot={MOT} valeur={saisie} surSaisie={setSaisie} />
       </Confirmation>
     </Section>
   );
