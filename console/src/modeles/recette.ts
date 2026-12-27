@@ -280,17 +280,35 @@ export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle
   };
 }
 
-export function refusCartes(cartes: CarteReseau[], principale: number): string[] {
+/** La carte du démarrage PXE de l’appareil de référence : nulle si elle est inconnue, `undefined` sans le droit de lire l’inventaire. */
+export type Demarrage = string | null | undefined;
+
+/** Un VLAN se pose sur toute carte seule, sauf sur la principale quand c’est aussi celle du démarrage PXE. */
+export function refusVlan(c: Pick<CarteReseau, "mac" | "vlan" | "groupe">, principale: boolean, demarrage: Demarrage): string | null {
+  if (!c.vlan) return null;
+  if (c.groupe) return "une carte réunie ne porte pas de réseau virtuel (VLAN).";
+  if (!(/^\d+$/.test(c.vlan) && Number(c.vlan) >= 1 && Number(c.vlan) <= 4094)) return "le numéro de VLAN va de 1 à 4094.";
+  // Sans adresse MAC, la principale est celle qui a démarré par le réseau.
+  if (principale && (!c.mac || c.mac === demarrage)) return "la carte de démarrage PXE ne porte pas de réseau virtuel (VLAN) quand elle est la carte principale.";
+  if (principale && demarrage === null) return "pour un réseau virtuel (VLAN) sur la carte principale, choisissez un appareil de référence dont la carte de démarrage PXE est connue.";
+  return null;
+}
+
+/** Ce que la fenêtre d’une carte enregistre : une carte réunie n’a pas de VLAN, et seule la porteuse du groupe a une adresse. */
+export const appliquerCarte = (c: CarteReseau): CarteReseau =>
+  ({ ...c, vlan: c.groupe ? "" : c.vlan, mode: c.groupe && !c.porteuse && c.mode === "static" ? "dhcp" : c.mode });
+
+export function refusCartes(cartes: CarteReseau[], principale: number, demarrage?: Demarrage): string[] {
   const refus: string[] = [];
   const nom = (c: CarteReseau, i: number) => c.mac || `Carte ${i + 1}`;
   cartes.forEach((c, i) => {
     const role = i === principale;
     if (c.mac && !MAC.test(c.mac)) refus.push(`${nom(c, i)} : adresse MAC incorrecte. Exemple : 02:00:00:00:00:01`);
     if (!c.mac && (c.groupe || (!role && c.mode !== "disabled"))) refus.push(`${nom(c, i)} : indiquez son adresse MAC.`);
-    if (role && c.mode === "disabled") refus.push("La carte de démarrage ne peut pas être désactivée.");
+    if (role && c.mode === "disabled") refus.push("La carte principale ne peut pas être désactivée.");
     if (c.mode === "static" && Object.keys(refusAdresse(c, porteLaRoute(c, role, cartes[principale]?.groupe ?? ""))).length > 0) refus.push(`${nom(c, i)} : adresse fixe incomplète.`);
-    if (c.vlan && (role || c.groupe)) refus.push(`${nom(c, i)} : un réseau virtuel (VLAN) est impossible sur la carte de démarrage ou sur une carte réunie.`);
-    if (c.vlan && !(/^\d+$/.test(c.vlan) && Number(c.vlan) >= 1 && Number(c.vlan) <= 4094)) refus.push(`${nom(c, i)} : le numéro de VLAN va de 1 à 4094.`);
+    const vlan = refusVlan(c, role, demarrage);
+    if (vlan) refus.push(`${nom(c, i)} : ${vlan}`);
     if (c.groupe && !/^[a-z][a-z0-9_-]{0,14}$/i.test(c.groupe)) refus.push(`« ${c.groupe} » : 15 caractères au plus, en commençant par une lettre.`);
   });
   const macDouble = double(cartes.map((c) => c.mac).filter(Boolean));

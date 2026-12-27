@@ -1286,6 +1286,8 @@ export interface ReglagesDebian {
     interfaces: { name: string; mac: string }[];
     /** `BIOS` ou `UEFI` ; nul sans appareil de référence. */
     boot_mode: string | null;
+    /** L’adresse MAC de la carte du démarrage PXE ; nulle sans appareil de référence ou sans relevé. */
+    boot_mac: string | null;
   } | null;
 }
 
