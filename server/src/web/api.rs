@@ -28,6 +28,8 @@ use tokio::time::timeout;
 
 pub(super) const PREFIX: &str = "/api/v1/";
 const IDEMPOTENCY_KEY: &str = "idempotency-key";
+/// La description de l’API. Un essai la compare aux routes, à leurs droits et à leurs réponses.
+const DESCRIPTION: &str = include_str!("api/openapi.json");
 
 enum Resource {
     Devices,
@@ -88,6 +90,7 @@ enum Action {
     Launch,
     Follow,
     Cancel,
+    Describe,
 }
 
 struct Route {
@@ -130,6 +133,7 @@ static ROUTES: &[Route] = &[
     get("jobs/{id}", &[Permission::JobsRead], Action::Get(Resource::Jobs)),
     get("images", &[Permission::ImagesRead], Action::List(Resource::Images)),
     get("images/{id}", &[Permission::ImagesRead], Action::Get(Resource::Images)),
+    get("openapi.json", &[], Action::Describe),
 ];
 
 impl Route {
@@ -331,6 +335,7 @@ fn answer(
         },
         Action::Launch => launch(path, call),
         Action::Follow => follow(db, path, bearer, catalog, id),
+        Action::Describe => json_reply(StatusCode::OK, serde_json::from_str::<Value>(DESCRIPTION)?),
         Action::Cancel => {
             if !is_empty_object(&call.body) {
                 return error(StatusCode::UNPROCESSABLE_ENTITY, "expected_empty_object");

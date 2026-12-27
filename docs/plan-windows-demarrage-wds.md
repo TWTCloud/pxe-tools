@@ -115,4 +115,5 @@ La CI ne démarre pas Windows et ne contrôle aucune signature.
 
 - [x] Recherche et plan
 - [x] Code et tests
-- [ ] Essai réel sur Hyper-V (Codex)
+- [x] Essai réel sur Hyper-V (Codex), le 27 décembre 2026 : Windows Server 2025, avec le DHCP de PXE Tools et en
+  proxy DHCP. Aucun ACK du micrologiciel observé après l'installation, faute de `DHCPREQUEST` de sa part.
