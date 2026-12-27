@@ -4,10 +4,10 @@ import type { ChangementCompte, Comptes, Jetons, JournalAcces, MoyensDeConnexion
 const DROITS: Comptes["rights"] = [
   ["devices.read", "Consulter l’inventaire", true], ["devices.write", "Ajouter ou modifier des appareils", true],
   ["devices.delete", "Supprimer des appareils", false], ["devices.power", "Commander l’alimentation et le démarrage", true],
-  ["deployments.write", "Programmer les installations", false], ["disks.diagnose", "Programmer des diagnostics non destructifs", false],
+  ["deployments.write", "Programmer les installations", true], ["disks.diagnose", "Programmer des diagnostics non destructifs", false],
   ["disks.wipe", "Effacer des disques et lancer des diagnostics en écriture", false], ["ansible.run", "Exécuter des opérations Ansible", false],
   ["activity.read", "Consulter l’activité et les installations", true], ["activity.close", "Clôturer le suivi des opérations", false],
-  ["jobs.read", "Consulter l’état des tâches", true], ["presets.read", "Lister les modèles d’installation", false],
+  ["jobs.read", "Consulter l’état des tâches", true], ["presets.read", "Lister les modèles d’installation", true],
   ["presets.write", "Consulter les données et gérer les modèles", false], ["images.read", "Consulter les images PXE", true],
   ["images.write", "Gérer les images PXE", false], ["settings.read", "Consulter les paramètres généraux", false],
   ["settings.write", "Modifier les paramètres généraux", false], ["logs.read", "Consulter les journaux détaillés", false],

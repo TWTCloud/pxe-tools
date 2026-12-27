@@ -259,6 +259,17 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 CREATE INDEX IF NOT EXISTS api_tokens_owner ON api_tokens(user_id);
 
+-- Clé d'unicité fournie par l'appelant de l'API : la même demande renvoyée rend
+-- la même opération au lieu d'en lancer une seconde.
+CREATE TABLE IF NOT EXISTS api_requests (
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_key  TEXT NOT NULL,
+    fingerprint  TEXT NOT NULL,
+    action_id    INTEGER NOT NULL UNIQUE REFERENCES actions(id) ON DELETE CASCADE,
+    created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (user_id, request_key)
+);
+
 -- Identités OpenID Connect liées à un compte local. Le compte est retrouvé
 -- par l'émetteur et le sujet, jamais par l'adresse e-mail.
 CREATE TABLE IF NOT EXISTS user_identities (

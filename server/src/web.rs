@@ -799,9 +799,9 @@ async fn dispatch(
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let Ok(_permit) = site.requests.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
+            return api::error(StatusCode::SERVICE_UNAVAILABLE, "api_busy").expect("valid error response");
         };
-        let mut reply = api::serve(parts, body, &site.database)
+        let mut reply = api::serve(parts, body, &site.database, site.catalog.clone())
             .await
             .unwrap_or_else(|_| {
                 api::error(StatusCode::SERVICE_UNAVAILABLE, "api_unavailable")
