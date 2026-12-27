@@ -263,7 +263,7 @@ def check_capture_stability(browser, origin, state, fixed_time):
             series.context.add_cookies(state["cookies"])
             catalog_shot(series, "windows", "early")
             held = []
-            series.page.route("**/console-assets/mona.woff2", held.append)
+            series.page.route("**/console-assets/mona.woff2", lambda route: held.append(route))
             series.page.goto("about:blank")
             series.page.goto(f"{origin}{IMAGE_CATALOG}#catalog-panel-windows", wait_until="domcontentloaded")
             expect(series.page.locator(".catalog-tabs[data-scrollable]")).to_be_visible()
