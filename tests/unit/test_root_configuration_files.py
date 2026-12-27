@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / 'docker/worker/scripts'
@@ -77,6 +78,16 @@ class ServiceEnvironment(Directories):
         self.migrate()
         self.assertEqual(self.current.read_text(), 'PXE_ACME=off\n')
 
+    def test_settings_of_another_account_are_not_taken_over(self):
+        self.previous.write_text('PXE_ACME=custom\n')
+        self.previous.chmod(0o664)
+        self.migrate()
+        self.assertFalse(self.current.exists())
+        self.previous.chmod(0o600)
+        with patch.object(runtime.os, 'geteuid', return_value=os.geteuid() + 1):
+            self.migrate()
+        self.assertFalse(self.current.exists())
+
     def test_absent_or_linked_settings_are_not_taken_over(self):
         self.migrate()
         self.assertFalse(self.current.exists())
@@ -129,6 +140,32 @@ class SigningKey(Directories):
                                   for path in other.iterdir()},
                                  {name: (name, 0o640) for name in ('MOK.key', 'MOK.pem', 'MOK.der')})
 
+    def test_boot_loader_is_not_prepared_through_a_link(self):
+        """Its working files stand beside the key."""
+        other = self.root / 'other'
+        other.mkdir()
+        kept = other / 'grub-sbat.csv'
+        kept.write_text('kept')
+        self.keys.symlink_to(other)
+        tools = self.root / 'bin'
+        tools.mkdir()
+        for name, body in {'dpkg': 'echo amd64', 'grub-mkimage': 'exit 0', 'sbsign': 'exit 0', 'sbverify': 'exit 0',
+                           'python3': 'case "$1" in *render_template.py) : > "$3";; *) echo generated;; esac'}.items():
+            (tools / name).write_text(f'#!/bin/sh\n{body}\n')
+            (tools / name).chmod(0o755)
+        modules = self.root / 'modules'
+        modules.mkdir()
+        script = self.root / 'build.sh'
+        script.write_text((SCRIPTS / 'bootstrap-build-grub.sh').read_text()
+                          .replace('/usr/lib/grub/x86_64-efi', str(modules)))
+        environment = {'PATH': f'{tools}:{os.environ["PATH"]}', 'MOK_DIR': str(self.keys),
+                       'TFTP_ROOT': str(self.root / 'tftp'), 'PXE_IP': '192.0.2.1',
+                       'BOOTSTRAP_SCRIPTS_DIR': str(SCRIPTS), 'REBUILD': '1'}
+        result = subprocess.run(['bash', str(script)], env=environment, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual({path.name for path in other.iterdir()}, {'grub-sbat.csv'})
+        self.assertEqual(kept.read_text(), 'kept')
+
     @unittest.skipUnless(os.geteuid() == 0, 'root required')
     def test_directory_of_another_account_is_refused(self):
         self.keys.mkdir()
@@ -141,7 +178,8 @@ class SigningKey(Directories):
 class ExistingDatabase(Directories):
     def test_configuration_is_written_by_the_web_account(self):
         data = self.root / 'data'
-        data.mkdir()
+        # As left by a restoration: only root enters it.
+        data.mkdir(mode=0o700)
         with sqlite3.connect(data / 'pxe-tools.sqlite') as connection:
             connection.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)')
         (self.shared / 'master.key').write_bytes(bytes(32))

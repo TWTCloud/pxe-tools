@@ -290,6 +290,8 @@ done
 if [ ! -e "$DB_CONF" ] && [ ! -L "$DB_CONF" ] && [ -n "$DETECTED_DB" ] && \
    [ "$ENV_DB_DRIVER" != mysql ] && [ "$ENV_DB_DRIVER" != mariadb ]; then
     echo "[database-init] db.conf absent + DB SQLite legacy détectée ($DETECTED_DB) → auto-gen db.conf"
+    # Le compte web lit la base et écrit la configuration : il doit entrer dans ce dossier.
+    chown www-data:www-data /var/lib/pxe-tools
     if ! adopt_database; then
         echo '[database-init] ERREUR : impossible de créer db.conf sans écraser un fichier.' >&2
         exit 1

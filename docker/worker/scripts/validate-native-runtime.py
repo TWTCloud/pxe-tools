@@ -176,8 +176,10 @@ def migrate_acme(directory, previous):
         return
     with os.fdopen(fd, 'rb') as source:
         info = os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
-            print(f'[acme] {previous} ignoré : fichier ordinaire attendu', file=sys.stderr)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536
+                or info.st_uid != os.geteuid() or info.st_mode & 0o022):
+            print(f'[acme] {previous} ignoré : fichier ordinaire de root attendu, modifiable par lui seul',
+                  file=sys.stderr)
             return
         lines = source.read(65536).decode(errors='replace').split('\n')
     try:
@@ -185,16 +187,18 @@ def migrate_acme(directory, previous):
     except FileNotFoundError:
         pass
     else:
-        print(f'[acme] {previous} n’est plus lu ; modifier acme.env dans le dossier natif')
+        print(f"[acme] {previous} n'est plus lu ; modifier acme.env dans le dossier natif")
         return
     lines = [line.strip() for line in lines]
     kept = [line for line in lines if line.isprintable() and ACME_SETTING.fullmatch(line)]
-    if any(line and not line.startswith(('#', ';')) and line not in kept for line in lines):
-        print(f'[acme] certaines lignes de {previous} ne sont pas reprises', file=sys.stderr)
+    left = [line.partition('=')[0].strip()[:64] if '=' in line else '?' for line in lines
+            if line and not line.startswith(('#', ';')) and line not in kept]
+    if left:
+        print(f'[acme] lignes de {previous} non reprises : {ascii(left)}', file=sys.stderr)
     temporary = f'.acme-{secrets.token_hex(16)}'
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
-        with os.fdopen(fd, 'w') as output:
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
             output.writelines(line + '\n' for line in kept)
             output.flush()
             os.fsync(output.fileno())

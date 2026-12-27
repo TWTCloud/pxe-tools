@@ -12,6 +12,7 @@ set -euo pipefail
 : "${MOK_KEY_BITS:=2048}"
 : "${REGEN:=0}"
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$scripts/lib-mok-dir.sh"
 
 if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
     python3 "$scripts/validate-native-runtime.py" mok "$MOK_DIR"
@@ -25,14 +26,7 @@ else
     mkdir -p "$MOK_DIR"
 fi
 
-# Le dossier parent peut être modifiable par un autre compte : rester dans le
-# dossier vérifié et n'y désigner les fichiers que par leur nom.
-cd -P -- "$MOK_DIR"
-if [ "$(/bin/pwd -P)" != "${MOK_DIR%/}" ] || [ ! -O . ]; then
-    echo "[bootstrap-mok] $MOK_DIR doit être un dossier de $(id -un), sans lien." >&2
-    exit 1
-fi
-chmod 0700 .
+enter_mok_dir "$MOK_DIR"
 
 if [ "$REGEN" = "1" ]; then
     # Backup ancien keypair (utile si l'utilisateur veut rollback)
