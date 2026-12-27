@@ -131,7 +131,8 @@ def main(binary, logs, prepare_only, distro):
             assert (stage/name).stat().st_size > 0
         image = volume/"pxe-netboot-iso"/relative/"source.iso"
         assert image.stat().st_size > 0 and not (stage/"source.iso").exists()
-        assert (stage/".pxe-retained-iso-v1").read_text() == f"{volume}\n"
+        record = (stage/".pxe-retained-iso-v1").read_text().splitlines()
+        assert record[:2] == [str(volume), str(image.stat().st_size)]
 
         if prepare_only:
             print(f"ISO officiel {distro} vérifié sur {arch}. Fichiers PXE préparés.", flush=True)

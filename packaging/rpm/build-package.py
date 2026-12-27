@@ -31,7 +31,7 @@ REQUIRES = (
     'grub2-efi-x64-modules', 'grub2-tools', 'iproute', 'ipxe-bootimgs-x86',
     'libxcrypt-compat', 'mokutil', 'openssh-clients',
     'openssl', 'python3-jinja2', 'python3-pynacl', 'sbsigntools', 'sqlite', 'sshpass', 'syslinux-tftpboot',
-    'systemd', 'util-linux', 'wget', 'xorriso', 'xz',
+    'systemd', 'tzdata', 'util-linux', 'wget', 'xorriso', 'xz',
 )
 APT_ONLY = (
     'usr/lib/pxe-tools/native/apt-console-update.py',
