@@ -25,6 +25,7 @@ mod refusal_tests;
 mod install_tests;
 #[cfg(test)]
 mod readiness_tests;
+pub(super) mod deployment;
 pub(super) mod linux;
 pub(super) mod systems;
 pub(super) mod windows;
@@ -112,14 +113,21 @@ pub(super) fn add(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    Ok(db
-        .query_row(
-            "INSERT INTO machines(mac,hostname,status) VALUES(?1,?2,'discovered')
+    Ok(insert(&db, mac, hostname)?)
+}
+
+pub(super) fn insert(
+    db: &Connection,
+    mac: &str,
+    hostname: Option<&str>,
+) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "INSERT INTO machines(mac,hostname,status) VALUES(?1,?2,'discovered')
          ON CONFLICT(mac) DO NOTHING RETURNING id",
-            params![mac, hostname],
-            |row| row.get(0),
-        )
-        .optional()?)
+        params![mac, hostname],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 pub(super) struct DeviceRoute {

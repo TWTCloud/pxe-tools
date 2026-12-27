@@ -251,6 +251,8 @@ const OPERATIONS: Record<string, string> = {
   "group.create": "Droits donnés à un groupe", "group.update": "Droits d’un groupe modifiés", "group.delete": "Droits d’un groupe retirés",
   "identity.link": "Identité liée", "identity.unlink": "Identité déliée",
   "token.create": "Jeton créé", "token.rotate": "Jeton renouvelé", "token.revoke": "Jeton révoqué",
+  "api.device_create": "Appareil ajouté par l’API", "api.device_power": "Commande envoyée par l’API",
+  "api.deployment_create": "Installation demandée par l’API", "api.deployment_cancel": "Installation annulée par l’API",
 };
 
 function Journal() {

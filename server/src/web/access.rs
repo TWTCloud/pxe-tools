@@ -76,7 +76,7 @@ const SCOPES: &[(Permission, &str, &str, bool)] = &[
         Deploy,
         "deployments.write",
         "Programmer les installations",
-        false,
+        true,
     ),
     (
         Disks,
@@ -113,7 +113,7 @@ const SCOPES: &[(Permission, &str, &str, bool)] = &[
         PresetsRead,
         "presets.read",
         "Lister les modèles d’installation",
-        false,
+        true,
     ),
     (
         PresetsEdit,
@@ -334,10 +334,27 @@ fn token_hash(secret: &str) -> [u8; 32] {
     Sha256::digest(secret.as_bytes()).into()
 }
 
-pub(super) fn token_permissions(
-    db: &Connection,
-    token: &str,
-) -> rusqlite::Result<Option<(Account, i64)>> {
+/// Un jeton valide : son compte, réduit aux droits du jeton, et ce qui le désigne au journal.
+pub(super) struct Bearer {
+    pub(super) account: Account,
+    pub(super) token: i64,
+    name: String,
+}
+
+impl Bearer {
+    /// `target` ne contient jamais de texte reçu de l’appelant.
+    pub(super) fn record(
+        &self,
+        db: &Connection,
+        operation: &str,
+        target: &str,
+    ) -> rusqlite::Result<()> {
+        let trace = format!("{target}, jeton n° {} « {} »", self.token, self.name);
+        record(db, &self.account, operation, &trace)
+    }
+}
+
+pub(super) fn bearer(db: &Connection, token: &str) -> rusqlite::Result<Option<Bearer>> {
     let Some(value) = token.strip_prefix("pxe_") else {
         return Ok(None);
     };
@@ -345,21 +362,24 @@ pub(super) fn token_permissions(
         return Ok(None);
     }
     db.query_row(
-        "SELECT u.id,u.username,u.is_admin,u.permissions,u.external,t.scopes
+        "SELECT u.id,u.username,u.is_admin,u.permissions,u.external,t.scopes,t.id,t.name
          FROM api_tokens t JOIN users u ON u.id=t.user_id
          WHERE t.secret_hash=?1 AND t.revoked_at IS NULL AND t.expires_at>unixepoch() AND u.enabled=1",
         [token_hash(token).as_slice()],
         |row| {
-            let user = read_account(row)?;
+            let owner = read_account(row)?;
             let stored: i64 = row.get(5)?;
-            let effective = stored & user.token_permissions();
-            Ok((user, effective))
+            Ok(Bearer {
+                account: Account {
+                    admin: false,
+                    permissions: stored & owner.token_permissions(),
+                    ..owner
+                },
+                token: row.get(6)?,
+                name: row.get(7)?,
+            })
         },
     ).optional()
-}
-
-pub(super) fn token_allows(mask: i64, permission: Permission) -> bool {
-    permission != Admin && mask & permission.bit() != 0
 }
 
 #[derive(Default)]
