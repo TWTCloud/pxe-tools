@@ -240,7 +240,10 @@ CREATE TABLE IF NOT EXISTS users (
     permissions     INTEGER NOT NULL DEFAULT 0 CHECK(permissions >= 0),
     external        INTEGER NOT NULL DEFAULT 0 CHECK(external IN (0, 1)),
     session_epoch   INTEGER NOT NULL DEFAULT 0,
-    managed_password_hash TEXT
+    managed_password_hash TEXT,
+    -- Compte d'un programme : jamais de connexion. Un administrateur crée ses jetons d'API.
+    service         INTEGER NOT NULL DEFAULT 0 CHECK(service=0 OR (service=1 AND is_admin=0 AND external=0
+        AND password_hash='!' AND COALESCE(managed_password_hash,'!')='!'))
 );
 
 CREATE TABLE IF NOT EXISTS api_tokens (
@@ -255,6 +258,17 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     revoked_at   INTEGER
 );
 CREATE INDEX IF NOT EXISTS api_tokens_owner ON api_tokens(user_id);
+
+-- Clé d'unicité fournie par l'appelant de l'API : la même demande renvoyée rend
+-- la même opération au lieu d'en lancer une seconde.
+CREATE TABLE IF NOT EXISTS api_requests (
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_key  TEXT NOT NULL,
+    fingerprint  TEXT NOT NULL,
+    action_id    INTEGER NOT NULL UNIQUE REFERENCES actions(id) ON DELETE CASCADE,
+    created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (user_id, request_key)
+);
 
 -- Identités OpenID Connect liées à un compte local. Le compte est retrouvé
 -- par l'émetteur et le sujet, jamais par l'adresse e-mail.

@@ -1,7 +1,7 @@
 import { source } from "@donnees";
 import { Badge, Banner, Button, Collapsible, DropdownMenu, InputArea, LinkButton, Loader, Radio, Select, Switch, Table, Tabs, cn } from "@cloudflare/kumo";
 import {
-  ArrowClockwiseIcon, CaretDownIcon, CaretRightIcon, ClockIcon, DownloadSimpleIcon, EraserIcon, HeartbeatIcon, LifebuoyIcon, PowerIcon, StopIcon, TrashIcon,
+  ArrowClockwiseIcon, CaretDownIcon, CaretRightIcon, ClockIcon, DownloadSimpleIcon, EraserIcon, FloppyDiskIcon, HeartbeatIcon, LifebuoyIcon, PowerIcon, StopIcon, TrashIcon,
   WarningIcon, WarningOctagonIcon,
 } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -16,7 +16,7 @@ import { executer } from "../envoi.ts";
 import { disqueSysteme, lignesPartitions, memoire, santeDisque, taille, testsDe, typeDisque, type Sante } from "../releve.ts";
 import { aller, lien, useRoute } from "../route.ts";
 import { dateAjout, dateListe, depuis, quandExact } from "../temps.ts";
-import { FenetreAction, type DemandeAction, type NomAction } from "./actions.tsx";
+import { FenetreAction, disquesVisables, type DemandeAction, type NomAction } from "./actions.tsx";
 import { estInstallable, nomSysteme, presenceDe, suiviDe } from "./appareils.tsx";
 import { Introuvable } from "./introuvable.tsx";
 import { ARCHITECTURES, Schema } from "./schema.tsx";
@@ -69,14 +69,14 @@ export function VueFiche({ moi, fiche: a, historique, erreur, onglet: demande }:
   const ouverts = ongletsPermis(moi);
   const onglet = ouverts.some((o) => o.value === demande) ? demande : "";
   const suivi = peut(moi, "activity.read") ? suiviDe(a) : undefined;
-  const [action, setAction] = useState<NomAction | null>(null);
+  const [action, setAction] = useState<{ nom: NomAction; reparer?: string | undefined } | null>(null);
+  const agir = (nom: NomAction, reparer?: string) => setAction({ nom, reparer });
   // La fenêtre suit la dernière lecture de la fiche : ses disques, son nom, son état.
-  const demandee = useMemo<DemandeAction | null>(
-    () => (action === null ? null
-      : action === "supprimer" ? { nom: action, appareils: [a] }
-        : { nom: action, appareil: a }),
-    [action, a],
-  );
+  const demandee = useMemo<DemandeAction | null>(() => {
+    if (action === null) return null;
+    const { nom, reparer } = action;
+    return nom === "supprimer" ? { nom, appareils: [a] } : nom === "effacer" ? { nom, appareil: a, reparer } : { nom, appareil: a };
+  }, [action, a]);
   const onglets = useRef<HTMLDivElement>(null);
   // Kumo ne fait défiler ses onglets qu’au clic : sur petit écran, l’onglet de la page ouverte resterait sous la flèche.
   // La position de défilement appartient au DOM, et la liste n’est défilable qu’une fois mesurée par Kumo.
@@ -95,7 +95,7 @@ export function VueFiche({ moi, fiche: a, historique, erreur, onglet: demande }:
           <Tabs tabs={ouverts} value={onglet} onValueChange={(v) => aller(`/appareils/${a.id}${v ? `/${v}` : ""}`)} />
         </div>
         <div className="ml-auto flex gap-2 whitespace-nowrap max-sm:w-full max-sm:[&>*]:grow max-sm:[&>*]:justify-center">
-          <MenuActions a={a} agir={setAction} />
+          <MenuActions a={a} agir={agir} />
           {suivi ? (
             <LinkButton href={lien(`/appareils/${a.id}/${suivi.vers}`)} variant="primary">{suivi.titre}</LinkButton>
           ) : estInstallable(a) && peut(moi, "deployments.write") ? (
@@ -107,12 +107,12 @@ export function VueFiche({ moi, fiche: a, historique, erreur, onglet: demande }:
       <Page>
         <h1 className="sr-only">{nomAppareil(a)}</h1>
         {erreur && <Banner className="mb-4" variant="alert" title="La fiche n’a pas pu être actualisée" description={erreur.message} />}
-        <Situation a={a} moi={moi} agir={setAction} />
+        <Situation a={a} moi={moi} agir={agir} />
         {onglet === "" && <VueEnsemble a={a} moi={moi} />}
         {onglet === "materiel" && <Materiel a={a} moi={moi} />}
-        {onglet === "disques" && <Disques a={a} historique={historique} agir={setAction} />}
+        {onglet === "disques" && <Disques a={a} historique={historique} agir={agir} />}
         {onglet === "activite" && <Activite a={a} historique={historique} />}
-        {onglet === "reglages" && <Reglages a={a} moi={moi} agir={setAction} />}
+        {onglet === "reglages" && <Reglages a={a} moi={moi} agir={agir} />}
       </Page>
       <FenetreAction demande={demandee} fermer={() => setAction(null)} />
     </>
@@ -134,6 +134,7 @@ function MenuActions({ a, agir }: { a: FicheAppareil; agir: (nom: NomAction) => 
       : { nom: "secours", libelle: "Démarrer en mode récupération…", icone: LifebuoyIcon, acces: actions.rescue },
     { nom: "tester", libelle: "Tester les disques…", icone: HeartbeatIcon, acces: actions.disktest, separe: true },
     { nom: "effacer", libelle: "Effacer des disques…", icone: EraserIcon, acces: actions.wipe, danger: true },
+    { nom: "modele", libelle: "Enregistrer comme modèle…", icone: FloppyDiskIcon, acces: actions.save_model, separe: true },
   ];
   const permises = entrees.filter((e) => e.acces !== null);
   if (!permises.length) return null;
@@ -338,10 +339,33 @@ function VueEnsemble({ a, moi }: { a: FicheAppareil; moi: Moi | undefined }) {
               ]}
             />
           </Carte>
+          {a.access && <CarteAcces {...a.access} />}
           <Note a={a} modifiable={peut(moi, "devices.write")} />
         </div>
       </div>
     </>
+  );
+}
+
+function CarteAcces({ account, root_login, ssh_keys }: NonNullable<FicheAppareil["access"]>) {
+  return (
+    <Carte titre="Accès de la configuration prévue" corps="p-0">
+      <div className="p-4">
+        <Details lignes={[
+          { libelle: "Compte administrateur", valeur: <Copiable valeur={account} /> },
+          { libelle: "Connexion root", valeur: root_login ? "Autorisée" : "Désactivée" },
+        ]} />
+        <p className="mt-3 mb-0 text-sm text-pretty text-kumo-subtle">
+          Ces accès viennent de la dernière installation demandée. Ils ne prouvent pas que le système en place les accepte.
+          {ssh_keys.length === 0 && " Aucune clé SSH : connexion par mot de passe."}
+        </p>
+      </div>
+      {ssh_keys.length > 0 && (
+        <Repli titre={`Clés SSH publiques (${ssh_keys.length})`}>
+          <pre className="m-0 px-4 pb-4 font-mono text-xs break-all whitespace-pre-wrap text-kumo-default">{ssh_keys.join("\n")}</pre>
+        </Repli>
+      )}
+    </Carte>
   );
 }
 
@@ -527,8 +551,9 @@ const CONSEILS: Record<Note, string> = {
 
 const TON_NOTE: Record<Note, string> = { A: "bg-kumo-success", B: "bg-kumo-success", C: "bg-kumo-warning", D: "bg-kumo-danger", "?": "bg-kumo-fill" };
 
-function Disques({ a, historique, agir }: { a: FicheAppareil; historique: HistoriqueAppareil | undefined; agir: (nom: NomAction) => void }) {
+function Disques({ a, historique, agir }: { a: FicheAppareil; historique: HistoriqueAppareil | undefined; agir: (nom: NomAction, reparer?: string) => void }) {
   const disques = a.inventory?.disks;
+  const vises = new Set(disquesVisables(a).map((d) => d.disque.path));
   if (!disques) return <Inconnu />;
   if (!disques.length) return <Inconnu titre="Aucun disque détecté" texte="Le dernier inventaire n’a trouvé aucun disque sur cet appareil." />;
   return (
@@ -540,7 +565,10 @@ function Disques({ a, historique, agir }: { a: FicheAppareil; historique: Histor
           {a.actions.wipe && <Button size="sm" variant="secondary-destructive" disabled={!a.actions.wipe.allowed} onClick={() => agir("effacer")}>Effacer des disques…</Button>}
         </div>
       </div>
-      {disques.map((d) => <CarteDisque key={d.path} d={d} tests={historique && testsDe(historique, d)} />)}
+      {disques.map((d) => (
+        <CarteDisque key={d.path} d={d} tests={historique && testsDe(historique, d)}
+          reparation={a.actions.wipe && vises.has(d.path) ? { permise: a.actions.wipe.allowed, ouvrir: () => agir("effacer", d.path) } : undefined} />
+      ))}
     </div>
   );
 }
@@ -585,7 +613,12 @@ function detailsDisque(d: DisqueAppareil) {
   ];
 }
 
-function CarteDisque({ d, tests }: { d: DisqueAppareil; tests: TestDisque[] | undefined }) {
+function CarteDisque({ d, tests, reparation }: {
+  d: DisqueAppareil;
+  tests: TestDisque[] | undefined;
+  /** Nul pour un compte qui ne peut pas effacer, ou un disque que le moteur ne sait pas désigner. */
+  reparation: { permise: boolean; ouvrir: () => void } | undefined;
+}) {
   const sante = santeDisque(d);
   const partitions = lignesPartitions(d);
   const dernier = tests?.[0];
@@ -622,6 +655,12 @@ function CarteDisque({ d, tests }: { d: DisqueAppareil; tests: TestDisque[] | un
           </>
         ) : (
           <span className="text-base text-kumo-subtle">{tests ? "Pas encore testé. Un test donne une note et un conseil d’emploi." : "L’historique des tests n’est pas encore lu."}</span>
+        )}
+        {dernier?.grade === "D" && reparation && (
+          <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
+            <Button size="sm" variant="secondary-destructive" disabled={!reparation.permise} onClick={reparation.ouvrir}>Réparer…</Button>
+            <span className="text-sm text-kumo-subtle">Réécrit tout le disque : ses données sont effacées.</span>
+          </div>
         )}
       </div>
       {!!tests?.length && (
@@ -777,6 +816,7 @@ function Reglages({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; ag
           onCheckedChange={(v) => regler({ local_boot_source: v ? "manual" : "none" }, v ? "L’appareil démarre sur son disque quand rien n’est prévu." : "L’appareil restera dans le menu de PXE Tools.")} />}>
           <p className="m-0 text-base text-pretty text-kumo-default">Une fois un système installé, quand l’appareil passe par le réseau et qu’aucune opération n’est prévue, PXE Tools le laisse démarrer normalement.</p>
           <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{DEMARRAGE_LOCAL[a.local_boot_source]}{a.display_state !== "installe" && " Sans effet pour l’instant\u00a0: aucun système n’est noté installé sur cet appareil."}</p>
+          {a.boot_hint && <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{a.boot_hint}</p>}
         </Carte>
       )}
       <Carte titre="Adresse réservée">

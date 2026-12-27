@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import detail from "../../contract/device.json";
 import historiqueContrat from "../../contract/device-history.json";
 import type { DerniereOperation, FicheAppareil, HistoriqueAppareil, Moi, Permission } from "../api/types.ts";
+import { modeReparation } from "./actions.tsx";
 import { suiviDe } from "./appareils.tsx";
 import { VueFiche } from "./fiche.tsx";
 import { nomCourt } from "./schema.tsx";
@@ -89,4 +90,27 @@ test("l_onglet_reglages_ne_propose_que_ce_que_le_compte_peut_faire", () => {
   const sansSuppression = rendre({ ...calme, actions: { ...calme.actions, delete: null } }, { onglet: "reglages", moi: compte("devices.read", "deployments.write") });
   expect(sansSuppression).not.toContain("Démarrage sur son disque");
   expect(sansSuppression).not.toContain("Supprimer l’appareil");
+});
+
+test("la_fiche_dit_l_acces_prevu_et_les_systemes_reperes", () => {
+  const page = rendre(calme, { moi: LECTEUR });
+  expect(page).toContain("Accès de la configuration prévue");
+  expect(page).toContain("Ils ne prouvent pas que le système en place les accepte.");
+  expect(page).toContain("Clés SSH publiques (1)");
+  expect(rendre({ ...calme, access: null })).not.toContain("Accès de la configuration prévue");
+  expect(rendre(calme, { onglet: "reglages" })).toContain("Repéré au dernier inventaire : /dev/mmcblk0p1");
+});
+
+test("un_disque_note_D_propose_sa_reparation_a_qui_peut_effacer", () => {
+  const note = (grade: "C" | "D"): HistoriqueAppareil => ({
+    ...HISTORIQUE,
+    disk_history: HISTORIQUE.disk_history.map((d) => ({ ...d, tests: d.tests.map((t) => ({ ...t, grade })) })),
+  });
+  const sansDroit: FicheAppareil = { ...calme, actions: { ...calme.actions, wipe: null } };
+
+  expect(rendre(calme, { onglet: "disques", historique: note("D") })).toContain("Réparer…");
+  expect(rendre(calme, { onglet: "disques", historique: note("C") })).not.toContain("Réparer…");
+  expect(rendre(sansDroit, { onglet: "disques", historique: note("D") })).not.toContain("Réparer…");
+  expect([true, false, null].map((rotational) => modeReparation({ rotational })))
+    .toEqual(["badblocks_fixed_rw", "badblocks_quick_rw", "badblocks_quick_rw"]);
 });
