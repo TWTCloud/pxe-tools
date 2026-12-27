@@ -57,6 +57,7 @@ services:
       BIOS_BOOTLOADER: ${BIOS_BOOTLOADER:-lpxelinux.0}
       UEFI_BOOTLOADER: ${UEFI_BOOTLOADER:-grubnetx64.efi}
       UEFI_ENABLED: ${UEFI_ENABLED:-true}
+      PXE_WINDOWS_LOADER: ${PXE_WINDOWS_LOADER:-ipxe}
       PXE_ARM64_SECURE_BOOT: ${PXE_ARM64_SECURE_BOOT:-}
 
       # === TLS (Spec A) ===

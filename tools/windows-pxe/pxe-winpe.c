@@ -382,7 +382,7 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     uint64_t announced;
     if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, NULL, length, &length_size,
                              WINHTTP_NO_HEADER_INDEX) || !parse_size(length, &announced)
-        || (pin ? announced > 16384 : announced != size))
+        || (pin || size == 0 ? announced > 16384 : announced != size))
         goto finish;
     size = announced;
     if (!destination) {
@@ -442,6 +442,17 @@ finish:
     if (session)
         WinHttpCloseHandle(session);
     return success ? 0 : 1;
+}
+
+/* The DHCP lease can arrive after WinPE has declared the network ready. */
+static int fetch(const wchar_t *url, const wchar_t *destination)
+{
+    for (unsigned int attempt = 0; attempt < 12; ++attempt) {
+        if (transfer(url, 0, destination, NULL, 0, NULL, NULL, 0) == 0)
+            return 0;
+        Sleep(5000);
+    }
+    return 1;
 }
 
 static int report_first_boot(const wchar_t *url)
@@ -506,6 +517,8 @@ int wmain(int argc, wchar_t **argv)
     }
     if (argc == 3 && wcscmp(argv[1], L"report") == 0)
         return transfer(argv[2], 0, NULL, NULL, 1, NULL, NULL, 0);
+    if (argc == 4 && wcscmp(argv[1], L"fetch") == 0)
+        return fetch(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"first-boot") == 0)
         return report_first_boot(argv[2]);
     if (argc == 5 && wcscmp(argv[1], L"ready") == 0)
