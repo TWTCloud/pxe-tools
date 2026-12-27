@@ -16,6 +16,13 @@ cleanup() {
     rm -rf -- "$fixture"
 }
 trap cleanup EXIT
+# Every step keeps its output in the fixture, which is then removed: say where a failure happened.
+report_failure() {
+    echo "Signing fixture failed at line $1: $2" >&2
+    tail -n 5 "$fixture"/*.log "$fixture"/*.status >&2 2>/dev/null || true
+}
+set -E
+trap 'report_failure "$LINENO" "$BASH_COMMAND"' ERR
 mkdir -p "$fixture/package/DEBIAN"
 cat > "$fixture/package/DEBIAN/control" <<'CONTROL'
 Package: pxe-tools
