@@ -45,6 +45,17 @@ def altered(directory):
     return next((name for name, value in digests.items() if digest(directory / name) != value), None)
 
 
+def outdated(root, directory):
+    """True when the kernel lacks this server's current Secure Boot signature.
+
+    server/src/alpine.rs applies the same rule before calling the image ready.
+    """
+    certificate = Path(root) / 'MOK.der'
+    if not certificate.is_file():
+        return False
+    return certificate.read_bytes() not in (directory / 'linux').read_bytes()
+
+
 def in_service(root, arch):
     """Keep the previous version until the new one is complete for both architectures.
 
