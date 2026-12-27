@@ -21,7 +21,8 @@ Aucun essai sur une machine physique n'est encore consigné.
 | AlmaLinux 9 | Automatique | Oui, version de test, amd64 |
 | Rocky Linux 9 | Automatique | Oui, version de test, amd64 et arm64 |
 | AlmaLinux 8, Rocky Linux 8 et 10 | Automatique | Non consigné |
-| CentOS Stream 9 et 10, Fedora Server | Automatique | Non consigné |
+| Fedora Server | Automatique | Oui, Fedora 44, version de test, amd64 |
+| CentOS Stream 9 et 10 | Automatique | Non consigné |
 | Windows Server 2025 | Évaluation de 180 jours, ou ISO à fournir | Oui, version de test |
 | Windows Server 2022 | Évaluation de 180 jours, ou ISO à fournir | Non consigné |
 | Red Hat Enterprise Linux 9 | Jeton Red Hat ou DVD à fournir | 9.9, avec une ancienne bêta |
