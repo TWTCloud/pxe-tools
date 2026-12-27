@@ -1055,6 +1055,7 @@ pub(in crate::web) fn values(db: &Connection, id: i64, can_use_inventory: bool) 
                 })
             }),
             "boot_mode": inventory["inventory"]["boot_mode"].as_str(),
+            "boot_mac": inventory["boot_mac"].as_str().and_then(crate::pxe::normalize_mac),
             "interfaces": items("interfaces", |card| json!({
                 "name": card["name"].as_str().unwrap_or_default(),
                 "mac": card["mac"].as_str().unwrap_or_default(),

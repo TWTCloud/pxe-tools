@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { DEPARTS, bilans, carteReseau, ecrireRecette, ecrireReseau, exemples, lirePlan, lireRecette, lireReseau, refusCartes, refusInstallation, refusRecette } from "./recette.ts";
+import { DEPARTS, appliquerCarte, bilans, carteReseau, ecrireRecette, ecrireReseau, exemples, lirePlan, lireRecette, lireReseau, refusCartes, refusInstallation, refusRecette } from "./recette.ts";
 
 test("une_recette_relue_reste_la_meme", () => {
   for (const { recette } of Object.values(DEPARTS)) {
@@ -123,4 +123,36 @@ test("la_carte_qui_porte_l_adresse_du_groupe_principal_garde_sa_passerelle", () 
 
   expect(refusCartes(cartes, 0)).toEqual(["02:00:00:00:00:02 : adresse fixe incomplète."]);
   expect(refusCartes([cartes[0]!, { ...cartes[1]!, passerelle: "192.0.2.1" }], 0)).toEqual([]);
+});
+
+const DEMARRAGE = "02:00:00:00:00:01";
+const AUTRE = "02:00:00:00:00:02";
+const deuxCartes = [carteReseau({ mac: DEMARRAGE }), carteReseau({ mac: AUTRE, vlan: "30" })];
+
+// `network` du serveur : le VLAN n’est refusé à la carte principale que si c’est, ou si ce peut être, celle du démarrage PXE.
+test("la_carte_principale_porte_un_vlan_quand_ce_n_est_pas_celle_du_demarrage", () => {
+  expect(refusCartes(deuxCartes, 1, DEMARRAGE)).toEqual([]);
+  // Sans le droit de lire l’inventaire, l’écran ne sait pas : le serveur juge.
+  expect(refusCartes(deuxCartes, 1, undefined)).toEqual([]);
+});
+
+test("un_vlan_sur_la_carte_de_demarrage_principale_reste_refuse", () => {
+  const refus = "la carte de démarrage PXE ne porte pas de réseau virtuel (VLAN) quand elle est la carte principale.";
+
+  expect(refusCartes(deuxCartes, 1, AUTRE)).toEqual([`${AUTRE} : ${refus}`]);
+  for (const demarrage of [DEMARRAGE, undefined]) expect(refusCartes([carteReseau({ vlan: "30" })], 0, demarrage)).toEqual([`Carte 1 : ${refus}`]);
+  expect(refusCartes(deuxCartes, 1, null)).toEqual([`${AUTRE} : pour un réseau virtuel (VLAN) sur la carte principale, choisissez un appareil de référence dont la carte de démarrage PXE est connue.`]);
+  // La carte de démarrage peut en porter un tant qu’une autre est la principale.
+  expect(refusCartes([carteReseau({ mac: DEMARRAGE, vlan: "20" }), carteReseau({ mac: AUTRE })], 1, DEMARRAGE)).toEqual([]);
+});
+
+test("un_vlan_hors_plage_ou_sur_une_carte_reunie_reste_refuse", () => {
+  expect(refusCartes([deuxCartes[0]!, { ...deuxCartes[1]!, vlan: "4095" }], 1, DEMARRAGE)).toEqual([`${AUTRE} : le numéro de VLAN va de 1 à 4094.`]);
+  const reunies = [carteReseau({ mac: DEMARRAGE, groupe: "bond0", porteuse: true }), carteReseau({ mac: AUTRE, groupe: "bond0", vlan: "30" })];
+  expect(refusCartes(reunies, 0, DEMARRAGE)).toEqual([`${AUTRE} : une carte réunie ne porte pas de réseau virtuel (VLAN).`]);
+});
+
+test("appliquer_la_fenetre_garde_le_vlan_sauf_sur_une_carte_reunie", () => {
+  expect(appliquerCarte(deuxCartes[1]!).vlan).toBe("30");
+  expect(appliquerCarte({ ...deuxCartes[1]!, groupe: "bond0" }).vlan).toBe("");
 });
