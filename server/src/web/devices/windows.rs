@@ -388,6 +388,7 @@ fn target(device: &Device, client: Option<Ipv4Addr>) -> Option<(Ipv4Addr, String
 pub(crate) struct BootTarget {
     pub client: Ipv4Addr,
     pub mac: String,
+    pub script_nonce: String,
     /// L’ISO à installer, ou rien une fois l’image appliquée : la suite est sur le disque.
     pub media: Option<String>,
 }
@@ -421,11 +422,42 @@ pub(in crate::web) fn boot_target(db: &Connection) -> Result<Option<BootTarget>,
     .then(|| BootTarget {
         client,
         mac,
+        script_nonce: crate::web::winpe::script_signature::nonce(&plan.key),
         media: (!plan.applied)
             .then(|| deployment_model::windows_iso_edition(&binding.edition))
             .flatten()
             .map(|(media, _)| media.to_owned()),
     }))
+}
+
+pub(in crate::web) fn bootstrap_failed(
+    db: &mut Connection,
+    mac: &str,
+    nonce: &str,
+    peer: IpAddr,
+) -> Result<bool, ErrorBox> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(target) = boot_target(&tx)? else {
+        return Ok(false);
+    };
+    if target.media.is_none()
+        || peer != IpAddr::V4(target.client)
+        || pxe::normalize_mac(mac).as_deref() != Some(target.mac.as_str())
+        || nonce != target.script_nonce
+    {
+        return Ok(false);
+    }
+    let binding: Binding = serde_json::from_str(&setting(&tx, BINDING)?)?;
+    pxe::log_event(
+        &tx,
+        binding.device,
+        "warning",
+        "WinPE n’a pas pu recevoir ou vérifier le script d’installation.",
+        Some("winpe_script_failed"),
+        None,
+    )?;
+    tx.commit()?;
+    Ok(true)
 }
 
 pub(in crate::web) fn stock_access(

@@ -469,12 +469,69 @@ fn microsoft_loader_hands_the_script_once_to_the_scheduled_machine() {
     let pin = "ab".repeat(32);
     let ask = |mac: &str, peer: IpAddr| {
         let server = Ipv4Addr::new(192, 0, 2, 1);
-        native_installer(&config, &fixture._media.root, mac, peer, server, 80, (8443, &pin)).unwrap()
+        native_installer(&config, &fixture._media.root, (mac, None), peer, server, 80, (8443, &pin)).unwrap()
     };
     assert!(ask("02-00-00-00-00-08", TARGET).is_none(), "another machine");
     assert!(ask("02-00-00-00-00-07", IpAddr::V4(Ipv4Addr::new(192, 0, 2, 51))).is_none(), "another address");
-    let script = ask("02-00-00-00-00-07", TARGET).expect("installation script");
+    let script = html(ask("02-00-00-00-00-07", TARGET).expect("installation script"));
     let key = binding(&fixture)["plan"]["key"].as_str().unwrap().to_owned();
     assert!(script.contains(&format!("/pxe/windows/start/{key}/unattend-secure.xml")), "{script}");
     assert!(ask("02-00-00-00-00-07", TARGET).is_none(), "a restart must not erase the disk again");
+}
+
+#[test]
+fn microsoft_loader_signs_for_the_scheduled_operation() {
+    use futures_util::FutureExt;
+    use http_body_util::BodyExt;
+    use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
+
+    let fixture = Fixture::new();
+    assert_eq!(fixture.post(&unattended("3")), StatusCode::SEE_OTHER);
+    let mut db = fixture.database.open();
+    let target = super::boot_target(&db).unwrap().expect("scheduled machine");
+    let key = crate::web::windows_script_public_key(&db).unwrap();
+    assert_eq!(crate::web::windows_script_public_key(&fixture.database.open()).unwrap(), key);
+
+    let config = fixture._media.root.join("database.json");
+    std::fs::write(&config, json!({"driver": "sqlite", "path": fixture.database.0}).to_string()).unwrap();
+    let mac = target.mac.replace(':', "-");
+    let other_peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 51));
+    let previous_nonce = "ab".repeat(32);
+    let ask = |nonce: &str, peer: IpAddr| {
+        native_installer(
+            &config,
+            &fixture._media.root,
+            (&mac, Some(nonce)),
+            peer,
+            Ipv4Addr::new(192, 0, 2, 1),
+            80,
+            (8443, &previous_nonce),
+        ).unwrap()
+    };
+    assert!(ask(&previous_nonce, TARGET).is_none(), "a previous operation must not select the current one");
+    assert!(ask(&target.script_nonce, other_peer).is_none());
+    assert!(!super::bootstrap_failed(&mut db, &mac, &previous_nonce, TARGET).unwrap());
+    assert!(!super::bootstrap_failed(&mut db, &mac, &target.script_nonce, other_peer).unwrap());
+    let reply = ask(&target.script_nonce, TARGET).expect("signed script");
+    assert_eq!(reply.headers()["Cache-Control"], "no-store");
+    let mut envelope = reply.into_body().collect().now_or_never().unwrap().unwrap().to_bytes().to_vec();
+
+    let mut point = vec![4];
+    point.extend((0..key.len()).step_by(2).map(|i| u8::from_str_radix(&key[i..i+2], 16).unwrap()));
+    let verifier = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point);
+    assert!(verifier.verify(&envelope[64..], &envelope[..64]).is_ok());
+    assert_eq!(
+        envelope[64..96].iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        target.script_nonce
+    );
+    envelope[96] ^= 1;
+    assert!(verifier.verify(&envelope[64..], &envelope[..64]).is_err());
+    assert!(super::bootstrap_failed(&mut db, &mac, &target.script_nonce, TARGET).unwrap());
+    let level: String = db.query_row(
+        "SELECT level FROM machine_events WHERE machine_id=7 AND checkpoint='winpe_script_failed'",
+        [],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(level, "warning");
+    assert!(ask(&target.script_nonce, TARGET).is_none(), "a restart must not erase the disk again");
 }

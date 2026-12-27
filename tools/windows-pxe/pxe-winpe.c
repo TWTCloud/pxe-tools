@@ -310,9 +310,47 @@ static int protect_answer(const wchar_t *path)
     return secured ? 0 : 1;
 }
 
+struct script_trust {
+    unsigned char coordinates[64];
+    unsigned char nonce[32];
+};
+
+static int script_signature_valid(const struct script_trust *trust,
+                                  unsigned char hash[32], unsigned char signature[64])
+{
+    struct {
+        BCRYPT_ECCKEY_BLOB header;
+        unsigned char coordinates[64];
+    } blob = {{BCRYPT_ECDSA_PUBLIC_P256_MAGIC, 32}, {0}};
+    BCRYPT_ALG_HANDLE algorithm = NULL;
+    BCRYPT_KEY_HANDLE key = NULL;
+    memcpy(blob.coordinates, trust->coordinates, sizeof(blob.coordinates));
+    int valid = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_ECDSA_P256_ALGORITHM, NULL, 0) >= 0
+        && BCryptImportKeyPair(algorithm, NULL, BCRYPT_ECCPUBLIC_BLOB, &key,
+                               (unsigned char *)&blob, sizeof(blob), 0) >= 0
+        && BCryptVerifySignature(key, NULL, hash, 32, signature, 64, 0) >= 0;
+    if (key)
+        BCryptDestroyKey(key);
+    if (algorithm)
+        BCryptCloseAlgorithmProvider(algorithm, 0);
+    return valid;
+}
+
+static int read_exact(HINTERNET request, unsigned char *buffer, DWORD size)
+{
+    while (size) {
+        DWORD received = 0;
+        if (!WinHttpReadData(request, buffer, size, &received) || !received)
+            return 0;
+        size -= received;
+        buffer += received;
+    }
+    return 1;
+}
+
 static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destination,
                     const unsigned char *expected, int report, const unsigned char *pin,
-                    const char *body, DWORD body_size)
+                    const char *body, DWORD body_size, const struct script_trust *trust)
 {
     HINTERNET session = NULL, connection = NULL, request = NULL;
     BCRYPT_ALG_HANDLE algorithm = NULL;
@@ -321,8 +359,9 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     wchar_t target[MAX_PATH] = L"";
     wchar_t host[256], resource[2048];
     unsigned char buffer[65536], checksum[32];
+    unsigned char signature[64], nonce[32];
     DWORD status = 0, status_size = sizeof(status);
-    int created = 0, success = 0;
+    int created = 0, success = 0, rejected = 0;
 
     URL_COMPONENTS components = {0};
     components.dwStructSize = sizeof(components);
@@ -381,10 +420,27 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     DWORD length_size = sizeof(length);
     uint64_t announced;
     if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, NULL, length, &length_size,
-                             WINHTTP_NO_HEADER_INDEX) || !parse_size(length, &announced)
-        || (pin || size == 0 ? announced > 16384 : announced != size))
+                             WINHTTP_NO_HEADER_INDEX) || !parse_size(length, &announced))
         goto finish;
-    size = announced;
+    if (trust) {
+        const uint64_t envelope = sizeof(signature) + sizeof(nonce);
+        if (announced <= envelope || announced > 16384 + envelope) {
+            rejected = 1;
+            goto finish;
+        }
+        if (!read_exact(request, signature, sizeof(signature))
+            || !read_exact(request, nonce, sizeof(nonce)))
+            goto finish;
+        if (memcmp(nonce, trust->nonce, sizeof(nonce)) != 0) {
+            rejected = 1;
+            goto finish;
+        }
+        size = announced - envelope;
+    } else {
+        if ((pin || size == 0) ? announced > 16384 : announced != size)
+            goto finish;
+        size = announced;
+    }
     if (!destination) {
         success = 1;
         goto finish;
@@ -397,8 +453,10 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     if (file == INVALID_HANDLE_VALUE)
         goto finish;
     created = 1;
-    if (expected && (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
+    if ((expected || trust) && (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
         BCryptCreateHash(algorithm, &hash, NULL, 0, NULL, 0, 0) < 0))
+        goto finish;
+    if (trust && BCryptHashData(hash, nonce, sizeof(nonce), 0) < 0)
         goto finish;
 
     uint64_t received = 0;
@@ -412,8 +470,14 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     }
     DWORD extra = 0;
     if (!WinHttpReadData(request, buffer, 1, &extra) || extra ||
-        (hash && (BCryptFinishHash(hash, checksum, sizeof(checksum), 0) < 0 ||
-            memcmp(checksum, expected, sizeof(checksum)) != 0)) || !FlushFileBuffers(file))
+        ((expected || trust) && BCryptFinishHash(hash, checksum, sizeof(checksum), 0) < 0) ||
+        (expected && memcmp(checksum, expected, sizeof(checksum)) != 0))
+        goto finish;
+    if (trust && !script_signature_valid(trust, checksum, signature)) {
+        rejected = 1;
+        goto finish;
+    }
+    if (!FlushFileBuffers(file))
         goto finish;
     BOOL closed = CloseHandle(file);
     file = INVALID_HANDLE_VALUE;
@@ -425,7 +489,7 @@ static int transfer(const wchar_t *url, uint64_t size, const wchar_t *destinatio
     success = 1;
 
 finish:
-    if (pin)
+    if (pin || trust)
         SecureZeroMemory(buffer, sizeof(buffer));
     if (file != INVALID_HANDLE_VALUE)
         CloseHandle(file);
@@ -441,15 +505,16 @@ finish:
         WinHttpCloseHandle(connection);
     if (session)
         WinHttpCloseHandle(session);
-    return success ? 0 : 1;
+    return success ? 0 : rejected ? 2 : 1;
 }
 
 /* The DHCP lease can arrive after WinPE has declared the network ready. */
-static int fetch(const wchar_t *url, const wchar_t *destination)
+static int fetch(const wchar_t *url, const wchar_t *destination, const struct script_trust *trust)
 {
     for (unsigned int attempt = 0; attempt < 12; ++attempt) {
-        if (transfer(url, 0, destination, NULL, 0, NULL, NULL, 0) == 0)
-            return 0;
+        int result = transfer(url, 0, destination, NULL, 0, NULL, NULL, 0, trust);
+        if (result != 1)
+            return result;
         Sleep(5000);
     }
     return 1;
@@ -489,7 +554,7 @@ static int report_ready(const wchar_t *url, const wchar_t *pin_text, const wchar
     CloseHandle(file);
     if (!complete || size == 0)
         return 1;
-    return transfer(url, 0, NULL, NULL, 1, pin, body, size);
+    return transfer(url, 0, NULL, NULL, 1, pin, body, size, NULL);
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -516,9 +581,16 @@ int wmain(int argc, wchar_t **argv)
         return number < 256 ? volume_on_disk(argv[2][0], number) : 1;
     }
     if (argc == 3 && wcscmp(argv[1], L"report") == 0)
-        return transfer(argv[2], 0, NULL, NULL, 1, NULL, NULL, 0);
+        return transfer(argv[2], 0, NULL, NULL, 1, NULL, NULL, 0, NULL);
     if (argc == 4 && wcscmp(argv[1], L"fetch") == 0)
-        return fetch(argv[2], argv[3]);
+        return fetch(argv[2], argv[3], NULL);
+    if (argc == 6 && wcscmp(argv[1], L"fetch-script") == 0) {
+        struct script_trust trust;
+        if (!parse_hex(argv[3], trust.coordinates, sizeof(trust.coordinates))
+            || !parse_hex(argv[4], trust.nonce, sizeof(trust.nonce)))
+            return 1;
+        return fetch(argv[2], argv[5], &trust);
+    }
     if (argc == 3 && wcscmp(argv[1], L"first-boot") == 0)
         return report_first_boot(argv[2]);
     if (argc == 5 && wcscmp(argv[1], L"ready") == 0)
@@ -529,7 +601,7 @@ int wmain(int argc, wchar_t **argv)
         unsigned char pin[32];
         if (!parse_hex(argv[3], pin, sizeof(pin)))
             return 1;
-        return transfer(argv[2], 0, argv[4], NULL, 0, pin, NULL, 0);
+        return transfer(argv[2], 0, argv[4], NULL, 0, pin, NULL, 0, NULL);
     }
     if ((argc == 4 && wcscmp(argv[1], L"probe") == 0) ||
         (argc == 6 && wcscmp(argv[1], L"download") == 0)) {
@@ -538,7 +610,7 @@ int wmain(int argc, wchar_t **argv)
         if (!parse_size(argv[3], &size) || (argc == 6 && !parse_hex(argv[5], digest, sizeof(digest))))
             return 1;
         return transfer(argv[2], size, argc == 6 ? argv[4] : NULL, argc == 6 ? digest : NULL, 0, NULL,
-                        NULL, 0);
+                        NULL, 0, NULL);
     }
     return 2;
 }
