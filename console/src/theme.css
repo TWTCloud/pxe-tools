@@ -138,6 +138,16 @@
   top: 0.5px;
 }
 
+/* « break-all » désigne une valeur trop longue pour un téléphone : elle doit alors pouvoir aller à la ligne. */
+.donnee.break-all {
+  white-space: normal;
+}
+
+/* Une liste en pleine largeur garde celle de son champ : sinon un long choix la fait sortir de la carte. */
+[role="combobox"].w-full {
+  min-width: 0;
+}
+
 /* Cases et ronds non cochés : contour assez marqué pour être vu (contraste 3:1). */
 [role="checkbox"][aria-checked="false"]:not([data-disabled]),
 [role="radio"][aria-checked="false"]:not([data-disabled]) {

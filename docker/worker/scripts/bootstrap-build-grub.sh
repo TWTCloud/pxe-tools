@@ -103,7 +103,7 @@ build_one_arch() {
             python3 "$BOOTSTRAP_SCRIPTS_DIR/extract-grub-sbat.py" "${sbat_source_args[@]}" > "$WORK_DIR/grub-sbat.csv"
             sbat_args=(--sbat "$WORK_DIR/grub-sbat.csv")
         fi
-        grub-mkimage \
+        "$grub_mkimage" \
             -O "$grub_arch" \
             -d "$pkg_dir" \
             -o "$unsigned" \
@@ -122,7 +122,9 @@ build_one_arch() {
             echo "[bootstrap-grub] Verifying signature $out_name..."
             sbverify --cert "$MOK_DIR/MOK.pem" "$out_path"
         else
-            mv "$unsigned" "$out_path"
+            # A move would keep the work directory's SELinux type, unreadable by dnsmasq.
+            cp "$unsigned" "$out_path.new"
+            mv -f "$out_path.new" "$out_path"
             echo "[bootstrap-grub] $out_name livré non signé (Secure Boot ARM non géré)"
         fi
         rm -f "$unsigned"
@@ -154,7 +156,13 @@ cleanup() {
 trap cleanup EXIT
 sbat_source_args=()
 host_arch=$(dpkg --print-architecture)
-if [ "$host_arch" = arm64 ]; then
+host_suite=''
+if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
+    host_suite=$(/bin/sh "$BOOTSTRAP_SCRIPTS_DIR/host-base.sh" --detect)
+fi
+grub_mkimage=$(command -v grub-mkimage || command -v grub2-mkimage || echo grub-mkimage)
+# Neither ARM64 nor RPM hosts carry x86 boot files that trust Debian kernels.
+if [ "$host_arch" = arm64 ] || [[ "$host_suite" == rpm:* ]]; then
     : "${DEBIAN_ARCHIVE_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg}"
     grub_stage=$(mktemp -d /run/pxe-grub-amd64.XXXXXXXX)
     python3 "$BOOTSTRAP_SCRIPTS_DIR/prepare-debian-shim.py" "$grub_stage" "$DEBIAN_ARCHIVE_KEYRING" --with-grub
@@ -170,10 +178,6 @@ build_one_arch x86_64-efi grubx64.efi 1 "$x86_modules"
 if [ ! -f "$TFTP_ROOT/grubx64.efi" ]; then
     echo '[bootstrap-grub] ERREUR : GRUB signé indisponible.' >&2
     exit 1
-fi
-host_suite=''
-if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
-    host_suite=$(/bin/sh "$BOOTSTRAP_SCRIPTS_DIR/host-base.sh" --detect)
 fi
 if [ -n "$grub_stage" ]; then
     python3 "$BOOTSTRAP_SCRIPTS_DIR/prepare-debian-shim.py" --publish-pair "$grub_stage" "$TFTP_ROOT"

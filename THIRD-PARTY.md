@@ -68,17 +68,20 @@ rester accessibles tant que les exécutables correspondants sont distribués.
 Les distributions Rust de la bêta 13 joignent les notices des crates utilisées,
 les notices de la bibliothèque standard et l’inventaire de sources dans
 `/usr/share/doc/pxe-tools/rust/`. L’inventaire indique l’URL de chaque archive
-de crate et l’empreinte issue de `server/Cargo.lock`. Il figure aussi dans les
+de crate et l’empreinte issue de `server/Cargo.lock`, ou la révision pour une
+dépendance Git. Il figure aussi dans les
 offres de sources Docker publiées pour les deux architectures.
 
 La connexion OpenID Connect ajoute la bibliothèque `one-auth` 0.2.0 (MIT ou
 Apache-2.0) et sa pile (`openidconnect`, `oauth2`, `rsa`, `chrono`…) : 107
 crates de plus sous Linux, chacune avec son fichier de licence (MIT, Apache-2.0,
 BSD, ISC, Zlib, Unicode-3.0), recueilli par `packaging/ci/collect-rust-notices.py`.
-Deux avis RustSec la concernent. RUSTSEC-2023-0071 (`rsa` 0.9, attaque Marvin)
-vise les opérations avec la clé privée ; la console ne fait que vérifier des
-signatures avec des clés publiques. RUSTSEC-2026-0543 signale que `chrono`
-n’est plus maintenu ; `openidconnect` et `oauth2` l’exposent dans leur API.
+`openidconnect` vient d’une révision Git de son dépôt, qui passe à `rsa` 0.10 et
+écarte RUSTSEC-2023-0071 (attaque Marvin) avant qu’une version publiée ne le
+fasse. L’inventaire donne pour elle la révision et l’archive GitHub au lieu
+d’une archive de crate et de son empreinte. RUSTSEC-2026-0543 signale que
+`chrono` n’est plus maintenu ; `openidconnect` et `oauth2` l’exposent dans leur
+API.
 
 ## Sources des versions distribuées
 

@@ -35,6 +35,22 @@ class MenuRows(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read([machine, machine])
 
+    def test_every_recorded_card_gets_a_menu_unless_it_is_shared(self):
+        def machine(mac, *cards):
+            return {'mac': mac, 'hostname': 'fixture-host', 'status': 'configured', 'rescue_mode': 0,
+                    'local_boot_source': None, 'm_distro': '', 'm_version_full': '',
+                    'inventory_json': json.dumps({'interfaces': [{'mac': card} for card in cards]})}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'rows.json'
+            path.write_text(json.dumps([
+                machine('02:00:00:00:00:01', '02-00-00-00-00-01', '02:00:00:00:00:02', '02:00:00:00:00:04'),
+                machine('02:00:00:00:00:03', '02:00:00:00:00:04'),
+                {**machine('02:00:00:00:00:05'), 'inventory_json': '{'},
+            ]), encoding='utf-8')
+            self.assertEqual([row.split('|')[0] for row in rows.validate(path)],
+                             ['02:00:00:00:00:01', '02:00:00:00:00:02',
+                              '02:00:00:00:00:03', '02:00:00:00:00:05'])
+
 
 if __name__ == '__main__':
     unittest.main()

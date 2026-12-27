@@ -8,6 +8,10 @@ set -euo pipefail
 }
 export PXE_APP_DIR="$PWD/app" PYTHONDONTWRITEBYTECODE=1
 
+echo '::group::Every test file is run by CI or listed as VM or obsolete'
+python3 tests/ci/check-test-inventory.py
+echo '::endgroup::'
+
 echo '::group::First boot and master key preservation'
 python3 tests/test_master_key_bootstrap.py
 echo '::endgroup::'
@@ -64,10 +68,15 @@ python3 tests/integration/test_pxe_agent_callback_authorization.py
 python3 tests/integration/test_discovery_identity_conflict.py
 python3 tests/unit/test_discovery_wait_window.py
 python3 tests/unit/test_discovery_cpu_level.py
+python3 tests/unit/test_disktest_parallel.py
 python3 tests/unit/test_grub_sbat_distribution.py
 python3 tests/unit/test_debian_shim_acquisition.py
 python3 tests/unit/test_windows_pxe_evidence.py
 python3 tests/unit/test_windows_netboot.py
+python3 tests/unit/test_disk_guard.py
+python3 tests/unit/test_esp_sync.py
+python3 tests/unit/test_rpm_package.py
+python3 tests/unit/test_collect_rust_notices.py
 echo '::endgroup::'
 
 echo '::group::Signed Debian netboot freshness and integrity'
@@ -85,6 +94,8 @@ python3 tests/unit/test_atomic_publish.py
 python3 tests/unit/test_pxe_menu_rows.py
 python3 tests/unit/test_native_pxe_http_bind.py
 python3 tests/unit/test_network_activation.py
+python3 tests/unit/test_alpine_required.py
+python3 tests/unit/test_iso_share.py
 python3 tests/unit/test_native_upgrade_lifecycle.py
 python3 tests/unit/test_native_nginx_ownership.py
 python3 tests/unit/test_native_ownership_provenance.py
@@ -137,5 +148,7 @@ python3 tests/integration/test_ansible_module_candidate.py
 python3 tests/unit/test_checkpoint_resend.py
 python3 tests/unit/test_checkpoint_catalog.py
 python3 tests/integration/test_ansible_target_receipt.py
+python3 tests/integration/test_ansible_redeploy.py
+python3 tests/integration/test_remote_hosts.py
 python3 tests/integration/test_windows_ansible_provision.py
 echo '::endgroup::'

@@ -33,7 +33,8 @@ export const PHASES_DEMANDE: Record<PhaseDemande, string> = {
 
 /** Des situations que la maquette ne montre que sur demande, avec `?montrer=…` dans l’adresse. */
 export type Montrer = "dhcp" | "ansible" | "sur-mesure" | "modele-ancien" | "windows-serveur" | "changement" | "effacement" | "test" | "test-echec" | "test-attente" | "tache-lente" | "reseau-partiel" | "alpine" | "commande-echec"
-  | "transferts" | "service-echec" | "proxmox-port" | "modeles-nombreux" | "modele-historique" | "git-conflit" | "playbook-attente";
+  | "transferts" | "service-echec" | "proxmox-port" | "modeles-nombreux" | "modele-historique" | "git-conflit" | "playbook-attente"
+  | "arrivee" | "arrivee-echec" | "reseau-coupe" | "port-occupe" | "console-proxy";
 
 /** Un effacement ou un test de disques. L’installation a son propre suivi. */
 export interface Operation {

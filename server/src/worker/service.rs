@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    ansible, bootstrap, download, factory_reset, image_delete, postboot, power, pulse, schedule,
+    alpine_removal, ansible, bootstrap, download, factory_reset, image_delete, postboot, power, pulse, schedule,
 };
+use crate::pxe::card_macs;
 use crate::{configured_database, connect, menu_store::Menus, setting};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
@@ -67,6 +68,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     pulse::watch(config.to_path_buf(), database.clone())?;
     super::recover(&database)?;
     enqueue_initial(&database, &worker.tftp)?;
+    bootstrap::iso_share::resume(&database)?;
     super::windows_boot::watch(config.to_path_buf(), database.clone(), &worker.scripts)?;
     if crate::apt_updates::enabled() {
         if let Err(error) = crate::web::schedule_automatic_check(&database) {
@@ -116,7 +118,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
             }
             if due(&mut last_runtime, 60) {
                 worker.runtime(&database)?;
-                if setting(&db, "pxe_enabled")? == "on" && !crate::alpine::all_ready() {
+                if setting(&db, "pxe_enabled")? == "on" && crate::alpine::Service::from_environment().needed() {
                     crate::alpine::queue(
                         &open(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
                         false,
@@ -150,6 +152,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
                         [image],
                     )?;
                 }
+                bootstrap::iso_share::refresh(&database)?;
                 return Ok(true);
             }
             ansible::dispatch_installation(&db, &database, ansible_enabled, unlocked, |id| {
@@ -264,7 +267,7 @@ fn next_init(db: &Connection, vault_locked: bool) -> rusqlite::Result<Option<(i6
     let catalog_blocked = schedule::catalog_blocked(db, false)?;
     db.query_row(
         "SELECT id,job_type FROM init_jobs WHERE status='pending'
-         AND NOT (?1 AND job_type GLOB 'machine:ansible_redeploy:*')
+         AND NOT (?1 AND (job_type GLOB 'machine:ansible_redeploy:*' OR job_type GLOB 'remote:provision:*'))
          AND NOT (?2 AND job_type IN (?3, ?4))
          AND NOT (job_type=?4 AND EXISTS(
              SELECT 1 FROM init_jobs WHERE job_type IN ('bootstrap:generate_mok','bootstrap:regen_mok')
@@ -303,9 +306,13 @@ fn cleanup_per_mac(database: &Path, id: i64, tftp: &Path) -> Result<(), ErrorBox
         return Ok(());
     }
     let macs = {
-        let mut devices = tx.prepare("SELECT mac FROM machines")?;
-        let rows = devices.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
+        let mut devices = tx.prepare("SELECT mac, inventory_json FROM machines")?;
+        let rows = devices.query_map([], |row| {
+            let mut macs = card_macs(row.get::<_, Option<String>>(1)?.as_deref());
+            macs.push(row.get(0)?);
+            Ok(macs)
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?.concat()
     };
     let mut removed = 0;
     for menu in menus {
@@ -337,6 +344,8 @@ impl Worker<'_> {
             )?;
         } else if kind == crate::web::ACTIVATE_PXE {
             return crate::web::activate_initial_network(database, id);
+        } else if kind == crate::alpine::REMOVE {
+            return alpine_removal::run(database, id, &crate::alpine::Service::from_environment());
         } else if bootstrap::supports(kind) {
             return bootstrap::run(database, id, &self.scripts);
         } else if kind.starts_with("action:render_postboot:") {
@@ -366,6 +375,7 @@ impl Worker<'_> {
                 )?;
                 return Err(error);
             }
+            bootstrap::iso_share::refresh(database)?;
         } else if kind == "preset:pull_github" || kind.starts_with("preset:pull_github:")
             || kind.starts_with("preset:push_github:") || kind.starts_with("preset:delete_github:")
         {
@@ -373,7 +383,9 @@ impl Worker<'_> {
                 return self.python("job", Some(database), Some(id));
             }
             fail_job(database, id, "Synchronisation Git désactivée ou dépôt absent.")?;
-        } else if kind == "ansible_repo:pull" || kind.starts_with("machine:ansible_redeploy:") {
+        } else if kind == "ansible_repo:pull" || kind.starts_with("machine:ansible_redeploy:")
+            || kind.starts_with("remote:")
+        {
             if ansible_enabled {
                 return self.python("job", Some(database), Some(id));
             }

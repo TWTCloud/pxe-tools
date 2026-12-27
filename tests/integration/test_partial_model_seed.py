@@ -98,7 +98,7 @@ class PartialSeed(unittest.TestCase):
                     "paths": ["presets", "play.yml"], "playbooks": {"fixture": "play.yml"},
                 }))
             first = dict(DEBIAN_MODEL, name="alpha")
-            second = dict(first, name="beta", admin_user_pwhash=None)
+            second = dict(first, name="beta", admin_user_login="")
             for model in (first, second):
                 (folder / (model["name"] + ".json")).write_text(json.dumps(model))
             commit()
@@ -184,7 +184,7 @@ class PartialSeed(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT value FROM settings WHERE key='presets_seeded'").fetchone(),
                                      ("pending",))
 
-                    second["admin_user_pwhash"] = FIXTURE_HASH
+                    second["admin_user_login"] = first["admin_user_login"]
                     (folder / "beta.json").write_text(json.dumps(second))
                     commit()
                     git(origin, "fetch", str(writer), "refs/heads/main:refs/heads/main")

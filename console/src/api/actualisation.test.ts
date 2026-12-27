@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { repeter } from "./actualisation.ts";
+import { repeter, suivreLecture } from "./actualisation.ts";
+import { ErreurApi } from "./client.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
@@ -52,4 +53,23 @@ test("un_onglet_ouvert_cache_attend_d_etre_montre", () => {
   expect(charger).not.toHaveBeenCalled();
   onglet.cacher(false);
   expect(charger).toHaveBeenCalledTimes(1);
+});
+
+test("arrete_l_actualisation_quand_le_suivi_disparait", async () => {
+  for (const statut of [401, 403, 404]) {
+    const lire = vi.fn(() => Promise.reject(new ErreurApi(statut, "Refus.")));
+    const erreur = vi.fn();
+    const arreter = suivreLecture(lire, 5000, fauxOnglet(), { donnees: vi.fn(), erreur });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(lire, `${statut}`).toHaveBeenCalledTimes(1);
+    expect(erreur).toHaveBeenCalledTimes(1);
+    arreter();
+  }
+
+  // Une panne passagère, elle, n’arrête rien.
+  const lire = vi.fn(() => Promise.reject(new ErreurApi(500, "Panne.")));
+  const arreter = suivreLecture(lire, 5000, fauxOnglet(), { donnees: vi.fn(), erreur: vi.fn() });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(lire).toHaveBeenCalledTimes(3);
+  arreter();
 });

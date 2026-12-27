@@ -1,7 +1,7 @@
 import { Banner, Button, Checkbox, Collapsible, Input, InputArea, LinkButton, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
-import { ArrowLeftIcon, CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import marque from "../assets/marque.svg";
+import { CaretRightIcon, HardDriveIcon, WarningIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Cadrage, CarteChoix, Choix, Repere, Retour } from "../cadrage.tsx";
 import { Cadre, LogoFamille, iconeAppareil } from "../composants.tsx";
 import { famille, serieImage, type Appareil, type Disque, type Image, type Installation, type Modele } from "../donnees.ts";
 import { annoncer, nomAppareil, nomImage, programmer, refaireInventaire, useMaquette, type Operation } from "../magasin.ts";
@@ -38,119 +38,6 @@ interface Reglages {
   langue: string;
 }
 
-/* ----------------------------------------------------------------- Mise en page */
-
-/** Plein écran, trois colonnes : le sujet, le choix du moment, l'avancement. */
-function Cadrage({ titre, sousTitre, etapes, pied, children, fermer }: { titre: string; sousTitre?: ReactNode; etapes?: ReactNode; pied?: ReactNode; children: ReactNode; fermer: string }) {
-  return (
-    <div className="flex h-dvh flex-col overflow-x-clip overflow-y-auto bg-kumo-canvas" id="contenu">
-      <header className="relative z-1 flex h-[58px] shrink-0 items-center justify-between px-4 md:px-7">
-        <a href={lien("/")} className="flex items-center gap-2.5 rounded-lg text-kumo-default no-underline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
-          <img src={marque} alt="" className="size-6" />
-          <span className="text-[15px] font-semibold tracking-[-0.01em]">PXE Tools</span>
-        </a>
-        <LinkButton href={lien(fermer)} variant="ghost" shape="square" aria-label="Quitter l’installation"><XIcon size={18} /></LinkButton>
-      </header>
-      <main className="relative mx-auto grid w-full max-w-[1440px] flex-1 content-start gap-x-14 px-4 pt-4 pb-16 lg:grid-cols-[1fr_540px_1fr] lg:px-7 lg:pt-[58px]">
-        <Guides />
-        <div className="relative pb-5 lg:pt-7 lg:pb-0 lg:text-right">
-          <h1 className="m-0 text-base font-medium text-kumo-default">{titre}</h1>
-          {sousTitre && <div className="mt-0.5 text-sm text-kumo-subtle">{sousTitre}</div>}
-        </div>
-        <div className="relative min-w-0 lg:pt-7">
-          {children}
-          {pied && <div className="mt-5 px-2 text-center text-sm text-pretty text-kumo-subtle">{pied}</div>}
-        </div>
-        <div className="relative max-lg:order-first max-lg:pb-3 lg:pt-7">{etapes}</div>
-      </main>
-    </div>
-  );
-}
-
-/** Filets de guidage et petits carrés aux croisements. */
-function Guides() {
-  const carre = "absolute size-2 rounded-[2px] bg-kumo-canvas ring ring-kumo-line";
-  return (
-    <div aria-hidden="true" className="pointer-events-none absolute inset-0 max-lg:hidden">
-      <div className="absolute top-[58px] left-[-100vw] h-px w-[300vw] border-t border-dashed border-kumo-line" />
-      <div className="absolute top-[-58px] left-[calc(50%-298px)] h-[max(100%,100dvh)] border-l border-dashed border-kumo-line" />
-      <div className="absolute top-[-58px] left-[calc(50%+298px)] h-[max(100%,100dvh)] border-l border-dashed border-kumo-line" />
-      <span className={cn(carre, "top-[54px] left-[calc(50%-302px)]")} />
-      <span className={cn(carre, "top-[54px] left-[calc(50%+294px)]")} />
-    </div>
-  );
-}
-
-function CarteChoix({ titre, texte, children }: { titre: string; texte?: ReactNode; children: ReactNode }) {
-  const reference = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { reference.current?.focus({ preventScroll: true }); }, [titre]);
-  return (
-    <section className="rounded-2xl bg-kumo-base p-5 ring ring-kumo-line sm:p-7">
-      <h2 ref={reference} tabIndex={-1} className="m-0 text-lg leading-6 font-semibold text-kumo-default outline-none">{titre}</h2>
-      {texte && <p className="mt-1 mb-0 text-base text-pretty text-kumo-subtle">{texte}</p>}
-      <div className="mt-6">{children}</div>
-    </section>
-  );
-}
-
-function Choix({ icone, titre, texte, fin, choisi, refuse, surClic }: { icone: ReactNode; titre: ReactNode; texte?: ReactNode; fin?: ReactNode; choisi?: boolean; refuse?: boolean; surClic: () => void }) {
-  return (
-    <li>
-      <button
-        type="button"
-        disabled={refuse}
-        aria-current={choisi ? "true" : undefined}
-        onClick={surClic}
-        className={cn(
-          "group flex w-full items-center gap-3.5 rounded-xl px-3.5 py-3 text-left ring transition-colors focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none",
-          refuse ? "cursor-not-allowed bg-kumo-canvas ring-kumo-hairline" : "cursor-pointer bg-kumo-base ring-kumo-line hover:bg-kumo-tint",
-          choisi && "ring-2 ring-kumo-contrast",
-        )}
-      >
-        <span className={cn(refuse && "opacity-45 grayscale")}>{icone}</span>
-        <span className="min-w-0 flex-1">
-          <span className={cn("block text-base font-medium", refuse ? "text-kumo-subtle" : "text-kumo-default")}>{titre}</span>
-          {texte && <span className="mt-0.5 block text-sm text-pretty text-kumo-subtle">{texte}</span>}
-        </span>
-        {fin ?? (refuse ? <ProhibitIcon size={16} className="shrink-0 text-kumo-subtle" /> : <CaretRightIcon size={14} className="shrink-0 text-kumo-subtle transition-transform group-hover:translate-x-0.5" />)}
-      </button>
-    </li>
-  );
-}
-
-function Repere({ etape, valeurs, revenir }: { etape: number; valeurs: (string | undefined)[]; revenir: (id: EtapeId) => void }) {
-  return (
-    <>
-      <p className="m-0 text-sm text-kumo-subtle lg:hidden">Étape {etape + 1} sur {ETAPES_INSTALLATION.length}</p>
-      <ol aria-label="Étapes" className="m-0 hidden list-none flex-col gap-3.5 p-0 text-sm lg:flex">
-        {ETAPES_INSTALLATION.map((e, i) => {
-          const faite = i < etape;
-          const contenu = (
-            <>
-              <span className="mt-[5px] flex size-2.5 shrink-0 items-center justify-center">
-                {faite ? <CheckIcon size={12} weight="bold" className="text-kumo-subtle" /> : <span className={cn("size-1.5 rounded-full", i === etape ? "bg-kumo-contrast" : "bg-kumo-fill")} />}
-              </span>
-              <span className="min-w-0">
-                <span className={cn("block leading-5", i === etape ? "font-medium text-kumo-default" : "text-kumo-subtle", faite && "group-hover:underline")}>{e.titre}</span>
-                {faite && valeurs[i] && <span className="block text-kumo-default">{valeurs[i]}</span>}
-              </span>
-            </>
-          );
-          return (
-            <li key={e.id} aria-current={i === etape ? "step" : undefined}>
-              {faite ? (
-                <button type="button" onClick={() => revenir(e.id)} className="group flex cursor-pointer gap-2.5 rounded text-left focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">{contenu}</button>
-              ) : (
-                <span className="flex gap-2.5">{contenu}</span>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </>
-  );
-}
-
 /* -------------------------------------------------------------- Choix de l'appareil */
 
 export function ChoisirAppareil() {
@@ -160,7 +47,7 @@ export function ChoisirAppareil() {
   const prets = appareils.filter((a) => a.etat === "pret");
   const installes = appareils.filter((a) => a.etat === "installe");
   return (
-    <Cadrage titre="Installer un système" sousTitre={voulu && nomImage(voulu)} fermer={voulu ? "/systemes" : "/"} pied={<>L’appareil n’est pas là ? Démarrez-le par le réseau, ou <a href={lien("/appareils?ajouter=1")} className="font-medium text-kumo-default underline">déclarez-le à l’avance</a>.</>}>
+    <Cadrage titre="Installer un système" sousTitre={voulu && nomImage(voulu)} fermer={{ vers: voulu ? "/systemes" : "/", libelle: "Quitter l’installation" }} pied={<>L’appareil n’est pas là ? Démarrez-le par le réseau, ou <a href={lien("/appareils?ajouter=1")} className="font-medium text-kumo-default underline">déclarez-le à l’avance</a>.</>}>
       <CarteChoix titre="Quel appareil ?" texte={prets.length > 0 ? "Ces appareils ont démarré par le réseau et attendent un système." : "Aucun appareil n’attend de système pour le moment."}>
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {prets.map((a) => <LigneAppareil key={a.id} a={a} image={voulu} />)}
@@ -270,7 +157,7 @@ export function Installer({ appareil: a }: { appareil: Appareil }) {
 
   if (obstacle)
     return (
-      <Cadrage titre="Installer un système" sousTitre={sujet} fermer={`/appareils/${a.id}`}>
+      <Cadrage titre="Installer un système" sousTitre={sujet} fermer={{ vers: `/appareils/${a.id}`, libelle: "Quitter l’installation" }}>
         <CarteChoix titre={obstacle.titre} texte={obstacle.texte}>
           <div className="flex flex-wrap gap-2">
             {obstacle.action && <Button variant="primary" onClick={obstacle.action.faire}>{obstacle.action.libelle}</Button>}
@@ -286,8 +173,8 @@ export function Installer({ appareil: a }: { appareil: Appareil }) {
     <Cadrage
       titre="Installer un système"
       sousTitre={sujet}
-      fermer={`/appareils/${a.id}`}
-      etapes={<Repere etape={index} valeurs={valeurs} revenir={setEtape} />}
+      fermer={{ vers: `/appareils/${a.id}`, libelle: "Quitter l’installation" }}
+      etapes={<Repere etapes={ETAPES_INSTALLATION} etape={index} valeurs={valeurs} revenir={setEtape} />}
       pied={
         etape === "systeme" ? <>Seuls les systèmes compatibles avec le processeur de cet appareil sont proposés. Le système voulu n’est pas dans la liste ? <a href={lien("/systemes/catalogue")} className="font-medium text-kumo-default underline">Ouvrir le catalogue</a></>
           : etape === "verification" ? "Vous pourrez encore annuler tant que l’appareil n’a pas redémarré."
@@ -381,15 +268,6 @@ const compteFinal = (image: Image, r: Reglages, modele: Modele | undefined) =>
 const libelleReseau = (r: Reglages, image: Image) =>
   image.famille !== "debian" ? "Automatique (DHCP)"
     : r.reseau === "fixe" ? `Adresse fixe ${r.ip}/${r.prefixe}` : r.reseau === "reservation" ? `${r.ip}, réservée par PXE Tools` : r.reseau === "modele" ? "Selon le modèle : automatique (DHCP)" : "Automatique (DHCP)";
-
-function Retour({ vers, children }: { vers: () => void; children?: ReactNode }) {
-  return (
-    <div className="mt-7 flex items-center justify-between gap-3 max-sm:flex-col-reverse max-sm:items-stretch max-sm:[&>*]:w-full max-sm:[&>*]:justify-center">
-      <Button type="button" variant="ghost" className="sm:-ml-3" onClick={vers}><ArrowLeftIcon size={16} />Retour</Button>
-      {children}
-    </div>
-  );
-}
 
 /* ----------------------------------------------------------------- Nom et réglages */
 

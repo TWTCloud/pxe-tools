@@ -1,10 +1,16 @@
 import { client } from "./client.ts";
 import { surveillerSession } from "./session.ts";
+import { resumerSystemes } from "./systemes-prets.ts";
+import { envoyerFichier } from "./televersement.ts";
 import { invalider } from "./signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
 import type {
-  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Moi, Notification, OperationCreee, RequeteListe,
-  ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee,
+  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi, Notification, OperationCreee, RequeteListe,
+  ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache, ListeActivite,
+  ListeTaches, SuiviAction, Catalogue, Systemes, UsagesSysteme,
+  ChoixModeles, FicheModele, ReglagesDebian,
+  CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, ServicesServeur, TachesLancees,
+  ReglagesAnsible, SecretWebhook, TacheAnsible,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -20,14 +26,18 @@ function lues(): string[] {
 
 const adresseAppareil = (id: string) => `/admin/api/devices/${encodeURIComponent(id)}`;
 
-function lireListe(requete: RequeteListe): Promise<ListeAppareils> {
-  const parametres = new URLSearchParams(Object.entries(requete).map(([cle, valeur]): [string, string] => [cle, String(valeur)]));
-  return client.lire<ListeAppareils>(`/admin/api/devices?${parametres}`);
-}
+const parametres = (requete: object) =>
+  new URLSearchParams(Object.entries(requete).map(([cle, valeur]): [string, string] => [cle, String(valeur)]));
+
+const lireListe = (requete: RequeteListe): Promise<ListeAppareils> => client.lire<ListeAppareils>(`/admin/api/devices?${parametres(requete)}`);
+const adresseAction = (id: string) => `/admin/api/actions/${encodeURIComponent(id)}`;
+const adresseSysteme = (id: string) => `/admin/api/systems/${encodeURIComponent(id)}`;
+const adresseModele = (id: string) => `/admin/api/presets/${encodeURIComponent(id)}`;
+const lireBibliotheque = () => client.lire<Systemes>("/admin/api/systems");
 
 export const source: Source = {
   moi: () => client.lire<Moi>("/admin/api/me"),
-  notifications: () => client.lire<Notification[]>("/admin/notifications"),
+  notifications: () => client.lire<Notification[]>("/admin/notifications?app"),
   lues: {
     lire: lues,
     marquer(cles) {
@@ -56,9 +66,80 @@ export const source: Source = {
   modelesGroupes: () => client.lire<ModelesGroupes>("/admin/api/bulk/models"),
   verifierGroupee: (selection) => client.ecrire<VerificationGroupee>("POST", "/admin/api/bulk/preflight", selection),
   installerGroupee: (selection) => client.ecrire<ResultatGroupe>("POST", "/admin/api/bulk/install", selection),
+  accueil: () => client.lire<Accueil>("/admin/api/home"),
+  activite: (requete) => client.lire<ListeActivite>(`/admin/api/activity?${parametres(requete)}`),
+  suivi: (action) => client.lire<SuiviAction>(adresseAction(action)),
+  annulerSuivi: (action) => client.ecrire<AnnulationSuivi>("POST", `${adresseAction(action)}/cancel`),
+  cloturerSuivi: (action) => client.ecrire<ClotureSuivi>("POST", `${adresseAction(action)}/close`, { confirm: true }),
+  telechargerJournal: (action, journal) => window.location.assign(`/actions/${encodeURIComponent(action)}/log/${journal}`),
+  taches: (requete) => client.lire<ListeTaches>(`/admin/api/jobs?${parametres(requete)}`),
+  tache: (id) => client.lire<DetailTache>(`/admin/api/jobs/${encodeURIComponent(id)}`),
+  relancerTache: (id) => client.ecrire<void>("POST", `/admin/api/jobs/${encodeURIComponent(id)}/retry`),
   // Le serveur répond par un fichier joint : la page reste en place.
   telechargerReleve: (id) => window.location.assign(`${adresseAppareil(id)}/inventory.json`),
-  systemes: async () => null,
+  systemes: async () => resumerSystemes(await lireBibliotheque()),
+  bibliotheque: lireBibliotheque,
+  usagesSysteme: (id) => client.lire<UsagesSysteme>(`${adresseSysteme(id)}/usages`),
+  activerSysteme: (id, enabled) => client.ecrire<void>("PUT", adresseSysteme(id), { enabled }),
+  telechargerSysteme: (id) => client.ecrire<void>("POST", `${adresseSysteme(id)}/download`),
+  supprimerSysteme: (id) => client.ecrire<void>("DELETE", adresseSysteme(id)),
+  preparerService: () => client.ecrire<void>("POST", "/admin/api/systems/service/prepare"),
+  catalogue: () => client.lire<Catalogue>("/admin/api/catalog"),
+  choisirImages: (images) => client.ecrire<void>("POST", "/admin/api/catalog/selection", { images }),
+  actualiserCatalogue: () => client.ecrire<void>("POST", "/admin/api/catalog/refresh"),
+  automatiserCatalogue: (reglage) => client.ecrire<void>("PUT", "/admin/api/catalog/auto", reglage),
+  importerMedia: (media) => client.ecrire<void>("POST", "/admin/api/media", media),
+  envoyerMedia: (fichier, champs, progression, signal) => envoyerFichier(new XMLHttpRequest(), fichier, champs, progression, signal),
+  modeles: () => client.lire<Modeles>("/admin/api/presets"),
+  choixModeles: () => client.lire<ChoixModeles>("/admin/api/presets/options"),
+  ficheModele: (id) => client.lire<FicheModele>(adresseModele(id)),
+  creerModele: (saisie) => client.ecrire<{ id: string }>("POST", "/admin/api/presets", saisie),
+  modifierModele: (id, saisie) => client.ecrire<void>("PUT", adresseModele(id), saisie),
+  dupliquerModele: (id, name) => client.ecrire<void>("POST", `${adresseModele(id)}/duplicate`, { name }),
+  supprimerModele: (id) => client.ecrire<void>("DELETE", adresseModele(id)),
+  reglagesModele: (id) => client.lire<ReglagesDebian>(`${adresseModele(id)}/deployment`),
+  reglerModele: (id, fields) => client.ecrire<void>("PUT", `${adresseModele(id)}/deployment`, { fields }),
+  exporterModele: (id) => client.lire<Record<string, unknown>>(`${adresseModele(id)}/export`),
+  importerModele: (preset, password) =>
+    client.ecrire<{ id: string; replaced: boolean }>("POST", "/admin/api/presets/import", password ? { preset, password } : { preset }),
+  synchroniserModeles: () => client.ecrire<{ job_id: string }>("POST", "/admin/api/presets/git/pull"),
+  publierModele: (id) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/publish`),
+  resoudreModele: (id, choice, conflict) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/resolve`, { choice, conflict }),
+  reglages: () => client.lire<ReglagesGeneraux>("/admin/api/settings"),
+  services: () => client.lire<ServicesServeur>("/admin/api/settings/services"),
+  reglerDecouverte: (reglage) => client.ecrire<void>("PATCH", "/admin/api/settings/discovery", reglage),
+  reglerDns: (addresses) => client.ecrire<void>("PUT", "/admin/api/settings/dns", { addresses }),
+  reglerIpxe: (enabled) => client.ecrire<TachesLancees>("PUT", "/admin/api/settings/ipxe", { enabled }),
+  reglerSession: (idle_minutes) => client.ecrire<void>("PUT", "/admin/api/settings/session", { idle_minutes }),
+  reseau: () => client.lire<ReseauPxe>("/admin/api/settings/network"),
+  reglerReseau: (saisie) => client.ecrire<TachesLancees>("PUT", "/admin/api/settings/network", saisie),
+  appliquerReseau: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/pxe/apply"),
+  reconstruireChargeur: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/pxe/rebuild-grub"),
+  renouvelerCle: () => client.ecrire<TachesLancees>("POST", "/admin/api/settings/secure-boot/renew", { confirm: true }),
+  certificat: () => client.lire<CertificatConsole>("/admin/api/settings/certificate"),
+  importerCertificat: (certificate, private_key) => client.ecrire<void>("PUT", "/admin/api/settings/certificate", { certificate, private_key }),
+  retirerCertificat: () => client.ecrire<void>("DELETE", "/admin/api/settings/certificate"),
+  reglerAcme: (saisie) => client.ecrire<void>("PUT", "/admin/api/settings/certificate/acme", saisie),
+  portConsole: () => client.lire<PortConsole>("/admin/api/settings/console-port"),
+  essayerPort: (port) => client.ecrire<PortConsole>("POST", "/admin/api/settings/console-port", { port }),
+  annulerEssai: () => client.ecrire<PortConsole>("DELETE", "/admin/api/settings/console-port"),
+  misesAJour: () => client.lire<EtatMisesAJour>("/settings/updates/status"),
+  rechercherMisesAJour: () => client.formulaire<void>("/settings/updates", { action: "check" }),
+  installerMisesAJour: (plan) => client.formulaire<void>("/settings/updates", { action: "install", plan }),
+  redemarrerServeur: () => client.formulaire<void>("/settings/updates", { action: "reboot" }),
+  choisirCanal: (channel) => client.formulaire<void>("/settings/updates", { action: "set-channel", channel }),
+  rechercheAutomatique: (active) => client.formulaire<void>("/settings/updates", { action: active ? "auto-enable" : "auto-disable" }),
+  effacerInventaire: (confirm) => client.ecrire<TachesLancees>("POST", "/admin/api/settings/reset-inventory", { confirm }),
+  reinitialiser: (confirm) => client.formulaire<void>("/settings/factory-reset", { confirm }),
+  ansible: () => client.lire<ReglagesAnsible>("/admin/api/settings/ansible"),
+  reglerGit: (saisie) => client.ecrire<void>("PUT", "/admin/api/settings/ansible/git", saisie),
+  reglerModuleAnsible: (saisie) => client.ecrire<void>("PUT", "/admin/api/settings/ansible/module", saisie),
+  nouveauSecretWebhook: () => client.ecrire<SecretWebhook>("POST", "/admin/api/settings/ansible/webhook-secret"),
+  approuverSources: (playbook, digest) => client.ecrire<void>("POST", "/admin/api/settings/ansible/approve", { playbook, digest }),
+  deverrouillerCoffre: (password) => client.ecrire<void>("POST", "/admin/api/settings/ansible/vault", { password }),
+  installerModuleAnsible: () => client.formulaire<void>("/settings/updates", { action: "install-ansible" }),
+  commandeAnsible: (id, commande) => client.ecrire<TacheAnsible>("POST", `${adresseAppareil(id)}/ansible/${commande}`),
+  redeploiementAutomatique: (id, enabled) => client.ecrire<void>("PUT", `${adresseAppareil(id)}/ansible/auto-deploy`, { enabled }),
   deconnecter() {
     // Un envoi de formulaire, comme l’ancienne console : le serveur efface le cookie et ouvre la connexion.
     const formulaire = document.createElement("form");

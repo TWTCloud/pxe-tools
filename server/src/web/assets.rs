@@ -186,7 +186,7 @@ impl Assets {
                 )
             }
             ["netboot", "alpine-service", version, arch, name @ ("modloop" | "service.apkovl.tar.gz")]
-                if *version == crate::alpine::version() && matches!(*arch, "amd64" | "arm64") =>
+                if crate::alpine::servable(version) && matches!(*arch, "amd64" | "arm64") =>
             {
                 (
                     self.root.join("netboot/alpine-service"),
