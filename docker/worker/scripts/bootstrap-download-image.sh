@@ -145,7 +145,9 @@ probe_size() {
         size=$(curl -sL "${curl_protocols[@]}" --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$url" 2>/dev/null \
             | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1)
     fi
-    echo "${size:-0}"
+    # Seul un entier décimal simple sert au calcul de la progression.
+    [[ "$size" =~ ^[1-9][0-9]{0,14}$ ]] || size=0
+    echo "$size"
 }
 
 # Sonde les 3 tailles séquentiellement (jusqu'à ~10s chacune) : publie entre
