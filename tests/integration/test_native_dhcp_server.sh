@@ -13,7 +13,9 @@ outside_namespace=pxe-dhcp-outside
 server_interface=pxe-dhcp0
 fixture=$(mktemp -d)
 http=$(. /var/lib/pxe-tools-native/runtime.env; printf '%s' "$HTTP_ROOT")
-trap 'ip netns delete "$outside_namespace" 2>/dev/null || true
+proxy_pid=
+trap '[[ -z "$proxy_pid" ]] || kill "$proxy_pid" 2>/dev/null || true
+      ip netns delete "$outside_namespace" 2>/dev/null || true
       ip netns delete "$client_namespace" 2>/dev/null || true
       rm -rf -- "$fixture" "${http:?}/netboot/alpine-service"' EXIT
 trap 'printf "DHCP integration failed at line %s\n" "$LINENO" >&2
@@ -139,6 +141,24 @@ ip -n "$client_namespace" addr del "$ordinary/24" dev pxe-dhcp-peer
 printf '%s\n' 'Reserved lease and BIOS/UEFI boot options'
 reserved=$("${probe[@]}" --first 192.0.2.40 --last 192.0.2.40 --arch 0 --bootfile lpxelinux.0 --client-id 2)
 test "$("${probe[@]}" --first 192.0.2.40 --last 192.0.2.40 --arch 7 --bootfile grubnetx64.efi --client-id 3)" = "$reserved"
+
+# The worker sends this request once WinPE has reported that the image is on disk.
+image_applied() {
+    printf '{"profiles":[{"address":"%s","multi":true}],"mac":"%s","fetch":false,"reservations":[{"mac":"%s","address":"192.0.2.40"}],"native":{"address":"","media":"","files":{}}}' \
+        "$address" "$1" "$mac" |
+        python3 -B /opt/pxe-tools/scripts/boot-network-files.py windows-refresh >/dev/null
+    sleep 1
+}
+printf '%s\n' 'Installed Windows: neither OFFER nor ACK names a loader'
+printf '%s,set:pxe-wds\n' "$mac" > /run/pxe-tools-windows-hosts
+printf '%s,set:pxe-wds,id:*,192.0.2.40\n' "$mac" > /run/pxe-tools-dhcp-hosts
+systemctl kill --kill-whom=main --signal=HUP pxe-tools-dnsmasq.service
+sleep 1
+windows_probe=("${probe[@]}" --first 192.0.2.40 --last 192.0.2.40 --arch 7)
+test "$("${windows_probe[@]}" --bootfile windows-x64/bootmgfw.efi)" = "$reserved"
+image_applied "$mac"
+test "$("${windows_probe[@]}")" = "$reserved"
+image_applied ''
 ip -n "$client_namespace" addr add "$reserved/24" dev pxe-dhcp-peer
 ip netns exec "$client_namespace" curl -fsS --max-time 5 "$seed?mac=$mac" > "$fixture/reserved.cfg"
 grep -Fxq "d-i netcfg/choose_interface select $mac" "$fixture/reserved.cfg"
@@ -154,6 +174,31 @@ ip addr add 198.51.100.1/24 dev pxe-other0
 ip link set pxe-other0 up
 ip -n "$outside_namespace" link set pxe-other-peer up
 ip netns exec "$outside_namespace" python3 "$client_probe" pxe-other-peer --no-offer
+
+printf '%s\n' 'Installed Windows: the DHCP proxy stays silent'
+proxy_mac=$(cat /sys/class/net/pxe-other0/address)
+ip -n "$outside_namespace" addr add 198.51.100.2/24 dev pxe-other-peer
+printf '%s,set:pxe-wds\n' "$proxy_mac" > /run/pxe-tools-windows-hosts
+printf '[{"interface":"pxe-other-peer","address":"198.51.100.2","subnet":"198.51.100.0/24"}]' |
+    python3 -B /opt/pxe-tools/scripts/boot-network-files.py dnsmasq on "$TFTP_ROOT" "$fixture/proxy.log" |
+    sed '/^dhcp-script=/d; /^enable-tftp/d; /^tftp-root=/d' > "$fixture/proxy.conf"
+ip netns exec "$outside_namespace" /usr/sbin/dnsmasq --keep-in-foreground --conf-file="$fixture/proxy.conf" \
+    --pid-file="$fixture/proxy.pid" --dhcp-leasefile="$fixture/proxy.leases" &
+proxy_pid=$!
+sleep 1
+proxy_probe=(python3 "$client_probe" pxe-other0 --server 198.51.100.2 --arch 7 --no-offer)
+if "${proxy_probe[@]}" 2>"$fixture/proxy-offer"; then
+    cat "$fixture/proxy.log" >&2
+    exit 1
+fi
+grep -Fq 'DHCP offered a lease' "$fixture/proxy-offer"
+image_applied "$proxy_mac"
+kill -HUP "$proxy_pid"
+sleep 1
+"${proxy_probe[@]}"
+kill "$proxy_pid"
+proxy_pid=
+image_applied ''
 
 remove_alpine() {
     "${admin[@]}" -H 'Origin: https://127.0.0.1' -H 'Content-Type: application/json' \

@@ -123,7 +123,8 @@ class PublicationTest(unittest.TestCase):
 
     def test_the_applied_image_withdraws_the_files_and_leaves_the_disk(self):
         self.refresh(MEDIA)
-        self.assertEqual(self.refresh('')[-1], f'{MAC},set:pxe-disk\n'.encode())
+        # Between two selections the machine would be offered the discovery loader.
+        self.assertEqual(self.refresh(''), [f'{MAC},set:pxe-disk\n'.encode()])
         self.assertEqual(self.published(), set())
         self.assertEqual(self.refresh('', mac='')[-1], b'')
 

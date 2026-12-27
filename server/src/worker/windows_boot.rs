@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::{boot_networks, configured_database, connect, setting, web::{windows_boot_target, windows_native_files, BootTarget}};
+use crate::{boot_networks, configured_database, connect, setting, web::{windows_boot_target, windows_native_files, BootTarget}, WINDOWS_HOSTS};
 use rusqlite::OpenFlags;
 use serde_json::{json, Value};
 use std::{
@@ -17,7 +17,6 @@ use std::{
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
 
-const HOSTS: &str = "/run/pxe-tools-windows-hosts";
 const BINARIES: [&str; 2] = ["ipxe-shim.efi", "ipxe.efi"];
 
 #[derive(PartialEq, Eq)]
@@ -43,7 +42,7 @@ pub(super) fn watch(config: PathBuf, database: PathBuf, scripts: &Path) -> Resul
             let mut applied = None;
             loop {
                 let result = selection(&config, &database, &assets).and_then(|desired| {
-                    if applied.as_ref() != Some(&desired) || !Path::new(HOSTS).is_file() {
+                    if applied.as_ref() != Some(&desired) || !Path::new(WINDOWS_HOSTS).is_file() {
                         refresh(&helper, &desired.request)?;
                         applied = Some(desired);
                     }

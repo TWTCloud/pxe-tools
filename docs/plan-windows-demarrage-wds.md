@@ -53,7 +53,9 @@ téléchargé en HTTP par WinPE.
    sur son disque. Sans iPXE, on ne peut pas l'y envoyer : PXE Tools ne lui propose
    plus de chargeur, et le micrologiciel passe à l'entrée suivante.
    En proxy DHCP : `dhcp-ignore`. En serveur DHCP : bail normal, sans fichier de
-   démarrage.
+   démarrage. PXE Tools n'accuse réception de l'image appliquée qu'une fois ce
+   changement fait : WinPE redémarre dès la réponse, et le worker ne relit la base
+   que toutes les cinq secondes.
 
 ## Fichiers
 

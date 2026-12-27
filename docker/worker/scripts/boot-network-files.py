@@ -155,11 +155,14 @@ def windows_refresh(profiles, mac, fetch=False, reservations=None, native=None):
         set_windows_hosts(b'', reservations)
         return []
     if native is not None:
-        # The target must not boot while its files are being replaced.
-        set_windows_hosts(b'', reservations)
-        microsoft_refresh(profiles, native)
         tag = 'pxe-wds' if native['media'] else 'pxe-disk'
-        set_windows_hosts(f'{mac},set:{tag}\n'.encode('ascii') if mac else b'', reservations)
+        selected = f'{mac},set:{tag}\n'.encode('ascii') if mac else b''
+        # The target must not boot while its files are being replaced. Once installed,
+        # it goes straight to its disk: without a tag it would be offered GRUB.
+        set_windows_hosts(b'' if native['media'] else selected, reservations)
+        microsoft_refresh(profiles, native)
+        if native['media']:
+            set_windows_hosts(selected, reservations)
         return [profile['address'] for profile in profiles]
     source = Path(os.environ.get('HTTP_ROOT', '/srv/http')) / 'media/windows-loader'
     def fingerprint(path):
