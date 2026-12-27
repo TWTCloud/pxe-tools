@@ -1,55 +1,61 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#[cfg(test)]
+mod tests;
+
 use super::{
-    access::{self, Permission},
+    access::{self, Bearer, Permission},
+    activity, console_api,
     device_operations::Operation,
+    devices::{self, deployment, Refusal},
     jobs::json_reply,
     single, ErrorBox, Reply,
 };
-use crate::{configured_database, connect};
+use crate::{configured_database, connect, monitoring::Catalog};
+use futures_util::FutureExt;
 use http_body_util::{BodyExt, Limited};
-use hyper::{body::Incoming, header, http::request::Parts, Method, StatusCode};
-use rusqlite::{params, Connection, OpenFlags, Row};
+use hyper::{
+    body::{Bytes, Incoming},
+    header,
+    http::request::Parts,
+    Method, StatusCode,
+};
+use rusqlite::{params, Connection, OpenFlags, Row, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 pub(super) const PREFIX: &str = "/api/v1/";
+const IDEMPOTENCY_KEY: &str = "idempotency-key";
+/// La description de l’API. Un essai la compare aux routes, à leurs droits et à leurs réponses.
+const DESCRIPTION: &str = include_str!("api/openapi.json");
 
 enum Resource {
     Devices,
+    Presets,
+    Deployments,
     Installations,
     Jobs,
     Images,
 }
 
 impl Resource {
-    fn find(segment: &str) -> Option<Self> {
-        Some(match segment {
-            "devices" => Self::Devices,
-            "installations" => Self::Installations,
-            "jobs" => Self::Jobs,
-            "images" => Self::Images,
-            _ => return None,
-        })
-    }
-
-    fn permission(&self) -> Permission {
+    fn query(&self) -> String {
         match self {
-            Self::Devices => Permission::DevicesRead,
-            Self::Installations => Permission::ActivityRead,
-            Self::Jobs => Permission::JobsRead,
-            Self::Images => Permission::ImagesRead,
-        }
-    }
-
-    fn query(&self) -> &'static str {
-        match self {
-            Self::Devices => "SELECT id,mac,hostname,status,boot_arch FROM machines",
-            Self::Installations => "SELECT id,machine_id,install_status,ansible_status,created_at,ended_at FROM installations",
-            Self::Jobs => "SELECT id,job_type,status,progress_percent,created_at,ended_at FROM init_jobs",
-            Self::Images => "SELECT id,distro,COALESCE(version_full,version),arch,status,enabled FROM os_images",
+            Self::Devices => "SELECT id,mac,hostname,status,boot_arch FROM machines".into(),
+            Self::Presets => "SELECT id,name,distro,version_full,codename,variant FROM presets".into(),
+            Self::Deployments => format!(
+                "SELECT * FROM (SELECT id,machine_id,
+                   CASE WHEN status='cancelled' AND {} THEN 'closed' ELSE status END,created_by,
+                   strftime('%Y-%m-%dT%H:%M:%SZ',created_at),strftime('%Y-%m-%dT%H:%M:%SZ',ended_at)
+                 FROM actions WHERE {})",
+                activity::closed_sql("actions.id", "actions.machine_id"),
+                deployment::INSTALLS,
+            ),
+            Self::Installations => "SELECT id,machine_id,install_status,ansible_status,created_at,ended_at,action_id FROM installations".into(),
+            Self::Jobs => "SELECT id,job_type,status,progress_percent,created_at,ended_at FROM init_jobs".into(),
+            Self::Images => "SELECT id,distro,COALESCE(version_full,version),arch,status,enabled FROM os_images".into(),
         }
     }
 
@@ -60,8 +66,13 @@ impl Resource {
             Self::Devices => {
                 json!({"id":id,"mac":text(1)?,"hostname":text(2)?,"status":text(3)?,"architecture":text(4)?})
             }
+            Self::Presets => json!({"id":id,"name":text(1)?,"distribution":text(2)?,
+                "version":text(3)?,"codename":text(4)?,"variant":text(5)?}),
+            Self::Deployments => json!({"id":id,"device_id":row.get::<_,i64>(1)?,
+                "status":text(2)?,"requested_by":text(3)?,"created_at":text(4)?,"ended_at":text(5)?}),
             Self::Installations => json!({"id":id,"device_id":row.get::<_,i64>(1)?,
-                "status":text(2)?,"ansible_status":text(3)?,"created_at":text(4)?,"ended_at":text(5)?}),
+                "status":text(2)?,"ansible_status":text(3)?,"created_at":text(4)?,"ended_at":text(5)?,
+                "deployment_id":row.get::<_,Option<i64>>(6)?}),
             Self::Jobs => json!({"id":id,"type":text(1)?,"status":text(2)?,
                 "progress_percent":row.get::<_,i64>(3)?,"created_at":text(4)?,"ended_at":text(5)?}),
             Self::Images => json!({"id":id,"distribution":text(1)?,"version":text(2)?,
@@ -70,58 +81,90 @@ impl Resource {
     }
 }
 
-enum Route {
-    Read(Resource, Option<i64>),
+enum Action {
+    List(Resource),
+    Get(Resource),
     Register,
-    Power(i64, Operation),
+    Power(Operation, &'static str),
+    DeploymentOptions,
+    Launch,
+    Follow,
+    Cancel,
+    Describe,
 }
 
+struct Route {
+    method: Method,
+    path: &'static str,
+    permissions: &'static [Permission],
+    action: Action,
+}
+
+const fn get(path: &'static str, permissions: &'static [Permission], action: Action) -> Route {
+    Route { method: Method::GET, path, permissions, action }
+}
+
+const fn post(path: &'static str, permissions: &'static [Permission], action: Action) -> Route {
+    Route { method: Method::POST, path, permissions, action }
+}
+
+/// Le suivi montre qui a demandé et ce que l’appareil a signalé. Avec la seule lecture de
+/// l’activité, un jeton émis avant l’ouverture des installations y aurait gagné un accès.
+const FOLLOW: &[Permission] = &[Permission::ActivityRead, Permission::Deploy];
+
+/// Toutes les adresses de l’API, avec les droits que chacune demande.
+static ROUTES: &[Route] = &[
+    get("devices", &[Permission::DevicesRead], Action::List(Resource::Devices)),
+    post("devices", &[Permission::DevicesEdit], Action::Register),
+    get("devices/{id}", &[Permission::DevicesRead], Action::Get(Resource::Devices)),
+    post("devices/{id}/actions/reboot", &[Permission::Power], Action::Power(Operation::Reboot, "redémarrage")),
+    post("devices/{id}/actions/shutdown", &[Permission::Power], Action::Power(Operation::Shutdown, "arrêt")),
+    post("devices/{id}/actions/rediscover", &[Permission::Power], Action::Power(Operation::Rediscover, "inventaire")),
+    get("devices/{id}/deployment-options", &[Permission::Deploy], Action::DeploymentOptions),
+    get("presets", &[Permission::PresetsRead], Action::List(Resource::Presets)),
+    get("presets/{id}", &[Permission::PresetsRead], Action::Get(Resource::Presets)),
+    get("deployments", FOLLOW, Action::List(Resource::Deployments)),
+    post("deployments", &[Permission::Deploy], Action::Launch),
+    get("deployments/{id}", FOLLOW, Action::Follow),
+    post("deployments/{id}/cancel", &[Permission::Deploy], Action::Cancel),
+    get("installations", &[Permission::ActivityRead], Action::List(Resource::Installations)),
+    get("installations/{id}", &[Permission::ActivityRead], Action::Get(Resource::Installations)),
+    get("jobs", &[Permission::JobsRead], Action::List(Resource::Jobs)),
+    get("jobs/{id}", &[Permission::JobsRead], Action::Get(Resource::Jobs)),
+    get("images", &[Permission::ImagesRead], Action::List(Resource::Images)),
+    get("images/{id}", &[Permission::ImagesRead], Action::Get(Resource::Images)),
+    get("openapi.json", &[], Action::Describe),
+];
+
 impl Route {
-    fn find(path: &str, method: &Method) -> Result<Self, StatusCode> {
+    /// La route et l’identifiant porté par l’adresse, zéro si elle n’en a pas.
+    fn find(path: &str, method: &Method) -> Result<(&'static Self, i64), StatusCode> {
         let path = path.strip_prefix(PREFIX).ok_or(StatusCode::NOT_FOUND)?;
-        let (resource, rest) = path
-            .split_once('/')
-            .map_or((path, None), |(left, right)| (left, Some(right)));
-        let resource = Resource::find(resource).ok_or(StatusCode::NOT_FOUND)?;
-        let parse = |segment: &str| {
-            segment
-                .parse::<i64>()
-                .ok()
-                .filter(|id| *id > 0)
-                .ok_or(StatusCode::NOT_FOUND)
-        };
-        if let Some((id, action)) = rest.and_then(|rest| rest.split_once("/actions/")) {
-            if !matches!(resource, Resource::Devices) {
-                return Err(StatusCode::NOT_FOUND);
+        let wanted = if method == Method::HEAD { &Method::GET } else { method };
+        let mut failure = StatusCode::NOT_FOUND;
+        for route in ROUTES {
+            if let Some(id) = route.matches(path) {
+                if route.method == *wanted {
+                    return Ok((route, id));
+                }
+                failure = StatusCode::METHOD_NOT_ALLOWED;
             }
-            let op = match action {
-                "reboot" => Operation::Reboot,
-                "shutdown" => Operation::Shutdown,
-                "rediscover" => Operation::Rediscover,
-                _ => return Err(StatusCode::NOT_FOUND),
-            };
-            let id = parse(id)?;
-            return if method == Method::POST {
-                Ok(Self::Power(id, op))
-            } else {
-                Err(StatusCode::METHOD_NOT_ALLOWED)
-            };
         }
-        let id = rest.map(parse).transpose()?;
-        match *method {
-            Method::GET | Method::HEAD => Ok(Self::Read(resource, id)),
-            Method::POST if matches!(resource, Resource::Devices) && id.is_none() => {
-                Ok(Self::Register)
-            }
-            _ => Err(StatusCode::METHOD_NOT_ALLOWED),
-        }
+        Err(failure)
     }
 
-    fn permission(&self) -> Permission {
-        match self {
-            Self::Read(resource, _) => resource.permission(),
-            Self::Register => Permission::DevicesEdit,
-            Self::Power(_, _) => Permission::Power,
+    fn matches(&self, path: &str) -> Option<i64> {
+        let mut id = 0;
+        let (mut expected, mut found) = (self.path.split('/'), path.split('/'));
+        loop {
+            match (expected.next(), found.next()) {
+                (None, None) => return Some(id),
+                (Some("{id}"), Some(segment)) => {
+                    id = segment.parse().ok().filter(|id| *id > 0)?;
+                }
+                (Some(expected), Some(found)) if expected == found => {}
+                _ => return None,
+            }
         }
     }
 }
@@ -134,10 +177,24 @@ struct NewDevice {
     hostname: String,
 }
 
-pub(super) async fn serve(parts: Parts, body: Incoming, config: &Path) -> Result<Reply, ErrorBox> {
+struct Call {
+    route: &'static Route,
+    token: String,
+    id: i64,
+    page: u32,
+    key: Option<String>,
+    body: Bytes,
+}
+
+pub(super) async fn serve(
+    parts: Parts,
+    body: Incoming,
+    config: &Path,
+    catalog: Arc<Catalog>,
+) -> Result<Reply, ErrorBox> {
     let head = parts.method == Method::HEAD;
-    let route = match Route::find(parts.uri.path(), &parts.method) {
-        Ok(route) => route,
+    let (route, id) = match Route::find(parts.uri.path(), &parts.method) {
+        Ok(found) => found,
         Err(code) => {
             return error(
                 code,
@@ -166,108 +223,32 @@ pub(super) async fn serve(parts: Parts, body: Incoming, config: &Path) -> Result
                 .filter(|page| *page > 0)
         })
         .unwrap_or(1);
-    let request = match route {
-        Route::Read(..) => None,
-        Route::Register | Route::Power(..) => {
-            let is_json = single(&parts.headers, header::CONTENT_TYPE.as_str())
-                .and_then(|value| value.split(';').next())
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
-            if !is_json {
-                return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected_json");
-            }
-            match timeout(Duration::from_secs(5), Limited::new(body, 4096).collect()).await {
-                Ok(Ok(body)) => Some(body.to_bytes()),
-                Ok(Err(error)) if error.is::<http_body_util::LengthLimitError>() => {
-                    return self::error(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large")
-                }
-                _ => return error(StatusCode::BAD_REQUEST, "invalid_body"),
-            }
+    let body = if route.method == Method::POST {
+        let is_json = single(&parts.headers, header::CONTENT_TYPE.as_str())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
+        if !is_json {
+            return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected_json");
         }
+        match timeout(Duration::from_secs(5), Limited::new(body, 4096).collect()).await {
+            Ok(Ok(body)) => body.to_bytes(),
+            Ok(Err(error)) if error.is::<http_body_util::LengthLimitError>() => {
+                return self::error(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large")
+            }
+            _ => return error(StatusCode::BAD_REQUEST, "invalid_body"),
+        }
+    } else {
+        Bytes::new()
     };
+    let key = single(&parts.headers, IDEMPOTENCY_KEY).map(str::to_owned);
+    let call = Call { route, token, id, page, key, body };
     let config = config.to_owned();
     let result = tokio::task::spawn_blocking(move || -> Result<Reply, ErrorBox> {
         let path = configured_database(&config).ok_or("SQLite database required")?;
         let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let Some((_owner, mask)) = access::token_permissions(&db, &token)? else {
-            return unauthorized();
-        };
-        let scope = route.permission();
-        if !access::token_allows(mask, scope) {
-            let mut reply = json_reply(
-                StatusCode::FORBIDDEN,
-                json!({"error":"insufficient_scope","scope":scope.key()}),
-            )?;
-            reply.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                format!(
-                    r#"Bearer error="insufficient_scope", scope="{}""#,
-                    scope.key()
-                )
-                .parse()?,
-            );
-            return Ok(reply);
-        }
-        match route {
-            Route::Read(resource, id) => read(&db, resource, id, page),
-            Route::Register => {
-                let Ok(device) = serde_json::from_slice::<NewDevice>(&request.unwrap_or_default())
-                else {
-                    return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_device");
-                };
-                if device.hostname.len() > 63
-                    || device.hostname.chars().any(char::is_control)
-                    || crate::ansible_hosts::names_other_hosts(&db, &device.hostname)?
-                {
-                    return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname");
-                }
-                let data = form_urlencoded::Serializer::new(String::new())
-                    .append_pair("mac", &device.mac)
-                    .append_pair("hostname", &device.hostname)
-                    .finish();
-                let reply = super::devices::register(&path, Some(data.as_bytes()))?;
-                if reply.status() == StatusCode::SEE_OTHER {
-                    let id = reply
-                        .headers()
-                        .get(header::LOCATION)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|location| location.strip_prefix("/admin/inventaire/"))
-                        .and_then(|id| id.parse::<i64>().ok())
-                        .ok_or("Invalid registration redirect")?;
-                    let mut response = json_reply(StatusCode::CREATED, json!({"id":id}))?;
-                    response
-                        .headers_mut()
-                        .insert(header::LOCATION, format!("{PREFIX}devices/{id}").parse()?);
-                    Ok(response)
-                } else {
-                    error(
-                        reply.status(),
-                        if reply.status() == StatusCode::CONFLICT {
-                            "duplicate_device"
-                        } else {
-                            "invalid_device"
-                        },
-                    )
-                }
-            }
-            Route::Power(id, op) => {
-                let Ok(value) = serde_json::from_slice::<Value>(&request.unwrap_or_default())
-                else {
-                    return error(StatusCode::UNPROCESSABLE_ENTITY, "expected_empty_object");
-                };
-                if !value.as_object().is_some_and(|fields| fields.is_empty()) {
-                    return error(StatusCode::UNPROCESSABLE_ENTITY, "expected_empty_object");
-                }
-                let reply = op.run(&path, id, b"")?;
-                match reply.status() {
-                    StatusCode::SEE_OTHER => json_reply(
-                        StatusCode::ACCEPTED,
-                        json!({"device_id":id,"accepted":true}),
-                    ),
-                    StatusCode::NOT_FOUND => error(StatusCode::NOT_FOUND, "device_not_found"),
-                    StatusCode::CONFLICT => error(StatusCode::CONFLICT, "device_busy"),
-                    status => error(status, "operation_failed"),
-                }
-            }
+        match authorize(&db, &call)? {
+            Ok(bearer) => answer(&db, &path, &bearer, &catalog, &call),
+            Err(refusal) => Ok(refusal),
         }
     })
     .await??;
@@ -281,21 +262,242 @@ pub(super) async fn serve(parts: Parts, body: Incoming, config: &Path) -> Result
     }
 }
 
-fn read(
-    db: &Connection,
-    resource: Resource,
-    id: Option<i64>,
-    page: u32,
-) -> Result<Reply, ErrorBox> {
-    const SIZE: u32 = 100;
-    if let Some(id) = id {
-        let mut statement = db.prepare(&format!("{} WHERE id=?1", resource.query()))?;
-        let mut rows = statement.query([id])?;
-        return match rows.next()? {
-            Some(row) => json_reply(StatusCode::OK, resource.row(row)?),
-            None => error(StatusCode::NOT_FOUND, "not_found"),
-        };
+fn authorize(db: &Connection, call: &Call) -> Result<Result<Bearer, Reply>, ErrorBox> {
+    let Some(bearer) = access::bearer(db, &call.token)? else {
+        return unauthorized().map(Err);
+    };
+    match call
+        .route
+        .permissions
+        .iter()
+        .find(|permission| !bearer.account.allows(**permission))
+    {
+        Some(missing) => insufficient(*missing).map(Err),
+        None => Ok(Ok(bearer)),
     }
+}
+
+/// Une écriture relit le jeton dans sa transaction : une révocation validée pendant l’attente du
+/// verrou l’emporte. Un refus n’enregistre rien.
+fn write(
+    path: &Path,
+    call: &Call,
+    change: impl FnOnce(&Transaction<'_>, &Bearer) -> Result<Result<Reply, Reply>, ErrorBox>,
+) -> Result<Reply, ErrorBox> {
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let bearer = match authorize(&tx, call)? {
+        Ok(bearer) => bearer,
+        Err(refusal) => return Ok(refusal),
+    };
+    match change(&tx, &bearer)? {
+        Ok(reply) => {
+            tx.commit()?;
+            Ok(reply)
+        }
+        Err(refusal) => Ok(refusal),
+    }
+}
+
+fn answer(
+    db: &Connection,
+    path: &Path,
+    bearer: &Bearer,
+    catalog: &Catalog,
+    call: &Call,
+) -> Result<Reply, ErrorBox> {
+    let id = call.id;
+    match &call.route.action {
+        Action::List(resource) => list(db, resource, call.page),
+        Action::Get(resource) => item(db, resource, id),
+        Action::Register => register(db, path, call),
+        Action::Power(operation, name) => {
+            if !is_empty_object(&call.body) {
+                return error(StatusCode::UNPROCESSABLE_ENTITY, "expected_empty_object");
+            }
+            write(path, call, |tx, bearer| match operation.request(tx, id, None)? {
+                Ok(_) => {
+                    bearer.record(tx, "api.device_power", &format!("{name}, appareil n° {id}"))?;
+                    json_reply(StatusCode::ACCEPTED, json!({"device_id":id,"accepted":true})).map(Ok)
+                }
+                Err(refusal) if refusal.status == StatusCode::NOT_FOUND => {
+                    error(StatusCode::NOT_FOUND, "device_not_found").map(Err)
+                }
+                Err(refusal) => Ok(Err(refused(&Refusal { code: "device_busy", ..refusal }))),
+            })
+        }
+        Action::DeploymentOptions => match deployment::options(db, id)? {
+            Some(options) => json_reply(StatusCode::OK, options),
+            None => error(StatusCode::NOT_FOUND, "device_not_found"),
+        },
+        Action::Launch => launch(path, call),
+        Action::Follow => follow(db, path, bearer, catalog, id),
+        Action::Describe => json_reply(StatusCode::OK, serde_json::from_str::<Value>(DESCRIPTION)?),
+        Action::Cancel => {
+            if !is_empty_object(&call.body) {
+                return error(StatusCode::UNPROCESSABLE_ENTITY, "expected_empty_object");
+            }
+            write(path, call, |tx, bearer| match deployment::cancel(tx, bearer, id)? {
+                Ok(()) => json_reply(StatusCode::OK, json!({"id":id,"status":"cancelled"})).map(Ok),
+                Err(refusal) => Ok(Err(refused(&refusal))),
+            })
+        }
+    }
+}
+
+fn is_empty_object(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .is_ok_and(|value| value.as_object().is_some_and(serde_json::Map::is_empty))
+}
+
+fn register(db: &Connection, path: &Path, call: &Call) -> Result<Reply, ErrorBox> {
+    let Ok(device) = serde_json::from_slice::<NewDevice>(&call.body) else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_device");
+    };
+    if device.hostname.len() > 63
+        || device.hostname.chars().any(char::is_control)
+        || crate::ansible_hosts::names_other_hosts(db, &device.hostname)?
+    {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname");
+    }
+    let Some(mac) = crate::pxe::normalize_mac(&device.mac) else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_device");
+    };
+    write(path, call, |tx, bearer| {
+        let Some(id) = devices::insert(tx, &mac, Some(&device.hostname))? else {
+            return error(StatusCode::CONFLICT, "duplicate_device").map(Err);
+        };
+        bearer.record(tx, "api.device_create", &format!("appareil n° {id}"))?;
+        created("devices", StatusCode::CREATED, id).map(Ok)
+    })
+}
+
+fn created(collection: &str, status: StatusCode, id: i64) -> Result<Reply, ErrorBox> {
+    let mut reply = json_reply(status, json!({"id":id}))?;
+    reply
+        .headers_mut()
+        .insert(header::LOCATION, format!("{PREFIX}{collection}/{id}").parse()?);
+    Ok(reply)
+}
+
+fn launch(path: &Path, call: &Call) -> Result<Reply, ErrorBox> {
+    let Some(key) = call.key.as_deref() else {
+        return Ok(console_api::error(
+            StatusCode::BAD_REQUEST,
+            "idempotency_key_required",
+            "Envoyez un en-tête « Idempotency-Key », propre à cette installation.",
+            None,
+        ));
+    };
+    if !(1..=128).contains(&key.len()) || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Ok(console_api::error(
+            StatusCode::BAD_REQUEST,
+            "invalid_idempotency_key",
+            "La clé d’unicité compte de 1 à 128 caractères ASCII, sans espace.",
+            None,
+        ));
+    }
+    let request = match serde_json::from_slice::<deployment::Request>(&call.body) {
+        Ok(request) => request,
+        Err(error) if error.is_data() => {
+            return Ok(console_api::error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_request",
+                &format!("La demande contient un champ inconnu, manquant ou d’un type inattendu : {error}."),
+                None,
+            ))
+        }
+        Err(_) => {
+            return Ok(console_api::error(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                "Le contenu envoyé est illisible.",
+                None,
+            ))
+        }
+    };
+    // Un tableau se lirait par position : une inversion entre le modèle et l’image passerait inaperçue.
+    let named: Value = serde_json::from_slice(&call.body)?;
+    if !(named.is_object() && named["disk"].is_object()) {
+        return Ok(console_api::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_request",
+            "La demande et son disque sont des objets JSON, avec le nom de chaque champ.",
+            None,
+        ));
+    }
+    write(path, call, |tx, bearer| {
+        let launched = match deployment::launch(tx, bearer, key, &request)? {
+            Ok(launched) => launched,
+            Err(refusal) => return Ok(Err(refused(&refusal))),
+        };
+        if !launched.replayed {
+            return created("deployments", StatusCode::CREATED, launched.id).map(Ok);
+        }
+        let mut reply = created("deployments", StatusCode::OK, launched.id)?;
+        reply
+            .headers_mut()
+            .insert("idempotency-replayed", header::HeaderValue::from_static("true"));
+        Ok(Ok(reply))
+    })
+}
+
+/// Le suivi est celui de la console, relu ici pour n’en donner que ce que l’API promet.
+fn follow(
+    db: &Connection,
+    path: &Path,
+    bearer: &Bearer,
+    catalog: &Catalog,
+    id: i64,
+) -> Result<Reply, ErrorBox> {
+    let reply = console_api::activity::Route::Detail(id).serve(db, path, &bearer.account, catalog, "")?;
+    let status = reply.status();
+    let body = reply
+        .into_body()
+        .collect()
+        .now_or_never()
+        .ok_or("Incomplete deployment")??
+        .to_bytes();
+    let detail: Value = serde_json::from_slice(&body)?;
+    if status != StatusCode::OK || detail["kind"] != "install" {
+        return error(StatusCode::NOT_FOUND, "not_found");
+    }
+    let can_cancel = detail["actions"]["cancel"] == true && deployment::is_plain(db, id)?;
+    let steps: Vec<_> = crate::pxe::array_values(&detail["steps"])
+        .map(|step| json!({"code":step["code"],"label":step["label"],"state":step["state"],"at":step["at"]}))
+        .collect();
+    json_reply(
+        StatusCode::OK,
+        json!({
+            "id": id,
+            "device_id": detail["device"]["id"].as_str().and_then(|id| id.parse::<i64>().ok()),
+            "status": detail["outcome"],
+            "requested_by": detail["author"],
+            "created_at": detail["created_at"],
+            "ended_at": detail["ended_at"],
+            "last_signal_at": detail["last_signal_at"],
+            "can_cancel": can_cancel,
+            "steps": steps,
+            "failure": detail["failure"],
+            "ansible_failed": detail["ansible_failed"],
+        }),
+    )
+}
+
+fn item(db: &Connection, resource: &Resource, id: i64) -> Result<Reply, ErrorBox> {
+    let mut statement = db.prepare(&format!("{} WHERE id=?1", resource.query()))?;
+    let mut rows = statement.query([id])?;
+    match rows.next()? {
+        Some(row) => json_reply(StatusCode::OK, resource.row(row)?),
+        None => error(StatusCode::NOT_FOUND, "not_found"),
+    }
+}
+
+fn list(db: &Connection, resource: &Resource, page: u32) -> Result<Reply, ErrorBox> {
+    const SIZE: u32 = 100;
     let mut query = db.prepare(&format!(
         "{} ORDER BY id DESC LIMIT ?1 OFFSET ?2",
         resource.query()
@@ -317,6 +519,19 @@ fn read(
     )
 }
 
+fn insufficient(permission: Permission) -> Result<Reply, ErrorBox> {
+    let scope = permission.key();
+    let mut reply = json_reply(
+        StatusCode::FORBIDDEN,
+        json!({"error":"insufficient_scope","scope":scope}),
+    )?;
+    reply.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        format!(r#"Bearer error="insufficient_scope", scope="{scope}""#).parse()?,
+    );
+    Ok(reply)
+}
+
 fn unauthorized() -> Result<Reply, ErrorBox> {
     let mut reply = error(StatusCode::UNAUTHORIZED, "invalid_token")?;
     reply.headers_mut().insert(
@@ -324,6 +539,15 @@ fn unauthorized() -> Result<Reply, ErrorBox> {
         r#"Bearer realm="PXE Tools API", error="invalid_token""#.parse()?,
     );
     Ok(reply)
+}
+
+fn refused(refusal: &Refusal) -> Reply {
+    console_api::error(
+        refusal.status,
+        refusal.code,
+        refusal.message.trim_end(),
+        Some(refusal.field).filter(|field| !field.is_empty()),
+    )
 }
 
 pub(super) fn error(code: StatusCode, message: &str) -> Result<Reply, ErrorBox> {

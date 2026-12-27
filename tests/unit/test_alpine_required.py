@@ -116,6 +116,23 @@ class AlpineRequired(unittest.TestCase):
         self.image()
         self.prepare(AssertionError('unexpected download'))
 
+    def test_preparation_signs_again_after_a_key_renewal(self):
+        (self.http/'MOK.der').write_bytes(b'certificat renouvele')
+        self.image()
+        with self.assertRaises(ConnectionError):
+            self.prepare(ConnectionError('download expected'))
+        # Clients without Secure Boot keep the service until the new kernel is published.
+        self.assertIsNone(self.problem())
+
+    def test_preparation_keeps_an_image_signed_with_the_current_key(self):
+        (self.http/'MOK.der').write_bytes(b'certificat courant')
+        self.image()
+        kernel = self.directory('amd64')/'linux'
+        kernel.write_bytes(b'noyau certificat courant')
+        marker = self.alpine.marker(kernel.parent, VERSION)
+        (kernel.parent/'.alpine-ready').write_bytes(marker)
+        self.prepare(AssertionError('unexpected download'))
+
     def test_failed_download_does_not_leave_an_altered_image_marked_ready(self):
         self.image()
         (self.directory('amd64')/'linux').write_text('altered')

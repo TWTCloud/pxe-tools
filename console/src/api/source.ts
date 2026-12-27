@@ -6,11 +6,13 @@ import type { ComponentType } from "react";
 import type {
   AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
-  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
+  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, ConfirmationPartition, DemandePartition, ModelePropose, NouveauModele,
+  VerificationPartition, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
   ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
   ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
+  ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -42,6 +44,11 @@ export interface Source {
   optionsInstallation(id: string): Promise<OptionsInstallation>;
   /** Programme seulement : rien ne redémarre sans `start_now`. */
   installer(id: string, demande: DemandeInstallation): Promise<void>;
+  /** Vérifie un partitionnement manuel : rien n’est programmé. */
+  verifierPartition(id: string, demande: DemandePartition): Promise<VerificationPartition>;
+  partitionner(id: string, confirmation: ConfirmationPartition): Promise<void>;
+  modelePropose(id: string): Promise<ModelePropose>;
+  enregistrerModele(id: string, modele: NouveauModele): Promise<{ id: string }>;
   modelesGroupes(): Promise<ModelesGroupes>;
   verifierGroupee(selection: SelectionGroupee): Promise<VerificationGroupee>;
   installerGroupee(selection: SelectionGroupee): Promise<ResultatGroupe>;
@@ -129,6 +136,22 @@ export interface Source {
   installerModuleAnsible(): Promise<unknown>;
   commandeAnsible(id: string, commande: "pull" | "redeploy" | "retry"): Promise<TacheAnsible>;
   redeploiementAutomatique(id: string, actif: boolean): Promise<unknown>;
+  connexion(): Promise<MoyensDeConnexion>;
+  changerMotDePasse(current: string, password: string, confirm: string): Promise<MotDePasseChange>;
+  /** `tous` : les jetons de tous les comptes, pour un administrateur. */
+  jetons(tous: boolean): Promise<Jetons>;
+  /** Le secret n’est rendu qu’ici et au renouvellement. */
+  creerJeton(saisie: SaisieJeton): Promise<SecretJeton>;
+  renouvelerJeton(id: string, rights: string[]): Promise<SecretJeton>;
+  revoquerJeton(id: string): Promise<unknown>;
+  comptes(): Promise<Comptes>;
+  creerCompte(saisie: SaisieCompte): Promise<unknown>;
+  changerCompte(id: string, changement: ChangementCompte): Promise<unknown>;
+  activerComptes(): Promise<unknown>;
+  creerGroupe(provider: string, group: string, saisie: SaisieGroupe): Promise<unknown>;
+  changerGroupe(id: string, saisie: SaisieGroupe): Promise<unknown>;
+  retirerGroupe(id: string): Promise<unknown>;
+  journalAcces(): Promise<JournalAcces>;
   deconnecter(): void;
   /** Ce qui doit tourner tant que la page est ouverte. */
   demarrer(): void;

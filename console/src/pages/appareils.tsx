@@ -142,7 +142,7 @@ export function Appareils() {
     const [appareil] = appareils;
     if (!appareil) return;
     if (nom === "supprimer") setDemande({ nom, appareils, apres: () => setChoisis([]) });
-    else if (nom !== "tester" && nom !== "effacer") setDemande({ nom, appareil });
+    else if (nom !== "tester" && nom !== "effacer" && nom !== "modele") setDemande({ nom, appareil });
   };
 
   const changer = (choix: Partial<Vue>) => {

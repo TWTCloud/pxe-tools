@@ -11,6 +11,7 @@ pub(super) mod diagnostics;
 pub(super) mod command_status;
 pub(super) mod disk_history;
 mod inventory;
+pub(super) use inventory::planned_access;
 mod manual;
 mod model;
 mod network;
@@ -25,6 +26,7 @@ mod refusal_tests;
 mod install_tests;
 #[cfg(test)]
 mod readiness_tests;
+pub(super) mod deployment;
 pub(super) mod linux;
 pub(super) mod systems;
 pub(super) mod windows;
@@ -112,14 +114,21 @@ pub(super) fn add(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    Ok(db
-        .query_row(
-            "INSERT INTO machines(mac,hostname,status) VALUES(?1,?2,'discovered')
+    Ok(insert(&db, mac, hostname)?)
+}
+
+pub(super) fn insert(
+    db: &Connection,
+    mac: &str,
+    hostname: Option<&str>,
+) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "INSERT INTO machines(mac,hostname,status) VALUES(?1,?2,'discovered')
          ON CONFLICT(mac) DO NOTHING RETURNING id",
-            params![mac, hostname],
-            |row| row.get(0),
-        )
-        .optional()?)
+        params![mac, hostname],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 pub(super) struct DeviceRoute {
@@ -1249,6 +1258,9 @@ fn plan_installation(
     }
     if !approved_sources::variables_approved(tx, &snapshot)? {
         return Ok(Err(Refusal::conflict("", approved_sources::VARIABLES_REFUSED)));
+    }
+    if approved_sources::selected(tx, &snapshot).is_err() {
+        return Ok(Err(Refusal::conflict("", "Les sources Ansible de ce modèle ne sont pas approuvées. Approuvez-les dans les réglages Ansible, puis recommencez.")));
     }
     let candidate =
         crate::install::machine(tx, &device.mac, false)?.ok_or("Missing device for plan")?;

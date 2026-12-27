@@ -226,22 +226,32 @@ def archive_test(snapshot, previous, operation):
                         '--repo', channel.REPOSITORY], check=True)
 
 
-def confirm_live(stable, test, *, attempts=12, delay=10):
-    expected_stable = signature_path(stable, 'stable').read_bytes()
-    expected_test = None if test is None else signature_path(test, 'test').read_bytes()
+def served_publicly(expected, attempts, delay):
+    """Whether every suite serves exactly these signed bytes before the bounded deadline.
+
+    A new Worker version does not reach every edge at once: a read can still
+    return the previous index just after another one returned the new one.
+    """
     for attempt in range(attempts):
         try:
-            if live('stable') == expected_stable and live('test') == expected_test:
-                return
+            if all(live(suite) == signed for suite, signed in expected.items()):
+                return True
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         if attempt + 1 < attempts:
             time.sleep(delay)
-    raise ValueError('both expected public APT suites were not visible before the deadline')
+    return False
 
 
-def prune_test(snapshot):
-    if live('test') != signature_path(snapshot, 'test').read_bytes():
+def confirm_live(stable, test, *, attempts=12, delay=10):
+    expected = {'stable': signature_path(stable, 'stable').read_bytes(),
+                'test': None if test is None else signature_path(test, 'test').read_bytes()}
+    if not served_publicly(expected, attempts, delay):
+        raise ValueError('both expected public APT suites were not visible before the deadline')
+
+
+def prune_test(snapshot, *, attempts=12, delay=10):
+    if not served_publicly({'test': signature_path(snapshot, 'test').read_bytes()}, attempts, delay):
         raise ValueError('Test must be public before retiring older Test archives')
     archives = test_archives()
     signed = channel.file_hash(signature_path(snapshot, 'test'))

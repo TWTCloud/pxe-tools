@@ -106,28 +106,44 @@ pub(super) fn planned(db: &Connection, id: i64) -> rusqlite::Result<Value> {
 }
 
 // Ce que l’installation prévue configure, sans aucun secret.
-pub(super) fn access(db: &Connection, id: i64) -> Result<String, ErrorBox> {
+pub(in crate::web) struct PlannedAccess {
+    pub(in crate::web) login: String,
+    pub(in crate::web) root_login: bool,
+    pub(in crate::web) keys: Vec<String>,
+}
+
+pub(in crate::web) fn planned_access(
+    db: &Connection,
+    id: i64,
+) -> Result<Option<PlannedAccess>, ErrorBox> {
     let config = planned(db, id)?;
     let Some(login) = config["admin_user_login"].as_str().filter(|login| !login.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(Some(PlannedAccess {
+        login: login.to_owned(),
+        root_login: config["root_login_mode"] != "disabled",
+        keys: config["admin_user_pubkeys"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    }))
+}
+
+pub(super) fn access(db: &Connection, id: i64) -> Result<String, ErrorBox> {
+    let Some(PlannedAccess { login, root_login, keys }) = planned_access(db, id)? else {
         return Ok(String::new());
     };
     let mut html = String::from(
         r#"<section class="panel" id="acces"><h2>Accès de la configuration prévue</h2><p>Ces accès viennent de la dernière installation demandée. Ils ne prouvent pas que le système en place les accepte.</p><dl>"#,
     );
-    entry(&mut html, "Compte administrateur", login);
-    entry(
-        &mut html,
-        "Connexion root",
-        if config["root_login_mode"] == "disabled" { "Désactivée" } else { "Autorisée" },
-    );
+    entry(&mut html, "Compte administrateur", &login);
+    entry(&mut html, "Connexion root", if root_login { "Autorisée" } else { "Désactivée" });
     html.push_str("</dl>");
-    let keys: Vec<_> = config["admin_user_pubkeys"]
-        .as_str()
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .collect();
     if keys.is_empty() {
         html.push_str("<p>Aucune clé SSH : connexion par mot de passe.</p>");
     } else {

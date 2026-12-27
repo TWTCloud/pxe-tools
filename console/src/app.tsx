@@ -4,6 +4,7 @@ import { Coquille, TITRES, useTheme } from "./coquille.tsx";
 import { MoiContexte } from "./droits.ts";
 import { AVenir } from "./pages/a-venir.tsx";
 import { Catalogue } from "./pages/catalogue.tsx";
+import { Compte } from "./pages/compte.tsx";
 import { Accueil } from "./pages/accueil.tsx";
 import { Activite } from "./pages/activite.tsx";
 import { Appareils } from "./pages/appareils.tsx";
@@ -45,6 +46,7 @@ function Ecran() {
 
   if (!racine) return <Accueil />;
   if (racine === "reglages") return sous === "" ? <Reglages /> : <Introuvable />;
+  if (racine === "compte") return identifiant === undefined || (identifiant === "jetons" && sous === "") ? <Compte /> : <Introuvable />;
   if (racine === "activite") {
     const valide = identifiant === undefined || (identifiant === "serveur" && reste === undefined);
     return valide ? <Activite /> : <Introuvable />;

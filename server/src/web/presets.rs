@@ -4,12 +4,11 @@ mod debian_fields;
 mod native;
 mod options;
 
-pub(super) use debian_fields::SERIES;
+pub(super) use debian_fields::{accepted as valid_model_field, SERIES};
 pub(super) use native::{store as store_native, Native};
-pub(super) use options::{accepts as accepts_option, apply as apply_options, values as option_values, Fields};
-pub(super) use debian_fields::accepted as valid_model_field;
 pub(super) use options::{
-    config_key, option as select_option, parsed_setting, within_limits, Control, GROUPS,
+    accepts as accepts_option, apply as apply_options, config_key, option as select_option,
+    parsed_setting, values as option_values, within_limits, Control, Fields, GROUPS,
 };
 
 use super::{

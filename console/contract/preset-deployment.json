@@ -24,6 +24,7 @@
     "selected": "1",
     "devices": [{ "id": "1", "name": "atelier-01" }],
     "disks": [{ "path": "/dev/sda", "model": "Disque fictif", "serial": "SERIE-FICTIVE", "size_bytes": 1000 }],
-    "interfaces": [{ "name": "eno1", "mac": "02:00:00:00:00:01" }]
+    "interfaces": [{ "name": "eno1", "mac": "02:00:00:00:00:01" }],
+    "boot_mode": "UEFI"
   }
 }

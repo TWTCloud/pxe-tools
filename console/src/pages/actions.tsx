@@ -1,18 +1,22 @@
 /** Toutes les actions qui touchent un appareil : une confirmation, un effet annoncé, un retour. */
 import { source } from "@donnees";
-import { Button, Checkbox, Collapsible, Input, Radio, Select, Switch, cn } from "@cloudflare/kumo";
+import { Button, Checkbox, Collapsible, Input, InputArea, Loader, Radio, Select, Switch, cn } from "@cloudflare/kumo";
 import { CaretRightIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { AppareilResume, DisqueAppareil, Effacement, EtatAppareil, FicheAppareil, ModeTest, Presence, TestDisques } from "../api/types.ts";
 import { Confirmation, nomAppareil } from "../composants.tsx";
+import { peut, useMoi } from "../droits.ts";
 import { annoncer } from "../messages.ts";
 import { lignesPartitions, taille, typeDisque } from "../releve.ts";
 import { aller } from "../route.ts";
 
 export type DemandeAction =
   | { nom: "redemarrer" | "arreter" | "inventaire" | "secours" | "quitter-secours"; appareil: AppareilResume }
-  | { nom: "tester" | "effacer"; appareil: FicheAppareil }
+  | { nom: "tester" | "modele"; appareil: FicheAppareil }
+  /** `reparer` : le chemin d’un disque à réécrire en entier, choisi d’avance avec son test en écriture. */
+  | { nom: "effacer"; appareil: FicheAppareil; reparer?: string | undefined }
   | { nom: "supprimer"; appareils: AppareilResume[]; apres?: () => void };
 
 export type NomAction = DemandeAction["nom"];
@@ -63,7 +67,8 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
   if (active.nom === "supprimer") return <Suppression key={ouverture} {...commun} appareils={active.appareils} {...(active.apres ? { apres: active.apres } : {})} />;
   // La fiche se relit toutes les 5 s : le formulaire suit les disques du dernier relevé.
   if (active.nom === "tester") return <Test key={ouverture} {...commun} appareil={active.appareil} />;
-  if (active.nom === "effacer") return <Effacer key={ouverture} {...commun} appareil={active.appareil} />;
+  if (active.nom === "effacer") return <Effacer key={ouverture} {...commun} appareil={active.appareil} reparer={active.reparer} />;
+  if (active.nom === "modele") return <Modele key={ouverture} {...commun} appareil={active.appareil} />;
 
   const { appareil, nom } = active;
   const appele = nomAppareil(appareil);
@@ -214,6 +219,9 @@ function Test({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppa
   );
 }
 
+/** Le motif fixe sur un disque à plateaux, le motif aléatoire sur une mémoire flash. */
+export const modeReparation = (d: Pick<DisqueAppareil, "rotational">): ModeTest => (d.rotational ? "badblocks_fixed_rw" : "badblocks_quick_rw");
+
 function contenu(d: DisqueAppareil): string {
   const lignes = lignesPartitions(d).map((p) => p.contenu);
   if (lignes.length) return `Contient : ${lignes.join(", ")}.`;
@@ -221,10 +229,11 @@ function contenu(d: DisqueAppareil): string {
 }
 
 /** Effacer et « tester en écrivant » détruisent tous deux les données : la même fenêtre, avec son mot à saisir. */
-function Effacer({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppareil }) {
+function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { appareil: FicheAppareil; reparer?: string | undefined }) {
   const disques = disquesVisables(appareil);
-  const [operation, setOperation] = useState<"effacer" | "ecrire">("effacer");
-  const [choix, setChoix] = useState<Record<string, string>>({});
+  const vise = disques.find((d) => d.disque.path === reparer);
+  const [operation, setOperation] = useState<"effacer" | "ecrire">(vise ? "ecrire" : "effacer");
+  const [choix, setChoix] = useState<Record<string, string>>(() => (vise ? { [vise.valeur]: modeReparation(vise.disque) } : {}));
   const [apres, setApres] = useState<NonNullable<Effacement["post_action"]>>("poweroff");
   const [saisie, setSaisie] = useState("");
   const methodes: Record<string, string> = operation === "effacer" ? EFFACEMENTS : ECRITURES;
@@ -294,6 +303,50 @@ function Effacer({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheA
         <Select label="Quand c’est fini" className="w-full" value={apres} onValueChange={(v) => setApres(v as typeof apres)} items={{ poweroff: "Éteindre l’appareil", reboot: "Le redémarrer" }} />
         <Input label={`Saisissez ${mot} pour confirmer`} value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
       </div>
+    </Confirmation>
+  );
+}
+
+/** La dernière installation devient un modèle, sans secret ni disque de cet appareil. */
+function Modele({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppareil }) {
+  const moi = useMoi();
+  const lire = useCallback(() => source.modelePropose(appareil.id), [appareil.id]);
+  const { donnees: reprise, erreur } = useLecture(lire);
+  const [nom, setNom] = useState("");
+  // Nul tant que rien n’est saisi : les clés de l’installation restent proposées.
+  const [saisies, setSaisies] = useState<string | null>(null);
+  const cles = saisies ?? reprise?.admin_user_pubkeys ?? "";
+
+  const enregistrer = async () => {
+    const { id } = await source.enregistrerModele(appareil.id, { name: nom.trim(), admin_user_pubkeys: cles });
+    annoncer("Modèle enregistré", nom.trim());
+    invalider();
+    if (peut(moi, "presets.read")) aller(`/systemes/modeles/${id}`);
+  };
+  const lignes = reprise ? [
+    ["Système", `Debian · ${reprise.series}`],
+    ["Partitionnement", reprise.layout],
+    ["Compte", reprise.account],
+    ["Réseau", reprise.network],
+    ...(reprise.playbook ? [["Playbook", reprise.playbook]] : reprise.playbook_dropped ? [["Playbook", "non repris : il n’est plus dans le profil validé"]] : []),
+    ...(reprise.settings ? [["Réglages Debian", "ceux qui s’écartent des valeurs par défaut"]] : []),
+  ] : [];
+
+  return (
+    <Confirmation ouvert={ouvert} fermer={fermer} titre="Enregistrer comme modèle" action="Enregistrer le modèle" bloque={!reprise || !nom.trim()} surAction={enregistrer}
+      texte={`Le modèle reprend le partitionnement et les réglages de la dernière installation demandée pour ${nomAppareil(appareil)}. Il ne contient aucun mot de passe, et ni les effacements ni les numéros de série des disques.`}>
+      {!reprise ? (erreur ? <p role="alert" className="m-0 text-base text-kumo-danger">{erreur.message}</p> : <Loader aria-label="Chargement" />) : (
+        <div className="flex flex-col gap-5">
+          <dl className="m-0 flex flex-col gap-1.5 text-base">
+            {lignes.map(([libelle, valeur]) => (
+              <div key={libelle} className="flex gap-4"><dt className="w-32 shrink-0 text-kumo-subtle">{libelle}</dt><dd className="m-0 min-w-0 flex-1 break-words">{valeur}</dd></div>
+            ))}
+          </dl>
+          <Input label="Nom du modèle" maxLength={100} value={nom} onChange={(e) => setNom(e.target.value)} autoComplete="off" />
+          <InputArea label="Clés SSH publiques (facultatif)" className="font-mono" rows={3} maxLength={8192} value={cles} onChange={(e) => setSaisies(e.target.value)} spellCheck={false}
+            description="Une clé par ligne. Sans clé, le mot de passe du compte est demandé à chaque installation, et le modèle n’est pas proposé en réinstallation groupée." />
+        </div>
+      )}
     </Confirmation>
   );
 }

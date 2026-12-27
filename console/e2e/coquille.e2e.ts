@@ -30,7 +30,6 @@ test("« Mon compte » se ferme avec Échap et rend le focus", async ({ page }) 
 });
 
 test("« Mon compte » se ferme quand on choisit une entrée, et ne masque plus la page", async ({ page }) => {
-  test.fail(true, "Défaut de main : un lien de ce menu ne le ferme pas. Corrigé par la PR 417, qui retirera cette ligne.");
   await ouvrir(page, "/appareils", "Appareils");
   await page.getByRole("button", { name: "Mon compte" }).click();
   await page.getByRole("menuitem", { name: "Mon profil" }).click();

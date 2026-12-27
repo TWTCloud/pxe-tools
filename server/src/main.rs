@@ -52,6 +52,8 @@ const LEGACY_GRUB_CONFIG: &str = "/grub.php";
 const CLIENT_IP: &str = "X-Pxe-Client-Ip";
 const JSON: &str = "application/json; charset=utf-8";
 const TEXT: &str = "text/plain; charset=utf-8";
+// La machine que DHCP dirige vers Windows, publiée par boot-network-files.py.
+const WINDOWS_HOSTS: &str = "/run/pxe-tools-windows-hosts";
 type ApiResult = rusqlite::Result<(u16, Value)>;
 type HttpResponse = Response<std::io::Cursor<Vec<u8>>>;
 
