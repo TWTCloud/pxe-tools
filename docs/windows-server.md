@@ -44,7 +44,7 @@ Le mot de passe et la clé sont chiffrés dans la base et servis à WinPE par HT
 
 ## Secure Boot
 
-Pour installer Windows par le réseau, le micrologiciel doit accepter deux
+Avec le démarrage par défaut (iPXE), le micrologiciel doit accepter deux
 autorités de Microsoft : celle des chargeurs tiers (« Microsoft UEFI CA »), qui
 signe le shim d'iPXE et `wimboot`, et celle de Windows, qui signe
 `bootmgfw.efi`.
@@ -75,6 +75,50 @@ activez-le :
 
 Toute réinstallation par le réseau demande de désactiver de nouveau Secure Boot.
 
+### Démarrer avec le chargeur de Microsoft (à l'essai)
+
+PXE Tools peut aussi démarrer Windows sans shim, iPXE ni `wimboot`, à la manière
+de WDS : le micrologiciel ne charge que `bootmgfw.efi`, signé par l'autorité de
+Windows. Ce démarrage vise les machines qui n'acceptent que cette autorité, comme
+une VM Hyper-V avec le modèle `MicrosoftWindows`. **Il n'a encore été essayé sur
+aucune machine.**
+
+Le réglage vaut pour toutes les installations de Windows du serveur :
+
+- paquet APT ou RPM : `sudo systemctl edit pxe-tools-worker.service`, ajoutez les
+  lignes ci-dessous, puis `sudo systemctl restart pxe-tools-worker.service` ;
+
+  ```ini
+  [Service]
+  Environment=PXE_WINDOWS_LOADER=microsoft
+  ```
+
+- Docker : `PXE_WINDOWS_LOADER=microsoft` dans `.env`, puis recréez le conteneur.
+
+Pour revenir au démarrage par iPXE, retirez le réglage ou mettez `ipxe`.
+
+Ensuite :
+
+1. Inventoriez la machine avant d'activer Secure Boot avec `MicrosoftWindows` : la
+   découverte démarre Linux, que ce modèle refuse.
+2. Programmez l'installation de Windows comme d'habitude.
+3. Attendez la ligne `[windows-pxe] Démarrage Microsoft prêt` dans le journal du
+   worker. PXE Tools prépare une copie de `boot.wim`, ce qui demande de l'espace
+   libre dans le dossier TFTP : deux fois sa taille.
+4. Activez Secure Boot, puis démarrez la machine sur le réseau.
+
+`boot.wim` est envoyé par TFTP, plus lent que HTTP : comptez plusieurs minutes avant
+WinPE. Il ne contient ni mot de passe ni clé.
+
+Une fois l'image appliquée, PXE Tools ne propose plus de chargeur à cette machine,
+même si elle démarre d'abord sur le réseau : le micrologiciel doit passer au disque.
+Si l'ISO ne contient pas les fichiers attendus, rien n'est publié et le journal du
+worker en donne la raison.
+
+Avec un serveur DHCP externe et le proxy DHCP désactivé, indiquez vous-même le
+fichier `windows-x64/bootmgfw.efi` pour cette machine, puis retirez-le après
+l'installation.
+
 ### Ce qui est vérifié
 
 | Parcours | État |
@@ -82,6 +126,7 @@ Toute réinstallation par le réseau demande de désactiver de nouveau Secure Bo
 | Hyper-V, installation de Windows Server 2025 avec Secure Boot désactivé | essayé avec succès |
 | Hyper-V, démarrage réseau avec `MicrosoftUEFICertificateAuthority` | échec constaté avant WinPE |
 | Hyper-V, Secure Boot activé après l'installation avec `MicrosoftWindows` | essai réel à faire |
+| Hyper-V, chargeur de Microsoft, Secure Boot actif de bout en bout avec `MicrosoftWindows` | essai réel à faire |
 | Machine physique qui accepte les deux autorités, Secure Boot actif de bout en bout | essai réel à faire |
 
 La cause de l'échec est déduite des signatures des fichiers et de la
