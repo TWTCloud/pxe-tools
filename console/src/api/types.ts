@@ -14,6 +14,8 @@ export type Permission =
   | "disks.diagnose"
   | "disks.wipe"
   | "ansible.run"
+  | "remote_hosts.read"
+  | "remote_hosts.write"
   | "activity.read"
   | "activity.close"
   | "jobs.read"
@@ -112,6 +114,8 @@ export type EtatAppareil =
 /** Ce que la coquille et la recherche affichent d’un appareil. */
 export interface AppareilResume {
   id: string;
+  /** Le numéro d’appareil, affiché (« Appareil 42 », `#42`) sur la machine en découverte et tapé dans la recherche. */
+  number: number;
   hostname: string | null;
   mac: string;
   /** Adresse relevée au dernier inventaire. */
@@ -160,8 +164,9 @@ export interface AppareilListe extends AppareilResume {
 }
 
 /**
- * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série),
- * `group` (une clé de `counts`), `state` (un `EtatAppareil`), `sort` (`state`, `name`, `recent`),
+ * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série ; `#42` ne
+ * retient que l’appareil 42, `42` le place en tête), `group` (une clé de `counts`), `state` (un `EtatAppareil`),
+ * `sort` (`state`, `name`, `recent`, `seen` : dernière apparition),
  * `page`, `per_page` (25, 50 ou 100). Une valeur inconnue est ignorée.
  */
 export interface ListeAppareils {
@@ -189,7 +194,7 @@ export interface RequeteListe {
   q?: string;
   group?: "ready" | "attention" | "running" | "installed" | "failed";
   state?: EtatAppareil;
-  sort: "state" | "name" | "recent";
+  sort: "state" | "name" | "recent" | "seen";
   page: number;
   per_page: number;
 }
@@ -220,6 +225,8 @@ export interface ActionsAppareil {
   rediscover: ActionAppareil | null;
   rescue: ActionAppareil | null;
   rescue_exit: ActionAppareil | null;
+  /** « Identifier » : permis pour un appareil en découverte seulement ; son écran affiche alors un bandeau. */
+  identify: ActionAppareil | null;
   disktest: ActionAppareil | null;
   cancel_disktest: ActionAppareil | null;
   wipe: ActionAppareil | null;
@@ -282,8 +289,11 @@ export interface DisqueAppareil {
   transport: string | null;
   rotational: boolean | null;
   size_bytes: number | null;
-  /** Identité qui permet de viser ce disque sans se tromper. */
-  identity: { kind: "serial" | "wwid"; value: string | null; status: "valid" | "ambiguous" | "missing" };
+  /**
+   * Identité qui permet de viser ce disque sans se tromper. `single` : le seul disque de l’appareil, sans numéro de
+   * série ni WWID ; `value` est alors sa taille en octets, à renvoyer telle quelle mais pas à montrer.
+   */
+  identity: { kind: "serial" | "wwid" | "single"; value: string | null; status: "valid" | "ambiguous" | "missing" };
   smart: {
     verdict: "passed" | "failed" | null;
     power_on_hours: number | null;
@@ -446,7 +456,7 @@ export interface HistoriqueAppareil {
         ended_at: string | null;
       }[]
     | null;
-  /** Par disque identifié par son numéro de série ; les vingt derniers tests de chacun. */
+  /** Par disque identifié par son numéro de série ou son WWID ; les vingt derniers tests de chacun. */
   disk_history: {
     serial: string;
     path: string;
@@ -521,7 +531,7 @@ export type ModeTest =
   | "badblocks_long_rw";
 
 /*
- * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est un numéro de série
+ * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est
  * valide : `${path}:${identity.value}`.
  */
 
@@ -734,7 +744,7 @@ export interface DemandePartition {
   network_scope?: "cards";
   /** L’adresse MAC, sans deux-points, de la carte principale. */
   network_primary?: string;
-  /** `wipe_disk_N` : « mode:chemin:numéro de série ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
+  /** `wipe_disk_N` : « mode:chemin:identité ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
   [champ: `wipe_disk_${number}` | `opt_${string}` | `net_${string}`]: string;
 }
 
@@ -867,8 +877,8 @@ export interface VerificationGroupee {
     reasons: string[];
     disks: { path: string; serial: string; size_mb: number }[];
     pre_wipe: { name?: string; mode?: string }[];
-    /** Réseau du modèle, tel que le moteur l’appliquera. */
-    network?: unknown;
+    /** Une ligne par carte quand le modèle fixe une adresse, un VLAN ou un agrégat ; vide sinon. */
+    network_lines: string[];
     fingerprint?: string;
   }[];
   ready_count: number;
@@ -1182,6 +1192,8 @@ export interface OffresMedias {
     versions: { version: string; state: EtatCatalogue; languages: string[] }[];
     languages: { code: string; label: string }[];
   };
+  /** Hôtes autorisés en plus de ceux de Microsoft pour un import par lien. */
+  hosts: string[];
 }
 
 export interface ImportMedia {
@@ -1189,6 +1201,8 @@ export interface ImportMedia {
   source: string;
   sha256: string;
   profile: string;
+  /** La personne atteste qu’une empreinte Red Hat saisie vient de Red Hat. */
+  confirmed?: boolean;
 }
 
 export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
@@ -1233,6 +1247,8 @@ export interface FicheModele {
   ansible: { role: string; vars: string } | null;
   git: { configured: boolean; conflict: string | null };
   devices: number;
+  /** Les images qui manquent pour installer ce modèle, à demander au catalogue. Nul s’il ne manque rien. */
+  media: { ready: boolean; missing: { image: string; version: string; arch: string }[] } | null;
 }
 
 export interface Choix {
@@ -1279,6 +1295,8 @@ export interface ReglagesDebian {
     interfaces: { name: string; mac: string }[];
     /** `BIOS` ou `UEFI` ; nul sans appareil de référence. */
     boot_mode: string | null;
+    /** L’adresse MAC de la carte du démarrage PXE ; nulle sans appareil de référence ou sans relevé. */
+    boot_mac: string | null;
   } | null;
 }
 
@@ -1441,7 +1459,7 @@ export interface ReglagesAnsible {
     token_saved: boolean;
   };
   /** Nul si aucune approbation n’est exigée. */
-  approval: { candidate: SourcesAApprouver | null } | null;
+  approval: { candidate: SourcesAApprouver | null; variables: VariablesAApprouver[] } | null;
   /** Un mot de passe du coffre attend la prochaine exécution. */
   vault_pending: boolean;
 }
@@ -1457,6 +1475,20 @@ export interface SourcesAApprouver {
     /** Ce qui diffère de la dernière approbation ; nul s’il n’y en a pas eu. */
     changes: { added: string[]; modified: string[]; removed: string[] } | null;
   }[];
+}
+
+/** Les variables supplémentaires d’un modèle ou d’un appareil. */
+export interface VariablesAApprouver {
+  playbook: string;
+  /** « modèle … » ou « appareil … ». */
+  used_by: string[];
+  /** L’objet JSON qu’Ansible recevra, ou le texte saisi s’il ne s’approuve pas. Hors ASCII : `\u{…}`. */
+  text: string;
+  /** À renvoyer avec l’approbation : elle ne vaut que pour le texte montré. */
+  digest: string;
+  /** Faux si elles ne forment pas un objet JSON simple. */
+  approvable: boolean;
+  approved: boolean;
 }
 
 export interface SaisieGit {
@@ -1512,6 +1544,8 @@ export interface CompteUtilisateur {
   break_glass: boolean;
   /** Ses droits viennent des groupes du fournisseur. */
   by_groups: boolean;
+  /** Le compte d’un programme : il utilise l’API et ne se connecte jamais. */
+  service: boolean;
   identities: { id: string; label: string; groups: string[] | null }[];
 }
 
@@ -1539,6 +1573,8 @@ export interface Jeton {
   name: string;
   owner: string;
   own: boolean;
+  /** Un compte de service l’utilise : son nom peut être aussi celui d’une personne. */
+  service: boolean;
   rights: string[];
   state: "active" | "expired" | "revoked";
   /** Nul : sans expiration. */
@@ -1564,6 +1600,8 @@ export interface SaisieJeton {
   validity: "24h" | "7d" | "30d" | "90d" | "never" | "custom";
   /** `AAAA-MM-JJTHH:MM` en temps universel, pour `custom`. */
   expires_at: string;
+  /** Le compte de service qui reçoit le jeton ; vide pour son propre compte. */
+  account: string;
 }
 
 export interface JournalAcces {
@@ -1593,6 +1631,7 @@ export interface SaisieCompte {
   admin: boolean;
   rights: string[];
   code: string;
+  service: boolean;
 }
 
 /** Un champ absent garde sa valeur. */

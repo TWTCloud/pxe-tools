@@ -178,7 +178,7 @@ pub(super) fn serve(
         (Route::Storage, Some(form)) => save_storage(path, form),
         (Route::StorageCreate, Some(form)) => create_storage(db, path, form),
         (Route::ImageUsage(id), None) => image_usage(db, id, account),
-        (Route::Media(kind, source), None) => media_form(db, kind, source),
+        (Route::Media(kind, source), None) => media_form(db, kind, source, None),
         (Route::Media(kind, source), Some(form)) => queue_media(db, path, kind, source, form),
         (Route::Proxmox, Some(form)) if can_edit => queue_proxmox(db, path, form, proxmox),
         (Route::RedHat, None) if can_edit => Ok(redirect(StatusCode::SEE_OTHER, rhel::PANEL)),
@@ -202,33 +202,26 @@ pub(super) fn serve(
     })
 }
 
-fn media_form(db: &Connection, selected_kind: Option<&str>, source: Option<WindowsSource>) -> Result<Reply, ErrorBox> {
+fn media_form(
+    db: &Connection, selected_kind: Option<&str>, source: Option<WindowsSource>,
+    rejected_rhel: Option<(&media::Import, &str)>,
+) -> Result<Reply, ErrorBox> {
     if let Some(kind) = selected_kind.filter(|kind| media::windows_kind(kind)) {
         return windows_media_form(db, kind, source, None);
     }
     let mut html = String::from(
-        r#"<nav class="page-links" aria-label="Images PXE"><a href="/settings/images">Images PXE</a></nav>
-<form class="panel panel--form form-stack" method="post" action="/settings/images/media">
-<div class="field"><label for="media-kind">Type de média</label><select id="media-kind" name="kind" required>"#,
+        r#"<nav class="page-links" aria-label="Images PXE"><a href="/settings/images">Images PXE</a></nav>"#,
     );
-    for (kind, label) in [
-        ("rhel9", "DVD RHEL 9"),
-        ("windows-iso", "ISO Windows"),
-        ("windows-wim", "Fichier install.wim"),
-        ("windows-esd", "Fichier install.esd"),
-        ("winpe", "Archive WinPE préparée"),
-    ] {
-        if selected_kind == Some("rhel9") && kind != "rhel9" {
-            continue;
-        }
-        let selected = if selected_kind == Some(kind) {
-            " selected"
-        } else {
-            ""
-        };
-        write!(html, r#"<option value="{kind}"{selected}>{label}</option>"#)?;
-    }
-    html.push_str(r#"</select></div>
+    let rhel_dvd = selected_kind == Some("rhel9");
+    if rhel_dvd {
+        rhel::import_form(&mut html, rejected_rhel)?;
+    } else {
+        html.push_str(r#"<form class="panel panel--form form-stack" method="post" action="/settings/images/media">
+<div class="field"><label for="media-kind">Type de média</label><select id="media-kind" name="kind" required>
+<option value="windows-iso">ISO Windows</option>
+<option value="windows-wim">Fichier install.wim</option>
+<option value="windows-esd">Fichier install.esd</option>
+<option value="winpe">Archive WinPE préparée</option></select></div>
 <div class="field"><label for="media-source">Source du média</label>
 <input id="media-source" name="source" maxlength="4096" aria-describedby="media-source-help" required>
 <small id="media-source-help">Nom du fichier sur le serveur ou URL HTTPS autorisée.</small></div>
@@ -238,14 +231,18 @@ fn media_form(db: &Connection, selected_kind: Option<&str>, source: Option<Windo
 <input id="media-profile" name="profile" pattern="[a-z0-9-]{1,40}" aria-describedby="media-profile-help">
 <small id="media-profile-help">Pour une archive WinPE uniquement.</small></div>
 <div class="form-actions"><button>Préparer le média</button></div>
-</form>
-<p>Placez les fichiers locaux dans le dossier privé <code>"#,
-    );
+</form>"#);
+    }
+    html.push_str("<p>Placez les fichiers locaux dans le dossier privé <code>");
     escape(
         &mut html,
         &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy(),
     );
-    html.push_str("</code>. Importez le fichier Windows avant l’archive WinPE de l’édition.</p>");
+    html.push_str(if rhel_dvd {
+        "</code>.</p>"
+    } else {
+        "</code>. Importez le fichier Windows avant l’archive WinPE de l’édition.</p>"
+    });
     let hosts = crate::media::download_hosts();
     if !hosts.is_empty() {
         html.push_str("<p>Hôtes de téléchargement autorisés&nbsp;: ");
@@ -424,7 +421,7 @@ fn queue_media(
     }
     let mut fields = std::collections::HashMap::new();
     for (name, value) in form_urlencoded::parse(form) {
-        if !matches!(name.as_ref(), "kind" | "source" | "sha256" | "profile")
+        if !matches!(name.as_ref(), "kind" | "source" | "sha256" | "profile" | "confirm")
             || fields.insert(name, value).is_some()
         {
             return Ok(invalid());
@@ -446,6 +443,7 @@ fn queue_media(
         redhat_token: None,
         uploaded: false,
         proxmox_version: None,
+        confirmed: value("confirm") == "yes",
     };
     if expected_kind == Some("windows-iso") && request.kind == "windows-iso" {
         let source_mode = if request.remote { WindowsSource::Microsoft } else { WindowsSource::Server };
@@ -456,6 +454,13 @@ fn queue_media(
         let error = windows_source_error(mode, &request);
         if error.is_some() {
             return windows_media_form(db, "windows-iso", Some(mode), error);
+        }
+    }
+    if request.kind == "rhel9" && expected_kind.is_none_or(|kind| kind == "rhel9") {
+        if let Some(error) = rhel::import_error(&request) {
+            let mut reply = media_form(db, Some("rhel9"), None, Some((&request, error)))?;
+            *reply.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+            return Ok(reply);
         }
     }
     if request.kind == "proxmox"
@@ -556,6 +561,7 @@ fn proxmox_request(image: &proxmox::Image, configuration: &str) -> media::Import
         redhat_token: None,
         uploaded: false,
         proxmox_version: Some(image.version.clone()),
+        confirmed: false,
     }
 }
 
@@ -1095,7 +1101,7 @@ fn storage_page(db: &Connection, feedback: Option<(StatusCode, &str)>) -> Result
         escape(&mut html, &iso_storage::inbox(&configured).to_string_lossy());
         html.push_str("</code></dd><dt>Téléchargements temporaires des ISO</dt><dd><code>");
         escape(&mut html, &configured);
-        html.push_str("</code></dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
+        html.push_str("</code> · disque local seulement</dd><dt>ISO conservées pour Ubuntu et Proxmox</dt><dd><code>");
         escape(&mut html, &Path::new(&configured).join("pxe-netboot-iso").to_string_lossy());
         html.push_str("</code> · nouvelles préparations</dd>");
     }
@@ -1812,13 +1818,21 @@ pub(super) fn queue_image(db: &Connection, id: i64, resume: bool) -> rusqlite::R
     .optional()
 }
 
-pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit: bool) -> Result<(), ErrorBox> {
+/// Les images du système d’un modèle : rien quand il n’en a pas besoin, ou quand il ne manque rien.
+pub(super) struct ModelMedia {
+    pub(super) ready: bool,
+    /// Entrée du catalogue, version et architecture à télécharger.
+    pub(super) missing: Vec<(i64, String, &'static str)>,
+    system: String,
+}
+
+pub(super) fn missing_media(db: &Connection, id: i64) -> Result<Option<ModelMedia>, ErrorBox> {
     let (system, series, version): (String, String, String) = db.query_row(
         "SELECT distro,COALESCE(codename,''),COALESCE(version_full,'') FROM presets WHERE id=?1",
         [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     if !DISTRIBUTIONS.iter().any(|(code, _)| *code == system) || (series.is_empty() && version.is_empty()) {
-        return Ok(());
+        return Ok(None);
     }
     let mut missing = Vec::new();
     let mut any_ready = false;
@@ -1852,17 +1866,24 @@ pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit:
         }
     }
     if any_ready && missing.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
+    Ok(Some(ModelMedia { ready: any_ready, missing, system }))
+}
+
+pub(super) fn model_media(db: &Connection, html: &mut String, id: i64, can_edit: bool) -> Result<(), ErrorBox> {
+    let Some(media) = missing_media(db, id)? else {
+        return Ok(());
+    };
     html.push_str(r#"<section class="panel panel--form"><h2>Image d’installation</h2><p>"#);
-    if any_ready {
+    if media.ready {
         html.push_str("L’image du modèle est indisponible pour les architectures ci-dessous.");
     } else {
         html.push_str("Aucune image du modèle n’est prête sur le serveur.");
     }
-    write!(html, r##"</p><div class="form-actions"><a class="button button--quiet" href="{CATALOG}#catalog-panel-{system}">Ouvrir le catalogue</a>"##)?;
+    write!(html, r##"</p><div class="form-actions"><a class="button button--quiet" href="{CATALOG}#catalog-panel-{}">Ouvrir le catalogue</a>"##, media.system)?;
     if can_edit {
-        for (catalog_id, release, arch) in missing {
+        for (catalog_id, release, arch) in media.missing {
             write!(html, r#"<form method="post" action="{ROUTE}/add"><button name="image" value="{catalog_id}">Télécharger "#)?;
             escape(html, &format!("{release} · {arch}"));
             html.push_str("</button></form>");
@@ -2530,6 +2551,7 @@ mod tests {
             uploaded: false,
             redhat_token: None,
             proxmox_version: None,
+            confirmed: false,
         };
         let microsoft = WindowsSource::Microsoft;
         let windows11 = "https://software.download.prss.microsoft.com/dbazure/Win11_25H2_French_x64.iso";

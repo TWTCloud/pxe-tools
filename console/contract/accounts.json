@@ -14,6 +14,7 @@
       "password": true,
       "break_glass": false,
       "by_groups": false,
+      "service": false,
       "identities": [{ "id": "1", "label": "Fournisseur de test", "groups": null }]
     }
   ],

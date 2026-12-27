@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import detail from "../contract/device.json";
 import type { DisqueAppareil, FicheAppareil } from "./api/types.ts";
-import { contenuDisque, disqueSysteme, lignesPartitions, memoire, resumeDisque, santeDisque, taille } from "./releve.ts";
+import { SANS_IDENTIFIANT, contenuDisque, disqueSysteme, identiteDite, lignesPartitions, memoire, resumeDisque, santeDisque, taille } from "./releve.ts";
 import { dateListe, quand, quandExact } from "./temps.ts";
 
 const INVENTAIRE = (detail as FicheAppareil).inventory!;
@@ -14,6 +14,13 @@ test("la_sante_se_deduit_des_compteurs", () => {
   expect(santeDisque(avecSmart({ pending: 1 })).etat).toBe("surveiller");
   expect(santeDisque(avecSmart({ verdict: "failed" })).etat).toBe("remplacer");
   expect(santeDisque(avecSmart({ verdict: null, reallocated: null, pending: null })).etat).toBe("inconnue");
+});
+
+test("la_taille_qui_tient_lieu_d_identite_ne_se_montre_pas", () => {
+  const seul: DisqueAppareil = { ...DISQUE, path: "/dev/vda", identity: { kind: "single", value: "64000000000", status: "valid" } };
+
+  expect(identiteDite({ path: "/dev/vda", serial: "64000000000" }, [seul])).toBe(SANS_IDENTIFIANT);
+  expect(identiteDite({ path: DISQUE.path, serial: "DEMO-01" }, [DISQUE])).toBe("DEMO-01");
 });
 
 test("le_contenu_se_deduit_des_partitions", () => {

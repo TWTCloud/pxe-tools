@@ -31,7 +31,17 @@
           "changes": { "added": [], "modified": ["playbooks/base.yml"], "removed": [] }
         }
       ]
-    }
+    },
+    "variables": [
+      {
+        "playbook": "base",
+        "used_by": ["modèle Atelier"],
+        "text": "{\n  \"site\": \"demo\"\n}",
+        "digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "approvable": true,
+        "approved": false
+      }
+    ]
   },
   "vault_pending": false
 }

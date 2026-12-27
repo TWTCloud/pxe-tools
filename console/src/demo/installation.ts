@@ -114,6 +114,7 @@ export function verificationDemo(appareils: { id: string; fiche: FicheAppareil }
       reasons,
       disks: (a.inventory?.disks ?? []).map((d) => ({ path: d.path, serial: d.serial ?? "", size_mb: Math.round((d.size_bytes ?? 0) / 1e6) })),
       pre_wipe: [],
+      network_lines: [],
       ...(reasons.length ? {} : { fingerprint: a.id }),
     };
   });

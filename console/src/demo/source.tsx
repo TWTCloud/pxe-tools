@@ -3,6 +3,7 @@ import { DropdownMenu, Tooltip } from "@cloudflare/kumo";
 import { FlaskIcon } from "@phosphor-icons/react";
 import { useSyncExternalStore } from "react";
 import { ErreurApi } from "../api/client.ts";
+import type { AffectationWindows } from "../api/types.ts";
 import { invalider } from "../api/signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "../api/source.ts";
 import { annoncer } from "../messages.ts";
@@ -113,6 +114,8 @@ function connu(id: string) {
 /** La vérification et l’envoi groupés doivent désigner les mêmes appareils par les mêmes nombres. */
 const verifierDemo = (ids: string[]) => verificationDemo(ids.map((id) => ({ id, fiche: connu(id) })));
 
+let windowsReserve: { id: string; affectation: NonNullable<AffectationWindows["assignment"]> } | null = null;
+
 const programmerDemo = (id: string) =>
   modifierDemo(id, () => ({ display_state: "programmee", last_operation: { id: `op-install-${id}`, kind: "install", outcome: "pending", at: new Date().toISOString() } }));
 
@@ -153,11 +156,21 @@ export const source: Source = {
     return { queued_for: commande === "rescue-exit" ? null : "server" };
   },
   annulerDemande: async (id) => modifierDemo(id, () => ({ pending_request: null })),
+  identifier: async () => {},
+  retirerReservation: async (id) => modifierDemo(id, () => ({ reservation: null })),
   testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
   annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
   effacerDisques: async (id) => ({ action_id: operationDemo(id, "wipe") }),
   optionsInstallation: async (id) => optionsDemo(connu(id)),
-  installer: async (id) => programmerDemo(id),
+  affectationWindows: async (id) => ({ assignment: windowsReserve?.id === id ? windowsReserve.affectation : null }),
+  retirerWindows: async () => {
+    windowsReserve = null;
+  },
+  installer: async (id, { systeme, corps }) => {
+    if (systeme !== "windows") return programmerDemo(id);
+    const label = optionsDemo(connu(id)).windows?.models.find((m) => m.id === corps.preset)?.label ?? "Windows";
+    windowsReserve = { id, affectation: { label, unattended: corps.setup_mode === "unattended", playbook: null, served: false, applied: false, first_boot: false, expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+  },
   verifierPartition: async (id, demande) => partitionDemo(connu(id), demande),
   partitionner: async (id) => programmerDemo(id),
   modelePropose: async (id) => {
@@ -261,6 +274,7 @@ export const source: Source = {
   portConsole: async () => portDemo(),
   essayerPort: async (port) => essaiDemo(port),
   annulerEssai: async () => essaiDemo(null),
+  verifierMisesAJour: async () => {},
   misesAJour: async () => misesAJourDemo(),
   rechercherMisesAJour: async () => majDemo({ checked_at: Math.floor(Date.now() / 1000) }),
   installerMisesAJour: async () => majDemo({ phase: "installed", available: false, candidates: {} }),
@@ -288,7 +302,7 @@ export const source: Source = {
   },
   connexion: async () => connexionDemo(),
   changerMotDePasse: async () => ({ signed_out: false }),
-  jetons: async () => jetonsDemo(),
+  jetons: async (tous) => jetonsDemo(tous),
   creerJeton: async (saisie) => creerJetonDemo(saisie),
   renouvelerJeton: async (id, rights) => renouvelerJetonDemo(id, rights),
   revoquerJeton: async (id) => revoquerJetonDemo(id),

@@ -13,5 +13,6 @@
   "playbook": "",
   "ansible": { "role": "", "vars": "" },
   "git": { "configured": false, "conflict": null },
-  "devices": 0
+  "devices": 0,
+  "media": null
 }

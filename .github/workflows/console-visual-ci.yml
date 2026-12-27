@@ -28,20 +28,27 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      BASE_TIP: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Check out the base
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-          persist-credentials: false
       - name: Check out the head
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: head
+          fetch-depth: 0
+          persist-credentials: false
+      # The base branch can gain screen changes after the branch started; comparing with its tip
+      # would blame them on this pull request. A stacked pull request keeps its own base branch.
+      - name: Find where the pull request left its base
+        run: |
+          base=$(git -C head merge-base "$BASE_TIP" "$HEAD_SHA")
+          echo "BASE_SHA=$base" >> "$GITHUB_ENV"
+      - name: Check out the base
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: base
           persist-credentials: false
       - name: Build the base and head in separate target directories
         env:
@@ -78,12 +85,15 @@ jobs:
           done
       - name: Compare exact captures and enforce the declared scope
         run: |
+          # compare.py checks the compared commits against the event: give it the starting point.
+          jq --arg base "$BASE_SHA" '.pull_request.base.sha = $base' "$GITHUB_EVENT_PATH" \
+            > "$RUNNER_TEMP/compared-event.json"
           python3 head/tools/ui-audit/compare.py "$RUNNER_TEMP/console-captures" \
-            --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --pr-event "$GITHUB_EVENT_PATH"
+            --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --pr-event "$RUNNER_TEMP/compared-event.json"
       - name: Upload the images and per-page report
         id: captures
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: console-captures-${{ github.event.pull_request.head.sha }}-r${{ github.run_attempt }}
           path: ${{ runner.temp }}/console-captures
