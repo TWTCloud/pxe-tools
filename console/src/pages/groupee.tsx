@@ -8,7 +8,9 @@ import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { AppareilResume, ResultatGroupe, SelectionGroupee, VerificationGroupee } from "../api/types.ts";
 import { nomAppareil } from "../composants.tsx";
+import { peut, useMoi } from "../droits.ts";
 import { creerGarde, messageDEchec } from "../envoi.ts";
+import { taille } from "../releve.ts";
 import { lien } from "../route.ts";
 
 const lireModeles = () => source.modelesGroupes();
@@ -31,6 +33,7 @@ export function InstallationGroupee({ appareils, fermer }: { appareils: Appareil
   const { donnees, erreur } = useLecture(lireModeles);
   const [etat, setEtat] = useState<Etat>(DEPART);
   const [garde] = useState(creerGarde);
+  const moi = useMoi();
   const { verification, resultat, redemarrer } = etat;
   const modele = etat.modele || (donnees?.models[0]?.id ?? "");
 
@@ -91,7 +94,9 @@ export function InstallationGroupee({ appareils, fermer }: { appareils: Appareil
                       {!r.ok && <span className="block text-sm text-pretty text-kumo-subtle">Non programmée. {r.reason}</span>}
                     </span>
                   </span>
-                  {r.ok && appareil(r.id) && <LinkButton href={lien(`/appareils/${appareil(r.id)!.id}`)} size="sm" variant="secondary" onClick={fermer}>Voir la fiche</LinkButton>}
+                  {r.ok && appareil(r.id) && (r.action_id && peut(moi, "activity.read")
+                    ? <LinkButton href={lien(`/appareils/${appareil(r.id)!.id}/suivi?action=${r.action_id}`)} size="sm" variant="secondary" onClick={fermer}>Suivre</LinkButton>
+                    : <LinkButton href={lien(`/appareils/${appareil(r.id)!.id}`)} size="sm" variant="secondary" onClick={fermer}>Voir la fiche</LinkButton>)}
                 </li>
               ))}
             </ul>
@@ -115,9 +120,11 @@ export function InstallationGroupee({ appareils, fermer }: { appareils: Appareil
                           <span className="block text-base font-medium">{t.label}</span>
                           <span className="block text-sm text-pretty text-kumo-subtle">
                             {t.state === "ready"
-                              ? `${t.disks.map((d) => `${d.path} (${d.serial})`).join(", ")} : ${t.disks.length > 1 ? "ces disques seront effacés" : "ce disque sera effacé"}.${t.pre_wipe.length ? " Effacement préalable demandé par le modèle." : ""}`
+                              ? `${t.disks.map((d) => `${d.path} (${d.serial}, ${taille(d.size_mb * 1e6)})`).join(", ")} : ${t.disks.length > 1 ? "ces disques seront effacés" : "ce disque sera effacé"}.`
                               : t.reasons.join(" ")}
                           </span>
+                          {t.pre_wipe.map((d) => <span key={d.name} className="block text-sm text-pretty text-kumo-subtle">Effacement préalable {d.mode === "full" ? "complet, plusieurs heures" : "partiel"} : {d.name}.</span>)}
+                          {t.network_lines.map((ligne) => <span key={ligne} className="block text-sm text-pretty text-kumo-subtle">Réseau : {ligne}</span>)}
                         </span>
                         {t.state === "adapt" && appareil(t.id) && <LinkButton href={lien(`/appareils/${appareil(t.id)!.id}/installer`)} size="sm" variant="secondary">Installer seul</LinkButton>}
                       </li>

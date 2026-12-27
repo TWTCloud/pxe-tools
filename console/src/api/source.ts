@@ -4,7 +4,7 @@
  */
 import type { ComponentType } from "react";
 import type {
-  AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
+  AffectationWindows, AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
   ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, ConfirmationPartition, DemandePartition, ModelePropose, NouveauModele,
   VerificationPartition, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
@@ -39,6 +39,8 @@ export interface Source {
   /** Annule la demande en attente (redémarrage, arrêt, récupération). */
   annulerDemande(id: string): Promise<void>;
   retirerReservation(id: string): Promise<void>;
+  affectationWindows(id: string): Promise<AffectationWindows>;
+  retirerWindows(id: string): Promise<void>;
   testerDisques(id: string, test: TestDisques): Promise<OperationCreee>;
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;

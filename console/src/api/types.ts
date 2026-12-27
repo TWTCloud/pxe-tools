@@ -867,8 +867,8 @@ export interface VerificationGroupee {
     reasons: string[];
     disks: { path: string; serial: string; size_mb: number }[];
     pre_wipe: { name?: string; mode?: string }[];
-    /** Réseau du modèle, tel que le moteur l’appliquera. */
-    network?: unknown;
+    /** Une ligne par carte quand le modèle fixe une adresse, un VLAN ou un agrégat ; vide sinon. */
+    network_lines: string[];
     fingerprint?: string;
   }[];
   ready_count: number;
