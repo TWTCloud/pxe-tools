@@ -1143,6 +1143,8 @@ export interface ImportMedia {
   source: string;
   sha256: string;
   profile: string;
+  /** La personne atteste qu’une empreinte Red Hat saisie vient de Red Hat. */
+  confirmed?: boolean;
 }
 
 export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";

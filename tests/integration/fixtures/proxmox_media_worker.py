@@ -60,6 +60,11 @@ def fixture_assistant(command, **_):
     if command[0] == "dpkg-deb":
         assert command[1] == "-x" and command[2].name == package
         return
+    if command[0] == "bash":
+        assert command[1].name == "sign-kernel.sh" and command[2].name == "linux"
+        with command[2].open("ab") as kernel:
+            kernel.write(b" signed")
+        return SimpleNamespace(returncode=0)
     assert command[1] == "prepare-iso" and command[2].name == iso_name and "--pxe" in command
     output = command[command.index("--output") + 1]
     for name in ("vmlinuz", "initrd.img", iso_name):

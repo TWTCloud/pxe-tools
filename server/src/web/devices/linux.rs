@@ -74,8 +74,18 @@ fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
 fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
     let hardware = &device.inventory["inventory"];
     if entry.unsigned && hardware["secure_boot"] == true {
+        let remedy = match &entry.source {
+            Source::Ubuntu(_) | Source::Rpm { .. } => "Relancez son téléchargement.",
+            Source::Rhel9(url) if url.starts_with("http://") => {
+                "Il vient d’un dépôt externe : préparez plutôt le DVD RHEL depuis le catalogue."
+            }
+            Source::Rhel9(_) => "Préparez de nouveau ce DVD pour le signer.",
+            Source::Proxmox(_) => {
+                "Sélectionnez de nouveau cette image dans le catalogue pour le signer."
+            }
+        };
         return Some(format!(
-            "Secure Boot est actif sur cet appareil et refuserait cette image {}, préparée par une ancienne version de PXE Tools. Relancez son téléchargement.",
+            "Secure Boot est actif sur cet appareil et refuserait cette image {} : son noyau n’est pas signé avec la clé de ce serveur. {remedy}",
             entry.title
         ));
     }
@@ -561,6 +571,8 @@ mod tests {
           '{"boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50","inventory":{"boot_mode":"UEFI"},
             "disks":[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#;
 
+    const CERTIFICATE: &str = "certificat-du-serveur";
+
     struct Media(std::path::PathBuf);
 
     impl Media {
@@ -572,20 +584,18 @@ mod tests {
             let image = root.join("media/rhel9").join("a".repeat(64));
             std::fs::create_dir_all(&image).unwrap();
             std::fs::write(image.join(".pxe-media.json"), r#"{"arch":"amd64","version":"9.6"}"#).unwrap();
+            std::fs::write(root.join("MOK.der"), CERTIFICATE).unwrap();
             Self(root)
         }
 
-        fn rpm(self, distro: &str, version: &str, signed: bool) -> Self {
+        fn rpm(self, distro: &str, version: &str, signature: &str) -> Self {
             let folder = self.0.join("netboot").join(distro).join(version).join("amd64");
             std::fs::create_dir_all(&folder).unwrap();
-            for name in ["linux", "initrd.gz"] {
-                std::fs::write(folder.join(name), b"fixture").unwrap();
-            }
+            std::fs::write(folder.join("linux"), format!("noyau {signature}")).unwrap();
+            std::fs::write(folder.join("initrd.gz"), b"fixture").unwrap();
             let mut marker = catalog::rpm_repository(distro, version, "amd64").unwrap() + "\n";
-            if signed {
-                for name in ["vmlinuz", "initrd.img"] {
-                    marker += &format!("{}  images/pxeboot/{name}\n", "a".repeat(64));
-                }
+            for name in ["vmlinuz", "initrd.img"] {
+                marker += &format!("{}  images/pxeboot/{name}\n", "a".repeat(64));
             }
             std::fs::write(folder.join(".rpm-verified"), marker).unwrap();
             self
@@ -599,10 +609,15 @@ mod tests {
     }
 
     fn install(seed: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
-        install_from(Media::new(), seed, fields)
+        install_from(Media::new(), &RhelRepositories::default(), seed, fields)
     }
 
-    fn install_from(media: Media, seed: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+    fn install_from(
+        media: Media,
+        repositories: &RhelRepositories,
+        seed: &str,
+        fields: &[(&str, &str)],
+    ) -> (StatusCode, String) {
         let file = DatabaseFile::new(&format!("{SEED}{seed}"));
         let image = format!("rhel9-{}", "a".repeat(64));
         let mut values = vec![
@@ -621,7 +636,7 @@ mod tests {
         let body = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(values.iter().filter(|(_, value)| *value != "-"))
             .finish();
-        let reply = serve(&file.open(), &file.0, 7, &media.0, &RhelRepositories::default(),
+        let reply = serve(&file.open(), &file.0, 7, &media.0, repositories,
             Some(body.as_bytes()), "operator", "").unwrap();
         (reply.status(), html(reply))
     }
@@ -730,10 +745,11 @@ mod tests {
 
     #[test]
     fn an_image_that_the_device_cannot_start_is_refused_before_scheduling() {
-        let scheduled = |distro: &str, version: &str, signed: bool, hardware: &str| {
+        let scheduled = |distro: &str, version: &str, signature: &str, hardware: &str| {
             let image = format!("{distro}-{version}");
             install_from(
-                Media::new().rpm(distro, version, signed),
+                Media::new().rpm(distro, version, signature),
+                &RhelRepositories::default(),
                 &format!(
                     "INSERT INTO os_images(distro,version,version_full,arch,enabled,status)
                      VALUES('{distro}','{version}','{version}','amd64',1,'downloaded');
@@ -742,18 +758,20 @@ mod tests {
                 &[("image", image.as_str())],
             )
         };
-        for (version, signed, hardware, refusal) in [
-            ("9", false, r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
-            ("9", true, r#"{"secure_boot":true}"#, None),
-            ("9", false, r#"{"secure_boot":false}"#, None),
-            ("10", true, r#"{"cpu_level":2}"#, Some("demande un processeur x86-64-v3")),
-            ("9", true, r#"{"cpu_level":2}"#, None),
-            ("10", true, r#"{"cpu_level":3}"#, None),
-            ("10", true, "{}", None),
+        for (version, signature, hardware, refusal) in [
+            ("9", "", r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
+            ("9", "ancien-certificat", r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
+            ("9", CERTIFICATE, r#"{"secure_boot":true}"#, None),
+            ("9", "", r#"{"secure_boot":false}"#, None),
+            ("9", "ancien-certificat", r#"{"secure_boot":false}"#, None),
+            ("10", CERTIFICATE, r#"{"cpu_level":2}"#, Some("demande un processeur x86-64-v3")),
+            ("9", CERTIFICATE, r#"{"cpu_level":2}"#, None),
+            ("10", CERTIFICATE, r#"{"cpu_level":3}"#, None),
+            ("10", CERTIFICATE, "{}", None),
         ] {
             for distro in ["almalinux", "rocky"] {
-                let (status, page) = scheduled(distro, version, signed, hardware);
-                let case = format!("{distro} {version}, signed={signed}, {hardware}");
+                let (status, page) = scheduled(distro, version, signature, hardware);
+                let case = format!("{distro} {version}, signature={signature:?}, {hardware}");
                 let Some(refusal) = refusal else {
                     assert_eq!(status, StatusCode::SEE_OTHER, "{case}: {page}");
                     continue;
@@ -764,6 +782,57 @@ mod tests {
             }
         }
         // Fedora still runs on every 64-bit processor.
-        assert_eq!(scheduled("fedora", "45", true, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
+        assert_eq!(scheduled("fedora", "45", CERTIFICATE, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
+    }
+
+    #[test]
+    fn secure_boot_only_accepts_a_kernel_signed_by_this_server() {
+        const SECURE_BOOT: &str = r#"
+            INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+              VALUES('ubuntu','noble','24.04.4','amd64','iso_extract',1,'downloaded');
+            UPDATE machines SET inventory_json=json_patch(inventory_json,'{"inventory":{"secure_boot":true}}');"#;
+        let digest = "a".repeat(64);
+        let rhel = format!("rhel9-{digest}");
+        let rhel_kernel = format!("media/rhel9/{digest}/images/pxeboot/vmlinuz");
+        let account: &[(&str, &str)] = &[];
+        let root: &[(&str, &str)] = &[
+            ("hostname", "pve-01.example.test"),
+            ("login", "-"),
+            ("proxmox_email", "admin@example.test"),
+        ];
+        for (image, kernel, fields, remedy) in [
+            ("ubuntu-24.04.4", "netboot/ubuntu/24.04.4/amd64/linux", account, "Relancez son téléchargement"),
+            ("proxmox-9.2-1", "netboot/proxmox/9.2-1/amd64/linux", root, "Sélectionnez de nouveau"),
+            (rhel.as_str(), rhel_kernel.as_str(), account, "Préparez de nouveau ce DVD"),
+        ] {
+            for (signature, accepted) in [("", false), ("autre-certificat", false), (CERTIFICATE, true)] {
+                let media = Media::new();
+                let kernel = media.0.join(kernel);
+                let folder = kernel.parent().unwrap();
+                std::fs::create_dir_all(folder).unwrap();
+                for name in ["initrd.gz", "source.iso", ".managed-answer"] {
+                    std::fs::write(folder.join(name), b"fixture").unwrap();
+                }
+                std::fs::write(&kernel, format!("noyau {signature}")).unwrap();
+                let fields = [&[("image", image)][..], fields].concat();
+                let (status, page) = install_from(media, &RhelRepositories::default(), SECURE_BOOT, &fields);
+                let case = format!("{image}, signature={signature:?}");
+                if accepted {
+                    assert_eq!(status, StatusCode::SEE_OTHER, "{case}: {page}");
+                } else {
+                    assert_eq!(status, StatusCode::CONFLICT, "{case}: {page}");
+                    assert!(page.contains("Secure Boot est actif") && page.contains(remedy), "{case}: {page}");
+                }
+            }
+        }
+        let external = RhelRepositories {
+            amd64: "http://192.0.2.99/rhel/9/".parse().ok(),
+            arm64: None,
+        };
+        let scheduled = |seed| install_from(Media::new(), &external, seed, &[("image", "rhel9")]);
+        let (status, page) = scheduled(SECURE_BOOT);
+        assert_eq!(status, StatusCode::CONFLICT, "{page}");
+        assert!(page.contains("Il vient d’un dépôt externe"), "{page}");
+        assert_eq!(scheduled("").0, StatusCode::SEE_OTHER);
     }
 }

@@ -1,6 +1,6 @@
 /** La fenêtre qui reçoit un fichier Windows ou Red Hat : envoyé d’ici, lié, ou déjà sur le serveur. */
 import { source } from "@donnees";
-import { Banner, Button, Input, LayerDialog, Meter, Radio, Select } from "@cloudflare/kumo";
+import { Banner, Button, Checkbox, Input, LayerDialog, Meter, Radio, Select } from "@cloudflare/kumo";
 import { useEffect, useRef, useState } from "react";
 import { SessionTerminee } from "../api/client.ts";
 import { mediaPret, somme, sommeFacultative, type SaisieMedia } from "../api/media.ts";
@@ -16,7 +16,7 @@ const TYPES = { "windows-iso": "Fichier ISO (conseillé)", "windows-wim": "Image
 const vide = (editeur: Editeur): SaisieMedia => ({
   kind: editeur === "rhel" ? "rhel9" : "windows-iso",
   origine: editeur === "rhel" ? "serveur" : "envoi",
-  fichier: false, nom: "", lien: "", sha256: "", profile: "",
+  fichier: false, nom: "", lien: "", sha256: "", profile: "", confirme: false,
 });
 
 export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: () => void }) {
@@ -42,7 +42,7 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
     const champs = { kind, profile: kind === "winpe" ? profile : "", sha256: sha256.trim() };
     const envoi = origine === "envoi" && fichier.current
       ? source.envoyerMedia(fichier.current, champs, (part) => setEtat({ envoi: true, part }), arret.current.signal)
-      : source.importerMedia({ ...champs, source: origine === "lien" ? lien : nom });
+      : source.importerMedia({ ...champs, source: origine === "lien" ? lien : nom, confirmed: saisie.confirme });
     envoi.then(
       () => {
         annoncer(origine === "envoi" ? "Fichier envoyé" : "Import demandé", "Le serveur prépare le média. Vous pouvez quitter cette page.", "info");
@@ -95,9 +95,12 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
                 <Input label="Nom du fichier dans le dossier d’import" className="font-mono" value={saisie.nom} onChange={(e) => changer({ nom: e.target.value.trim() })} spellCheck={false} autoCapitalize="none" description="Le nom seul, sans dossier." />
               )}
               <Input
-                label={sommeFacultative(saisie) ? "Empreinte SHA-256 (facultatif)" : "Empreinte SHA-256"} className="font-mono" value={saisie.sha256} onChange={(e) => changer({ sha256: e.target.value })} spellCheck={false} autoComplete="off"
+                label={sommeFacultative(saisie) ? "Empreinte SHA-256 (facultatif)" : "Empreinte SHA-256"} className="font-mono" value={saisie.sha256} onChange={(e) => changer({ sha256: e.target.value, confirme: false })} spellCheck={false} autoComplete="off"
                 {...(saisie.sha256 && !somme(saisie.sha256) ? { error: "64 caractères, de 0 à 9 et de a à f.", "aria-invalid": true } : { description: "La suite de 64 caractères publiée par l’éditeur. Elle prouve que le fichier est intact." })}
               />
+              {editeur === "rhel" && saisie.sha256 && (
+                <Checkbox label="Cette empreinte vient du site de Red Hat. PXE Tools signera ce DVD avec la clé Secure Boot du serveur." checked={saisie.confirme} onCheckedChange={(v) => changer({ confirme: Boolean(v) })} />
+              )}
               {editeur === "windows" && (
                 <Select label="Type de fichier" className="w-full" value={saisie.kind} onValueChange={(v) => changer({ kind: v as SaisieMedia["kind"] })} items={TYPES} />
               )}

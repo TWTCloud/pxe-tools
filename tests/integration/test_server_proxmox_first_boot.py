@@ -107,7 +107,8 @@ def main(binary, logs, prepare_only, distro):
                 VALUES(?,'discovered',?,?) RETURNING id""", (MAC, arch, json.dumps(inventory))).fetchone()
         environment = {**os.environ, "HTTP_ROOT": str(public), "TLS_DIR": str(root),
                        "PXE_HTTP_PORT": "80", "PXE_HTTPS_PORT": "443", "AUTH_MODE": "local",
-                       "PXE_TLS_IMPORT_DIR": str(root/"tls-import")}
+                       "PXE_TLS_IMPORT_DIR": str(root/"tls-import"), "MOK_DIR": str(root/"mok")}
+        run("bash", REPO/"docker/worker/scripts/bootstrap-generate-mok.sh", env=environment)
         print(f"Préparation du vrai ISO {distro} {version} {arch} avec le worker", flush=True)
         if ubuntu:
             run(binary, "--run-image-download", dbfile, 1, REPO/"docker/worker/scripts", env={
