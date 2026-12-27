@@ -141,9 +141,19 @@ impl Wizard {
         app: Option<&console::App>,
     ) -> Reply {
         match (read_stage(config).await, path) {
-            (Some(Stage::Resetting), _) => ui::wizard_reset_waiting(),
-            (Some(Stage::ResetFailed), "/init") => ui::wizard_reset_failed(!pxe_active),
-            (Some(Stage::Admin), "/init") if pxe_active => ui::wizard_reset_waiting(),
+            // The React console follows the reset at one address only.
+            (Some(Stage::Resetting), path) if app.is_some() && path != "/init" => {
+                redirect(StatusCode::FOUND, "/init")
+            }
+            (Some(Stage::Resetting), _) => {
+                app.map_or_else(ui::wizard_reset_waiting, console::App::entrance)
+            }
+            (Some(Stage::ResetFailed), "/init") => {
+                app.map_or_else(|| ui::wizard_reset_failed(!pxe_active), console::App::entrance)
+            }
+            (Some(Stage::Admin), "/init") if pxe_active => {
+                app.map_or_else(ui::wizard_reset_waiting, console::App::entrance)
+            }
             _ if pxe_active => not_found(),
             (Some(Stage::Database | Stage::Admin), "/init/welcome") | (Some(Stage::Database), "/init") => {
                 if let Some(app) = app {
@@ -156,18 +166,25 @@ impl Wizard {
             | (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/code") => {
                 app.map_or_else(|| self.code_page(StatusCode::OK), console::App::entrance)
             }
-            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin")
-                if self.authorized(headers) =>
-            {
+            (
+                Some(Stage::Database | Stage::Admin | Stage::ResetFailed),
+                "/init/admin" | super::UPDATE,
+            ) if self.authorized(headers) => {
                 app.map_or_else(|| account_page("", [None; 3]), console::App::entrance)
             }
-            (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), "/init/admin") => {
+            (
+                Some(Stage::Database | Stage::Admin | Stage::ResetFailed),
+                "/init/admin" | super::UPDATE,
+            ) => {
                 redirect(StatusCode::FOUND, "/init/code")
             }
             (Some(Stage::Database | Stage::Admin | Stage::ResetFailed), _) => {
                 redirect(StatusCode::FOUND, "/init/admin")
             }
-            (Some(Stage::Closed), _) => redirect(StatusCode::FOUND, "/admin/inventaire"),
+            (Some(Stage::Closed), _) => redirect(
+                StatusCode::FOUND,
+                app.map_or("/admin/inventaire", |_| console::HOME),
+            ),
             (None, _) => unavailable(),
         }
     }
@@ -262,6 +279,11 @@ impl Wizard {
                 Err(reply) => return reply,
             }
         }
+        self.queue_offer(config, version).await
+    }
+
+    /// Installs the offer that was shown, never another one.
+    async fn queue_offer(&self, config: &Path, version: &str) -> Reply {
         let Some(update) = super::startup_updates::approved_apt_offer(version) else {
             return plain(StatusCode::CONFLICT, "L’offre de mise à jour a changé\n");
         };
@@ -565,7 +587,7 @@ pub(super) async fn reset_status(config: &Path, pxe_active: bool) -> Reply {
         Some(Stage::Closed) => "idle",
         None => return unavailable(),
     };
-    super::jobs::json_reply(StatusCode::OK, serde_json::json!({ "state": state }))
+    super::jobs::json_reply(StatusCode::OK, serde_json::json!({ "state": state, "network_active": pxe_active }))
         .expect("valid factory reset status")
 }
 
