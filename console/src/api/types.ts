@@ -224,6 +224,8 @@ export interface ActionsAppareil {
   cancel_disktest: ActionAppareil | null;
   wipe: ActionAppareil | null;
   remove_reservation: ActionAppareil | null;
+  /** « Enregistrer comme modèle » : refusé sans installation Debian à reprendre. */
+  save_model: ActionAppareil | null;
   correct_status: ActionAppareil | null;
   delete: ActionAppareil | null;
 }
@@ -575,6 +577,16 @@ export interface ModeleDebian {
   hostname_pattern: string;
   /** Ce modèle ouvre root : un mot de passe root est demandé. */
   root_login: boolean;
+  /** Faux : ni mot de passe ni clé SSH, le mot de passe du compte est demandé à l’installation. */
+  has_access: boolean;
+}
+
+/** Un modèle d’où partir pour partitionner à la main : sa recette et l’effacement qu’il propose. */
+export interface ModeleDepart extends ModeleDebian {
+  /** La recette au format du moteur, en JSON ; nulle pour un modèle en disque entier. */
+  partition_plan: string | null;
+  /** Chemin du disque, ou `*` pour tous, → `partial` ou `full`. */
+  wipes: Record<string, string> | null;
 }
 
 export interface ImageLinux {
@@ -611,8 +623,31 @@ export interface ChoixWindows {
   replaces: { id: string; name: string } | null;
 }
 
+/** La dernière configuration Debian de l’appareil. Elle se reprend avec `preset: "0"`. */
+export interface ConfigurationEnregistree {
+  /** Nom du modèle de départ, sous lequel l’installation reste classée. */
+  model: string;
+  series: string;
+  account: string;
+  root_login: boolean;
+  /** Nul quand aucune image de cette série n’est prête. */
+  image: string | null;
+  /** Nul quand le disque de la dernière fois n’est plus là. */
+  disk: string | null;
+}
+
 export interface OptionsInstallation {
-  debian: { images: ImageDebian[]; models: ModeleDebian[] };
+  debian: {
+    images: ImageDebian[];
+    models: ModeleDebian[];
+    /** Les modèles d’où partir pour partitionner à la main. */
+    starting_models: ModeleDepart[];
+    saved: ConfigurationEnregistree | null;
+    /** Domaine enregistré sur l’appareil. */
+    domain: string | null;
+    /** Réglages fins propres à une installation, sous leur nom de champ `opt_…`. */
+    settings: GroupeReglages[];
+  };
   /** Nul sans démarrage UEFI. */
   linux: { images: ImageLinux[]; models: ModeleLinux[] } | null;
   /** Nul hors UEFI amd64 vu sur le réseau PXE. */
@@ -647,6 +682,98 @@ export interface InstallationDebian {
   ansible_mode?: ModeAnsible;
   ansible_role?: string;
   ansible_extra_vars?: string;
+  /** Vide : celui du modèle ou de la dernière configuration. Absent : celui de l’appareil reste. */
+  domain?: string;
+  admin_user_login?: string;
+  admin_user_fullname?: string;
+  admin_user_groups?: string;
+  admin_user_password?: string;
+  admin_user_password_confirm?: string;
+  admin_user_pubkeys?: string;
+  root_login_mode?: "disabled" | "enabled";
+  /** Un réglage fin, toujours en texte, y compris pour oui ou non. */
+  [reglage: `opt_${string}`]: string;
+}
+
+/**
+ * `POST /admin/api/devices/{id}/partition-review` : ce qui serait partitionné, effacé et conservé. Aucun mot de passe.
+ * Les mêmes champs, confirmés, partent à `POST /admin/api/devices/{id}/install/partition`.
+ */
+export interface DemandePartition {
+  hostname: string;
+  image: string;
+  /** Vide : parti de zéro, sans modèle. */
+  preset: string;
+  /** La recette des disques au format du moteur, en JSON. */
+  partition_recipe: string;
+  replace_image?: boolean;
+  domain?: string;
+  admin_user_login?: string;
+  admin_user_fullname?: string;
+  admin_user_groups?: string;
+  admin_user_pubkeys?: string;
+  root_login_mode?: "disabled" | "enabled";
+  ansible_mode?: ModeAnsible;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
+  /** `wipe_disk_N` : « mode:chemin:numéro de série ». `opt_…` : un réglage fin. */
+  [champ: `wipe_disk_${number}` | `opt_${string}`]: string;
+}
+
+export interface ConfirmationPartition extends DemandePartition {
+  /** L’empreinte de la vérification confirmée. */
+  review: string;
+  confirm: boolean;
+  /** Demandé quand un disque est effacé avant l’installation. */
+  erase?: "EFFACER";
+  start_now?: boolean;
+  root_password?: string;
+  root_password_confirm?: string;
+  admin_user_password?: string;
+  admin_user_password_confirm?: string;
+}
+
+export interface VerificationPartition {
+  fingerprint: string;
+  version: string;
+  series: string;
+  architecture: string;
+  hostname: string;
+  account: string;
+  /** Une ligne par partition, grappe, groupe et volume. */
+  partitions: string[];
+  targets: { path: string; serial: string; size_mb: number }[];
+  /** Ni partitionnés ni effacés. */
+  preserved: string[];
+  /** Nul : le programme d’installation choisit. */
+  bootloader: string | null;
+  erase: { path: string; serial: string; mode: "partial" | "full" }[];
+  network: string[];
+  password_required: boolean;
+  root_password_required: boolean;
+  playbook: string | null;
+  ansible_source: string | null;
+}
+
+/** `GET /admin/api/devices/{id}/model` : ce que le modèle reprendrait de la dernière installation. */
+export interface ModelePropose {
+  series: string;
+  layout: string;
+  account: string;
+  network: string;
+  playbook: string | null;
+  /** Le playbook de l’installation n’est plus dans le profil validé : il n’est pas repris. */
+  playbook_dropped: boolean;
+  /** Des réglages Debian s’écartent des valeurs par défaut. */
+  settings: boolean;
+  /** Clés publiques proposées, à ajuster. */
+  admin_user_pubkeys: string;
+}
+
+/** `POST /admin/api/devices/{id}/model` (201 `{id}`). */
+export interface NouveauModele {
+  name: string;
+  admin_user_pubkeys: string;
 }
 
 export interface InstallationLinux {
@@ -1295,4 +1422,123 @@ export interface TacheAnsible {
   job_id: string;
   /** L’installation que rejoue un réessai. */
   action_id: string | null;
+}
+
+/** Comptes, jetons et mot de passe (A9). Aucun mot de passe ni secret ne se relit. */
+export interface DroitConnu {
+  key: string;
+  label: string;
+  /** Peut être donné à un jeton. */
+  api: boolean;
+}
+
+export interface CompteUtilisateur {
+  id: string;
+  username: string;
+  admin: boolean;
+  enabled: boolean;
+  /** Le compte qui consulte. */
+  current: boolean;
+  /** Les droits enregistrés ; un administrateur les a tous. */
+  rights: string[];
+  password: boolean;
+  break_glass: boolean;
+  /** Ses droits viennent des groupes du fournisseur. */
+  by_groups: boolean;
+  identities: { id: string; label: string; groups: string[] | null }[];
+}
+
+export interface DroitsDeGroupe {
+  id: string;
+  provider: string;
+  name: string;
+  admin: boolean;
+  rights: string[];
+}
+
+export interface Comptes {
+  /** Faux derrière Authentik tant que la gestion des comptes n’est pas activée. */
+  managed: boolean;
+  external: boolean;
+  providers: boolean;
+  rights: DroitConnu[];
+  accounts: CompteUtilisateur[];
+  group_providers: { name: string; label: string }[];
+  groups: DroitsDeGroupe[];
+}
+
+export interface Jeton {
+  id: string;
+  name: string;
+  owner: string;
+  own: boolean;
+  rights: string[];
+  state: "active" | "expired" | "revoked";
+  /** Nul : sans expiration. */
+  expires_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface Jetons {
+  rights: DroitConnu[];
+  /** Les droits que ce compte peut donner à un jeton. */
+  offered: string[];
+  tokens: Jeton[];
+}
+
+export interface SecretJeton {
+  id: string;
+  secret: string;
+}
+
+export interface SaisieJeton {
+  name: string;
+  rights: string[];
+  validity: "24h" | "7d" | "30d" | "90d" | "never" | "custom";
+  /** `AAAA-MM-JJTHH:MM` en temps universel, pour `custom`. */
+  expires_at: string;
+}
+
+export interface JournalAcces {
+  events: { at: string; actor: string; operation: string; target: string }[];
+}
+
+export interface MoyensDeConnexion {
+  password: "available" | "external" | "provider" | "reserved";
+  /** Au moins un fournisseur d’identité est réglé sur le serveur. */
+  providers: boolean;
+  methods: string[];
+  break_glass: boolean;
+  last_break_glass: boolean;
+  /** Les fournisseurs qu’il reste possible de lier. */
+  link: { name: string; label: string; groups: boolean }[];
+  link_by_password: boolean;
+}
+
+export interface MotDePasseChange {
+  /** La session n’a pas pu être rouverte : il faut se reconnecter. */
+  signed_out: boolean;
+}
+
+export interface SaisieCompte {
+  username: string;
+  password: string;
+  admin: boolean;
+  rights: string[];
+  code: string;
+}
+
+/** Un champ absent garde sa valeur. */
+export interface ChangementCompte {
+  enabled?: boolean;
+  admin?: boolean;
+  rights?: string[];
+  password?: string;
+  unlink?: string[];
+  code?: string;
+}
+
+export interface SaisieGroupe {
+  admin: boolean;
+  rights: string[];
 }

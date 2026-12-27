@@ -105,7 +105,7 @@ impl Saved {
             r#"<option value="{CHOICE}" data-saved data-system="debian" data-version="" data-series=""#
         );
         escape(&mut html, self.series());
-        if self.config["root_login_mode"] != "disabled" {
+        if self.opens_root() {
             html.push_str(r#"" data-root="yes"#);
         }
         html.push_str(r#"">Dernière configuration de cet appareil · "#);
@@ -114,7 +114,33 @@ impl Saved {
         html
     }
 
-    // Choix proposés à la première ouverture. Le disque est reconnu à son identité, pas à son chemin.
+    fn opens_root(&self) -> bool {
+        self.config["root_login_mode"] != "disabled"
+    }
+
+    // Le disque est reconnu à son identité, pas à son chemin.
+    fn disk(&self, device: &Device) -> Option<String> {
+        disk_with(device, &self.config["system_disk_identity"])
+    }
+
+    // Ce que la nouvelle console propose de reprendre, avec les préremplissages des pages.
+    pub(super) fn described(
+        &self,
+        db: &Connection,
+        device: &Device,
+        arch: &str,
+    ) -> Result<Value, ErrorBox> {
+        Ok(json!({
+            "model": self.model,
+            "series": self.series(),
+            "account": self.config["admin_user_login"].as_str().unwrap_or_default(),
+            "root_login": self.opens_root(),
+            "image": self.image(db, arch)?.map(|image| image.to_string()),
+            "disk": self.disk(device),
+        }))
+    }
+
+    // Choix proposés à la première ouverture.
     pub(super) fn prefill(
         &self,
         db: &Connection,
@@ -125,7 +151,7 @@ impl Saved {
         if let Some(image) = self.image(db, arch)? {
             values.push(("image", image.to_string()));
         }
-        if let Some(disk) = disk_with(device, &self.config["system_disk_identity"]) {
+        if let Some(disk) = self.disk(device) {
             values.push(("disk", disk));
         }
         Ok(Draft::prefill(values))

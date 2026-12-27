@@ -1,0 +1,14 @@
+{
+  "hostname": "srv-demo",
+  "image": "1",
+  "preset": "",
+  "partition_recipe": "{\"target_disks\":[\"/dev/sda\"],\"disks\":[{\"path\":\"/dev/sda\",\"partitions\":[{\"id\":\"bios\",\"fs\":\"biosgrub\",\"size_mb\":1},{\"id\":\"boot\",\"fs\":\"ext4\",\"mount\":\"/boot\",\"size_mb\":768},{\"id\":\"root\",\"fs\":\"ext4\",\"mount\":\"/\",\"fill\":true}]}]}",
+  "domain": "",
+  "admin_user_login": "exploitant",
+  "wipe_disk_0": "partial:/dev/sdb:DEMO-02",
+  "review": "empreinte-de-la-verification",
+  "confirm": true,
+  "erase": "EFFACER",
+  "admin_user_password": "phrase-de-compte-demo",
+  "admin_user_password_confirm": "phrase-de-compte-demo"
+}

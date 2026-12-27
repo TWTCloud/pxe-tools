@@ -91,13 +91,13 @@ export const partitionsDe = (r: Recette) => r.disques.flatMap((d) => d.partition
 export const libre = (pris: string[], prefixe: string) => { let i = 1; while (pris.includes(`${prefixe}${i}`)) i += 1; return `${prefixe}${i}`; };
 
 /** Ce qui empêche d'enregistrer. Le moteur ne donne que le premier refus ; l'écran les donne tous. */
-export function refusRecette(r: Recette, disquesConnus?: string[]): string[] {
+export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l’appareil de référence"): string[] {
   const refus: string[] = [];
   const chemins = r.disques.map((d) => d.chemin);
   if (r.disques.length === 0) refus.push("Ajoutez au moins un disque.");
   for (const d of r.disques) {
     if (!CHEMIN.test(d.chemin)) refus.push(`« ${d.chemin || "Disque sans chemin"} » n’est pas un disque entier. Exemple : /dev/sda`);
-    else if (disquesConnus && disquesConnus.length > 0 && !disquesConnus.includes(d.chemin)) refus.push(`${d.chemin} n’existe pas sur l’appareil de référence.`);
+    else if (disquesConnus && disquesConnus.length > 0 && !disquesConnus.includes(d.chemin)) refus.push(`${d.chemin} n’existe pas sur ${appareil}.`);
     if (d.partitions.length === 0) refus.push(`${d.chemin} n’a aucune partition.`);
     if (d.partitions.filter((p) => p.reste).length > 1) refus.push(`Sur ${d.chemin}, une seule partition peut prendre l’espace restant.`);
     d.partitions.forEach((p, i) => { if (p.format === "biosgrub" && (i > 0 || p.reste || p.taille > 4)) refus.push("La partition de démarrage BIOS doit être la première du disque et faire 4 Mo au plus."); });
