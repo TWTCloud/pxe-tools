@@ -1182,6 +1182,8 @@ export interface OffresMedias {
     versions: { version: string; state: EtatCatalogue; languages: string[] }[];
     languages: { code: string; label: string }[];
   };
+  /** Hôtes autorisés en plus de ceux de Microsoft pour un import par lien. */
+  hosts: string[];
 }
 
 export interface ImportMedia {
@@ -1235,6 +1237,8 @@ export interface FicheModele {
   ansible: { role: string; vars: string } | null;
   git: { configured: boolean; conflict: string | null };
   devices: number;
+  /** Les images qui manquent pour installer ce modèle, à demander au catalogue. Nul s’il ne manque rien. */
+  media: { ready: boolean; missing: { image: string; version: string; arch: string }[] } | null;
 }
 
 export interface Choix {

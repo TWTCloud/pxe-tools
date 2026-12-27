@@ -15,6 +15,7 @@ use crate::{
     web::{
         access::{Account, Permission},
         devices::Refusal,
+        images,
         jobs::json_reply,
         preset_ansible::Choices,
         presets as pages,
@@ -361,6 +362,14 @@ fn detail(db: &Connection, id: i64, root: &Path, ansible: bool) -> Result<Reply,
             "available": editions.contains(&saved.version),
         })
     });
+    let media = images::missing_media(db, id)?.map(|media| {
+        let missing: Vec<_> = media
+            .missing
+            .iter()
+            .map(|(image, version, arch)| json!({"image": image.to_string(), "version": version, "arch": arch}))
+            .collect();
+        json!({"ready": media.ready, "missing": missing})
+    });
     json_reply(
         StatusCode::OK,
         json!({
@@ -379,6 +388,7 @@ fn detail(db: &Connection, id: i64, root: &Path, ansible: bool) -> Result<Reply,
             "ansible": ansible.then(|| json!({"role": saved.role, "vars": saved.vars})),
             "git": {"configured": repository, "conflict": conflict.map(|job| job.to_string())},
             "devices": saved.devices,
+            "media": media,
         }),
     )
 }

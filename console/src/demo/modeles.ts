@@ -41,7 +41,7 @@ export function ficheModeleDemo(id: string): FicheModele {
     id, name: m.name, description: m.description, method: m.method, family: m.family, editable: true, version: m.version,
     login: windows ? "" : "atelier", has_password: !windows, email: "",
     edition: windows ? { label: m.version, server: m.version.includes("Server"), available: true } : null,
-    playbook: "", ansible: { role: "", vars: "" }, git: { configured: true, conflict: m.git_conflict ? "15" : null }, devices: m.devices,
+    playbook: "", ansible: { role: "", vars: "" }, git: { configured: true, conflict: m.git_conflict ? "15" : null }, devices: m.devices, media: null,
   };
 }
 
