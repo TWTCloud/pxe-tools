@@ -156,6 +156,7 @@ export const source: Source = {
     return { queued_for: commande === "rescue-exit" ? null : "server" };
   },
   annulerDemande: async (id) => modifierDemo(id, () => ({ pending_request: null })),
+  identifier: async () => {},
   retirerReservation: async (id) => modifierDemo(id, () => ({ reservation: null })),
   testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
   annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
