@@ -587,7 +587,7 @@ function detailsDisque(d: DisqueAppareil) {
   const { smart, identity, mmc } = d;
   return [
     { libelle: "Numéro de série", valeur: d.serial ? <Copiable valeur={d.serial} /> : NON_LU },
-    { libelle: "Identité", valeur: IDENTITES[identity.status] },
+    { libelle: "Identité", valeur: identity.kind === "single" ? "Seul disque de l’appareil, sans identifiant" : IDENTITES[identity.status] },
     ...(identity.kind === "wwid" && identity.value ? [{ libelle: "Identifiant WWID", valeur: <Copiable valeur={identity.value} /> }] : []),
     { libelle: "Autodiagnostic", valeur: smart.verdict === null ? "Indisponible" : smart.verdict === "passed" ? "Réussi" : "Échec" },
     { libelle: "Temps de fonctionnement", valeur: nombre(smart.power_on_hours, " h") },
@@ -649,7 +649,7 @@ function CarteDisque({ d, tests, reparation }: {
             <span className="text-sm text-kumo-subtle">{MODES[dernier.mode] ?? dernier.mode}{dernier.at && `, ${dateAjout(dernier.at)}`}</span>
           </>
         ) : (
-          <span className="text-base text-kumo-subtle">{tests ? "Pas encore testé. Un test donne une note et un conseil d’emploi." : "L’historique des tests n’est pas encore lu."}</span>
+          <span className="text-base text-kumo-subtle">{d.identity.kind === "single" ? "Sans identifiant, ce disque n’a pas d’historique : ses tests se lisent dans l’activité." : tests ? "Pas encore testé. Un test donne une note et un conseil d’emploi." : "L’historique des tests n’est pas encore lu."}</span>
         )}
         {dernier?.grade === "D" && reparation && (
           <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2">

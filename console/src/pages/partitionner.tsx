@@ -6,7 +6,7 @@ import type { FicheAppareil, ModeleDepart, VerificationPartition } from "../api/
 import { LogoFamille, nomAppareil } from "../composants.tsx";
 import { EditeurDisques } from "../modeles/disques.tsx";
 import { lireRecette } from "../modeles/recette.ts";
-import { taille, typeDisque } from "../releve.ts";
+import { identiteDite, taille, typeDisque } from "../releve.ts";
 import type { ModeleChoix, Reglages, Systeme } from "./installation.ts";
 import { changerRecette, choisirDisque, effacementsProposes, exemples, partirDe, refusPartitionnement, type DisquesDeLAppareil, type Effacements, type Partitionnement } from "./partitionnement.ts";
 import { CarteChoix, Resume, Retour } from "./pieces-assistant.tsx";
@@ -73,7 +73,7 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
               <Select key={d.path} label={nom} className="w-full" value={plan.effacements[valeur] ?? ""} onValueChange={(v) => effacer(valeur, String(v))} items={EFFACEMENTS} />
             ) : (
               <p key={d.path} className="m-0 text-sm text-kumo-subtle">
-                {nom} : {disques.chemins.includes(d.path) ? "sans numéro de série, il ne peut pas être effacé à l’avance." : "identité non vérifiable, ni partitionnable ni effaçable."}
+                {nom} : identité non vérifiable, ni partitionnable ni effaçable.
               </p>
             );
           })}
@@ -136,13 +136,13 @@ export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r
           <div className="min-w-0 flex-1 text-base">
             <p className="m-0 font-semibold text-kumo-default">{perdus.length > 1 ? "Ces disques seront entièrement effacés" : "Ce disque sera entièrement effacé"}</p>
             <ul className="mt-2 mb-0 flex list-none flex-col gap-1 p-0 text-sm text-kumo-default">
-              {v.targets.map((t) => <li key={t.path}><span className="donnee">{t.path}</span> · {t.serial} · {taille(t.size_mb * 1_000_000)}</li>)}
+              {v.targets.map((t) => <li key={t.path}><span className="donnee">{t.path}</span> · {identiteDite(t, fiche.inventory?.disks ?? [])} · {taille(t.size_mb * 1_000_000)}</li>)}
             </ul>
             {v.erase.length > 0 && (
               <>
                 <p className="mt-3 mb-1 text-sm font-medium text-kumo-default">Effacés avant l’installation :</p>
                 <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm text-kumo-default">
-                  {v.erase.map((e) => <li key={e.path}><span className="donnee">{e.path}</span> · {e.serial} · effacement {e.mode === "full" ? "complet" : "partiel"}</li>)}
+                  {v.erase.map((e) => <li key={e.path}><span className="donnee">{e.path}</span> · {identiteDite(e, fiche.inventory?.disks ?? [])} · effacement {e.mode === "full" ? "complet" : "partiel"}</li>)}
                 </ul>
               </>
             )}

@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import detail from "../../contract/device.json";
 import historiqueContrat from "../../contract/device-history.json";
 import type { DerniereOperation, FicheAppareil, HistoriqueAppareil, Moi, Permission } from "../api/types.ts";
-import { modeReparation } from "./actions.tsx";
+import { disquesVisables, modeReparation } from "./actions.tsx";
 import { suiviDe } from "./appareils.tsx";
 import { VueFiche } from "./fiche.tsx";
 import { nomCourt } from "./schema.tsx";
@@ -57,6 +57,22 @@ test("l_historique_non_lu_n_est_pas_un_disque_jamais_teste", () => {
   // Le moteur range l’historique sous le numéro de série en majuscules ; le relevé garde sa casse.
   const minuscules: FicheAppareil = { ...calme, inventory: { ...calme.inventory!, disks: [{ ...DISQUE, serial: "demo-mmc-04" }] } };
   expect(rendre(minuscules, { onglet: "disques" })).toContain("Note B");
+});
+
+test("un_disque_sans_numero_de_serie_se_vise_par_son_wwid_ou_parce_qu_il_est_seul", () => {
+  const avec = (...disks: (typeof DISQUE)[]): FicheAppareil => ({ ...calme, inventory: { ...calme.inventory!, disks } });
+  const nu = { ...DISQUE, serial: null };
+  const wwid = { ...nu, path: "/dev/sda", identity: { kind: "wwid" as const, value: "NAA.00112233445566778899AABBCCDDEEFF", status: "valid" as const } };
+  const seul = { ...nu, path: "/dev/vda", size_bytes: 64e9, identity: { kind: "single" as const, value: "64000000000", status: "valid" as const } };
+  const inconnu = { ...nu, path: "/dev/vdb", identity: { kind: "serial" as const, value: null, status: "missing" as const } };
+  const double = { ...wwid, identity: { ...wwid.identity, status: "ambiguous" as const } };
+
+  expect(disquesVisables(avec(wwid, inconnu, double)).map((d) => d.valeur)).toEqual(["/dev/sda:NAA.00112233445566778899AABBCCDDEEFF"]);
+  expect(disquesVisables(avec(seul)).map((d) => d.valeur)).toEqual(["/dev/vda:64000000000"]);
+  // La taille sert au moteur : à l’écran, elle passerait pour un numéro.
+  const page = rendre(avec(seul), { onglet: "disques" });
+  expect(page).not.toContain("64000000000");
+  expect(page).toContain("se lisent dans l’activité");
 });
 
 test("une_demande_d_inventaire_non_transmise_est_dite", () => {

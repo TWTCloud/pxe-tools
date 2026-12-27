@@ -282,8 +282,11 @@ export interface DisqueAppareil {
   transport: string | null;
   rotational: boolean | null;
   size_bytes: number | null;
-  /** Identité qui permet de viser ce disque sans se tromper. */
-  identity: { kind: "serial" | "wwid"; value: string | null; status: "valid" | "ambiguous" | "missing" };
+  /**
+   * Identité qui permet de viser ce disque sans se tromper. `single` : le seul disque de l’appareil, sans numéro de
+   * série ni WWID ; `value` est alors sa taille en octets, à renvoyer telle quelle mais pas à montrer.
+   */
+  identity: { kind: "serial" | "wwid" | "single"; value: string | null; status: "valid" | "ambiguous" | "missing" };
   smart: {
     verdict: "passed" | "failed" | null;
     power_on_hours: number | null;
@@ -446,7 +449,7 @@ export interface HistoriqueAppareil {
         ended_at: string | null;
       }[]
     | null;
-  /** Par disque identifié par son numéro de série ; les vingt derniers tests de chacun. */
+  /** Par disque identifié par son numéro de série ou son WWID ; les vingt derniers tests de chacun. */
   disk_history: {
     serial: string;
     path: string;
@@ -521,7 +524,7 @@ export type ModeTest =
   | "badblocks_long_rw";
 
 /*
- * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est un numéro de série
+ * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est
  * valide : `${path}:${identity.value}`.
  */
 
@@ -734,7 +737,7 @@ export interface DemandePartition {
   network_scope?: "cards";
   /** L’adresse MAC, sans deux-points, de la carte principale. */
   network_primary?: string;
-  /** `wipe_disk_N` : « mode:chemin:numéro de série ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
+  /** `wipe_disk_N` : « mode:chemin:identité ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
   [champ: `wipe_disk_${number}` | `opt_${string}` | `net_${string}`]: string;
 }
 
