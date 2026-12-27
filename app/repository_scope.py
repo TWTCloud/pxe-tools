@@ -418,7 +418,11 @@ def _preserve_untracked(root, env):
                 records.append((path, None, os.readlink(source), info))
             elif stat.S_ISREG(info.st_mode):
                 saved = backup / str(index)
-                shutil.copy2(source, saved, follow_symlinks=False)
+                try:
+                    shutil.copy2(source, saved, follow_symlinks=False)
+                except PermissionError:
+                    raise ScopeError(f"{path} n'appartient pas au dépôt et ce compte ne peut pas le lire : "
+                                     "déplacer ce fichier ou lui en donner la lecture") from None
                 records.append((path, saved, None, info))
             else:
                 raise ScopeError("unsupported untracked filesystem object; preserve it before changing scope")

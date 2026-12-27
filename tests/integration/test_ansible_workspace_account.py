@@ -169,8 +169,15 @@ class WorkspaceAccount(unittest.TestCase):
         os.environ["GIT_CONFIG_GLOBAL"] = str(configuration)
         (self.checkout / "local-link").symlink_to(kept)
         os.link(kept, self.checkout / "local-file")
-        (self.checkout / "local-private").write_text("root\n")
-        (self.checkout / "local-private").chmod(0o600)
+        private = self.checkout / "local-private"
+        private.write_text("root\n")
+        private.chmod(0o600)
+        result = self.job(worker.run_ansible_repo_pull_job, "ansible:repo_pull")
+        self.assertEqual(result[0], "failed")
+        self.assertIn("local-private", str(result))
+        private.chmod(0o640)
+        self.assertEqual(private.stat().st_uid, 0)
+        os.chown(private, 0, account.pw_gid)
         self.exercise()
         others = {path.name for path in self.checkout.rglob("*") if path.lstat().st_uid != account.pw_uid}
         self.assertEqual(others, {"local-link", "local-file", "local-private"})
