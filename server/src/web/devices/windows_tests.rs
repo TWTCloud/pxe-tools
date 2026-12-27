@@ -3,7 +3,7 @@
 use super::{ready, report, serve, Report};
 use crate::web::{
     testing::{html, master_key, DatabaseFile, WindowsMedia},
-    winpe::Editions,
+    winpe::{native_installer, Editions},
     Reply,
 };
 use hyper::StatusCode;
@@ -451,7 +451,30 @@ fn the_disk_stays_the_boot_target_while_the_playbook_runs() {
     let mut db = fixture.database.open();
     assert!(ready(&mut db, &key, TARGET, format!("ready\n{}\n", host_key()).as_bytes()).unwrap());
 
-    assert!(super::boot_target(&db).unwrap().is_some());
+    let target = super::boot_target(&db).unwrap().expect("disk boot");
+    assert!(target.media.is_none(), "nothing left to install");
     db.execute("UPDATE actions SET status='success' WHERE machine_id=7", []).unwrap();
     assert!(super::boot_target(&db).unwrap().is_none());
+}
+
+#[test]
+fn microsoft_loader_hands_the_script_once_to_the_scheduled_machine() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.post(&unattended("3")), StatusCode::SEE_OTHER);
+    let target = super::boot_target(&fixture.database.open()).unwrap().expect("scheduled machine");
+    assert_eq!((target.mac.as_str(), target.media), ("02:00:00:00:00:07", Some(fixture._media.digest.clone())));
+
+    let config = fixture._media.root.join("database.json");
+    std::fs::write(&config, json!({"driver": "sqlite", "path": fixture.database.0}).to_string()).unwrap();
+    let pin = "ab".repeat(32);
+    let ask = |mac: &str, peer: IpAddr| {
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        native_installer(&config, &fixture._media.root, mac, peer, server, 80, (8443, &pin)).unwrap()
+    };
+    assert!(ask("02-00-00-00-00-08", TARGET).is_none(), "another machine");
+    assert!(ask("02-00-00-00-00-07", IpAddr::V4(Ipv4Addr::new(192, 0, 2, 51))).is_none(), "another address");
+    let script = ask("02-00-00-00-00-07", TARGET).expect("installation script");
+    let key = binding(&fixture)["plan"]["key"].as_str().unwrap().to_owned();
+    assert!(script.contains(&format!("/pxe/windows/start/{key}/unattend-secure.xml")), "{script}");
+    assert!(ask("02-00-00-00-00-07", TARGET).is_none(), "a restart must not erase the disk again");
 }

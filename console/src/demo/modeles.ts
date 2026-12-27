@@ -101,7 +101,7 @@ export function reglagesModeleDemo(id: string): ReglagesDebian {
     network_plan: v("network_plan"),
     disk_constraints: v("disk_constraints"),
     wipe_plan: v("wipe_plan"),
-    reference: { selected: v("based_on_machine_id"), devices: [], disks: [], interfaces: [] },
+    reference: { selected: v("based_on_machine_id"), devices: [], disks: [], interfaces: [], boot_mode: null },
   };
 }
 

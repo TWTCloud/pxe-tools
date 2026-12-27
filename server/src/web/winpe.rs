@@ -23,6 +23,8 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    thread,
+    time::{Duration, Instant},
 };
 
 pub(super) const PREFIX: &str = "/pxe/windows/";
@@ -32,6 +34,8 @@ pub(super) const SETTINGS: &str = "/settings/windows";
 pub(super) const FILES: [&str; 4] = ["wimboot", "BCD", "boot.sdi", "boot.wim"];
 const SELECTION: &str = "winpe_edition";
 const MANIFEST_LIMIT: u64 = 32768;
+// Au-delà de la pause du worker après une erreur (30 s), en deçà des 60 s que WinPE accorde à la réponse.
+const LOADER_WITHDRAWAL: Duration = Duration::from_secs(45);
 
 pub(super) struct Edition {
     id: String,
@@ -468,6 +472,9 @@ exit 1
 }
 
 pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
+/// Démarrage par le chargeur de Microsoft : WinPE demande lui-même son script.
+pub(super) const NATIVE: &str = "/pxe/windows/native/";
+const NATIVE_SCRIPT: &str = "pxe-install.cmd";
 pub(super) const HELPER: &str = "pxe-winpe.exe";
 pub(super) const ANSWER: &str = "pxe-unattend.xml";
 pub(super) const SECURE_ANSWER: &str = "unattend-secure.xml";
@@ -517,6 +524,40 @@ initrd --name {HELPER} ${{launcher}}{HELPER} || exit 1
 {answer}boot || exit 1
 "#
     ))
+}
+
+/// Les fichiers ajoutés au `boot.wim` servi par TFTP, donc sans aucun secret.
+pub(super) fn native_files(server: Ipv4Addr, port: u16, mac: &str) -> [(&'static str, String); 2] {
+    let script = format!("{}{NATIVE}{}/{NATIVE_SCRIPT}", origin(server, port), mac.replace(':', "-"));
+    [
+        ("winpeshl.ini", startup_settings()),
+        (
+            "pxe-start.cmd",
+            include_str!("../../../tools/windows-pxe/bootstrap.cmd")
+                .replace("@SCRIPT_URL@", &script)
+                .replace('\n', "\r\n"),
+        ),
+    ]
+}
+
+pub(super) fn native_target(path: &str) -> Option<&str> {
+    path.strip_prefix(NATIVE)?.strip_suffix(NATIVE_SCRIPT)?.strip_suffix('/')
+}
+
+pub(super) fn native_installer(
+    config: &Path,
+    root: &Path,
+    mac: &str,
+    peer: IpAddr,
+    server: Ipv4Addr,
+    port: u16,
+    tls: (u16, &str),
+) -> Result<Option<String>, ErrorBox> {
+    let selected = Editions::load(root)?.selected(config, Some(mac), peer, false)?;
+    let Some(BootEdition::Stock { key, .. }) = selected else {
+        return Ok(None);
+    };
+    Ok(installer(config, root, &key, peer, server, port, tls)?.map(|files| files.commands))
 }
 
 pub(super) fn installer(
@@ -640,7 +681,26 @@ pub(super) fn report(
         return Ok(false);
     };
     let mut connection = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    super::devices::windows::report(&mut connection, key, peer, report)
+    let recorded = super::devices::windows::report(&mut connection, key, peer, report)?;
+    if recorded && matches!(report, super::devices::windows::Report::Applied)
+        && !loader_withdrawn(Path::new(crate::WINDOWS_HOSTS), LOADER_WITHDRAWAL)
+    {
+        eprintln!("[windows-pxe] Image appliquée, mais le DHCP annonce encore le chargeur réseau");
+    }
+    Ok(recorded)
+}
+
+// WinPE redémarre dès la réponse, alors que le worker ne relit la base que toutes les cinq
+// secondes : répondre avant lui laisserait le DHCP annoncer encore le chargeur au firmware.
+fn loader_withdrawn(hosts: &Path, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while fs::read_to_string(hosts).is_ok_and(|hosts| hosts.contains(",set:pxe-wds")) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 pub(super) fn startup_settings() -> String {
@@ -671,9 +731,9 @@ pub(super) fn response(body: String) -> Reply {
 
 #[cfg(test)]
 mod tests {
-    use super::{windows_iso_ready, Editions};
+    use super::{loader_withdrawn, windows_iso_ready, Editions};
     use crate::web::testing::WindowsMedia;
-    use std::fs;
+    use std::{fs, thread, time::Duration};
 
     #[test]
     fn stock_iso_readiness_requires_payload_files() {
@@ -717,5 +777,27 @@ mod tests {
         assert!(!editions.server(&format!("iso:{digest}:2")));
         assert!(!editions.server(&format!("iso:{digest}:3")));
         assert!(!editions.server("windows11-professional"));
+    }
+
+    #[test]
+    fn winpe_restarts_only_once_dhcp_no_longer_names_the_loader() {
+        let hosts = std::env::temp_dir()
+            .join(format!("pxe-tools-hosts-{}", crate::random_hex::<16>().unwrap()));
+        assert!(loader_withdrawn(&hosts, Duration::ZERO), "no DHCP selection");
+        for other in ["", "02:00:00:00:00:07,set:pxe-windows\n", "02:00:00:00:00:07,set:pxe-disk\n"] {
+            fs::write(&hosts, other).unwrap();
+            assert!(loader_withdrawn(&hosts, Duration::ZERO), "{other}");
+        }
+
+        fs::write(&hosts, "02:00:00:00:00:07,set:pxe-wds\n").unwrap();
+        assert!(!loader_withdrawn(&hosts, Duration::from_millis(150)));
+        let path = hosts.clone();
+        let worker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            fs::write(path, "02:00:00:00:00:07,set:pxe-disk\n").unwrap();
+        });
+        assert!(loader_withdrawn(&hosts, Duration::from_secs(10)));
+        worker.join().unwrap();
+        fs::remove_file(&hosts).unwrap();
     }
 }
