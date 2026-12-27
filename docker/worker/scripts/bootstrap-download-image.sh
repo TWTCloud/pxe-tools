@@ -184,11 +184,15 @@ download_with_progress() {
     # ratait TOUJOURS, $total valait 0 en permanence, d'où le message sans
     # total ("· 35 Mo téléchargés") quel que soit l'état réel du réseau.
     local total="${TOTALS[$key]:-0}"
+    # 2 Gio et 2 h par fichier : large marge pour un noyau ou un initrd.
+    local max_kib=2097152 max_seconds=7200
     if [ -n "$rpm_repository" ]; then
-        curl -fsSL "${curl_protocols[@]}" --retry 2 --connect-timeout 15 \
-            --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" &
+        ( bounded_download "$max_kib" "$max_seconds" \
+            curl -fsSL "${curl_protocols[@]}" --retry 2 --connect-timeout 15 \
+            --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" ) &
     else
-        wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$dest.tmp" "$url" &
+        ( bounded_download "$max_kib" "$max_seconds" \
+            wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$dest.tmp" "$url" ) &
     fi
     local download_pid=$!
 

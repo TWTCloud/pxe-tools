@@ -152,7 +152,7 @@ if [ -z "$iso_size" ] || [ "$iso_size" = "0" ]; then
     iso_size=$(curl -sL --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$iso_url" 2>/dev/null \
         | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1)
 fi
-iso_size=${iso_size:-0}
+[[ "$iso_size" =~ ^[1-9][0-9]{0,14}$ ]] || iso_size=0
 echo "[download-image-iso]   taille upstream : $(human_size "$iso_size")"
 if [ "$iso_size" -gt "$(( $(stat -f -c '%a*%S' "$iso_stage_dir") ))" ]; then
     publish_error "Espace insuffisant pour télécharger l’image ($(human_size "$iso_size") nécessaires)"
@@ -163,7 +163,9 @@ fi
 # 2. Download avec progress live (50% du job)
 # ------------------------------------------------------------------------
 publish "$label · téléchargement…" 2
-wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" &
+# 16 Gio et 12 h : large marge pour une ISO d'installation.
+( bounded_download 16777216 43200 \
+    wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" ) &
 wget_pid=$!
 
 while kill -0 "$wget_pid" 2>/dev/null; do
