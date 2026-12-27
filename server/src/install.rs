@@ -921,7 +921,7 @@ mod tests {
         let db = database();
         db.execute_batch(
             "INSERT INTO installations(id,machine_id,action_id,install_status) VALUES(1,1,7,'in_progress');
-             INSERT INTO wipes(id,machine_id,action_id,wipe_status,disks_json) VALUES(1,1,7,'running','[]');",
+             INSERT INTO wipes(id,machine_id,action_id,wipe_status,disks_json,wipe_mode) VALUES(1,1,7,'running','[]','quick');",
         )
         .unwrap();
         ping_phase(&db, "install", 1, "late-command", "running", None).unwrap();
