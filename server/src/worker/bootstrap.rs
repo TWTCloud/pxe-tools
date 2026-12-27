@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod iso_share;
+
 type ErrorBox = Box<dyn Error + Send + Sync>;
 pub(crate) const APPLY_NETWORK: &str = "bootstrap:apply_pxe_network";
 pub(crate) const RESTART_NETWORK: &str = "bootstrap:restart_dnsmasq";
@@ -64,6 +66,7 @@ const JOBS: &[(&str, &str, Option<&str>)] = &[
     ),
     (AUTO_CATALOG, "bootstrap-refresh-catalog-v2.sh", None),
     (crate::alpine::JOB, "bootstrap-prepare-alpine.sh", None),
+    (iso_share::JOB, "bootstrap-apply-iso-share.sh", None),
 ];
 
 pub(super) fn supports(kind: &str) -> bool {
