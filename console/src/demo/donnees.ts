@@ -27,7 +27,7 @@ export const SYSTEMES: SystemeResume[] = [
 const ilYA = (minutes: number) => Math.floor(Date.now() / 1000) - minutes * 60;
 
 export const notifications = (): Notification[] => [
-  { key: "n1", title: "L’installation d’atelier-05 a échoué", detail: "Le miroir de téléchargement n’a pas répondu.", href: "#/appareils/atelier-05/suivi", tone: "error", at: ilYA(38) },
-  { key: "n2", title: "Un nouvel appareil est apparu", detail: "Lenovo ThinkCentre M720q, prêt à installer.", href: "#/appareils/02-00-00-00-00-07", tone: "info", at: ilYA(4) },
-  { key: "n3", title: "atelier-01 est installé", detail: "Debian 13.8, en 18 minutes.", href: "#/appareils/atelier-01", tone: "success", at: Date.parse("2026-12-12T10:42:00+01:00") / 1000 },
+  { key: "n1", title: "L’installation d’atelier-05 a échoué", detail: "Le miroir de téléchargement n’a pas répondu.", href: "/admin/inventaire/atelier-05", app: "/appareils/atelier-05/suivi", tone: "error", at: ilYA(38) },
+  { key: "n2", title: "Un nouvel appareil est apparu", detail: "Lenovo ThinkCentre M720q, prêt à installer.", href: "/admin/inventaire/02-00-00-00-00-07", app: "/appareils/02-00-00-00-00-07", tone: "info", at: ilYA(4) },
+  { key: "n3", title: "atelier-01 est installé", detail: "Debian 13.8, en 18 minutes.", href: "/admin/inventaire/atelier-01", app: "/appareils/atelier-01", tone: "success", at: Date.parse("2026-12-12T10:42:00+01:00") / 1000 },
 ];

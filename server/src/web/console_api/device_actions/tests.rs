@@ -240,7 +240,8 @@ async fn reglages_partiels() {
 /// Le même changement laisse la même base, événements et menus compris, que l’ancienne page.
 #[tokio::test]
 async fn les_reglages_font_comme_l_ancienne_page() {
-    const DATES: &str = "UPDATE machine_events SET created_at=''; UPDATE init_jobs SET created_at=''; UPDATE machines SET created_at='';";
+    // Le déclencheur remettrait l’heure courante dans `updated_at` pendant cet effacement.
+    const DATES: &str = "DROP TRIGGER machines_updated; UPDATE machine_events SET created_at=''; UPDATE init_jobs SET created_at=''; UPDATE machines SET created_at='',updated_at='';";
     let (page, api) = (bench(), bench());
     submit(&page, "/admin/inventaire/4", "_method=PUT&boot_mode=tftp&local_boot_source=manual&notes=Baie+3").await;
     accepted(&api, "PATCH", "/4", json!({"boot_mode": "tftp", "local_boot_source": "manual", "notes": "Baie 3"}), 204).await;
@@ -498,7 +499,7 @@ async fn test_de_disques_refuse() {
         body[key] = value;
         body
     };
-    let changed = "Un disque sélectionné a changé. Vérifiez les numéros de série et choisissez à nouveau les tests.";
+    let changed = "Un disque sélectionné a changé. Vérifiez les disques et choisissez à nouveau les tests.";
     let confirm = "Saisissez DETRUIRE en majuscules pour confirmer l’effacement des disques choisis.";
     for (body, expected, message) in [
         (json!({}), (422, "invalid_request", "disks"), "Choisissez un test pour au moins un disque."),
@@ -576,6 +577,78 @@ async fn effacement_programme() {
     }
 }
 
+// Ce que la programmation enregistre, le suivi doit le relire.
+#[tokio::test]
+async fn le_suivi_nomme_les_disques_vises() {
+    async fn followed(path: &str, body: Value) -> Vec<(String, String)> {
+        let bench = bench();
+        let reply = accepted(&bench, "POST", path, body, 201).await;
+        let action = reply["action_id"].as_str().unwrap();
+        let tracked = get(&bench, ROOT, &format!("/admin/api/actions/{action}")).await;
+        tracked["disks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|disk| (disk["disk"].as_str().unwrap().into(), disk["mode"].as_str().unwrap().into()))
+            .collect()
+    }
+
+    // La réparation d’un disque passe par ce même test.
+    let tested: Vec<_> = followed("/4/disktests", writing_test()).await.into_iter().map(|(disk, _)| disk).collect();
+    assert_eq!(tested, ["/dev/sdb", "sda"]);
+
+    let wiped = json!({"targets": [{"disk": DISK, "mode": "full"}, {"disk": OTHER_DISK, "mode": "partial"}], "confirm": "EFFACER"});
+    let expected = [("sda", "Effacement complet"), ("/dev/sdb", "Effacement rapide")]
+        .map(|(disk, mode)| (disk.to_owned(), mode.to_owned()));
+    assert_eq!(followed("/4/wipes", wiped).await, expected);
+}
+
+/// Une machine virtuelle : des WWID, ou un seul disque sans aucun identifiant.
+#[tokio::test]
+async fn effacement_et_test_sans_numero_de_serie() {
+    let wwid = |digit: &str| format!("NAA.{}", digit.repeat(32));
+    let virtual_disk = |name: &str, digit: &str| {
+        json!({"name": name, "vendor": "Msft", "model": "Virtual Disk", "size_bytes": 64_000_000_000_i64,
+               "identity": {"kind": "wwid", "value": wwid(digit), "source": "sysfs-wwid", "status": "valid"}})
+    };
+    let bare = |name: &str| json!({"name": name, "size_bytes": 32_000_000_000_i64});
+    for (disks, targets, kind) in [
+        (json!([virtual_disk("sda", "1")]), vec![format!("/dev/sda:{}", wwid("1"))], "wwid"),
+        (
+            json!([virtual_disk("sda", "1"), virtual_disk("sdb", "2")]),
+            vec![format!("/dev/sda:{}", wwid("1")), format!("/dev/sdb:{}", wwid("2"))],
+            "wwid",
+        ),
+        (json!([bare("vda")]), vec!["/dev/vda:32000000000".to_owned()], "single"),
+    ] {
+        for (path, column) in [("/4/wipes", "SELECT disks_json FROM wipes"), ("/4/disktests", "SELECT jobs_json FROM disk_tests")] {
+            let bench = bench();
+            let db = bench.database.open();
+            db.execute("UPDATE machines SET inventory_json=?1 WHERE id=4", [json!({"disks": disks}).to_string()]).unwrap();
+            let body = if path == "/4/wipes" {
+                let targets: Vec<_> = targets.iter().map(|disk| json!({"disk": disk, "mode": "partial"})).collect();
+                json!({"targets": targets, "confirm": "EFFACER"})
+            } else {
+                let disks: Vec<_> = targets.iter().map(|disk| json!({"disk": disk, "mode": "badblocks_quick_ro"})).collect();
+                json!({"disks": disks})
+            };
+            accepted(&bench, "POST", path, body, 201).await;
+            let saved: Value = serde_json::from_str(&one::<String>(&db, column)).unwrap();
+            let kinds: Vec<_> = saved.as_array().unwrap().iter().map(|disk| disk["identity"]["kind"].clone()).collect();
+            assert_eq!(kinds, vec![json!(kind); targets.len()], "{path}");
+        }
+    }
+    // Deux disques sans identifiant : aucun ne peut être désigné, ni par sa taille ni sans elle.
+    let bench = bench();
+    let db = bench.database.open();
+    db.execute("UPDATE machines SET inventory_json=?1 WHERE id=4", [json!({"disks": [bare("vda"), bare("vdb")]}).to_string()]).unwrap();
+    for disk in ["/dev/vda:32000000000", "/dev/vda:"] {
+        let body = json!({"targets": [{"disk": disk, "mode": "full"}], "confirm": "EFFACER"});
+        refused(&bench, ("POST", "/4/wipes"), body, (409, "disk_changed", ""), "").await;
+    }
+    assert_eq!(one::<i64>(&db, "SELECT COUNT(*) FROM actions"), 0);
+}
+
 #[tokio::test]
 async fn effacement_exige_le_mot() {
     let bench = bench();
@@ -597,7 +670,7 @@ async fn effacement_refuse() {
     let target = |disk: &str, mode: &str| json!({"disk": disk, "mode": mode});
     let mut after = wipe();
     after["post_action"] = "wait".into();
-    let changed = "Un disque sélectionné a changé ou figure plusieurs fois. Vérifiez les numéros de série et sélectionnez à nouveau les disques.";
+    let changed = "Un disque sélectionné a changé ou figure plusieurs fois. Vérifiez les disques et sélectionnez à nouveau les disques.";
     for (body, expected, message) in [
         (request(json!([])), (422, "invalid_request", "targets"), "Sélectionnez au moins un disque à effacer."),
         (json!({}), (422, "invalid_request", "targets"), "Sélectionnez au moins un disque à effacer."),

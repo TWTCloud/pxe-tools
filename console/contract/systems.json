@@ -1,0 +1,51 @@
+{
+  "images": [
+    {
+      "id": "1",
+      "distro": "debian",
+      "title": "Debian 13.7.0",
+      "version": "13.7.0",
+      "arch": "amd64",
+      "state": "ready",
+      "enabled": true,
+      "progress": null,
+      "error": null,
+      "size_bytes": null,
+      "downloaded_at": null,
+      "updated_at": null,
+      "iso_retained": null,
+      "actions": {
+        "enable": {
+          "allowed": false,
+          "reason": "Dernière image de découverte et de secours pour cette architecture. Conservez une image Debian de démarrage réseau active pour ces opérations."
+        },
+        "download": {
+          "allowed": false,
+          "reason": "Dernière image de découverte et de secours pour cette architecture. Conservez une image Debian de démarrage réseau active pour ces opérations."
+        },
+        "delete": {
+          "allowed": false,
+          "reason": "Dernière image de découverte et de secours pour cette architecture. Conservez une image Debian de démarrage réseau active pour ces opérations."
+        }
+      }
+    }
+  ],
+  "windows": [],
+  "preparations": [
+    {
+      "job": "6",
+      "title": "Média d’installation",
+      "source": null,
+      "state": "pending",
+      "message": null,
+      "received_bytes": null,
+      "total_bytes": null
+    }
+  ],
+  "service": {
+    "version": "3.22",
+    "state": "preparing",
+    "job": "5"
+  },
+  "active": true
+}

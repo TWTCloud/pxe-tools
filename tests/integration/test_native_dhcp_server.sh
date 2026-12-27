@@ -12,9 +12,10 @@ client_namespace=pxe-dhcp-client
 outside_namespace=pxe-dhcp-outside
 server_interface=pxe-dhcp0
 fixture=$(mktemp -d)
+http=$(. /var/lib/pxe-tools-native/runtime.env; printf '%s' "$HTTP_ROOT")
 trap 'ip netns delete "$outside_namespace" 2>/dev/null || true
       ip netns delete "$client_namespace" 2>/dev/null || true
-      rm -rf -- "$fixture"' EXIT
+      rm -rf -- "$fixture" "${http:?}/netboot/alpine-service"' EXIT
 trap 'printf "DHCP integration failed at line %s\n" "$LINENO" >&2
       journalctl -u pxe-tools-dnsmasq.service --no-pager -n 25 >&2
       tail -n 45 /var/lib/pxe-tools-native/log/dnsmasq.log >&2 || true' ERR
@@ -38,6 +39,18 @@ wait_network() {
     printf 'Network job %s still %s\n' "$job" "$state" >&2
     return 1
 }
+
+# A small image with its recorded digests: the boot network refuses to start without one.
+publish_alpine() (
+    version=$(python3 -c 'import json; print(json.load(open("/opt/pxe-tools/scripts/alpine-release.json"))["version"])')
+    for arch in amd64 arm64; do
+        install -d -m 0755 "$1/netboot/alpine-service/$version/$arch"
+        cd "$1/netboot/alpine-service/$version/$arch"
+        for file in linux initrd.gz modloop service.apkovl.tar.gz; do printf 'fixture' >"$file"; done
+        { printf '%s\n' "$version"; sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready
+    done
+)
+publish_alpine "$http"
 
 ip netns add "$client_namespace"
 ip link add "$server_interface" type veth peer name pxe-dhcp-peer
@@ -142,11 +155,31 @@ ip link set pxe-other0 up
 ip -n "$outside_namespace" link set pxe-other-peer up
 ip netns exec "$outside_namespace" python3 "$client_probe" pxe-other-peer --no-offer
 
+remove_alpine() {
+    "${admin[@]}" -H 'Origin: https://127.0.0.1' -H 'Content-Type: application/json' \
+        -X DELETE -d "$1" -o "$fixture/removal.json" -w '%{http_code}' \
+        https://127.0.0.1/admin/api/systems/service
+}
+alpine_versions="$http/netboot/alpine-service"
+printf '%s\n' 'Alpine stays while the boot network needs it'
+test "$(remove_alpine '{"confirm":"Alpine"}')" = 409
+grep -Fq '"image_in_use"' "$fixture/removal.json"
+test "$(find "$alpine_versions" -name .alpine-ready | wc -l)" -eq 2
+
 test "$("${admin[@]}" "${post[@]}" -d 'role=console' "$route")" = 303
 job=$(sqlite3 "$db" "SELECT max(id) FROM init_jobs WHERE job_type='bootstrap:apply_pxe_network'")
 wait_network "$job"
 test -z "$(ss -Hlun '( sport = :67 )')"
 "${admin[@]}" -f "$route" >/dev/null
+
+printf '%s\n' 'Once it is off, the worker removes every version, and nothing beside them'
+install -d -m 0755 "$alpine_versions/3.0.0/amd64" "$alpine_versions/kept"
+test "$(remove_alpine '{"confirm":"alpine"}')" = 422
+test "$(remove_alpine '{"confirm":"Alpine"}')" = 202
+wait_network "$(python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["job"]))' "$fixture/removal.json")"
+test "$(ls -A "$alpine_versions")" = kept
+systemctl is-active --quiet pxe-tools-worker.service
+
 python3 -B - "$db" "$image" "$preset" "$dhcp_device" "$fixed_device" <<'PY'
 import sqlite3
 import sys
@@ -160,6 +193,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute('DELETE FROM machines WHERE id IN (?,?)', (reserved, fixed))
     db.execute('DELETE FROM presets WHERE id=?', (preset,))
     db.execute('DELETE FROM os_images WHERE id=?', (image,))
+    # The image leaves with this fixture; the next ones start without prepared menus.
+    db.execute("DELETE FROM settings WHERE key='alpine_boot_menus_version'")
     assert not db.execute('SELECT 1 FROM dhcp_reservations WHERE machine_id=?', (reserved,)).fetchone()
 PY
 rm -- "$HTTP_ROOT/netboot/debian/13.63.99/amd64/linux" "$HTTP_ROOT/netboot/debian/13.63.99/amd64/initrd.gz"

@@ -55,6 +55,46 @@ déléguées à un autre hôte, de collecte de faits (`setup`) ou locales (`debu
 pour cela son greffon `pxe_provision_receipt` devant les chemins de greffons
 que donne `ansible-config` : ceux de l’`ansible.cfg` du dépôt restent chargés.
 
+Un playbook encore en cours au bout de 30 minutes est arrêté avec tous les
+processus qu’il a lancés sur le serveur, et son exécution passe en échec, après
+une installation comme à la relance. Cette limite n’arrête rien sur la machine
+cible : une commande qui y est déjà lancée peut encore s’y terminer.
+
+Le nom d’hôte d’un appareil doit être celui d’une machine de l’inventaire :
+le playbook n’agit que sur elle. Il ne contient que des lettres, chiffres, `.`,
+`_` et `-`, et n’est ni `all`, ni `ungrouped`, ni `localhost`, ni `127.0.0.1`.
+Un groupe peut porter le même nom qu’une machine, pas en tenir lieu. Le worker
+le vérifie avec `ansible-inventory` avant chaque lancement et refuse sinon de
+lancer le playbook. La console refuse ces noms à la saisie, ainsi que ceux des
+groupes sans machine homonyme, tels que lus au dernier lancement.
+
+Un redéploiement reçoit les mêmes variables que l’installation. Quand
+l’approbation des sources est activée, il n’exécute que les fichiers approuvés
+pour le rôle. Il est refusé tant que le dépôt a avancé depuis l’approbation, y
+compris après un envoi reçu par le webhook : approuvez les fichiers, puis
+relancez.
+
+Le service web ne lit pas le clone des playbooks, privé au compte Ansible. Un
+envoi limité à `host_vars/<machine>` relance cette machine. Un envoi de portée
+globale, ou dont l’inventaire ou le playbook est illisible, relance tous les
+appareils dont le redéploiement automatique est activé. Quand la portée n’a pas
+pu être lue, le journal du service, la tâche et l’historique de chaque appareil
+l’indiquent.
+
+Avec l’approbation activée, installation et redéploiement exigent un inventaire
+désigné par `ANSIBLE_INVENTORY`, placé **hors du dépôt cloné** : Ansible charge
+les `group_vars` et `host_vars` voisins d’un inventaire et exécute un inventaire
+exécutable, sans qu’aucun de ces fichiers soit approuvé.
+
+Les variables supplémentaires s’approuvent aussi, dans les réglages Ansible :
+la page liste celles des modèles et des appareils, et un Admin approuve leur
+texte exact, rôle par rôle. Seul un objet JSON s’approuve, sans clé
+`__ansible…` ; Ansible le reçoit réécrit en ASCII. Installation et
+redéploiement sont refusés tant que leurs variables ne le sont pas. Des
+variables saisies à la programmation d’une installation doivent d’abord figurer
+dans un modèle. L’approbation porte sur le rôle et le texte, pas sur
+l’appareil, et reste acquise ; retirer des variables n’en demande pas.
+
 Le paquet refuse un compte préexistant dont le groupe principal n’est pas le
 groupe dédié ou qui possède des groupes supplémentaires ; il ne modifie pas
 ce compte. Cette vérification ne détecte pas tous les droits accordés par des
@@ -64,3 +104,6 @@ l’administrateur doit vérifier ces accès sur une machine existante.
 Les collections, les installations sur des cibles SSH réelles et les autres
 versions de distribution nécessitent leurs propres validations. Le module et
 le socle doivent être compatibles : ce paquet demande la branche 0.1 du socle.
+
+Un serveur que PXE Tools n’a pas installé se configure avec
+[`pxe-tools remote`](REMOTE.md).

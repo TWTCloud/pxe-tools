@@ -4,6 +4,9 @@
 # après les transitions machine/action. Le menu default reste la découverte
 # pour les machines inconnues.
 #
+# Chaque carte relevée par l'inventaire reçoit le menu de son appareil ; une carte
+# commune à plusieurs appareils n'en reçoit aucun et retombe sur la découverte.
+#
 # Le secours prime, puis l'effacement et le diagnostic disque. Pour une
 # machine configured ou installing, CONFIG charge /pxe/bios.cfg sur le
 # serveur. Celui-ci vérifie l'action et la sélection à chaque démarrage,
@@ -137,7 +140,7 @@ cleanup_batch() { rm -f -- "$batch"/*; rmdir -- "$batch" 2>/dev/null || true; }
 trap cleanup_batch EXIT
 trap 'exit 1' HUP INT TERM
 sqlite3 -cmd '.timeout 5000' -json "$DB_PATH" \
-    "SELECT mac, hostname, status, rescue_mode, local_boot_source,
+    "SELECT mac, hostname, status, rescue_mode, local_boot_source, inventory_json,
             COALESCE(json_extract(install_config_json, '\$.distro'), '') AS m_distro,
             COALESCE(json_extract(install_config_json, '\$.version_full'), '') AS m_version_full
      FROM machines" > "$batch/rows.json"

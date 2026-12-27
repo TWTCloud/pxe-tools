@@ -1,0 +1,78 @@
+# Configurer un serveur que PXE Tools n’a pas installé
+
+Un VPS ou une machine déjà en service peut recevoir un playbook sans passer par
+le démarrage réseau. PXE Tools s’y connecte en SSH : la console n’a pas à être
+joignable depuis Internet. Il faut le module Ansible activé et, sur le serveur,
+`openssh-server`, `sudo` et Python 3.
+
+Tout se commande sur le serveur PXE Tools, sans la console :
+
+```sh
+sudo pxe-tools remote add vps-1 --address 192.0.2.10 --playbook web --group edge
+sudo pxe-tools remote prepare vps-1
+sudo pxe-tools remote show vps-1
+sudo pxe-tools remote run vps-1
+sudo pxe-tools remote log vps-1
+```
+
+`sudo pxe-tools remote` seul affiche toutes les commandes.
+
+1. `add` enregistre l’adresse (IPv4, IPv6 ou nom DNS), le port, le compte, le
+   playbook et le groupe. Le compte `root` est refusé. Les variables sont un
+   objet JSON lu sur l’entrée standard : `--variables-stdin < variables.json`.
+2. `prepare` affiche une commande à coller sur le serveur. Elle crée le compte,
+   dépose la clé publique, autorise `sudo` sans mot de passe et affiche
+   l’empreinte. Elle peut être relancée. `--from` limite la clé aux adresses
+   d’où PXE Tools se connecte : conseillé pour un serveur exposé.
+3. La vérification contrôle la connexion, `sudo`, Python, le système et
+   l’architecture. Elle part seule quand le serveur a pu déclarer son empreinte ;
+   sinon, demandez-la avec `verify`.
+4. `run` lance le playbook. Chaque relance est une nouvelle tâche ; `jobs`
+   donne l’historique. Le mot de passe Vault se saisit dans la console ou avec
+   `sudo pxe-tools remote vault < fichier`.
+
+## Identité du serveur
+
+PXE Tools n’ouvre aucune connexion avant de connaître l’empreinte du serveur.
+Dans l’ordre de préférence :
+
+- **déclarée** : le serveur joint la console en HTTPS et transmet son empreinte,
+  protégée par le code de la commande. Ce code dure une heure et sert une fois ;
+- **recollée** : sinon, la commande affiche une ligne `pxe-identity …` à donner à
+  `trust vps-1 --line '…'` ;
+- **fournie** : `trust vps-1 --fingerprint SHA256:…`, avec l’empreinte
+  qu’affiche l’hébergeur ;
+- **première empreinte acceptée** : `trust vps-1 --accept-first-contact`. Rien ne
+  prouve alors que le bon serveur répond. Ce choix se fait serveur par serveur et
+  reste dans le journal d’accès avec son auteur.
+
+Une empreinte différente bloque le serveur : plus aucune connexion ni exécution.
+Vérifiez-la auprès du serveur ou de l’hébergeur, puis validez-la avec `trust`.
+Aucune option ne désactive ce contrôle.
+
+## Inventaire et approbation
+
+Le serveur est ajouté à l’inventaire configuré, pour cette exécution seulement,
+sous son nom et dans son groupe : il reçoit donc les `group_vars` et `host_vars`
+du dépôt. Le playbook doit viser ce nom ou ce groupe dans `hosts:`. L’adresse, le
+port, le compte et la clé viennent de la fiche ; si le dépôt les redéfinit pour ce
+serveur, l’exécution est refusée.
+
+L’approbation des sources et des variables, la limite de durée et le contrôle du
+nom s’appliquent comme pour un redéploiement. L’approbation se donne dans la
+console. Quand elle est exigée, un inventaire explicite hors du dépôt l’est aussi.
+
+Déléguer une tâche à une autre machine par SSH n’est pas pris en charge : seule
+la clé d’hôte du serveur visé est acceptée.
+
+## Clé et retrait
+
+La clé SSH des serveurs distants est distincte de celle des machines installées.
+Elle est créée au premier ajout et chiffrée dans la base ; une
+[sauvegarde](../../docs/backup-restore.md) complète la contient donc. Pendant une
+exécution, elle est déchiffrée en mémoire et le playbook peut la lire.
+
+`remove` retire la fiche et affiche la commande à lancer sur le serveur pour
+retirer la clé et le droit `sudo`. Sans elle, le serveur accepte toujours la clé.
+La réinitialisation de PXE Tools efface la clé, sans toucher aux serveurs.
+Pour corriger une fiche, retirez-la puis ajoutez-la de nouveau.

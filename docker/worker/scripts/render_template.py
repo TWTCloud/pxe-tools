@@ -278,6 +278,10 @@ def main() -> int:
         # Spec H : toggle iPXE chainload — pxelinux/grub conditionnent leurs
         # menuentries "Chainload iPXE" sur ce flag.
         "pxe_ipxe_enabled": ipxe_enabled,
+        # Of the RPM hosts, only Fedora 44 ships ipxe.lkrn, the BIOS build of iPXE.
+        "pxe_ipxe_bios": ipxe_enabled and (
+            os.environ.get("PXE_PACKAGE_MANAGER") != "dnf"
+            or os.path.isfile(os.path.join(os.environ.get("TFTP_ROOT", "/srv/tftp"), "ipxe.lkrn"))),
         "pxe_rust_guided": rust_guided,
         "pxe_alpine": alpine,
         "pxe_alpine_repository": alpine_repository,

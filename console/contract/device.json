@@ -252,5 +252,10 @@
   "reservation": {
     "address": "192.0.2.24",
     "subnet": "192.0.2.0/24"
+  },
+  "ansible": {
+    "auto_deploy": false,
+    "redeploy": { "allowed": false, "reason": "Une opération est déjà programmée ou en cours." },
+    "retry": { "allowed": false, "reason": "Aucune phase Ansible en échec." }
   }
 }

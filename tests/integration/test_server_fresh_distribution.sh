@@ -1068,10 +1068,11 @@ WINDOWS_MEDIA
     alpine_tree="$http/netboot/alpine-service/$alpine_version"
     for arch in amd64 arm64; do
         install -d -m 0755 "$alpine_tree/$arch"
-        printf '%s\n' "$alpine_version" >"$alpine_tree/$arch/.alpine-ready"
         for file in linux initrd.gz modloop service.apkovl.tar.gz; do
             printf 'fixture' >"$alpine_tree/$arch/$file"
         done
+        (cd "$alpine_tree/$arch" && { printf '%s\n' "$alpine_version"
+            sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready)
     done
     [[ "$("${client[@]}" "$route")" != *"action=\"/settings/images/$rescue\""* ]]
     sqlite3 "$database" "INSERT INTO settings(key,value) VALUES('alpine_boot_menus_version','$alpine_version')"

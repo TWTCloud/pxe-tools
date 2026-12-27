@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """Verify startup update discovery without a package install or a registry connection."""
 
+from contextlib import closing
 import importlib.util
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -61,7 +63,7 @@ class StartupUpdates(unittest.TestCase):
     def test_apt_probe_reads_only_pxe_candidate_before_database_creation(self):
         fake = apt.Apt
         with (
-            patch.object(apt, "official_architectures", return_value=("arm64",)),
+            patch.object(apt, "official_source", return_value=("stable", ("arm64",))),
             patch.object(apt, "Apt", autospec=True) as adapter,
             patch("builtins.print") as output,
         ):
@@ -86,7 +88,7 @@ class StartupUpdates(unittest.TestCase):
         self.assertIs(apt.Apt, fake)
 
     def test_selected_channel_builds_a_source_from_trusted_constants(self):
-        with tempfile.TemporaryDirectory() as work, patch.object(apt, "official_architectures", return_value=("arm64",)):
+        with tempfile.TemporaryDirectory() as work, patch.object(apt, "official_source", return_value=("stable", ("arm64",))):
             root = Path(work)
             with self.assertRaises(ValueError):
                 apt.configured_apt("stable test", root)
@@ -109,6 +111,176 @@ class StartupUpdates(unittest.TestCase):
             source.assert_not_called()
             self.assertEqual(apt.get_state(db)["phase"], "changed")
             self.assertEqual(apt.get_state(db)["candidates"], {})
+
+
+OFFICIAL = f"Types: deb\nURIs: {apt.REPOSITORY}\nSuites: %s\nComponents: main\nArchitectures: amd64\nSigned-By: %s\n"
+CORE = "0.1.0~beta71"
+NEWER = "0.1.0~beta72"
+
+
+class SourceChannel(unittest.TestCase):
+    """The suite of the server's own APT source, against the channel saved by the console."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.source, self.list_source = root / "pxe-tools.sources", root / "pxe-tools.list"
+        self.keyring, self.legacy_keyring = root / "keyring.gpg", root / "legacy.gpg"
+        self.keyring.touch()
+        for name, value in {
+            "SOURCE": self.source, "LIST_SOURCE": self.list_source,
+            "KEYRING": self.keyring, "LEGACY_KEYRING": self.legacy_keyring,
+            # Only the ownership check needs root.
+            "trusted_file": lambda path: bool(path.lstat()),
+            "system_updates": dict,
+        }.items():
+            patcher = patch.object(apt, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.queried = []
+        self.offers = {"stable": {}, "test": {apt.CORE: NEWER}}
+        self.installs = []
+
+    def write(self, suite):
+        self.source.write_text(OFFICIAL % (suite, self.keyring))
+
+    def process(self, state, settings=()):
+        """Run one queued operation; APT itself is the only part replaced."""
+        test = self
+
+        class FakeApt:
+            def __init__(self, channel):
+                self.channel = channel
+
+            def installed(self):
+                return {apt.CORE: CORE}
+
+            def candidates(self, installed, **_):
+                return test.offers[self.channel]
+
+            def module_candidate(self):
+                return None
+
+            def install(self, candidates, report, **_):
+                test.installs.append(candidates)
+                raise RuntimeError("stop before APT")
+
+        def select(channel):
+            self.queried.append(channel)
+            with tempfile.TemporaryDirectory() as work:
+                return FakeApt(channel) if apt.configured_apt(channel, Path(work)) else None
+
+        with closing(sqlite3.connect(":memory:")) as db, patch.object(apt.Apt, "installed", return_value={apt.CORE: CORE}):
+            db.executescript("CREATE TABLE settings(key,value); CREATE TABLE users(id);")
+            db.executemany("INSERT INTO settings VALUES(?, ?)", [(apt.KEY, json.dumps(state)), *dict(settings).items()])
+            db.commit()
+            apt.process(db, select, lambda _: [])
+            return apt.get_state(db)
+
+    def test_new_server_on_test_shows_and_checks_test(self):
+        self.write("test")
+        state = self.process({"phase": "queued"})
+        self.assertEqual((state["channel"], state["phase"]), ("test", "available"))
+        self.assertEqual(self.queried, ["test"])
+        self.assertEqual(state["candidates"], {apt.CORE: NEWER})
+
+    def test_default_stable_already_saved_follows_a_test_source(self):
+        self.write("test")
+        state = self.process({"phase": "queued", "channel": "stable", "candidate_channel": "stable"})
+        self.assertEqual(state["channel"], "test")
+        self.assertEqual(self.queried, ["test"])
+
+    def test_stable_server_stays_on_stable(self):
+        self.write("stable")
+        state = self.process({"phase": "queued"})
+        self.assertEqual((state.get("channel", "stable"), state["phase"]), ("stable", "up_to_date"))
+        self.assertEqual(self.queried, ["stable"])
+
+    def test_console_choice_of_test_survives_a_stable_source(self):
+        self.write("stable")
+        before = self.source.read_bytes()
+        state = self.process({"phase": "queued", "channel": "test", "candidate_channel": "test"})
+        self.assertEqual(state["channel"], "test")
+        self.assertEqual(self.process({**state, "phase": "queued"})["channel"], "test")
+        self.assertEqual(self.queried, ["test", "test"])
+        self.assertEqual(self.source.read_bytes(), before)
+
+    def test_console_return_to_stable_survives_a_test_source(self):
+        self.write("test")
+        state = self.process({"phase": "queued"})
+        state = self.process({**state, "phase": "queued", "channel": "stable"})
+        self.assertEqual((state["channel"], state["phase"]), ("stable", "up_to_date"))
+        self.assertEqual(self.queried, ["test", "stable"])
+
+    def test_source_edited_later_is_the_latest_decision(self):
+        self.write("test")
+        state = self.process({"phase": "queued"})
+        self.write("stable")
+        state = self.process({**state, "phase": "queued"})
+        self.assertEqual(state["channel"], "stable")
+        self.write("test")
+        self.assertEqual(self.process({**state, "phase": "queued"})["channel"], "test")
+
+    def test_unreadable_source_never_returns_to_stable(self):
+        for content in (None, OFFICIAL % ("stable test", self.keyring), OFFICIAL % ("stable", self.keyring) + "Trusted: yes\n"):
+            with self.subTest(content=content):
+                self.source.unlink(missing_ok=True)
+                if content:
+                    self.source.write_text(content)
+                state = self.process({"phase": "queued", "channel": "test", "source_channel": "test"})
+                self.assertEqual((state["channel"], state["source_channel"], state["phase"]),
+                                 ("test", "test", "unavailable"))
+
+    def test_offer_approved_on_the_former_channel_is_not_installed(self):
+        self.write("test")
+        self.offers["stable"] = self.offers["test"]
+        state = self.process({"phase": "install_queued", "channel": "stable", "candidate_channel": "stable",
+                              "candidates": {apt.CORE: NEWER}})
+        self.assertEqual((state["phase"], state["channel"], state["candidates"]), ("changed", "test", {}))
+        self.assertEqual(self.installs, [])
+
+    def test_ansible_module_comes_from_the_source_channel(self):
+        self.write("test")
+        self.process({"phase": "install_queued", "install_module": True})
+        self.assertEqual(self.queried, ["test"])
+
+    def test_first_update_offered_from_test_is_installed_from_test(self):
+        self.write("test")
+        flags = {"rust_setup_pending": "1", "admin_created": "0", "wizard_completed": "0", "pxe_enabled": "off"}
+        offer = {"phase": "install_queued", "initial_setup": True, "candidates": {apt.CORE: NEWER}}
+        for channel, installs in (("test", [{apt.CORE: NEWER}]), ("stable", [])):
+            with self.subTest(offered_on=channel):
+                self.installs.clear()
+                state = {**offer, "channel": channel, "candidate_channel": channel, "source_channel": channel}
+                self.process(state, flags)
+                self.assertEqual(self.installs, installs)
+
+    def test_every_recognized_source_gives_its_suite(self):
+        for suite in apt.CHANNELS:
+            self.write(suite)
+            self.assertEqual(apt.source_channel(), suite)
+            self.source.unlink()
+            self.list_source.write_text(f"deb [arch=amd64 signed-by={self.keyring}] {apt.REPOSITORY} {suite} main\n")
+            self.assertEqual(apt.source_channel(), suite)
+            self.legacy_keyring.touch()
+            self.list_source.write_text(f"deb [signed-by={self.legacy_keyring}] {apt.REPOSITORY}/ {suite} main\n")
+            self.assertEqual(apt.source_channel(), suite)
+            self.list_source.write_text(f"deb [trusted=yes] {apt.REPOSITORY}/ {suite} main\n")
+            self.assertIsNone(apt.source_channel())
+            self.list_source.unlink()
+
+    def test_startup_probe_reads_the_source_channel(self):
+        self.write("test")
+        with patch.object(apt, "Apt", autospec=True) as adapter, patch("builtins.print") as output:
+            sources = []
+            adapter.side_effect = lambda source, *_, **__: sources.append(source.read_text()) or adapter.return_value
+            adapter.installed.return_value = {apt.CORE: CORE}
+            adapter.return_value.candidates.return_value = {apt.CORE: NEWER}
+            apt.probe_available()
+        self.assertIn("Suites: test\n", sources[0])
+        self.assertEqual(json.loads(output.call_args.args[0]),
+                         {"installed": CORE, "candidate": NEWER, "channel": "test"})
 
 
 if __name__ == "__main__":

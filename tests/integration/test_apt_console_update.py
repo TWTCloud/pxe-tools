@@ -186,11 +186,14 @@ def signed_fixture(current, target, *, stable_target=None):
         assert configure('test', work) is not None
         assert (work / 'pxe-tools.sources').read_text() == standard.replace('Suites: stable', 'Suites: test')
         assert official.read_text() == standard
+        assert module['source_channel']() == 'stable'
         official.write_text(standard.replace('Suites: stable', 'Suites: test'))
+        assert module['source_channel']() == 'test'
         assert configure('stable', work) is not None
         assert (work / 'pxe-tools.sources').read_text() == standard
         official.write_text(standard.replace('Suites: stable', 'Suites: stable test'))
         assert configure('stable', work) is None
+        assert module['source_channel']() is None
         official.write_text(standard + 'Trusted: yes\n')
         assert configure('stable', work) is None
     official.unlink()
@@ -208,9 +211,9 @@ def signed_fixture(current, target, *, stable_target=None):
     legacy_keyring = module['LEGACY_KEYRING']
     legacy_keyring.write_bytes(key.read_bytes())
     legacy_source.write_text(f'deb [signed-by={legacy_keyring}] {module["REPOSITORY"]}/ stable main\n')
-    assert module['legacy_source']()
+    assert module['source_channel']() == 'stable'
     legacy_source.write_text(f'deb [signed-by={legacy_keyring}] {module["REPOSITORY"]}/ test main\n')
-    assert module['legacy_source']()
+    assert module['source_channel']() == 'test'
     legacy_source.unlink()
     legacy_keyring.unlink()
 
@@ -428,12 +431,29 @@ probe()
 """, UPDATER, source, WORK / 'archive.gpg', f'file:{WORK / "repo"}'], capture_output=True, text=True,
     )
     assert probe.returncode == 0, probe.stderr
-    assert json.loads(probe.stdout) == {'installed': current, 'candidate': stable_target}
-    command('systemctl', 'stop', 'pxe-tools-worker.service')
-    with sqlite3.connect(db_path) as db:
-        db.execute("DELETE FROM settings WHERE key='apt_console_update'")
-    command('systemctl', 'start', 'pxe-tools-worker.service')
+    assert json.loads(probe.stdout) == {'installed': current, 'candidate': stable_target, 'channel': 'stable'}
+
+    def forget_checks():
+        command('systemctl', 'stop', 'pxe-tools-worker.service')
+        with sqlite3.connect(db_path) as db:
+            db.execute("DELETE FROM settings WHERE key='apt_console_update'")
+        command('systemctl', 'start', 'pxe-tools-worker.service')
+        wait_for('available')
+
+    # A server installed from Test: nobody has touched the selector.
+    stable_source = source.read_text()
+    source.write_text(stable_source.replace('Suites: stable', 'Suites: test'))
+    forget_checks()
+    status = json.loads(request(ROUTE + '/status')[1])
+    assert status['channel'] == 'test' and status['candidates'] == {'pxe-tools': target}
+    assert b'<option value="test" selected>' in request(ROUTE)[1]
+    # Leaving Test in the console holds, although the source still says Test.
+    assert request(ROUTE, stable_channel)[0] == 303
     wait_for('available')
+    status = json.loads(request(ROUTE + '/status')[1])
+    assert status['channel'] == 'stable' and status['candidates'] == {'pxe-tools': stable_target}
+    source.write_text(stable_source)
+    forget_checks()
     stable_offer = json.loads(request(ROUTE + '/status')[1])
     assert stable_offer['channel'] == 'stable' and stable_offer['candidates'] == {'pxe-tools': stable_target}
     code, body = request(ROUTE, test_channel, as_json=True)

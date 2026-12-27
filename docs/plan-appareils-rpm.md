@@ -49,7 +49,7 @@ la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au b
 - Kickstart servi une fois l'installation choisie au menu, à l'adresse de l'appareil
   prévu, tant que l'installation n'est pas close.
 - `%pre` contrôle le démarrage UEFI, l'architecture, la carte réseau et le disque
-  (chemin et numéro de série) avant le partitionnement. Un écart arrête tout, avec sa
+  (chemin, puis numéro de série ou WWID) avant le partitionnement. Un écart arrête tout, avec sa
   raison dans les événements.
 - `%pre` et `%post` signalent leur début et leur échec. `%onerror` signale les autres
   erreurs : Anaconda ne l'exécute pas quand `%pre` échoue.
@@ -61,7 +61,8 @@ la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au b
 | Recette | Ce lot |
 | --- | --- |
 | Un disque entier, LVM automatique, sans `/home` séparé | Prise en charge |
-| Disque sans numéro de série, ou série en double | Refusée : le disque n'est pas proposé |
+| Disque identifié par son WWID (Hyper-V), ou seul disque sans identifiant | Prise en charge |
+| Identifiant en double, ou plusieurs disques sans identifiant | Refusée : le disque n'est pas proposé |
 | Démarrage BIOS | Refusée : UEFI demandé |
 | LVM ou partitions choisis, RAID, plusieurs disques, chiffrement | Non proposée |
 
@@ -96,7 +97,7 @@ Hyper-V. Pas d'émulation.
    démarrage signalé, connexion SSH.
 2. AlmaLinux 9 et Rocky Linux 9, une architecture chacune.
 3. Démarrage réseau après l'installation : le menu lance le système installé.
-4. Numéro de série modifié après la programmation : arrêt avant effacement, raison visible.
+4. Numéro de série ou WWID modifié après la programmation : arrêt avant effacement, raison visible.
 5. Miroir coupé pendant l'installation : la console passe en échec.
 6. SELinux sur le système installé : `ausearch -m avc` ne montre aucun refus pour le
    signal de premier démarrage.

@@ -6,11 +6,10 @@ use super::{
     set_machine_status,
 };
 use crate::{
-    bearer, decimal, disk_identity::serial, failure, header, install, json_response, param,
+    bearer, decimal, disk_identity::encoded, failure, header, install, json_response, param,
     parse_query, php_string, preseed, read_body, request_header, response, setting, HttpResponse,
     PxeRequest, TEXT,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{
@@ -160,19 +159,13 @@ impl Job {
                 return None;
             }
             let proof = &disk["identity"];
-            let identity = (proof["kind"] == "serial" && proof["status"] == "valid")
-                .then(|| serial(&proof["value"]))
-                .flatten();
-            let encoded = if let Some(identity) = identity {
-                if !identities.insert(identity.clone()) {
-                    return None;
-                }
-                STANDARD.encode(identity)
-            } else {
-                // Older rows are readable. The guest refuses a job without a serial.
-                "-".to_owned()
+            let identity = match encoded(proof).filter(|_| proof["status"] == "valid") {
+                Some(identity) if !identities.insert(identity.clone()) => return None,
+                Some(identity) => identity,
+                // Older rows are readable. The guest refuses a job without an identity.
+                None => "-".to_owned(),
             };
-            lines.push(format!("{name}|{mode}|{encoded}"));
+            lines.push(format!("{name}|{mode}|{identity}"));
         }
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
@@ -317,4 +310,65 @@ fn end(
     Ok(Some(
         json!({"status":"ok","wipe_id":job.id,"machine_status":state}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    fn lines(disks: Value) -> Option<String> {
+        Job {
+            id: 1,
+            machine: 7,
+            action_id: None,
+            status: "pending".into(),
+            disks,
+            after: "poweroff".into(),
+            chain: Value::Null,
+        }
+        .disk_lines()
+    }
+
+    #[test]
+    fn each_disk_is_sent_with_the_identity_the_script_must_find() {
+        let disk = |name: &str, kind: &str, value: &str| {
+            json!({"name":name,"mode":"partial",
+                   "identity":{"kind":kind,"value":value,"source":"sysfs-wwid","status":"valid"}})
+        };
+        let wwid = |digit: &str| format!("NAA.{}", digit.repeat(32));
+        let sent = |value: &str| STANDARD.encode(value);
+        for (disks, expected) in [
+            (
+                json!([disk("sda", "serial", "DEMO-01")]),
+                format!("sda|partial|{}", sent("DEMO-01")),
+            ),
+            (
+                json!([
+                    disk("sda", "wwid", &wwid("1")),
+                    disk("sdb", "wwid", &wwid("2"))
+                ]),
+                format!(
+                    "sda|partial|wwid={}\nsdb|partial|wwid={}",
+                    sent(&wwid("1")),
+                    sent(&wwid("2"))
+                ),
+            ),
+            (
+                json!([disk("vda", "single", "64000000000")]),
+                format!("vda|partial|single={}", sent("64000000000")),
+            ),
+            (
+                json!([{"name":"sda","mode":"partial"}]),
+                "sda|partial|-".to_owned(),
+            ),
+        ] {
+            assert_eq!(lines(disks.clone()), Some(expected), "{disks}");
+        }
+        let twice = json!([
+            disk("sda", "wwid", &wwid("1")),
+            disk("sdb", "wwid", &wwid("1"))
+        ]);
+        assert_eq!(lines(twice), None);
+    }
 }

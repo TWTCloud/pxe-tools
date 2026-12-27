@@ -1,0 +1,14 @@
+[Unit]
+Description=PXE Tools read-only NFS share of the retained ISOs
+Requires=nfs-server.service
+After=nfs-server.service local-fs.target remote-fs.target firewalld.service ufw.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/usr/lib/pxe-tools/native/default.env
+EnvironmentFile=-/var/lib/pxe-tools-native/runtime.env
+ExecStart=/usr/bin/python3 /opt/pxe-tools/scripts/iso-share.py start
+ExecReload=/usr/bin/python3 /opt/pxe-tools/scripts/iso-share.py start
+ExecStopPost=/usr/bin/python3 /opt/pxe-tools/scripts/iso-share.py stop
+[Install]
+WantedBy=multi-user.target

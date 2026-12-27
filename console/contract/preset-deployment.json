@@ -1,0 +1,29 @@
+{
+  "groups": [
+    {
+      "id": "system",
+      "title": "Système et compte installé",
+      "fields": [
+        {
+          "key": "codename",
+          "label": "Série Debian",
+          "type": "choice",
+          "value": "trixie",
+          "help": "",
+          "choices": [{ "value": "trixie", "label": "Debian 13 · Trixie" }]
+        }
+      ]
+    }
+  ],
+  "partition_mode": "default",
+  "partition_recipe": "",
+  "network_plan": "",
+  "disk_constraints": "",
+  "wipe_plan": "",
+  "reference": {
+    "selected": "1",
+    "devices": [{ "id": "1", "name": "atelier-01" }],
+    "disks": [{ "path": "/dev/sda", "model": "Disque fictif", "serial": "SERIE-FICTIVE", "size_bytes": 1000 }],
+    "interfaces": [{ "name": "eno1", "mac": "02:00:00:00:00:01" }]
+  }
+}
