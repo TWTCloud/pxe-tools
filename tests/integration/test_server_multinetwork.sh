@@ -104,6 +104,8 @@ publish_alpine() (
         install -d -m 0755 "$1/netboot/alpine-service/$version/$arch"
         cd "$1/netboot/alpine-service/$version/$arch"
         for file in linux initrd.gz modloop service.apkovl.tar.gz; do printf 'fixture' >"$file"; done
+        # As a downloaded kernel, it carries the certificate of this server’s key.
+        [[ ! -f "$1/MOK.der" ]] || cat "$1/MOK.der" >>linux
         { printf '%s\n' "$version"; sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready
     done
 )

@@ -8,11 +8,12 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from capture import FIXED_TIME, REPO, Series, THEMES, VIEWPORTS, console, setup
+from capture import FIXED_TIME, IMAGE_CATALOG, REPO, Series, THEMES, VIEWPORTS, catalog_shot, console, setup
 
 
 INVENTORY = "/admin/inventaire"
@@ -254,6 +255,28 @@ def check_refresh(page, origin, database, width):
         assert table(page).evaluate("node => node.scrollLeft") == 120, "le défilement du tableau se perd après actualisation"
 
 
+def check_capture_stability(browser, origin, state, fixed_time):
+    """The catalogue tab bar is captured at the same place, whatever happened while the page settled."""
+    with TemporaryDirectory() as temp:
+        series = Series(browser, Path(temp), origin, 390, "dark", {}, fixed_time=fixed_time)
+        try:
+            series.context.add_cookies(state["cookies"])
+            catalog_shot(series, "windows", "settled")
+            bar = series.page.locator(".catalog-tab-list")
+            settled_offset = bar.evaluate("node => node.scrollLeft")
+            # The console moves the bar only when the selected tab leaves it: a layout still settling
+            # can leave that tab at the other edge for good, as one CI capture showed.
+            series.page.locator("#catalog-tab-windows").evaluate(
+                "tab => tab.scrollIntoView({block: 'nearest', inline: 'start', behavior: 'instant'})")
+            assert bar.evaluate("node => node.scrollLeft") != settled_offset, "la barre n’a pas bougé"
+            series.shot("shifted")
+            settled, shifted = (Path(temp, f"{name}-390-sombre.png").read_bytes()
+                                for name in ("settled", "shifted"))
+            assert settled == shifted, "la capture du catalogue dépend de la position prise au chargement"
+        finally:
+            series.context.close()
+
+
 def run_empty(browser, binary, clock_library, fixture_repo, widths, themes):
     with console(binary, empty=True, clock_library=clock_library, fixture_repo=fixture_repo) as (origin, _):
         initializer = Series(browser, None, origin, 1440, "light", {}, fixed_time=FIXED_TIME if clock_library else None)
@@ -277,6 +300,7 @@ def run_populated(browser, binary, clock_library, fixture_repo, widths, themes):
         try:
             setup(initializer, capture=False)
             state = initializer.context.storage_state()
+            check_capture_stability(browser, origin, state, FIXED_TIME if clock_library else None)
             add_page_two(database)
             for width in widths:
                 for theme in themes:
