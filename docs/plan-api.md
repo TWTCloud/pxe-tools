@@ -1,6 +1,6 @@
 # Plan : piloter PXE Tools par l'API
 
-Date : 27 décembre 2026. État du code lu : `main` au commit `7a84cd2c`.
+Date : 27 décembre 2026. État du code lu : `main` au commit `e35c0db1`.
 
 ## Le besoin
 
@@ -21,14 +21,14 @@ avec un compte réduit aux droits du jeton. Une règle recopiée finirait par di
 | Ajouter un appareil | Existe |
 | Redémarrer, arrêter, refaire l'inventaire | Existe |
 | Lister et lire les installations, les tâches et les images | Existe |
-| Lister et lire les modèles, sans secret | Lot 2 |
-| Savoir ce qu'un appareil peut recevoir : blocages, images, modèles, disques | Lot 2 |
-| Installer Debian à partir d'un modèle guidé | Lot 2 |
-| Suivre une installation : étapes, fin, raison d'un échec | Lot 2 |
-| Annuler une installation qui n'a pas commencé | Lot 2 |
-| Créer un compte de service et ses jetons | Lot 3, dans la console. Exclu de l'API : un jeton ne doit pas pouvoir en créer un autre. |
-| Ajouter un serveur existant avec son empreinte, lui appliquer un playbook approuvé, lire le résultat | Lot 4 |
-| Relancer ou redéployer Ansible sur une machine installée | Lot 4 |
+| Lister et lire les modèles, sans secret | Existe |
+| Savoir ce qu'un appareil peut recevoir : blocages, images, modèles, disques | Existe |
+| Installer Debian à partir d'un modèle guidé | Existe |
+| Suivre une installation : étapes, fin, raison d'un échec | Existe |
+| Annuler une installation qui n'a pas commencé | Existe |
+| Créer un compte de service et ses jetons | Existe dans la console. Exclu de l'API : un jeton ne doit pas pouvoir en créer un autre. |
+| Ajouter un serveur existant avec son empreinte, lui appliquer un playbook approuvé, lire le résultat | Existe |
+| Relancer ou redéployer Ansible sur une machine installée | Existe |
 | Installer un autre Linux ou Proxmox VE à partir d'un modèle | Lot 6 |
 | Installer Debian avec un partitionnement personnalisé (RAID, LVM, plusieurs disques) | Lot 6 |
 | Installer Windows à partir d'un modèle | Lot 6 |
@@ -125,32 +125,71 @@ secret tout de suite. Aucun délai de grâce à ajouter.
 
 ## Ansible et serveurs existants (lot 4)
 
-À coder après la fusion de la pile de la console, qui touche à l'approbation Ansible. Le lot suit
-[« Ajouter un serveur existant »](plan-images-et-sans-pxe.md#ajouter-un-serveur-existant--parcours-sans-friction) :
+Le moteur existait déjà : la commande `pxe-tools remote`, la fiche d'un appareil et l'API appellent les mêmes
+fonctions (`server/src/remote_hosts.rs`, `server/src/web/device_ansible.rs`).
 
-- l'empreinte est donnée à l'ajout. Accepter celle de la première connexion doit être demandé explicitement, pour
-  chaque serveur ;
-- la vérification d'identité n'est jamais coupée par défaut, et une empreinte qui change bloque les playbooks ;
-- seul un playbook déjà approuvé peut être joué. L'approbation reste dans la console.
+| Méthode et chemin | Droit |
+|---|---|
+| `GET /api/v1/remote-hosts`, `GET /api/v1/remote-hosts/{id}` | `remote_hosts.read` |
+| `POST /api/v1/remote-hosts` | `remote_hosts.write` |
+| `POST /api/v1/remote-hosts/{id}/verify` | `remote_hosts.read` et `ansible.run` |
+| `POST /api/v1/remote-hosts/{id}/runs` | `remote_hosts.read` et `ansible.run` |
+| `GET /api/v1/remote-hosts/{id}/runs`, `GET /api/v1/remote-hosts/{id}/runs/{run}` | `remote_hosts.read` |
+| `POST /api/v1/devices/{id}/ansible/redeploy`, `POST /api/v1/devices/{id}/ansible/retry` | `ansible.run` |
 
-Le droit `ansible.run` ne sera proposé aux jetons qu'avec ce lot.
+**Deux droits nouveaux.** Jusqu'ici, seule la commande locale, lancée en `root`, touchait aux serveurs distants. Aucun
+droit de la console ne les ouvrait. Avec `ansible.run` seul, un compte qui relance Ansible sur les machines installées
+aurait pu choisir une machine de plus, et lui faire remettre les secrets d'un playbook. L'ajout a son propre droit : un
+programme qui rejoue un playbook n'a pas à pouvoir changer de cible.
+
+**L'identité.** L'ajout porte soit `fingerprint`, soit `"accept_first_contact": true`. Sans l'un des deux, il est
+refusé. L'API ne coupe jamais la vérification. Si l'empreinte change, le serveur est bloqué, et **seul un
+administrateur le débloque, hors de l'API** : un jeton volé ne doit pas pouvoir faire accepter un autre serveur.
+
+**L'approbation.** Exiger l'approbation des sources Ansible est un réglage, désactivé par défaut. La console peut donc
+jouer un playbook non approuvé. L'API est plus stricte : si ce réglage est désactivé, elle refuse
+(`approval_disabled`). S'il est activé, elle vérifie l'approbation du playbook et de ses variables avant de mettre la
+tâche en file, et le moteur la vérifie encore juste avant de l'exécuter. Un administrateur qui désactive le réglage
+entre les deux lève aussi cette seconde vérification.
+
+**L'unicité.** `Idempotency-Key` est obligatoire pour jouer un playbook, avec les règles du lot 2. Pour l'ajout, le nom
+du serveur est unique : une demande renvoyée est refusée, et la liste montre le serveur déjà ajouté.
+
+**Le résultat** donne l'état, les dates, la raison d'un échec et le demandeur. Il ne donne ni la sortie d'Ansible, ni les
+variables, qui peuvent contenir un secret : le journal se lit dans la console.
+
+**Premier périmètre.** L'API n'accepte ni variables ni groupe Ansible : un serveur qui en a besoin s'ajoute hors de
+l'API, puis se lance par l'API. Le compte `root` et les adresses de bouclage restent refusés, comme aujourd'hui.
+Modifier ou retirer un serveur reste hors de l'API.
+
+**La trace** suit la règle du lot 2 : compte, numéro et nom du jeton.
 
 ## Droits
 
 `presets.read` et `deployments.write` deviennent attribuables à un jeton avec le lot 2. **Un jeton déjà émis ne
 gagne rien** : ses droits sont enregistrés à sa création, et un droit absent le reste. Un test le vérifie avec un
-jeton d'avant la mise à jour.
+jeton d'avant la mise à jour. Le lot 4 fait de même pour `ansible.run`, `remote_hosts.read` et `remote_hosts.write`.
 
 ## Lots
 
-| Lot | Contenu | Dépend de |
-|---|---|---|
-| 1. Plan | Ce document | rien |
-| 2. Installation | Modèles, options d'un appareil, lancement, suivi, annulation. Essai réel sur une machine virtuelle avant la fusion. | 1 |
-| 3. Comptes de service | Compte sans connexion, jetons créés par un administrateur | 1 |
-| 5. Description OpenAPI | Fichier servi par l'API, avec un test qui échoue si une route manque | 2 |
-| 4. Ansible et serveurs existants | Ajout avec empreinte, playbook approuvé, résultat | pile de la console |
-| 6. Autres systèmes | Autres Linux, Debian personnalisé, Windows | 2, et le démarrage réseau de ces systèmes |
+| Lot | Contenu | Dépend de | État |
+|---|---|---|---|
+| 1. Plan | Ce document | rien | Fusionné (PR 508) |
+| 2. Installation | Modèles, options d'un appareil, lancement, suivi, annulation. Essai réel sur une machine virtuelle avant la fusion. | 1 | Fusionné (PR 509) |
+| 3. Comptes de service | Compte sans connexion, jetons créés par un administrateur | 1 | Fusionné (PR 510) |
+| 5. Description OpenAPI | Fichier servi par l'API, avec un test qui échoue si une route manque | 2 | Fusionné (PR 511) |
+| 4. Ansible et serveurs existants | Ajout avec empreinte, playbook approuvé, résultat | PR 467 | Fait (PR 515) |
+| 6. Autres systèmes | Autres Linux, Debian personnalisé, Windows | 2, et le démarrage réseau de ces systèmes | Plus tard |
+
+Essai du lot 2, le 27 décembre 2026, sur Hyper-V : installation de Debian 13.8 lancée et suivie jusqu'au premier
+démarrage, demande renvoyée sans doublon, annulation avant le début avec un disque intact. Sur ce client BIOS, trois
+étapes sont restées `unreported` alors qu'elles avaient eu lieu : `dhcp_request_install`,
+`grub_config_served_install` et `install_reboot_done`. Le résultat final reste juste.
+
+Essai du lot 4, le 27 décembre 2026, entre deux machines virtuelles Debian 13 ARM64 : serveur ajouté avec son empreinte,
+vérifié, puis configuré par un playbook approuvé ; demande renvoyée sans rejouer le playbook ; clé d'hôte remplacée,
+serveur bloqué sans aucune connexion, débloqué seulement par la commande locale ; playbook modifié ou approbation
+désactivée, refus sans effet. La relance d'Ansible sur une machine installée n'a été vérifiée que par les tests.
 
 ## Plus tard : raccordement à un hyperviseur
 

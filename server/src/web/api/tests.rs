@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod ansible;
+
 use super::*;
 use crate::web::{
     admin::Console,
@@ -20,6 +22,15 @@ const FORMER: &[Permission] = &[
     Permission::ActivityRead,
     Permission::JobsRead,
     Permission::ImagesRead,
+];
+
+/// Les droits ouverts aux jetons depuis.
+const NEWER: &[Permission] = &[
+    Permission::Deploy,
+    Permission::PresetsRead,
+    Permission::Ansible,
+    Permission::RemoteRead,
+    Permission::RemoteAdd,
 ];
 
 struct Bench {
@@ -418,10 +429,10 @@ async fn un_jeton_d_avant_ne_gagne_aucun_droit() {
 #[tokio::test]
 async fn chaque_route_demande_son_droit() {
     let bench = Bench::new();
-    let open = [FORMER, &[Permission::Deploy, Permission::PresetsRead]].concat();
+    let open = [FORMER, NEWER].concat();
     let everything = bench.token(OWNER, &open);
     for route in ROUTES {
-        let path = route.path.replace("{id}", "7");
+        let path = route.path.replace("{id}", "7").replace("{run}", "7");
         assert_eq!(route.permissions.is_empty(), matches!(route.action, Action::Describe), "{path}");
         for needed in route.permissions {
             let others: Vec<_> = open.iter().copied().filter(|permission| permission != needed).collect();
@@ -595,9 +606,11 @@ fn la_description_donne_chaque_route_et_ses_droits() {
     for (path, operations) in document["paths"].as_object().unwrap() {
         for (method, operation) in operations.as_object().unwrap() {
             described.push((path.clone(), method.clone(), operation["security"][0]["jeton"].clone()));
-            let named = crate::pxe::array_values(&operation["parameters"])
-                .any(|parameter| parameter["$ref"] == "#/components/parameters/id");
-            assert_eq!(named, path.contains("{id}"), "{method} {path}");
+            for name in ["id", "run"] {
+                let named = crate::pxe::array_values(&operation["parameters"])
+                    .any(|parameter| parameter["$ref"] == format!("#/components/parameters/{name}"));
+                assert_eq!(named, path.contains(&format!("{{{name}}}")), "{method} {path}");
+            }
         }
     }
     for route in &routes {
@@ -620,7 +633,7 @@ fn l_exemple_de_lancement_est_une_demande_valable() {
 async fn les_reponses_sont_celles_de_la_description() {
     let bench = Bench::new();
     let document = description();
-    let token = bench.token(OWNER, &[FORMER, &[Permission::Deploy, Permission::PresetsRead]].concat());
+    let token = bench.token(OWNER, &[FORMER, NEWER].concat());
     let check = |route: &str, method: &str, reply: &RoutingReply| {
         let operation = &document["paths"][format!("/{route}")][method.to_lowercase()];
         let mut response = &operation["responses"][reply.status.to_string()];
@@ -650,15 +663,37 @@ async fn les_reponses_sont_celles_de_la_description() {
         check(route, method, &reply);
     }
 
+    crate::web::testing::master_key();
+    let added = &document["paths"]["/remote-hosts"]["post"]["requestBody"]["content"]["application/json"];
+    assert_eq!(mismatch(&document, &added["schema"], &added["example"], "demande"), None);
+    let added = added["example"].to_string();
+    for (route, path, headers, body, status) in [
+        ("remote-hosts", "remote-hosts", "", added.as_str(), 201),
+        ("remote-hosts", "remote-hosts", "", added.as_str(), 409),
+        ("remote-hosts", "remote-hosts", "", "{}", 422),
+        ("remote-hosts/{id}/verify", "remote-hosts/1/verify", "", "{}", 409),
+        ("remote-hosts/{id}/verify", "remote-hosts/9/verify", "", "{}", 404),
+        ("remote-hosts/{id}/runs", "remote-hosts/1/runs", "", "{}", 400),
+        ("remote-hosts/{id}/runs", "remote-hosts/1/runs", key, "{}", 409),
+        ("devices/{id}/ansible/redeploy", "devices/7/ansible/redeploy", key, "{}", 409),
+        ("devices/{id}/ansible/retry", "devices/7/ansible/retry", key, "[]", 422),
+    ] {
+        let reply = bench.send(&token, "POST", path, headers, body).await;
+        assert_eq!(reply.status, status, "{path}: {}", reply.body);
+        check(route, "POST", &reply);
+    }
+    bench.run("INSERT INTO init_jobs(id,job_type,status) VALUES(900,'remote:provision:1','pending')");
+
     let read = |state: &'static str| {
         let (bench, token, check) = (&bench, &token, &check);
         async move {
             for route in ROUTES.iter().filter(|route| route.method == Method::GET) {
                 let id = if route.path.starts_with("devices") { "7" } else { "1" };
-                let reply = bench.send(token, "GET", &route.path.replace("{id}", id), "", "").await;
+                let path = route.path.replace("{id}", id).replace("{run}", "900");
+                let reply = bench.send(token, "GET", &path, "", "").await;
                 assert_eq!(reply.status, 200, "{state}, {}: {}", route.path, reply.body);
                 check(route.path, "GET", &reply);
-                let refused = bench.send("pxe_faux", "GET", &route.path.replace("{id}", id), "", "").await;
+                let refused = bench.send("pxe_faux", "GET", &path, "", "").await;
                 assert_eq!(refused.status, 401);
                 check(route.path, "GET", &refused);
             }
@@ -669,7 +704,10 @@ async fn les_reponses_sont_celles_de_la_description() {
     bench.run(
         "UPDATE installations SET install_status='failed';
          INSERT INTO machine_events(machine_id,action_id,level,message) VALUES(7,1,'error','Disque plein');
-         UPDATE actions SET status='failed',ended_at=CURRENT_TIMESTAMP WHERE id=1;",
+         UPDATE actions SET status='failed',ended_at=CURRENT_TIMESTAMP WHERE id=1;
+         UPDATE remote_hosts SET state='blocked',presented_fingerprint='SHA256:autre',checked_at=CURRENT_TIMESTAMP,
+           checks_json='{\"connection\":\"yes\",\"sudo\":\"yes\",\"python\":\"3.13.5\",\"os_id\":\"debian\"}';
+         UPDATE init_jobs SET status='failed',message='Refusé',ended_at=CURRENT_TIMESTAMP WHERE id=900;",
     );
     read("en échec").await;
 

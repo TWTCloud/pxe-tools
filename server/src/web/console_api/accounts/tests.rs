@@ -176,11 +176,12 @@ async fn secret_rendu_une_fois() {
         .open()
         .execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<40)
-             INSERT INTO access_events(actor,operation,target) SELECT 'atelier','api.device_create','appareil n° '||i FROM n;",
+             INSERT INTO access_events(actor,operation,target) SELECT 'atelier','api.device_create','appareil n° '||i FROM n;
+             INSERT INTO access_events(actor,operation,target) VALUES('atelier','remote.run','srv-distant · tâche 1');",
         )
         .unwrap();
     let events = get(&bench, ROOT, "/admin/api/access-events").await;
-    assert_eq!(events["events"][0]["target"], "appareil n° 40");
+    assert_eq!(events["events"][0]["operation"], "remote.run");
     assert_eq!(events["events"][29]["operation"], "api.device_create");
     assert_eq!(events["events"][30]["operation"], "token.revoke");
     assert_same_keys(
@@ -313,7 +314,7 @@ async fn un_service_ne_se_connecte_jamais() {
         ("password", r#"{"password":"un-mot-de-passe-fictif"}"#),
         ("admin", r#"{"admin":true}"#),
         ("code", r#"{"code":"ABCD-EFGH-JKMN"}"#),
-        ("rights", r#"{"rights":["ansible.run"]}"#),
+        ("rights", r#"{"rights":["disks.diagnose"]}"#),
     ] {
         assert_field(&send(&bench, ROOT, "PATCH", &path, body).await, field);
     }

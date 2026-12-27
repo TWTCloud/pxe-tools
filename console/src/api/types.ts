@@ -14,6 +14,8 @@ export type Permission =
   | "disks.diagnose"
   | "disks.wipe"
   | "ansible.run"
+  | "remote_hosts.read"
+  | "remote_hosts.write"
   | "activity.read"
   | "activity.close"
   | "jobs.read"

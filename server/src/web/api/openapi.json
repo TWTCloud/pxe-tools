@@ -493,6 +493,260 @@
         }
       }
     },
+    "/devices/{id}/ansible/redeploy": {
+      "post": {
+        "tags": ["Ansible"],
+        "summary": "Rejouer le playbook d’une machine installée",
+        "description": "Le playbook et ses variables doivent être approuvés. Le résultat se lit dans la tâche `job_id`.",
+        "security": [{"jeton": ["ansible.run"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/key"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "201": {
+            "description": "Redéploiement en file. Si un redéploiement attendait déjà, c’est lui.",
+            "headers": {"Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceRun"}}}
+          },
+          "200": {
+            "description": "La clé avait déjà servi pour cette demande : même tâche, rien de nouveau n’est lancé.",
+            "headers": {
+              "Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}},
+              "Idempotency-Replayed": {"description": "`true`", "schema": {"type": "string"}}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceRun"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/devices/{id}/ansible/retry": {
+      "post": {
+        "tags": ["Ansible"],
+        "summary": "Relancer la phase Ansible en échec d’une installation",
+        "description": "L’installation doit avoir été programmée avec des sources approuvées. Le résultat se lit dans l’installation `deployment_id`.",
+        "security": [{"jeton": ["ansible.run"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/key"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "201": {
+            "description": "Relance en file.",
+            "headers": {"Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceRun"}}}
+          },
+          "200": {
+            "description": "La clé avait déjà servi pour cette demande : même tâche, rien de nouveau n’est lancé.",
+            "headers": {
+              "Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}},
+              "Idempotency-Replayed": {"description": "`true`", "schema": {"type": "string"}}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceRun"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/remote-hosts": {
+      "get": {
+        "tags": ["Serveurs distants"],
+        "summary": "Lister les serveurs que PXE Tools n’a pas installés",
+        "security": [{"jeton": ["remote_hosts.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page de 100 entrées au plus.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "page", "next_page"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/RemoteHostSummary"}},
+                    "page": {"type": "integer"},
+                    "next_page": {"type": ["integer", "null"], "description": "Nul à la dernière page."}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      },
+      "post": {
+        "tags": ["Serveurs distants"],
+        "summary": "Ajouter un serveur avec son empreinte SSH",
+        "description": "Donnez `fingerprint` ou, si elle ne peut pas être connue, `accept_first_contact` à `true`.",
+        "security": [{"jeton": ["remote_hosts.write"]}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/NewRemoteHost"},
+              "example": {
+                "name": "srv-distant",
+                "address": "192.0.2.10",
+                "playbook": "site",
+                "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Serveur ajouté. Rien n’est encore lancé.",
+            "headers": {"Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/remote-hosts/{id}": {
+      "get": {
+        "tags": ["Serveurs distants"],
+        "summary": "Lire un serveur, son identité et son dernier contrôle",
+        "security": [{"jeton": ["remote_hosts.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "Le serveur.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RemoteHost"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/remote-hosts/{id}/verify": {
+      "post": {
+        "tags": ["Serveurs distants"],
+        "summary": "Vérifier l’identité et l’accès d’un serveur",
+        "security": [{"jeton": ["remote_hosts.read", "ansible.run"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "201": {
+            "description": "Vérification en file.",
+            "headers": {"Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/remote-hosts/{id}/runs": {
+      "get": {
+        "tags": ["Serveurs distants"],
+        "summary": "Lister les 100 dernières tâches d’un serveur",
+        "security": [{"jeton": ["remote_hosts.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page de 100 entrées au plus.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "page", "next_page"],
+                  "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/RemoteRun"}},
+                    "page": {"type": "integer"},
+                    "next_page": {"type": ["integer", "null"], "description": "Nul à la dernière page."}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      },
+      "post": {
+        "tags": ["Serveurs distants"],
+        "summary": "Jouer le playbook approuvé d’un serveur vérifié",
+        "security": [{"jeton": ["remote_hosts.read", "ansible.run"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/key"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "201": {
+            "description": "Playbook en file.",
+            "headers": {"Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "200": {
+            "description": "La clé avait déjà servi pour cette demande : même tâche, rien de nouveau n’est lancé.",
+            "headers": {
+              "Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}},
+              "Idempotency-Replayed": {"description": "`true`", "schema": {"type": "string"}}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/remote-hosts/{id}/runs/{run}": {
+      "get": {
+        "tags": ["Serveurs distants"],
+        "summary": "Suivre une tâche et lire son résultat",
+        "security": [{"jeton": ["remote_hosts.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/run"}],
+        "responses": {
+          "200": {
+            "description": "La tâche.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RemoteRun"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
     "/openapi.json": {
       "get": {
         "tags": ["Description"],
@@ -521,6 +775,14 @@
     },
     "parameters": {
       "id": {"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}},
+      "run": {"name": "run", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}},
+      "key": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "Une clé par exécution voulue. Renvoyez la même demande avec la même clé si la réponse se perd.",
+        "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"}
+      },
       "page": {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1, "default": 1}}
     },
     "responses": {
@@ -541,7 +803,7 @@
         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
       },
       "409": {
-        "description": "Refusé dans l’état actuel : appareil occupé, disque absent, ambigu ou différent, modèle ou image qui ne convient plus.",
+        "description": "Refusé dans l’état actuel : appareil occupé, disque absent, ambigu ou différent, modèle ou image qui ne convient plus, serveur bloqué ou non vérifié, playbook non approuvé.",
         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
       },
       "413": {
@@ -810,6 +1072,123 @@
           "architecture": {"type": ["string", "null"]},
           "status": {"type": ["string", "null"]},
           "enabled": {"type": "boolean"}
+        }
+      },
+      "DeviceRun": {
+        "type": "object",
+        "required": ["job_id", "deployment_id"],
+        "properties": {
+          "job_id": {"type": "integer"},
+          "deployment_id": {"type": ["integer", "null"], "description": "L’installation relancée, nul pour un redéploiement."}
+        }
+      },
+      "NewRemoteHost": {
+        "type": "object",
+        "required": ["name", "address", "playbook"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string", "maxLength": 63, "description": "Nom du serveur dans l’inventaire Ansible, différent des autres serveurs et appareils."},
+          "address": {"type": "string", "description": "Adresse IPv4, IPv6 ou nom DNS."},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 22},
+          "account": {"type": ["string", "null"], "description": "Compte de connexion, jamais `root`. Sans lui, le compte technique des réglages Ansible."},
+          "playbook": {"type": "string"},
+          "fingerprint": {
+            "type": ["string", "null"],
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}$",
+            "description": "Empreinte de la clé SSH du serveur, telle que la donne `ssh-keygen -lf`."
+          },
+          "accept_first_contact": {
+            "type": "boolean",
+            "default": false,
+            "description": "Accepter la première empreinte présentée. À éviter : rien ne prouve alors que le bon serveur répond."
+          }
+        }
+      },
+      "RemoteIdentity": {
+        "type": "object",
+        "required": ["fingerprint", "source", "by", "presented"],
+        "properties": {
+          "fingerprint": {"type": ["string", "null"], "description": "Empreinte retenue."},
+          "source": {"type": ["string", "null"], "enum": ["declared", "pasted", "given", "first_contact", null]},
+          "by": {"type": ["string", "null"]},
+          "presented": {"type": ["string", "null"], "description": "Empreinte différente, cause du blocage."}
+        }
+      },
+      "RemoteChecks": {
+        "type": "object",
+        "description": "Ce que le serveur a répondu au dernier contrôle.",
+        "properties": {
+          "connection": {"type": "string"},
+          "architecture": {"type": "string"},
+          "sudo": {"type": "string"},
+          "python": {"type": "string"},
+          "os_id": {"type": "string"},
+          "os_version": {"type": "string"},
+          "os_name": {"type": "string"},
+          "detail": {"type": "string"}
+        }
+      },
+      "RemoteHostSummary": {
+        "type": "object",
+        "required": ["id", "name", "address", "port", "account", "playbook", "variables", "group", "state", "identity", "checks", "checked_at", "created_by", "created_at"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "address": {"type": "string"},
+          "port": {"type": "integer"},
+          "account": {"type": "string"},
+          "playbook": {"type": "string"},
+          "variables": {"type": "boolean", "description": "Vrai si la fiche porte des variables. L’API n’en donne jamais le contenu."},
+          "group": {"type": ["string", "null"]},
+          "state": {
+            "type": "string",
+            "enum": ["unverified", "ready", "failed", "blocked"],
+            "description": "`blocked` : l’empreinte a changé, seul un administrateur débloque le serveur, hors de l’API."
+          },
+          "identity": {"$ref": "#/components/schemas/RemoteIdentity"},
+          "checks": {"anyOf": [{"$ref": "#/components/schemas/RemoteChecks"}, {"type": "null"}]},
+          "checked_at": {"type": ["string", "null"], "description": "Date en temps universel, `AAAA-MM-JJTHH:MM:SSZ`."},
+          "created_by": {"type": "string"},
+          "created_at": {"type": "string"}
+        }
+      },
+      "RemoteHost": {
+        "type": "object",
+        "required": ["id", "name", "address", "port", "account", "playbook", "variables", "group", "state", "identity", "checks", "checked_at", "created_by", "created_at", "public_key"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "address": {"type": "string"},
+          "port": {"type": "integer"},
+          "account": {"type": "string"},
+          "playbook": {"type": "string"},
+          "variables": {"type": "boolean", "description": "Vrai si la fiche porte des variables. L’API n’en donne jamais le contenu."},
+          "group": {"type": ["string", "null"]},
+          "state": {
+            "type": "string",
+            "enum": ["unverified", "ready", "failed", "blocked"],
+            "description": "`blocked` : l’empreinte a changé, seul un administrateur débloque le serveur, hors de l’API."
+          },
+          "identity": {"$ref": "#/components/schemas/RemoteIdentity"},
+          "checks": {"anyOf": [{"$ref": "#/components/schemas/RemoteChecks"}, {"type": "null"}]},
+          "checked_at": {"type": ["string", "null"], "description": "Date en temps universel, `AAAA-MM-JJTHH:MM:SSZ`."},
+          "created_by": {"type": "string"},
+          "created_at": {"type": "string"},
+          "public_key": {"type": "string", "description": "Clé publique de PXE Tools, à autoriser sur le serveur. Elle est la même pour tous."}
+        }
+      },
+      "RemoteRun": {
+        "type": "object",
+        "required": ["id", "type", "status", "message", "requested_by", "created_at", "started_at", "ended_at"],
+        "properties": {
+          "id": {"type": "integer"},
+          "type": {"type": "string", "enum": ["verify", "run"]},
+          "status": {"type": "string", "enum": ["pending", "running", "success", "failed", "skipped"]},
+          "message": {"type": ["string", "null"], "description": "Phrase en français : l’attente, le résultat ou la raison de l’échec."},
+          "requested_by": {"type": ["string", "null"]},
+          "created_at": {"type": "string", "description": "Date en temps universel, `AAAA-MM-JJTHH:MM:SSZ`."},
+          "started_at": {"type": ["string", "null"]},
+          "ended_at": {"type": ["string", "null"]}
         }
       }
     }

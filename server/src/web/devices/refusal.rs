@@ -48,6 +48,14 @@ impl Refusal {
         }
     }
 
+    /// L’API reçoit une clé d’unicité déjà prise.
+    pub(in crate::web) fn reused_key() -> Self {
+        Self {
+            code: "idempotency_key_reused",
+            ..Self::invalid("", "Cette clé d’unicité a déjà servi pour une autre demande. Envoyez une nouvelle clé.")
+        }
+    }
+
     pub(in crate::web) fn missing() -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
