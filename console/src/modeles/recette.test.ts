@@ -72,8 +72,37 @@ test("le_miroir_bios_que_le_moteur_installe_s_enregistre", () => {
   expect(refusInstallation(recette)).toEqual([]);
 });
 
-test("un_miroir_sans_demarrage_bios_reste_refuse", () => {
-  const recette = lireRecette(JSON.stringify({ ...miroir, disks: miroir.disks.map((d) => ({ ...d, partitions: d.partitions.slice(1) })) }), "", "")!;
+type Partition = { id: string; fs: string; size_mb?: number; fill?: boolean; mount?: string; mount_options?: string[] };
+const EFI = { fs: "efi", mount: "/boot/efi", size_mb: 512 };
+/** Le miroir, avec sur chaque disque les partitions de `partitions`. */
+const miroirAvec = (partitions: (d: string) => Partition[]) =>
+  lireRecette(JSON.stringify({ ...miroir, disks: ["a", "b"].map((d) => ({ path: `/dev/sd${d}`, partitions: partitions(d) })) }), "", "")!;
+const membre = (d: string): Partition => ({ id: `${d}2`, fs: "raid-member", fill: true });
 
-  expect(refusRecette(recette)).toEqual(["Avec RAID, chaque disque commence par une partition de démarrage BIOS."]);
+// Les cas de `each_disk_of_a_uefi_array_gets_an_efi_partition_without_mount_point`.
+test("le_miroir_uefi_que_le_moteur_installe_s_enregistre", () => {
+  const simple = miroirAvec((d) => [{ id: `${d}1`, ...EFI }, membre(d)]);
+  const lvm = lireRecette(JSON.stringify({
+    ...miroir,
+    disks: ["a", "b"].map((d) => ({ path: `/dev/sd${d}`, partitions: [{ id: `${d}1`, ...EFI }, { id: `${d}2`, fs: "raid-member", size_mb: 768 }, { id: `${d}3`, fs: "raid-member", fill: true }] })),
+    raid_arrays: [{ name: "md0", level: 1, members: ["a2", "b2"], is_pv: false }, { name: "md1", level: 1, members: ["a3", "b3"], is_pv: true }],
+    vgs: [{ name: "vg0", pvs: ["md1"] }],
+    logical_volumes: [{ vg: "vg0", name: "root", fs: "ext4", mount: "/", fill: true }],
+  }), "", "")!;
+
+  for (const recette of [simple, lvm]) {
+    expect(refusRecette(recette, ["/dev/sda", "/dev/sdb"])).toEqual([]);
+    expect(refusInstallation(recette)).toEqual([]);
+  }
+});
+
+// Les cas de `saving_refuses_a_uefi_array_that_would_not_boot_from_every_disk`, et les réglages que le générateur refuse.
+test("un_miroir_qui_ne_demarrerait_pas_de_chaque_disque_reste_refuse", () => {
+  const debut = "Avec RAID, chaque disque commence par une partition de démarrage, UEFI (EFI) ou BIOS.";
+
+  expect(refusRecette(miroirAvec((d) => [membre(d)]))).toEqual([debut]);
+  expect(refusRecette(miroirAvec((d) => [membre(d), { id: `${d}1`, ...EFI }]))).toEqual([debut]);
+  expect(refusRecette(miroirAvec((d) => [d === "a" ? { id: "a1", ...EFI } : { id: "b1", fs: "biosgrub", size_mb: 1 }, membre(d)]))).toEqual(["Avec RAID, partitionnez tous les disques à l’identique."]);
+  expect(refusRecette(miroirAvec((d) => [{ id: `${d}1`, ...EFI }, { id: `${d}9`, ...EFI }, membre(d)]))).toEqual(["Avec RAID, une seule partition de démarrage par disque."]);
+  expect(refusRecette(miroirAvec((d) => [{ id: `${d}1`, ...EFI, mount_options: ["noatime"] }, membre(d)]))).toEqual(["Avec RAID, la partition de démarrage UEFI se monte sur /boot/efi, sans option."]);
 });

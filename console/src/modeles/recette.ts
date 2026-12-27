@@ -124,7 +124,8 @@ export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l
     if (!v.reste && v.taille <= 0) refus.push(`Donnez une taille à « ${v.id} ».`);
     if (avecDossier(v.format) && !v.montage.startsWith("/")) refus.push(`Donnez un dossier à « ${v.id} ». Exemple : /srv`);
   }
-  const montageDouble = double(tous.filter((v) => avecDossier(v.format) && v.montage).map((v) => v.montage));
+  // En RAID, chaque disque a sa partition EFI : le moteur les tient à jour toutes.
+  const montageDouble = double(tous.filter((v) => avecDossier(v.format) && v.montage && !(v.format === "efi" && r.grappes.length > 0)).map((v) => v.montage));
   if (montageDouble) refus.push(`Le dossier ${montageDouble} est utilisé deux fois.`);
   // En RAID, les grappes hors volume réuni portent / — ou /boot quand la racine est dans un volume réuni.
   const miroirs = r.grappes.filter((g) => !g.lvm).length;
@@ -149,8 +150,11 @@ export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l
 /** Ce que le générateur du moteur (`preseed/partition.rs`) exige en plus d’une recette RAID. */
 function refusRaid(r: Recette, miroirs: number): string[] {
   const refus: string[] = [];
-  if (partitionsDe(r).some((p) => p.format !== "biosgrub" && p.format !== "raid-member")) refus.push("Avec RAID, les disques ne portent que la partition de démarrage BIOS et des parts RAID.");
-  if (r.disques.some((d) => d.partitions[0]?.format !== "biosgrub")) refus.push("Avec RAID, chaque disque commence par une partition de démarrage BIOS.");
+  const demarre = (p: Volume | undefined) => p?.format === "efi" || p?.format === "biosgrub";
+  if (partitionsDe(r).some((p) => !demarre(p) && p.format !== "raid-member")) refus.push("Avec RAID, les disques ne portent que la partition de démarrage et des parts RAID.");
+  if (r.disques.some((d) => !demarre(d.partitions[0]))) refus.push("Avec RAID, chaque disque commence par une partition de démarrage, UEFI (EFI) ou BIOS.");
+  if (r.disques.some((d) => d.partitions.filter(demarre).length > 1)) refus.push("Avec RAID, une seule partition de démarrage par disque.");
+  if (partitionsDe(r).some((p) => p.format === "efi" && (p.montage !== "/boot/efi" || p.options.trim() !== ""))) refus.push("Avec RAID, la partition de démarrage UEFI se monte sur /boot/efi, sans option.");
   if (new Set(r.disques.map((d) => JSON.stringify(d.partitions.map((p) => [p.format, p.reste || p.taille])))).size > 1) refus.push("Avec RAID, partitionnez tous les disques à l’identique.");
   if (r.groupes.length === 0) {
     if (miroirs > 1) refus.push("Sans volume réuni, un seul groupe RAID : il porte la racine /.");
