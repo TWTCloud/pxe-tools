@@ -8,11 +8,12 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from capture import FIXED_TIME, REPO, Series, THEMES, VIEWPORTS, console, setup
+from capture import FIXED_TIME, IMAGE_CATALOG, REPO, Series, THEMES, VIEWPORTS, catalog_shot, console, setup
 
 
 INVENTORY = "/admin/inventaire"
@@ -254,6 +255,28 @@ def check_refresh(page, origin, database, width):
         assert table(page).evaluate("node => node.scrollLeft") == 120, "le défilement du tableau se perd après actualisation"
 
 
+def check_capture_stability(browser, origin, state, fixed_time):
+    """The catalogue tab bar is captured at the same place, however late the web font arrives."""
+    with TemporaryDirectory() as temp:
+        series = Series(browser, Path(temp), origin, 390, "dark", {}, fixed_time=fixed_time)
+        try:
+            series.context.add_cookies(state["cookies"])
+            catalog_shot(series, "windows", "early")
+            held = []
+            series.page.route("**/console-assets/mona.woff2", held.append)
+            series.page.goto("about:blank")
+            series.page.goto(f"{origin}{IMAGE_CATALOG}#catalog-panel-windows", wait_until="domcontentloaded")
+            expect(series.page.locator(".catalog-tabs[data-scrollable]")).to_be_visible()
+            assert held, "la police n’a pas été retenue"
+            for route in held:
+                route.continue_()
+            series.shot("late")
+            early, late = (Path(temp, f"{name}-390-sombre.png").read_bytes() for name in ("early", "late"))
+            assert early == late, "la capture du catalogue dépend du moment où la police arrive"
+        finally:
+            series.context.close()
+
+
 def run_empty(browser, binary, clock_library, fixture_repo, widths, themes):
     with console(binary, empty=True, clock_library=clock_library, fixture_repo=fixture_repo) as (origin, _):
         initializer = Series(browser, None, origin, 1440, "light", {}, fixed_time=FIXED_TIME if clock_library else None)
@@ -277,6 +300,7 @@ def run_populated(browser, binary, clock_library, fixture_repo, widths, themes):
         try:
             setup(initializer, capture=False)
             state = initializer.context.storage_state()
+            check_capture_stability(browser, origin, state, FIXED_TIME if clock_library else None)
             add_page_two(database)
             for width in widths:
                 for theme in themes:
