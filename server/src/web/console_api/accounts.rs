@@ -445,7 +445,7 @@ fn tokens(db: &Connection, account: &Account, all: bool) -> Result<Reply, ErrorB
         "SELECT t.id,t.name,u.username,t.user_id,t.scopes,
                 t.revoked_at IS NOT NULL,t.expires_at<=unixepoch(),
                 CASE WHEN t.expires_at<>?3 THEN strftime('%Y-%m-%dT%H:%M:%SZ',t.expires_at,'unixepoch') END,
-                strftime('%Y-%m-%dT%H:%M:%SZ',t.revoked_at,'unixepoch')
+                strftime('%Y-%m-%dT%H:%M:%SZ',t.revoked_at,'unixepoch'),u.service
          FROM api_tokens t JOIN users u ON u.id=t.user_id
          WHERE t.user_id=?1 OR ?2 ORDER BY t.id DESC",
     )?;
@@ -464,6 +464,7 @@ fn tokens(db: &Connection, account: &Account, all: bool) -> Result<Reply, ErrorB
                 "name": row.get::<_, String>(1)?,
                 "owner": owner.strip_prefix("sso:").unwrap_or(&owner),
                 "own": row.get::<_, i64>(3)? == id,
+                "service": row.get::<_, bool>(9)?,
                 "rights": access::scope_keys(row.get(4)?),
                 "state": state,
                 "expires_at": row.get::<_, Option<String>>(7)?,

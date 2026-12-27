@@ -257,9 +257,11 @@ async fn un_service_survit_au_depart_de_la_personne_qui_l_a_cree() {
     assert_eq!((api(&bench, &old).await, api(&bench, &new).await), (401, 200));
 
     let events = get(&bench, ROOT, "/admin/api/access-events").await;
-    let last = &events["events"][1];
-    assert_eq!((&last["actor"], &last["operation"]), (&json!(ROOT), &json!("token.create")));
-    assert!(last["target"].as_str().unwrap().ends_with(" · deploiement"), "{last}");
+    let named = |place: usize| (&events["events"][place]["actor"], &events["events"][place]["operation"], &events["events"][place]["target"]);
+    let target = json!(format!("{first} · deploiement"));
+    assert_eq!(named(0), (&json!(ROOT), &json!("token.revoke"), &target));
+    assert_eq!(named(2), (&json!(ROOT), &json!("token.create"), &target));
+    assert_eq!(named(3).2, "deploiement · compte de service");
 
     let creator = format!("{ACCOUNTS}/{}", listed(&bench, ROOT).await["id"].as_str().unwrap());
     answered(&send(&bench, "autre-admin", "PATCH", &creator, r#"{"enabled":false}"#).await, 200);
@@ -359,6 +361,30 @@ async fn derriere_un_proxy_un_service_n_est_pas_une_identite() {
     let view = accounts(&db, &chief, &sign_in).unwrap();
     let names: Vec<_> = view["accounts"].as_array().unwrap().iter().map(|account| &account["username"]).collect();
     assert_eq!(names, ["deploiement", "chef"]);
+
+    // Une personne peut porter le même nom : le journal et la liste des jetons les distinguent.
+    let person: NewAccount =
+        serde_json::from_str(r#"{"username":"deploiement","admin":false,"rights":["devices.read"]}"#).unwrap();
+    assert_eq!(create(&bench.database.0, &chief, &sign_in, &person).unwrap().status(), 200);
+    let targets: Vec<String> = db
+        .prepare("SELECT target FROM access_events WHERE operation='account.create' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(targets, ["deploiement · compte de service", "deploiement"]);
+    db.execute_batch(
+        "INSERT INTO api_tokens(user_id,name,secret_hash,scopes,expires_at)
+         SELECT id,'Suivi',randomblob(32),1,unixepoch()+3600 FROM users WHERE username LIKE '%deploiement' ORDER BY id",
+    )
+    .unwrap();
+    let listed = super::tokens(&db, &chief, true).unwrap();
+    assert_eq!(listed.status(), 200);
+    let body = http_body_util::BodyExt::collect(listed.into_body()).await.unwrap().to_bytes();
+    let listed: Value = serde_json::from_slice(&body).unwrap();
+    let kinds: Vec<_> = listed["tokens"].as_array().unwrap().iter().map(|token| (&token["owner"], &token["service"])).collect();
+    assert_eq!(kinds, [(&json!("deploiement"), &json!(false)), (&json!("deploiement"), &json!(true))]);
     let id: i64 = db.query_row("SELECT id FROM users WHERE service=1", [], |row| row.get(0)).unwrap();
     let off: AccountChange = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
     assert_eq!(change(&bench.database.0, &chief, &sign_in, id, &off).unwrap().status(), 200);
@@ -367,6 +393,10 @@ async fn derriere_un_proxy_un_service_n_est_pas_une_identite() {
 #[tokio::test]
 async fn les_pages_actuelles_creent_un_service_et_son_jeton() {
     let bench = Bench::new();
+    let headers = format!("{}{FORM}{ORIGIN}", bench.cookie(ROOT));
+    // Une valeur inattendue ne crée pas en silence le compte d’une personne.
+    let odd = bench.send("POST", access::USERS, &headers, "action=create&service=on&username=deploiement&scope=devices.read").await;
+    assert_eq!(odd.status, 422, "{}", odd.body);
     submit(&bench, access::USERS, "action=create&service=1&username=deploiement&scope=devices.read").await;
     let id = listed(&bench, "deploiement").await["id"].as_str().unwrap().to_owned();
     let page = bench.send("GET", access::USERS, &bench.cookie(ROOT), "").await;
@@ -377,7 +407,6 @@ async fn les_pages_actuelles_creent_un_service_et_son_jeton() {
     let personal = bench.send("GET", access::PERSONAL_TOKENS, &bench.cookie(ROOT), "").await;
     assert!(!personal.body.contains("token-account"), "{}", personal.body);
 
-    let headers = format!("{}{FORM}{ORIGIN}", bench.cookie(ROOT));
     let form = format!("action=create&name=Suivi&validity=30d&scope=devices.read&account={id}");
     let issued = bench.send("POST", access::TOKENS, &headers, &form).await;
     assert_eq!(issued.status, 200, "{}", issued.body);

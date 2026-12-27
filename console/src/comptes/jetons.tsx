@@ -1,6 +1,6 @@
 /** Jetons d’accès à l’API : les siens sur « Mon compte », ceux de tous les comptes depuis les réglages. */
 import { source } from "@donnees";
-import { Button, ClipboardText, DropdownMenu, Input, LayerDialog, Select } from "@cloudflare/kumo";
+import { Badge, Button, ClipboardText, DropdownMenu, Input, LayerDialog, Select } from "@cloudflare/kumo";
 import { ArrowsClockwiseIcon, DotsThreeIcon, PlusIcon, ProhibitIcon } from "@phosphor-icons/react";
 import { useCallback, useState } from "react";
 import { useLecture } from "../api/lecture.ts";
@@ -108,7 +108,7 @@ export function ListeJetons({ jetons, droits, tous, renouveler, revoquer }: {
       {jetons.map((jeton) => (
         <div key={jeton.id} className="flex items-center justify-between gap-3 border-t border-kumo-hairline px-4 py-3">
           <div className="min-w-0">
-            <div className="text-base font-medium text-kumo-default">{jeton.name}{tous && <span className="font-normal text-kumo-subtle"> · {jeton.owner}</span>}</div>
+            <div className="text-base font-medium text-kumo-default">{jeton.name}{tous && <span className="font-normal text-kumo-subtle"> · {jeton.owner}</span>}{tous && jeton.service && <Badge variant="outline" className="ml-2">Service</Badge>}</div>
             <div className="text-sm text-pretty text-kumo-subtle">{echeance(jeton)}</div>
             <div className="text-sm text-pretty text-kumo-subtle">{libelles(droits, jeton.rights)}</div>
           </div>

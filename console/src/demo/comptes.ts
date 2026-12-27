@@ -24,7 +24,7 @@ const comptes: Comptes = {
 };
 
 let jetons: Jetons["tokens"] = [
-  { id: "1", name: "Suivi du parc", owner: "admin", own: true, rights: ["devices.read", "activity.read"], state: "active", expires_at: "2027-03-22T09:00:00Z", revoked_at: null },
+  { id: "1", name: "Suivi du parc", owner: "admin", own: true, service: false, rights: ["devices.read", "activity.read"], state: "active", expires_at: "2027-03-22T09:00:00Z", revoked_at: null },
 ];
 let suivant = 3;
 
@@ -46,7 +46,7 @@ export function changerCompteDemo(id: string, { enabled, admin, rights }: Change
 export function creerJetonDemo({ name, rights, account }: SaisieJeton) {
   const id = String(suivant++);
   const service = comptes.accounts.find((c) => c.id === account);
-  jetons = [{ id, name, owner: service?.username ?? "admin", own: !service, rights, state: "active", expires_at: null, revoked_at: null }, ...jetons];
+  jetons = [{ id, name, owner: service?.username ?? "admin", own: !service, service: service !== undefined, rights, state: "active", expires_at: null, revoked_at: null }, ...jetons];
   return { id, secret: SECRET };
 }
 

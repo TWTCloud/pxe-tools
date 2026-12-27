@@ -1472,6 +1472,8 @@ export interface Jeton {
   name: string;
   owner: string;
   own: boolean;
+  /** Un compte de service l’utilise : son nom peut être aussi celui d’une personne. */
+  service: boolean;
   rights: string[];
   state: "active" | "expired" | "revoked";
   /** Nul : sans expiration. */

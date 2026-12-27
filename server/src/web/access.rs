@@ -562,7 +562,11 @@ pub(super) fn change_account(
     match action {
         "create" => {
             let username = form.get("username");
-            let service = form.get("service") == "1";
+            let service = match form.get("service") {
+                "" => false,
+                "1" => true,
+                _ => return Ok(Some(invalid("service", "Type de compte invalide\n"))),
+            };
             if service {
                 if let Some(refusal) = service_refusal(form, administrator, hash.is_some()) {
                     return Ok(Some(refusal));
@@ -605,7 +609,9 @@ pub(super) fn change_account(
                 return Ok(Some(taken("username", "Identifiant déjà utilisé\n")));
             }
             let created = tx.last_insert_rowid();
-            record(tx, &current, "account.create", username)?;
+            // Derrière Authentik, une personne et un service peuvent porter le même nom.
+            let kind = if service { " · compte de service" } else { "" };
+            record(tx, &current, "account.create", &format!("{username}{kind}"))?;
             if let Some(refusal) = link_code(tx, &current, created, username, form.get("code"))? {
                 return Ok(Some(refusal));
             }
@@ -936,15 +942,19 @@ pub(super) fn change_token(
         let Some(token) = form.id() else {
             return Ok(Err(invalid("", "Jeton invalide\n")));
         };
-        if tx.execute(
-            "UPDATE api_tokens SET revoked_at=unixepoch() WHERE id=?1 AND revoked_at IS NULL
-                       AND (user_id=?2 OR ?3)",
-            params![token, actor.id, actor.admin && !personal],
-        )? != 1
-        {
+        let owner = tx
+            .query_row(
+                "UPDATE api_tokens SET revoked_at=unixepoch() WHERE id=?1 AND revoked_at IS NULL
+                           AND (user_id=?2 OR ?3) RETURNING user_id",
+                params![token, actor.id, actor.admin && !personal],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(owner) = owner else {
             return Ok(Err((StatusCode::NOT_FOUND, "", "Jeton introuvable\n")));
-        }
-        record(tx, actor, "token.revoke", &token.to_string())?;
+        };
+        let service = service_account(tx, owner)?;
+        record(tx, actor, "token.revoke", &token_target(token, service.as_ref()))?;
         return Ok(Ok(None));
     }
     // Un compte de service ne se connecte pas : un administrateur crée ses jetons. Il ne peut pas en
@@ -1024,12 +1034,17 @@ pub(super) fn change_token(
         } else {
             "token.rotate"
         },
-        &service.map_or_else(
-            || token.to_string(),
-            |service| format!("{token} · {}", service.username),
-        ),
+        &token_target(token, service.as_ref()),
     )?;
     Ok(Ok(Some((token, secret))))
+}
+
+/// Le jeton tel que le journal le nomme, avec le service qui l’utilise.
+fn token_target(token: i64, service: Option<&Account>) -> String {
+    match service {
+        Some(service) => format!("{token} · {}", service.username),
+        None => token.to_string(),
+    }
 }
 
 fn checkboxes(
