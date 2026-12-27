@@ -321,3 +321,10 @@ de source fiable pour l'environnement d'un processus privilégié. Après arrêt
 l'administrateur doit examiner les anciennes valeurs et reporter explicitement
 uniquement les réglages requis dans le nouveau fichier root. Ne recopiez pas
 automatiquement un fichier dont l'origine ou le contenu sont incertains.
+
+Les réglages ACME du service (`PXE_ACME`, `PXE_ACME_EMAIL`,
+`PXE_ACME_DIRECTORY_URL`, `PXE_ACME_CA_FILE` et `PXE_PUBLIC_HOST`) se placent
+dans `/var/lib/pxe-tools-native/acme.env`. Au premier démarrage après la mise à
+jour, ceux de l'ancien fichier `/etc/pxe-tools/acme.env` y sont repris ; ses
+autres lignes ne le sont pas. L'ancien fichier est conservé mais n'est plus lu.
+Pour revenir aux réglages de la console, videz le nouveau fichier.

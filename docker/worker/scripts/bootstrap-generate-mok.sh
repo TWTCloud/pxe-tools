@@ -11,9 +11,10 @@ set -euo pipefail
 : "${MOK_CN:=PXE Tools MOK}"
 : "${MOK_KEY_BITS:=2048}"
 : "${REGEN:=0}"
+scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
-    python3 "$(dirname "${BASH_SOURCE[0]}")/validate-native-runtime.py" mok "$MOK_DIR"
+    python3 "$scripts/validate-native-runtime.py" mok "$MOK_DIR"
     if [ "$REGEN" != 1 ] && [ "$MOK_DIR" != /etc/pxe-tools/mok ] \
         && [ ! -e "$MOK_DIR/MOK.key" ] && [ ! -L "$MOK_DIR/MOK.key" ] \
         && { [ -e /etc/pxe-tools/mok/MOK.key ] || [ -L /etc/pxe-tools/mok/MOK.key ]; }; then
@@ -24,43 +25,51 @@ else
     mkdir -p "$MOK_DIR"
 fi
 
+# Le dossier parent peut être modifiable par un autre compte : rester dans le
+# dossier vérifié et n'y désigner les fichiers que par leur nom.
+cd -P -- "$MOK_DIR"
+if [ "$(/bin/pwd -P)" != "${MOK_DIR%/}" ] || [ ! -O . ]; then
+    echo "[bootstrap-mok] $MOK_DIR doit être un dossier de $(id -un), sans lien." >&2
+    exit 1
+fi
+chmod 0700 .
+
 if [ "$REGEN" = "1" ]; then
     # Backup ancien keypair (utile si l'utilisateur veut rollback)
-    if [ -f "$MOK_DIR/MOK.key" ]; then
+    if [ -f MOK.key ]; then
         ts=$(date +%Y%m%d-%H%M%S)
         echo "[bootstrap-mok] Backup ancien MOK vers $MOK_DIR/backup-$ts/"
-        mkdir -p "$MOK_DIR/backup-$ts"
-        cp "$MOK_DIR"/MOK.{key,pem,der} "$MOK_DIR/backup-$ts/" 2>/dev/null || true
+        mkdir -p "backup-$ts"
+        cp MOK.{key,pem,der} "backup-$ts/" 2>/dev/null || true
     fi
 
     echo "[bootstrap-mok] Génération nouveau MOK (CN='$MOK_CN', $MOK_KEY_BITS bits)..."
     openssl req -newkey rsa:"$MOK_KEY_BITS" -nodes \
-        -keyout "$MOK_DIR/MOK.key" \
+        -keyout MOK.key \
         -new -x509 -sha256 -days 3650 \
         -subj "/CN=$MOK_CN/" \
-        -out "$MOK_DIR/MOK.pem"
-    openssl x509 -in "$MOK_DIR/MOK.pem" -outform DER -out "$MOK_DIR/MOK.der"
-elif [ ! -f "$MOK_DIR/MOK.key" ]; then
+        -out MOK.pem
+    openssl x509 -in MOK.pem -outform DER -out MOK.der
+elif [ ! -f MOK.key ]; then
     echo "[bootstrap-mok] Génération de la clé de cette instance (CN='$MOK_CN', $MOK_KEY_BITS bits)"
     openssl req -newkey rsa:"$MOK_KEY_BITS" -nodes \
-        -keyout "$MOK_DIR/MOK.key" \
+        -keyout MOK.key \
         -new -x509 -sha256 -days 3650 \
         -subj "/CN=$MOK_CN/" \
-        -out "$MOK_DIR/MOK.pem"
-    openssl x509 -in "$MOK_DIR/MOK.pem" -outform DER -out "$MOK_DIR/MOK.der"
+        -out MOK.pem
+    openssl x509 -in MOK.pem -outform DER -out MOK.der
 else
     echo "[bootstrap-mok] MOK déjà présent dans $MOK_DIR, skip (REGEN=1 pour forcer)"
 fi
 
-chmod 0700 "$MOK_DIR"
-chmod 0600 "$MOK_DIR/MOK.key"
-chmod 0644 "$MOK_DIR/MOK.pem" "$MOK_DIR/MOK.der"
+chmod 0600 MOK.key
+chmod 0644 MOK.pem MOK.der
 
 # Expose MOK.der via HTTP pour enrôlement client (mokutil --import MOK.der)
 if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
-    python3 "$(dirname "${BASH_SOURCE[0]}")/publish-public-mok.py" "$MOK_DIR" "$HTTP_ROOT"
+    python3 "$scripts/publish-public-mok.py" "$MOK_DIR" "$HTTP_ROOT"
 else
-    python3 "$(dirname "${BASH_SOURCE[0]}")/atomic_publish.py" "$MOK_DIR/MOK.der" "$HTTP_ROOT/MOK.der"
+    python3 "$scripts/atomic_publish.py" MOK.der "$HTTP_ROOT/MOK.der"
 fi
 
 echo "[bootstrap-mok] OK"

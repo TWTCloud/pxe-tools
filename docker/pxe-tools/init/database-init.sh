@@ -294,7 +294,6 @@ if [ ! -e "$DB_CONF" ] && [ ! -L "$DB_CONF" ] && [ -n "$DETECTED_DB" ] && \
         echo '[database-init] ERREUR : impossible de créer db.conf sans écraser un fichier.' >&2
         exit 1
     fi
-    chown www-data:www-data "$DB_CONF" 2>/dev/null || true
 fi
 
 # -----------------------------------------------------------------------------
