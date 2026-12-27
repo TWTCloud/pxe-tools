@@ -9,7 +9,7 @@ import { annoncer } from "../messages.ts";
 import { aller, analyser } from "../route.ts";
 import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
-import { MODELES, optionsDemo, verificationDemo } from "./installation.ts";
+import { MODELES, optionsDemo, partitionDemo, verificationDemo } from "./installation.ts";
 import {
   choixModelesDemo, creerModeleDemo, dupliquerModeleDemo, exporterModeleDemo, ficheModeleDemo, importerModeleDemo, modelesDemo,
   modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, supprimerModeleDemo,
@@ -157,6 +157,13 @@ export const source: Source = {
   effacerDisques: async (id) => ({ action_id: operationDemo(id, "wipe") }),
   optionsInstallation: async (id) => optionsDemo(connu(id)),
   installer: async (id) => programmerDemo(id),
+  verifierPartition: async (id, demande) => partitionDemo(connu(id), demande),
+  partitionner: async (id) => programmerDemo(id),
+  modelePropose: async (id) => {
+    if (connu(id).system?.family !== "debian") throw new ErreurApi(409, "Aucune installation Debian de cet appareil à enregistrer.", "refused");
+    return { series: "trixie", layout: "Disque entier", account: "admin", network: "Automatique (DHCP)", playbook: null, playbook_dropped: false, settings: false, admin_user_pubkeys: "" };
+  },
+  enregistrerModele: async (_id, { name }) => creerModeleDemo({ name }),
   modelesGroupes: async () => ({ models: MODELES.map(({ id, name, series, version }) => ({ id, name, series, version })) }),
   verifierGroupee: async ({ machine_ids }) => verifierDemo(machine_ids),
   installerGroupee: async ({ machine_ids }) => {

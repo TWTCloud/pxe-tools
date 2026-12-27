@@ -6,7 +6,8 @@ import type { ComponentType } from "react";
 import type {
   AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
-  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
+  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, ConfirmationPartition, DemandePartition, ModelePropose, NouveauModele,
+  VerificationPartition, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
   ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
@@ -43,6 +44,11 @@ export interface Source {
   optionsInstallation(id: string): Promise<OptionsInstallation>;
   /** Programme seulement : rien ne redémarre sans `start_now`. */
   installer(id: string, demande: DemandeInstallation): Promise<void>;
+  /** Vérifie un partitionnement manuel : rien n’est programmé. */
+  verifierPartition(id: string, demande: DemandePartition): Promise<VerificationPartition>;
+  partitionner(id: string, confirmation: ConfirmationPartition): Promise<void>;
+  modelePropose(id: string): Promise<ModelePropose>;
+  enregistrerModele(id: string, modele: NouveauModele): Promise<{ id: string }>;
   modelesGroupes(): Promise<ModelesGroupes>;
   verifierGroupee(selection: SelectionGroupee): Promise<VerificationGroupee>;
   installerGroupee(selection: SelectionGroupee): Promise<ResultatGroupe>;

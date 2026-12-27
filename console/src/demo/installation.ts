@@ -1,9 +1,16 @@
 /** Les choix d’installation de la maquette, dits comme le moteur les sert. */
-import type { FicheAppareil, OptionsInstallation, VerificationGroupee } from "../api/types.ts";
+import type { DemandePartition, FicheAppareil, ModeleDepart, OptionsInstallation, VerificationGroupee, VerificationPartition } from "../api/types.ts";
+import { DEPARTS, FORMATS, ecrireRecette, lireRecette, taille, type Volume } from "../modeles/recette.ts";
 
 export const MODELES = [
-  { id: "standard", name: "Serveur standard", series: "trixie", version: "", account: "admin", hostname_pattern: "", root_login: false },
-  { id: "stockage", name: "Serveur de fichiers", series: "trixie", version: "", account: "admin", hostname_pattern: "", root_login: false },
+  { id: "standard", name: "Serveur standard", series: "trixie", version: "", account: "admin", hostname_pattern: "", root_login: false, has_access: true },
+  { id: "stockage", name: "Serveur de fichiers", series: "trixie", version: "", account: "admin", hostname_pattern: "", root_login: false, has_access: true },
+];
+
+/** Les modèles d’où partir pour partitionner : le second porte sa propre recette. */
+const MODELES_DE_DEPART: ModeleDepart[] = [
+  { ...MODELES[0]!, partition_plan: null, wipes: null },
+  { ...MODELES[1]!, partition_plan: ecrireRecette(DEPARTS.lvm!.recette).partition_recipe, wipes: null },
 ];
 
 /** Quelques réglages fins : le serveur en sert beaucoup plus. */
@@ -28,6 +35,7 @@ export function optionsDemo(a: FicheAppareil): OptionsInstallation {
     debian: {
       images: [{ id: "debian-13", version: "13.8", series: "trixie" }],
       models: MODELES,
+      starting_models: MODELES_DE_DEPART,
       // Un appareil déjà installé se réinstalle comme la dernière fois.
       saved: a.display_state === "installe"
         ? { model: "Serveur standard", series: "trixie", account: "admin", root_login: false, image: "debian-13", disk: disques(a)[0] ?? null }
@@ -47,6 +55,43 @@ export function optionsDemo(a: FicheAppareil): OptionsInstallation {
     tested_disks: a.display_state === "diagnostic" ? disques(a) : null,
     network: { reservations: true, reserved_ip: a.reservation?.address ?? null, dns: ["192.0.2.1"] },
     ansible: null,
+  };
+}
+
+/** La vérification d’un partitionnement manuel, composée à partir de la saisie. */
+export function partitionDemo(a: FicheAppareil, demande: DemandePartition): VerificationPartition {
+  const recette = lireRecette(demande.partition_recipe, "", "") ?? { disques: [], groupes: [], grappes: [] };
+  const releves = a.inventory?.disks ?? [];
+  const ligne = (ou: string, v: Volume) => [ou, FORMATS[v.format].nom, v.montage, taille(v)].filter(Boolean).join(" · ");
+  const erase = Object.entries(demande).flatMap(([champ, valeur]) => {
+    if (!champ.startsWith("wipe_disk_")) return [];
+    const [mode, path, serial] = String(valeur).split(":");
+    return [{ path: path!, serial: serial!, mode: mode as "partial" | "full" }];
+  });
+  const touches = [...recette.disques.map((d) => d.chemin), ...erase.map((e) => e.path)];
+  return {
+    fingerprint: `${a.id}-${demande.partition_recipe.length}`,
+    version: "13.8",
+    series: "trixie",
+    architecture: "amd64",
+    hostname: demande.hostname,
+    account: demande.admin_user_login || MODELES.find((m) => m.id === demande.preset)?.account || "admin",
+    partitions: [
+      ...recette.disques.flatMap((d) => d.partitions.map((p) => ligne(d.chemin, p))),
+      ...recette.groupes.flatMap((g) => g.volumes.map((v) => ligne(`${g.nom}/${v.id}`, v))),
+    ],
+    targets: recette.disques.map((d) => {
+      const releve = releves.find((x) => x.path === d.chemin);
+      return { path: d.chemin, serial: releve?.serial ?? "", size_mb: Math.round((releve?.size_bytes ?? 0) / 1e6) };
+    }),
+    preserved: releves.map((d) => d.path).filter((p) => !touches.includes(p)),
+    bootloader: recette.disques[0]?.chemin ?? null,
+    erase,
+    network: ["Automatique (DHCP)"],
+    password_required: false,
+    root_password_required: demande.root_login_mode === "enabled",
+    playbook: null,
+    ansible_source: null,
   };
 }
 

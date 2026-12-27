@@ -9,7 +9,22 @@
         "version": "",
         "account": "technique",
         "hostname_pattern": "srv-web",
-        "root_login": false
+        "root_login": false,
+        "has_access": true
+      }
+    ],
+    "starting_models": [
+      {
+        "id": "1",
+        "name": "Debian 13",
+        "series": "trixie",
+        "version": "",
+        "account": "technique",
+        "hostname_pattern": "srv-web",
+        "root_login": false,
+        "has_access": true,
+        "partition_plan": null,
+        "wipes": null
       }
     ],
     "saved": {

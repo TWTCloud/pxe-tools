@@ -204,6 +204,7 @@ function fiche({ n, nom, etat, ip, vu, ajoute, releve: r, operation, plus }: Exe
     actions: {
       install: ACTION, cancel_install: ACTION, reboot: ACTION, shutdown: ACTION, rediscover: ACTION, rescue: ACTION, rescue_exit: ACTION,
       disktest: ACTION, cancel_disktest: ACTION, wipe: ACTION, remove_reservation: ACTION, correct_status: ACTION, delete: ACTION,
+      save_model: plus?.system?.family === "debian" ? ACTION : { allowed: false, reason: "Aucune installation Debian de cet appareil à enregistrer." },
     },
     blockers: [],
     reservation: null,

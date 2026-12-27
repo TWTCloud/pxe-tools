@@ -34,39 +34,51 @@ export function Problemes({ titre, liste }: { titre: string; liste: string[] }) 
   return <Banner variant="alert" title={titre} description={<ul className="m-0 list-disc pl-4">{liste.map((l) => <li key={l}>{l}</li>)}</ul>} />;
 }
 
-export function EditeurDisques({ recette, changer, reference, choisirReference }: {
+/** Le même éditeur pour une installation : les disques sont ceux de l’appareil, et aucun modèle n’est touché. */
+export interface PourInstaller {
+  disques: Reference["disks"];
+  departs: { nom: string; recette: Recette }[];
+  refus: string[];
+}
+
+export function EditeurDisques({ recette, changer, reference, choisirReference, pourInstaller }: {
   recette: Recette | null;
   changer: (r: Recette | null) => void;
   /** Nul sans le droit de consulter les appareils. */
   reference: Reference | null;
   choisirReference: (id: string) => void;
+  pourInstaller?: PourInstaller;
 }) {
   const [ouverte, setOuverte] = useState<Ouverte | null>(null);
-  const connus = reference?.selected ? reference.disks : [];
-  const refus = recette ? refusRecette(recette, connus.map((d) => d.path)) : [];
-  const installation = recette && refus.length === 0 ? refusInstallation(recette) : [];
+  const connus = pourInstaller?.disques ?? (reference?.selected ? reference.disks : []);
+  const refus = recette && !pourInstaller ? refusRecette(recette, connus.map((d) => d.path)) : [];
+  const installation = recette && !pourInstaller && refus.length === 0 ? refusInstallation(recette) : [];
   const parts = recette ? partitionsDe(recette) : [];
+  const departs = pourInstaller?.departs ?? Object.values(DEPARTS);
 
   return (
     <div className="flex flex-col gap-5">
-      <Radio.Group legend="Comment préparer les disques ?" appearance="card" value={recette ? "recette" : "guide"} onValueChange={(v) => changer(v === "guide" ? null : DEPARTS.simple!.recette)}>
-        <Radio.Item value="guide" label="Un disque entier (conseillé)" description="Vous choisissez le disque au moment d’installer. Debian s’occupe du reste." />
-        <Radio.Item value="recette" label="Sur mesure" description="Le modèle fixe les disques, leurs partitions et leur taille. Pour des appareils identiques." />
-      </Radio.Group>
+      {!pourInstaller && (
+        <Radio.Group legend="Comment préparer les disques ?" appearance="card" value={recette ? "recette" : "guide"} onValueChange={(v) => changer(v === "guide" ? null : DEPARTS.simple!.recette)}>
+          <Radio.Item value="guide" label="Un disque entier (conseillé)" description="Vous choisissez le disque au moment d’installer. Debian s’occupe du reste." />
+          <Radio.Item value="recette" label="Sur mesure" description="Le modèle fixe les disques, leurs partitions et leur taille. Pour des appareils identiques." />
+        </Radio.Group>
+      )}
       {recette && (
         <>
           <Carte titre="Point de départ" commande={
             <DropdownMenu>
               <DropdownMenu.Trigger render={<Button size="sm" variant="secondary">Repartir d’un exemple<CaretDownIcon size={12} className="text-kumo-subtle" /></Button>} />
-              <DropdownMenu.Content>{Object.entries(DEPARTS).map(([id, d]) => <DropdownMenu.Item key={id} onClick={() => changer(d.recette)}>{d.nom}</DropdownMenu.Item>)}</DropdownMenu.Content>
+              <DropdownMenu.Content>{departs.map((d) => <DropdownMenu.Item key={d.nom} onClick={() => changer(d.recette)}>{d.nom}</DropdownMenu.Item>)}</DropdownMenu.Content>
             </DropdownMenu>
           }>
-            {reference ? <ChoixReference reference={reference} changer={choisirReference} quoi="ses disques" />
+            {reference && !pourInstaller ? <ChoixReference reference={reference} changer={choisirReference} quoi="ses disques" />
               : <p className="m-0 text-sm text-kumo-subtle">Partir d’un exemple puis ajuster les disques.</p>}
           </Carte>
           <Problemes titre="À corriger avant d’enregistrer" liste={refus} />
           <Problemes titre="Ce modèle sera refusé au moment d’installer" liste={installation} />
-          {refus.length === 0 && installation.length === 0 && (
+          <Problemes titre="À corriger avant de continuer" liste={pourInstaller?.refus ?? []} />
+          {refus.length === 0 && installation.length === 0 && (pourInstaller?.refus.length ?? 0) === 0 && parts.length > 0 && (
             <p className="m-0 flex items-start gap-2 text-base text-kumo-default"><CheckCircleIcon size={18} weight="fill" className="mt-0.5 shrink-0 text-kumo-success" /><span>{resumeRecette(recette)}</span></p>
           )}
 
@@ -96,14 +108,16 @@ export function EditeurDisques({ recette, changer, reference, choisirReference }
           ))}
           <Repli titre="Réunir des disques" ouvertAuDepart={parts.some((p) => ["lvm-pv", "raid-member"].includes(p.format)) && recette.groupes.length + recette.grappes.length === 0}>
             <Proposition titre="Volume réuni (LVM)" texte="Additionne plusieurs partitions, puis se découpe en volumes que l’on peut agrandir plus tard. Donnez d’abord l’usage « Part d’un volume réuni » à une partition." action="Ajouter un volume réuni" surAction={() => setOuverte({ genre: "groupe", rang: -1 })} />
-            <Proposition titre="Groupe RAID" texte="Répartit les données sur plusieurs disques, le plus souvent pour survivre à la panne de l’un d’eux. PXE Tools garde ce réglage, mais ne sait pas encore installer un appareil avec." action="Ajouter un groupe RAID" surAction={() => setOuverte({ genre: "grappe", rang: -1 })} />
+            <Proposition titre="Groupe RAID" texte={`Répartit les données sur plusieurs disques, le plus souvent pour survivre à la panne de l’un d’eux. ${pourInstaller ? RAID_A_INSTALLER : "PXE Tools garde ce réglage, mais ne sait pas encore installer un appareil avec."}`} action="Ajouter un groupe RAID" surAction={() => setOuverte({ genre: "grappe", rang: -1 })} />
           </Repli>
-          <Fenetres r={recette} ouverte={ouverte} fermer={() => setOuverte(null)} maj={changer} reference={connus} />
+          <Fenetres r={recette} ouverte={ouverte} fermer={() => setOuverte(null)} maj={changer} reference={connus} installation={pourInstaller !== undefined} />
         </>
       )}
     </div>
   );
 }
+
+const RAID_A_INSTALLER = "Seul un démarrage BIOS est possible, avec les mêmes partitions sur chaque disque.";
 
 const Ajout = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
   <div className="border-t border-kumo-hairline px-4 py-2"><Button size="sm" variant="ghost" icon={PlusIcon} className="-ml-2.5" onClick={onClick}>{children}</Button></div>
@@ -171,7 +185,7 @@ const usage = (v: Volume): string => {
 const remplacer = <T,>(liste: T[], rang: number, x: T): T[] => (rang < 0 ? [...liste, x] : liste.map((y, i) => (i === rang ? x : y)));
 const retirer = <T,>(liste: T[], rang: number): T[] => liste.filter((_, i) => i !== rang);
 
-function Fenetres({ r, ouverte, fermer, maj, reference }: { r: Recette; ouverte: Ouverte | null; fermer: () => void; maj: (r: Recette) => void; reference: Reference["disks"] }) {
+function Fenetres({ r, ouverte, fermer, maj, reference, installation }: { r: Recette; ouverte: Ouverte | null; fermer: () => void; maj: (r: Recette) => void; reference: Reference["disks"]; installation: boolean }) {
   const finir = (suite: Recette) => { maj(suite); fermer(); };
   const disques = (n: number, d: DisqueRecette) => ({ ...r, disques: remplacer(r.disques, n, d) });
   /** Renommer une partition la renomme aussi là où elle sert ; la retirer l’en enlève. */
@@ -193,7 +207,7 @@ function Fenetres({ r, ouverte, fermer, maj, reference }: { r: Recette; ouverte:
       valider={(x) => finir(avec(remplacer(g.volumes, ouverte.rang, x)))} supprimer={() => finir(avec(retirer(g.volumes, ouverte.rang)))} />;
   } else if (ouverte?.genre === "disque") {
     const d = r.disques[ouverte.rang];
-    contenu = <FenetreDisque d={d} seul={r.disques.length <= 1 && r.grappes.length === 0 && d !== undefined} reference={reference} valider={(x) => {
+    contenu = <FenetreDisque d={d} seul={r.disques.length <= 1 && r.grappes.length === 0 && d !== undefined} reference={reference} installation={installation} valider={(x) => {
       const suite = disques(ouverte.rang, x);
       // Le moteur n’accepte un numéro de série imposé que pour une recette à un seul disque.
       finir(suite.disques.length > 1 ? { ...suite, disques: suite.disques.map((y) => ({ ...y, serie: "" })) } : suite);
@@ -206,7 +220,7 @@ function Fenetres({ r, ouverte, fermer, maj, reference }: { r: Recette; ouverte:
       valider={(g) => finir({ ...r, groupes: remplacer(r.groupes, ouverte.rang, g) })} supprimer={() => finir({ ...r, groupes: retirer(r.groupes, ouverte.rang) })} />;
   } else if (ouverte?.genre === "grappe") {
     const g = r.grappes[ouverte.rang];
-    contenu = <FenetreGrappe g={g} neuf={libre(r.grappes.map((x) => x.nom), "md")} possibles={partitionsDe(r).filter((p) => p.format === "raid-member").map((p) => p.id)} ou={(id) => ouEst(r, id)}
+    contenu = <FenetreGrappe installation={installation} g={g} neuf={libre(r.grappes.map((x) => x.nom), "md")} possibles={partitionsDe(r).filter((p) => p.format === "raid-member").map((p) => p.id)} ou={(id) => ouEst(r, id)}
       valider={(x) => finir(suivre({ ...r, grappes: remplacer(r.grappes, ouverte.rang, x) }, g?.nom, x.lvm ? x.nom : null))} supprimer={() => finir(suivre({ ...r, grappes: retirer(r.grappes, ouverte.rang) }, g?.nom, null))} />;
   }
   return <LayerDialog.Root open={contenu !== null} onOpenChange={(o) => !o && fermer()}>{contenu}</LayerDialog.Root>;
@@ -250,7 +264,7 @@ function FenetreVolume({ v: depart, neuf, partition, valider, supprimer }: { v: 
   );
 }
 
-function FenetreDisque({ d, seul, reference, valider, supprimer }: { d: DisqueRecette | undefined; seul: boolean; reference: Reference["disks"]; valider: (d: DisqueRecette) => void; supprimer: () => void }) {
+function FenetreDisque({ d, seul, reference, installation, valider, supprimer }: { d: DisqueRecette | undefined; seul: boolean; reference: Reference["disks"]; installation: boolean; valider: (d: DisqueRecette) => void; supprimer: () => void }) {
   const [v, setV] = useState<DisqueRecette>(d ?? { chemin: reference[0]?.path ?? "/dev/sdb", effacement: "aucun", serie: "", partitions: [] });
   const proposes = reference.map((x): [string, string] => [x.path, nomDisque(x)]);
   if (proposes.length > 0 && v.chemin && !proposes.some(([c]) => c === v.chemin)) proposes.push([v.chemin, `${v.chemin}, absent de cet appareil`]);
@@ -259,11 +273,11 @@ function FenetreDisque({ d, seul, reference, valider, supprimer }: { d: DisqueRe
       <LayerDialog.Title>{d ? `Disque ${d.chemin}` : "Ajouter un disque"}</LayerDialog.Title>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
-          {proposes.length > 0 ? <Select label="Disque" className="w-full" value={v.chemin} onValueChange={(x) => setV({ ...v, chemin: String(x) })} items={Object.fromEntries(proposes)} description="Les disques de l’appareil de référence." />
+          {proposes.length > 0 ? <Select label="Disque" className="w-full" value={v.chemin} onValueChange={(x) => setV({ ...v, chemin: String(x) })} items={Object.fromEntries(proposes)} description={installation ? "Les disques découverts sur cet appareil." : "Les disques de l’appareil de référence."} />
             : <Input label="Chemin du disque" className="font-mono" value={v.chemin} onChange={(e) => setV({ ...v, chemin: e.target.value.trim() })} spellCheck={false} description="/dev/sda pour le premier disque SATA, /dev/nvme0n1 pour le premier NVMe. L’inventaire d’un appareil l’indique." />}
-          <Select label="L’effacer avant d’installer" className="w-full" value={v.effacement} onValueChange={(x) => setV({ ...v, effacement: x as DisqueRecette["effacement"] })} items={EFFACEMENTS} description="Installer remplace déjà les partitions. À choisir seulement si une ancienne installation gêne." />
-          {seul && <Input label="Numéro de série exigé (facultatif)" className="font-mono" value={v.serie} onChange={(e) => setV({ ...v, serie: e.target.value.trim() })} spellCheck={false} description="L’installation s’arrête si l’appareil contient un autre disque. Le modèle ne sert alors qu’à un seul appareil." />}
-          <Retirer existe={d !== undefined} surClic={supprimer}>Retirer ce disque du modèle</Retirer>
+          {!installation && <Select label="L’effacer avant d’installer" className="w-full" value={v.effacement} onValueChange={(x) => setV({ ...v, effacement: x as DisqueRecette["effacement"] })} items={EFFACEMENTS} description="Installer remplace déjà les partitions. À choisir seulement si une ancienne installation gêne." />}
+          {seul && !installation && <Input label="Numéro de série exigé (facultatif)" className="font-mono" value={v.serie} onChange={(e) => setV({ ...v, serie: e.target.value.trim() })} spellCheck={false} description="L’installation s’arrête si l’appareil contient un autre disque. Le modèle ne sert alors qu’à un seul appareil." />}
+          <Retirer existe={d !== undefined} surClic={supprimer}>{installation ? "Retirer ce disque" : "Retirer ce disque du modèle"}</Retirer>
         </div>
       </LayerDialog.Body>
       <LayerDialog.Actions dismissLabel="Annuler"><LayerDialog.Action disabled={!v.chemin.startsWith("/dev/")} onClick={() => valider(v)}>{d ? "Appliquer" : "Ajouter"}</LayerDialog.Action></LayerDialog.Actions>
@@ -297,12 +311,12 @@ function FenetreGroupe({ g, neuf, possibles, ou, valider, supprimer }: { g: Grou
   );
 }
 
-function FenetreGrappe({ g, neuf, possibles, ou, valider, supprimer }: { g: Grappe | undefined; neuf: string; possibles: string[]; ou: (id: string) => string; valider: (g: Grappe) => void; supprimer: () => void }) {
+function FenetreGrappe({ installation, g, neuf, possibles, ou, valider, supprimer }: { installation: boolean; g: Grappe | undefined; neuf: string; possibles: string[]; ou: (id: string) => string; valider: (g: Grappe) => void; supprimer: () => void }) {
   const [v, setV] = useState<Grappe>(g ?? { nom: neuf, niveau: 1, membres: possibles, secours: [], lvm: true });
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>{g ? `Groupe RAID « ${g.nom} »` : "Ajouter un groupe RAID"}</LayerDialog.Title>
-      <LayerDialog.Description>PXE Tools garde ce réglage, mais refuse encore d’installer un appareil avec.</LayerDialog.Description>
+      <LayerDialog.Description>{installation ? RAID_A_INSTALLER : "PXE Tools garde ce réglage, mais refuse encore d’installer un appareil avec."}</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Input label="Nom" className="font-mono" value={v.nom} onChange={(e) => setV({ ...v, nom: e.target.value.trim() })} spellCheck={false} />

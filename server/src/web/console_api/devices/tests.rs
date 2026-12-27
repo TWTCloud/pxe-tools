@@ -560,6 +560,7 @@ async fn actions_selon_les_droits() {
         ("installation", Deploy, &["install", "cancel_install", "remove_reservation"]),
         ("diagnostic", Disks, &["disktest", "cancel_disktest"]),
         ("effacement", Wipe, &["wipe"]),
+        ("modeles", PresetsEdit, &["save_model"]),
     ] {
         let mut rights = vec![DevicesRead, right];
         rights.dedup_by(|a, b| a == b);
