@@ -148,6 +148,44 @@ async fn cloturer_demande_une_confirmation_et_le_droit() {
 }
 
 #[tokio::test]
+async fn un_effacement_dit_ou_en_est_chaque_disque() {
+    let bench = bench(
+        r#"INSERT INTO machines(id,mac,hostname,status) VALUES(5,'02:00:00:00:00:05','atelier-05','wiping');
+           INSERT INTO actions(id,machine_id,type,status,token) VALUES(14,5,'wipe_only','running','jeton');
+           INSERT INTO wipes(id,machine_id,action_id,disks_json,wipe_mode,wipe_status)
+             VALUES(2,5,14,'[{"name":"/dev/sda","mode":"full"},{"name":"/dev/sdb","mode":"partial"},{"name":"/dev/sdc","mode":"full"}]','mixed','running');"#,
+    );
+    let shown = |tracked: &Value| -> Vec<Value> {
+        let disks = tracked["disks"].as_array().unwrap();
+        disks.iter().map(|disk| json!([disk["disk"], disk["mode"], disk["percent"]])).collect()
+    };
+    let waiting = get(&bench, ROOT, "/admin/api/actions/14").await;
+    assert_eq!(
+        shown(&waiting),
+        [
+            json!(["/dev/sda", "Effacement complet", null]),
+            json!(["/dev/sdb", "Effacement rapide", null]),
+            json!(["/dev/sdc", "Effacement complet", null]),
+        ]
+    );
+
+    // Le deuxième disque a changé de nom depuis l’inventaire.
+    let log = "[10:00:00] Wipe job #2 démarré (3 disque(s))
+[10:00:01] Disque /dev/sda (mode=full) : 1000 MB
+[10:00:02]   Type : HDD
+[10:00:12]     full (/dev/sda) : 500 / 1000 MB (50%)
+[10:00:22]   ✓ Wipe complet terminé sur /dev/sda
+[10:00:23] Disque /dev/sdd (mode=partial) : 64000 MB
+[10:00:33]     partial-start (/dev/sdd) : 10240 / 10240 MB (100%)
+[10:00:43]     partial-end (/dev/sdd) : 2048 / 4096 MB (50%)
+";
+    bench.database.open().execute("UPDATE wipes SET log=?1 WHERE id=2", [log]).unwrap();
+    let running = get(&bench, ROOT, "/admin/api/actions/14").await;
+    let percents: Vec<_> = shown(&running).iter().map(|disk| disk[2].clone()).collect();
+    assert_eq!(percents, [json!(100), json!(85), json!(null)]);
+}
+
+#[tokio::test]
 async fn les_notifications_menent_a_la_nouvelle_console() {
     let bench = bench(
         "INSERT INTO machines(id,mac,hostname,status) VALUES(5,'02:00:00:00:00:05','atelier-05','discovered');
