@@ -150,7 +150,7 @@ formulaire, `POST /settings/factory-reset`, et la page suit vers `/init`.
 | `GET settings/services` | états réellement connus | settings.read | `web/overview.rs` | A7 |
 | `POST settings/reset-inventory` | `{confirm:"REINITIALISER"}` | administrateur | `settings::reset` | A7 |
 | `GET settings/windows`, `PUT …` | édition Windows ; **non portée**, abandon à confirmer (PARITE.md) | administrateur | `web/settings.rs` | — |
-| `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/vault`, `…/webhook-secret` | mot de passe de coffre à usage unique ; secret du webhook rendu à sa création seulement | administrateur | `web/ansible_settings.rs` | A8 |
+| `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/approve-variables`, `…/vault`, `…/webhook-secret` | `approval.variables` : texte des variables supplémentaires, seulement quand l’approbation est exigée ; `approve-variables` prend `{digest}`, 409 si elles ont changé ; mot de passe de coffre à usage unique ; secret du webhook rendu à sa création seulement | administrateur | `web/ansible_settings.rs` | A8 |
 | `POST devices/{id}/ansible/{pull,redeploy,retry}`, `PUT …/auto-deploy` | 202 `{job_id, action_id}` ; la fiche porte `ansible` (droits et refus) | ansible.run | `web/device_ansible.rs` | A8 |
 
 L’installation du module passe par la route de formulaire `POST /settings/updates` (`action=install-ansible`). La

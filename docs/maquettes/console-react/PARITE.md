@@ -141,6 +141,7 @@ Administrateur sauf mention.
       (`updates.rs`)
 - [x] Ansible : module, compte SSH, clés, playbooks, webhook, publication GitHub, approbation des sources
       (`ansible_settings.rs`)
+- [ ] Ansible : approbation des variables supplémentaires (`ansible_settings.rs`). API faite ; il manque l'écran
 - [x] Réinitialisation : progression, puis code d'installation (`settings.rs`)
 
 ## Comptes (tranche 9)

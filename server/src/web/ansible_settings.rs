@@ -130,15 +130,10 @@ pub(super) fn serve(
             return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
         }
         Some("approve-variables") => {
-            let found = approved_sources::variables_in_use(&tx)?.into_iter().find(|entry| {
-                fields.len() == 1
-                    && entry.object().is_some()
-                    && fields.get("digest").is_some_and(|value| *value == entry.digest())
-            });
-            let Some(entry) = found else {
+            let digest = fields.get("digest").map_or("", |value| value.as_ref());
+            if fields.len() != 1 || !approve_variables(&tx, digest)? {
                 return Ok(plain(StatusCode::CONFLICT, "Les variables ont changé. Relisez-les avant de les approuver.\n"));
-            };
-            store(&tx, &approved_sources::variables_key(&entry.role, &entry.text), &entry.text)?;
+            }
             tx.commit()?;
             return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
         }
@@ -304,9 +299,43 @@ fn ascii_only(text: &str) -> String {
     shown
 }
 
+/// Des variables telles qu’un administrateur les relit avant de les approuver.
+pub(super) struct ReviewedVariables {
+    pub(super) role: String,
+    pub(super) used_by: Vec<String>,
+    pub(super) text: String,
+    pub(super) digest: String,
+    pub(super) approvable: bool,
+    pub(super) approved: bool,
+}
+
+pub(super) fn reviewed_variables(db: &Connection) -> Result<Vec<ReviewedVariables>, ErrorBox> {
+    let mut reviewed = Vec::new();
+    for entry in approved_sources::variables_in_use(db)? {
+        let object = entry.object();
+        // Written again from the parsed object, as the worker hands it to Ansible.
+        let text = match &object {
+            Some(object) => serde_json::to_string_pretty(object)?,
+            None => entry.text.clone(),
+        };
+        let approvable = object.is_some();
+        let approved = approvable
+            && setting(db, &approved_sources::variables_key(&entry.role, &entry.text))? == entry.text;
+        reviewed.push(ReviewedVariables {
+            text: ascii_only(&text),
+            digest: entry.digest(),
+            approvable,
+            approved,
+            role: entry.role,
+            used_by: entry.used_by,
+        });
+    }
+    Ok(reviewed)
+}
+
 // Listed whatever the repository state: the variables come from models and devices, not from Git alone.
 fn render_approved_variables(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
-    let entries = approved_sources::variables_in_use(db)?;
+    let entries = reviewed_variables(db)?;
     if entries.is_empty() {
         return Ok(());
     }
@@ -317,20 +346,14 @@ fn render_approved_variables(db: &Connection, html: &mut String) -> Result<(), E
         html.push_str("</code> · ");
         escape(html, &entry.used_by.join(", "));
         html.push_str(r#"</p><pre class="approval-variables"><code>"#);
-        let object = entry.object();
-        // Written again from the parsed object, as the worker hands it to Ansible.
-        let text = match &object {
-            Some(object) => serde_json::to_string_pretty(object)?,
-            None => entry.text.clone(),
-        };
-        escape(html, &ascii_only(&text));
+        escape(html, &entry.text);
         html.push_str("</code></pre>");
-        if object.is_none() {
+        if !entry.approvable {
             html.push_str("<p>Ces variables ne forment pas un objet JSON simple (une clé <code>__ansible…</code> est réservée) : elles ne peuvent pas être approuvées.</p>");
-        } else if setting(db, &approved_sources::variables_key(&entry.role, &entry.text))? == entry.text {
+        } else if entry.approved {
             html.push_str("<p>Variables approuvées.</p>");
         } else {
-            write!(html, r#"<form method="post" action="{ROUTE}"><input type="hidden" name="section" value="approve-variables"><input type="hidden" name="digest" value="{}"><button>Approuver ces variables</button></form>"#, entry.digest())?;
+            write!(html, r#"<form method="post" action="{ROUTE}"><input type="hidden" name="section" value="approve-variables"><input type="hidden" name="digest" value="{}"><button>Approuver ces variables</button></form>"#, entry.digest)?;
         }
     }
     Ok(())
@@ -613,6 +636,19 @@ pub(super) fn approve(db: &Connection, role: &str, digest: &str) -> Result<bool,
         return Ok(false);
     };
     store(db, &format!("ansible_approved_source:{role}"), &receipt)?;
+    Ok(true)
+}
+
+/// Approuve les variables présentées. Faux si elles ont changé depuis leur lecture, ou si elles ne
+/// s’approuvent pas.
+pub(super) fn approve_variables(db: &Connection, digest: &str) -> Result<bool, ErrorBox> {
+    let found = approved_sources::variables_in_use(db)?
+        .into_iter()
+        .find(|entry| entry.object().is_some() && digest == entry.digest());
+    let Some(entry) = found else {
+        return Ok(false);
+    };
+    store(db, &approved_sources::variables_key(&entry.role, &entry.text), &entry.text)?;
     Ok(true)
 }
 
