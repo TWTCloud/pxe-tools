@@ -353,6 +353,7 @@ async fn console_navigation_matrix() {
         "/netboot/debian/amd64/linux",
         "/%6eetboot/debian/amd64/linux",
         "/pxe/windows/boot.ipxe",
+        "/pxe/windows/native/02-00-00-00-00-07/pxe-install.cmd",
         "/pxe/linux/amd64/boot.ipxe",
         "/pxe/linux/auto/nimporte-quoi",
         "/pxe/rhel9/nimporte-quoi",

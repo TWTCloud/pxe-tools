@@ -41,7 +41,7 @@ export function ficheModeleDemo(id: string): FicheModele {
     id, name: m.name, description: m.description, method: m.method, family: m.family, editable: true, version: m.version,
     login: windows ? "" : "atelier", has_password: !windows, email: "",
     edition: windows ? { label: m.version, server: m.version.includes("Server"), available: true } : null,
-    playbook: "", ansible: { role: "", vars: "" }, git: { configured: true, conflict: m.git_conflict ? "15" : null }, devices: m.devices,
+    playbook: "", ansible: { role: "", vars: "" }, git: { configured: true, conflict: m.git_conflict ? "15" : null }, devices: m.devices, media: null,
   };
 }
 
@@ -107,7 +107,7 @@ export function reglagesModeleDemo(id: string): ReglagesDebian {
     network_plan: v("network_plan"),
     disk_constraints: v("disk_constraints"),
     wipe_plan: v("wipe_plan"),
-    reference: { selected: v("based_on_machine_id"), devices: [], disks: [], interfaces: [], boot_mode: null },
+    reference: { selected: v("based_on_machine_id"), devices: [], disks: [], interfaces: [], boot_mode: null, boot_mac: null },
   };
 }
 

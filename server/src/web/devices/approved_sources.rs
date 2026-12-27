@@ -117,7 +117,7 @@ pub(in crate::web) fn receipt(candidate: &Value, role: &str) -> Option<String> {
 
 /// A receipt is approved by the operator who administers the provisioning
 /// settings. Bind its exact bytes to the installation action in the same tx.
-pub(super) fn selected(tx: &Transaction<'_>, plan: &Value) -> Result<Option<String>, ErrorBox> {
+pub(in crate::web) fn selected(tx: &Transaction<'_>, plan: &Value) -> Result<Option<String>, ErrorBox> {
     let Some(role) = plan["ansible_role"]
         .as_str()
         .filter(|role| !role.is_empty())
@@ -185,6 +185,22 @@ pub(super) fn selected(tx: &Transaction<'_>, plan: &Value) -> Result<Option<Stri
         return Err(VARIABLES_REFUSED.into());
     }
     Ok(Some(raw))
+}
+
+/// Vrai si cette installation porte des sources approuvées à sa programmation. Une relance les
+/// rejoue ; le worker en vérifie le contenu.
+pub(in crate::web) fn bound(db: &rusqlite::Connection, action: i64) -> rusqlite::Result<bool> {
+    let known: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ansible_action_sources')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(known
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ansible_action_sources WHERE action_id=?1)",
+            [action],
+            |row| row.get(0),
+        )?)
 }
 
 pub(in crate::web) fn fingerprint(raw: &str) -> String {

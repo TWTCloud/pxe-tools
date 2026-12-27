@@ -51,7 +51,7 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
-| `GET devices?q&group&state&sort&page&per_page` | liste, `display_state`, présence, dernière opération, système installé, compteurs ; recherche aussi par numéro de série | devices.read | `web/fleet.rs` | A1 |
+| `GET devices?q&group&state&sort&page&per_page` | liste, `display_state`, présence, dernière opération, système installé, compteurs ; recherche aussi par numéro de série et par numéro d’appareil (`#42` seul, `42` en tête) ; `sort=seen` : dernière apparition | devices.read | `web/fleet.rs` | A1 |
 | `POST devices` | `{mac,hostname?}` → 201 | devices.write | `devices::register` | A1 |
 | `GET devices/{id}` | identité, inventaire filtré, demande en attente, opération annulable ou non, blocages, actions permises avec leur motif, réservation | devices.read | `readiness`, `command_status`, `busy` | A1 |
 | `GET devices/{id}/history` | démarrages, événements, installations, historique des disques | devices.read | `inventory`, `disk_history` | A1 |
@@ -61,6 +61,7 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `POST devices/delete` | `{ids,confirm:"SUPPRIMER"}` → `{deleted,in_progress,missing}` | devices.delete | `devices/removal.rs` | A2 |
 | `POST devices/{id}/actions/{reboot\|shutdown\|rediscover}` | 202 `{queued_for}` | devices.power | `device_operations.rs` | A2 |
 | `POST devices/{id}/actions/{rescue\|rescue-exit}` | 202 | administrateur | idem | A2 |
+| `POST devices/{id}/actions/identify` | 204 ; l’écran d’un appareil en découverte affiche un bandeau pendant une minute, 409 sinon | devices.power | `discovery::poll` | — |
 | `DELETE devices/{id}/pending-command` | 204 ; annule aussi la tâche serveur | devices.power | à compléter | A2 |
 | `POST devices/{id}/disktests`, `DELETE …/disktests/current` | `{disks:[{disk,mode}],parallel,post_action,confirm?}` → 201 `{action_id}` | disks.diagnose, disks.wipe si écriture | `devices/diagnostics.rs` | A2 |
 | `POST devices/{id}/wipes` | `{targets:[{disk,mode}],post_action,confirm:"EFFACER"}` → 201 `{action_id}` | disks.wipe | `devices/wipe.rs` | A2 |
@@ -150,7 +151,7 @@ formulaire, `POST /settings/factory-reset`, et la page suit vers `/init`.
 | `GET settings/services` | états réellement connus | settings.read | `web/overview.rs` | A7 |
 | `POST settings/reset-inventory` | `{confirm:"REINITIALISER"}` | administrateur | `settings::reset` | A7 |
 | `GET settings/windows`, `PUT …` | édition Windows ; **non portée**, abandon à confirmer (PARITE.md) | administrateur | `web/settings.rs` | — |
-| `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/vault`, `…/webhook-secret` | mot de passe de coffre à usage unique ; secret du webhook rendu à sa création seulement | administrateur | `web/ansible_settings.rs` | A8 |
+| `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/approve-variables`, `…/vault`, `…/webhook-secret` | `approval.variables` : texte des variables supplémentaires, seulement quand l’approbation est exigée ; `approve-variables` prend `{digest}`, 409 si elles ont changé ; mot de passe de coffre à usage unique ; secret du webhook rendu à sa création seulement | administrateur | `web/ansible_settings.rs` | A8 |
 | `POST devices/{id}/ansible/{pull,redeploy,retry}`, `PUT …/auto-deploy` | 202 `{job_id, action_id}` ; la fiche porte `ansible` (droits et refus) | ansible.run | `web/device_ansible.rs` | A8 |
 
 L’installation du module passe par la route de formulaire `POST /settings/updates` (`action=install-ansible`). La

@@ -298,7 +298,7 @@ pub(super) fn password_credential(
 pub(super) fn credential(db: &Connection, user: &str) -> rusqlite::Result<Option<(String, i64)>> {
     db.query_row(
         "SELECT COALESCE(managed_password_hash,password_hash),session_epoch FROM users
-         WHERE username=?1 AND enabled=1 AND external=0",
+         WHERE username=?1 AND enabled=1 AND external=0 AND service=0",
         [user],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )

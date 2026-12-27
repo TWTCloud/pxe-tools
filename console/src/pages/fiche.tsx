@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ErreurApi } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import type {
-  ActionAppareil, CommandesAnsible, CorrectionEtat, DemandeEnAttente, DerniereOperation, DisqueAppareil, EtatAppareil, FicheAppareil, HistoriqueAppareil, Inventaire, Moi, ReglagesAppareil,
+  ActionAppareil, AffectationWindows, CommandesAnsible, CorrectionEtat, DemandeEnAttente, DerniereOperation, DisqueAppareil, EtatAppareil, FicheAppareil, HistoriqueAppareil, Inventaire, Moi, ReglagesAppareil,
 } from "../api/types.ts";
 import { Aide, BadgeEtat, BadgeIssue, Carte, Copiable, Details, ETATS, GENRES, Page, de, iconeAppareil, nomAppareil } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
@@ -19,7 +19,9 @@ import { dateAjout, dateListe, depuis, quandExact } from "../temps.ts";
 import { FenetreAction, disquesVisables, type DemandeAction, type NomAction } from "./actions.tsx";
 import { estInstallable, nomSysteme, presenceDe, suiviDe } from "./appareils.tsx";
 import { Introuvable } from "./introuvable.tsx";
+import { BoutonEnvoi, EMPILEE } from "./pieces-fiche.tsx";
 import { ARCHITECTURES, Schema } from "./schema.tsx";
+import { BanniereWindows, ancienSysteme } from "./windows.tsx";
 
 const ONGLETS = [
   { value: "", label: "Vue d’ensemble" },
@@ -48,6 +50,9 @@ export function Fiche({ id }: { id: string }) {
   // L’historique ne sert qu’à ces deux onglets : inutile de le relire sur les autres.
   const avecHistorique = segments[2] === "disques" || segments[2] === "activite";
   const historique = useLecture(avecHistorique ? lireHistorique : null, 5000);
+  const lireWindows = useCallback(() => source.affectationWindows(id), [id]);
+  const auRepos = donnees?.display_state === "pret" || donnees?.display_state === "installe";
+  const windows = useLecture(auRepos && peut(moi, "deployments.write") ? lireWindows : null, 5000);
 
   if (erreur instanceof ErreurApi && erreur.statut === 404) return <Introuvable />;
   if (!donnees)
@@ -56,13 +61,14 @@ export function Fiche({ id }: { id: string }) {
         {erreur ? <p role="alert" className="m-0 text-base text-kumo-default">{erreur.message}</p> : <div className="flex justify-center py-14"><Loader aria-label="Chargement de la fiche" /></div>}
       </Page>
     );
-  return <VueFiche moi={moi} fiche={donnees} historique={historique.donnees} erreur={erreur ?? (avecHistorique ? historique.erreur : undefined)} onglet={segments[2] ?? ""} />;
+  return <VueFiche moi={moi} fiche={donnees} historique={historique.donnees} erreur={erreur ?? (avecHistorique ? historique.erreur : undefined)} windows={auRepos ? windows.donnees?.assignment : null} onglet={segments[2] ?? ""} />;
 }
 
-export function VueFiche({ moi, fiche: a, historique, erreur, onglet: demande }: {
+export function VueFiche({ moi, fiche: a, historique, windows, erreur, onglet: demande }: {
   moi: Moi | undefined;
   fiche: FicheAppareil;
   historique: HistoriqueAppareil | undefined;
+  windows?: AffectationWindows["assignment"] | undefined;
   erreur?: Error | undefined;
   onglet: string;
 }) {
@@ -107,11 +113,11 @@ export function VueFiche({ moi, fiche: a, historique, erreur, onglet: demande }:
       <Page>
         <h1 className="sr-only">{nomAppareil(a)}</h1>
         {erreur && <Banner className="mb-4" variant="alert" title="La fiche n’a pas pu être actualisée" description={erreur.message} />}
-        <Situation a={a} moi={moi} agir={agir} />
+        <Situation a={a} moi={moi} windows={windows} agir={agir} />
         {onglet === "" && <VueEnsemble a={a} moi={moi} />}
         {onglet === "materiel" && <Materiel a={a} moi={moi} />}
         {onglet === "disques" && <Disques a={a} historique={historique} agir={agir} />}
-        {onglet === "activite" && <Activite a={a} historique={historique} />}
+        {onglet === "activite" && <Activite a={a} moi={moi} historique={historique} />}
         {onglet === "reglages" && <Reglages a={a} moi={moi} agir={agir} />}
       </Page>
       <FenetreAction demande={demandee} fermer={() => setAction(null)} />
@@ -156,20 +162,7 @@ function Entree({ separe, children }: { separe: boolean; children: ReactNode }) 
   return <>{separe && <DropdownMenu.Separator />}{children}</>;
 }
 
-/** Un bouton qui écrit sans fenêtre : grisé le temps de l’envoi. */
-function BoutonEnvoi({ envoyer, variant, children }: { envoyer: () => Promise<unknown>; variant: "secondary" | "ghost"; children: ReactNode }) {
-  const [envoi, setEnvoi] = useState(false);
-  return (
-    <Button size="sm" variant={variant} disabled={envoi} onClick={() => { setEnvoi(true); void envoyer().finally(() => setEnvoi(false)); }}>
-      {children}
-    </Button>
-  );
-}
-
 /* ---------------------------------------------------------------------- Situation */
-
-// Kumo garde les actions à droite du texte, qui devient une colonne illisible sur un téléphone.
-const EMPILEE = "max-sm:[&>div]:flex-col max-sm:[&>div]:items-start max-sm:[&>div]:gap-3";
 
 const DEMANDES: Record<DemandeEnAttente["kind"], { titre: string; explication: string }> = {
   reboot: { titre: "Redémarrage demandé", explication: "S’il ne redémarre pas dans quelques minutes, faites-le à la main." },
@@ -187,7 +180,7 @@ const PHASES: Record<DemandeEnAttente["phase"], string> = {
 };
 
 /** Ce qui se passe maintenant, et quoi faire. Une seule bannière à la fois. */
-function Situation({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; agir: (nom: NomAction) => void }) {
+function Situation({ a, moi, windows, agir }: { a: FicheAppareil; moi: Moi | undefined; windows: AffectationWindows["assignment"] | undefined; agir: (nom: NomAction) => void }) {
   const demande = a.pending_request;
   const nature = a.last_operation?.kind;
   const rate = a.last_operation?.outcome === "failed" ? nature : undefined;
@@ -263,12 +256,14 @@ function Situation({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; a
       <Banner className={EMPILEE} variant={demande.phase === "failed" ? "error" : "default"} icon={<ClockIcon size={18} />} title={titre}
         description={finie ? PHASES[demande.phase] : `${PHASES[demande.phase]} ${explication}`}
         action={<>
-          {demande.job_id && peut(moi, "jobs.read") && <LinkButton href={lien("/activite/serveur")} size="sm" variant="ghost">Voir la tâche</LinkButton>}
+          {demande.job_id && peut(moi, "jobs.read") && <LinkButton href={lien(`/activite/serveur/${demande.job_id}`)} size="sm" variant="ghost">Voir la tâche</LinkButton>}
           {demande.cancellable && peut(moi, "devices.power") && <BoutonEnvoi variant="secondary" envoyer={() => executer(source.annulerDemande(a.id), "Demande annulée", nomAppareil(a))}>Annuler la demande</BoutonEnvoi>}
         </>} />
     );
   } else if (a.presence?.kind === "rescue")
     banniere = <Banner className={EMPILEE} icon={<LifebuoyIcon size={18} />} title="Mode récupération" description="L’appareil lance le système de secours à chaque démarrage par le réseau." action={commande(a.actions.rescue_exit, "quitter-secours", "Quitter ce mode") ?? undefined} />;
+  // Une fois l’appareil noté installé, le premier démarrage n’est plus une nouvelle, sauf si la fiche garde l’ancien système.
+  else if (windows && !(windows.first_boot && a.display_state === "installe" && !ancienSysteme(a))) banniere = <BanniereWindows a={a} affectation={windows} />;
 
   const Icone = iconeAppareil(a);
   const presence = presenceDe(a.presence);
@@ -277,6 +272,7 @@ function Situation({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; a
       {banniere}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-kumo-base px-4 py-2.5 ring ring-kumo-hairline">
         <Icone size={18} className="shrink-0 text-kumo-subtle" />
+        <span className="chiffres text-base font-semibold text-kumo-default">Appareil {a.number}</span>
         <span className="text-base font-medium text-kumo-default">{a.model ? `${a.vendor} ${a.model}` : "Modèle encore inconnu"}</span>
         <BadgeEtat etat={a.display_state} />
         {presence && (
@@ -288,6 +284,9 @@ function Situation({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; a
                   : "PXE Tools ne l’entend plus : il s’est sans doute éteint après l’attente. Rallumez-le pour continuer."}
             </Aide>
           </span>
+        )}
+        {a.actions.identify?.allowed && (
+          <BoutonEnvoi variant="secondary" envoyer={() => executer(source.identifier(a.id), "Bandeau demandé", `L’écran de l’appareil ${a.number} l’affiche dans quelques secondes, pendant une minute.`)}>Identifier</BoutonEnvoi>
         )}
         {a.ip && <Copiable valeur={a.ip} />}
         <span className="ml-auto text-sm text-kumo-subtle max-sm:ml-0" title={a.last_boot_at ? quandExact(a.last_boot_at) : "Cet appareil n’a pas encore démarré par le réseau"}>
@@ -592,7 +591,7 @@ function detailsDisque(d: DisqueAppareil) {
   const { smart, identity, mmc } = d;
   return [
     { libelle: "Numéro de série", valeur: d.serial ? <Copiable valeur={d.serial} /> : NON_LU },
-    { libelle: "Identité", valeur: IDENTITES[identity.status] },
+    { libelle: "Identité", valeur: identity.kind === "single" ? "Seul disque de l’appareil, sans identifiant" : IDENTITES[identity.status] },
     ...(identity.kind === "wwid" && identity.value ? [{ libelle: "Identifiant WWID", valeur: <Copiable valeur={identity.value} /> }] : []),
     { libelle: "Autodiagnostic", valeur: smart.verdict === null ? "Indisponible" : smart.verdict === "passed" ? "Réussi" : "Échec" },
     { libelle: "Temps de fonctionnement", valeur: nombre(smart.power_on_hours, " h") },
@@ -654,7 +653,7 @@ function CarteDisque({ d, tests, reparation }: {
             <span className="text-sm text-kumo-subtle">{MODES[dernier.mode] ?? dernier.mode}{dernier.at && `, ${dateAjout(dernier.at)}`}</span>
           </>
         ) : (
-          <span className="text-base text-kumo-subtle">{tests ? "Pas encore testé. Un test donne une note et un conseil d’emploi." : "L’historique des tests n’est pas encore lu."}</span>
+          <span className="text-base text-kumo-subtle">{d.identity.kind === "single" ? "Sans identifiant, ce disque n’a pas d’historique : ses tests se lisent dans l’activité." : tests ? "Pas encore testé. Un test donne une note et un conseil d’emploi." : "L’historique des tests n’est pas encore lu."}</span>
         )}
         {dernier?.grade === "D" && reparation && (
           <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
@@ -716,11 +715,13 @@ const MENUS: Record<string, string> = {
 
 const ISSUES_INSTALLATION: Record<string, DerniereOperation["outcome"]> = { pending: "pending", in_progress: "running", success: "success", failed: "failed", aborted: "cancelled" };
 
-function Activite({ a, historique }: { a: FicheAppareil; historique: HistoriqueAppareil | undefined }) {
+function Activite({ a, moi, historique }: { a: FicheAppareil; moi: Moi | undefined; historique: HistoriqueAppareil | undefined }) {
   if (!historique) return <div className="flex justify-center py-14"><Loader aria-label="Chargement de l’activité" /></div>;
   const { installations, boots, events } = historique;
+  const activite = peut(moi, "activity.read");
   return (
     <div className="flex flex-col gap-5">
+      {activite && <a href={lien(`/activite?appareil=${a.id}`)} className="self-end text-sm text-kumo-link">Toutes les opérations de cet appareil</a>}
       {!!installations?.length && (
         <Carte titre="Installations" corps="p-0">
           <ul className="m-0 list-none p-0">
@@ -728,6 +729,7 @@ function Activite({ a, historique }: { a: FicheAppareil; historique: HistoriqueA
               <li key={i.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-kumo-hairline px-4 py-3 first:border-t-0">
                 <span className="min-w-0 flex-1 basis-56 text-base text-kumo-default">
                   {i.started_at ? `Commencée ${dateListe(i.started_at)}` : "Pas encore commencée"}
+                  {activite && i.action_id && <> · <a href={lien(`/appareils/${a.id}/suivi?action=${i.action_id}`)} className="text-kumo-link">Ouvrir le suivi</a></>}
                   {i.ansible_status === "failed" && <span className="block text-sm text-kumo-subtle">La configuration Ansible a échoué.</span>}
                 </span>
                 {i.status && ISSUES_INSTALLATION[i.status] && <BadgeIssue issue={ISSUES_INSTALLATION[i.status]!} />}
@@ -819,9 +821,11 @@ function Reglages({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; ag
           {a.boot_hint && <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{a.boot_hint}</p>}
         </Carte>
       )}
-      <Carte titre="Adresse réservée">
+      <Carte titre="Adresse réservée" commande={a.reservation && a.actions.remove_reservation && (
+        <Button size="sm" variant="secondary" disabled={envoi || !a.actions.remove_reservation.allowed} onClick={() => envoyer(source.retirerReservation(a.id), "Réservation retirée", nomAppareil(a))}>Retirer</Button>
+      )}>
         {a.reservation ? (
-          <p className="m-0 text-base text-pretty text-kumo-default"><span className="donnee">{a.reservation.address}</span>, sur le réseau <span className="donnee">{a.reservation.subnet}</span>. PXE Tools donne toujours cette adresse à l’appareil.</p>
+          <p className="m-0 text-base text-pretty text-kumo-default"><span className="donnee">{a.reservation.address}</span>, sur le réseau <span className="donnee">{a.reservation.subnet}</span>. PXE Tools donne toujours cette adresse à l’appareil.{a.actions.remove_reservation?.reason && <span className="mt-2 block text-sm text-kumo-subtle">{a.actions.remove_reservation.reason}</span>}</p>
         ) : (
           <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Elle se réserve au moment d’installer Debian, quand PXE Tools distribue lui-même les adresses du réseau.</p>
         )}

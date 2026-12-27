@@ -12,7 +12,8 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-from retained_iso import RECORD, retain, volume_path
+from local_disk import on_local_disk
+from retained_iso import RECORD, matches, retain, volume_path
 
 LEGACY_VERSION = "9.2-1"
 ASSISTANT = "9.2.13"
@@ -23,7 +24,7 @@ ASSISTANT_HASH = {
 }
 
 
-def prepare(request, root, download, fingerprint, directory, error, progress, iso_storage=None):
+def prepare(request, root, download, fingerprint, directory, sign_kernel, error, progress, iso_storage=None):
     arch = request["source"]
     version = request.get("proxmox_version", LEGACY_VERSION)
     sha256 = request["sha256"]
@@ -47,25 +48,28 @@ def prepare(request, root, download, fingerprint, directory, error, progress, is
                   else volume_path(iso_storage, identity, directory))
     if target.is_dir() and not target.is_symlink():
         record = target / RECORD
-        on_selected_volume = (not record.exists() and not record.is_symlink() if iso_storage is None
-                              else record.is_file() and not record.is_symlink()
-                              and record.read_bytes() == os.fsencode(iso_storage) + b"\n")
         if (marker.is_file() and not marker.is_symlink() and marker.read_text() == metadata
-                and on_selected_volume
                 and all(asset.is_file() and not asset.is_symlink() and asset.stat().st_size
-                        for asset in (target / "linux", target / "initrd.gz", cached_iso))):
+                        for asset in (target / "linux", target / "initrd.gz", cached_iso))
+                # An ISO changed on its volume is not served any more: prepare it again.
+                and (not record.exists() and not record.is_symlink() if iso_storage is None
+                     else matches(record, iso_storage, cached_iso))):
+            sign_kernel(target / "linux")
             return f"Proxmox VE {version} {arch} est déjà prêt."
         # Do not overwrite externally prepared media under the same version and architecture.
         if not marker.is_file() or marker.is_symlink():
             raise error("Ce média Proxmox existe déjà. Retirez le média préparé manuellement avant de réessayer.")
     expected_size = 8 * 1024**3
-    if shutil.disk_usage(parent if iso_storage is None else iso_storage).free < expected_size:
+    # The assistant reads the ISO again after its check, so a share never holds it in between.
+    shared = iso_storage is not None and not on_local_disk(iso_storage)
+    volumes = [parent] if iso_storage is None else [iso_storage, parent] if shared else [iso_storage]
+    if any(shutil.disk_usage(volume).free < expected_size for volume in volumes):
         raise error("Prévoyez au moins 8 Gio libres pour préparer l’installateur Proxmox.")
     # Stage privately on the same filesystem as the serving tree.
     with ExitStack() as temporary:
         stage = Path(temporary.enter_context(TemporaryDirectory(prefix=".proxmox-", dir=parent)))
         download_stage = stage
-        if iso_storage is not None:
+        if iso_storage is not None and not shared:
             download_stage = Path(temporary.enter_context(
                 TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
             ))
@@ -108,6 +112,8 @@ def prepare(request, root, download, fingerprint, directory, error, progress, is
                 original.rename(publication / name)
             else:
                 shutil.copyfile(original, publication / name)
+            if name == "linux":
+                sign_kernel(publication / name)
             (publication / name).chmod(0o444)
         progress(95)
         (publication / ".managed-answer").write_text(metadata)

@@ -41,6 +41,32 @@ fn candidate(bench: &Bench, content: &str) {
     set(bench, "ansible_approved_candidate", &candidate.to_string());
 }
 
+/// Un modèle qui donne des variables supplémentaires au playbook `base`.
+fn model_with_variables(bench: &Bench, name: &str, variables: &str) {
+    bench
+        .database
+        .open()
+        .execute(
+            "INSERT INTO presets(name,distro,admin_user_login,ansible_role,ansible_extra_vars)
+             VALUES(?1,'debian','technique','base',?2)",
+            [name, variables],
+        )
+        .unwrap();
+}
+
+fn approved_variables(bench: &Bench) -> Vec<(String, String)> {
+    let db = bench.database.open();
+    let mut statement = db
+        .prepare("SELECT key,value FROM settings WHERE key LIKE 'ansible_approved_variables:%'")
+        .unwrap();
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
 fn answered(reply: &RoutingReply, status: u16) -> Value {
     assert_eq!(reply.status, status, "{}", reply.body);
     serde_json::from_str(&reply.body).unwrap()
@@ -131,6 +157,7 @@ async fn approbation_perimee_409() {
     );
 
     candidate(&bench, "- hosts: atelier\n");
+    model_with_variables(&bench, "Atelier", r#"{"site":"demo"}"#);
     let changed = get(&bench, ROOT, SETTINGS).await;
     let playbook = &changed["approval"]["candidate"]["playbooks"][0];
     assert_eq!(playbook["approved"], false);
@@ -139,6 +166,120 @@ async fn approbation_perimee_409() {
         &changed,
         include_str!("../../../../../console/contract/settings-ansible.json"),
     );
+}
+
+#[tokio::test]
+async fn les_variables_s_approuvent_telles_que_montrees() {
+    let bench = Bench::new();
+    let approve = format!("{SETTINGS}/approve-variables");
+    let saved = r#"{"site":"démo"}"#;
+    model_with_variables(&bench, "Atelier", saved);
+    model_with_variables(&bench, "Fichier", "@vars.yml");
+    set(&bench, "github_push_token", "jeton-fictif");
+    set(&bench, "ansible_repo_webhook_secret", "secret-fictif");
+
+    // Sans approbation exigée, rien n’est à relire.
+    let view = get(&bench, ROOT, SETTINGS).await;
+    assert_eq!(view["approval"], Value::Null);
+    assert!(!view.to_string().contains("vars.yml"), "{view}");
+
+    // Les variables se relisent même sans profil Git vérifié.
+    set(&bench, "ansible_approved_sources", "on");
+    let view = get(&bench, ROOT, SETTINGS).await;
+    assert_eq!(view["approval"]["candidate"], Value::Null);
+    let [file, object] = view["approval"]["variables"].as_array().unwrap().as_slice() else {
+        panic!("{view}");
+    };
+    assert_eq!(file["text"], "@vars.yml");
+    assert_eq!(file["approvable"], false);
+    assert_eq!(object["playbook"], "base");
+    assert_eq!(object["used_by"], json!(["modèle Atelier"]));
+    assert_eq!(object["text"], "{\n  \"site\": \"d\\u{e9}mo\"\n}");
+    assert_eq!(object["approvable"], true);
+    assert_eq!(object["approved"], false);
+    for secret in ["jeton-fictif", "secret-fictif"] {
+        assert!(!view.to_string().contains(secret), "{secret} : {view}");
+    }
+
+    let body = |entry: &Value| json!({ "digest": entry["digest"] }).to_string();
+    let refused = send(&bench, ROOT, "POST", &approve, &body(file)).await;
+    assert_error(&refused, 409, "conflict");
+    let incomplete = send(&bench, ROOT, "POST", &approve, "{}").await;
+    assert_error(&incomplete, 422, "invalid_request");
+    assert!(approved_variables(&bench).is_empty());
+
+    let reply = answered(&send(&bench, ROOT, "POST", &approve, &body(object)).await, 200);
+    assert_eq!(reply["approval"]["variables"][0]["approved"], false);
+    assert_eq!(reply["approval"]["variables"][1]["approved"], true);
+    // Le réglage que lisent la programmation d’une installation et le worker.
+    let key = approved_sources::variables_key("base", saved);
+    assert_eq!(approved_variables(&bench), [(key, saved.to_owned())]);
+    let plan = json!({ "ansible_role": "base", "ansible_extra_vars": saved });
+    assert!(approved_sources::variables_approved(&bench.database.open(), &plan).unwrap());
+}
+
+#[tokio::test]
+async fn des_variables_changees_depuis_leur_lecture_se_relisent() {
+    let bench = Bench::new();
+    let approve = format!("{SETTINGS}/approve-variables");
+    set(&bench, "ansible_approved_sources", "on");
+    model_with_variables(&bench, "Atelier", r#"{"site":"demo"}"#);
+    let body = |view: &Value| {
+        json!({ "digest": view["approval"]["variables"][0]["digest"] }).to_string()
+    };
+    let read = get(&bench, ROOT, SETTINGS).await;
+
+    let change = |variables: &str| {
+        bench
+            .database
+            .open()
+            .execute("UPDATE presets SET ansible_extra_vars=?1", [variables])
+            .unwrap();
+    };
+    change(r#"{"site":"valeur-fictive"}"#);
+    let stale = send(&bench, ROOT, "POST", &approve, &body(&read)).await;
+    assert_error(&stale, 409, "conflict");
+    assert!(!stale.body.contains("valeur-fictive"), "{}", stale.body);
+    assert!(approved_variables(&bench).is_empty());
+
+    let current = get(&bench, ROOT, SETTINGS).await;
+    let saved = answered(&send(&bench, ROOT, "POST", &approve, &body(&current)).await, 200);
+    assert_eq!(saved["approval"]["variables"][0]["approved"], true);
+
+    // Une approbation ne suit pas les variables qui changent après elle.
+    change(r#"{"site":"autre"}"#);
+    let changed = get(&bench, ROOT, SETTINGS).await;
+    assert_eq!(changed["approval"]["variables"][0]["approved"], false);
+}
+
+#[tokio::test]
+async fn seul_un_administrateur_approuve_les_variables() {
+    let bench = Bench::new();
+    let approve = format!("{SETTINGS}/approve-variables");
+    set(&bench, "ansible_approved_sources", "on");
+    model_with_variables(&bench, "Atelier", r#"{"site":"valeur-fictive"}"#);
+    account(
+        &bench,
+        AUTOMATE,
+        &[
+            Permission::DevicesRead,
+            Permission::Deploy,
+            Permission::Ansible,
+        ],
+    );
+    let view = get(&bench, ROOT, SETTINGS).await;
+    let body = json!({ "digest": view["approval"]["variables"][0]["digest"] }).to_string();
+
+    let denied = send(&bench, AUTOMATE, "POST", &approve, &body).await;
+    assert_error(&denied, 403, "forbidden");
+    assert!(approved_variables(&bench).is_empty());
+    let hidden = bench
+        .send("GET", SETTINGS, &bench.cookie(AUTOMATE), "")
+        .await;
+    assert_error(&hidden, 403, "forbidden");
+    assert!(!hidden.body.contains("valeur-fictive"), "{}", hidden.body);
+    let read = bench.send("GET", &approve, &bench.cookie(ROOT), "").await;
+    assert_error(&read, 405, "method_not_allowed");
 }
 
 #[tokio::test]

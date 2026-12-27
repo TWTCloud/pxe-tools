@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import detail from "../../contract/device.json";
 import historiqueContrat from "../../contract/device-history.json";
 import type { DerniereOperation, FicheAppareil, HistoriqueAppareil, Moi, Permission } from "../api/types.ts";
-import { modeReparation } from "./actions.tsx";
+import { disquesVisables, modeReparation } from "./actions.tsx";
 import { suiviDe } from "./appareils.tsx";
 import { VueFiche } from "./fiche.tsx";
 import { nomCourt } from "./schema.tsx";
@@ -57,6 +57,22 @@ test("l_historique_non_lu_n_est_pas_un_disque_jamais_teste", () => {
   // Le moteur range l’historique sous le numéro de série en majuscules ; le relevé garde sa casse.
   const minuscules: FicheAppareil = { ...calme, inventory: { ...calme.inventory!, disks: [{ ...DISQUE, serial: "demo-mmc-04" }] } };
   expect(rendre(minuscules, { onglet: "disques" })).toContain("Note B");
+});
+
+test("un_disque_sans_numero_de_serie_se_vise_par_son_wwid_ou_parce_qu_il_est_seul", () => {
+  const avec = (...disks: (typeof DISQUE)[]): FicheAppareil => ({ ...calme, inventory: { ...calme.inventory!, disks } });
+  const nu = { ...DISQUE, serial: null };
+  const wwid = { ...nu, path: "/dev/sda", identity: { kind: "wwid" as const, value: "NAA.00112233445566778899AABBCCDDEEFF", status: "valid" as const } };
+  const seul = { ...nu, path: "/dev/vda", size_bytes: 64e9, identity: { kind: "single" as const, value: "64000000000", status: "valid" as const } };
+  const inconnu = { ...nu, path: "/dev/vdb", identity: { kind: "serial" as const, value: null, status: "missing" as const } };
+  const double = { ...wwid, identity: { ...wwid.identity, status: "ambiguous" as const } };
+
+  expect(disquesVisables(avec(wwid, inconnu, double)).map((d) => d.valeur)).toEqual(["/dev/sda:NAA.00112233445566778899AABBCCDDEEFF"]);
+  expect(disquesVisables(avec(seul)).map((d) => d.valeur)).toEqual(["/dev/vda:64000000000"]);
+  // La taille sert au moteur : à l’écran, elle passerait pour un numéro.
+  const page = rendre(avec(seul), { onglet: "disques" });
+  expect(page).not.toContain("64000000000");
+  expect(page).toContain("se lisent dans l’activité");
 });
 
 test("une_demande_d_inventaire_non_transmise_est_dite", () => {
@@ -113,4 +129,21 @@ test("un_disque_note_D_propose_sa_reparation_a_qui_peut_effacer", () => {
   expect(rendre(sansDroit, { onglet: "disques", historique: note("D") })).not.toContain("Réparer…");
   expect([true, false, null].map((rotational) => modeReparation({ rotational })))
     .toEqual(["badblocks_fixed_rw", "badblocks_quick_rw", "badblocks_quick_rw"]);
+});
+
+test("la_reservation_se_retire_quand_le_serveur_l_accorde", () => {
+  const bouton = (remove_reservation: FicheAppareil["actions"]["remove_reservation"]) =>
+    rendre({ ...calme, actions: { ...calme.actions, remove_reservation } }, { onglet: "reglages" }).match(/<button[^>]*><span class="contents">Retirer</)?.[0];
+
+  expect(bouton({ allowed: true, reason: null })).not.toContain('disabled=""');
+  expect(bouton({ allowed: false, reason: "Attendez la fin." })).toContain('disabled=""');
+  expect(bouton(null)).toBeUndefined();
+});
+
+test("l_activite_mene_au_suivi_de_chaque_installation_a_qui_peut_le_lire", () => {
+  const passee = HISTORIQUE.installations?.find((i) => i.action_id);
+  const adresse = `/suivi?action=${passee!.action_id}`;
+  expect(rendre(calme, { onglet: "activite" })).toContain(adresse);
+  expect(rendre(calme, { onglet: "activite" })).toContain(`/activite?appareil=${calme.id}`);
+  expect(rendre(calme, { onglet: "activite", moi: LECTEUR })).not.toContain(adresse);
 });

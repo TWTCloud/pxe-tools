@@ -2,7 +2,9 @@
 
 Les scripts Discovery et de diagnostic récupèrent ces exécutables amd64 depuis
 le serveur PXE. Ils remplacent les exécutables précédemment embarqués dont la
-chaîne de construction n’était pas suffisamment établie.
+chaîne de construction n’était pas suffisamment établie. L’image Alpine fournit
+déjà ses propres outils sur amd64 et ARM64 : les scripts ne téléchargent que ceux
+qui manquent, dans l’installateur Debian.
 
 | Fichier | Origine du candidat | Construction ou paquet |
 | --- | --- | --- |

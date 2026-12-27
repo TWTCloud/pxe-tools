@@ -3,16 +3,21 @@
 use crate::{connect, setting, worker::storage};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     env, fs,
     fs::{File, OpenOptions},
     io::{self, Write},
+    ops::Deref,
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{Duration, Instant},
 };
 
 pub(crate) const KEY: &str = "iso_storage_path";
@@ -23,7 +28,66 @@ const READ_ONLY: &str = "Volume monté en lecture seule.";
 const DIRECTORY_ACCESS: &str = "La console ne peut pas ouvrir ce dossier.";
 pub(crate) const RETAINED: &str = ".pxe-retained-iso-v1";
 pub(crate) const CREATE_JOB: &str = "image:create_iso_directory";
+/// Size of the blocks whose digests the record of a retained ISO lists, as retained_iso.py writes them.
+pub(crate) const BLOCK: u64 = 1 << 20;
+// The largest medium, 64 GiB, has 65 536 digests of 65 bytes.
+const RECORD_LIMIT: u64 = 8 << 20;
 const STORAGE_ROOTS: [&str; 4] = ["/mnt", "/media", "/srv", "/run/media"];
+/// How long a volume may take to answer before it is considered mute. A NAS that wakes its
+/// disks answers well before.
+const PATIENCE: Duration = Duration::from_secs(15);
+/// The accesses that their volume has not answered yet, and when they started.
+static PENDING: Mutex<Vec<(PathBuf, Instant)>> = Mutex::new(Vec::new());
+
+struct Pending(PathBuf, Instant);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let mut all = pending();
+        if let Some(index) = all.iter().position(|(volume, since)| *volume == self.0 && *since == self.1) {
+            all.swap_remove(index);
+        }
+    }
+}
+
+fn pending() -> MutexGuard<'static, Vec<(PathBuf, Instant)>> {
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Run `access` on a thread of its own. A share that no longer answers keeps a thread inside
+/// the kernel for as long as it likes: that must not be a thread that serves requests, and once
+/// a volume has kept one for too long, no other is given to it until it answers.
+fn on_volume<T: Send + 'static>(
+    volume: &Path,
+    access: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    within(PATIENCE, volume, access)
+}
+
+fn within<T: Send + 'static>(
+    patience: Duration,
+    volume: &Path,
+    access: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let mute = || io::Error::new(io::ErrorKind::TimedOut, "Le volume des ISO ne répond pas");
+    let started = Instant::now();
+    let entry = {
+        let mut all = pending();
+        if all.iter().any(|(other, since)| other == volume && since.elapsed() >= patience) {
+            return Err(mute());
+        }
+        all.push((volume.to_owned(), started));
+        Pending(volume.to_owned(), started)
+    };
+    let (answer, answered) = mpsc::sync_channel(1);
+    thread::Builder::new().name("iso-volume".into()).spawn(move || {
+        let result = access();
+        drop(entry);
+        // Nobody may be waiting for it any more.
+        let _ = answer.send(result);
+    })?;
+    answered.recv_timeout(patience).map_err(|_| mute())?
+}
 
 pub(crate) fn validate(value: &str) -> io::Result<Option<&Path>> {
     if value.is_empty() {
@@ -56,13 +120,17 @@ fn read_only(directory: &File) -> io::Result<bool> {
 }
 
 pub(crate) fn validate_choice(value: &str) -> io::Result<()> {
-    if !value.is_empty() {
-        let directory = approved_directory(Path::new(value), value)?;
+    if value.is_empty() {
+        return Ok(());
+    }
+    let chosen = value.to_owned();
+    on_volume(Path::new(value), move || {
+        let directory = approved_directory(Path::new(&chosen), &chosen)?;
         if read_only(&directory)? {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, READ_ONLY));
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 pub(crate) fn configured(db: &Connection) -> rusqlite::Result<String> {
@@ -90,6 +158,15 @@ pub(crate) fn retained_directory(root: &Path, image: &Path) -> io::Result<Option
 }
 
 pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) -> io::Result<Option<File>> {
+    let Some((volume, relative, _)) = retained(root, image, record)? else {
+        return Ok(None);
+    };
+    on_volume(Path::new(&volume.clone()), move || kept(&volume, &relative)).map(Some)
+}
+
+/// What the record of an image says: the volume that keeps its ISO, where the ISO is in it,
+/// and what verifies it. Only the server's own disk is read here.
+fn retained(root: &Path, image: &Path, record: &str) -> io::Result<Option<(String, PathBuf, String)>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Emplacement de l’ISO invalide");
     let relative = image.strip_prefix(root.join("netboot")).map_err(|_| invalid())?;
     let mut components = relative.iter().map(|part| part.to_str().unwrap_or(""));
@@ -104,27 +181,101 @@ pub(crate) fn retained_directory_for(root: &Path, image: &Path, record: &str) ->
         other => { other?; }
     }
     let image_directory = storage::directory(image, false)?.ok_or_else(invalid)?;
-    let marker = storage::marker(&image_directory, record)?;
-    let volume = std::str::from_utf8(&marker).map_err(|_| invalid())?;
-    let volume = validate(volume.strip_suffix('\n').ok_or_else(invalid)?)?.ok_or_else(invalid)?;
+    let content = storage::protected_content(&image_directory, record, RECORD_LIMIT)?;
+    let content = String::from_utf8(content).map_err(|_| invalid())?;
+    let (volume, verification) = content.split_once('\n').ok_or_else(invalid)?;
+    Ok(Some((volume.to_owned(), relative.to_owned(), verification.to_owned())))
+}
+
+/// The directory of the volume that keeps the ISO: to be run by `on_volume`.
+fn kept(volume: &str, relative: &Path) -> io::Result<File> {
+    let volume = validate(volume)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Emplacement de l’ISO invalide"))?;
     storage::directory(&volume.join("pxe-netboot-iso").join(relative), false)?
-        .map(Some)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ISO indisponible sur son volume"))
 }
 
-pub(crate) fn open_retained(root: &Path, image: &Path) -> io::Result<Option<File>> {
-    let Some(directory) = retained_directory(root, image)? else {
+fn changed_iso() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "L’ISO conservée diffère de celle qui a été vérifiée")
+}
+
+/// An ISO kept on a volume whose owner may change it: only bytes that are still those
+/// that were verified come out of it.
+pub(crate) struct RetainedIso {
+    volume: PathBuf,
+    file: Arc<VolumeFile>,
+    size: u64,
+    digests: Vec<String>,
+}
+
+/// Closing a file of a share may wait for its server: it is done on a thread of its own.
+struct VolumeFile(Option<File>);
+
+impl Deref for VolumeFile {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        self.0.as_ref().expect("open until dropped")
+    }
+}
+
+impl Drop for VolumeFile {
+    fn drop(&mut self) {
+        let file = self.0.take();
+        let _ = thread::Builder::new().name("iso-volume".into()).spawn(move || drop(file));
+    }
+}
+
+impl RetainedIso {
+    /// `verification` holds the size of the verified ISO, then the digest of each block.
+    fn new(volume: PathBuf, file: File, verification: &str) -> io::Result<Self> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "ISO conservée sans empreintes valides");
+        let mut lines = verification.lines();
+        let size: u64 = lines.next().and_then(|line| line.parse().ok()).ok_or_else(invalid)?;
+        let digests: Vec<_> = lines.map(str::to_owned).collect();
+        if size == 0 || digests.len() as u64 != size.div_ceil(BLOCK) {
+            return Err(invalid());
+        }
+        if file.metadata()?.len() != size {
+            return Err(changed_iso());
+        }
+        Ok(Self { volume, file: Arc::new(VolumeFile(Some(file))), size, digests })
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.size
+    }
+
+    /// Read one block once, and return those same bytes only if they match its digest.
+    pub(crate) fn block(&self, index: u64) -> io::Result<Vec<u8>> {
+        let offset = index * BLOCK;
+        let mut data = vec![0; (self.size - offset).min(BLOCK) as usize];
+        let file = self.file.clone();
+        let data = on_volume(&self.volume, move || file.read_exact_at(&mut data, offset).map(|()| data))?;
+        let digest: String = Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect();
+        if digest != self.digests[index as usize] {
+            return Err(changed_iso());
+        }
+        Ok(data)
+    }
+}
+
+pub(crate) fn open_retained(root: &Path, image: &Path) -> io::Result<Option<RetainedIso>> {
+    let Some((volume, relative, verification)) = retained(root, image, RETAINED)? else {
         return Ok(None);
     };
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(storage::descriptor_path(&directory).join("source.iso"))?;
-    let info = file.metadata()?;
-    if !storage::protected_file(&info) || info.len() == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "ISO conservée invalide"));
-    }
-    Ok(Some(file))
+    on_volume(Path::new(&volume.clone()), move || {
+        let directory = kept(&volume, &relative)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(storage::descriptor_path(&directory).join("source.iso"))?;
+        if !storage::protected_file(&file.metadata()?) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "ISO conservée invalide"));
+        }
+        RetainedIso::new(volume.into(), file, &verification)
+    })
+    .map(Some)
 }
 
 /// The mount namespace used by the console, including Docker bind mounts.
@@ -180,6 +331,11 @@ fn browser_roots(configured: &str) -> BTreeSet<PathBuf> {
 }
 
 pub(crate) fn browse(configured: &str, requested: &str) -> io::Result<Browser> {
+    let (configured, chosen) = (configured.to_owned(), requested.to_owned());
+    on_volume(Path::new(requested), move || listing(&configured, &chosen))
+}
+
+fn listing(configured: &str, requested: &str) -> io::Result<Browser> {
     let roots = browser_roots(configured);
     let unavailable = || io::Error::new(io::ErrorKind::NotFound, "Dossier ISO inaccessible");
     let mut result = Browser {
@@ -460,4 +616,38 @@ pub(crate) fn busy(db: &Connection) -> rusqlite::Result<bool> {
         [crate::media::JOB, crate::media::REDHAT_JOB],
         |row| row.get(0),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_volume_that_stops_answering_is_not_waited_for_again() {
+        let patience = Duration::from_millis(100);
+        let volume = Path::new("/mnt/mute-volume-fixture");
+        let (answer, muted) = mpsc::channel::<()>();
+        let first = within(patience, volume, move || {
+            let _ = muted.recv();
+            Ok(())
+        });
+        assert_eq!(first.unwrap_err().kind(), io::ErrorKind::TimedOut);
+
+        // Neither waited for nor attempted.
+        let (attempt, attempted) = mpsc::channel();
+        let second = within(patience, volume, move || {
+            let _ = attempt.send(());
+            Ok(())
+        });
+        assert_eq!(second.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(attempted.recv().is_err());
+        assert_eq!(within(patience, Path::new("/mnt/other-fixture"), || Ok(7)).unwrap(), 7);
+
+        drop(answer);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while within(patience, volume, || Ok(())).is_err() {
+            assert!(Instant::now() < deadline, "the volume answers again but is still refused");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

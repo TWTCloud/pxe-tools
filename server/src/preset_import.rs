@@ -2,7 +2,7 @@
 
 mod validation;
 
-pub(crate) use validation::{network as validate_network, validate_advanced, validated_partition};
+pub(crate) use validation::{network as validate_network, validate_advanced, validated_partition, zone_valid};
 
 use crate::{configured_database, connect, migrations::integer, php_string, php_trim, php_truthy};
 use rusqlite::{
