@@ -256,23 +256,23 @@ def check_refresh(page, origin, database, width):
 
 
 def check_capture_stability(browser, origin, state, fixed_time):
-    """The catalogue tab bar is captured at the same place, however late the web font arrives."""
+    """The catalogue tab bar is captured at the same place, whatever happened while the page settled."""
     with TemporaryDirectory() as temp:
         series = Series(browser, Path(temp), origin, 390, "dark", {}, fixed_time=fixed_time)
         try:
             series.context.add_cookies(state["cookies"])
-            catalog_shot(series, "windows", "early")
-            held = []
-            series.page.route("**/console-assets/mona.woff2", lambda route: held.append(route))
-            series.page.goto("about:blank")
-            series.page.goto(f"{origin}{IMAGE_CATALOG}#catalog-panel-windows", wait_until="domcontentloaded")
-            expect(series.page.locator(".catalog-tabs[data-scrollable]")).to_be_visible()
-            assert held, "la police n’a pas été retenue"
-            for route in held:
-                route.continue_()
-            series.shot("late")
-            early, late = (Path(temp, f"{name}-390-sombre.png").read_bytes() for name in ("early", "late"))
-            assert early == late, "la capture du catalogue dépend du moment où la police arrive"
+            catalog_shot(series, "windows", "settled")
+            bar = series.page.locator(".catalog-tab-list")
+            settled_offset = bar.evaluate("node => node.scrollLeft")
+            # The console moves the bar only when the selected tab leaves it: a layout still settling
+            # can leave that tab at the other edge for good, as one CI capture showed.
+            series.page.locator("#catalog-tab-windows").evaluate(
+                "tab => tab.scrollIntoView({block: 'nearest', inline: 'start', behavior: 'instant'})")
+            assert bar.evaluate("node => node.scrollLeft") != settled_offset, "la barre n’a pas bougé"
+            series.shot("shifted")
+            settled, shifted = (Path(temp, f"{name}-390-sombre.png").read_bytes()
+                                for name in ("settled", "shifted"))
+            assert settled == shifted, "la capture du catalogue dépend de la position prise au chargement"
         finally:
             series.context.close()
 
