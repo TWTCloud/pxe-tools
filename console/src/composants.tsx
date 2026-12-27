@@ -2,7 +2,7 @@ import { Badge, Button, InlineCopyText, LayerCard, LayerDialog, Loader, Table, T
 import { DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { SessionTerminee } from "./api/client.ts";
-import type { AppareilResume, DerniereOperation, EtatAppareil, Famille } from "./api/types.ts";
+import type { AppareilResume, EtatAppareil, Famille, GenreOperation, Issue } from "./api/types.ts";
 import { creerGarde, messageDEchec } from "./envoi.ts";
 import { famille } from "./systemes.ts";
 
@@ -180,16 +180,30 @@ export function BadgeEtat({ etat }: { etat: EtatAppareil }) {
   );
 }
 
-export const ISSUES: Record<DerniereOperation["outcome"], { libelle: string; ton: Ton; actif?: boolean }> = {
+export const ISSUES: Record<Issue, { libelle: string; ton: Ton; actif?: boolean }> = {
   pending: { libelle: "En attente", ton: "warning" },
   running: { libelle: "En cours", ton: "neutral", actif: true },
   success: { libelle: "Réussie", ton: "success" },
   failed: { libelle: "Échec", ton: "error" },
   cancelled: { libelle: "Annulée", ton: "neutral" },
   closed: { libelle: "Suivi clôturé", ton: "neutral" },
+  aborted: { libelle: "Annulée", ton: "neutral" },
+  skipped: { libelle: "Ignorée", ton: "neutral" },
+  needs_confirmation: { libelle: "Confirmation requise", ton: "warning" },
 };
 
-export function BadgeIssue({ issue }: { issue: DerniereOperation["outcome"] }) {
+export const GENRES: Record<GenreOperation, string> = {
+  install: "Installation",
+  wipe: "Effacement des disques",
+  disktest: "Test des disques",
+  inventory: "Inventaire du matériel",
+  other: "Autre opération",
+};
+
+/** « de Debian », « d’Ubuntu ». */
+export const de = (nom: string): string => (/^[AEIOUYÉÈ]/i.test(nom) ? `d’${nom}` : `de ${nom}`);
+
+export function BadgeIssue({ issue }: { issue: Issue }) {
   const e = ISSUES[issue];
   return (
     <Pastille ton={e.ton} actif={e.actif}>

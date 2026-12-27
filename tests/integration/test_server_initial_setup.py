@@ -33,8 +33,9 @@ class Client:
 
     def request(self, path, *, form=None, raw_body=None, authorization=None, secure=True, origin=None,
                 extra_headers=None, response_headers=None):
+        # La CI lance un binaire de debug : chaque vérification bcrypt y est lente.
         if secure:
-            conn = HTTPSConnection('127.0.0.1', self.https_port, timeout=5, context=self.context)
+            conn = HTTPSConnection('127.0.0.1', self.https_port, timeout=30, context=self.context)
         else:
             conn = HTTPConnection('127.0.0.1', self.http_port, timeout=5)
         try:
@@ -110,15 +111,15 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
         assert client.request('/login', form=stale_login)[:2] == (303, '/init')
         assert b'data-reset-progress' in client.request('/init')[2]
         assert client.request('/init/reset-status', secure=False)[:2] == (302, client.origin+'/init/reset-status')
-        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending'}
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending', 'network_active': False}
         assert create('reset-race')[0] == 409
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE init_jobs SET status='failed' WHERE id=?", (job,))
-        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'failed'}
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'failed', 'network_active': False}
         assert 'Réinitialisation interrompue'.encode() in client.request('/init')[2]
         with closing(sqlite3.connect(database)) as db, db:
             db.execute('DELETE FROM init_jobs WHERE id=?', (job,))
-        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'ready'}
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'ready', 'network_active': False}
         assert client.request('/login')[:2] == (302, '/init/welcome')
         assert client.request('/login', form=stale_login)[:2] == (303, '/init/welcome')
 
@@ -378,8 +379,12 @@ def verify_activation(client, database, request, plan, http_root, tftp_root, inp
     for arch in ('amd64', 'arm64'):
         service = http_root/'netboot'/'alpine-service'/release/arch
         service.mkdir(parents=True)
-        for name in ('.alpine-ready', 'linux', 'initrd.gz', 'modloop', 'service.apkovl.tar.gz'):
-            (service/name).write_text(release+'\n')
+        content = f'{release}\n'.encode()
+        digests = release+'\n'
+        for name in ('linux', 'initrd.gz', 'modloop', 'service.apkovl.tar.gz'):
+            (service/name).write_bytes(content)
+            digests += f'{sha256(content).hexdigest()}  {name}\n'
+        (service/'.alpine-ready').write_text(digests)
     page = request('/init/done')
     assert page[0] == 200
     fields = ConfirmationInputs(page[2]).values
@@ -782,6 +787,7 @@ def verify_tls_import(client, original, imported, persistent, authorization):
 
 def verify_image_console(client, database, authorization, http_root):
     endpoint = '/settings/images'
+    transfers = endpoint+'?view=transfers'
 
     def action(suffix, form=None, **kwargs):
         return client.request(endpoint+suffix, form=form, authorization=authorization, **kwargs)
@@ -808,7 +814,7 @@ def verify_image_console(client, database, authorization, http_root):
         db.execute("UPDATE init_jobs SET status='success' WHERE job_type='bootstrap:refresh_catalog'")
     assert action('/add', form={'image':'9002'})[0] == 422
     assert action('/add', form={'image':'9004'})[0] == 422
-    assert action('/add', form={'image':'9001'})[:2] == (303, endpoint)
+    assert action('/add', form={'image':'9001'})[:2] == (303, transfers)
     assert action('', form={'action':'refresh', 'image':'9001'})[0] == 422
     for _ in range(2):
         assert action('/refresh', form={})[:2] == (303, endpoint+'/add')
@@ -818,17 +824,20 @@ def verify_image_console(client, database, authorization, http_root):
         assert json.loads(db.execute("SELECT value FROM settings WHERE key='catalog_job_ids'").fetchone()[0]) == list(job)
         image, = db.execute("UPDATE os_images SET status='downloading',progress_percent=61 "
                             "WHERE version_full='13.0-console' RETURNING id").fetchone()
-    assert action('/add', form={'image':'9001'})[:2] == (303, endpoint)
-    status, _, page = client.request(endpoint, authorization=authorization)
-    assert status == 200 and b'Debian 13.0-console' in page
-    assert b'&lt;trixie&gt;' in page and b'1.0-console' not in page
+    assert action('/add', form={'image':'9001'})[:2] == (303, transfers)
+    status, _, library = client.request(endpoint, authorization=authorization)
+    assert status == 200 and b'&lt;trixie&gt;' in library
+    assert f'data-image-id="{image}"'.encode() not in library
+    status, _, page = client.request(transfers, authorization=authorization)
+    assert status == 200 and b'Debian 13.0-console' in page and b'&lt;trixie&gt;' not in page
     assert f'data-image-id="{image}" data-state="downloading"'.encode() in page
     assert b'<progress value="61" max="100"' in page
-    assert b'<table class="catalog-versions"' not in page
+    for view in (library, page):
+        assert b'1.0-console' not in view and b'<table class="catalog-versions"' not in view
     catalogue = action('/add')[2]
-    assert b'data-catalog-refresh="pending"' in catalogue and 'Dans la file des tâches'.encode() in catalogue
+    assert b'data-catalog-refresh="pending"' in catalogue and 'Actualisation du catalogue en attente'.encode() in catalogue
     assert b'13.7.0 <small>Archive</small>' in catalogue and b'13.6.0' not in catalogue
-    assert action('/add', form={'image':'9003'})[:2] == (303, endpoint)
+    assert action('/add', form={'image':'9003'})[:2] == (303, transfers)
     with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT extract_method,iso_url,status FROM os_images WHERE version_full='13.7.0'").fetchone() == (
             'iso_extract', archive, 'pending',
@@ -892,7 +901,7 @@ def verify_image_console(client, database, authorization, http_root):
         assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type=?", [f'image:delete:{image}']).fetchone() == (0,)
         assert db.execute("SELECT COUNT(*) FROM os_images WHERE version_full='13.9-console'").fetchone() == (0,)
     assert action(f'/{image}/toggle', form={'enabled':'0'})[0] == 303
-    assert action('/add', form={**mixed, 'confirm_remove':'yes'})[:2] == (303, endpoint)
+    assert action('/add', form={**mixed, 'confirm_remove':'yes'})[:2] == (303, transfers)
     queued = action(f'/{image}',form={'_method':'DELETE'})
     assert queued[0] == 303 and queued[1].startswith('/jobs/'),queued
     assert action(f'/{image}/toggle',form={'enabled':'1'})[0] == 409
@@ -1555,7 +1564,7 @@ def verify_guided_install(client, database, authorization, http_root):
     assert client.request(pull,form={},authorization=authorization)[:2]==first[:2]
     with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT COUNT(*) FROM init_jobs WHERE job_type='preset:pull_github' AND status='pending'").fetchone()==(1,)
-        db.execute("DELETE FROM settings WHERE key='preset_git_enabled'")
+        db.execute("DELETE FROM settings WHERE key IN ('preset_git_enabled','ansible_repo_url')")
     inventory = {'disks':[{'name':'vda','serial':'FIXTURE-SERIAL',
                            'identity':{'kind':'serial','source':'sysfs','value':'FIXTURE-SERIAL','status':'valid'}}]}
     new_profile = {'name':'Debian <test>', 'login':'fixture','password':'fixture-password','confirm':'fixture-password'}
@@ -1616,6 +1625,13 @@ def verify_guided_install(client, database, authorization, http_root):
                     'static','192.0.2.80',24,'192.0.2.1',['192.0.2.53','192.0.2.54'],
                 )
     assert client.request(end, form={**form,'confirm':'no'}, authorization=authorization)[0] == 422
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE presets SET admin_user_pwhash=NULL WHERE id=?", [preset])
+    refused = client.request(end, form=form, authorization=authorization)
+    assert refused[0] == 422 and 'ni mot de passe ni clé SSH'.encode() in refused[2], refused[:2]
+    with closing(sqlite3.connect(database)) as db, db:
+        assert db.execute('SELECT count(*) FROM actions WHERE machine_id=?',(device,)).fetchone() == (0,)
+        db.execute("UPDATE presets SET admin_user_pwhash=? WHERE id=?", (password_hash, preset))
     status, location, _ = client.request(end, form=form, authorization=authorization)
     assert status == 303, status
     action = int(location.split('/')[-1])
@@ -3065,10 +3081,16 @@ def verify_preset_import(binary):
         broken['partition_custom_json']['disks'][0]['partitions'][1]['size_mb'] = 9000
         assert ingest(broken).returncode
         assert ingest({**profile,'variant':'proxmox-ve'}).returncode
-        assert ingest({**profile,'root_login_mode':'disabled'}).returncode
         with closing(sqlite3.connect(database)) as db:
             assert db.execute('SELECT id,name,description,root_login_mode FROM presets').fetchall()==[
                 (identity['id'],'Profil Café','Description','enabled'),
+            ]
+        # Un modèle sans aucun accès s'enregistre : l'installation exige alors un mot de passe.
+        closed = ingest({**profile,'root_login_mode':'disabled'})
+        assert closed.returncode==0, closed.stderr
+        with closing(sqlite3.connect(database)) as db:
+            assert db.execute('SELECT id,root_login_mode,admin_user_pwhash,admin_user_pubkeys FROM presets').fetchall()==[
+                (identity['id'],'disabled',None,None),
             ]
     print('Rust imports, updates and validates repository presets with persisted identity and reference hardware', flush=True)
 

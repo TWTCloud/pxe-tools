@@ -214,7 +214,10 @@ pub(super) async fn serve(parts: Parts, body: Incoming, config: &Path) -> Result
                 else {
                     return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_device");
                 };
-                if device.hostname.len() > 63 || device.hostname.chars().any(char::is_control) {
+                if device.hostname.len() > 63
+                    || device.hostname.chars().any(char::is_control)
+                    || crate::ansible_hosts::names_other_hosts(&db, &device.hostname)?
+                {
                     return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_hostname");
                 }
                 let data = form_urlencoded::Serializer::new(String::new())

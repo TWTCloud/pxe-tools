@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod api;
 mod git_probe;
 mod options;
 mod dhcp_form;
 
+pub(super) use api::Route as ApiRoute;
 pub(super) use dhcp_form::accepts as dhcp_server_field;
+#[cfg(test)]
+pub(in crate::web) use dhcp_form::parse as dhcp_server_config;
 
 use super::{
     admin::escape,
     ansible_settings::{self, Activation},
+    console::{self, App},
     images, plain,
     setup::redirect,
     ui::{self, WizardStep},
@@ -28,7 +33,7 @@ use std::{collections::HashMap, fmt::Write, net::Ipv4Addr, path::Path};
 
 const NETWORK_DRAFT: &str = "rust_wizard_network";
 const OPTIONS_DRAFT: &str = "rust_wizard_options";
-pub(super) const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
+pub(crate) const DEFERRED_NETWORK: &str = "rust_wizard_pending_activation";
 pub(crate) const ACTIVATE_PXE: &str = "bootstrap:activate_initial_pxe";
 pub(super) const PENDING_PXE_ADDRESS: &str = "pending_pxe_address";
 
@@ -199,7 +204,7 @@ impl Network {
                 .filter(|link| boot_networks::detected_static().contains(link))
                 .ok_or((
                     "network-addresses",
-                    "Le serveur DHCP requiert une IPv4 fixe configurée dans Debian sur cette interface, avec le même préfixe.",
+                    "Le serveur DHCP requiert une IPv4 fixe configurée sur ce serveur pour cette interface, avec le même préfixe.",
                 ))?;
             Some(dhcp_form::parse(fields, &link)?)
         } else {
@@ -429,11 +434,23 @@ pub(super) fn network_address_field(name: &str) -> bool {
 pub(super) fn is_route(path: &str) -> bool {
     matches!(
         path,
-        "/init/network" | "/init/options" | "/init/images" | "/init/done" | "/init/complete"
+        "/init/usage"
+            | "/init/git"
+            | "/init/network"
+            | "/init/options"
+            | "/init/images"
+            | "/init/done"
+            | "/init/complete"
     )
 }
 
-pub(super) fn serve(db: &Connection, path: &Path, endpoint: &str, form: Option<&[u8]>) -> Reply {
+pub(super) fn serve(
+    db: &Connection,
+    path: &Path,
+    endpoint: &str,
+    form: Option<&[u8]>,
+    app: Option<&App>,
+) -> Reply {
     let reply = if let Some(data) = form {
         let mut values = HashMap::new();
         for (field, value) in form_urlencoded::parse(data) {
@@ -446,7 +463,7 @@ pub(super) fn serve(db: &Connection, path: &Path, endpoint: &str, form: Option<&
         }
         change(path, endpoint, &values)
     } else {
-        view(db, endpoint)
+        view(db, endpoint, app)
     };
     reply.unwrap_or_else(|error| {
         eprintln!("Rust onboarding: {error}");
@@ -505,9 +522,13 @@ fn field<'a>(fields: &'a HashMap<String, String>, name: &str) -> &'a str {
     fields.get(name).map_or("", |value| value.trim())
 }
 
-fn view(db: &Connection, endpoint: &str) -> Result<Reply, ErrorBox> {
+fn view(db: &Connection, endpoint: &str, app: Option<&App>) -> Result<Reply, ErrorBox> {
     if !pending(db)? {
-        return Ok(redirect(StatusCode::FOUND, "/admin/inventaire"));
+        let home = app.map_or("/admin/inventaire", |_| console::HOME);
+        return Ok(redirect(StatusCode::FOUND, home));
+    }
+    if let (Some(app), "/init/usage" | "/init/network") = (app, endpoint) {
+        return Ok(app.entrance());
     }
     let plan = draft(db)?;
     if endpoint == "/init/network" {
@@ -516,9 +537,17 @@ fn view(db: &Connection, endpoint: &str) -> Result<Reply, ErrorBox> {
     let Some(plan) = plan else {
         return Ok(redirect(StatusCode::FOUND, "/init/network"));
     };
+    if let Some(app) = app {
+        // The console asks for the options on the summary itself.
+        match endpoint {
+            "/init/done" | "/init/git" => return Ok(app.entrance()),
+            "/init/images" | options::ROUTE => return Ok(redirect(StatusCode::FOUND, "/init/done")),
+            _ => {}
+        }
+    }
     match endpoint {
-        "/init/images" => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
-        "/init/options" => options::page(db, None, None),
+        "/init/images" | "/init/git" => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
+        options::ROUTE => options::page(db, None, None),
         "/init/done" => match draft_options(db)? {
             Some(options) => done_page(&plan, &options),
             None => Ok(redirect(StatusCode::FOUND, options::ROUTE)),
@@ -528,6 +557,25 @@ fn view(db: &Connection, endpoint: &str) -> Result<Reply, ErrorBox> {
             "Méthode non autorisée\n",
         )),
     }
+}
+
+/// The network to apply, or what to show again and the field to correct.
+#[allow(clippy::type_complexity)]
+fn checked_network(
+    db: &Connection,
+    fields: &HashMap<String, String>,
+    form: NetworkForm,
+) -> Result<Result<Network, (Option<Network>, (&'static str, &'static str))>, ErrorBox> {
+    let plan = match Network::parse(fields, form) {
+        Ok(plan) => plan,
+        Err(problem) => return Ok(Err((draft(db)?, problem))),
+    };
+    if !plan.reservations_fit(db)? {
+        return Ok(Err((Some(plan), ("dhcp_first",
+            "La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres."
+        ))));
+    }
+    Ok(Ok(plan))
 }
 
 fn change(
@@ -544,15 +592,10 @@ fn change(
         ));
     }
     if endpoint == "/init/network" {
-        let plan = match Network::parse(fields, NetworkForm::Setup) {
+        let plan = match checked_network(&tx, fields, NetworkForm::Setup)? {
             Ok(plan) => plan,
-            Err(problem) => return Ok(network_page(draft(&tx)?.as_ref(), Some((fields, problem)))),
+            Err((plan, problem)) => return Ok(network_page(plan.as_ref(), Some((fields, problem)))),
         };
-        if !plan.reservations_fit(&tx)? {
-            return Ok(network_page(Some(&plan), Some((fields, ("dhcp_first",
-                "La plage ou les paramètres DHCP empiètent sur une réservation ou une adresse fixe connue. Choisissez des adresses libres."
-            )))));
-        }
         store(&tx, NETWORK_DRAFT, &serde_json::to_string(&plan)?)?;
         tx.commit()?;
         return Ok(redirect(StatusCode::SEE_OTHER, options::ROUTE));
@@ -658,7 +701,8 @@ fn change(
     if let Some(feedback) = options.problem(&tx)? {
         return options::page(&tx, Some(&options), Some(feedback));
     }
-    let destination = match ansible_settings::configure_activation(&tx, options.ansible)? {
+    let activation = apply(&tx, &plan, &options)?;
+    let destination = match activation {
         Activation::Saved => "/overview?setup=complete",
         Activation::Installing => super::updates::ROUTE,
         Activation::Busy => {
@@ -670,39 +714,48 @@ fn change(
             ));
         }
     };
-    store(&tx, crate::iso_storage::KEY, &options.directory)?;
-    store(&tx, "preset_git_enabled", if options.git { "on" } else { "off" })?;
-    store(&tx, "ansible_repo_url", &options.repository)?;
+    tx.commit()?;
+    Ok(redirect(StatusCode::SEE_OTHER, destination))
+}
+
+/// Everything the wizard was told, in the transaction of the caller. `Busy` changes nothing.
+fn apply(tx: &Connection, plan: &Network, options: &options::Options) -> Result<Activation, ErrorBox> {
+    let activation = ansible_settings::configure_activation(tx, options.ansible)?;
+    if matches!(activation, Activation::Busy) {
+        return Ok(activation);
+    }
+    store(tx, crate::iso_storage::KEY, &options.directory)?;
+    store(tx, "preset_git_enabled", if options.git { "on" } else { "off" })?;
+    store(tx, "ansible_repo_url", &options.repository)?;
     if options.git {
-        store(&tx, "ansible_repo_branch", &options.branch)?;
-        store(&tx, "ansible_repo_profile", &options.profile)?;
+        store(tx, "ansible_repo_branch", &options.branch)?;
+        store(tx, "ansible_repo_profile", &options.profile)?;
     }
     if plan.enabled() && !crate::alpine::all_ready() {
-        store(&tx, "pxe_enabled", "off")?;
-        store(&tx, "dhcp_proxy_enabled", "off")?;
-        store(&tx, dhcp_server::KEY, "")?;
-        store(&tx, DEFERRED_NETWORK, &serde_json::to_string(&plan)?)?;
-        crate::alpine::queue(&tx, true)?;
-        queue_initial_activation(&tx)?;
+        store(tx, "pxe_enabled", "off")?;
+        store(tx, "dhcp_proxy_enabled", "off")?;
+        store(tx, dhcp_server::KEY, "")?;
+        store(tx, DEFERRED_NETWORK, &serde_json::to_string(plan)?)?;
+        crate::alpine::queue(tx, true)?;
+        queue_initial_activation(tx)?;
     } else {
-        apply_network(&tx, &plan)?;
+        apply_network(tx, plan)?;
     }
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_entries)", [], |row| row.get::<_, bool>(0))? {
-        images::refresh_catalog(&tx)?;
+        images::refresh_catalog(tx)?;
     }
     if options.git {
-        enqueue(&tx, "preset:pull_github", "Import des modèles d’installation depuis Git")?;
+        enqueue(tx, "preset:pull_github", "Import des modèles d’installation depuis Git")?;
     }
-    store(&tx, "https_enabled", "on")?;
-    store(&tx, "network_override", "off")?;
-    store(&tx, "wizard_completed", "1")?;
-    git_probe::clear(&tx)?;
+    store(tx, "https_enabled", "on")?;
+    store(tx, "network_override", "off")?;
+    store(tx, "wizard_completed", "1")?;
+    git_probe::clear(tx)?;
     tx.execute(
         "DELETE FROM settings WHERE key IN (?1, ?2, 'rust_wizard_image', 'rust_wizard_additional_images', 'init_completed')",
         params![NETWORK_DRAFT, OPTIONS_DRAFT],
     )?;
-    tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, destination))
+    Ok(activation)
 }
 
 fn apply_network(db: &Connection, plan: &Network) -> Result<(), ErrorBox> {
@@ -888,27 +941,10 @@ fn render_network_form(
     );
     let choices = boot_networks::detected();
     let saved_network = plan.filter(|saved| !saved.address.is_unspecified());
-    let saved_links = saved_network.map_or_else(Vec::new, |saved| {
-        Link::new(saved.interface.clone(), saved.address, &saved.subnet)
-            .into_iter()
-            .chain(saved.additional.iter().cloned())
-            .collect()
-    });
-    let saved_count = saved_links.len();
-    // A saved access subnet can differ from the interface's actual prefix.
-    let exact = saved_network.filter(|_| saved_count == 1).and_then(|saved| {
-        choices
-            .iter()
-            .find(|link| link.interface == saved.interface && link.address == saved.address)
-            .cloned()
-    });
-    let selected = match exact {
-        Some(link) => vec![link],
-        None => boot_networks::resolve(saved_links, &choices),
-    };
+    let (selected, missing) = selection(saved_network, &choices);
     if choices.is_empty() {
         write!(&mut html, r##"<p>Aucune interface avec une adresse IPv4 détectée.</p>
-<p class="muted">Vérifiez que l’interface est connectée et qu’une adresse IPv4 lui a été attribuée dans Debian. Vous pouvez aussi choisir « Tester la console » pour continuer.</p>
+<p class="muted">Vérifiez que l’interface est connectée et qu’une adresse IPv4 lui a été attribuée sur ce serveur. Vous pouvez aussi choisir « Tester la console » pour continuer.</p>
 <div><a class="button button--quiet" href="{action}#network-addresses">Relancer la détection</a></div>"##)
             .expect("write to String");
     } else {
@@ -947,7 +983,7 @@ fn render_network_form(
             html.push_str("</small></span></label>");
         }
         html.push_str("</div>");
-        if saved_count > selected.len() {
+        if missing {
             html.push_str(r#"<p class="muted">Certaines interfaces configurées sont indisponibles. Réactivez-les avant d’enregistrer pour les conserver.</p>"#);
         }
     }
@@ -959,6 +995,86 @@ fn render_network_form(
     html
 }
 
+/// Les adresses détectées qui correspondent aux interfaces enregistrées, et s’il en manque une.
+fn selection(saved: Option<&Network>, choices: &[Link]) -> (Vec<Link>, bool) {
+    let links = saved.map_or_else(Vec::new, |saved| {
+        Link::new(saved.interface.clone(), saved.address, &saved.subnet)
+            .into_iter()
+            .chain(saved.additional.iter().cloned())
+            .collect()
+    });
+    let count = links.len();
+    // A saved access subnet can differ from the interface's actual prefix.
+    let exact = saved.filter(|_| count == 1).and_then(|saved| {
+        choices
+            .iter()
+            .find(|link| link.interface == saved.interface && link.address == saved.address)
+            .cloned()
+    });
+    let selected = match exact {
+        Some(link) => vec![link],
+        None => boot_networks::resolve(links, choices),
+    };
+    let missing = count > selected.len();
+    (selected, missing)
+}
+
+fn custom_subnet<'a>(saved: Option<&'a Network>, selected: &[Link]) -> Option<&'a str> {
+    saved
+        .filter(|saved| saved.additional.is_empty())
+        .and_then(|saved| match selected {
+            [link] if parse_subnet(&saved.subnet) != parse_subnet(&link.subnet) => {
+                Some(saved.subnet.as_str())
+            }
+            _ => None,
+        })
+}
+
+fn proxy_scope(saved: Option<&Network>) -> Option<&str> {
+    saved
+        .filter(|saved| saved.role == Role::Proxy)
+        .and_then(|saved| {
+            saved
+                .proxy_subnet
+                .as_deref()
+                .filter(|cidr| parse_subnet(cidr) != parse_subnet(&saved.subnet))
+        })
+}
+
+/// Les réglages réseau en place, avec les adresses détectées, pour la nouvelle console.
+pub(super) fn network_view(db: &Connection, choices: &[Link]) -> Result<serde_json::Value, ErrorBox> {
+    let plan = Network::current(db)?;
+    let saved = Some(&plan).filter(|plan| !plan.address.is_unspecified());
+    let (selected, missing) = selection(saved, choices);
+    let addresses: Vec<_> = choices
+        .iter()
+        .take(128)
+        .map(|link| {
+            serde_json::json!({
+                "value": format!("{}|{}", link.interface, link.address),
+                "interface": link.interface,
+                "address": link.address,
+                "subnet": link.subnet,
+                "selected": selected.contains(link) || (saved.is_none() && choices.len() == 1),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "role": plan.role,
+        "addresses": addresses,
+        "missing_interfaces": missing,
+        "custom_subnet": custom_subnet(saved, &selected),
+        "proxy_subnet": proxy_scope(saved),
+        "dhcp": plan.dhcp.as_ref().map(|config| serde_json::json!({
+            "first": config.first,
+            "last": config.last,
+            "gateway": config.gateway,
+            "dns": config.dns,
+        })),
+        "pending": super::settings::network_pending(db)?,
+    }))
+}
+
 fn advanced_network(
     html: &mut String,
     saved: Option<&Network>,
@@ -966,28 +1082,14 @@ fn advanced_network(
     attempted: Option<&HashMap<String, String>>,
     invalid_field: Option<&str>,
 ) {
-    let custom_subnet = saved
-        .filter(|saved| saved.additional.is_empty())
-        .and_then(|saved| match selected {
-            [link] if parse_subnet(&saved.subnet) != parse_subnet(&link.subnet) => {
-                Some(saved.subnet.as_str())
-            }
-            _ => None,
-        });
+    let custom_subnet = custom_subnet(saved, selected);
     let custom_enabled = attempted.map_or(custom_subnet.is_some(), |fields| {
         field(fields, "custom_client_subnet") == "yes"
     });
     let custom_value = attempted.map_or(custom_subnet.unwrap_or_default(), |fields| {
         field(fields, "pxe_subnet")
     });
-    let proxy_subnet = saved
-        .filter(|saved| saved.role == Role::Proxy)
-        .and_then(|saved| {
-            saved
-                .proxy_subnet
-                .as_deref()
-                .filter(|cidr| parse_subnet(cidr) != parse_subnet(&saved.subnet))
-        });
+    let proxy_subnet = proxy_scope(saved);
     let proxy_value = attempted.map_or(proxy_subnet.unwrap_or_default(), |fields| {
         field(fields, "dhcp_proxy_cidr")
     });

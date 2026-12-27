@@ -1,0 +1,14 @@
+; SPDX-License-Identifier: LGPL-3.0-only
+; dnsmasq is confined by the targeted policy: give it PXE Tools' own paths
+; with the types it may already use, instead of running it unconfined.
+(filecon "/usr/lib/pxe-tools/pxe-tools-server" file (system_u object_r bin_t ((s0) (s0))))
+(filecon "/var/lib/pxe-tools-tftp(/.*)?" any (system_u object_r tftpdir_t ((s0) (s0))))
+; Generated configuration and leases share this directory.
+(filecon "/var/lib/pxe-tools-native/rendered(/.*)?" any (system_u object_r dnsmasq_lease_t ((s0) (s0))))
+(filecon "/var/lib/pxe-tools-native/log(/.*)?" any (system_u object_r dnsmasq_var_log_t ((s0) (s0))))
+; The base policy only expects log files directly under /var/log.
+(allow dnsmasq_t dnsmasq_var_log_t (dir (getattr open search)))
+; Host lists are published in /run by renaming a temporary file.
+(allow dnsmasq_t var_run_t (file (getattr open read)))
+; The server runs ip with NoNewPrivileges while rendering the configuration.
+(allow initrc_t ifconfig_t (process2 (nnp_transition)))

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 
 
@@ -77,7 +78,7 @@ def run(command, root, database, case, php):
 def main():
     if os.geteuid() == 0:
         raise SystemExit('The reservation must be exercised as an unprivileged account')
-    binary = ROOT/'server/target/release/pxe-tools-server'
+    binary = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT/'server/target/release/pxe-tools-server'
     commands = (['php',str(ROOT/'app/cli/delete-image.php')], [str(binary),'--reserve-image-deletion'])
     for case in ('last-image','stale','active','wipe','abort','commit'):
         with tempfile.TemporaryDirectory(prefix='pxe-image-reservation-') as tmp:

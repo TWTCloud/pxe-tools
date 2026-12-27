@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::media::digest;
+use crate::{
+    disk_identity::{valid_wwid, SOLE_DISK},
+    media::digest,
+};
 use serde::Deserialize;
 use std::{collections::BTreeSet, fs, net::Ipv4Addr, path::Path};
 
@@ -90,23 +93,42 @@ pub(super) fn collection(root: &Path) -> Vec<Media> {
         .collect()
 }
 
+/// La commande qui fait retrouver le disque cible à WinPE, avant de l’effacer.
+fn locate_disk(value: &str, identity: &str) -> Option<String> {
+    let named = (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
+    match identity {
+        "" if named => Some(format!("locate \"{value}\"")),
+        // Les 16 octets de l’identifiant NAA, que WinPE relit sur le disque.
+        "wwid" if valid_wwid(value) && value.starts_with("NAA.6") => {
+            Some(format!("locate \"{}\"", &value[4..]))
+        }
+        // Sans identifiant : le seul disque présent, à la taille relevée.
+        SOLE_DISK
+            if (1..=18).contains(&value.len())
+                && !value.starts_with('0')
+                && value.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            Some(format!("sole {value}"))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn installer(
     root: &Path,
     edition: &str,
     serial: &str,
+    identity: &str,
     key: &str,
     first_boot_key: Option<&str>,
     origin: &str,
     secure_answer: Option<(&str, &str)>,
     setup_script: Option<&str>,
 ) -> Option<super::LaunchFiles> {
-    if !(1..=128).contains(&serial.len())
-        || !serial
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    {
-        return None;
-    }
+    let locate = locate_disk(serial, identity)?;
     let (digest, index) = crate::deployment_model::windows_iso_edition(edition)?;
     let media = Media::read(root, digest)?;
     if !media.editions.iter().any(|image| image.index == index) {
@@ -126,7 +148,7 @@ pub(super) fn installer(
             .replace("@MEDIA_SHA256@", &media.install_sha256)
             .replace("@IMAGE_INDEX@", &index.to_string())
             .replace("@IMAGE_NAME@", &media.install_image)
-            .replace("@DISK_SERIAL@", serial)
+            .replace("@DISK_LOCATE@", &locate)
             .replace("@ESP_LABEL@", &super::esp_label(key))
             .replace("@DISK_MINIMUM@", "64000000000")
             .replace("@EXPECT_ANSWER@", if answer.is_some() || secure_answer.is_some() { "yes" } else { "no" })
@@ -166,6 +188,35 @@ mod tests {
     }
 
     #[test]
+    fn winpe_receives_the_identity_of_the_disk_to_erase() {
+        let media = WindowsMedia::new(&[(1, "ServerStandard", "Windows Server 2025 Standard")]);
+        let commands = |value: &str, identity: &str| {
+            installer(&media.root, &media.edition(1), value, identity, KEY, None, "http://192.0.2.1", None, None)
+                .map(|files| files.commands)
+        };
+        for (value, identity, locate) in [
+            ("DEMO-01", "", r#"locate "DEMO-01""#),
+            ("NAA.60022480112233445566778899AABBCC", "wwid", r#"locate "60022480112233445566778899AABBCC""#),
+            ("137438953472", "single", "sole 137438953472"),
+        ] {
+            let commands = commands(value, identity).unwrap();
+            let line = format!(r#""%helper%" {locate} 64000000000 > "%work%\disk-number.txt" || goto :failed"#);
+            let checked = commands.find(&line).expect("disk check");
+            assert!(checked < commands.find("echo clean").unwrap(), "{commands}");
+        }
+        for (value, identity) in [
+            ("DEMO 01", ""),
+            ("NAA.50022480112233445566778899AABBCC", "wwid"),
+            ("DEMO-01", "wwid"),
+            ("64 Go", "single"),
+            ("0", "single"),
+            ("DEMO-01", "autre"),
+        ] {
+            assert!(commands(value, identity).is_none(), "{identity} {value}");
+        }
+    }
+
+    #[test]
     fn ssh_script_opens_the_account_to_the_pxe_server_only() {
         let script = setup_script("ansible", PUBLIC_KEY, Ipv4Addr::new(192, 0, 2, 1), READY, &pin());
 
@@ -187,7 +238,7 @@ mod tests {
         let setup = format!("https://192.0.2.1:8443/pxe/windows/start/{KEY}/pxe-tools-ssh.ps1");
         let first_boot = "f".repeat(32);
         let install = |setup: Option<&str>| {
-            installer(&media.root, &media.edition(1), "DEMO-01", KEY, Some(&first_boot), "http://192.0.2.1",
+            installer(&media.root, &media.edition(1), "DEMO-01", "", KEY, Some(&first_boot), "http://192.0.2.1",
                       Some((&answer, &pin)), setup).unwrap().commands
         };
 

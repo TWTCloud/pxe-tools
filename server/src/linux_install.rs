@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::{preseed, pxe::normalize_mac};
+use crate::{
+    disk_identity::{valid_wwid, SOLE_DISK},
+    preseed,
+    pxe::normalize_mac,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,6 +28,10 @@ pub struct Plan {
     pub client: Ipv4Addr,
     pub disk: String,
     pub serial: String,
+    /// Nature de `serial` : vide pour un numéro de série, sinon `wwid` ou `single`, la taille en
+    /// octets du seul disque de la machine.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity: String,
     pub hostname: String,
     pub login: String,
     pub password_hash: String,
@@ -53,6 +61,16 @@ impl Plan {
                 .serial
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && match self.identity.as_str() {
+                "" => true,
+                "wwid" => valid_wwid(&self.serial),
+                // La réponse de Proxmox VE ne sait ni compter les disques ni lire leur taille.
+                SOLE_DISK => {
+                    !matches!(self.source, Source::Proxmox(_))
+                        && self.serial.bytes().all(|b| b.is_ascii_digit())
+                }
+                _ => false,
+            }
             && if matches!(&self.source, Source::Proxmox(_)) {
                 valid_fqdn(&self.hostname)
                     && self.login == "root"
@@ -183,17 +201,52 @@ impl Plan {
              {}\ntest \"$(uname -m)\" = {arch}\n\
              udevadm settle\n\
              {}\ngrep -Fiqx -- '{boot_mac}' /sys/class/net/*/address\n\
-             {}\ndisks=$(lsblk -dnpo NAME,TYPE,SERIAL)\n\
-             actual=$(printf '%s\\n' \"$disks\" | awk -v serial='{}' '$2 == \"disk\" && toupper($3) == toupper(serial) && NF == 3 {{ print $1 }}')\n\
-             test \"$actual\" = '{}'\ntest -b '{}'\n",
+             {}\n{}test -b '{}'\n",
             reason("L’appareil n’a pas démarré en UEFI"),
             reason("L’architecture ne correspond pas à l’inventaire"),
             reason("La carte réseau de démarrage est absente"),
-            reason("Le nom ou le numéro de série du disque cible ne correspond pas à l’inventaire"),
-            self.serial,
-            self.disk,
+            reason("Le disque cible ne correspond pas à l’inventaire"),
+            self.disk_check(),
             self.disk
         )
+    }
+
+    /// Le disque cible, vérifié par l’installateur juste avant d’écrire : un échec l’arrête.
+    fn disk_check(&self) -> String {
+        if self.identity.is_empty() {
+            return format!(
+                "disks=$(lsblk -dnpo NAME,TYPE,SERIAL)\n\
+                 actual=$(printf '%s\\n' \"$disks\" | awk -v serial='{}' '$2 == \"disk\" && toupper($3) == toupper(serial) && NF == 3 {{ print $1 }}')\n\
+                 test \"$actual\" = '{}'\n",
+                self.serial, self.disk
+            );
+        }
+        // Sans numéro de série, la règle est celle de l’installation Debian, par le même script :
+        // en mode strict, le disque doit aussi porter le chemin prévu.
+        // L’installateur Anaconda n’a pas `base64` : le script est écrit tel quel, sans ses
+        // commentaires accentués, et relit en clair la valeur, déjà limitée à des caractères sûrs.
+        let script = preseed::DISK_GUARD.replace("__BOOTMODE__", "");
+        let script: Vec<_> = script
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect();
+        let mut check = format!(
+            "(\nset +eu\nbase64() {{ cat; }}\n\
+             set -- strict '' default '' '{}:{}={}'\n{}\n)\n",
+            self.disk,
+            self.identity,
+            self.serial,
+            script.join("\n")
+        );
+        if self.identity == SOLE_DISK {
+            // sysfs ne donne pas le numéro des disques SATA et SCSI ; udev, présent ici, le donne.
+            check.push_str(&format!(
+                "udev=$(lsblk -dnpo SERIAL '{}')\n\
+                 test -z \"$(printf '%s' \"$udev\" | tr -d '[:space:]')\"\n",
+                self.disk
+            ));
+        }
+        check
     }
 }
 
@@ -298,6 +351,7 @@ mod reusable_linux_model {
                 client: Ipv4Addr::new(192, 0, 2, 10 + index as u8),
                 disk: disk.into(),
                 serial: serial.into(),
+                identity: String::new(),
                 hostname: name.into(),
                 login: login.into(),
                 password_hash: hash.to_string(),
@@ -406,6 +460,7 @@ mod kickstart {
             client: Ipv4Addr::new(192, 0, 2, 10),
             disk: "/dev/sda".into(),
             serial: "FIXTURE-A".into(),
+            identity: String::new(),
             hostname: "node-a".into(),
             login: "fixtureadmin".into(),
             password_hash: preseed::hash_installation_password("offline-fixture-only")
@@ -463,5 +518,160 @@ mod kickstart {
         assert_eq!(code, Some(0));
         assert_eq!(calls.lines().count(), 1, "{calls}");
         assert!(calls.trim_end().ends_with("code=partitioning_started&level=info"), "{calls}");
+    }
+}
+
+#[cfg(test)]
+mod disks_without_serial {
+    use super::*;
+    use std::{path::PathBuf, process::Command};
+
+    const WWID: &str = "NAA.60022480112233445566778899AABBCC";
+    const SIZE: u64 = 137_438_953_472;
+
+    /// Un faux disque sous un faux `/sys/block` : nom, taille, numéro de série, WWID Hyper-V.
+    type Disk<'a> = (&'a str, u64, &'a str, &'a str);
+
+    struct Sysfs(PathBuf);
+
+    impl Sysfs {
+        fn new(disks: &[Disk]) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("pxe-disks-{}", crate::random_hex::<8>().unwrap()));
+            std::fs::create_dir_all(root.join("block")).unwrap();
+            for &(name, size, serial, wwid) in disks {
+                let disk = root.join("block").join(name);
+                std::fs::create_dir_all(disk.join("device")).unwrap();
+                std::fs::write(disk.join("size"), (size / 512).to_string()).unwrap();
+                if !serial.is_empty() {
+                    std::fs::write(disk.join("device/serial"), serial).unwrap();
+                }
+                if !wwid.is_empty() {
+                    std::fs::write(disk.join("device/vendor"), "Msft    ").unwrap();
+                    std::fs::write(disk.join("device/model"), "Virtual Disk    ").unwrap();
+                    std::fs::write(disk.join("device/wwid"), wwid.to_ascii_lowercase()).unwrap();
+                }
+            }
+            Self(root)
+        }
+    }
+
+    impl Drop for Sysfs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn plan(source: Source, identity: &str, value: &str) -> Plan {
+        Plan {
+            source,
+            arch: "amd64".into(),
+            boot_mac: "02:00:00:00:00:01".into(),
+            client: Ipv4Addr::new(192, 0, 2, 10),
+            disk: "/dev/sda".into(),
+            serial: value.into(),
+            identity: identity.into(),
+            hostname: "node-a".into(),
+            login: "fixtureadmin".into(),
+            password_hash: preseed::hash_installation_password("offline-fixture-only")
+                .unwrap()
+                .to_string(),
+            proxmox_email: String::new(),
+        }
+    }
+
+    // Only the disk check runs, on a fake /sys and with lsblk replaced: no disk is read.
+    fn accepts(plan: &Plan, disks: &[Disk], udev: &str) -> bool {
+        let sysfs = Sysfs::new(disks);
+        let script = format!(
+            "lsblk() {{ printf '%s\\n' '{udev}'; }}\nset -eu\n{}",
+            plan.disk_check()
+        );
+        Command::new("sh")
+            .args(["-c", &script])
+            .env("PXE_GUARD_SYSFS", sysfs.0.join("block"))
+            .env("PXE_GUARD_SYSROOT", &sysfs.0)
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    fn rhel() -> Source {
+        Source::Rhel9("https://repo.example.invalid/rhel9".into())
+    }
+
+    #[test]
+    fn a_disk_without_identifier_is_installed_only_when_it_is_still_the_only_one() {
+        let plan = plan(rhel(), SOLE_DISK, &SIZE.to_string());
+        let bare: Disk = ("sda", SIZE, "", "");
+        assert!(accepts(&plan, &[bare], ""));
+        for (case, disks, udev) in [
+            ("second disk", vec![bare, ("sdb", SIZE, "", "")], ""),
+            ("second named disk", vec![bare, ("sdb", SIZE, "DEMO-02", "")], ""),
+            ("other size", vec![("sda", SIZE * 2, "", "")], ""),
+            ("other name", vec![("vda", SIZE, "", "")], ""),
+            ("serial now readable", vec![("sda", SIZE, "DEMO-01", "")], ""),
+            ("serial seen by udev", vec![bare], "DEMO-01"),
+            ("WWID now readable", vec![("sda", SIZE, "", WWID)], ""),
+            ("no disk", vec![], ""),
+        ] {
+            assert!(!accepts(&plan, &disks, udev), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_wwid_accepts_only_its_own_disk_at_the_planned_path() {
+        let plan = plan(rhel(), "wwid", WWID);
+        let other = "NAA.600224800000000000000000000000FF";
+        assert!(accepts(&plan, &[("sda", SIZE, "", WWID)], ""));
+        assert!(accepts(&plan, &[("sda", SIZE, "", WWID), ("sdb", SIZE, "", other)], ""));
+        for (case, disks) in [
+            ("different disk", vec![("sda", SIZE, "", other)]),
+            ("no identifier", vec![("sda", SIZE, "", "")]),
+            ("duplicated", vec![("sda", SIZE, "", WWID), ("sdb", SIZE, "", WWID)]),
+            ("renamed", vec![("sda", SIZE, "", other), ("sdb", SIZE, "", WWID)]),
+        ] {
+            assert!(!accepts(&plan, &disks, ""), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_serial_number_is_still_the_only_proof_for_an_identified_disk() {
+        let plan = plan(rhel(), "", "DEMO-01");
+        assert!(accepts(&plan, &[], "/dev/sda disk demo-01"));
+        assert!(!accepts(&plan, &[], "/dev/sda disk DEMO-02"));
+        assert!(!accepts(&plan, &[], "/dev/sda disk"));
+        assert!(!accepts(&plan, &[], "/dev/sdb disk DEMO-01"));
+    }
+
+    #[test]
+    fn each_installer_receives_the_check_and_proxmox_refuses_a_disk_without_identifier() {
+        let single = SIZE.to_string();
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        let configuration = |plan: &Plan| {
+            plan.configuration(&plan.boot_mac, &"a".repeat(64), server, 80)
+        };
+        for source in [rhel(), Source::Ubuntu("24.04".into())] {
+            for (identity, value) in [(SOLE_DISK, single.as_str()), ("wwid", WWID)] {
+                let answer = configuration(&plan(source.clone(), identity, value)).unwrap();
+                assert!(answer.contains(&format!("set -- strict '' default '' '/dev/sda:{identity}={value}'")), "{identity}");
+                assert!(answer.is_ascii(), "{identity}");
+            }
+        }
+        for (identity, value) in [
+            (SOLE_DISK, "64 Go"),
+            ("wwid", "NAA.SHORT"),
+            ("unknown", "DEMO-01"),
+        ] {
+            assert!(!plan(rhel(), identity, value).valid(), "{identity} {value}");
+        }
+        let mut proxmox = plan(Source::Proxmox("9.3-1".into()), SOLE_DISK, &single);
+        proxmox.login = "root".into();
+        proxmox.hostname = "pve01.example.test".into();
+        proxmox.proxmox_email = "admin@example.test".into();
+        assert!(!proxmox.valid());
+        proxmox.identity = "wwid".into();
+        proxmox.serial = WWID.into();
+        assert!(proxmox.valid());
     }
 }

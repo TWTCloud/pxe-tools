@@ -222,6 +222,42 @@ class PersistentMaskFixtures(unittest.TestCase):
             self.assertFalse((self.unit_dir / unit).is_symlink())
         self.assert_third_party_intact()
 
+    def test_resume_accepts_every_mask_created_before_the_purge(self):
+        root = self.root.resolve()
+        (root / 'var/lib/dpkg').mkdir(parents=True)
+        (root / 'run/lock').mkdir(parents=True)
+        journal = uninstall.RemovalJournal(root, owner=None)
+        journal.create(None, [], {})
+        journal.state['steps']['apt'] = 'done'
+        # A current package also ships the optional units, which are not in UNITS.
+        units = uninstall.UNITS + (uninstall.APT_UPDATE_UNIT, *uninstall.MONITOR_UNITS)
+        systemd = FakeSystemd(self.unit_dir, units)
+
+        def runner(command, **kwargs):
+            if command[0] == 'dpkg-query':  # The packages are purged.
+                return subprocess.CompletedProcess(command, 0, stdout='bash\tinstalled\tok\n', stderr='')
+            return systemd(command, **kwargs)
+
+        def record_mask(unit, temporary, dev, ino, phase):
+            journal.state['masks'][unit] = {'temporary': temporary, 'dev': dev, 'ino': ino, 'phase': phase}
+            journal.save()
+
+        self.transaction.record_mask = record_mask
+        with self.assertRaises(KeyboardInterrupt):
+            with uninstall.persistent_masks(root, runner, units, self.transaction, owner=None):
+                journal.state['phase'] = 'purge_started'
+                journal.save()
+                self.transaction.purge_started = True
+                raise KeyboardInterrupt
+
+        def resume():
+            return uninstall.resume_uninstall(root, runner, uninstall.UNITS, lambda: (), owner=None)
+
+        resume()
+        self.assertEqual(list(self.unit_dir.iterdir()), [self.sentinel])
+        self.assertFalse((root / 'var/lib/pxe-tools-uninstall').exists())
+        self.assertEqual(resume(), 'nothing')
+
     def test_failure_after_purge_started_retains_masks_for_recovery(self):
         with self.assertRaisesRegex(RuntimeError, 'dpkg'):
             with self.barrier():

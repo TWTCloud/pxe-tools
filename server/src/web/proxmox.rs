@@ -319,9 +319,8 @@ source = "from-dhcp"
 
 [disk-setup]
 filesystem = "ext4"
-filter-match = "all"
-filter.DEVNAME = {disk:?}
-filter.ID_SERIAL_SHORT = {serial:?}
+filter-match = "any"
+{disks}
 
 [post-installation-webhook]
 url = {complete:?}
@@ -337,9 +336,44 @@ cert-fingerprint = {pin:?}
         host = plan.hostname,
         mail = plan.proxmox_email,
         hash = plan.password_hash,
-        disk = plan.disk,
-        serial = plan.serial
+        disks = disk_filters(plan)
     )
+}
+
+/// Les filtres qui désignent le disque cible, et lui seul. En ext4, l’installateur de Proxmox VE
+/// ignore `filter-match` et prend le premier disque qui satisfait un filtre : chacun doit donc
+/// suffire à le reconnaître. `DEVNAME` n’en est pas un, il désignerait le disque qui porte ce nom
+/// quel que soit son numéro.
+fn disk_filters(plan: &Plan) -> String {
+    // Les filtres distinguent la casse, que l’inventaire ne conserve pas.
+    let glob = |value: &str| -> String {
+        value
+            .chars()
+            .map(|character| match character {
+                letter if letter.is_ascii_alphabetic() => format!(
+                    "[{}{}]",
+                    letter.to_ascii_uppercase(),
+                    letter.to_ascii_lowercase()
+                ),
+                other => other.to_string(),
+            })
+            .collect()
+    };
+    let filters = match plan.serial.strip_prefix("NAA.") {
+        Some(hex) if plan.identity == "wwid" => vec![
+            ("ID_SERIAL_SHORT", glob(hex)),
+            ("ID_WWN_WITH_EXTENSION", glob(&format!("0x{hex}"))),
+        ],
+        // udev range le numéro sous l’une de ces propriétés selon le bus (virtio : ID_SERIAL).
+        _ => ["ID_SERIAL_SHORT", "ID_SCSI_SERIAL", "ID_SERIAL"]
+            .map(|key| (key, glob(&plan.serial)))
+            .to_vec(),
+    };
+    filters
+        .iter()
+        .map(|(key, value)| format!("filter.{key} = {value:?}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn hook(server: Ipv4Addr, port: u16, mac: &str, token: &str) -> String {
@@ -373,6 +407,40 @@ exit 1
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_disk_filter_names_the_disk_by_itself() {
+        let plan = |identity: &str, serial: &str| Plan {
+            source: Source::Proxmox("9.3-1".into()),
+            arch: "amd64".into(),
+            boot_mac: "02:00:00:00:00:07".into(),
+            client: Ipv4Addr::new(192, 0, 2, 10),
+            disk: "/dev/sda".into(),
+            serial: serial.into(),
+            identity: identity.into(),
+            hostname: "pve01.example.test".into(),
+            login: "root".into(),
+            password_hash: "empreinte".into(),
+            proxmox_email: "admin@example.test".into(),
+        };
+        let serial = "[Dd][Ee][Mm][Oo]-01";
+        assert_eq!(
+            disk_filters(&plan("", "DEMO-01")),
+            format!(
+                "filter.ID_SERIAL_SHORT = \"{serial}\"\nfilter.ID_SCSI_SERIAL = \"{serial}\"\n\
+                 filter.ID_SERIAL = \"{serial}\""
+            )
+        );
+        let hex = "60022480112233445566778899[Aa][Aa][Bb][Bb][Cc][Cc]";
+        assert_eq!(
+            disk_filters(&plan("wwid", "NAA.60022480112233445566778899AABBCC")),
+            format!(
+                "filter.ID_SERIAL_SHORT = \"{hex}\"\nfilter.ID_WWN_WITH_EXTENSION = \"0[Xx]{hex}\""
+            )
+        );
+        let answer = answer(&plan("", "DEMO-01"), "hook", "complete", "pin", "jeton");
+        assert!(!answer.contains("DEVNAME") && !answer.contains("/dev/sda"), "{answer}");
+    }
 
     #[test]
     fn the_first_boot_hook_stops_when_the_tracking_is_closed() {
