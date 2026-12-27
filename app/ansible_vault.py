@@ -9,12 +9,15 @@ pour les appels historiques, mais le worker ne l'utilise plus.
 
 import contextlib
 import os
+import pwd
+import stat
 import tempfile
 import uuid
 from collections.abc import Iterator
 
 UNLOCK_DIR = os.environ.get("PXE_VAULT_UNLOCK_DIR", "/dev/shm/pxe-vault")
 UNLOCK_FILE = os.path.join(UNLOCK_DIR, "unlock")
+WEB_ACCOUNT = "www-data"
 LEGACY_VAULT_FILE = os.environ.get("PXE_ANSIBLE_VAULT_PATH", "/home/ansible/.vault_pass")
 
 
@@ -26,13 +29,37 @@ def unlock_pending() -> bool:
     return os.path.isfile(UNLOCK_FILE)
 
 
+def _trusted_owners() -> set[int]:
+    """Whoever runs the worker, and the console that writes the password."""
+    owners = {os.geteuid()}
+    if os.geteuid() == 0:
+        with contextlib.suppress(KeyError):
+            owners.add(pwd.getpwnam(WEB_ACCOUNT).pw_uid)
+    return owners
+
+
+def _open_unlock_dir() -> int:
+    """/dev/shm is shared: any account may have created this name first."""
+    directory = os.open(UNLOCK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    info = os.fstat(directory)
+    if info.st_uid not in _trusted_owners() or info.st_mode & 0o077:
+        os.close(directory)
+        raise PermissionError("Dossier de déverrouillage Vault inattendu")
+    return directory
+
+
 def purge_unlock_dir() -> None:
     """Efface les fichiers qu'un arrêt brutal du worker aurait laissés."""
-    if not os.path.isdir(UNLOCK_DIR):
+    try:
+        directory = _open_unlock_dir()
+    except OSError:
         return
-    for entry in os.scandir(UNLOCK_DIR):
-        if entry.is_file():
-            os.unlink(entry.path)
+    try:
+        for entry in os.scandir(directory):
+            if not entry.is_dir(follow_symlinks=False):
+                os.unlink(entry.name, dir_fd=directory)
+    finally:
+        os.close(directory)
 
 
 def remove_legacy_vault_file() -> None:
@@ -42,17 +69,26 @@ def remove_legacy_vault_file() -> None:
 
 
 def _claim_password() -> bytes:
-    claimed = os.path.join(UNLOCK_DIR, f"claim-{uuid.uuid4().hex}")
+    claimed = f"claim-{uuid.uuid4().hex}"
     try:
-        os.rename(UNLOCK_FILE, claimed)
-    except FileNotFoundError:
+        directory = _open_unlock_dir()
+    except OSError:
         raise VaultLocked() from None
     try:
-        with open(claimed, "rb") as source:
-            password = source.read()
+        os.rename("unlock", claimed, src_dir_fd=directory, dst_dir_fd=directory)
+        try:
+            source = os.open(claimed, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(source, "rb") as content:
+                info = os.fstat(content.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid not in _trusted_owners():
+                    raise VaultLocked()
+                return content.read()
+        finally:
+            os.unlink(claimed, dir_fd=directory)
+    except OSError:
+        raise VaultLocked() from None
     finally:
-        os.unlink(claimed)
-    return password
+        os.close(directory)
 
 
 @contextlib.contextmanager

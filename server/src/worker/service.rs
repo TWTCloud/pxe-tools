@@ -12,7 +12,10 @@ use std::{
     ffi::CString,
     fs::{self, OpenOptions},
     io,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{lchown, DirBuilderExt, MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -57,6 +60,13 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
             .filter(|seconds| *seconds > 0)
             .unwrap_or(5),
     );
+    if unsafe { libc::geteuid() } == 0 {
+        let web = unsafe { libc::getpwnam(c"www-data".as_ptr()).as_ref() }
+            .map(|account| (account.pw_uid, account.pw_gid));
+        if let Err(error) = reserve_vault(&worker.unlock, 0, web) {
+            eprintln!("[worker] Dossier de déverrouillage Vault : {error}");
+        }
+    }
     wipe_unclaimed_vault(&worker.unlock)?;
     println!("[worker] Rust attend la base SQLite et son schéma");
     let database = loop {
@@ -170,6 +180,29 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
 
 fn open(path: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
     connect(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+}
+
+/// Creates the console's directory first: its parent is shared by every account of the host.
+fn reserve_vault(unlock: &Path, worker: u32, web: Option<(u32, u32)>) -> io::Result<()> {
+    let path = unlock
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Chemin Vault invalide"))?;
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => {
+            if found.uid() == worker || web.is_some_and(|(uid, _)| uid == found.uid()) {
+                return Ok(());
+            }
+            fs::remove_dir_all(path)?;
+        }
+        Ok(_) => fs::remove_file(path)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::DirBuilder::new().mode(0o700).create(path)?;
+    match web {
+        Some((uid, gid)) => lchown(path, Some(uid), Some(gid)),
+        None => Ok(()),
+    }
 }
 
 fn wipe_unclaimed_vault(unlock: &Path) -> io::Result<()> {
@@ -474,5 +507,37 @@ impl Worker<'_> {
             [state.to_string()],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn the_console_directory_replaces_anything_else_under_its_name() {
+        let root = env::temp_dir().join(format!("pxe-vault-{}", crate::random_hex::<16>().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let (kept, vault) = (root.join("kept"), root.join("vault"));
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("unlock"), "kept").unwrap();
+        let info = fs::metadata(&root).unwrap();
+        let (me, web) = (info.uid(), Some((info.uid(), info.gid())));
+        let reserve = |worker, web| reserve_vault(&vault.join("unlock"), worker, web).unwrap();
+
+        symlink(&kept, &vault).unwrap();
+        reserve(me, web);
+        let created = fs::symlink_metadata(&vault).unwrap();
+        assert!(created.is_dir());
+        assert_eq!(created.permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::read_to_string(kept.join("unlock")).unwrap(), "kept");
+
+        fs::write(vault.join("unlock"), "typed").unwrap();
+        reserve(me, None);
+        assert_eq!(fs::read_to_string(vault.join("unlock")).unwrap(), "typed");
+        reserve(me + 1, None);
+        assert_eq!(fs::read_dir(&vault).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
     }
 }
