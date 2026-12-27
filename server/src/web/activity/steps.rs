@@ -16,7 +16,29 @@ struct Signal {
     error: bool,
 }
 
-pub(super) struct Progress<'a> {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(in crate::web) enum State {
+    Done,
+    Current,
+    // The next step, for which the device has sent nothing yet.
+    Waiting,
+    Failed,
+    // Skipped over by a later signal.
+    Unreported,
+    Upcoming,
+    Unreached,
+}
+
+pub(in crate::web) struct Entry<'a> {
+    pub(in crate::web) step: &'a Checkpoint,
+    pub(in crate::web) state: State,
+    // When the device signalled it, as SQLite stores it.
+    pub(in crate::web) at: Option<&'a str>,
+    // Recorded by the server, without the device's own signal.
+    pub(in crate::web) assumed: bool,
+}
+
+pub(in crate::web) struct Progress<'a> {
     steps: &'a [Checkpoint],
     signals: Vec<Signal>,
     status: &'a str,
@@ -25,7 +47,7 @@ pub(super) struct Progress<'a> {
 }
 
 impl<'a> Progress<'a> {
-    pub(super) fn read(
+    pub(in crate::web) fn read(
         db: &Connection,
         action: i64,
         steps: &'a [Checkpoint],
@@ -85,51 +107,89 @@ impl<'a> Progress<'a> {
         }
     }
 
+    pub(in crate::web) fn entries(&self) -> Vec<Entry<'_>> {
+        self.visible()
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                let signal = self.signal(step);
+                let active = self.active == Some(index);
+                let failed = active
+                    && (self.status == "failed" || signal.is_some_and(|signal| signal.error));
+                let state = match (active, failed, signal) {
+                    (_, true, _) => State::Failed,
+                    (true, _, Some(_)) => State::Current,
+                    (true, _, None) => State::Waiting,
+                    (false, _, Some(_)) => State::Done,
+                    _ if self.last().is_some_and(|last| index < last) => State::Unreported,
+                    _ if self.active.is_some() && self.status != "failed" => State::Upcoming,
+                    _ => State::Unreached,
+                };
+                Entry {
+                    step,
+                    state,
+                    at: signal.map(|signal| signal.time.as_str()),
+                    assumed: signal.is_some_and(|signal| step.assumed_by(&signal.code)),
+                }
+            })
+            .collect()
+    }
+
+    // The step that stopped the operation.
+    pub(in crate::web) fn failed_step(&self) -> Option<&'a Checkpoint> {
+        let steps = self.steps;
+        self.active
+            .filter(|_| self.status == "failed")
+            .map(|active| &steps[active])
+    }
+
+    pub(in crate::web) fn last_signal(&self) -> Option<&str> {
+        self.signals
+            .iter()
+            .map(|signal| signal.time.as_str())
+            .max()
+    }
+
     pub(super) fn render(&self, html: &mut String) -> std::fmt::Result {
-        if self.visible().is_empty() {
+        let entries = self.entries();
+        if entries.is_empty() {
             return Ok(());
         }
         html.push_str(r#"<h2>Étapes</h2><ol class="job-preparation-stages task-steps">"#);
-        for (index, step) in self.visible().iter().enumerate() {
-            let signal = self.signal(step);
-            let active = self.active == Some(index);
-            let failed =
-                active && (self.status == "failed" || signal.is_some_and(|signal| signal.error));
-            html.push_str(match (active, failed, signal) {
-                (_, true, _) => r#"<li data-stage="failed" aria-current="step"><span>"#,
-                (true, ..) => r#"<li data-stage="current" aria-current="step"><span>"#,
-                (false, _, Some(_)) => r#"<li data-stage="done"><span>"#,
+        for entry in entries {
+            html.push_str(match entry.state {
+                State::Failed => r#"<li data-stage="failed" aria-current="step"><span>"#,
+                State::Current | State::Waiting => {
+                    r#"<li data-stage="current" aria-current="step"><span>"#
+                }
+                State::Done => r#"<li data-stage="done"><span>"#,
                 _ => "<li><span>",
             });
-            escape(html, step.label());
+            escape(html, entry.step.label());
             html.push_str("</span><small>");
-            match (active, failed, signal) {
-                (_, true, Some(signal)) => {
+            match (entry.state, entry.at) {
+                (State::Failed, Some(at)) => {
                     html.push_str("En échec, commencée à ");
-                    clock(html, &signal.time)?;
+                    clock(html, at)?;
                 }
-                (_, true, None) => html.push_str("En échec"),
-                (true, _, Some(signal)) => {
+                (State::Failed, None) => html.push_str("En échec"),
+                (State::Current, Some(at)) => {
                     html.push_str("En cours depuis ");
-                    clock(html, &signal.time)?;
+                    clock(html, at)?;
                 }
-                (true, _, None) => html.push_str("En attente"),
-                (false, _, Some(signal)) => {
-                    html.push_str(if step.assumed_by(&signal.code) {
+                (State::Waiting, _) => html.push_str("En attente"),
+                (State::Done, Some(at)) => {
+                    html.push_str(if entry.assumed {
                         "Non confirmée, supposée à "
-                    } else if step.starts_work() {
+                    } else if entry.step.starts_work() {
                         "Commencée à "
                     } else {
                         "Terminée à "
                     });
-                    clock(html, &signal.time)?;
+                    clock(html, at)?;
                 }
-                _ if self.last().is_some_and(|last| index < last) => {
-                    html.push_str("Non signalée");
-                }
-                _ if self.active.is_some() && self.status != "failed" => {
-                    html.push_str("À venir");
-                }
+                (State::Unreported, _) => html.push_str("Non signalée"),
+                (State::Upcoming, _) => html.push_str("À venir"),
                 _ => html.push_str("Non atteinte"),
             }
             html.push_str("</small></li>");
@@ -152,9 +212,9 @@ impl<'a> Progress<'a> {
             "pending" => html.push_str("En attente du démarrage de l’appareil sur le réseau (PXE). S’il ne démarre pas de lui-même, allumez-le ou redémarrez-le."),
             "running" => {
                 html.push_str("Cette page s’actualise seule.");
-                if let Some(signal) = self.signals.iter().max_by_key(|signal| &signal.time) {
+                if let Some(time) = self.last_signal() {
                     html.push_str(" Dernier signal de l’appareil : ");
-                    escape(html, &signal.time);
+                    escape(html, time);
                     html.push_str(" UTC.");
                 }
             }
@@ -196,6 +256,18 @@ fn clock(html: &mut String, time: &str) -> std::fmt::Result {
     write!(html, " UTC</time>")
 }
 
+// The right, the form and the name of what can be scheduled again after a failure.
+pub(in crate::web) fn reschedule(
+    kind: &str,
+) -> Option<(Permission, &'static str, &'static str)> {
+    Some(match kind {
+        "install_only" | "reinstall" => (Permission::Deploy, "deploy", "l’installation"),
+        "wipe_only" => (Permission::Wipe, "wipe-disks", "l’effacement"),
+        "disktest" => (Permission::Disks, "disktest", "le test"),
+        _ => return None,
+    })
+}
+
 // The form that schedules the same kind of operation again.
 pub(super) fn retry(
     html: &mut String,
@@ -210,11 +282,8 @@ pub(super) fn retry(
             r##"<p><a class="button button--quiet" href="/admin/inventaire/{machine}#ansible">Ouvrir l’automatisation Ansible</a></p>"##
         );
     }
-    let (permission, form, label) = match kind {
-        "install_only" | "reinstall" => (Permission::Deploy, "deploy", "l’installation"),
-        "wipe_only" => (Permission::Wipe, "wipe-disks", "l’effacement"),
-        "disktest" => (Permission::Disks, "disktest", "le test"),
-        _ => return Ok(()),
+    let Some((permission, form, label)) = reschedule(kind) else {
+        return Ok(());
     };
     if allows(permission) {
         write!(

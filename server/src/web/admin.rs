@@ -80,7 +80,8 @@ pub(super) enum Action {
     Activity(super::activity::View, Arc<crate::monitoring::Catalog>),
     Settings(super::settings::Route, Option<Bytes>),
     ConsolePort(super::console_port::Visit),
-    Setup(String, Option<Bytes>),
+    Setup(String, Option<Bytes>, Option<&'static super::console::App>),
+    ApiSetup(super::onboarding::ApiRoute),
     Certificates(Arc<super::certificates::Certificates>, Option<Bytes>),
     Acme(Arc<super::certificates::Certificates>, Bytes),
     Users(Option<Bytes>),
@@ -96,6 +97,21 @@ pub(super) enum Action {
         super::console_api::install::Route,
         super::devices::systems::Library,
         Option<Ipv4Addr>,
+    ),
+    ApiActivity(
+        super::console_api::activity::Route,
+        Arc<crate::monitoring::Catalog>,
+    ),
+    ApiJobs(super::console_api::server_jobs::Route),
+    ApiSystems(super::console_api::systems::Route, Option<String>),
+    ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
+    ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
+    ApiAnsible(super::console_api::ansible::Route),
+    ApiAlpine(super::console_api::alpine::Route, std::path::PathBuf),
+    ApiHome(
+        Option<Ipv4Addr>,
+        Option<Vec<crate::boot_networks::Network>>,
+        std::path::PathBuf,
     ),
 }
 
@@ -117,6 +133,13 @@ impl Action {
             Self::ApiDevices(route) => route.permission(),
             Self::ApiDeviceActions(route) => route.permission(),
             Self::ApiInstall(route, ..) => route.permission(),
+            Self::ApiActivity(route, _) => route.permission(),
+            Self::ApiJobs(route) => route.permission(),
+            Self::ApiSystems(route, _) => route.permission(),
+            Self::ApiPresets(route, _) => route.permission(),
+            Self::ApiSettings(route, _) => route.permission(),
+            Self::ApiAnsible(route) => route.permission(),
+            Self::ApiAlpine(route, _) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
             Self::Bulk(..) => Deploy,
             Self::Images(super::images::Route::RedHat, ..) | Self::MediaUpload => ImagesEdit,
@@ -173,6 +196,7 @@ impl Action {
             Self::Settings(..)
             | Self::ConsolePort(..)
             | Self::Setup(..)
+            | Self::ApiSetup(..)
             | Self::Certificates(..)
             | Self::Acme(..)
             | Self::Users(..) => Admin,
@@ -181,7 +205,8 @@ impl Action {
             | Self::Profile(_)
             | Self::Notifications
             | Self::Session
-            | Self::Me => return None,
+            | Self::Me
+            | Self::ApiHome(..) => return None,
         })
     }
 }
@@ -204,7 +229,7 @@ pub(super) struct Console {
     api_reads: Semaphore,
     proxies: TrustedProxies,
     pub(super) sessions: Sessions,
-    sign_in: Arc<SignIn>,
+    pub(super) sign_in: Arc<SignIn>,
 }
 
 impl Console {
@@ -299,15 +324,50 @@ impl Console {
                 &self.sign_in,
             );
         }
+        match self.authenticate(&request.headers, peer, config, username, password, next).await {
+            Ok((token, next)) => sessions::cookie(&token, &next),
+            Err(SignInRefusal::Busy) => {
+                plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n")
+            }
+            Err(SignInRefusal::Limited) => rate_limited(),
+            Err(SignInRefusal::Unavailable) => auth_unavailable(),
+            Err(SignInRefusal::Changed) => unauthorized(),
+            Err(SignInRefusal::Credentials) => sessions::login_page(
+                next,
+                username,
+                Some("Identifiants incorrects."),
+                StatusCode::UNAUTHORIZED,
+                &self.sign_in,
+            ),
+            Err(SignInRefusal::Directory) => sessions::login_page(
+                next,
+                username,
+                Some("Ce compte se connecte par son fournisseur d’identité : ses droits viennent de ses groupes."),
+                StatusCode::FORBIDDEN,
+                &self.sign_in,
+            ),
+        }
+    }
+
+    /// Checks a password and opens a session: its token, and the page to open.
+    pub(super) async fn authenticate(
+        &self,
+        headers: &hyper::HeaderMap,
+        peer: IpAddr,
+        config: &Path,
+        username: &str,
+        password: &str,
+        next: &str,
+    ) -> Result<(String, String), SignInRefusal> {
         let Ok(_permit) = self.jobs.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
+            return Err(SignInRefusal::Busy);
         };
         let Some(window) = self.reserve_attempt(peer) else {
-            return rate_limited();
+            return Err(SignInRefusal::Limited);
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
-        let current_token = sessions::token(&request.headers);
+        let current_token = sessions::token(headers);
         let username = username.to_owned();
         let password = password.to_owned();
         let next = next.to_owned();
@@ -323,27 +383,15 @@ impl Console {
             let verified = bcrypt::verify(password, credential.as_ref().map_or(UNKNOWN_ACCOUNT_HASH, |(hash, _)| hash))
                 .unwrap_or(false);
             let Some((hash, epoch)) = credential.filter(|_| verified) else {
-                return Some(sessions::login_page(
-                    &next,
-                    &username,
-                    Some("Identifiants incorrects."),
-                    StatusCode::UNAUTHORIZED,
-                    &sign_in,
-                ));
+                return Some(Err(SignInRefusal::Credentials));
             };
             if super::groups::manages(&db, &username, &sign_in).ok()? {
-                return Some(sessions::login_page(
-                    &next,
-                    &username,
-                    Some("Ce compte se connecte par son fournisseur d’identité : ses droits viennent de ses groupes."),
-                    StatusCode::FORBIDDEN,
-                    &sign_in,
-                ));
+                return Some(Err(SignInRefusal::Directory));
             }
             if !touch_login(&db, &username, &hash, epoch).ok()? {
-                return Some(unauthorized());
+                return Some(Err(SignInRefusal::Changed));
             }
-            let (token, next) = open_session(
+            Some(Ok(open_session(
                 &db,
                 &db_path,
                 &sessions,
@@ -352,18 +400,14 @@ impl Console {
                 epoch,
                 &next,
                 current_token.as_deref(),
-            )?;
-            Some(sessions::cookie(&token, &next))
+            )?))
         })
         .await;
-        if result.as_ref().is_ok_and(|result| {
-            result
-                .as_ref()
-                .is_some_and(|reply| reply.status() == StatusCode::SEE_OTHER)
-        }) {
+        let result = result.ok().flatten().unwrap_or(Err(SignInRefusal::Unavailable));
+        if result.is_ok() {
             self.refund_attempt(peer, window);
         }
-        result.ok().flatten().unwrap_or_else(auth_unavailable)
+        result
     }
 
     /// `GET /login/oidc/{provider}`: starts a sign-in at the provider.
@@ -372,10 +416,10 @@ impl Console {
             return reply;
         }
         if !self.sign_in.knows(provider) {
-            return oidc::failure(StatusCode::NOT_FOUND, "Ce fournisseur d’identité n’est pas configuré.");
+            return oidc::failure("absent", StatusCode::NOT_FOUND, "Ce fournisseur d’identité n’est pas configuré.");
         }
         if self.reserve_start(peer).is_none() {
-            return rate_limited();
+            return busy(rate_limited());
         }
         let query = request.uri.query().unwrap_or_default();
         // The page after the callback must not start another round trip by itself.
@@ -492,7 +536,7 @@ impl Console {
             Err(reply) => return reply,
         };
         let Ok(_permit) = self.jobs.try_acquire() else {
-            return oidc::failure(StatusCode::SERVICE_UNAVAILABLE, "La console est occupée. Recommencez la connexion.");
+            return oidc::failure("busy", StatusCode::SERVICE_UNAVAILABLE, "La console est occupée. Recommencez la connexion.");
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
@@ -508,6 +552,7 @@ impl Console {
                         }
                         if !touch_login(&db, &username, &hash, epoch).ok()? {
                             return Some(oidc::failure(
+                                "changed",
                                 StatusCode::CONFLICT,
                                 "Le compte a changé pendant la connexion. Recommencez.",
                             ));
@@ -519,11 +564,13 @@ impl Console {
                             "<p>Connexion réussie.</p>",
                             &next,
                         );
+                        reply.extensions_mut().insert(oidc::Outcome::Opened(next));
                         sessions::set_cookie(&mut reply, &token);
                         oidc::forget_pending(&mut reply);
                         reply
                     }
                     oidc::Linked::Disabled => oidc::failure(
+                        "disabled",
                         StatusCode::FORBIDDEN,
                         "Le compte PXE Tools lié à cette identité est désactivé.",
                     ),
@@ -539,6 +586,7 @@ impl Console {
                         sessions::SessionAccess::Active { .. }
                     ) {
                         return Some(oidc::failure(
+                            "expired",
                             StatusCode::CONFLICT,
                             "Votre session PXE Tools a pris fin pendant la liaison. Reconnectez-vous puis recommencez.",
                         ));
@@ -546,6 +594,7 @@ impl Console {
                     let notice = match oidc::link_signed_in(&mut db, &identity, user_id, epoch).ok()? {
                         oidc::ProfileLink::AccountChanged => {
                             return Some(oidc::failure(
+                                "changed",
                                 StatusCode::CONFLICT,
                                 "Votre compte a changé pendant la liaison. Reconnectez-vous puis recommencez.",
                             ))
@@ -570,7 +619,7 @@ impl Console {
             }
         })
         .await;
-        result.ok().flatten().unwrap_or_else(auth_unavailable)
+        result.ok().flatten().unwrap_or_else(|| busy(auth_unavailable()))
     }
 
     pub(super) async fn logout(&self, headers: &hyper::HeaderMap) -> Reply {
@@ -738,7 +787,7 @@ impl Console {
                     return access::users(&db, &db_path, &account, form.as_deref(), &sign_in).ok();
                 }
                 if matches!(action, Action::Notifications) {
-                    return super::notifications::feed(&db, &account).ok();
+                    return super::notifications::feed(&db, &account, query == "app").ok();
                 }
                 if matches!(action, Action::Me) {
                     return super::console_api::me(&db, &account, &sign_in).ok();
@@ -751,6 +800,33 @@ impl Console {
                 }
                 if let Action::ApiInstall(route, library, client) = &action {
                     return route.serve(&db, &db_path, &account, library, *client).ok();
+                }
+                if let Action::ApiActivity(route, catalog) = &action {
+                    return route.serve(&db, &db_path, &account, catalog, &query).ok();
+                }
+                if let Action::ApiJobs(route) = &action {
+                    return route.serve(&db, &db_path, &account, &query).ok();
+                }
+                if let Action::ApiSettings(route, context) = &action {
+                    return route.serve(&db, &db_path, &account, &username, context).ok();
+                }
+                if let Action::ApiAnsible(route) = &action {
+                    return route.serve(&db, &db_path).ok();
+                }
+                if let Action::ApiPresets(route, root) = &action {
+                    return route.serve(&db, &db_path, &account, root).ok();
+                }
+                if let Action::ApiSystems(route, profile) = &action {
+                    return route.serve(&db, &db_path, &account, profile.as_deref()).ok();
+                }
+                if let Action::ApiAlpine(route, http_root) = &action {
+                    return route.serve(&db, &db_path, &account, http_root).ok();
+                }
+                if let Action::ApiHome(address, networks, http_root) = &action {
+                    return super::console_api::home::serve(
+                        &db, &account, *address, networks.as_deref(), http_root,
+                    )
+                    .ok();
                 }
                 if matches!(action, Action::MediaUpload) {
                     return Some(plain(StatusCode::NO_CONTENT, ""));
@@ -834,12 +910,16 @@ impl Console {
                         proxmox.as_deref(),
                     ));
                 }
-                if let Action::Setup(endpoint, form) = &action {
+                if let Action::ApiSetup(route) = &action {
+                    return route.serve(&db, &db_path, &username).ok();
+                }
+                if let Action::Setup(endpoint, form, app) = &action {
                     return Some(super::onboarding::serve(
                         &db,
                         &db_path,
                         endpoint,
                         form.as_deref(),
+                        *app,
                     ));
                 }
                 if let Action::Acme(tls, form) = &action {
@@ -881,7 +961,7 @@ impl Console {
         }
     }
 
-    fn reserve_attempt(&self, ip: IpAddr) -> Option<Instant> {
+    pub(super) fn reserve_attempt(&self, ip: IpAddr) -> Option<Instant> {
         reserve(&self.attempts, ip)
     }
 
@@ -921,6 +1001,18 @@ fn reserve(attempts: &Attempts, ip: IpAddr) -> Option<Instant> {
     Some(*started)
 }
 
+/// Why a password did not open a session.
+pub(super) enum SignInRefusal {
+    Credentials,
+    /// The account takes its rights from its groups: it signs in at its provider.
+    Directory,
+    /// The account changed while its password was being checked.
+    Changed,
+    Limited,
+    Busy,
+    Unavailable,
+}
+
 /// Whether the account asking to link an identity proved it again.
 enum LinkCheck {
     Verified { id: i64, epoch: i64 },
@@ -928,8 +1020,14 @@ enum LinkCheck {
     LastBreakGlass,
 }
 
+/// These refusals are plain text; the React console has a screen for them.
+fn busy(mut reply: Reply) -> Reply {
+    reply.extensions_mut().insert(oidc::Outcome::Failed("busy"));
+    reply
+}
+
 /// OIDC works with local sessions: the Authentik proxy mode keeps its own sign-in.
-fn outside_local_mode() -> Option<Reply> {
+pub(super) fn outside_local_mode() -> Option<Reply> {
     match std::env::var("AUTH_MODE").unwrap_or_default().as_str() {
         "" | "local" => None,
         "authentik" => Some(sso_required()),

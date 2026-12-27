@@ -34,3 +34,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-util = { version = "0.7", features = ["io"] }
 x509-parser = { version = "0.18", default-features = false }
 zeroize = "1.8"
+
+# openidconnect 4.1.0 reste sur rsa 0.9 (RUSTSEC-2023-0071). Sa branche principale est passée à
+# rsa 0.10, sans version publiée : retirer ce correctif dès la sortie qui suit 4.1.0.
+[patch.crates-io]
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004" }

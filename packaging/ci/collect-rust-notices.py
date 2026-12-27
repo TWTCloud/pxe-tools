@@ -9,6 +9,20 @@ import sys
 import tomllib
 
 
+def locked_source(package, checksums):
+    """Where the source of a locked package is downloaded from, and what pins it."""
+    name, version, source = package["name"], package["version"], package["source"]
+    if source.startswith("git+"):
+        # A git dependency has no archive checksum in Cargo.lock: its commit pins it.
+        repository = source.removeprefix("git+").partition("#")[0].partition("?")[0]
+        revision = source.rpartition("#")[2]
+        return {"revision": revision, "source": f"{repository}/archive/{revision}.tar.gz"}
+    return {
+        "sha256": checksums[name, version],
+        "source": f"https://static.crates.io/crates/{name}/{name}-{version}.crate",
+    }
+
+
 def collect(destination):
     host = next(
         line.removeprefix("host: ")
@@ -44,8 +58,7 @@ def collect(destination):
             shutil.copyfile(path, target)
         sources.append({
             "name": name, "version": version, "license": package["license"] or package["license_file"],
-            "sha256": checksums[name, version],
-            "source": f"https://static.crates.io/crates/{name}/{name}-{version}.crate",
+            **locked_source(package, checksums),
         })
     (destination / "crates.json").write_text(json.dumps(sources, indent=2) + "\n")
 

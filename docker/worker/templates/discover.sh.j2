@@ -851,7 +851,9 @@ ping_phase "boot_probe_done" "$MAC"
 IFACES_JSON=""
 sep=""
 for iface in $(ls /sys/class/net/ 2>/dev/null); do
-    [ "$iface" = "lo" ] && continue
+    # Cartes matérielles seulement : boucle locale, agrégats, ponts, VLAN, dummy,
+    # veth et tunnels n'ont pas de périphérique derrière eux.
+    [ -e /sys/class/net/"$iface"/device ] || continue
     ifmac=$(cat /sys/class/net/"$iface"/address 2>/dev/null)
     [ -z "$ifmac" ] && continue
     # Speed en Mbps (-1 si pas de link). Lecture peut échouer si interface down.

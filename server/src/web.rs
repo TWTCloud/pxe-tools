@@ -19,6 +19,7 @@ mod device_ansible;
 mod device_operations;
 mod device_settings;
 mod devices;
+mod failure;
 mod fleet;
 mod groups;
 mod hardware_context;
@@ -26,6 +27,7 @@ mod hostnames;
 mod images;
 mod jobs;
 mod linux_boot;
+mod login;
 mod media_upload;
 mod notifications;
 mod oidc;
@@ -35,24 +37,27 @@ mod preset_ansible;
 mod presets;
 mod profile;
 mod proxmox;
+mod remote_identity;
 mod sessions;
 mod settings;
 mod setup;
 mod startup_updates;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod ui;
 mod updates;
 mod winpe;
 mod worker_status;
 
+pub(crate) use ansible_settings::save_vault;
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
 pub(crate) use onboarding::{
     activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
-    refresh_pxe_address, ACTIVATE_PXE,
+    refresh_pxe_address, ACTIVATE_PXE, DEFERRED_NETWORK,
 };
+pub(crate) use presets::valid_playbook;
 pub(crate) use setup::adopt_existing_database;
 pub(crate) use updates::schedule_automatic_check;
 
@@ -95,6 +100,9 @@ use tokio::{
 };
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
+
+/// Exists only with the React console: without it, the offer is on `/init/welcome`.
+const UPDATE: &str = "/init/update";
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
 
@@ -283,7 +291,7 @@ pub(crate) fn admin_addresses() -> Result<Vec<Ipv4Addr>, ErrorBox> {
     }
     #[cfg(target_os = "linux")]
     {
-        let output = std::process::Command::new("/usr/bin/ip")
+        let output = std::process::Command::new(crate::boot_networks::ip_command())
             .args(["-j", "-4", "address", "show", "up", "scope", "global"])
             .output()
             .map_err(|error| format!("LAN address inspection: {error}"))?;
@@ -370,7 +378,7 @@ fn validate_interface(ip: Ipv4Addr, interface: &str) -> Result<(), ErrorBox> {
     {
         return Err("Invalid PXE interface or address".into());
     }
-    let output = Command::new("/usr/bin/ip")
+    let output = Command::new(crate::boot_networks::ip_command())
         .args(["-j", "-4", "addr", "show", "up", "dev", interface])
         .output()
         .map_err(|error| format!("PXE interface inspection: {error}"))?;
@@ -604,6 +612,10 @@ async fn dispatch(
         }
         if !matches!(path, console_port::ROUTE | sessions::ROUTE | "/login")
             && !path.starts_with("/console-assets/")
+            && !(site.console_app.is_some()
+                && (path == console_port::API
+                    || path.starts_with(login::API)
+                    || path.starts_with(console::ASSETS)))
         {
             return setup::redirect(StatusCode::SEE_OTHER, console_port::ROUTE);
         }
@@ -624,7 +636,8 @@ async fn dispatch(
             | startup_updates::STATUS
             | startup_updates::RETRY
             | startup_updates::INSTALL
-    );
+    ) || path.starts_with(setup::API)
+        || (path == UPDATE && site.console_app.is_some());
     let onboarding_route = onboarding::is_route(path);
     let setup_entry = matches!(path, "/admin/" | "/login");
     if secure
@@ -664,13 +677,28 @@ async fn dispatch(
             .body(bytes(""))
             .expect("valid redirect");
     }
-    if path == console_port::ROUTE {
+    let trial = (listener.port() != https_port).then(|| listener.port());
+    if path == console_port::ROUTE || (path == console_port::API && site.console_app.is_some()) {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let host = admin_authority(&parts.headers, HOST.as_str(), site)
             .filter(|authority| authority.port_u16().unwrap_or(443) == listener.port())
             .map(|authority| authority.host().to_owned());
+        if path == console_port::API {
+            let data = match console_api::received_on(site, &parts, peer, trial, body, console_api::MAX_BODY).await {
+                Ok(data) => data,
+                Err(refusal) => return refusal,
+            };
+            let action = admin::Action::ConsolePort(console_port::Visit {
+                site: site.clone(),
+                port: listener.port(),
+                host,
+                form: None,
+                api: Some(console_port::trying(data)),
+            });
+            return console_api::authorized(site, &parts, peer, action).await;
+        }
         let form = if readable {
             None
         } else if parts.method == Method::POST {
@@ -686,7 +714,7 @@ async fn dispatch(
         } else {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
-        return site
+        let reply = site
             .admin
             .serve(
                 &parts,
@@ -697,9 +725,16 @@ async fn dispatch(
                     port: listener.port(),
                     host,
                     form,
+                    api: None,
                 }),
             )
             .await;
+        return match site.console_app {
+            Some(app) if trial.is_some() && readable && reply.status() == StatusCode::OK => {
+                app.entrance()
+            }
+            _ => reply,
+        };
     }
     let canonical_path;
     let path = if let Some(suffix) = ["/machines", "/admin/devices"]
@@ -787,6 +822,12 @@ async fn dispatch(
         if !secure || !setup_network || (pxe_active && !reset_view) {
             return setup::not_found();
         }
+        if let Some(route) = path.strip_prefix(setup::API) {
+            if site.console_app.is_none() || !setup_on_console {
+                return setup::not_found();
+            }
+            return setup::serve_api(site, route, &parts, peer, body).await;
+        }
         if matches!(path, startup_updates::RETRY | startup_updates::INSTALL) {
             if !setup_on_console || !setup::before_account(&site.database).await {
                 return setup::not_found();
@@ -822,7 +863,13 @@ async fn dispatch(
             }
             return site
                 .setup
-                .page(path, &site.database, &parts.headers, pxe_active)
+                .page(
+                    path,
+                    &site.database,
+                    &parts.headers,
+                    pxe_active,
+                    site.console_app,
+                )
                 .await;
         }
         if parts.method == Method::POST && matches!(path, "/init/code" | "/init/db" | "/init/admin")
@@ -847,12 +894,22 @@ async fn dispatch(
         }
         return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
     }
+    if let Some(route) = path.strip_prefix(login::API) {
+        if !secure || site.console_app.is_none() {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        return login::serve(site, route, &parts, peer, body, setup_on_console, trial).await;
+    }
     if matches!(path, "/login" | "/logout") {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if path == "/login" && readable {
-            return site.admin.login(&parts, peer, &site.database, None).await;
+            let page = site.admin.login(&parts, peer, &site.database, None).await;
+            return match site.console_app {
+                Some(app) if !page.status().is_redirection() => app.entrance(),
+                _ => page,
+            };
         }
         if parts.method != Method::POST {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
@@ -902,12 +959,19 @@ async fn dispatch(
         let Some(origin) = public_origin(&parts.headers, peer, site) else {
             return plain(StatusCode::FORBIDDEN, "Invalid host\n");
         };
+        let shown = |reply, provider| {
+            if site.console_app.is_some() {
+                login::outcome(reply, provider)
+            } else {
+                reply
+            }
+        };
         return match route {
             oidc::Route::Start(provider) => {
-                site.admin.oidc_start(&parts, peer, provider, &origin).await
+                shown(site.admin.oidc_start(&parts, peer, provider, &origin).await, provider)
             }
             oidc::Route::Callback(provider) => {
-                site.admin.oidc_callback(&parts, &site.database, provider).await
+                shown(site.admin.oidc_callback(&parts, &site.database, provider).await, provider)
             }
             oidc::Route::Link(provider) => {
                 if !admin_origin(&parts.headers, peer, site) {
@@ -1268,7 +1332,7 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Setup(endpoint, form),
+                admin::Action::Setup(endpoint, form, site.console_app),
             )
             .await;
     }
@@ -1431,6 +1495,26 @@ async fn dispatch(
         {
             Ok(Ok(reply)) => reply,
             _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Webhook unavailable\n"),
+        };
+    }
+    if path == remote_identity::ROUTE {
+        if !secure {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        if parts.method != Method::POST {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
+        }
+        let Ok(_permit) = site.requests.try_acquire() else {
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
+        };
+        let body = Limited::new(body, remote_identity::BODY_LIMIT).collect();
+        let Ok(Ok(data)) = timeout(Duration::from_secs(15), body).await else {
+            return plain(StatusCode::BAD_REQUEST, "invalid declaration\n");
+        };
+        let site = site.clone();
+        return match task::spawn_blocking(move || remote_identity::receive(&site.database, &data.to_bytes())).await {
+            Ok(Ok(reply)) => reply,
+            _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Declaration unavailable\n"),
         };
     }
 

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    accept, admin::escape, setup::redirect, ui::page, ui::ConsoleSection, ErrorBox, Reply, Site,
+    accept, admin::escape, console_api, jobs::json_reply, setup::redirect, ui::page, ui::ConsoleSection, ErrorBox, Reply, Site,
 };
 use hyper::{body::Bytes, StatusCode};
 use rusqlite::Connection;
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -23,6 +24,8 @@ use tokio::{
 };
 
 pub(super) const ROUTE: &str = "/settings/console";
+/// The state and the confirmation of the trial, for the React console.
+pub(super) const API: &str = "/settings/console/trial";
 const TRIAL_DURATION: Duration = Duration::from_secs(120);
 const FILE: &str = "console-https-port";
 
@@ -83,6 +86,17 @@ fn persist(config: &Path, port: u16) -> Result<(), ErrorBox> {
 }
 
 pub(super) struct ConsolePort(Mutex<State>, UnboundedSender<ErrorBox>);
+
+pub(super) struct View {
+    pub(super) port: u16,
+    pub(super) trial: Option<TrialView>,
+}
+
+pub(super) struct TrialView {
+    pub(super) port: u16,
+    pub(super) mine: bool,
+    pub(super) seconds_left: u64,
+}
 
 struct State {
     http: ListenerSet,
@@ -191,6 +205,63 @@ impl State {
         Ok(())
     }
 
+    /// Ouvre le port demandé à côté de l’actuel, pour deux minutes. Ne change rien si c’est
+    /// déjà celui de la console.
+    fn begin(
+        &mut self,
+        site: &Arc<Site>,
+        user: &str,
+        port: Option<u16>,
+    ) -> Result<Result<(), (StatusCode, &'static str)>, ErrorBox> {
+        let Some(port) = port.filter(|port| *port != 0 && *port != site.http_port) else {
+            return Ok(Err((StatusCode::UNPROCESSABLE_ENTITY,
+                "Choisissez un port entre 1 et 65535 différent du port HTTP de démarrage PXE.")));
+        };
+        if self.trial.is_some() {
+            return Ok(Err((StatusCode::CONFLICT, "Un essai de port est déjà en cours.")));
+        }
+        if port == self.active.port {
+            return Ok(Ok(()));
+        }
+        let token = crate::random_token()?;
+        let mut listener = ListenerSet::new(port);
+        let sockets = self
+            .active
+            .listeners
+            .keys()
+            .map(|&address| listener.bind(address).map(|socket| (address, socket)))
+            .collect::<io::Result<Vec<_>>>();
+        let sockets = match sockets {
+            Ok(sockets) => sockets,
+            Err(error) => {
+                eprintln!("{error}");
+                return Ok(Err((StatusCode::CONFLICT, "Ce port ne peut pas être ouvert. Vérifiez qu’il est disponible sur les adresses de PXE Tools.")));
+            }
+        };
+        for (address, socket) in sockets {
+            listener.start(site, address, socket, None);
+        }
+        let deadline = Instant::now() + TRIAL_DURATION;
+        self.trial = Some(Trial {
+            listener,
+            owner: user.to_owned(),
+            token,
+            deadline,
+        });
+        let site = Arc::downgrade(site);
+        tokio::spawn(async move {
+            sleep_until(deadline).await;
+            if let Some(site) = site.upgrade() {
+                site.console_port
+                    .0
+                    .lock()
+                    .expect("console port state")
+                    .discard_expired();
+            }
+        });
+        Ok(Ok(()))
+    }
+
     fn discard_expired(&mut self) {
         if self
             .trial
@@ -265,6 +336,42 @@ impl ConsolePort {
         self.0.lock().expect("console port state").active.port
     }
 
+    /// Le port actif et l’essai en cours, sans le jeton de confirmation.
+    pub(super) fn view(&self, user: &str) -> View {
+        let mut state = self.0.lock().expect("console port state");
+        state.discard_expired();
+        View {
+            port: state.active.port,
+            trial: state.trial.as_ref().map(|trial| TrialView {
+                port: trial.listener.port,
+                mine: trial.owner == user,
+                seconds_left: trial.deadline.saturating_duration_since(Instant::now()).as_secs(),
+            }),
+        }
+    }
+
+    pub(super) fn try_port(
+        &self,
+        site: &Arc<Site>,
+        user: &str,
+        port: u16,
+    ) -> Result<Result<(), (StatusCode, &'static str)>, ErrorBox> {
+        let mut state = self.0.lock().expect("console port state");
+        state.discard_expired();
+        state.begin(site, user, Some(port))
+    }
+
+    /// Faux si le compte n’a pas d’essai en cours.
+    pub(super) fn cancel_trial(&self, user: &str) -> bool {
+        let mut state = self.0.lock().expect("console port state");
+        state.discard_expired();
+        let mine = state.trial.as_ref().is_some_and(|trial| trial.owner == user);
+        if mine {
+            state.trial = None;
+        }
+        mine
+    }
+
     pub(super) fn access(&self, port: u16) -> (u16, bool) {
         let mut state = self.0.lock().expect("console port state");
         state.discard_expired();
@@ -283,12 +390,29 @@ pub(super) struct Visit {
     pub(super) port: u16,
     pub(super) host: Option<String>,
     pub(super) form: Option<Bytes>,
+    /// Set for the React console: the answer is JSON.
+    pub(super) api: Option<Trying>,
 }
+
+pub(super) enum Trying {
+    Read,
+    Confirm(String),
+}
+
+struct Refusal(StatusCode, &'static str, &'static str);
 
 impl Visit {
     pub(super) fn serve(self, db: &Connection, user: &str) -> Result<Reply, ErrorBox> {
         let mut state = self.site.console_port.0.lock().expect("console port state");
         state.discard_expired();
+        if let Some(request) = &self.api {
+            if let Trying::Confirm(token) = request {
+                if let Err(Refusal(status, code, message)) = self.confirm(&mut state, db, user, token)? {
+                    return Ok(console_api::error(status, code, message, None));
+                }
+            }
+            return self.describe(&state, user);
+        }
         let Some(form) = &self.form else {
             return Ok(self.render(&state, user, None));
         };
@@ -301,103 +425,83 @@ impl Visit {
             ));
         };
         if field == "port" && self.port == state.active.port {
-            let Some(port) = parse(&value).filter(|port| *port != self.site.http_port) else {
-                return Ok(self.render(&state, user, Some((StatusCode::UNPROCESSABLE_ENTITY,
-                    "Choisissez un port entre 1 et 65535 différent du port HTTP de démarrage PXE."))));
-            };
-            if state.trial.is_some() {
-                return Ok(self.render(
-                    &state,
-                    user,
-                    Some((StatusCode::CONFLICT, "Un essai de port est déjà en cours.")),
-                ));
-            }
-            if port == state.active.port {
-                return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
-            }
-            let token = crate::random_token()?;
-            let mut listener = ListenerSet::new(port);
-            let sockets = state
-                .active
-                .listeners
-                .keys()
-                .map(|&address| listener.bind(address).map(|socket| (address, socket)))
-                .collect::<io::Result<Vec<_>>>();
-            let sockets = match sockets {
-                Ok(sockets) => sockets,
-                Err(error) => {
-                    eprintln!("{error}");
-                    return Ok(self.render(&state, user, Some((StatusCode::CONFLICT, "Ce port ne peut pas être ouvert. Vérifiez qu’il est disponible sur les adresses de PXE Tools."))));
-                }
-            };
-            for (address, socket) in sockets {
-                listener.start(&self.site, address, socket, None);
-            }
-            let deadline = Instant::now() + TRIAL_DURATION;
-            state.trial = Some(Trial {
-                listener,
-                owner: user.to_owned(),
-                token,
-                deadline,
+            return Ok(match state.begin(&self.site, user, parse(&value))? {
+                Ok(()) => redirect(StatusCode::SEE_OTHER, ROUTE),
+                Err(refusal) => self.render(&state, user, Some(refusal)),
             });
-            let site = Arc::downgrade(&self.site);
-            tokio::spawn(async move {
-                sleep_until(deadline).await;
-                if let Some(site) = site.upgrade() {
-                    site.console_port
-                        .0
-                        .lock()
-                        .expect("console port state")
-                        .discard_expired();
-                }
-            });
-            return Ok(redirect(StatusCode::SEE_OTHER, ROUTE));
         }
-        let Some(trial) = state
+        let outcome = if field == "cancel" && self.port == state.active.port {
+            self.own_trial(&state, user, &value).map(|_| ()).map(|()| state.trial = None)
+        } else {
+            let token = value.as_ref();
+            match self.own_trial(&state, user, token) {
+                Ok(_) if field != "confirm" => Err(ELSEWHERE),
+                Ok(_) => self.confirm(&mut state, db, user, token)?,
+                Err(refusal) => Err(refusal),
+            }
+        };
+        Ok(match outcome {
+            Ok(()) => redirect(StatusCode::SEE_OTHER, ROUTE),
+            Err(Refusal(status, _, message)) => self.render(&state, user, Some((status, message))),
+        })
+    }
+
+    fn own_trial<'a>(&self, state: &'a State, user: &str, token: &str) -> Result<&'a Trial, Refusal> {
+        state
             .trial
             .as_ref()
-            .filter(|trial| trial.owner == user && trial.token == value)
-        else {
-            return Ok(self.render(
-                &state,
-                user,
-                Some((
-                    StatusCode::CONFLICT,
-                    "Cet essai de port a expiré ou a déjà été traité.",
-                )),
-            ));
-        };
-        match field.as_ref() {
-            "cancel" if self.port == state.active.port => state.trial = None,
-            "confirm" if self.port == trial.listener.port => {
-                if proxmox_busy(db)? {
-                    return Ok(self.render(&state, user, Some((StatusCode::CONFLICT, "Attendez la fin des déploiements et des préparations de média Proxmox VE avant de confirmer."))));
-                }
-                if let Err(error) = persist(&self.site.database, self.port) {
-                    eprintln!("Unable to save HTTPS console port: {error}");
-                    return Ok(self.render(
-                        &state,
-                        user,
-                        Some((
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "L’enregistrement du port a échoué. Réessayez avant la fin de l’essai.",
-                        )),
-                    ));
-                }
-                state.active = state.trial.take().expect("validated trial").listener;
-            }
-            _ => {
-                return Ok(self.render(
-                    &state,
-                    user,
-                    Some((
-                        StatusCode::FORBIDDEN,
-                        "Ouvrez la console sur le nouveau port pour confirmer.",
-                    )),
-                ))
-            }
+            .filter(|trial| trial.owner == user && trial.token == token)
+            .ok_or(Refusal(
+                StatusCode::CONFLICT,
+                "ended",
+                "Cet essai de port a expiré ou a déjà été traité.",
+            ))
+    }
+
+    fn confirm(
+        &self,
+        state: &mut State,
+        db: &Connection,
+        user: &str,
+        token: &str,
+    ) -> rusqlite::Result<Result<(), Refusal>> {
+        match self.own_trial(state, user, token) {
+            Ok(trial) if trial.listener.port == self.port => {}
+            Ok(_) => return Ok(Err(ELSEWHERE)),
+            Err(refusal) => return Ok(Err(refusal)),
         }
-        Ok(redirect(StatusCode::SEE_OTHER, ROUTE))
+        if proxmox_busy(db)? {
+            return Ok(Err(Refusal(
+                StatusCode::CONFLICT,
+                "proxmox",
+                "Attendez la fin des déploiements et des préparations de média Proxmox VE avant de confirmer.",
+            )));
+        }
+        if let Err(error) = persist(&self.site.database, self.port) {
+            eprintln!("Unable to save HTTPS console port: {error}");
+            return Ok(Err(Refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_saved",
+                "L’enregistrement du port a échoué. Réessayez avant la fin de l’essai.",
+            )));
+        }
+        state.active = state.trial.take().expect("validated trial").listener;
+        Ok(Ok(()))
+    }
+
+    fn describe(&self, state: &State, user: &str) -> Result<Reply, ErrorBox> {
+        let trial = state.trial.as_ref().map(|trial| {
+            let mine = trial.owner == user;
+            json!({
+                "port": trial.listener.port,
+                "mine": mine,
+                "token": mine.then_some(&trial.token),
+            })
+        });
+        json_reply(
+            StatusCode::OK,
+            json!({ "port": self.port, "active": state.active.port, "trial": trial }),
+        )
     }
 
     fn render(&self, state: &State, user: &str, error: Option<(StatusCode, &str)>) -> Reply {
@@ -446,6 +550,20 @@ impl Visit {
     }
 }
 
+const ELSEWHERE: Refusal = Refusal(
+    StatusCode::FORBIDDEN,
+    "elsewhere",
+    "Ouvrez la console sur le nouveau port pour confirmer.",
+);
+
+/// What the React console asks: nothing to read the trial, its token to confirm it.
+pub(super) fn trying(data: Option<Value>) -> Trying {
+    match data {
+        None => Trying::Read,
+        Some(data) => Trying::Confirm(data["confirm"].as_str().unwrap_or_default().to_owned()),
+    }
+}
+
 fn proxmox_busy(db: &Connection) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(
@@ -461,4 +579,56 @@ fn proxmox_busy(db: &Connection) -> rusqlite::Result<bool> {
         [crate::media::JOB],
         |row| row.get(0),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::{
+        console::tests::{Bench, APP},
+        testing::{html, DatabaseFile},
+    };
+
+    const TRIED: u16 = 9443;
+
+    fn read(reply: Reply) -> Value {
+        serde_json::from_str(&html(reply)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_its_author_keeps_the_port_and_only_from_there() {
+        let bench = Bench::new(Some(&APP));
+        let active = bench.site.console_port.active();
+        let file = DatabaseFile::new("");
+        let db = file.open();
+        bench.site.console_port.0.lock().unwrap().trial = Some(Trial {
+            listener: ListenerSet::new(TRIED),
+            owner: "atelier".into(),
+            token: "jeton".into(),
+            deadline: Instant::now() + TRIAL_DURATION,
+        });
+        let ask = |port, user: &str, api| {
+            let visit = Visit { site: bench.site.clone(), port, host: None, form: None, api: Some(api) };
+            visit.serve(&db, user).unwrap()
+        };
+        let keep = |token: &str| Trying::Confirm(token.into());
+
+        let seen = read(ask(TRIED, "atelier", Trying::Read));
+        assert_eq!(seen, json!({"port": TRIED, "active": active, "trial": {"port": TRIED, "mine": true, "token": "jeton"}}));
+        let seen = read(ask(TRIED, "autre", Trying::Read));
+        assert_eq!(seen["trial"], json!({"port": TRIED, "mine": false, "token": null}));
+
+        for (port, user, token, error) in [
+            (TRIED, "autre", "jeton", "ended"),
+            (TRIED, "atelier", "faux", "ended"),
+            (active, "atelier", "jeton", "elsewhere"),
+        ] {
+            assert_eq!(read(ask(port, user, keep(token)))["error"], error);
+        }
+        assert_eq!(bench.site.console_port.active(), active);
+
+        let kept = read(ask(TRIED, "atelier", keep("jeton")));
+        assert_eq!(kept, json!({"port": TRIED, "active": TRIED, "trial": null}));
+        assert_eq!(configured(&bench.site.database).unwrap(), TRIED);
+    }
 }

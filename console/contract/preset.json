@@ -1,0 +1,17 @@
+{
+  "id": "3",
+  "name": "Atelier",
+  "description": "",
+  "method": "winpe",
+  "family": "windows",
+  "editable": true,
+  "version": "iso:ab:1",
+  "login": "",
+  "has_password": false,
+  "email": "",
+  "edition": { "label": "Windows 11 Professionnel", "server": false, "available": true },
+  "playbook": "",
+  "ansible": { "role": "", "vars": "" },
+  "git": { "configured": false, "conflict": null },
+  "devices": 0
+}

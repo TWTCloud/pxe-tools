@@ -1,0 +1,26 @@
+{
+  "families": [
+    {
+      "code": "debian",
+      "title": "Debian",
+      "series": [
+        {
+          "name": "13",
+          "channel": null,
+          "versions": [
+            {
+              "version": "13.99",
+              "latest": false,
+              "archived": false,
+              "cells": [{ "value": "1", "state": "available" }, null]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "refresh": { "running": false, "failed": false },
+  "auto": { "enabled": false, "interval_hours": 168 },
+  "proxmox_unavailable": false,
+  "pxe_ready": false
+}

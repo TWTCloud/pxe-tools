@@ -9,6 +9,7 @@ import { invalider } from "../api/signal.ts";
 import type { AppareilListe, BlocageInstallation, FicheAppareil, OptionsInstallation, RequeteListe } from "../api/types.ts";
 import marque from "../assets/marque.svg";
 import { Cadre, LogoFamille, iconeAppareil, nomAppareil } from "../composants.tsx";
+import { peut, useMoi } from "../droits.ts";
 import { creerGarde, messageDEchec } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { contenuDisque, lignesPartitions, santeDisque, taille, typeDisque } from "../releve.ts";
@@ -241,6 +242,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const [refus, setRefus] = useState("");
   const [envoi, setEnvoi] = useState(false);
   const [garde] = useState(creerGarde);
+  const moi = useMoi();
 
   const enTest = fiche.display_state === "diagnostic";
   const systemes = systemesDe(options);
@@ -262,7 +264,9 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
       () => {
         invalider();
         annoncer("Installation programmée", enTest ? "Elle attend la fin du test des disques." : redemarrer ? "Le redémarrage est demandé." : "Il ne reste qu’à démarrer l’appareil.");
-        aller(`/appareils/${fiche.id}`);
+        // Windows est réservé à l’appareil sans créer d’opération : il n’a pas d’écran de suivi.
+        const suivi = saisie.systeme.type !== "windows" && peut(moi, "activity.read");
+        aller(`/appareils/${fiche.id}${suivi ? "/suivi" : ""}`);
       },
       (erreur: Error) => {
         setEnvoi(false);

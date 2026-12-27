@@ -79,11 +79,16 @@ export interface Notification {
   key: string;
   title: string;
   detail: string;
+  /** Adresse dans les pages HTML. */
   href: string;
+  /** Écran de la nouvelle console, à passer à `lien`. */
+  app: string;
   tone: "info" | "success" | "error";
   /** Secondes depuis 1970, ou rien quand le moteur ne date pas l’élément. */
   at: number | null;
 }
+
+export type Notifications = Notification[];
 
 /** L’état affiché, calculé par le serveur. */
 export type EtatAppareil =
@@ -399,6 +404,15 @@ export interface FicheAppareil extends AppareilListe {
   actions: ActionsAppareil;
   blockers: BlocageInstallation[];
   reservation: { address: string; subnet: string } | null;
+  /** Nul sans le module Ansible ou sans le droit `ansible.run`. */
+  ansible: CommandesAnsible | null;
+}
+
+export interface CommandesAnsible {
+  /** Redéployer après les changements GitHub qui concernent cet appareil. */
+  auto_deploy: boolean;
+  redeploy: { allowed: boolean; reason: string | null };
+  retry: { allowed: boolean; reason: string | null };
 }
 
 /** `GET /admin/api/devices/{id}/history`. `null` : il faut le droit `activity.read`. */
@@ -717,4 +731,568 @@ export interface VerificationGroupee {
 export interface ResultatGroupe {
   results: { id: number; ok: boolean; action_id?: number; reason?: string }[];
   started_count: number;
+}
+
+/*
+ * Suivi, activité, tâches du serveur et accueil.
+ */
+
+export type Issue = "pending" | "running" | "success" | "failed" | "cancelled" | "closed" | "skipped" | "aborted" | "needs_confirmation";
+
+export type GenreOperation = "install" | "wipe" | "disktest" | "inventory" | "other";
+
+export interface AppareilVise {
+  id: string;
+  name: string;
+}
+
+export interface Activite {
+  /** `action` s’ouvre par son identifiant ; les autres viennent d’opérations sans action. */
+  source: "action" | "installation" | "wipe" | "disktest" | "inventory";
+  id: string;
+  kind: GenreOperation;
+  outcome: Issue;
+  device: AppareilVise;
+  author: string | null;
+  message: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  ended_at: string | null;
+}
+
+/** `GET /admin/api/activity` */
+export interface ListeActivite {
+  items: Activite[];
+  page: number;
+  has_more: boolean;
+}
+
+export interface RequeteActivite {
+  type?: "install" | "wipe" | "disktest" | "inventory";
+  status?: Issue;
+  device?: string;
+  q?: string;
+  page: number;
+}
+
+export type EtatEtape = "done" | "current" | "waiting" | "failed" | "unreported" | "upcoming" | "unreached";
+
+export interface Etape {
+  code: string;
+  label: string;
+  state: EtatEtape;
+  /** Le signal ouvre une étape longue au lieu d’en fermer une courte. */
+  long: boolean;
+  /** Supposée par le serveur, sans signal de l’appareil. */
+  assumed: boolean;
+  at: string | null;
+}
+
+export interface Echec {
+  step: string | null;
+  message: string;
+  explanation: string;
+  remedies: string[];
+  /** Le dernier message d’erreur reçu de l’appareil. */
+  reported: string | null;
+  /** L’ancien système n’existe plus. */
+  disk_erased: boolean;
+}
+
+export interface DisqueSuivi {
+  disk: string;
+  mode: string;
+  percent: number | null;
+  pass: number | null;
+  bad_blocks: number | null;
+  eta_seconds: number | null;
+}
+
+/** `GET /admin/api/actions/{id}` */
+export interface SuiviAction {
+  id: string;
+  kind: GenreOperation;
+  outcome: Issue;
+  device: AppareilVise;
+  author: string | null;
+  created_at: string | null;
+  ended_at: string | null;
+  last_signal_at: string | null;
+  steps: Etape[];
+  failure: Echec | null;
+  ansible_failed: boolean;
+  events: { at: string | null; level: string; message: string }[];
+  disks: DisqueSuivi[];
+  /** Effacement et test de disques seulement, avec le droit `logs.read`. */
+  log: string | null;
+  downloads: ("install" | "ansible")[];
+  actions: {
+    cancel: boolean;
+    close: boolean;
+    reschedule: "install" | "wipe" | "disktest" | "ansible" | null;
+  };
+}
+
+/** `POST /admin/api/actions/{id}/cancel` */
+export interface AnnulationSuivi {
+  device_status: string;
+}
+
+/** `POST /admin/api/actions/{id}/close` */
+export interface ClotureSuivi {
+  device_status: string;
+  outcome_unknown: boolean;
+}
+
+export interface Tache {
+  id: string;
+  title: string;
+  status: string;
+  message: string | null;
+  progress: number;
+  updated_at: string | null;
+}
+
+export interface AlerteService {
+  /** `delayed` : le service répond, mais n’a pas commencé une tâche. */
+  kind: "silent" | "delayed";
+  title: string;
+  text: string;
+}
+
+export interface RequeteTaches {
+  filter?: "running" | "failed" | "success" | "pending" | "needs_confirmation";
+  page: number;
+}
+
+/** `GET /admin/api/jobs` */
+export interface ListeTaches {
+  items: Tache[];
+  page: number;
+  has_more: boolean;
+  worker: AlerteService | null;
+}
+
+/** `GET /admin/api/jobs/{id}` */
+export interface DetailTache extends Tache {
+  started_at: string | null;
+  ended_at: string | null;
+  log: string;
+  network: { title: string; detail: string; failure: string | null } | null;
+  retryable: boolean;
+  redhat_token: boolean;
+}
+
+/** `GET /admin/api/home` : chaque partie est nulle sans le droit qui l’ouvre. */
+export interface Accueil {
+  network: {
+    /** Ce que le serveur finit seul après l’assistant de premier démarrage ; `null` ensuite. */
+    preparation: { step: "alpine" | "activation"; failed: boolean; progress: number | null; job: number | null } | null;
+    active: boolean;
+    ready: boolean;
+    tone: string;
+    state: string;
+    summary: string;
+    role: string;
+    role_details: string;
+    networks: { interface: string; address: string; subnet: string; tone: string; status: string }[];
+  } | null;
+  worker: AlerteService | null;
+  setup: { message: string; action: string; page: string } | null;
+  images: { family: Famille; name: string; version: string; arch: string; tone: string; status: string }[] | null;
+}
+
+
+export type EtatSysteme =
+  "ready" | "pending" | "downloading" | "stalled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
+
+export interface ActionSysteme {
+  allowed: boolean;
+  reason: string | null;
+}
+
+/** Une image gérée par le serveur. `actions` est nul quand rien n’est possible pour ce compte ou pendant un travail. */
+export interface Systeme {
+  id: string;
+  distro: string;
+  title: string;
+  version: string;
+  arch: string;
+  state: EtatSysteme;
+  enabled: boolean;
+  progress: number | null;
+  error: string | null;
+  size_bytes: number | null;
+  downloaded_at: string | null;
+  updated_at: string | null;
+  iso_retained: boolean | null;
+  actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
+}
+
+export interface PreparationMedia {
+  job: string;
+  title: string;
+  source: string | null;
+  state: "pending" | "running" | "failed";
+  message: string | null;
+  received_bytes: number | null;
+  total_bytes: number | null;
+}
+
+export interface Systemes {
+  images: Systeme[];
+  windows: { title: string; editions: string[] }[];
+  preparations: PreparationMedia[];
+  service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
+  active: boolean;
+}
+
+/** `null` : le compte n’a pas le droit de voir cette liste. */
+export interface UsagesSysteme {
+  models: { id: string; name: string }[] | null;
+  devices: { id: string; label: string; reason: string }[] | null;
+}
+
+export type EtatCatalogue =
+  | "available"
+  | "pending"
+  | "downloading"
+  | "preparing"
+  | "downloaded"
+  | "other_languages"
+  | "deleting"
+  | "failed"
+  | "unsupported";
+
+export interface CaseCatalogue {
+  value: string;
+  state: EtatCatalogue;
+}
+
+export interface VersionCatalogue {
+  version: string;
+  latest: boolean;
+  archived: boolean;
+  /** Intel / AMD puis ARM. */
+  cells: (CaseCatalogue | null)[];
+}
+
+export interface FamilleCatalogue {
+  code: string;
+  title: string;
+  series: { name: string | null; channel: string | null; versions: VersionCatalogue[] }[];
+}
+
+export interface Catalogue {
+  families: FamilleCatalogue[];
+  refresh: { running: boolean; failed: boolean };
+  auto: { enabled: boolean; interval_hours: number };
+  proxmox_unavailable: boolean;
+  pxe_ready: boolean;
+}
+
+export interface ImportMedia {
+  kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
+  source: string;
+  sha256: string;
+  profile: string;
+  /** La personne atteste qu’une empreinte Red Hat saisie vient de Red Hat. */
+  confirmed?: boolean;
+}
+
+export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
+
+export interface Modele {
+  id: string;
+  name: string;
+  /** Vide pour un compte qui ne peut que consulter. */
+  description: string;
+  family: string;
+  version: string;
+  method: MethodeModele;
+  devices: number;
+  /** Le dépôt Git a changé depuis la dernière synchronisation : un choix est attendu. */
+  git_conflict: boolean;
+  actions: { duplicate: boolean; delete: ActionSysteme } | null;
+}
+
+export interface Modeles {
+  presets: Modele[];
+  /** Un dépôt Git des modèles est réglé. */
+  git: boolean;
+}
+
+export interface FicheModele {
+  id: string;
+  name: string;
+  description: string;
+  method: MethodeModele;
+  family: string;
+  /** Faux pour un modèle Proxmox VE d’avant la migration. */
+  editable: boolean;
+  /** Série Debian, version, ou identifiant de l’édition Windows. */
+  version: string;
+  login: string;
+  has_password: boolean;
+  email: string;
+  /** Modèles Windows seulement. */
+  edition: { label: string; server: boolean; available: boolean } | null;
+  playbook: string;
+  /** Nul sans le droit Ansible. */
+  ansible: { role: string; vars: string } | null;
+  git: { configured: boolean; conflict: string | null };
+  devices: number;
+}
+
+export interface Choix {
+  value: string;
+  label: string;
+}
+
+export interface ChoixModeles {
+  series: Choix[];
+  editions: (Choix & { server: boolean })[];
+  /** Nul sans le droit Ansible. */
+  ansible: { mode: "local" | "profile" | "pending"; playbooks: string[] } | null;
+}
+
+export interface ChampReglage {
+  key: string;
+  label: string;
+  type: "text" | "choice" | "lines";
+  value: string;
+  help: string;
+  choices: Choix[];
+}
+
+export interface GroupeReglages {
+  id: string;
+  title: string;
+  fields: ChampReglage[];
+}
+
+/** Les réglages d’un modèle Debian, avec les libellés et les choix du serveur. */
+export interface ReglagesDebian {
+  groups: GroupeReglages[];
+  partition_mode: string;
+  /** Les quatre plans sont des textes JSON, vides quand rien n’est réglé. */
+  partition_recipe: string;
+  network_plan: string;
+  disk_constraints: string;
+  wipe_plan: string;
+  /** Nul sans le droit de consulter les appareils. */
+  reference: {
+    selected: string;
+    devices: { id: string; name: string }[];
+    disks: { path: string; model: string; serial: string; size_bytes: number }[];
+    interfaces: { name: string; mac: string }[];
+  } | null;
+}
+
+/** Ce que la console envoie pour créer ou modifier un modèle. */
+export interface SaisieModele {
+  family?: string;
+  name: string;
+  description?: string;
+  codename?: string;
+  version?: string;
+  login?: string;
+  /** Absent ou vide à la modification : le mot de passe enregistré reste. */
+  password?: string;
+  email?: string;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
+}
+
+/**
+ * Réglages (A7). Les règles sont celles des pages : le serveur refuse ce que le compte ne peut pas
+ * changer, `editable` ne sert qu’à griser.
+ */
+export interface ReglagesGeneraux {
+  editable: { general: boolean; administrator: boolean; session: boolean };
+  boot_protocol: "http" | "tftp";
+  discovery_wait_minutes: number;
+  dns: string[];
+  ipxe: boolean;
+  session: { idle_minutes: number; max_minutes: number };
+}
+
+export interface ServiceServeur {
+  id: string;
+  name: string;
+  details: string;
+  tone: string;
+  state: string;
+}
+
+export interface ServicesServeur {
+  services: ServiceServeur[];
+}
+
+export type RoleReseau = "console" | "external" | "proxy" | "server";
+
+export interface AdresseReseau {
+  /** `interface|adresse`, à renvoyer tel quel. */
+  value: string;
+  interface: string;
+  address: string;
+  subnet: string;
+  selected: boolean;
+}
+
+export interface ReseauPxe {
+  role: RoleReseau;
+  addresses: AdresseReseau[];
+  /** Une interface enregistrée n’est plus détectée. */
+  missing_interfaces: boolean;
+  custom_subnet: string | null;
+  proxy_subnet: string | null;
+  dhcp: { first: string; last: string; gateway: string | null; dns: string[] } | null;
+  /** Une application du réseau est en file ou en cours. */
+  pending: boolean;
+}
+
+export interface SaisieReseau {
+  role: RoleReseau;
+  addresses: string[];
+  custom_subnet: string | null;
+  proxy_subnet: string | null;
+  dhcp: { first: string; last: string; gateway: string; dns: string[]; confirm: boolean } | null;
+}
+
+export interface TachesLancees {
+  job_ids: string[];
+}
+
+export type ModeAcme = "off" | "staging" | "production" | "private";
+
+export interface CertificatConsole {
+  certificate: { kind: "instance" | "imported" | "acme"; names: string[]; host: string | null; expires: string | null };
+  acme: {
+    managed_by_service: boolean;
+    mode: ModeAcme;
+    contact: string;
+    host: string | null;
+    directory: string | null;
+    root_ca: string | null;
+    /** Le service définit déjà une autorité privée : ses deux champs peuvent rester vides. */
+    service_authority: boolean;
+    progress: "waiting" | "issuing" | "failed" | "active" | null;
+  };
+}
+
+export interface SaisieAcme {
+  mode: ModeAcme;
+  contact: string;
+  host: string;
+  directory: string;
+  root_ca: string;
+  terms: boolean;
+}
+
+export interface PortConsole {
+  port: number;
+  http_port: number;
+  /** Faux derrière un proxy inverse, d’où le port ne se change pas. */
+  direct: boolean;
+  trial: { port: number; mine: boolean; seconds_left: number } | null;
+}
+
+export type PhaseMiseAJour =
+  | "idle" | "queued" | "checking" | "install_queued" | "installing" | "available" | "up_to_date" | "installed"
+  | "busy" | "changed" | "failed" | "unavailable" | "reboot_queued" | "rebooting" | "reboot_busy" | "reboot_failed";
+
+/** `/settings/updates/status`, servi aussi aux pages. */
+export interface EtatMisesAJour {
+  phase: PhaseMiseAJour;
+  available: boolean;
+  message: string;
+  blockers: { title: string; href: string; detail: string | null }[];
+  progress: number | null;
+  reboot_required: boolean;
+  release_notes: string;
+  installed: Record<string, string>;
+  candidates: Record<string, string>;
+  /** À renvoyer pour installer ce qui a été montré, et rien d’autre. */
+  plan: string;
+  channel: "stable" | "test";
+  /** Secondes depuis 1970 ; 0 si aucune recherche n’a abouti. */
+  checked_at: number;
+  auto_check: boolean;
+}
+
+/** Ansible (A8). Les secrets ne reviennent jamais : la console sait seulement s’ils sont enregistrés. */
+export interface ReglagesAnsible {
+  module: {
+    /** `unavailable` : sans paquets, l’environnement se prépare hors de la console. */
+    state: "installed" | "installing" | "busy" | "absent" | "unavailable";
+    enabled: boolean;
+    /** Vide : le compte `ansible`. */
+    target_user: string;
+    workdir: string;
+    /** Nul quand le service impose son dossier. */
+    playbooks_dir: string | null;
+    ssh_pubkey: string;
+    private_key_on_worker: boolean;
+    playbooks: { source: "local" | "pending" | "profile"; names: string[] };
+  };
+  webhook: { enabled: boolean; secret_saved: boolean; path: string };
+  git: {
+    sync_presets: boolean;
+    repo_url: string;
+    repo_branch: string;
+    repo_profile: string;
+    approved_sources: boolean;
+    github_user: string;
+    token_saved: boolean;
+  };
+  /** Nul si aucune approbation n’est exigée. */
+  approval: { candidate: SourcesAApprouver | null } | null;
+  /** Un mot de passe du coffre attend la prochaine exécution. */
+  vault_pending: boolean;
+}
+
+export interface SourcesAApprouver {
+  revision: string;
+  files: { path: string; sha256: string }[];
+  playbooks: {
+    name: string;
+    /** À renvoyer avec l’approbation : elle ne vaut que pour les fichiers montrés. */
+    digest: string;
+    approved: boolean;
+    /** Ce qui diffère de la dernière approbation ; nul s’il n’y en a pas eu. */
+    changes: { added: string[]; modified: string[]; removed: string[] } | null;
+  }[];
+}
+
+export interface SaisieGit {
+  sync_presets: boolean;
+  repo_url: string;
+  repo_branch: string;
+  repo_profile: string;
+  approved_sources: boolean;
+  github_user: string;
+  /** Vide : le jeton enregistré est gardé. */
+  github_token: string;
+  github_token_clear: boolean;
+}
+
+export interface SaisieModule {
+  enabled: boolean;
+  target_user: string;
+  ssh_pubkey: string;
+  playbooks_dir: string | null;
+  webhook_enabled: boolean;
+  webhook_secret: string;
+  webhook_secret_clear: boolean;
+}
+
+export interface SecretWebhook {
+  secret: string;
+}
+
+export interface TacheAnsible {
+  job_id: string;
+  /** L’installation que rejoue un réessai. */
+  action_id: string | null;
 }
