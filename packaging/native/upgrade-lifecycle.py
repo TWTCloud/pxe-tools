@@ -49,6 +49,8 @@ START_ORDER = ('pxe-tools-init.service', 'pxe-tools-php.service', 'pxe-tools-ngi
 STOP_ORDER = UNITS[:2] + UNITS[2:]
 # Undelivered local queue entries can resume with the next worker. Operations
 # involving a booted client are deliberately conservative, including pending.
+# task_phases is left out on purpose: a step is what the client managed to report,
+# the operation it belongs to is read from its own table.
 BUSY = (
     ('init_jobs', "status='running'"),
     ('os_images', "status='downloading'"),
@@ -56,7 +58,6 @@ BUSY = (
     ('installations', "install_status='in_progress' OR ansible_status='running'"),
     ('wipes', "wipe_status IN ('pending','running')"),
     ('disk_tests', "job_status IN ('pending','running')"),
-    ('task_phases', "status='running'"),
     ('discoveries', "discovery_status='running'"),
     ('machines', "status IN ('installing','wiping','testing','inventorying')"),
 )

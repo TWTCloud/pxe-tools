@@ -391,34 +391,6 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
                 );
                 (format!("Découverte #{id}"), href, None)
             }
-            "task_phases" => {
-                let task = db
-                    .query_row(
-                        "SELECT task_type, task_id FROM task_phases WHERE id=?1",
-                        [id],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                    .optional()?;
-                let (label, href) = match task {
-                    Some((kind, task_id)) if kind == "ansible" => (
-                        format!("Provisionnement Ansible #{task_id}"),
-                        format!("/installations/{task_id}"),
-                    ),
-                    Some((kind, task_id)) if kind == "install" => (
-                        format!("Phase de l’installation #{task_id}"),
-                        format!("/installations/{task_id}"),
-                    ),
-                    Some((kind, task_id)) if kind == "wipe" => (
-                        format!("Phase de l’effacement #{task_id}"),
-                        format!("/wipes/{task_id}"),
-                    ),
-                    _ => (
-                        format!("Phase d’une tâche PXE #{id}"),
-                        "/activity".to_owned(),
-                    ),
-                };
-                (label, href, None)
-            }
             "actions" => (format!("Opération PXE #{id}"), format!("/tasks/{id}"), None),
             "installations" => (
                 format!("Installation #{id}"),

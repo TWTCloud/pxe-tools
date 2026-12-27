@@ -140,7 +140,14 @@ pub(in crate::web) fn render(db: &Connection, machine: i64) -> Result<Option<Str
     for (code, title) in declared {
         write!(html, "<li>{title} · ")?;
         if let Some((state, message, seconds)) = states.get(*code) {
-            escape(&mut html, label(STATUSES, state));
+            escape(
+                &mut html,
+                if state == "unknown" {
+                    "Fin non reçue"
+                } else {
+                    label(STATUSES, state)
+                },
+            );
             if let Some(seconds) = seconds.filter(|seconds| *seconds >= 0) {
                 write!(html, " · {seconds} s")?;
             }

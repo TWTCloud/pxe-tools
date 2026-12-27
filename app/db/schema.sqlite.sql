@@ -412,6 +412,34 @@ CREATE TABLE IF NOT EXISTS task_phases (
 );
 CREATE INDEX IF NOT EXISTS idx_task_phases_lookup ON task_phases(task_type, task_id);
 
+-- Une opération finie ferme ses étapes restées « running » : leur fin n'a pas été
+-- reçue, elles passent à « unknown » plutôt qu'à une réussite ou un échec supposés.
+CREATE TRIGGER IF NOT EXISTS installations_close_steps AFTER UPDATE OF install_status ON installations
+WHEN NEW.install_status IN ('success', 'failed', 'aborted') BEGIN
+    UPDATE task_phases SET status = 'unknown'
+     WHERE task_type = 'install' AND task_id = NEW.id AND status = 'running';
+END;
+
+CREATE TRIGGER IF NOT EXISTS ansible_close_steps AFTER UPDATE OF ansible_status ON installations
+WHEN NEW.ansible_status IN ('success', 'failed', 'aborted', 'no_role') BEGIN
+    UPDATE task_phases SET status = 'unknown'
+     WHERE task_type = 'ansible' AND task_id = NEW.id AND status = 'running';
+END;
+
+CREATE TRIGGER IF NOT EXISTS wipes_close_steps AFTER UPDATE OF wipe_status ON wipes
+WHEN NEW.wipe_status IN ('success', 'failed', 'aborted') BEGIN
+    UPDATE task_phases SET status = 'unknown'
+     WHERE task_type = 'wipe' AND task_id = NEW.id AND status = 'running';
+END;
+
+-- Les opérations finies avant ces déclencheurs.
+UPDATE task_phases SET status = 'unknown'
+ WHERE status = 'running' AND CASE task_type
+       WHEN 'install' THEN task_id IN (SELECT id FROM installations WHERE install_status IN ('success', 'failed', 'aborted'))
+       WHEN 'ansible' THEN task_id IN (SELECT id FROM installations WHERE ansible_status IN ('success', 'failed', 'aborted', 'no_role'))
+       WHEN 'wipe' THEN task_id IN (SELECT id FROM wipes WHERE wipe_status IN ('success', 'failed', 'aborted'))
+   END;
+
 -- actions — action utilisateur parente (2026-05-16)
 -- Regroupe 1 ou plusieurs sous-jobs (wipe, install, discovery, disk_test) sous
 -- une entité unique. Le token (hex 64 chars) est injecté dans les templates
