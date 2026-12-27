@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+use super::storage::descriptor_path;
 use crate::{connect, postboot, setting};
 use rusqlite::{params, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     error::Error,
-    fs,
+    fs::{self, File},
     io::{self, Write},
-    os::unix::fs::{chown, fchown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{fchown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
@@ -89,10 +90,12 @@ pub(crate) fn run(
 }
 
 fn publish(root: &Path, action: i64, rendered: postboot::Postboot) -> io::Result<()> {
+    // The web account owns the parent directory: work on opened directories,
+    // never on a path it could replace meanwhile.
     let gid = web_group();
-    create_directory(root, gid)?;
-    let folder = root.join(action.to_string());
-    create_directory(&folder, gid)?;
+    let directory = open_directory(root, gid)?;
+    let directory = open_directory(&descriptor_path(&directory).join(action.to_string()), gid)?;
+    let folder = descriptor_path(&directory);
 
     for (name, body) in [
         ("postboot.sh", rendered.script),
@@ -120,25 +123,29 @@ fn publish(root: &Path, action: i64, rendered: postboot::Postboot) -> io::Result
     Ok(())
 }
 
-fn create_directory(path: &Path, web: Option<u32>) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o750).create(path) {
-        Ok(()) => {
-            if let Some(gid) = web {
-                chown(path, None, Some(gid))?;
-            }
-            fs::set_permissions(path, fs::Permissions::from_mode(0o750))?;
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+fn open_directory(path: &Path, web: Option<u32>) -> io::Result<File> {
+    let created = match fs::DirBuilder::new().mode(0o750).create(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
         Err(error) => return Err(error),
+    };
+    let directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    if created {
+        if let Some(gid) = web {
+            fchown(&directory, None, Some(gid))?;
+        }
+        directory.set_permissions(fs::Permissions::from_mode(0o750))?;
     }
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir() || meta.mode() & 0o022 != 0 {
+    if directory.metadata()?.mode() & 0o022 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Unsafe postboot directory",
         ));
     }
-    Ok(())
+    Ok(directory)
 }
 
 fn web_group() -> Option<u32> {

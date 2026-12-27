@@ -65,6 +65,7 @@ php tests/unit/test_ansible_target_user.php
 python3 tests/unit/test_ansible_target_user.py
 python3 tests/integration/test_install_callback_authorization.py
 python3 tests/integration/test_install_artifact_phase.py
+python3 tests/integration/test_first_boot_files.py
 python3 tests/integration/test_pxe_agent_callback_authorization.py
 python3 tests/integration/test_discovery_identity_conflict.py
 python3 tests/unit/test_discovery_wait_window.py
