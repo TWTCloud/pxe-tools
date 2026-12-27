@@ -29,6 +29,10 @@ def unlock_pending() -> bool:
     return os.path.isfile(UNLOCK_FILE)
 
 
+# The console accepts no longer password.
+MAX_PASSWORD = 1024
+
+
 def _trusted_owners() -> set[int]:
     """Whoever runs the worker, and the console that writes the password."""
     owners = {os.geteuid()}
@@ -39,7 +43,7 @@ def _trusted_owners() -> set[int]:
 
 
 def _open_unlock_dir() -> int:
-    """/dev/shm is shared: any account may have created this name first."""
+    """Only the directory reserved for the console is used."""
     directory = os.open(UNLOCK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     info = os.fstat(directory)
     if info.st_uid not in _trusted_owners() or info.st_mode & 0o077:
@@ -82,7 +86,10 @@ def _claim_password() -> bytes:
                 info = os.fstat(content.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid not in _trusted_owners():
                     raise VaultLocked()
-                return content.read()
+                password = content.read(MAX_PASSWORD + 1)
+                if len(password) > MAX_PASSWORD:
+                    raise VaultLocked()
+                return password
         finally:
             os.unlink(claimed, dir_fd=directory)
     except OSError:

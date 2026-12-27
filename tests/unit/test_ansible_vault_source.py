@@ -53,6 +53,15 @@ class VaultSource(unittest.TestCase):
         self.refused()
         self.assertEqual(self.other.read_bytes(), b"other content")
 
+    def test_only_a_length_the_console_accepts_is_read(self):
+        for length, accepted in ((1024, True), (1025, False)):
+            self.write()
+            self.unlock.write_bytes(b"a" * length)
+            if accepted:
+                self.assertEqual(len(ansible_vault._claim_password()), length)
+            else:
+                self.refused()
+
     def test_special_file_is_refused_at_once(self):
         os.mkfifo(self.unlock, 0o600)
         self.refused()

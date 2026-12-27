@@ -200,11 +200,14 @@ fn reserve_vault(unlock: &Path, worker: u32, web: Option<(u32, u32)>) -> io::Res
             }
         }
         let found = fs::symlink_metadata(path)?;
-        if found.is_dir() && web.is_some_and(|(uid, _)| uid == found.uid()) {
-            return Ok(());
-        }
-        if found.is_dir() && found.uid() == worker {
-            break;
+        // Readers refuse any other mode: such a directory would stay unusable.
+        if found.is_dir() && found.mode() & 0o777 == 0o700 {
+            if web.is_some_and(|(uid, _)| uid == found.uid()) {
+                return Ok(());
+            }
+            if found.uid() == worker {
+                break;
+            }
         }
         // Its content may be endless: set it aside rather than empty it.
         let mut aside = path.as_os_str().to_owned();
@@ -564,8 +567,11 @@ mod tests {
         reserve(me + 1, None);
         assert_eq!(fs::read_dir(&vault).unwrap().count(), 0);
         assert!(!vault_unlocked(&vault.join("unlock"), me, None));
-        // The link and the foreign directory are set aside whole.
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
+        fs::set_permissions(&vault, fs::Permissions::from_mode(0o755)).unwrap();
+        reserve(me, web);
+        assert_eq!(fs::symlink_metadata(&vault).unwrap().permissions().mode() & 0o777, 0o700);
+        // The link, the foreign directory and the open one are set aside whole.
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 5);
         fs::remove_dir_all(root).unwrap();
     }
 }
