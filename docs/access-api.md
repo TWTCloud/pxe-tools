@@ -47,6 +47,11 @@ Envoyez le secret dans l’en-tête `Authorization: Bearer <jeton>` sur la conso
 | `GET /api/v1/installations` et `GET /api/v1/installations/{id}` | `activity.read` |
 | `GET /api/v1/jobs` et `GET /api/v1/jobs/{id}` | `jobs.read` |
 | `GET /api/v1/images` et `GET /api/v1/images/{id}` | `images.read` |
+| `POST /api/v1/devices/{id}/ansible/{redeploy,retry}` | `ansible.run` |
+| `GET /api/v1/remote-hosts` et `GET /api/v1/remote-hosts/{id}` | `remote_hosts.read` |
+| `POST /api/v1/remote-hosts` | `remote_hosts.write` |
+| `POST /api/v1/remote-hosts/{id}/verify` et `POST /api/v1/remote-hosts/{id}/runs` | `remote_hosts.read` et `ansible.run` |
+| `GET /api/v1/remote-hosts/{id}/runs` et `GET /api/v1/remote-hosts/{id}/runs/{run}` | `remote_hosts.read` |
 | `GET /api/v1/openapi.json` | tout jeton valide |
 
 `openapi.json` décrit chaque adresse, ses droits, ses champs et ses erreurs au format OpenAPI 3.1. Donnez-le à un générateur de client ou à un outil d’essai. Le même fichier est lisible dans [le dépôt](../server/src/web/api/openapi.json).
@@ -55,7 +60,7 @@ Les collections utilisent `?page=1` avec 100 entrées par page et renvoient `ite
 
 Un jeton absent, expiré ou révoqué renvoie `401`. Un jeton valide dont les droits sont insuffisants renvoie `403` avec le droit attendu dans `scope`. Les autres refus renvoient `error`, un code stable, et selon le cas `message`, une phrase en français, et `field`, le champ en cause. Une réponse peut gagner de nouveaux champs : ignorez ceux que vous ne connaissez pas.
 
-Chaque ajout, commande, lancement ou annulation figure dans le journal des accès, avec le compte et le jeton.
+Chaque ajout, commande, vérification, lancement ou annulation figure dans le journal des accès, avec le compte et le jeton.
 
 Un jeton émis avant une mise à jour garde ses droits : pour lui en ajouter, renouvelez-le ou créez-en un autre.
 
@@ -162,3 +167,104 @@ curl -sS -X POST "$PXE/api/v1/deployments/42/cancel" \
 ```
 
 Une installation commencée n’est plus annulable : la réponse est `409 not_cancellable`. Une réinstallation lancée depuis la console, qui efface d’abord les disques, s’annule seulement depuis la console.
+
+## Configurer un serveur existant par l’API
+
+PXE Tools peut appliquer un playbook à un serveur qu’il n’a pas installé, appelé ici **serveur distant**. L’API ajoute le serveur, vérifie son identité, joue le playbook et donne le résultat.
+
+**L’API ne joue que des playbooks approuvés.** Dans les réglages Ansible, un administrateur doit exiger l’approbation des sources, puis approuver le playbook. La console peut se passer de cette approbation, l’API non. Des sources approuvées demandent aussi un inventaire Ansible explicite, hors du dépôt (`ANSIBLE_INVENTORY`).
+
+**Donnez `remote_hosts.write` avec prudence** : ce droit choisit les machines qui reçoivent les playbooks, donc les secrets que ces playbooks contiennent. Un programme qui rejoue seulement un playbook n’a besoin que de `remote_hosts.read` et `ansible.run`. Ces droits sont nouveaux : aucun compte et aucun jeton existant ne les a, sauf les administrateurs, qui peuvent les donner.
+
+### 1. Ajouter le serveur avec son empreinte
+
+Sur le serveur, lisez l’empreinte de sa clé SSH :
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+```bash
+curl -sS -X POST "$PXE/api/v1/remote-hosts" \
+  -H "Authorization: Bearer $JETON" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "srv-distant",
+    "address": "192.0.2.10",
+    "playbook": "site",
+    "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  }'
+```
+
+```json
+{"id": 3}
+```
+
+- `fingerprint` est obligatoire. Si vous ne pouvez pas la connaître, envoyez à la place `"accept_first_contact": true` : PXE Tools retient la première empreinte présentée, et rien ne prouve alors que le bon serveur répond.
+- `port` vaut 22 par défaut. `account` reprend par défaut le compte technique des réglages Ansible. `root` est refusé.
+- L’API n’accepte ni variables ni groupe Ansible. Un serveur qui en a besoin s’ajoute avec `sudo pxe-tools remote add`, puis se lance par l’API.
+- Le nom est unique : renvoyer la même demande donne `409 duplicate_server`, sans rien changer.
+
+### 2. Autoriser PXE Tools, puis vérifier
+
+`GET /api/v1/remote-hosts/3` donne `public_key`, la clé publique de PXE Tools, la même pour tous les serveurs. Autorisez-la pour le compte de connexion, qui doit obtenir `sudo` sans mot de passe. Python 3 doit être installé. La commande locale `sudo pxe-tools remote prepare srv-distant` affiche une commande qui prépare le serveur.
+
+```bash
+curl -sS -X POST "$PXE/api/v1/remote-hosts/3/verify" \
+  -H "Authorization: Bearer $JETON" -H "Content-Type: application/json" -d '{}'
+```
+
+La réponse donne l’identifiant d’une tâche, à suivre comme à l’étape 4. Le serveur est prêt quand son `state` vaut `ready`.
+
+### 3. Jouer le playbook
+
+```bash
+curl -sS -X POST "$PXE/api/v1/remote-hosts/3/runs" \
+  -H "Authorization: Bearer $JETON" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: configuration-2026-0001" \
+  -d '{}'
+```
+
+```json
+{"id": 58}
+```
+
+`Idempotency-Key` suit les mêmes règles que pour une installation : la même demande avec la même clé rend la même tâche, même terminée. Pour rejouer le playbook, prenez une nouvelle clé.
+
+| Statut et code | Que faire |
+| --- | --- |
+| `409 approval_disabled` | Faire exiger l’approbation des sources par un administrateur |
+| `409 playbook_not_approved`, `variables_not_approved` | Faire approuver le playbook ou les variables. Un playbook modifié depuis son approbation est refusé |
+| `409 host_key_changed` | L’empreinte a changé : vérifier le serveur. Seul un administrateur le débloque, avec `sudo pxe-tools remote trust` |
+| `409 server_not_verified` | Lancer la vérification |
+| `409 server_busy` | Attendre la fin de la tâche en cours |
+| `409 ansible_disabled` | Activer le module Ansible |
+
+### 4. Lire le résultat
+
+```bash
+curl -sS -H "Authorization: Bearer $JETON" "$PXE/api/v1/remote-hosts/3/runs/58"
+```
+
+```json
+{
+  "id": 58,
+  "type": "run",
+  "status": "success",
+  "message": "Provisionnement Ansible OK (srv-distant/site)",
+  "requested_by": "exploitation",
+  "created_at": "2026-12-27T10:00:00Z",
+  "started_at": "2026-12-27T10:00:02Z",
+  "ended_at": "2026-12-27T10:01:40Z"
+}
+```
+
+`pending` attend son tour, ou le déverrouillage du coffre Ansible. `running` est en cours. `success` et `failed` sont définitifs. `message` donne la raison d’un échec. L’API ne donne ni la sortie d’Ansible ni les variables, qui peuvent contenir un secret : lisez le journal dans la console ou avec `sudo pxe-tools remote log`.
+
+### Relancer Ansible sur une machine installée
+
+`POST /api/v1/devices/{id}/ansible/redeploy` rejoue le playbook de la machine. `POST /api/v1/devices/{id}/ansible/retry` relance la phase Ansible en échec de sa dernière installation. Les deux attendent `{}` et une clé `Idempotency-Key`, et exigent la même approbation. La réponse donne `job_id` et `deployment_id` :
+
+- pour `redeploy`, suivez `GET /api/v1/jobs/{job_id}`, avec le droit `jobs.read` ;
+- pour `retry`, suivez `GET /api/v1/deployments/{deployment_id}`, avec les droits du suivi d’une installation. L’installation doit avoir été programmée avec des sources approuvées.

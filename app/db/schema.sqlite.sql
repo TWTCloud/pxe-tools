@@ -270,6 +270,17 @@ CREATE TABLE IF NOT EXISTS api_requests (
     PRIMARY KEY (user_id, request_key)
 );
 
+-- Playbooks joués par l'API : la demande est l'adresse appelée, qui dit tout.
+-- Une relance déjà en attente répond à plusieurs clés.
+CREATE TABLE IF NOT EXISTS api_runs (
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_key  TEXT NOT NULL,
+    request      TEXT NOT NULL,
+    job_id       INTEGER NOT NULL REFERENCES init_jobs(id) ON DELETE CASCADE,
+    created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (user_id, request_key)
+);
+
 -- Identités OpenID Connect liées à un compte local. Le compte est retrouvé
 -- par l'émetteur et le sujet, jamais par l'adresse e-mail.
 CREATE TABLE IF NOT EXISTS user_identities (

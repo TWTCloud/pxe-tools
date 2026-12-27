@@ -268,6 +268,12 @@ const OPERATIONS: Record<string, string> = {
   "token.create": "Jeton créé", "token.rotate": "Jeton renouvelé", "token.revoke": "Jeton révoqué",
   "api.device_create": "Appareil ajouté par l’API", "api.device_power": "Commande envoyée par l’API",
   "api.deployment_create": "Installation demandée par l’API", "api.deployment_cancel": "Installation annulée par l’API",
+  "api.device_ansible": "Ansible relancé par l’API", "api.remote_add": "Serveur distant ajouté par l’API",
+  "api.remote_verify": "Vérification demandée par l’API", "api.remote_run": "Playbook lancé par l’API",
+  "remote.add": "Serveur distant ajouté", "remote.prepare": "Serveur distant préparé", "remote.trust": "Identité du serveur acceptée",
+  "remote.identity_declared": "Identité déclarée par le serveur", "remote.identity_changed": "Empreinte différente, serveur bloqué",
+  "remote.first_contact": "Première empreinte retenue", "remote.verify": "Vérification demandée", "remote.run": "Playbook lancé",
+  "remote.remove": "Serveur distant retiré",
 };
 
 function Journal() {

@@ -80,10 +80,7 @@ pub(in crate::web) fn launch(
         return Ok(if known == fingerprint {
             Ok(Launched { id, replayed: true })
         } else {
-            Err(Refusal {
-                code: "idempotency_key_reused",
-                ..Refusal::invalid("", "Cette clé d’unicité a déjà servi pour une autre demande. Envoyez une nouvelle clé.")
-            })
+            Err(Refusal::reused_key())
         });
     }
     let Some(device) = Device::get(tx, request.device_id)? else {
