@@ -67,6 +67,7 @@ python3 tests/integration/test_install_artifact_phase.py
 python3 tests/integration/test_pxe_agent_callback_authorization.py
 python3 tests/integration/test_discovery_identity_conflict.py
 python3 tests/unit/test_discovery_wait_window.py
+python3 tests/unit/test_discovery_cpu_level.py
 python3 tests/unit/test_disktest_parallel.py
 python3 tests/unit/test_grub_sbat_distribution.py
 python3 tests/unit/test_debian_shim_acquisition.py
@@ -93,6 +94,7 @@ python3 tests/unit/test_pxe_menu_rows.py
 python3 tests/unit/test_native_pxe_http_bind.py
 python3 tests/unit/test_network_activation.py
 python3 tests/unit/test_alpine_required.py
+python3 tests/unit/test_iso_share.py
 python3 tests/unit/test_native_upgrade_lifecycle.py
 python3 tests/unit/test_native_nginx_ownership.py
 python3 tests/unit/test_native_ownership_provenance.py
