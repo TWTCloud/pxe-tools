@@ -3394,6 +3394,8 @@ def _postboot_directory(name: str, parent: int | None, gid: int) -> int:
     directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         if created:
+            if os.fstat(directory).st_uid != os.geteuid() or os.listdir(directory):
+                raise ValueError("unexpected postboot directory")
             os.fchown(directory, -1, gid)
             os.fchmod(directory, 0o750)
         if os.fstat(directory).st_mode & 0o022:
@@ -3405,10 +3407,9 @@ def _postboot_directory(name: str, parent: int | None, gid: int) -> int:
 
 
 def _publish_postboot(action: str, files: dict[str, str]) -> None:
-    # Le compte web possède le dossier parent : chaque opération porte sur un
-    # descripteur déjà ouvert, jamais sur un chemin qu'il peut remplacer.
+    # Toutes les opérations portent sur le dossier ouvert une seule fois.
     gid = grp.getgrnam("www-data").gr_gid if os.geteuid() == 0 else -1
-    root = _postboot_directory(POSTBOOT_OUTPUT_DIR, None, gid)
+    root = _postboot_directory(os.path.normpath(POSTBOOT_OUTPUT_DIR), None, gid)
     try:
         folder = _postboot_directory(action, root, gid)
     finally:

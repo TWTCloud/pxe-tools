@@ -8,7 +8,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     os::unix::fs::{fchown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
@@ -90,10 +90,10 @@ pub(crate) fn run(
 }
 
 fn publish(root: &Path, action: i64, rendered: postboot::Postboot) -> io::Result<()> {
-    // The web account owns the parent directory: work on opened directories,
-    // never on a path it could replace meanwhile.
+    // Every operation applies to the directory opened once, without a trailing separator.
+    let root: PathBuf = root.components().collect();
     let gid = web_group();
-    let directory = open_directory(root, gid)?;
+    let directory = open_directory(&root, gid)?;
     let directory = open_directory(&descriptor_path(&directory).join(action.to_string()), gid)?;
     let folder = descriptor_path(&directory);
 
@@ -134,6 +134,11 @@ fn open_directory(path: &Path, web: Option<u32>) -> io::Result<File> {
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)?;
     if created {
+        if directory.metadata()?.uid() != unsafe { libc::geteuid() }
+            || fs::read_dir(descriptor_path(&directory))?.next().is_some()
+        {
+            return Err(io::Error::other("Unexpected postboot directory"));
+        }
         if let Some(gid) = web {
             fchown(&directory, None, Some(gid))?;
         }
