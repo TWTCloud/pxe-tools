@@ -276,6 +276,9 @@ def dhcp_server(request, tftp, log):
     extra = [
         'except-interface=lo',
         'dhcp-authoritative',
+        # Firmware, installer and installed system send different client identifiers. Keyed
+        # on them, one card gets a second lease and loses the address its boot session expects.
+        'dhcp-ignore-clid',
         # shim locates its second stage from the BOOTP file field and ignores option 67.
         # When that field is empty, the Windows shim loads the unsigned ipxe.efi of the TFTP root.
         'dhcp-no-override',
