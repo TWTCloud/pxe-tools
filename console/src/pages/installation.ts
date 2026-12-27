@@ -121,12 +121,19 @@ export interface Reglages {
   racine: "" | "disabled" | "enabled";
   /** Réglages fins, sous leur nom de champ `opt_…`. */
   fins: Record<string, string>;
+  /** Partitionnement manuel : le réseau se règle carte par carte au lieu de suivre le modèle. */
+  parCarte: boolean;
+  cartes: ChampsCartes;
 }
+
+/** Le réseau carte par carte, sous les noms de champ du moteur. */
+export type ChampsCartes = { network_primary?: string; [champ: `net_${string}`]: string };
 
 export const reglagesInitiaux = (nom: string, dns: string[], domaine = ""): Reglages => ({
   nom, modeleId: "", compte: "admin", courriel: "", motDePasse: "", motDePasse2: "", root: "", root2: "", windows: "unattended", langue: "", cle: "",
   reseau: "", ip: "", prefixe: "24", passerelle: "", dns: dns.join(" "), autreImage: false, ansible: "", playbook: "", variables: "",
   domaine, identifiant: "", nomComplet: "", groupes: "", secret: "", secret2: "", cles: "", racine: "", fins: {},
+  parCarte: false, cartes: {},
 });
 
 /** Le choix fait pour cette installation passe devant le modèle. */
