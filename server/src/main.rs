@@ -431,6 +431,9 @@ fn handle(
                     if pxe::neighbor::refused(&db, ip, param(&args, "mac"))? {
                         return json_response(failure(403, "unknown network card"));
                     }
+                    if pxe::shared_card(&db, param(&args, "mac"))? {
+                        return json_response(failure(409, "network card shared by several devices"));
+                    }
                     let body = pxe::discovery_phase(&mut db, phase, param(&args, "mac"))?;
                     return json_response(Ok((200, body)));
                 }
@@ -497,6 +500,9 @@ fn handle(
                     if pxe::neighbor::refused(&db, ip, mac)? =>
                 {
                     failure(403, "unknown network card")
+                }
+                "/api/machine-ready" if pxe::shared_card(&db, mac)? => {
+                    failure(409, "network card shared by several devices")
                 }
                 "/api/discovery-action" => discovery::poll(&mut db, mac),
                 "/api/install-start" => install::start(

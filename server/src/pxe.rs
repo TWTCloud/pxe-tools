@@ -233,7 +233,10 @@ pub fn owners_of_mac(db: &Connection, mac: &str) -> rusqlite::Result<Vec<i64>> {
 
 /// Une carte commune à plusieurs appareils n’en désigne aucun : le noter sur chaque fiche.
 pub fn shared_card(db: &Connection, mac: &str) -> rusqlite::Result<bool> {
-    let owners = owners_of_mac(db, mac)?;
+    let Some(mac) = normalize_mac(mac) else {
+        return Ok(false);
+    };
+    let owners = owners_of_mac(db, &mac)?;
     if owners.len() < 2 {
         return Ok(false);
     }

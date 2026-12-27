@@ -232,7 +232,8 @@ mod tests {
             [],
         )
         .unwrap();
-        for uri in [format!("/api/disktest-job?mac={TESTED}"), format!("/api/discovery-action?mac={TESTED}"), format!("/wipe.sh?mac={TESTED}")] {
+        for uri in [format!("/api/disktest-job?mac={TESTED}"), format!("/api/discovery-action?mac={TESTED}"), format!("/wipe.sh?mac={TESTED}"),
+            format!("/api/machine-ready?mac={TESTED}"), format!("/api/discovery?phase=action_poweroff&mac={TESTED}")] {
             assert_eq!(site.ask("192.0.2.12", &uri, "").0, 409, "{uri}");
         }
         TABLE.set(String::new());
@@ -255,15 +256,23 @@ mod tests {
         site.open().execute("UPDATE machines SET inventory_json=NULL WHERE id=1", []).unwrap();
         let (status, body) = site.send(Method::Post, "192.0.2.66", "/api/discovery", "", &report(WIPED));
         assert_eq!(status, 200, "{body}");
-        let warned: bool = site
-            .open()
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM machine_events WHERE machine_id=1 AND message LIKE 'Premier inventaire reçu%')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(warned);
+        // The same holds for the report that creates the device.
+        let created = "02:00:00:00:00:77";
+        let body = format!(r#"{{"mac":"{created}","inventory":{{}},"disks":[],"interfaces":[{{"mac":"{created}"}},{{"mac":"{OTHER}"}}]}}"#);
+        let (status, body) = site.send(Method::Post, "192.0.2.66", "/api/discovery", "", &body);
+        assert_eq!(status, 200, "{body}");
+        for mac in [WIPED, created] {
+            let warned: bool = site
+                .open()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM machine_events WHERE message LIKE 'Premier inventaire reçu%'
+                     AND machine_id=(SELECT id FROM machines WHERE mac=?))",
+                    [mac],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(warned, "{mac}");
+        }
         TABLE.set(String::new());
     }
 

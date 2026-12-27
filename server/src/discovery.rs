@@ -116,6 +116,19 @@ fn too_deep(value: &Value, depth: usize) -> bool {
         && (depth >= 64 || crate::pxe::array_values(value).any(|item| too_deep(item, depth + 1)))
 }
 
+fn note_first_inventory(
+    db: &Connection,
+    machine: i64,
+    peer: Option<IpAddr>,
+    expected: &str,
+) -> rusqlite::Result<()> {
+    let Some(card) = neighbor::other_card(peer, expected) else {
+        return Ok(());
+    };
+    let message = format!("Premier inventaire reçu de la carte {card}, et non de {expected} : vérifiez-le avant de choisir une action.");
+    log_event(db, machine, "warning", &message, None, None)
+}
+
 pub fn report(
     db: &mut Connection,
     ip: Option<IpAddr>,
@@ -187,6 +200,7 @@ pub fn report(
                 params![mac, inventory, wait_minutes(&tx)?, boot_arch],
             )?;
             let machine = tx.last_insert_rowid();
+            note_first_inventory(&tx, machine, peer, &mac)?;
             (machine, json!({"status":"created", "machine_id":machine}))
         }
         [(machine, primary, status)] => {
@@ -201,9 +215,8 @@ pub fn report(
                     tx.commit()?;
                     return failure(403, "unknown network card");
                 }
-            } else if let Some(card) = neighbor::other_card(peer, primary) {
-                let message = format!("Premier inventaire reçu de la carte {card}, et non de {primary} : vérifiez-le avant de choisir une action.");
-                log_event(&tx, *machine, "warning", &message, None, None)?;
+            } else {
+                note_first_inventory(&tx, *machine, peer, primary)?;
             }
             tx.execute(
                 "UPDATE machines SET inventory_json = ?, last_seen_at = CURRENT_TIMESTAMP,

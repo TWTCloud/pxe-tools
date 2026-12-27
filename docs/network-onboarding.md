@@ -62,7 +62,7 @@ PXE Tools compare la carte réseau qui répond avec celles relevées par l'inven
 l'appareil. En cas d'écart, la demande est refusée et le journal de l'appareil l'indique :
 
 - après un changement de carte réseau, supprimez la fiche puis relancez l'inventaire ;
-- avec un relais DHCP, réservez un réseau séparé au démarrage PXE.
+- avec un relais DHCP, cette comparaison ne s'applique pas : réservez un réseau séparé.
 
 ## Console et services de démarrage
 
