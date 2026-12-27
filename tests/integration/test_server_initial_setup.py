@@ -11,6 +11,7 @@ from http.client import HTTPConnection, HTTPSConnection
 from html.parser import HTMLParser
 import json
 import os
+import pwd
 from pathlib import Path
 import secrets
 import shutil
@@ -2492,6 +2493,9 @@ def verify_worker_service(binary):
                 while (unlocked.exists() or claimed.is_symlink()) and time.monotonic() < deadline:
                     time.sleep(.1)
                 assert preserved.exists() and not unlocked.exists() and not claimed.is_symlink()
+                if os.geteuid() == 0:
+                    # The console writes there: a directory left to root would lock it out.
+                    assert vault.stat().st_uid == pwd.getpwnam('www-data').pw_uid
                 assert not helper_calls.exists()
                 assert not calls.exists()
                 temporary = root/'db.conf.new'

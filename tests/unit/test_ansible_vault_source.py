@@ -4,6 +4,7 @@
 
 import os
 from pathlib import Path
+import pwd
 import sys
 import tempfile
 import unittest
@@ -51,6 +52,21 @@ class VaultSource(unittest.TestCase):
         os.link(self.other, self.unlock)
         self.refused()
         self.assertEqual(self.other.read_bytes(), b"other content")
+
+    def test_special_file_is_refused_at_once(self):
+        os.mkfifo(self.unlock, 0o600)
+        self.refused()
+
+    def test_root_accepts_what_the_console_wrote(self):
+        self.write()
+        me = pwd.getpwuid(os.getuid()).pw_name
+        with patch.object(ansible_vault.os, "geteuid", return_value=0), patch.object(ansible_vault, "WEB_ACCOUNT", me):
+            self.assertEqual(ansible_vault._claim_password(), b"typed password")
+
+    def test_file_of_another_account_is_refused(self):
+        self.write()
+        with patch.object(ansible_vault, "_trusted_owners", side_effect=[{os.getuid()}, {os.getuid() + 4242}]):
+            self.refused()
 
     def test_only_the_console_directory_is_read(self):
         self.write()
