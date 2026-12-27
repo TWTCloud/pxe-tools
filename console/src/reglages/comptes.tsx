@@ -7,7 +7,7 @@ import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { ChangementCompte, Comptes as VueComptes, CompteUtilisateur, DroitsDeGroupe, JournalAcces } from "../api/types.ts";
 import { ChoixDroits, libelles } from "../comptes/droits.tsx";
-import { Jetons } from "../comptes/jetons.tsx";
+import { Jetons, JetonDeService } from "../comptes/jetons.tsx";
 import { Confirmation } from "../composants.tsx";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
@@ -26,11 +26,12 @@ export function Comptes() {
   const [groupe, setGroupe] = useState<EditionGroupe>();
   const [retrait, setRetrait] = useState<CompteUtilisateur>();
   const [fenetre, setFenetre] = useState<"jetons" | "journal">();
+  const [service, setService] = useState<CompteUtilisateur>();
   return (
     <Section id="comptes" corps="p-0" commande={vue?.managed && <Button size="sm" variant="secondary" icon={PlusIcon} onClick={() => setEdition("nouveau")}>Ajouter un compte</Button>}>
       {!vue ? <Attente erreur={erreur} /> : !vue.managed ? <Activation /> : (
         <>
-          <ListeComptes vue={vue} modifier={setEdition} desactiver={setRetrait} reactiver={(c) => void executer(source.changerCompte(c.id, { enabled: true }), "Compte réactivé", c.username)} />
+          <ListeComptes vue={vue} modifier={setEdition} creerJeton={setService} desactiver={setRetrait} reactiver={(c) => void executer(source.changerCompte(c.id, { enabled: true }), "Compte réactivé", c.username)} />
           {vue.group_providers.length > 0 && <Groupes vue={vue} modifier={setGroupe} />}
           <Ligne titre="Jetons de tous les comptes" texte="Les accès à l’API créés par chaque compte.">
             <Button size="sm" variant="secondary" onClick={() => setFenetre("jetons")}>Consulter</Button>
@@ -52,8 +53,11 @@ export function Comptes() {
               </LayerDialog.Content>
             )}
           </LayerDialog.Root>
+          <JetonDeService compte={service} droits={vue.rights} fermer={() => setService(undefined)} />
           <Confirmation ouvert={retrait !== undefined} fermer={() => setRetrait(undefined)} danger titre={`Désactiver le compte « ${retrait?.username ?? ""} » ?`} action="Désactiver"
-            texte="Cette personne ne pourra plus se connecter et ses jetons sont révoqués. Ses actions passées restent dans l’activité, et vous pourrez réactiver le compte."
+            texte={retrait?.service
+              ? "Ses jetons sont révoqués : le programme qui s’en sert perd aussitôt l’accès. Ses actions passées restent dans l’activité. Si vous réactivez ce compte, il lui faudra un nouveau jeton."
+              : "Cette personne ne pourra plus se connecter et ses jetons sont révoqués. Ses actions passées restent dans l’activité, et vous pourrez réactiver le compte."}
             surAction={() => source.changerCompte(retrait!.id, { enabled: false }).then(() => { annoncer("Compte désactivé", retrait!.username); invalider(); })} />
         </>
       )}
@@ -71,7 +75,7 @@ function Activation() {
 
 export function resume(compte: CompteUtilisateur, vue: Pick<VueComptes, "rights" | "external">): string {
   const droits = compte.admin ? "Administrateur : tous les droits" : compte.rights.length ? libelles(vue.rights, compte.rights) : "Aucun droit";
-  if (vue.external) return droits;
+  if (vue.external || compte.service) return droits;
   const moyens = [...(compte.password ? ["mot de passe"] : []), ...compte.identities.map((i) => i.label)];
   return [
     droits,
@@ -81,18 +85,19 @@ export function resume(compte: CompteUtilisateur, vue: Pick<VueComptes, "rights"
   ].filter(Boolean).join(" · ");
 }
 
-export function ListeComptes({ vue, modifier, desactiver, reactiver }: {
-  vue: VueComptes; modifier: (compte: CompteUtilisateur) => void; desactiver: (compte: CompteUtilisateur) => void; reactiver: (compte: CompteUtilisateur) => void;
+export function ListeComptes({ vue, modifier, creerJeton, desactiver, reactiver }: {
+  vue: VueComptes; modifier: (compte: CompteUtilisateur) => void; creerJeton: (compte: CompteUtilisateur) => void; desactiver: (compte: CompteUtilisateur) => void; reactiver: (compte: CompteUtilisateur) => void;
 }) {
   return (
     <>
       {vue.accounts.map((compte) => (
         <Ligne key={compte.id} texte={resume(compte, vue)}
-          titre={<span className="flex items-center gap-2">{compte.username}{compte.current && <Badge variant="outline">Vous</Badge>}{!compte.enabled && <Badge variant="outline">Désactivé</Badge>}</span>}>
+          titre={<span className="flex items-center gap-2">{compte.username}{compte.current && <Badge variant="outline">Vous</Badge>}{compte.service && <Badge variant="outline">Service</Badge>}{!compte.enabled && <Badge variant="outline">Désactivé</Badge>}</span>}>
           <DropdownMenu>
             <DropdownMenu.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label={`Actions pour ${compte.username}`}><DotsThreeIcon size={18} weight="bold" /></Button>} />
             <DropdownMenu.Content className="min-w-52">
               <DropdownMenu.Item icon={PencilSimpleIcon} onClick={() => modifier(compte)}>Modifier…</DropdownMenu.Item>
+              {compte.service && compte.enabled && <DropdownMenu.Item icon={KeyIcon} disabled={compte.rights.length === 0} onClick={() => creerJeton(compte)}>Créer un jeton…</DropdownMenu.Item>}
               {compte.current && <DropdownMenu.Item icon={UserIcon} onClick={() => aller("/compte")}>Gérer mon compte</DropdownMenu.Item>}
               {!compte.current && <DropdownMenu.Separator />}
               {!compte.current && (compte.enabled
@@ -129,14 +134,18 @@ export function changement(compte: CompteUtilisateur, saisie: SaisieModification
 
 function FenetreCompte({ vue, compte, fermer }: { vue: VueComptes; compte: CompteUtilisateur | undefined; fermer: () => void }) {
   const [nom, setNom] = useState("");
+  const [service, setService] = useState(compte?.service ?? false);
   const [v, setV] = useState<SaisieModification>({ admin: compte?.admin ?? false, rights: compte?.rights ?? [], password: "", unlink: [], code: "" });
   const changer = (c: Partial<SaisieModification>) => setV((x) => ({ ...x, ...c }));
   const { envoi, refus, message, envoyer } = useEnvoi();
-  const local = !vue.external;
+  const local = !vue.external && !service;
+  // Un compte de service ne se connecte pas et ne reçoit que des droits ouverts à l’API.
+  const droits = service ? vue.rights.filter((d) => d.api) : vue.rights;
   const enregistrer = () =>
     envoyer(async () => {
       if (compte) await source.changerCompte(compte.id, changement(compte, v));
-      else await source.creerCompte({ username: nom.trim(), password: v.password, admin: v.admin, rights: v.rights, code: v.code.trim() });
+      else if (service) await source.creerCompte({ username: nom.trim(), password: "", admin: false, rights: v.rights.filter((cle) => droits.some((d) => d.key === cle)), code: "", service });
+      else await source.creerCompte({ username: nom.trim(), password: v.password, admin: v.admin, rights: v.rights, code: v.code.trim(), service });
       annoncer(compte ? "Compte modifié" : "Compte ajouté", compte?.username ?? nom.trim());
       invalider();
       fermer();
@@ -147,7 +156,13 @@ function FenetreCompte({ vue, compte, fermer }: { vue: VueComptes; compte: Compt
       <LayerDialog.Title>{compte ? `Modifier « ${compte.username} »` : "Ajouter un compte"}</LayerDialog.Title>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
-          {!compte && <Input label={vue.external ? "Identifiant Authentik" : "Identifiant"} autoComplete="off" spellCheck={false} maxLength={256} value={nom} onChange={(e) => setNom(e.target.value)} {...enErreur(refus.username)} />}
+          {!compte && <Input label={service ? "Nom du service" : vue.external ? "Identifiant Authentik" : "Identifiant"} autoComplete="off" spellCheck={false} maxLength={service ? 64 : 256} value={nom} onChange={(e) => setNom(e.target.value)} {...enErreur(refus.username)} />}
+          {!compte && (
+            <div className="flex flex-col gap-1.5">
+              <Checkbox label="Compte de service, pour un programme" checked={service} onCheckedChange={(coche) => setService(Boolean(coche))} />
+              {service && <p className="m-0 text-sm text-pretty text-kumo-subtle">Il utilise seulement l’API et ne peut pas se connecter à la console. Ses jetons restent valables au départ de la personne qui les a créés.</p>}
+            </div>
+          )}
           {local && <SensitiveInput label={compte ? "Nouveau mot de passe (facultatif)" : vue.providers ? "Mot de passe initial (facultatif)" : "Mot de passe initial"} autoComplete="new-password" value={v.password} onValueChange={(password) => changer({ password })}
             {...(refus.password ? enErreur(refus.password) : { description: compte || !vue.providers ? "12 caractères au minimum." : "12 caractères au minimum. Laissez vide pour un compte qui se connecte seulement par un fournisseur d’identité." })} />}
           {local && compte && compte.identities.length > 0 && (
@@ -163,8 +178,8 @@ function FenetreCompte({ vue, compte, fermer }: { vue: VueComptes; compte: Compt
             {...(refus.code ? enErreur(refus.code) : { description: "Code affiché à la personne quand son fournisseur d’identité l’a authentifiée sans compte PXE Tools." })} />}
           {compte?.by_groups ? <DroitsParGroupes compte={compte} vue={vue} /> : (
             <>
-              <Checkbox label="Administrateur : tous les droits" checked={v.admin} onCheckedChange={(coche) => changer({ admin: Boolean(coche) })} />
-              {!v.admin && <ChoixDroits droits={vue.rights} choisis={v.rights} changer={(rights) => changer({ rights })} />}
+              {!service && <Checkbox label="Administrateur : tous les droits" checked={v.admin} onCheckedChange={(coche) => changer({ admin: Boolean(coche) })} />}
+              {(service || !v.admin) && <ChoixDroits droits={droits} choisis={v.rights} changer={(rights) => changer({ rights })} />}
             </>
           )}
           <Echec message={message} />

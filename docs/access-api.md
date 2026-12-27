@@ -10,6 +10,18 @@ Avec un fournisseur OpenID Connect (Keycloak, Authentik, Authelia, Cloudflare Ac
 
 La désactivation d’un compte local ou la réinitialisation de son mot de passe invalide ses sessions et révoque ses jetons. La désactivation d’un compte Authentik bloque son accès à la console et révoque également ses jetons. Les retraits de droits restreignent immédiatement les jetons déjà délivrés. Pour revenir à une version antérieure de PXE Tools, restaurez d’abord une sauvegarde antérieure à la mise à niveau, y compris la configuration Authentik.
 
+## Comptes de service
+
+Le jeton d’une personne est révoqué quand son compte est désactivé. Pour qu’un programme ne s’arrête pas ce jour-là, donnez-lui un **compte de service** : il n’appartient à personne, utilise seulement l’API et ne peut jamais se connecter à la console. Il n’a ni mot de passe, ni identité liée, ni statut d’administrateur, et ne reçoit que des droits ouverts à l’API.
+
+1. Dans **Comptes et droits**, un administrateur ajoute un compte de service avec les seuls droits utiles au programme.
+2. Il lui crée un jeton. Le secret s’affiche une seule fois.
+3. Le journal des accès nomme l’administrateur qui crée le jeton et le service qui le reçoit.
+
+**Changer de jeton sans coupure** : créez un second jeton pour le même compte de service, mettez-le en place dans le programme, vérifiez, puis révoquez l’ancien. Les deux fonctionnent entre-temps. À l’inverse, une rotation remplace le secret aussitôt.
+
+Désactiver un compte de service révoque ses jetons. S’il est réactivé, créez-lui un nouveau jeton.
+
 ## Profil
 
 Ouvrez le menu portant votre identifiant, puis **Mon profil**. Un compte local peut modifier son mot de passe avec le mot de passe actuel. Le changement ferme les autres sessions de console et conserve les jetons déjà délivrés. Authentik gère le mot de passe et la session des comptes qui utilisent ce fournisseur. Avec un fournisseur OpenID Connect, **Lier mon compte …** associe le compte connecté à son identité chez ce fournisseur.

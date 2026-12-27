@@ -1367,14 +1367,21 @@ def verify_access_migration(binary, root):
     config = root/'legacy-access.conf'
     with sqlite3.connect(database) as db:
         db.executescript((ROOT/'app/db/schema.sqlite.sql').read_text())
-        for column in ('is_admin', 'enabled', 'permissions', 'external', 'session_epoch', 'managed_password_hash'):
+        # `service` d’abord : sa contrainte lit les autres colonnes.
+        for column in ('service', 'is_admin', 'enabled', 'permissions', 'external', 'session_epoch', 'managed_password_hash'):
             db.execute(f'ALTER TABLE users DROP COLUMN {column}')
         db.execute("INSERT INTO users(username,password_hash) VALUES('legacy','legacy-hash')")
     config.write_text(json.dumps({'driver':'sqlite','path':str(database)}))
     subprocess.run([binary, '--migrate-schema', config], check=True)
     with sqlite3.connect(database) as db:
-        assert db.execute('SELECT username,password_hash,is_admin,enabled FROM users').fetchall() == [
-            ('legacy','legacy-hash',1,1)]
+        assert db.execute('SELECT username,password_hash,is_admin,enabled,service FROM users').fetchall() == [
+            ('legacy','legacy-hash',1,1,0)]
+        try:
+            db.execute('UPDATE users SET service=1')
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError('Un compte de personne ne devient pas un compte de service')
         db.execute("INSERT INTO users(username,password_hash) VALUES('new','new-hash')")
     subprocess.run([binary, '--migrate-schema', config], check=True)
     with sqlite3.connect(database) as db:
