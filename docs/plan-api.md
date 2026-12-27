@@ -1,0 +1,170 @@
+# Plan : piloter PXE Tools par l'API
+
+Date : 27 décembre 2026. État du code lu : `main` au commit `7a84cd2c`.
+
+## Le besoin
+
+Un script ou un autre service doit pouvoir lancer une installation, la suivre et lire son résultat, puis
+appliquer une configuration Ansible, sans passer par la console. L'usage vise d'abord les administrateurs.
+Ni la console ni l'API n'ont à être exposées sur Internet.
+
+Règle de départ : **l'API reprend les contrôles et les refus de la console**. Elle appelle les mêmes fonctions,
+avec un compte réduit aux droits du jeton. Une règle recopiée finirait par diverger.
+
+## Ce que l'API couvre
+
+« Existe » : dans `main`. « Lot n » : à faire. « Exclu » : volontairement absent, avec la raison.
+
+| Action de la console | API v1 |
+|---|---|
+| Lister et lire les appareils | Existe |
+| Ajouter un appareil | Existe |
+| Redémarrer, arrêter, refaire l'inventaire | Existe |
+| Lister et lire les installations, les tâches et les images | Existe |
+| Lister et lire les modèles, sans secret | Lot 2 |
+| Savoir ce qu'un appareil peut recevoir : blocages, images, modèles, disques | Lot 2 |
+| Installer Debian à partir d'un modèle guidé | Lot 2 |
+| Suivre une installation : étapes, fin, raison d'un échec | Lot 2 |
+| Annuler une installation qui n'a pas commencé | Lot 2 |
+| Créer un compte de service et ses jetons | Lot 3, dans la console. Exclu de l'API : un jeton ne doit pas pouvoir en créer un autre. |
+| Ajouter un serveur existant avec son empreinte, lui appliquer un playbook approuvé, lire le résultat | Lot 4 |
+| Relancer ou redéployer Ansible sur une machine installée | Lot 4 |
+| Installer un autre Linux ou Proxmox VE à partir d'un modèle | Lot 6 |
+| Installer Debian avec un partitionnement personnalisé (RAID, LVM, plusieurs disques) | Lot 6 |
+| Installer Windows à partir d'un modèle | Lot 6 |
+| Remplacer le réseau, le compte ou le playbook du modèle pour une installation | Lot 6, sur demande |
+| Installer plusieurs appareils en une demande | Exclu : l'appelant envoie une demande par appareil. |
+| Modifier la fiche d'un appareil, corriger son état, retirer une réservation DHCP | À faire sur demande |
+| Supprimer un appareil | Exclu pour l'instant : l'historique part avec la fiche. |
+| Effacer un disque sans installer, tester un disque en écriture | Exclu : trop destructeur pour un premier périmètre. |
+| Tester un disque en lecture seule | À faire sur demande |
+| Clôturer un suivi, mode récupération | Exclu : demande quelqu'un devant la machine. |
+| Créer, modifier, importer ou supprimer un modèle | Exclu pour l'instant : il porte des comptes et des mots de passe. |
+| Télécharger, activer ou retirer une image | À faire sur demande |
+| Réseau PXE, certificat, port, mises à jour, réinitialisation | Exclu : réservé aux administrateurs connectés. |
+| Comptes, droits, jetons, approbation Ansible | Exclu : ces décisions encadrent l'API elle-même. |
+
+## Format
+
+- Préfixe `/api/v1/`, en HTTPS, avec `Authorization: Bearer <jeton>`.
+- JSON dans les deux sens. Les identifiants sont des nombres, comme aujourd'hui dans l'API v1.
+- Collections : `{"items": […], "page": 1, "next_page": null}`, 100 entrées par page.
+- Un champ inconnu dans une demande est refusé.
+- Une réponse peut gagner un champ sans changer de version ; un champ existant ne change ni de nom ni de sens.
+- Aucune réponse ne contient de secret : ni mot de passe, ni empreinte de mot de passe, ni variable Ansible, ni
+  journal brut.
+
+Erreurs : `{"error": "code", "message": "phrase", "field": "champ"}`. Le code est stable et se lit par
+programme. La phrase est celle de la console, en français ; `message` et `field` peuvent manquer.
+
+| Statut | Sens |
+|---|---|
+| 400 | Demande illisible, ou clé d'unicité absente |
+| 401 | Jeton absent, expiré ou révoqué |
+| 403 | Droit manquant ; `scope` donne lequel |
+| 404, 405 | Adresse ou élément inconnu, méthode refusée |
+| 409 | Refusé dans l'état actuel : appareil occupé, disque absent, ambigu ou différent |
+| 422 | Champ invalide, confirmation absente, clé d'unicité reprise pour une autre demande |
+| 503 | Serveur occupé : réessayer |
+
+## Lancer et suivre une installation (lot 2)
+
+| Méthode et chemin | Droit |
+|---|---|
+| `GET /api/v1/presets`, `GET /api/v1/presets/{id}` | `presets.read` |
+| `GET /api/v1/devices/{id}/deployment-options` | `deployments.write` |
+| `POST /api/v1/deployments` | `deployments.write` |
+| `GET /api/v1/deployments`, `GET /api/v1/deployments/{id}` | `activity.read` |
+| `POST /api/v1/deployments/{id}/cancel` | `deployments.write` |
+
+Un `deployment` va de la demande au résultat. Une `installation`, déjà dans l'API, n'existe que lorsque la
+machine a commencé : elle ne permet donc ni de suivre une attente ni d'annuler. Elle indiquera son `deployment_id`.
+
+**Le disque** est nommé par le chemin, la nature et la valeur de l'identité relevés à l'inventaire, tels que
+`deployment-options` les donne. Refus : `disk_not_found`, `disk_ambiguous`, `disk_changed`.
+
+**La confirmation** est `"confirm": "EFFACER"`, le mot que la console demande avant un effacement.
+
+**L'unicité** : l'en-tête `Idempotency-Key` est obligatoire au lancement. La clé est gardée par compte, dans la
+transaction qui programme l'installation. La même demande renvoyée rend la même installation, sans en lancer
+une autre. La même clé avec un autre contenu est refusée. Une demande refusée ne consomme pas sa clé.
+
+**La trace** : chaque écriture par l'API note le compte, le numéro et le nom du jeton dans le journal des accès.
+Une installation et son annulation le notent aussi dans leur suivi, sans le nom du jeton.
+
+**Premier périmètre** : les modèles Debian guidés qui portent leur accès (mot de passe ou clé SSH) et
+n'autorisent pas la connexion de `root`. Les autres sont refusés avec la raison. Accepter un mot de passe dans
+la demande reste possible plus tard.
+
+## Jetons pour un service (lot 3)
+
+Aujourd'hui, un jeton appartient au compte d'une personne : désactiver ce compte révoque ses jetons. La durée va
+de 24 heures à 365 jours, ou sans expiration.
+
+| Voie | Ce qui se passe au départ d'une personne | Coût |
+|---|---|---|
+| A. Compte de service | Rien : le jeton appartient au service | Une colonne, un formulaire |
+| B. Jeton sans propriétaire | Rien, mais droits, journal et révocation sont à refaire à part | Une seconde logique de droits |
+| C. Transférer les jetons d'un compte à l'autre | Oubli probable, donc coupure | Un geste manuel au mauvais moment |
+
+**Voie A retenue.** Un compte de service est un compte ordinaire qui ne peut pas se connecter :
+
+- ni mot de passe, ni identité liée, ni accès par un proxy, ni statut d'administrateur ;
+- seulement des droits ouverts à l'API ;
+- un administrateur le crée, lui donne ses jetons et peut le désactiver, ce qui révoque ses jetons ;
+- le journal nomme l'administrateur qui crée le jeton, puis le service qui s'en sert.
+
+**Rotation sans coupure** : un compte peut déjà avoir plusieurs jetons. On crée le nouveau, on le met en place
+dans le service, puis on révoque l'ancien. Les deux fonctionnent pendant le changement, et les clés d'unicité
+restent valables puisqu'elles suivent le compte. « Renouveler » garde son comportement actuel : il remplace le
+secret tout de suite. Aucun délai de grâce à ajouter.
+
+## Ansible et serveurs existants (lot 4)
+
+À coder après la fusion de la pile de la console, qui touche à l'approbation Ansible. Le lot suit
+[« Ajouter un serveur existant »](plan-images-et-sans-pxe.md#ajouter-un-serveur-existant--parcours-sans-friction) :
+
+- l'empreinte est donnée à l'ajout. Accepter celle de la première connexion doit être demandé explicitement, pour
+  chaque serveur ;
+- la vérification d'identité n'est jamais coupée par défaut, et une empreinte qui change bloque les playbooks ;
+- seul un playbook déjà approuvé peut être joué. L'approbation reste dans la console.
+
+Le droit `ansible.run` ne sera proposé aux jetons qu'avec ce lot.
+
+## Droits
+
+`presets.read` et `deployments.write` deviennent attribuables à un jeton avec le lot 2. **Un jeton déjà émis ne
+gagne rien** : ses droits sont enregistrés à sa création, et un droit absent le reste. Un test le vérifie avec un
+jeton d'avant la mise à jour.
+
+## Lots
+
+| Lot | Contenu | Dépend de |
+|---|---|---|
+| 1. Plan | Ce document | rien |
+| 2. Installation | Modèles, options d'un appareil, lancement, suivi, annulation. Essai réel sur une machine virtuelle avant la fusion. | 1 |
+| 3. Comptes de service | Compte sans connexion, jetons créés par un administrateur | 1 |
+| 5. Description OpenAPI | Fichier servi par l'API, avec un test qui échoue si une route manque | 2 |
+| 4. Ansible et serveurs existants | Ajout avec empreinte, playbook approuvé, résultat | pile de la console |
+| 6. Autres systèmes | Autres Linux, Debian personnalisé, Windows | 2, et le démarrage réseau de ces systèmes |
+
+## Plus tard : raccordement à un hyperviseur
+
+Rien n'est à coder pour l'instant. L'autre service demanderait une machine à PXE Tools, et **ne contacterait
+jamais l'hyperviseur lui-même**.
+
+1. PXE Tools demande à Proxmox VE de copier un modèle de machine virtuelle déjà prêt. C'est plus rapide qu'une
+   installation, et le résultat ne change pas d'une fois à l'autre.
+2. Il fournit la clé d'hôte SSH à la création. Il connaît donc l'identité de la machine avant la première
+   connexion, sans empreinte à recopier.
+3. Il applique le playbook approuvé, avec le même suivi qu'aujourd'hui.
+
+Accès à Proxmox VE : un compte dédié, avec un jeton limité au groupe de ressources où PXE Tools crée ses machines. Il
+ne peut ni toucher aux autres machines, ni administrer l'hyperviseur. Le certificat de l'hyperviseur est vérifié.
+
+À vérifier par un essai avant de décider :
+
+- comment remettre la clé d'hôte à la machine copiée sans qu'elle reste lisible dans sa configuration ;
+- les droits Proxmox VE minimaux pour copier, régler, démarrer et supprimer une machine ;
+- comment retrouver une machine créée quand la réponse de Proxmox VE se perd, pour ne pas en créer deux ;
+- qui supprime une machine virtuelle, et avec quelle confirmation.
