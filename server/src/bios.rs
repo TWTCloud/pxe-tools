@@ -41,6 +41,9 @@ pub fn serve(
     let Some(mac) = pxe::normalize_mac(raw_mac) else {
         return Ok(reply(400, "# Invalid PXE MAC address\n"));
     };
+    if pxe::neighbor::refused(db, Some(IpAddr::V4(peer)), &mac)? {
+        return Ok(reply(403, pxe::neighbor::REFUSED));
+    }
     let port = std::env::var("PXE_HTTP_PORT")
         .ok()
         .and_then(|value| value.parse().ok())

@@ -814,8 +814,8 @@ pub fn ping_phase(
 
 pub fn phase_for_request(
     db: &Connection,
+    token: &str,
     kind: &str,
-    id: i64,
     mac: &str,
     phase: &str,
     status: &str,
@@ -824,24 +824,28 @@ pub fn phase_for_request(
     if kind.is_empty() || phase.is_empty() {
         return Ok(400);
     }
-    let id = if id > 0 || mac.is_empty() {
-        id
-    } else {
-        let sql = match kind {
-            "install" | "ansible" => "SELECT i.id FROM installations i JOIN machines m ON i.machine_id=m.id
-                    WHERE LOWER(m.mac)=LOWER(?) AND i.install_status='in_progress' ORDER BY i.id DESC LIMIT 1",
-            "wipe" => "SELECT w.id FROM wipes w JOIN machines m ON w.machine_id=m.id
-                    WHERE LOWER(m.mac)=LOWER(?) AND w.wipe_status IN ('pending','running') ORDER BY w.id DESC LIMIT 1",
-            _ => return Ok(404),
-        };
-        db.query_row(sql, [mac], |row| row.get(0))
-            .optional()?
-            .unwrap_or(0)
+    let Some(action) = authorized_action(db, token)?.filter(|_| kind == "install") else {
+        return Ok(404);
     };
-    if id <= 0 {
+    let machine = match normalize_mac(mac) {
+        Some(mac) => machine_for_mac(db, &mac)?,
+        None => None,
+    };
+    if machine != Some(action.machine) {
         return Ok(404);
     }
-    ping_phase(db, kind, id, phase, status, message)?;
+    let install = db
+        .query_row(
+            "SELECT id FROM installations WHERE action_id = ? AND install_status = 'in_progress'
+             ORDER BY id DESC LIMIT 1",
+            [action.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(install) = install else {
+        return Ok(404);
+    };
+    ping_phase(db, kind, install, phase, status, message)?;
     Ok(204)
 }
 

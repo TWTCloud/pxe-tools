@@ -2,7 +2,8 @@
 
 use crate::disk_identity;
 use crate::pxe::{
-    interface_macs, is_php_array, log_event, machine_for_mac, normalize_mac, set_machine_status,
+    card_macs, interface_macs, is_php_array, log_event, machine_for_mac, neighbor, normalize_mac,
+    set_machine_status,
 };
 use crate::{failure, ApiResult};
 use base64::{
@@ -139,6 +140,7 @@ pub fn report(
     let macs: HashSet<_> = std::iter::once(mac.clone())
         .chain(interface_macs(&data["interfaces"]))
         .collect();
+    let peer = ip;
     let ip = ip.map(|ip| ip.to_string());
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let started: String = tx.query_row(
@@ -188,6 +190,16 @@ pub fn report(
             (machine, json!({"status":"created", "machine_id":machine}))
         }
         [(machine, primary, status)] => {
+            let recorded: Option<String> = tx.query_row(
+                "SELECT inventory_json FROM machines WHERE id = ?",
+                [machine],
+                |row| row.get(0),
+            )?;
+            // Le premier inventaire apprend les cartes ; les suivants viennent de l’une d’elles.
+            if !card_macs(recorded.as_deref()).is_empty() && neighbor::foreign(&tx, peer, *machine)? {
+                tx.commit()?;
+                return failure(403, "unknown network card");
+            }
             tx.execute(
                 "UPDATE machines SET inventory_json = ?, last_seen_at = CURRENT_TIMESTAMP,
                  awaiting_action_until = datetime('now', ? || ' minutes'), boot_arch = COALESCE(?, boot_arch)

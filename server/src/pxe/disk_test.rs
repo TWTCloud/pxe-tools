@@ -4,8 +4,8 @@ pub(crate) mod qualification;
 
 use super::{
     agent::{Input, Session},
-    array_values, client_in_subnet, is_php_array, log_event, machine_for_mac, normalize_mac,
-    set_machine_status,
+    array_values, client_in_subnet, is_php_array, log_event, machine_for_mac, neighbor,
+    normalize_mac, set_machine_status,
 };
 use crate::{
     arg, bearer, decimal,
@@ -147,6 +147,9 @@ fn start(db: &mut Connection, ip: Ipv4Addr, raw_mac: &str) -> rusqlite::Result<A
     let Some(mac) = normalize_mac(raw_mac) else {
         return Ok(failure(400, "mac required"));
     };
+    if neighbor::refused(db, Some(IpAddr::V4(ip)), &mac)? {
+        return Ok(failure(403, "unknown network card"));
+    }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(machine) = machine_for_mac(&tx, &mac)? else {
         return Ok(failure(404, "no active disk test job"));

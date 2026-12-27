@@ -483,7 +483,16 @@ fn handle(
                 "/api/discovery" => {
                     discovery::report(&mut db, ip, &body, arg(&form, "b64"), arg(&args, "b64"))
                 }
-                "/api/discovery-action" => discovery::poll(&mut db, mac),
+                "/api/discovery-action" => {
+                    let local = ip.is_some_and(|ip| ip.is_loopback() || is_mapped_loopback(ip));
+                    if !(local || in_subnet(ip, &request.subnet(&db)?))
+                        || pxe::neighbor::refused(&db, ip, mac)?
+                    {
+                        failure(403, "forbidden")
+                    } else {
+                        discovery::poll(&mut db, mac)
+                    }
+                }
                 "/api/install-start" => install::start(
                     &mut db,
                     ip.is_some_and(|peer| {
@@ -641,8 +650,8 @@ fn handle(
             let db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let status = install::phase_for_request(
                 &db,
+                bearer(request),
                 param(&args, "task"),
-                decimal(param(&args, "id")),
                 param(&args, "mac"),
                 param(&args, "phase"),
                 arg(&args, "status").unwrap_or("running"),
@@ -707,7 +716,7 @@ fn handle(
             )
         }
         (Method::Get, path) if path.starts_with("/pxe/postboot/") => {
-            let db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             serve_postboot(&db, ip, path, request.network, &request.subnet(&db)?)
         }
         (method, path) => Ok(not_found(&method, path)),
@@ -737,6 +746,10 @@ fn serve_postboot(
     let id = decimal(id);
     if id <= 0 || !in_subnet(ip, subnet) || !install::application_file_allowed(db, id)? {
         return Ok(not_found());
+    }
+    let machine = db.query_row("SELECT machine_id FROM actions WHERE id = ?", [id], |row| row.get(0))?;
+    if pxe::neighbor::foreign(db, ip, machine)? {
+        return Ok(response(403, TEXT, pxe::neighbor::REFUSED));
     }
     let root = std::env::var_os("POSTBOOT_OUTPUT_DIR")
         .map(std::path::PathBuf::from)
