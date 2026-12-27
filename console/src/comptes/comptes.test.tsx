@@ -17,7 +17,9 @@ const jetons = (changer: Partial<Jetons["tokens"][number]>, tous = false) =>
   renderToStaticMarkup(<ListeJetons jetons={[{ ...JETONS.tokens[0]!, ...changer }]} droits={JETONS.rights} tous={tous} renouveler={rien} revoquer={rien} />);
 
 test("secret_copiable_puis_oublie", () => {
-  expect(renderToStaticMarkup(<SecretAffiche secret={contratSecret.secret} />)).toContain(contratSecret.secret);
+  const affiche = renderToStaticMarkup(<SecretAffiche secret={contratSecret.secret} />);
+  expect(affiche).toContain(contratSecret.secret);
+  expect(affiche).toContain('aria-label="Copier le jeton"');
   const liste = jetons({});
   expect(liste).toContain("Suivi du parc");
   expect(liste).not.toContain("pxe_");

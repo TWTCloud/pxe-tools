@@ -63,11 +63,7 @@ test("le menu se ferme avec Échap et rend le focus", async ({ page }) => {
 
 `test.fail(true, "Défaut de main : …")` garde un essai juste alors que le produit ne l’est pas encore : l’essai
 s’exécute, son échec est attendu, et il devient **rouge dès que le défaut est corrigé**. La PR qui corrige retire la
-ligne. Aujourd’hui :
-
-| Essai | Défaut | Correction |
-| --- | --- | --- |
-| `copie` : au clic et au clavier, en HTTP | Pas de repli quand le navigateur retire `navigator.clipboard` | PR 449 |
+ligne. Aujourd’hui, aucun essai n’est dans ce cas.
 
 ## Copier en HTTP
 
