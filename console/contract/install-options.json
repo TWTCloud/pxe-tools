@@ -36,6 +36,7 @@
       "disk": "/dev/sda:DEMO-01"
     },
     "domain": "atelier.example",
+    "cards": [{"mac": "02:00:00:00:00:07", "name": "eno1", "speed_mbps": 1000, "boot": true}],
     "settings": [
       {
         "id": "timezone",
