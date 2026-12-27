@@ -38,6 +38,8 @@ export interface Source {
   commander(id: string, commande: Commande): Promise<DemandeAcceptee>;
   /** Annule la demande en attente (redémarrage, arrêt, récupération). */
   annulerDemande(id: string): Promise<void>;
+  /** L’écran d’un appareil en découverte affiche un bandeau pendant une minute. */
+  identifier(id: string): Promise<void>;
   retirerReservation(id: string): Promise<void>;
   affectationWindows(id: string): Promise<AffectationWindows>;
   retirerWindows(id: string): Promise<void>;
@@ -76,6 +78,8 @@ export interface Source {
   activerSysteme(id: string, enabled: boolean): Promise<void>;
   telechargerSysteme(id: string): Promise<void>;
   supprimerSysteme(id: string): Promise<void>;
+  usagesMedia(cle: string): Promise<UsagesSysteme>;
+  retirerMedia(cle: string): Promise<void>;
   preparerService(): Promise<void>;
   catalogue(): Promise<Catalogue>;
   choisirImages(images: string[]): Promise<void>;

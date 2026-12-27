@@ -2,14 +2,14 @@
 import { source } from "@donnees";
 import { Banner, Button, DropdownMenu, LayerCard, LayerDialog, LinkButton, Loader, Meter, Select, Switch, cn } from "@cloudflare/kumo";
 import {
-  ArrowClockwiseIcon, CheckCircleIcon, DotsThreeIcon, EyeIcon, PlusIcon, ProhibitIcon, TrashIcon,
+  ArrowClockwiseIcon, CheckCircleIcon, DotsThreeIcon, EyeIcon, ListIcon, PlusIcon, ProhibitIcon, TrashIcon,
 } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
-import { familleImage, nomProcesseur } from "../api/systemes-prets.ts";
-import type { Catalogue, PreparationMedia, Systeme, Systemes as Bibliotheque, UsagesSysteme } from "../api/types.ts";
-import { Confirmation, EnTete, LogoFamille, Page } from "../composants.tsx";
+import { familleImage, imageSeule, nomProcesseur } from "../api/systemes-prets.ts";
+import type { Catalogue, MediaImporte, PreparationMedia, Systeme, Systemes as Bibliotheque, UsagesSysteme } from "../api/types.ts";
+import { ChampConfirmation, Confirmation, EnTete, LogoFamille, Page } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
@@ -40,8 +40,8 @@ export function Systemes() {
   );
 }
 
-export function VueSystemes({ donnees: { images, windows, preparations } }: { donnees: Bibliotheque }) {
-  if (images.length + windows.length + preparations.length === 0)
+export function VueSystemes({ donnees: { images, media, preparations } }: { donnees: Bibliotheque }) {
+  if (images.length + media.length + preparations.length === 0)
     return (
       <div className="rounded-xl px-6 py-14 text-center text-base text-kumo-subtle ring ring-kumo-hairline">
         Aucun système sur ce serveur. Ajoutez-en un depuis le catalogue.
@@ -51,7 +51,7 @@ export function VueSystemes({ donnees: { images, windows, preparations } }: { do
     <ul className="m-0 flex list-none flex-col gap-3.5 p-0">
       {preparations.map((p) => <CartePreparation key={p.job} preparation={p} />)}
       {images.map((image) => <CarteImage key={image.id} image={image} />)}
-      {windows.map((w) => <CarteWindows key={w.editions.join("|")} titre={w.title} editions={w.editions} />)}
+      {media.map((m) => <CarteMedia key={m.key} media={m} />)}
     </ul>
   );
 }
@@ -175,7 +175,7 @@ function CarteImage({ image }: { image: Systeme }) {
           : "Il ne sera plus proposé à l’installation jusqu’à la fin du téléchargement, qui ne s’annule pas.")}
         surAction={faire}
       />
-      {fenetre === "usages" && <FenetreUsages id={image.id} nom={nom} fermer={() => setFenetre(null)} />}
+      {fenetre === "usages" && <FenetreUsages source={() => source.usagesSysteme(image.id)} nom={nom} fermer={() => setFenetre(null)} />}
     </>
   );
 }
@@ -207,27 +207,47 @@ function PiedImage({ image, relancer }: { image: Systeme; relancer: (() => unkno
   );
 }
 
-function CarteWindows({ titre, editions }: { titre: string; editions: string[] }) {
+const ETATS_MEDIA: Record<MediaImporte["state"], { libelle: string; point?: string }> = {
+  ready: ETATS_IMAGE.ready,
+  missing: ETATS_IMAGE.missing,
+  deleting: { libelle: "Retrait en cours" },
+};
+
+/** Un média importé : contrairement aux images, il ne se désactive pas et ne se retélécharge pas seul. */
+export function CarteMedia({ media }: { media: MediaImporte }) {
   const moi = useMoi();
-  const [ouvert, setOuvert] = useState(false);
+  const [fenetre, setFenetre] = useState<"editions" | "usages" | "retirer" | null>(null);
+  const { title: nom, editions } = media;
+  const seule = imageSeule(media);
+  const usages = peut(moi, "presets.read") || peut(moi, "presets.write") || peut(moi, "devices.read");
+  const modele = media.family === "windows" && !seule && media.state === "ready" && peut(moi, "presets.write");
   return (
     <>
       <CarteSysteme
-        logo={<LogoFamille id="windows" taille={26} />}
-        titre={titre}
-        precision="Intel / AMD 64 bits"
-        etat={<Etat {...ETATS_IMAGE.ready} />}
-        menu={(
-          <Menu nom={titre}>
-            <DropdownMenu.Item icon={EyeIcon} onClick={() => setOuvert(true)}>Voir les éditions</DropdownMenu.Item>
-            {peut(moi, "presets.write") && <DropdownMenu.Item icon={PlusIcon} onClick={() => aller("/systemes/modeles?creer=windows")}>Créer un modèle Windows</DropdownMenu.Item>}
+        logo={<LogoFamille id={media.family} taille={26} />}
+        titre={nom}
+        precision={nomProcesseur(media.arch)}
+        etat={<Etat {...(seule && media.state === "ready" ? { libelle: "En réserve", point: "bg-kumo-fill" } : ETATS_MEDIA[media.state])} />}
+        menu={(editions.length > 0 || usages || media.delete) && (
+          <Menu nom={nom}>
+            {editions.length > 0 && <DropdownMenu.Item icon={ListIcon} onClick={() => setFenetre("editions")}>Voir les éditions</DropdownMenu.Item>}
+            {usages && <DropdownMenu.Item icon={EyeIcon} onClick={() => setFenetre("usages")}>Voir où il est utilisé</DropdownMenu.Item>}
+            {modele && <DropdownMenu.Item icon={PlusIcon} onClick={() => aller("/systemes/modeles?creer=windows")}>Créer un modèle Windows</DropdownMenu.Item>}
+            {media.delete && (
+              <>
+                <DropdownMenu.Separator />
+                <DropdownMenu.Item icon={TrashIcon} variant="danger" onClick={() => setFenetre("retirer")}>Retirer…</DropdownMenu.Item>
+              </>
+            )}
           </Menu>
         )}
-        pied={<span>{editions.length > 1 ? `${editions.length} éditions` : editions[0]}</span>}
+        pied={<span className="chiffres min-w-0 text-pretty">{piedMedia(media)}</span>}
       />
-      <LayerDialog.Root open={ouvert} onOpenChange={setOuvert}>
+      {fenetre === "retirer" && media.delete && <RetraitMedia media={media} refus={media.delete.reason} fermer={() => setFenetre(null)} />}
+      {fenetre === "usages" && <FenetreUsages source={() => source.usagesMedia(media.key)} nom={nom} fermer={() => setFenetre(null)} />}
+      <LayerDialog.Root open={fenetre === "editions"} onOpenChange={(o) => !o && setFenetre(null)}>
         <LayerDialog.Content closeLabel="Fermer">
-          <LayerDialog.Title>Éditions de {titre}</LayerDialog.Title>
+          <LayerDialog.Title>Éditions de {nom}</LayerDialog.Title>
           <LayerDialog.Description>Un modèle Windows choisit l’une d’elles.</LayerDialog.Description>
           <LayerDialog.Body>
             <ul className="m-0 list-none p-0">
@@ -238,6 +258,51 @@ function CarteWindows({ titre, editions }: { titre: string; editions: string[] }
       </LayerDialog.Root>
     </>
   );
+}
+
+function piedMedia(media: MediaImporte): string {
+  if (media.state === "deleting") return "Ses fichiers sont en cours de suppression.";
+  if (media.state === "missing") return "Il lui manque des fichiers. Il n’est plus proposé à l’installation.";
+  return [
+    media.size_bytes !== null && taille(media.size_bytes),
+    imageSeule(media) && "attend une archive WinPE",
+    media.editions.length > 1 ? `${media.editions.length} éditions` : media.editions[0],
+  ].filter(Boolean).join(" · ");
+}
+
+/** Montée à l’ouverture : une saisie abandonnée ne reste pas pour la fois suivante. */
+export function RetraitMedia({ media, refus, fermer }: { media: MediaImporte; refus: string | null; fermer: () => void }) {
+  const [saisie, setSaisie] = useState("");
+  const { title: nom, size_bytes: place } = media;
+  if (refus !== null)
+    return <Confirmation ouvert fermer={fermer} danger bloque titre={`${nom} ne peut pas être retiré`} texte={refus} action="Retirer" surAction={async () => {}} />;
+  return (
+    <Confirmation
+      ouvert
+      fermer={fermer}
+      danger
+      bloque={!retraitConfirme(saisie, nom)}
+      titre={`Retirer ${nom} ?`}
+      texte={consequencesRetrait(media)}
+      action="Retirer"
+      surAction={() => source.retirerMedia(media.key).then(() => {
+        annoncer("Retrait demandé", nom);
+        invalider();
+      })}
+    >
+      {place !== null && <p className="chiffres mt-0 mb-4 text-base">Place libérée : <strong className="font-medium">{taille(place)}</strong></p>}
+      <ChampConfirmation mot={nom} suite="pour confirmer le retrait" valeur={saisie} surSaisie={setSaisie} />
+    </Confirmation>
+  );
+}
+
+export const retraitConfirme = (saisie: string, nom: string): boolean => saisie.trim() === nom;
+
+export function consequencesRetrait(media: MediaImporte): string {
+  const fichiers = media.family === "proxmox" ? "Ses fichiers et son ISO sont effacés du serveur."
+    : media.key.startsWith("winpe/") ? "Ses fichiers sont effacés du serveur, sauf l’image Windows qu’elle utilise, qui se retire à part."
+      : "Ses fichiers sont effacés du serveur.";
+  return `${fichiers} Les appareils déjà installés ne sont pas touchés. Les modèles qui l’utilisent restent, à compléter avec un autre média. Pour le retrouver, il faudra l’importer de nouveau.`;
 }
 
 const ETATS_PREPARATION = {
@@ -268,8 +333,8 @@ function CartePreparation({ preparation: p }: { preparation: PreparationMedia })
 }
 
 /** Ce que l’image permet à un appareil, ou ce qu’il en attend. */
-function FenetreUsages({ id, nom, fermer }: { id: string; nom: string; fermer: () => void }) {
-  const [lire] = useState(() => () => source.usagesSysteme(id));
+function FenetreUsages({ source: usages, nom, fermer }: { source: () => Promise<UsagesSysteme>; nom: string; fermer: () => void }) {
+  const [lire] = useState(() => usages);
   const { donnees, erreur } = useLecture<UsagesSysteme>(lire);
   const groupes = [
     { titre: "Modèles d’installation", lignes: donnees?.models?.map((m) => ({ id: m.id, nom: m.name, vers: lien(`/systemes/modeles/${m.id}`), fin: "" })) ?? [] },

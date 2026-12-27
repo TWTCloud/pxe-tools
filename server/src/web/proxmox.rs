@@ -422,6 +422,7 @@ mod tests {
             login: "root".into(),
             password_hash: "empreinte".into(),
             proxmox_email: "admin@example.test".into(),
+            regional: Default::default(),
         };
         let serial = "[Dd][Ee][Mm][Oo]-01";
         assert_eq!(

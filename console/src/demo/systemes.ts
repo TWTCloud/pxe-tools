@@ -1,6 +1,6 @@
 /** Les systèmes de la maquette : ce qui se télécharge ou se supprime ici ne dure que le temps de la page. */
 import { ErreurApi } from "../api/client.ts";
-import type { Catalogue, EtatCatalogue, EtatSysteme, OffresMedias, Systeme, Systemes, UsagesSysteme } from "../api/types.ts";
+import type { Catalogue, EtatCatalogue, EtatSysteme, MediaImporte, OffresMedias, Systeme, Systemes, UsagesSysteme } from "../api/types.ts";
 
 const LIBRE = { allowed: true, reason: null };
 
@@ -17,13 +17,18 @@ let images: Systeme[] = [
   image("2", "ubuntu", "Ubuntu Server", "26.04.1", "ready", { iso_retained: true }),
   image("3", "fedora", "Fedora Server", "43", "failed", { error: "Le miroir de téléchargement n’a pas répondu." }),
 ];
+let medias: MediaImporte[] = [
+  { key: "proxmox/9.2-1/amd64", family: "proxmox", title: "Proxmox VE 9.2-1", version: "9.2-1", arch: "amd64", editions: [], state: "ready", size_bytes: 3_400_000_000, delete: LIBRE },
+  { key: `rhel9/${"a".repeat(64)}`, family: "rhel", title: "Red Hat Enterprise Linux 9.8", version: "9.8", arch: "amd64", editions: [], state: "ready", size_bytes: 14_470_000_000, delete: { allowed: false, reason: "Une installation en cours ou prévue utilise ce média (srv-sauvegarde). Attendez sa fin ou annulez-la." } },
+  { key: `windows/${"b".repeat(64)}`, family: "windows", title: "Windows 11", version: null, arch: "amd64", editions: ["Windows 11 Famille", "Windows 11 Professionnel"], state: "ready", size_bytes: 6_900_000_000, delete: LIBRE },
+];
 let automatique: Catalogue["auto"] = { enabled: false, interval_hours: 168 };
 
 export function bibliothequeDemo(vide: boolean): Systemes {
   const presentes = vide ? images.slice(0, 1) : images;
   return {
     images: presentes,
-    windows: vide ? [] : [{ title: "ISO Windows x64", editions: ["Windows 11 Famille", "Windows 11 Professionnel"] }],
+    media: vide ? [] : medias,
     preparations: [],
     service: { version: "3.22", state: "ready", job: null },
     active: presentes.some((i) => i.state === "pending" || i.state === "downloading"),
@@ -34,6 +39,15 @@ export const usagesDemo = (id: string): UsagesSysteme =>
   id === "1"
     ? { models: [{ id: "serveur", name: "Serveur" }], devices: [] }
     : { models: [], devices: [] };
+
+export const usagesMediaDemo = (cle: string): UsagesSysteme =>
+  cle.startsWith("rhel9/")
+    ? { models: [], devices: [{ id: "4", label: "srv-sauvegarde", reason: "Installation en cours ou prévue" }] }
+    : { models: [], devices: [] };
+
+export function retirerMediaDemo(cle: string) {
+  medias = medias.filter((m) => m.key !== cle);
+}
 
 const changer = (id: string, change: (i: Systeme) => Systeme) => {
   images = images.map((i) => (i.id === id ? change(i) : i));

@@ -21,7 +21,7 @@ import { estInstallable, nomSysteme, presenceDe, suiviDe } from "./appareils.tsx
 import { Introuvable } from "./introuvable.tsx";
 import { BoutonEnvoi, EMPILEE } from "./pieces-fiche.tsx";
 import { ARCHITECTURES, Schema } from "./schema.tsx";
-import { BanniereWindows } from "./windows.tsx";
+import { BanniereWindows, ancienSysteme } from "./windows.tsx";
 
 const ONGLETS = [
   { value: "", label: "Vue d’ensemble" },
@@ -262,8 +262,8 @@ function Situation({ a, moi, windows, agir }: { a: FicheAppareil; moi: Moi | und
     );
   } else if (a.presence?.kind === "rescue")
     banniere = <Banner className={EMPILEE} icon={<LifebuoyIcon size={18} />} title="Mode récupération" description="L’appareil lance le système de secours à chaque démarrage par le réseau." action={commande(a.actions.rescue_exit, "quitter-secours", "Quitter ce mode") ?? undefined} />;
-  // Une fois l’appareil noté installé, le premier démarrage n’est plus une nouvelle.
-  else if (windows && !(windows.first_boot && a.display_state === "installe")) banniere = <BanniereWindows a={a} affectation={windows} />;
+  // Une fois l’appareil noté installé, le premier démarrage n’est plus une nouvelle, sauf si la fiche garde l’ancien système.
+  else if (windows && !(windows.first_boot && a.display_state === "installe" && !ancienSysteme(a))) banniere = <BanniereWindows a={a} affectation={windows} />;
 
   const Icone = iconeAppareil(a);
   const presence = presenceDe(a.presence);
@@ -272,6 +272,7 @@ function Situation({ a, moi, windows, agir }: { a: FicheAppareil; moi: Moi | und
       {banniere}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-kumo-base px-4 py-2.5 ring ring-kumo-hairline">
         <Icone size={18} className="shrink-0 text-kumo-subtle" />
+        <span className="chiffres text-base font-semibold text-kumo-default">Appareil {a.number}</span>
         <span className="text-base font-medium text-kumo-default">{a.model ? `${a.vendor} ${a.model}` : "Modèle encore inconnu"}</span>
         <BadgeEtat etat={a.display_state} />
         {presence && (
@@ -283,6 +284,9 @@ function Situation({ a, moi, windows, agir }: { a: FicheAppareil; moi: Moi | und
                   : "PXE Tools ne l’entend plus : il s’est sans doute éteint après l’attente. Rallumez-le pour continuer."}
             </Aide>
           </span>
+        )}
+        {a.actions.identify?.allowed && (
+          <BoutonEnvoi variant="secondary" envoyer={() => executer(source.identifier(a.id), "Bandeau demandé", `L’écran de l’appareil ${a.number} l’affiche dans quelques secondes, pendant une minute.`)}>Identifier</BoutonEnvoi>
         )}
         {a.ip && <Copiable valeur={a.ip} />}
         <span className="ml-auto text-sm text-kumo-subtle max-sm:ml-0" title={a.last_boot_at ? quandExact(a.last_boot_at) : "Cet appareil n’a pas encore démarré par le réseau"}>

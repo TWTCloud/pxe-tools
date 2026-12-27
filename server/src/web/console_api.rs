@@ -160,7 +160,7 @@ async fn find(
         let profile = site.pxe_ip.map(|address| {
             format!("{address}:{}:{}", site.console_port.access(0).0, site.tls.pin())
         });
-        return Ok(Action::ApiSystems(action, profile));
+        return Ok(Action::ApiSystems(action, profile, site.assets.http_root().to_owned()));
     }
     if let Some(action) = storage::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiStorage(action));
@@ -347,7 +347,7 @@ mod tests {
     pub(super) const FORM: &str = "Content-Type: application/x-www-form-urlencoded\r\n";
 
     pub(super) struct Bench {
-        fixture: RoutingFixture,
+        pub(super) fixture: RoutingFixture,
         site: Arc<Site>,
         pub(super) database: DatabaseFile,
     }
@@ -614,7 +614,7 @@ mod tests {
         );
         let root = bench.me("racine").await;
         assert_eq!(root["admin"], true);
-        assert_eq!(root["permissions"].as_array().unwrap().len(), 18);
+        assert_eq!(root["permissions"].as_array().unwrap().len(), 20);
         assert_eq!(root["sign_in"]["break_glass"], true);
         assert!(root["sections"].as_array().unwrap().contains(&json!("accounts")));
     }

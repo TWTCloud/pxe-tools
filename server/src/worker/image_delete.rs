@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod media;
+
 use super::storage;
-use crate::{connect, images::ImageKey, iso_storage};
+use crate::{connect, images::ImageKey, imported_media::MediaKey, iso_storage};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     env,
@@ -20,35 +22,32 @@ type ErrorBox = Box<dyn Error + Send + Sync>;
 const FILES: [&str; 3] = ["linux", "initrd.gz", "firmware.cpio.gz"];
 
 pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<(), ErrorBox> {
-    let id: i64 = kind
+    let target = kind
         .strip_prefix("image:delete:")
-        .ok_or("Type de tâche de suppression invalide")?
-        .parse()?;
-    if id <= 0 || kind != format!("image:delete:{id}") {
-        return Err("Identifiant d’image invalide".into());
-    }
+        .ok_or("Type de tâche de suppression invalide")?;
     let mut db = connect(
         database,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let snapshot: Option<String> = tx
-        .query_row(
-            "SELECT log FROM init_jobs WHERE id=?1 AND job_type=?2 AND status='pending'",
-            params![job, kind],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(snapshot) = snapshot else {
+    if let Some(media) = MediaKey::parse(target) {
+        if claim(&mut db, job, kind)?.is_none() {
+            return Ok(());
+        }
+        trusted_http_root(http)?;
+        let (status, message) = match media::remove(&mut db, job, http, &media)? {
+            media::Outcome::Removed(freed) => ("success", media::report(freed)),
+            media::Outcome::Refused(reason) => ("failed", format!("Retrait refusé. {reason}")),
+        };
+        return finish(&db, job, status, &message);
+    }
+    let id: i64 = target.parse()?;
+    if id <= 0 || kind != format!("image:delete:{id}") {
+        return Err("Identifiant d’image invalide".into());
+    }
+    let Some(snapshot) = claim(&mut db, job, kind)? else {
         return Ok(());
     };
     let key = ImageKey::from_deletion(&snapshot, id)?;
-    tx.execute(
-        "UPDATE init_jobs SET status='running',started_at=CURRENT_TIMESTAMP,
-         updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-        [job],
-    )?;
-    tx.commit()?;
 
     trusted_http_root(http)?;
     let image = key.path(http)?;
@@ -82,10 +81,35 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
         }
         return Err(error);
     }
+    finish(&db, job, "success", "Image et fichiers locaux supprimés.")
+}
+
+fn claim(db: &mut Connection, job: i64, kind: &str) -> Result<Option<String>, ErrorBox> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let snapshot = tx
+        .query_row(
+            "SELECT COALESCE(log,'') FROM init_jobs WHERE id=?1 AND job_type=?2 AND status='pending'",
+            params![job, kind],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if snapshot.is_some() {
+        tx.execute(
+            "UPDATE init_jobs SET status='running',started_at=CURRENT_TIMESTAMP,
+             updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+            [job],
+        )?;
+        tx.commit()?;
+    }
+    Ok(snapshot)
+}
+
+fn finish(db: &Connection, job: i64, status: &str, message: &str) -> Result<(), ErrorBox> {
     db.execute(
-        "UPDATE init_jobs SET status='success', message='Image et fichiers locaux supprimés.',
-         progress_percent=100, ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-        [job],
+        "UPDATE init_jobs SET status=?2, message=?3,
+         progress_percent=CASE WHEN ?2='success' THEN 100 ELSE progress_percent END,
+         ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+        params![job, status, message],
     )?;
     Ok(())
 }
@@ -228,8 +252,11 @@ fn wait(child: &mut Child) -> Result<(), ErrorBox> {
 
 struct ImageFiles<'a> {
     directory: &'a File,
-    retained: Option<&'a File>,
+    /// Kept on the server's own disk: renamed while the reservation holds SQLite's write lock.
     files: Vec<(PathBuf, PathBuf)>,
+    /// The ISO on its volume, and its name while staged. A share may stop answering at any
+    /// time: it is never touched while SQLite is locked.
+    iso: Option<(&'a File, (PathBuf, PathBuf))>,
 }
 
 fn staged_name(name: &str, job: i64) -> String {
@@ -244,35 +271,27 @@ impl<'a> ImageFiles<'a> {
         if ubuntu {
             files.push(pair(&root, "source.iso"));
         }
-        if let Some(retained) = retained {
-            files.push(pair(&storage::descriptor_path(retained), "source.iso"));
+        let iso = retained.map(|retained| {
+            // The record is what makes the ISO reachable: staging it is enough.
             files.push(pair(&root, iso_storage::RETAINED));
-        }
-        Self { directory, retained, files }
-    }
-
-    fn sync(&self) -> io::Result<()> {
-        if let Some(retained) = self.retained {
-            retained.sync_all()?;
-        }
-        self.directory.sync_all()
+            (retained, pair(&storage::descriptor_path(retained), "source.iso"))
+        });
+        Self { directory, files, iso }
     }
 
     fn restore(&self) -> io::Result<()> {
-        let entries = self.entries()?;
-        if entries.contains(&(true, true)) {
-            return Err(storage::invalid("Fichier et réserve présents ensemble"));
+        restore(&self.files)?;
+        self.directory.sync_all()?;
+        // A deletion interrupted before this version may have renamed the ISO too.
+        if let Some((volume, iso)) = &self.iso {
+            restore(std::slice::from_ref(iso))?;
+            volume.sync_all()?;
         }
-        for ((target, staged), (_, reserved)) in self.files.iter().zip(entries) {
-            if reserved {
-                fs::rename(staged, target)?;
-            }
-        }
-        self.sync()
+        Ok(())
     }
 
     fn stage(&self) -> io::Result<()> {
-        let entries = self.entries()?;
+        let entries = entries(&self.files)?;
         if entries.iter().any(|(_, staged)| *staged) {
             return Err(storage::invalid("Une réserve existe déjà pour cette image"));
         }
@@ -281,24 +300,51 @@ impl<'a> ImageFiles<'a> {
                 fs::rename(target, staged)?;
             }
         }
-        self.sync()
+        self.directory.sync_all()
     }
 
+    /// Only once SQLite has confirmed the deletion.
     fn cleanup(&self) -> io::Result<()> {
-        for ((_, staged), (_, reserved)) in self.files.iter().zip(self.entries()?) {
+        let local = entries(&self.files)?;
+        // The volume first: the staged record is what lets a retry find it again.
+        if let Some((volume, (iso, staged))) = &self.iso {
+            // The same version may have been prepared again since: its record is then back,
+            // and the ISO belongs to it.
+            if local.last() == Some(&(false, true)) && exists(iso)? {
+                fs::remove_file(iso)?;
+            }
+            if exists(staged)? {
+                fs::remove_file(staged)?;
+            }
+            volume.sync_all()?;
+        }
+        for ((_, staged), (_, reserved)) in self.files.iter().zip(local) {
             if reserved {
                 fs::remove_file(staged)?;
             }
         }
-        self.sync()
+        self.directory.sync_all()
     }
+}
 
-    fn entries(&self) -> io::Result<Vec<(bool, bool)>> {
-        self.files
-            .iter()
-            .map(|(original, staged)| Ok((exists(original)?, exists(staged)?)))
-            .collect()
+fn entries(files: &[(PathBuf, PathBuf)]) -> io::Result<Vec<(bool, bool)>> {
+    files
+        .iter()
+        .map(|(original, staged)| Ok((exists(original)?, exists(staged)?)))
+        .collect()
+}
+
+fn restore(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    let entries = entries(files)?;
+    if entries.contains(&(true, true)) {
+        return Err(storage::invalid("Fichier et réserve présents ensemble"));
     }
+    for ((target, staged), (_, reserved)) in files.iter().zip(entries) {
+        if reserved {
+            fs::rename(staged, target)?;
+        }
+    }
+    Ok(())
 }
 
 fn exists(path: &Path) -> io::Result<bool> {

@@ -6,11 +6,11 @@ use super::{
 };
 use crate::{
     connect, deployment_model,
-    linux_install::valid_email,
+    linux_install::{valid_email, Regional},
     preseed,
     web::{
         admin::escape,
-        devices::{Draft, Refusal},
+        devices::{linux::regional_fields, Draft, Refusal},
         preset_ansible::{self, Choices},
         setup::redirect,
         ui::{page, ConsoleSection},
@@ -30,6 +30,7 @@ struct Model {
     login: String,
     hash: String,
     email: String,
+    regional: Regional,
     role: String,
     vars: String,
 }
@@ -58,6 +59,7 @@ impl Model {
                             .as_str()
                             .unwrap_or_default()
                             .to_owned(),
+                        regional: Regional::saved(&advanced),
                         role: row.get(6)?,
                         vars: row.get(7)?,
                     })
@@ -155,6 +157,10 @@ pub(super) fn form(
             draft.problem(&mut html, "login");
             html.push_str("</div>");
         }
+        if deployment_model::kickstart(system) {
+            let regional = model.as_ref().map_or_else(Regional::proposed, |model| model.regional.clone());
+            regional_fields(&mut html, draft, &regional)?;
+        }
         let required = if id.is_none() { " required" } else { "" };
         write!(
             html,
@@ -217,6 +223,8 @@ pub(in crate::web) struct Native<'a> {
     pub(in crate::web) email: &'a str,
     pub(in crate::web) role: Option<&'a str>,
     pub(in crate::web) extra: Option<&'a str>,
+    /// Absent : les réglages enregistrés restent.
+    pub(in crate::web) regional: Option<Regional>,
 }
 
 pub(super) fn save(
@@ -237,6 +245,7 @@ pub(super) fn save(
             key.as_ref(),
             "system" | "name" | "version" | "login" | "password" | "confirm" | "email"
         ) && !(system == "windows" && matches!(key.as_ref(), "ansible_role" | "ansible_extra_vars"))
+            && !(deployment_model::kickstart(system) && matches!(key.as_ref(), "locale" | "keymap" | "zone"))
     }) || deployment_model::system(system).is_none()
         || system == "debian"
         || (system == "windows"
@@ -254,6 +263,11 @@ pub(super) fn save(
         email: field("email"),
         role: fields.get("ansible_role").map(|value| value.as_ref()),
         extra: fields.get("ansible_extra_vars").map(|value| value.as_ref()),
+        regional: Some(Regional {
+            locale: field("locale").into(),
+            keymap: field("keymap").into(),
+            zone: field("zone").trim().into(),
+        }),
     };
     match store(path, id, &input, root, ansible)? {
         Ok(id) => Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}"))),
@@ -300,6 +314,9 @@ pub(in crate::web) fn store(
     if password != input.confirm {
         return Ok(Err(Refusal::invalid("confirm", "Les deux mots de passe sont différents.")));
     }
+    if let Some((field, message)) = input.regional.as_ref().and_then(Regional::refusal) {
+        return Ok(Err(Refusal::invalid(field, message)));
+    }
 
     let mut db = connect(
         path,
@@ -324,10 +341,15 @@ pub(in crate::web) fn store(
         preseed::hash_installation_password(password)?
     };
     let email = input.email.trim();
+    let regional = input
+        .regional
+        .clone()
+        .or_else(|| current.as_ref().map(|model| model.regional.clone()))
+        .unwrap_or_default();
     let advanced = if system == "proxmox" {
         json!({"deployment":{"proxmox_email":email}})
     } else {
-        Value::Null
+        regional.advanced()
     };
     if system == "windows" {
         if !deployment_model::valid(system, login, &hash, version, &advanced)

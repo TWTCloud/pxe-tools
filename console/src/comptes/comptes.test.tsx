@@ -45,6 +45,14 @@ test("aucun_droit_n_est_cache", () => {
 
 test("le_dernier_secours_et_l_absence_de_droit_se_lisent", () => {
   expect(resume({ ...COMPTE, rights: [], password: false, identities: [], break_glass: true }, COMPTES)).toBe("Aucun droit · Connexion : aucun moyen · compte de secours");
-  const liste = renderToStaticMarkup(<ListeComptes vue={COMPTES} modifier={rien} desactiver={rien} reactiver={rien} />);
+  const liste = renderToStaticMarkup(<ListeComptes vue={COMPTES} modifier={rien} creerJeton={rien} desactiver={rien} reactiver={rien} />);
   expect(liste).toContain("Consulter l’inventaire");
+  expect(liste).not.toContain("Service");
+});
+
+test("un_compte_de_service_se_reconnait_et_n_a_pas_de_connexion", () => {
+  const service = { ...COMPTE, username: "deploiement", service: true, password: false, identities: [] };
+  expect(resume(service, COMPTES)).toBe("Consulter l’inventaire");
+  const liste = renderToStaticMarkup(<ListeComptes vue={{ ...COMPTES, accounts: [service] }} modifier={rien} creerJeton={rien} desactiver={rien} reactiver={rien} />);
+  expect(liste).toContain("Service");
 });

@@ -14,9 +14,10 @@ use crate::{
     connect, deployment_model,
     web::{
         access::{Account, Permission},
-        devices::Refusal,
+        devices::{linux, Refusal},
         images,
         jobs::json_reply,
+        linux_boot::{self, RhelRepositories},
         preset_ansible::Choices,
         presets as pages,
         winpe::Editions,
@@ -370,6 +371,13 @@ fn detail(db: &Connection, id: i64, root: &Path, ansible: bool) -> Result<Reply,
             .collect();
         json!({"ready": media.ready, "missing": missing})
     });
+    let media = match media {
+        None if saved.variant == deployment_model::VARIANT
+            && !imported_ready(db, root, &saved.family, &saved.version)? => {
+            Some(json!({"ready": false, "missing": []}))
+        }
+        media => media,
+    };
     json_reply(
         StatusCode::OK,
         json!({
@@ -393,6 +401,27 @@ fn detail(db: &Connection, id: i64, root: &Path, ansible: bool) -> Result<Reply,
     )
 }
 
+/// Faux quand le système du modèle vient d’un média importé et qu’aucun ne convient plus.
+fn imported_ready(db: &Connection, root: &Path, family: &str, version: &str) -> Result<bool, ErrorBox> {
+    match family {
+        "windows" => return Ok(editions(root).contains(version)),
+        "proxmox" | "rhel" => {}
+        _ => return Ok(true),
+    }
+    let repositories = RhelRepositories::from_environment();
+    for arch in ["amd64", "arm64"] {
+        let ready = linux_boot::available(db, root, &repositories, arch, "127.0.0.1")?
+            .iter()
+            .any(|entry| {
+                linux::identity(entry).0 == family && (version.is_empty() || entry.version == version)
+            });
+        if ready {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn text(value: &Option<String>) -> &str {
     value.as_deref().unwrap_or_default()
 }
@@ -408,6 +437,7 @@ fn native<'a>(family: &'a str, model: &'a Model) -> pages::Native<'a> {
         email: text(&model.email),
         role: model.ansible_role.as_deref(),
         extra: model.ansible_extra_vars.as_deref(),
+        regional: None,
     }
 }
 

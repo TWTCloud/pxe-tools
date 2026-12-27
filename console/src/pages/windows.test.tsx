@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import detail from "../../contract/device.json";
 import contrat from "../../contract/windows-assignment.json";
-import type { AffectationWindows, FicheAppareil } from "../api/types.ts";
+import type { AffectationWindows, FicheAppareil, Moi } from "../api/types.ts";
+import { VueFiche } from "./fiche.tsx";
 import { BanniereWindows } from "./windows.tsx";
 
 const FICHE = detail as FicheAppareil;
@@ -24,4 +25,20 @@ test("une_installation_de_windows_non_demarree_dans_l_heure_le_dit", () => {
   // Le délai ne vaut que jusqu’à la copie.
   expect(rendre({ expires_at: hier, served: true, applied: true })).not.toContain("à temps");
   expect(rendre({ expires_at: null })).toContain("Démarrez l’appareil par le réseau. ");
+});
+
+test("windows_demarre_se_dit_meme_si_la_fiche_garde_l_ancien_systeme", () => {
+  const moi: Moi = { id: 1, username: "exemple", admin: false, permissions: ["devices.read", "devices.write"], sections: ["devices"], version: null, sign_in: { external: false } };
+  const affectation = { ...DEPART, served: true, applied: true, first_boot: true };
+  const fiche = (system: FicheAppareil["system"]) => renderToStaticMarkup(
+    <VueFiche moi={moi} fiche={{ ...FICHE, pending_request: null, presence: null, display_state: "installe", system }} historique={undefined} windows={affectation} onglet="" />);
+  const demarre = `${affectation.label} a démarré sur cet appareil`;
+
+  const debian = fiche({ family: "debian", version: "13.7.0", installed_at: null });
+  expect(debian).toContain(demarre);
+  expect(debian).toContain("La fiche affiche encore l’ancien système, Debian 13.7.0.");
+  // L’appareil est déjà noté installé : le demander une seconde fois ne changerait rien.
+  expect(debian).not.toContain("Corriger son état");
+
+  for (const system of [null, { family: "windows", version: null, installed_at: null } as const]) expect(fiche(system)).not.toContain(demarre);
 });

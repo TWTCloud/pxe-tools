@@ -94,11 +94,12 @@ const REGROUPEMENTS: Record<Regroupement, { libelle: string; groupe?: NonNullabl
 const ETATS_PRECIS = Object.keys(ETATS) as EtatAppareil[];
 const estFiltre = (v: string): v is Filtre => Object.hasOwn(REGROUPEMENTS, v) || (v.startsWith("e:") && Object.hasOwn(ETATS, v.slice(2)));
 
-type Tri = "etat" | "nom" | "recent";
+type Tri = "etat" | "nom" | "recent" | "vu";
 const TRIS: Record<Tri, { libelle: string; sort: RequeteListe["sort"] }> = {
   etat: { libelle: "À traiter d’abord", sort: "state" },
   nom: { libelle: "Nom", sort: "name" },
   recent: { libelle: "Ajoutés récemment", sort: "recent" },
+  vu: { libelle: "Dernière apparition", sort: "seen" },
 };
 
 /** Ce que la personne a choisi à l’écran. */
@@ -243,7 +244,7 @@ function Liste({ moi, donnees, vue, changer, actualiser, choisis, choisir, agir,
               <InputGroup.Addon>
                 <MagnifyingGlassIcon />
               </InputGroup.Addon>
-              <InputGroup.Input placeholder="Nom, adresse IP ou MAC" value={vue.texte} onChange={(e) => changer({ texte: e.target.value })} />
+              <InputGroup.Input placeholder="#42, nom, adresse IP ou MAC" value={vue.texte} onChange={(e) => changer({ texte: e.target.value })} />
             </Toolbar.InputGroup>
             <Select
               aria-label="Filtrer par état"
@@ -453,7 +454,10 @@ function LigneTableau({ appareil: a, moi, agir, choisi, basculer }: { appareil: 
         <span className="flex items-center gap-3">
           <Cadre><Icone size={18} /></Cadre>
           <span className="min-w-0">
-            <a href={lien(vers)} className="block font-medium whitespace-nowrap text-kumo-default no-underline hover:underline">{nomAppareil(a)}</a>
+            <span className="flex items-baseline gap-2 whitespace-nowrap">
+              <a href={lien(vers)} className="font-medium text-kumo-default no-underline hover:underline">{nomAppareil(a)}</a>
+              <span className="chiffres text-sm text-kumo-subtle">#{a.number}</span>
+            </span>
             <span className="block text-sm whitespace-nowrap text-kumo-subtle">{a.hostname ? (a.model ? `${a.vendor} ${a.model}` : <span className="donnee">{a.mac}</span>) : "Sans nom"}</span>
           </span>
         </span>
@@ -489,6 +493,7 @@ function LigneMobile({ appareil: a, moi, agir }: { appareil: AppareilListe; moi:
       <div className="min-w-0 flex-1">
         <a href={lien(`/appareils/${a.id}`)} className="block font-medium text-kumo-default no-underline after:absolute after:inset-0">{nomAppareil(a)}</a>
         <div className="mt-0.5 flex flex-wrap gap-x-2 text-sm text-kumo-subtle">
+          <span className="chiffres">#{a.number}</span>
           {a.hostname && a.model && <span>{a.vendor} {a.model}</span>}
           <span className="donnee">{a.ip ?? a.mac}</span>
         </div>
