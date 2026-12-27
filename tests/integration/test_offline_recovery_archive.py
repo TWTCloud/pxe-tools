@@ -47,6 +47,9 @@ def main():
             db.execute("INSERT INTO machines(id,mac,hostname,root_password_cipher) VALUES(1,'02:00:00:00:00:01','fixture-machine',?)",(cipher,))
             db.execute("INSERT INTO actions(machine_id,type,status,token) VALUES(1,'install','running','fixture-action-token')")
             db.execute("INSERT INTO boot_sessions(machine_id,mac,default_menu,token) VALUES(1,'02:00:00:00:00:01','install','fixture-boot-token')")
+            db.execute("INSERT INTO users(id,username,password_hash) VALUES(90,'z-fixture-api','!')")
+            db.executemany("INSERT INTO api_tokens(user_id,name,secret_hash,scopes,expires_at,revoked_at) VALUES(90,?,?,1,4102444800,?)",
+                           [('active',b'a'*32,None),('revoked',b'b'*32,1)])
             db.execute("UPDATE machines SET next_action='reboot', rescue_mode=1 WHERE id=1")
             db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','pending')")
             db.execute("INSERT INTO init_jobs(job_type,status,log,ended_at) VALUES('preset:push_github:1','failed','fixture-log','2020-01-01 00:00:00')")
@@ -202,6 +205,8 @@ def main():
             assert db.execute('SELECT token FROM actions').fetchone()[0] != 'fixture-action-token'
             assert db.execute('SELECT status FROM actions').fetchone() == ('aborted',)
             assert db.execute('SELECT token FROM boot_sessions').fetchone()[0] != 'fixture-boot-token'
+            active, revoked = db.execute('SELECT revoked_at FROM api_tokens ORDER BY id').fetchall()
+            assert active[0] > 1 and revoked == (1,)
             assert db.execute('SELECT next_action,rescue_mode FROM machines').fetchone() == (None,0)
             assert db.execute("SELECT status FROM init_jobs WHERE job_type='fixture'").fetchone() == ('failed',)
             assert db.execute("SELECT status FROM init_jobs WHERE job_type='preset:push_github:1' ORDER BY id DESC LIMIT 1").fetchone() == ('cancelled',)
