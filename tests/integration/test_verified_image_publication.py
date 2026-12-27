@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from contextlib import closing
+import gzip
 import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -253,6 +254,79 @@ cp "$PXE_FAKE_INITRD" "$dest/initrd.gz"
                 db.execute("INSERT INTO settings(key,value) VALUES('keep_iso','on')")
         self.run_download('bootstrap-download-image-iso.sh', destination, accepted=True)
         self.assertEqual((destination / 'source.iso').read_bytes(), iso.read_bytes())
+
+    def seed_rpm(self, kernel):
+        repository = 'repo.almalinux.org/almalinux/8/BaseOS/aarch64/os'
+        tree = self.mirror / repository
+        boot = tree / 'images/pxeboot'
+        boot.mkdir(parents=True)
+        files = {'vmlinuz': kernel, 'initrd.img': b'fixture-initrd'}
+        self.digests = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        for name, data in files.items():
+            (boot / name).write_bytes(data)
+        (tree / '.treeinfo').write_text('[checksums]\n' + ''.join(
+            f'images/pxeboot/{name} = sha256:{digest}\n' for name, digest in self.digests.items()),
+            encoding='ascii')
+        mok = self.root / 'mok'
+        mok.mkdir()
+        self.env['MOK_DIR'] = str(mok)
+        self.env['PXE_FAKE_MIRROR'] = str(self.mirror)
+        # The size probes get no answer, as with a mirror that hides Content-Length.
+        (self.bin / 'curl').write_text('''#!/usr/bin/env python3
+import os, pathlib, shutil, sys
+args = sys.argv[1:]
+output = args[args.index('-o') + 1] if '-o' in args else '/dev/null'
+if output != '/dev/null':
+    shutil.copyfile(pathlib.Path(os.environ['PXE_FAKE_MIRROR'], args[-1].removeprefix('https://')), output)
+''', encoding='ascii')
+        # Like the real tool, the stand-in only signs PE images.
+        (self.bin / 'sbsign').write_text('''#!/usr/bin/env python3
+import os, pathlib, sys
+args = sys.argv[1:]
+image = pathlib.Path(args[-1]).read_bytes()
+if not image.startswith(b'MZ') or args[args.index('--key') + 1] != os.environ['MOK_DIR'] + '/MOK.key':
+    sys.exit(1)
+pathlib.Path(args[args.index('--output') + 1]).write_bytes(image + b' signed')
+''', encoding='ascii')
+        (self.bin / 'sbverify').write_text('''#!/usr/bin/env python3
+import pathlib, sys
+sys.exit(not pathlib.Path(sys.argv[-1]).read_bytes().endswith(b' signed'))
+''', encoding='ascii')
+        for tool in ('curl', 'sbsign', 'sbverify'):
+            (self.bin / tool).chmod(0o755)
+        self.repository = 'https://' + repository
+        with closing(sqlite3.connect(self.db_path)) as db:
+            with db:
+                db.execute('INSERT INTO os_images (id,distro,version,version_full,arch,kernel_url,initrd_url,status) '
+                           "VALUES (1,'almalinux','8','8','arm64',?,?,'pending')",
+                           (self.repository + '/images/pxeboot/vmlinuz',
+                            self.repository + '/images/pxeboot/initrd.img'))
+        return self.http / 'netboot/almalinux/8/arm64'
+
+    def download_rpm(self):
+        process = subprocess.run(['bash', str(SCRIPTS / 'bootstrap-download-image.sh')], env=self.env,
+                                 capture_output=True, timeout=60)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            status = db.execute('SELECT status FROM os_images').fetchone()[0]
+        return process.returncode, status, process.stderr.decode(errors='replace')
+
+    def test_rpm_kernel_is_unpacked_and_signed_after_verification(self):
+        destination = self.seed_rpm(gzip.compress(b'MZ fixture-kernel'))
+        code, status, stderr = self.download_rpm()
+        self.assertEqual((code, status), (0, 'downloaded'), stderr)
+        self.assertEqual((destination / 'linux').read_bytes(), b'MZ fixture-kernel signed')
+        self.assertEqual((destination / '.rpm-verified').read_text().splitlines(), [
+            self.repository,
+            self.digests['vmlinuz'] + '  images/pxeboot/vmlinuz',
+            self.digests['initrd.img'] + '  images/pxeboot/initrd.img',
+        ])
+
+    def test_rpm_kernel_that_cannot_be_signed_is_not_published(self):
+        destination = self.seed_rpm(b'not a PE image')
+        code, status, _ = self.download_rpm()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(status, 'failed')
+        self.assertFalse((destination / 'linux').exists())
 
     def test_publisher_replaces_last_link_and_rejects_linked_parent(self):
         stage = Path(tempfile.mkdtemp(prefix='pxe-image.', dir='/var/tmp'))

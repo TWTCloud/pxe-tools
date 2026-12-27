@@ -111,15 +111,15 @@ def setup(client, credentials, config, database, *, probe_pending_reset=False):
         assert client.request('/login', form=stale_login)[:2] == (303, '/init')
         assert b'data-reset-progress' in client.request('/init')[2]
         assert client.request('/init/reset-status', secure=False)[:2] == (302, client.origin+'/init/reset-status')
-        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending'}
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'pending', 'network_active': False}
         assert create('reset-race')[0] == 409
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE init_jobs SET status='failed' WHERE id=?", (job,))
-        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'failed'}
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'failed', 'network_active': False}
         assert 'Réinitialisation interrompue'.encode() in client.request('/init')[2]
         with closing(sqlite3.connect(database)) as db, db:
             db.execute('DELETE FROM init_jobs WHERE id=?', (job,))
-        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'ready'}
+        assert json.loads(client.request('/init/reset-status')[2]) == {'state': 'ready', 'network_active': False}
         assert client.request('/login')[:2] == (302, '/init/welcome')
         assert client.request('/login', form=stale_login)[:2] == (303, '/init/welcome')
 
