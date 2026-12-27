@@ -14,8 +14,9 @@ import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { taille } from "../releve.ts";
-import { lien } from "../route.ts";
+import { aller, lien } from "../route.ts";
 import { depuis } from "../temps.ts";
+import { FenetreStockage } from "./stockage.tsx";
 
 export function Systemes() {
   const moi = useMoi();
@@ -219,8 +220,7 @@ function CarteWindows({ titre, editions }: { titre: string; editions: string[] }
         menu={(
           <Menu nom={titre}>
             <DropdownMenu.Item icon={EyeIcon} onClick={() => setOuvert(true)}>Voir les éditions</DropdownMenu.Item>
-            {/* L’éditeur de modèles reste dans la console actuelle jusqu’à la tranche 6. */}
-            {peut(moi, "presets.write") && <DropdownMenu.Item icon={PlusIcon} onClick={() => window.location.assign("/presets/new/windows")}>Créer un modèle Windows</DropdownMenu.Item>}
+            {peut(moi, "presets.write") && <DropdownMenu.Item icon={PlusIcon} onClick={() => aller("/systemes/modeles?creer=windows")}>Créer un modèle Windows</DropdownMenu.Item>}
           </Menu>
         )}
         pied={<span>{editions.length > 1 ? `${editions.length} éditions` : editions[0]}</span>}
@@ -272,7 +272,7 @@ function FenetreUsages({ id, nom, fermer }: { id: string; nom: string; fermer: (
   const [lire] = useState(() => () => source.usagesSysteme(id));
   const { donnees, erreur } = useLecture<UsagesSysteme>(lire);
   const groupes = [
-    { titre: "Modèles d’installation", lignes: donnees?.models?.map((m) => ({ id: m.id, nom: m.name, vers: `/presets/${m.id}`, fin: "" })) ?? [] },
+    { titre: "Modèles d’installation", lignes: donnees?.models?.map((m) => ({ id: m.id, nom: m.name, vers: lien(`/systemes/modeles/${m.id}`), fin: "" })) ?? [] },
     { titre: "Appareils", lignes: donnees?.devices?.map((a) => ({ id: a.id, nom: a.label, vers: lien(`/appareils/${a.id}`), fin: a.reason })) ?? [] },
   ].filter((g) => g.lignes.length > 0);
   return (
@@ -331,6 +331,7 @@ function Entretien({ service }: { service: Bibliotheque["service"] }) {
   const moi = useMoi();
   const { donnees: catalogue } = useLecture(source.catalogue);
   const modifiable = peut(moi, "images.write");
+  const [stockage, setStockage] = useState(false);
   const regler = (auto: Catalogue["auto"]) => executer(source.automatiserCatalogue(auto), "Actualisation du catalogue enregistrée");
   return (
     <aside aria-label="Entretien des systèmes" className="flex shrink-0 flex-col gap-3.5 border-kumo-hairline px-4 pb-8 max-xl:border-t max-xl:pt-6 md:px-8 xl:w-[360px] xl:border-l xl:px-6 xl:pt-8">
@@ -346,9 +347,10 @@ function Entretien({ service }: { service: Bibliotheque["service"] }) {
       {moi?.admin && (
         <Bloc titre="Dossier d’import">
           Vous avez déjà un fichier ISO ? Déposez-le dans le dossier d’import du serveur, puis ajoutez-le depuis le catalogue.
-          <a href="/settings/images/storage" className="mt-3 block text-sm text-kumo-link">Choisir le dossier (console actuelle)</a>
+          <div className="mt-3"><Button size="sm" variant="secondary" onClick={() => setStockage(true)}>Choisir le dossier</Button></div>
         </Bloc>
       )}
+      {stockage && <FenetreStockage fermer={() => setStockage(false)} />}
       {service && (
         <Bloc titre="Système de service" fin={<Etat {...ETATS_SERVICE[service.state]} />}>
           Un petit Alpine Linux {service.version}, envoyé aux appareils pour lire leur matériel, les dépanner ou effacer un disque. PXE Tools s’en occupe seul.

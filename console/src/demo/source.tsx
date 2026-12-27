@@ -12,7 +12,7 @@ import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 import { MODELES, optionsDemo, partitionDemo, verificationDemo } from "./installation.ts";
 import {
   choixModelesDemo, creerModeleDemo, dupliquerModeleDemo, exporterModeleDemo, ficheModeleDemo, importerModeleDemo, modelesDemo,
-  modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, supprimerModeleDemo,
+  modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, resoudreModeleDemo, supprimerModeleDemo,
 } from "./modeles.ts";
 import {
   acmeDemo, certificatDemo, certificatImporteDemo, essaiDemo, majDemo, misesAJourDemo, portDemo, reglagesDemo, reglerDemo,
@@ -26,8 +26,9 @@ import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
 import {
-  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
 } from "./systemes.ts";
+import { choisirStockageDemo, creationDemo, creerDossierDemo, dossiersDemo, stockageDemo } from "./stockage.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -183,7 +184,7 @@ export const source: Source = {
   cloturerSuivi: async (action) => cloturerSuiviDemo(tous(), action),
   telechargerJournal: () => annoncer("Maquette", "Le journal serait téléchargé.", "info"),
   taches: async (requete) => tachesDemo(requete, etat.traitementArrete),
-  tache: async (id) => detailTacheDemo(id),
+  tache: async (id) => creationDemo(id) ?? detailTacheDemo(id),
   relancerTache: async (id) => {
     relancerDemo(id);
     invalider();
@@ -202,6 +203,13 @@ export const source: Source = {
   automatiserCatalogue: async (reglage) => automatiserDemo(reglage),
   importerMedia: async () => {},
   envoyerMedia: async (_fichier, _champs, progression) => progression(1),
+  offresMedias: async () => offresDemo(),
+  telechargerRedHat: async () => {},
+  telechargerEvaluation: async () => {},
+  stockage: async () => stockageDemo(),
+  choisirStockage: async (directory) => choisirStockageDemo(directory),
+  dossiers: async (chemin) => dossiersDemo(chemin),
+  creerDossier: async (parent, nom) => creerDossierDemo(parent, nom),
   modeles: async () => modelesDemo(etat.parc === "vide"),
   dupliquerModele: async (id, nom) => {
     dupliquerModeleDemo(id, nom);
@@ -221,7 +229,11 @@ export const source: Source = {
   importerModele: async (preset) => importerModeleDemo(preset),
   synchroniserModeles: async () => ({ job_id: "1" }),
   publierModele: async () => ({ job_id: "1" }),
-  resoudreModele: async () => ({ job_id: "1" }),
+  resoudreModele: async (id) => {
+    const tache = resoudreModeleDemo(id);
+    invalider();
+    return tache;
+  },
   reglages: async () => reglagesDemo(),
   services: async () => servicesDemo(etat.traitementArrete),
   reglerDecouverte: async (r) => reglerDemo({

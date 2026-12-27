@@ -1,8 +1,7 @@
 import { source } from "@donnees";
 import { useLecture } from "./api/lecture.ts";
-import { Coquille, TITRES, useTheme } from "./coquille.tsx";
+import { Coquille, useTheme } from "./coquille.tsx";
 import { MoiContexte } from "./droits.ts";
-import { AVenir } from "./pages/a-venir.tsx";
 import { Catalogue } from "./pages/catalogue.tsx";
 import { Compte } from "./pages/compte.tsx";
 import { Accueil } from "./pages/accueil.tsx";
@@ -65,6 +64,5 @@ function Ecran() {
     if (identifiant === "catalogue") return <Catalogue />;
     if (identifiant === "modeles") return <Modeles />;
   }
-  const titre = TITRES[racine === "systemes" && identifiant && identifiant in TITRES ? identifiant : racine];
-  return titre ? <AVenir titre={titre} /> : <Introuvable />;
+  return <Introuvable />;
 }

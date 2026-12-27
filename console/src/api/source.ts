@@ -13,6 +13,7 @@ import type {
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
   ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
   ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
+  Stockage, Dossiers, DossierDemande, OffresMedias,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -78,6 +79,16 @@ export interface Source {
   actualiserCatalogue(): Promise<void>;
   automatiserCatalogue(reglage: Catalogue["auto"]): Promise<void>;
   importerMedia(media: ImportMedia): Promise<void>;
+  offresMedias(): Promise<OffresMedias>;
+  /** Le jeton part au serveur, qui le chiffre jusqu’au démarrage de la tâche. */
+  telechargerRedHat(images: string[], token: string): Promise<void>;
+  telechargerEvaluation(versions: string[], language: string): Promise<void>;
+  /** Le stockage des ISO ; réservé aux administrateurs, comme le reste du sélecteur. */
+  stockage(): Promise<Stockage>;
+  choisirStockage(directory: string): Promise<void>;
+  /** Chemin vide : les emplacements de stockage. */
+  dossiers(chemin: string): Promise<Dossiers>;
+  creerDossier(parent: string, nom: string): Promise<DossierDemande>;
   /** `part` va de 0 à 1 ; `signal` interrompt l’envoi. */
   envoyerMedia(fichier: File, champs: ChampsEnvoi, progression: (part: number) => void, signal: AbortSignal): Promise<void>;
   modeles(): Promise<Modeles>;

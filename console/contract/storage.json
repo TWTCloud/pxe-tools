@@ -1,0 +1,7 @@
+{
+  "directory": "/srv/isos",
+  "http_root": "/srv/http",
+  "default_inbox": "/srv/http/media/inbox",
+  "inbox": "/srv/isos/inbox",
+  "isos": "/srv/isos/pxe-netboot-iso"
+}
