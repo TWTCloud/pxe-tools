@@ -231,6 +231,25 @@ pub fn owners_of_mac(db: &Connection, mac: &str) -> rusqlite::Result<Vec<i64>> {
     Ok(owners)
 }
 
+/// Une carte commune à plusieurs appareils n’en désigne aucun : le noter sur chaque fiche.
+pub fn shared_card(db: &Connection, mac: &str) -> rusqlite::Result<bool> {
+    let owners = owners_of_mac(db, mac)?;
+    if owners.len() < 2 {
+        return Ok(false);
+    }
+    for owner in owners {
+        // Un appareil en attente redemande toutes les quelques secondes.
+        db.execute(
+            "INSERT INTO machine_events(machine_id, level, message)
+             SELECT ?1, 'warning', ?2 WHERE NOT EXISTS (
+                 SELECT 1 FROM machine_events WHERE machine_id = ?1 AND message = ?2
+                 AND created_at >= datetime('now','-10 minutes'))",
+            params![owner, SHARED_CARD],
+        )?;
+    }
+    Ok(true)
+}
+
 /// Les cartes relevées par l’inventaire d’un appareil.
 pub fn card_macs(inventory: Option<&str>) -> Vec<String> {
     let inventory: Value = inventory

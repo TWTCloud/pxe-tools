@@ -418,9 +418,19 @@ fn handle(
         ) => {
             let args = parse_query(query.as_bytes());
             let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            // Ces demandes viennent de l’appareil, sur son réseau de démarrage.
+            if matches!(path, "/api/discovery" | "/api/discovery-action" | "/api/machine-ready")
+                && !(ip.is_some_and(|ip| ip.is_loopback() || is_mapped_loopback(ip))
+                    || in_subnet(ip, &request.subnet(&db)?))
+            {
+                return json_response(failure(403, "forbidden"));
+            }
             if path == "/api/discovery" {
                 let phase = param(&args, "phase");
                 if !phase.is_empty() && phase != "0" {
+                    if pxe::neighbor::refused(&db, ip, param(&args, "mac"))? {
+                        return json_response(failure(403, "unknown network card"));
+                    }
                     let body = pxe::discovery_phase(&mut db, phase, param(&args, "mac"))?;
                     return json_response(Ok((200, body)));
                 }
@@ -483,16 +493,12 @@ fn handle(
                 "/api/discovery" => {
                     discovery::report(&mut db, ip, &body, arg(&form, "b64"), arg(&args, "b64"))
                 }
-                "/api/discovery-action" => {
-                    let local = ip.is_some_and(|ip| ip.is_loopback() || is_mapped_loopback(ip));
-                    if !(local || in_subnet(ip, &request.subnet(&db)?))
-                        || pxe::neighbor::refused(&db, ip, mac)?
-                    {
-                        failure(403, "forbidden")
-                    } else {
-                        discovery::poll(&mut db, mac)
-                    }
+                "/api/discovery-action" | "/api/machine-ready"
+                    if pxe::neighbor::refused(&db, ip, mac)? =>
+                {
+                    failure(403, "unknown network card")
                 }
+                "/api/discovery-action" => discovery::poll(&mut db, mac),
                 "/api/install-start" => install::start(
                     &mut db,
                     ip.is_some_and(|peer| {

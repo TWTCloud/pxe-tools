@@ -5,7 +5,7 @@ pub(crate) mod qualification;
 use super::{
     agent::{Input, Session},
     array_values, client_in_subnet, is_php_array, log_event, machine_for_mac, neighbor,
-    normalize_mac, set_machine_status,
+    normalize_mac, set_machine_status, shared_card,
 };
 use crate::{
     arg, bearer, decimal,
@@ -151,6 +151,10 @@ fn start(db: &mut Connection, ip: Ipv4Addr, raw_mac: &str) -> rusqlite::Result<A
         return Ok(failure(403, "unknown network card"));
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if shared_card(&tx, &mac)? {
+        tx.commit()?;
+        return Ok(failure(409, "network card shared by several devices"));
+    }
     let Some(machine) = machine_for_mac(&tx, &mac)? else {
         return Ok(failure(404, "no active disk test job"));
     };

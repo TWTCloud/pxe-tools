@@ -3,7 +3,7 @@
 use crate::disk_identity;
 use crate::pxe::{
     card_macs, interface_macs, is_php_array, log_event, machine_for_mac, neighbor, normalize_mac,
-    set_machine_status,
+    set_machine_status, shared_card,
 };
 use crate::{failure, ApiResult};
 use base64::{
@@ -196,9 +196,14 @@ pub fn report(
                 |row| row.get(0),
             )?;
             // Le premier inventaire apprend les cartes ; les suivants viennent de l’une d’elles.
-            if !card_macs(recorded.as_deref()).is_empty() && neighbor::foreign(&tx, peer, *machine)? {
-                tx.commit()?;
-                return failure(403, "unknown network card");
+            if !card_macs(recorded.as_deref()).is_empty() {
+                if neighbor::foreign(&tx, peer, *machine)? {
+                    tx.commit()?;
+                    return failure(403, "unknown network card");
+                }
+            } else if let Some(card) = neighbor::other_card(peer, primary) {
+                let message = format!("Premier inventaire reçu de la carte {card}, et non de {primary} : vérifiez-le avant de choisir une action.");
+                log_event(&tx, *machine, "warning", &message, None, None)?;
             }
             tx.execute(
                 "UPDATE machines SET inventory_json = ?, last_seen_at = CURRENT_TIMESTAMP,
@@ -259,6 +264,10 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
         ));
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if shared_card(&tx, &mac)? {
+        tx.commit()?;
+        return failure(409, "network card shared by several devices");
+    }
     let Some(machine) = machine_for_mac(&tx, &mac)? else {
         let minutes = wait_minutes(&tx)?;
         tx.execute(

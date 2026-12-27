@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 //! Le serveur partage le lien des appareils qu’il démarre : le noyau sait quelle carte répond
-//! à une adresse. Derrière un relais DHCP, cette carte reste inconnue et rien n’est comparé.
+//! à une adresse.
 
 use super::{card_macs, normalize_mac, owners_of_mac};
 use rusqlite::{params, Connection};
@@ -33,6 +33,18 @@ pub(crate) fn macs(peer: Ipv4Addr) -> Vec<String> {
             normalize_mac(fields.nth(2)?).filter(|mac| mac != "00:00:00:00:00:00")
         })
         .collect()
+}
+
+/// La carte qui parle, si ce n’est pas celle attendue.
+pub(crate) fn other_card(peer: Option<IpAddr>, mac: &str) -> Option<String> {
+    let Some(IpAddr::V4(peer)) = peer else {
+        return None;
+    };
+    let seen = macs(peer);
+    if seen.iter().any(|card| card.eq_ignore_ascii_case(mac)) {
+        return None;
+    }
+    seen.into_iter().next()
 }
 
 /// La carte qui parle n’est aucune de celles de l’appareil. Le refus est noté dans son journal.
@@ -178,6 +190,8 @@ mod tests {
         let requests = [
             format!("/wipe.sh?mac={WIPED}"),
             format!("/api/discovery-action?mac={WIPED}"),
+            format!("/api/machine-ready?mac={WIPED}"),
+            format!("/api/discovery?phase=action_poweroff&mac={WIPED}"),
             format!("{}?mac={WIPED}", crate::PRESEED),
             format!("{}?mac={WIPED}&arch=amd64", crate::GRUB_CONFIG),
             format!("{}?mac={WIPED}", crate::BIOS_CONFIG),
@@ -199,17 +213,28 @@ mod tests {
         assert_eq!(state, ("reboot".to_owned(), 0, 2));
 
         // Its second card, recorded by the inventory, speaks for the device.
-        for uri in &requests[..5] {
+        for uri in &requests[..7] {
             assert_ne!(site.ask("192.0.2.10", uri, "").0, 403, "{uri}");
         }
-        assert_eq!(site.ask("192.0.2.12", &requests[5], "").0, 200);
-        // Nothing is known of a card behind a relay.
+        assert_eq!(site.ask("192.0.2.12", &requests[7], "").0, 200);
+        // Without an entry in the table, the request is served as before.
         for peer in ["192.0.2.67", "192.0.2.68"] {
             assert_eq!(site.ask(peer, &requests[0], "").0, 200);
         }
         // Outside the PXE network, a waiting order stays with its device.
         db.execute("UPDATE machines SET next_action='reboot' WHERE id=1", []).unwrap();
-        assert_eq!(site.ask("198.51.100.5", &requests[1], "").0, 403);
+        for uri in &requests[1..4] {
+            assert_eq!(site.ask("198.51.100.5", uri, "").0, 403, "{uri}");
+        }
+        // A card recorded on two devices designates neither.
+        db.execute(
+            r#"UPDATE machines SET inventory_json='{"interfaces":[{"mac":"02:00:00:00:00:0b"},{"mac":"02:00:00:00:00:0c"}]}' WHERE id=1"#,
+            [],
+        )
+        .unwrap();
+        for uri in [format!("/api/disktest-job?mac={TESTED}"), format!("/api/discovery-action?mac={TESTED}"), format!("/wipe.sh?mac={TESTED}")] {
+            assert_eq!(site.ask("192.0.2.12", &uri, "").0, 409, "{uri}");
+        }
         TABLE.set(String::new());
     }
 
@@ -230,6 +255,15 @@ mod tests {
         site.open().execute("UPDATE machines SET inventory_json=NULL WHERE id=1", []).unwrap();
         let (status, body) = site.send(Method::Post, "192.0.2.66", "/api/discovery", "", &report(WIPED));
         assert_eq!(status, 200, "{body}");
+        let warned: bool = site
+            .open()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM machine_events WHERE machine_id=1 AND message LIKE 'Premier inventaire reçu%')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(warned);
         TABLE.set(String::new());
     }
 

@@ -53,7 +53,8 @@ reste disponible et indique que le démarrage PXE est suspendu.
 
 ## Réserver un réseau au démarrage PXE
 
-Le démarrage par le réseau n'identifie pas les appareils par un secret. Réservez-lui un
+Le démarrage par le réseau n'identifie pas les appareils par un secret et ses échanges
+(noyau, menus, scripts et réponses d'installation) ne sont pas chiffrés. Réservez-lui un
 réseau ou un VLAN où seuls se branchent les appareils à installer et ce serveur, et
 n'activez ce réseau que pendant les opérations si d'autres personnes y ont accès.
 
@@ -61,8 +62,7 @@ PXE Tools compare la carte réseau qui répond avec celles relevées par l'inven
 l'appareil. En cas d'écart, la demande est refusée et le journal de l'appareil l'indique :
 
 - après un changement de carte réseau, supprimez la fiche puis relancez l'inventaire ;
-- derrière un relais DHCP, le serveur ne voit pas la carte et ne compare rien : la
-  séparation des réseaux est alors la seule protection.
+- avec un relais DHCP, réservez un réseau séparé au démarrage PXE.
 
 ## Console et services de démarrage
 
