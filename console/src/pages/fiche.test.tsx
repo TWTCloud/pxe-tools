@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import detail from "../../contract/device.json";
 import historiqueContrat from "../../contract/device-history.json";
-import type { DerniereOperation, FicheAppareil, HistoriqueAppareil, Moi, Permission } from "../api/types.ts";
+import affectationContrat from "../../contract/windows-assignment.json";
+import type { AffectationWindows, DerniereOperation, FicheAppareil, HistoriqueAppareil, Moi, Permission } from "../api/types.ts";
 import { modeReparation } from "./actions.tsx";
 import { suiviDe } from "./appareils.tsx";
 import { VueFiche } from "./fiche.tsx";
@@ -130,4 +131,19 @@ test("l_activite_mene_au_suivi_de_chaque_installation_a_qui_peut_le_lire", () =>
   expect(rendre(calme, { onglet: "activite" })).toContain(adresse);
   expect(rendre(calme, { onglet: "activite" })).toContain(`/activite?appareil=${calme.id}`);
   expect(rendre(calme, { onglet: "activite", moi: LECTEUR })).not.toContain(adresse);
+});
+
+test("windows_demarre_se_dit_meme_si_la_fiche_garde_l_ancien_systeme", () => {
+  const affectation = { ...(affectationContrat as AffectationWindows).assignment!, served: true, applied: true, first_boot: true };
+  const fiche = (system: FicheAppareil["system"]) => renderToStaticMarkup(
+    <VueFiche moi={SUIVI} fiche={{ ...calme, display_state: "installe", system }} historique={undefined} windows={affectation} onglet="" />);
+  const demarre = `${affectation.label} a démarré sur cet appareil`;
+
+  const debian = fiche({ family: "debian", version: "13.7.0", installed_at: null });
+  expect(debian).toContain(demarre);
+  expect(debian).toContain("La fiche affiche encore l’ancien système, Debian 13.7.0.");
+  // L’appareil est déjà noté installé : le demander une seconde fois ne changerait rien.
+  expect(debian).not.toContain("Corriger son état");
+
+  for (const system of [null, { family: "windows", version: null, installed_at: null } as const]) expect(fiche(system)).not.toContain(demarre);
 });

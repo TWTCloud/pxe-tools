@@ -21,7 +21,7 @@ import { estInstallable, nomSysteme, presenceDe, suiviDe } from "./appareils.tsx
 import { Introuvable } from "./introuvable.tsx";
 import { BoutonEnvoi, EMPILEE } from "./pieces-fiche.tsx";
 import { ARCHITECTURES, Schema } from "./schema.tsx";
-import { BanniereWindows } from "./windows.tsx";
+import { BanniereWindows, ancienSysteme } from "./windows.tsx";
 
 const ONGLETS = [
   { value: "", label: "Vue d’ensemble" },
@@ -262,8 +262,8 @@ function Situation({ a, moi, windows, agir }: { a: FicheAppareil; moi: Moi | und
     );
   } else if (a.presence?.kind === "rescue")
     banniere = <Banner className={EMPILEE} icon={<LifebuoyIcon size={18} />} title="Mode récupération" description="L’appareil lance le système de secours à chaque démarrage par le réseau." action={commande(a.actions.rescue_exit, "quitter-secours", "Quitter ce mode") ?? undefined} />;
-  // Une fois l’appareil noté installé, le premier démarrage n’est plus une nouvelle.
-  else if (windows && !(windows.first_boot && a.display_state === "installe")) banniere = <BanniereWindows a={a} affectation={windows} />;
+  // Une fois l’appareil noté installé, le premier démarrage n’est plus une nouvelle, sauf si la fiche garde l’ancien système.
+  else if (windows && !(windows.first_boot && a.display_state === "installe" && !ancienSysteme(a))) banniere = <BanniereWindows a={a} affectation={windows} />;
 
   const Icone = iconeAppareil(a);
   const presence = presenceDe(a.presence);
