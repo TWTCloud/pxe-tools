@@ -34,6 +34,8 @@ interface Resultat {
   titre: string;
   precision?: string;
   mots: string;
+  /** Numéro d’un appareil : saisi tel quel, il le désigne avant tout autre résultat. */
+  numero?: number;
   vers: string;
   icone?: Icon;
   systeme?: Famille;
@@ -48,7 +50,7 @@ interface Groupe {
 const simplifier = (texte: string) => texte.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replaceAll("’", "'");
 
 /** La palette ne propose que ce que le compte peut ouvrir ou faire. */
-function groupesDe(moi: Moi | undefined, appareils: AppareilResume[], systemes: SystemeResume[] | null): Groupe[] {
+export function groupesDe(moi: Moi | undefined, appareils: AppareilResume[], systemes: SystemeResume[] | null): Groupe[] {
   const presents = new Set(systemes?.map((s) => s.family));
   const si = (condition: boolean, resultat: Resultat) => (condition ? [resultat] : []);
   return [
@@ -65,7 +67,7 @@ function groupesDe(moi: Moi | undefined, appareils: AppareilResume[], systemes: 
       id: "appareils",
       titre: "Appareils",
       items: appareils.map((a) => ({
-        id: `a-${a.id}`, titre: nomAppareil(a), precision: ETATS[a.display_state].libelle, mots: `${a.mac} ${a.ip ?? ""} ${a.vendor} ${a.model} ${a.serial}`,
+        id: `a-${a.id}`, titre: nomAppareil(a), numero: a.number, precision: `#${a.number} · ${ETATS[a.display_state].libelle}`, mots: `${a.mac} ${a.ip ?? ""} ${a.vendor} ${a.model} ${a.serial}`,
         vers: `/appareils/${a.id}`, icone: iconeAppareil(a),
       })),
     },
@@ -98,15 +100,22 @@ function groupesDe(moi: Moi | undefined, appareils: AppareilResume[], systemes: 
   ];
 }
 
-/** Sans saisie, la liste reste courte ; dès qu’on tape, tout ce qui contient chaque mot. */
-function filtrer(tous: Groupe[], texte: string): Groupe[] {
+/**
+ * Sans saisie, la liste reste courte ; dès qu’on tape, tout ce qui contient chaque mot.
+ * `#42` ne retient que l’appareil 42 ; `42` le place en tête, avant les adresses et numéros de série.
+ */
+export function filtrer(tous: Groupe[], texte: string): Groupe[] {
   const cherche = simplifier(texte.trim());
+  const [, diese, chiffres] = /^(#?)(\d+)$/.exec(cherche) ?? [];
+  const porte = (i: Resultat) => i.numero === Number(chiffres);
   const limites: Record<string, number> = { reglages: 3, appareils: 4, systemes: 0 };
   return tous
     .map((g) => ({
       ...g,
       items: cherche
-        ? g.items.filter((i) => cherche.split(/\s+/).every((mot) => simplifier(`${i.titre} ${i.mots} ${g.titre}`).includes(mot)))
+        ? g.items
+            .filter((i) => porte(i) || (!diese && cherche.split(/\s+/).every((mot) => simplifier(`${i.titre} ${i.mots} ${g.titre}`).includes(mot))))
+            .sort((a, b) => Number(porte(b)) - Number(porte(a)))
         : g.items.slice(0, limites[g.id]),
     }))
     .filter((g) => g.items.length > 0);
@@ -172,7 +181,7 @@ export function RechercheRapide() {
       onSelect={(r: Resultat) => choisir(r)}
       getSelectableItems={(gs: Groupe[]) => gs.flatMap((g) => g.items)}
     >
-      <CommandPalette.Input placeholder="Nom, adresse IP, adresse MAC, système, réglage…" aria-label="Recherche rapide" />
+      <CommandPalette.Input placeholder="#42, nom, adresse IP ou MAC, système, réglage…" aria-label="Recherche rapide" />
       <CommandPalette.List>
         <CommandPalette.Results>
           {(g: Groupe) => (

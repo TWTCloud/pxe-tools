@@ -27,7 +27,7 @@ pub fn recover(path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let deletions = tx.execute(
         "UPDATE init_jobs SET status='pending', updated_at=CURRENT_TIMESTAMP
-         WHERE status='running' AND (job_type GLOB 'image:delete:[0-9]*'
+         WHERE status='running' AND (job_type GLOB 'image:delete:*'
            OR job_type IN (?1,?2,?3,?4,'bootstrap:render_templates'))",
         [factory_reset::JOB, crate::media::JOB, crate::alpine::JOB, crate::alpine::REMOVE],
     )?;

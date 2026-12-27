@@ -10,6 +10,7 @@ export PXE_APP_DIR="$PWD/app" PYTHONDONTWRITEBYTECODE=1
 
 echo '::group::Every test file is run by CI or listed as VM or obsolete'
 python3 tests/ci/check-test-inventory.py
+python3 tests/unit/test_console_visual_base.py
 echo '::endgroup::'
 
 echo '::group::First boot and master key preservation'
@@ -73,6 +74,7 @@ python3 tests/unit/test_grub_sbat_distribution.py
 python3 tests/unit/test_debian_shim_acquisition.py
 python3 tests/unit/test_windows_pxe_evidence.py
 python3 tests/unit/test_windows_netboot.py
+python3 tests/unit/test_windows_boot_network.py
 python3 tests/unit/test_disk_guard.py
 python3 tests/unit/test_esp_sync.py
 python3 tests/unit/test_rpm_package.py
@@ -84,6 +86,7 @@ python3 tests/unit/test_debian_release_freshness.py
 python3 tests/unit/test_prepare_release.py
 PXE_FRESHNESS_ISOLATED=1 python3 tests/integration/test_debian_netboot_freshness.py
 PXE_DOWNLOAD_ISOLATED=1 python3 tests/integration/test_verified_image_publication.py
+python3 tests/integration/test_media_kernel_signature.py
 python3 tests/unit/test_prototype_debian_netboot_freshness.py
 echo '::endgroup::'
 

@@ -14,6 +14,8 @@ export type Permission =
   | "disks.diagnose"
   | "disks.wipe"
   | "ansible.run"
+  | "remote_hosts.read"
+  | "remote_hosts.write"
   | "activity.read"
   | "activity.close"
   | "jobs.read"
@@ -112,6 +114,8 @@ export type EtatAppareil =
 /** Ce que la coquille et la recherche affichent d’un appareil. */
 export interface AppareilResume {
   id: string;
+  /** Le numéro d’appareil, affiché (« Appareil 42 », `#42`) sur la machine en découverte et tapé dans la recherche. */
+  number: number;
   hostname: string | null;
   mac: string;
   /** Adresse relevée au dernier inventaire. */
@@ -160,8 +164,9 @@ export interface AppareilListe extends AppareilResume {
 }
 
 /**
- * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série),
- * `group` (une clé de `counts`), `state` (un `EtatAppareil`), `sort` (`state`, `name`, `recent`),
+ * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série ; `#42` ne
+ * retient que l’appareil 42, `42` le place en tête), `group` (une clé de `counts`), `state` (un `EtatAppareil`),
+ * `sort` (`state`, `name`, `recent`, `seen` : dernière apparition),
  * `page`, `per_page` (25, 50 ou 100). Une valeur inconnue est ignorée.
  */
 export interface ListeAppareils {
@@ -189,7 +194,7 @@ export interface RequeteListe {
   q?: string;
   group?: "ready" | "attention" | "running" | "installed" | "failed";
   state?: EtatAppareil;
-  sort: "state" | "name" | "recent";
+  sort: "state" | "name" | "recent" | "seen";
   page: number;
   per_page: number;
 }
@@ -220,6 +225,8 @@ export interface ActionsAppareil {
   rediscover: ActionAppareil | null;
   rescue: ActionAppareil | null;
   rescue_exit: ActionAppareil | null;
+  /** « Identifier » : permis pour un appareil en découverte seulement ; son écran affiche alors un bandeau. */
+  identify: ActionAppareil | null;
   disktest: ActionAppareil | null;
   cancel_disktest: ActionAppareil | null;
   wipe: ActionAppareil | null;
@@ -1081,6 +1088,22 @@ export interface Systeme {
   actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
 }
 
+/** Un média de Proxmox VE, Red Hat ou Windows présent sur le serveur, même incomplet. */
+export interface MediaImporte {
+  /** Reprise telle quelle dans l’adresse de l’API : `proxmox/9.2-1/amd64`. */
+  key: string;
+  family: "proxmox" | "rhel" | "windows";
+  title: string;
+  version: string | null;
+  arch: string;
+  editions: string[];
+  state: "ready" | "missing" | "deleting";
+  /** Place rendue par son retrait. */
+  size_bytes: number | null;
+  /** `null` : le compte n’a pas ce droit, ou le retrait est déjà demandé. */
+  delete: ActionSysteme | null;
+}
+
 export interface PreparationMedia {
   job: string;
   title: string;
@@ -1093,7 +1116,7 @@ export interface PreparationMedia {
 
 export interface Systemes {
   images: Systeme[];
-  windows: { title: string; editions: string[] }[];
+  media: MediaImporte[];
   preparations: PreparationMedia[];
   service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
   active: boolean;
@@ -1194,6 +1217,8 @@ export interface ImportMedia {
   source: string;
   sha256: string;
   profile: string;
+  /** La personne atteste qu’une empreinte Red Hat saisie vient de Red Hat. */
+  confirmed?: boolean;
 }
 
 export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
@@ -1286,6 +1311,8 @@ export interface ReglagesDebian {
     interfaces: { name: string; mac: string }[];
     /** `BIOS` ou `UEFI` ; nul sans appareil de référence. */
     boot_mode: string | null;
+    /** L’adresse MAC de la carte du démarrage PXE ; nulle sans appareil de référence ou sans relevé. */
+    boot_mac: string | null;
   } | null;
 }
 
@@ -1533,6 +1560,8 @@ export interface CompteUtilisateur {
   break_glass: boolean;
   /** Ses droits viennent des groupes du fournisseur. */
   by_groups: boolean;
+  /** Le compte d’un programme : il utilise l’API et ne se connecte jamais. */
+  service: boolean;
   identities: { id: string; label: string; groups: string[] | null }[];
 }
 
@@ -1560,6 +1589,8 @@ export interface Jeton {
   name: string;
   owner: string;
   own: boolean;
+  /** Un compte de service l’utilise : son nom peut être aussi celui d’une personne. */
+  service: boolean;
   rights: string[];
   state: "active" | "expired" | "revoked";
   /** Nul : sans expiration. */
@@ -1585,6 +1616,8 @@ export interface SaisieJeton {
   validity: "24h" | "7d" | "30d" | "90d" | "never" | "custom";
   /** `AAAA-MM-JJTHH:MM` en temps universel, pour `custom`. */
   expires_at: string;
+  /** Le compte de service qui reçoit le jeton ; vide pour son propre compte. */
+  account: string;
 }
 
 export interface JournalAcces {
@@ -1614,6 +1647,7 @@ export interface SaisieCompte {
   admin: boolean;
   rights: string[];
   code: string;
+  service: boolean;
 }
 
 /** Un champ absent garde sa valeur. */

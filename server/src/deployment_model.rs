@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use crate::{linux_install, preseed};
+use crate::{
+    linux_install::{self, Regional},
+    preseed,
+};
 use serde_json::Value;
 
 pub const SYSTEMS: &[(&str, &str)] = &[
@@ -22,6 +25,11 @@ pub fn system(id: &str) -> Option<&'static str> {
         .iter()
         .find(|(key, _)| *key == id)
         .map(|(key, _)| *key)
+}
+
+/// Les systèmes installés par un Kickstart.
+pub fn kickstart(id: &str) -> bool {
+    matches!(id, "fedora" | "centos" | "almalinux" | "rocky" | "rhel")
 }
 
 pub fn label(id: &str) -> &str {
@@ -70,5 +78,6 @@ pub fn valid(system_id: &str, login: &str, hash: &str, version: &str, advanced: 
                     .is_some_and(linux_install::valid_email)
         } else {
             preseed::technical_account(login)
+                && (!kickstart(system_id) || Regional::saved(advanced).refusal().is_none())
         }
 }

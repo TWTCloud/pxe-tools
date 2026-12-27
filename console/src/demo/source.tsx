@@ -27,7 +27,7 @@ import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
 import {
-  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, retirerMediaDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo, usagesMediaDemo,
 } from "./systemes.ts";
 import { choisirStockageDemo, creationDemo, creerDossierDemo, dossiersDemo, stockageDemo } from "./stockage.ts";
 
@@ -156,6 +156,7 @@ export const source: Source = {
     return { queued_for: commande === "rescue-exit" ? null : "server" };
   },
   annulerDemande: async (id) => modifierDemo(id, () => ({ pending_request: null })),
+  identifier: async () => {},
   retirerReservation: async (id) => modifierDemo(id, () => ({ reservation: null })),
   testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
   annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
@@ -208,6 +209,8 @@ export const source: Source = {
   activerSysteme: async (id, enabled) => activerDemo(id, enabled),
   telechargerSysteme: async (id) => telechargerDemo(id),
   supprimerSysteme: async (id) => supprimerSystemeDemo(id),
+  usagesMedia: async (cle) => usagesMediaDemo(cle),
+  retirerMedia: async (cle) => retirerMediaDemo(cle),
   preparerService: async () => {},
   catalogue: async () => catalogueDemo(),
   choisirImages: async (valeurs) => choisirDemo(valeurs),
@@ -301,7 +304,7 @@ export const source: Source = {
   },
   connexion: async () => connexionDemo(),
   changerMotDePasse: async () => ({ signed_out: false }),
-  jetons: async () => jetonsDemo(),
+  jetons: async (tous) => jetonsDemo(tous),
   creerJeton: async (saisie) => creerJetonDemo(saisie),
   renouvelerJeton: async (id, rights) => renouvelerJetonDemo(id, rights),
   revoquerJeton: async (id) => revoquerJetonDemo(id),

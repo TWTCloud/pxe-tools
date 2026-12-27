@@ -11,6 +11,9 @@ test("le_media_demande_son_empreinte_sauf_envoi_et_evaluation", () => {
   expect(mediaPret({ ...saisie, origine: "lien", lien: "http://depot.example/a.iso" })).toBe(false);
   expect(mediaPret({ ...saisie, nom: "dossier/poste.iso" })).toBe(false);
   expect(mediaPret({ ...saisie, kind: "winpe" })).toBe(false);
+  expect(mediaPret({ ...saisie, kind: "rhel9", sha256: "" })).toBe(true);
+  expect(mediaPret({ ...saisie, kind: "rhel9" })).toBe(false);
+  expect(mediaPret({ ...saisie, kind: "rhel9", confirme: true })).toBe(true);
 });
 
 test("chez_l_editeur_il_faut_un_choix_et_le_jeton_red_hat", () => {

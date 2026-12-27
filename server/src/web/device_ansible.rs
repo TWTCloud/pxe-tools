@@ -3,7 +3,7 @@
 use super::{device_operations, plain, setup::redirect, ErrorBox, Reply};
 use crate::{connect, pxe};
 use hyper::StatusCode;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{fmt::Write, path::Path};
 
@@ -49,6 +49,13 @@ impl Action {
     pub(super) fn request(&self, path: &Path, id: i64) -> Result<Outcome, ErrorBox> {
         let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let outcome = self.request_in(&tx, id)?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    /// Un refus n’écrit rien. L’appelant enregistre la transaction.
+    pub(super) fn request_in(&self, tx: &Transaction<'_>, id: i64) -> Result<Outcome, ErrorBox> {
         let device = tx
             .query_row(
                 "SELECT COALESCE(hostname,''),status,rescue_mode=1,COALESCE(install_config_json,'')
@@ -78,7 +85,7 @@ impl Action {
                 if hostname.trim().is_empty() {
                     return Ok(Outcome::Refused("Nom d’hôte absent\n"));
                 }
-                match redeploy_eligibility(&tx, id, &status, rescue, &role)? {
+                match redeploy_eligibility(tx, id, &status, rescue, &role)? {
                     RedeployEligibility::Ready => {}
                     RedeployEligibility::MissingRole => {
                         return Ok(Outcome::Refused(NO_ROLE))
@@ -94,7 +101,7 @@ impl Action {
                 )
             }
             Self::Retry => {
-                let Some(action) = failed_action(&tx, id)? else {
+                let Some(action) = failed_action(tx, id)? else {
                     return Ok(Outcome::Refused(NOTHING_FAILED));
                 };
                 related = Some(action);
@@ -106,11 +113,11 @@ impl Action {
             Self::AutoDeploy => unreachable!("a setting, not a task"),
         };
         if matches!(self, Self::Pull) {
-            if let Some(job) = pending(&tx, &kind)? {
+            if let Some(job) = pending(tx, &kind)? {
                 return Ok(Outcome::Queued { job, action: None });
             }
         }
-        if matches!(self, Self::Retry) && occupied(&tx, id, &status, rescue)? {
+        if matches!(self, Self::Retry) && occupied(tx, id, &status, rescue)? {
             return Ok(Outcome::Refused(BUSY));
         }
         tx.execute(
@@ -118,15 +125,14 @@ impl Action {
             params![kind, message],
         )?;
         let job = tx.last_insert_rowid();
-        pxe::log_event(&tx, id, "action", message, None, related)?;
-        tx.commit()?;
+        pxe::log_event(tx, id, "action", message, None, related)?;
         Ok(Outcome::Queued { job, action: related })
     }
 }
 
-const NO_ROLE: &str = "Cet appareil n’a pas de rôle Ansible\n";
-const BUSY: &str = "Une opération est déjà programmée ou en cours\n";
-const NOTHING_FAILED: &str = "Aucune phase Ansible en échec\n";
+pub(super) const NO_ROLE: &str = "Cet appareil n’a pas de rôle Ansible\n";
+pub(super) const BUSY: &str = "Une opération est déjà programmée ou en cours\n";
+pub(super) const NOTHING_FAILED: &str = "Aucune phase Ansible en échec\n";
 
 fn failed_action(db: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
     db.query_row(

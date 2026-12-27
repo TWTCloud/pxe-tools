@@ -7,19 +7,26 @@ import { nomAppareil } from "../composants.tsx";
 import { executer } from "../envoi.ts";
 import { lien } from "../route.ts";
 import { heureDe } from "../temps.ts";
+import { nomSysteme } from "./appareils.tsx";
 import { BoutonEnvoi, EMPILEE } from "./pieces-fiche.tsx";
 
 type Affectation = NonNullable<AffectationWindows["assignment"]>;
+
+/** Windows sans playbook ne crée pas d’opération : la fiche peut garder le système qu’il a remplacé. */
+export const ancienSysteme = (a: FicheAppareil) => (a.system && a.system.family !== "windows" ? a.system : null);
 
 export function BanniereWindows({ a, affectation: w, maintenant = Date.now() }: { a: FicheAppareil; affectation: Affectation; maintenant?: number }) {
   const depasse = w.expires_at !== null && Date.parse(w.expires_at) < maintenant;
   const reglages = `${w.unattended ? "Windows se configure seul." : "Répondez à l’assistant de Windows sur l’écran de l’appareil."}${w.playbook ? ` Le playbook « ${w.playbook} » sera lancé ensuite.` : ""}`;
 
-  if (w.first_boot)
+  if (w.first_boot) {
+    const ancien = a.display_state === "installe" ? ancienSysteme(a) : null;
     return (
-      <Banner className={EMPILEE} icon={<WindowsLogoIcon size={18} />} title={`${w.label} a démarré sur cet appareil`} description="Le premier démarrage sur le disque est confirmé. Notez l’appareil comme installé."
-        action={a.actions.correct_status?.allowed ? <LinkButton href={lien(`/appareils/${a.id}/reglages`)} size="sm" variant="secondary">Corriger son état</LinkButton> : undefined} />
+      <Banner className={EMPILEE} icon={<WindowsLogoIcon size={18} />} title={`${w.label} a démarré sur cet appareil`}
+        description={`Le premier démarrage sur le disque est confirmé. ${ancien ? `La fiche affiche encore l’ancien système, ${nomSysteme(ancien)}.` : "Notez l’appareil comme installé."}`}
+        action={!ancien && a.actions.correct_status?.allowed ? <LinkButton href={lien(`/appareils/${a.id}/reglages`)} size="sm" variant="secondary">Corriger son état</LinkButton> : undefined} />
     );
+  }
   if (w.applied)
     return <Banner className={EMPILEE} icon={<DownloadSimpleIcon size={18} />} title={`${w.label} est copié sur le disque`} description={`Le redémarrage sur le disque est demandé. PXE Tools attend le premier démarrage de Windows. ${reglages}`} />;
   if (depasse)

@@ -12,7 +12,7 @@ import { Cadre, LogoFamille, iconeAppareil, nomAppareil } from "../composants.ts
 import { peut, useMoi } from "../droits.ts";
 import { creerGarde, messageDEchec } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
-import { contenuDisque, lignesPartitions, santeDisque, taille, typeDisque } from "../releve.ts";
+import { SANS_IDENTIFIANT, contenuDisque, lignesPartitions, santeDisque, taille, typeDisque } from "../releve.ts";
 import { aller, lien } from "../route.ts";
 import { famille } from "../systemes.ts";
 import { ChampLibre } from "../modeles/champs.tsx";
@@ -444,7 +444,9 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   );
 }
 
-function LigneDisque({ propose: { disque: d, refus }, choisi, dernier, surClic }: { propose: DisquePropose; choisi: boolean; dernier: boolean; surClic: () => void }) {
+const sansIdentifiant = (d: DisquePropose["disque"]) => (d.identity.kind === "single" ? ` · ${SANS_IDENTIFIANT}` : "");
+
+export function LigneDisque({ propose: { disque: d, refus }, choisi, dernier, surClic }: { propose: DisquePropose; choisi: boolean; dernier: boolean; surClic: () => void }) {
   const contenu = contenuDisque(d);
   return (
     <Choix
@@ -452,7 +454,7 @@ function LigneDisque({ propose: { disque: d, refus }, choisi, dernier, surClic }
       icone={<Cadre><HardDriveIcon size={18} /></Cadre>}
       titre={<>{taille(d.size_bytes)} <span className="font-normal text-kumo-subtle">{typeDisque(d)}</span></>}
       texte={<>
-        <span className="block">{d.model ? `${d.model} · ` : ""}<span className="donnee">{d.path}</span></span>
+        <span className="block">{d.model ? `${d.model} · ` : ""}<span className="donnee">{d.path}</span>{sansIdentifiant(d)}</span>
         <span className={cn("mt-1 block", contenu ? "font-medium text-kumo-default" : "text-kumo-subtle")}>{contenu ? `Contient : ${contenu}` : "Vide : aucun fichier détecté"}</span>
         {dernier && <span className="mt-1 block">Utilisé à la dernière installation.</span>}
         {refus && <span className="mt-1 block">{refus}</span>}
@@ -691,7 +693,7 @@ function ansible({ reglages: r }: Saisie): string | undefined {
   return r.ansible === "off" ? "Désactivé pour cette installation" : r.ansible === "override" ? r.playbook : undefined;
 }
 
-function EtapeVerification({ fiche, options, saisie, disque, envoi, retour, lancer }: {
+export function EtapeVerification({ fiche, options, saisie, disque, envoi, retour, lancer }: {
   fiche: FicheAppareil; options: OptionsInstallation; saisie: Saisie; /** Absent quand Windows le demande sur l’appareil. */ disque: DisquePropose | undefined;
   envoi: boolean; retour: () => void; lancer: (redemarrer: boolean) => void;
 }) {
@@ -739,7 +741,7 @@ function EtapeVerification({ fiche, options, saisie, disque, envoi, retour, lanc
             ) : (
               <>
                 <p className="m-0 font-semibold text-kumo-default">Ce disque de {taille(d.size_bytes)} sera entièrement effacé</p>
-                <p className="mt-2 mb-0 text-sm text-kumo-default">{d.model ? `${d.model} · ` : ""}<span className="donnee">{d.path}</span></p>
+                <p className="mt-2 mb-0 text-sm text-kumo-default">{d.model ? `${d.model} · ` : ""}<span className="donnee">{d.path}</span>{sansIdentifiant(d)}</p>
                 {partitions.length > 0 ? (
                   <>
                     <p className="mt-2 mb-1 text-sm font-medium text-kumo-default">Vous perdrez pour de bon :</p>

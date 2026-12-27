@@ -1071,6 +1071,8 @@ WINDOWS_MEDIA
         for file in linux initrd.gz modloop service.apkovl.tar.gz; do
             printf 'fixture' >"$alpine_tree/$arch/$file"
         done
+        # An image is only ready when its kernel carries the certificate of the current key.
+        cat "$http/MOK.der" >>"$alpine_tree/$arch/linux"
         (cd "$alpine_tree/$arch" && { printf '%s\n' "$alpine_version"
             sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready)
     done
