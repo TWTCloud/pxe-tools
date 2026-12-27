@@ -162,4 +162,15 @@ async fn le_catalogue_se_lit_et_se_choisit() {
     )
     .await;
     assert_error(&media, 422, "invalid_media");
+    // Une empreinte RHEL saisie ne fait signer un DVD que si la personne l’a confirmée.
+    let dvd = |confirmed: bool| {
+        format!(
+            r#"{{"kind":"rhel9","source":"rhel.iso","sha256":"{}","confirmed":{confirmed}}}"#,
+            "a".repeat(64)
+        )
+    };
+    let unconfirmed = send(&bench, ROOT, "POST", "/admin/api/media", &dvd(false)).await;
+    assert_error(&unconfirmed, 422, "invalid_media");
+    let confirmed = send(&bench, ROOT, "POST", "/admin/api/media", &dvd(true)).await;
+    assert_eq!(confirmed.status, 202, "{}", confirmed.body);
 }

@@ -61,6 +61,8 @@ pub(in crate::web) struct Media {
     sha256: String,
     #[serde(default)]
     profile: String,
+    #[serde(default)]
+    confirmed: bool,
 }
 
 pub(in crate::web) enum Route {
@@ -300,6 +302,7 @@ fn import(path: &Path, body: &Media) -> Result<Reply, ErrorBox> {
         redhat_token: None,
         uploaded: false,
         proxmox_version: None,
+        confirmed: body.confirmed,
     };
     if request.kind == "windows-iso" {
         let mode = if request.remote {
