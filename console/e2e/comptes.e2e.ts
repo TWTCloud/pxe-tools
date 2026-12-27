@@ -79,7 +79,7 @@ test("un compte se crée, change de droits, se désactive, se réactive, et le j
   await valider.click();
   await expect(initial).toHaveAttribute("aria-invalid", "true");
   await saisirSecret(creation, "Mot de passe initial", motDePasse());
-  await creation.getByRole("checkbox").nth(1).click();
+  await creation.getByRole("checkbox", { name: "Consulter l’inventaire" }).click();
   await valider.click();
   await expect(creation).toBeHidden();
   expect((await lireCompte(serveur, nom))?.rights).toHaveLength(1);
