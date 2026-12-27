@@ -25,8 +25,11 @@ Core ou avec l'Expérience de bureau. Créez un modèle Windows par édition vou
 ## Installation sans écran
 
 Sur la fiche d'une machine, ouvrez **Windows**, choisissez le modèle, le disque à
-effacer (par son numéro de série) et **Configurer Windows automatiquement**.
-Renseignez :
+effacer et **Configurer Windows automatiquement**. Le disque est reconnu par son
+numéro de série ou, pour un disque virtuel Hyper-V, par son WWID. Un disque sans
+l'un ni l'autre n'est proposé que s'il est le seul de la machine : WinPE refuse
+alors de l'effacer s'il voit un autre disque (clé USB comprise), une autre taille
+ou un identifiant. Renseignez :
 
 - le nom du serveur (15 caractères au plus : lettres, chiffres et tirets) ;
 - le mot de passe du compte Administrator, que la stratégie de Windows Server
@@ -38,6 +41,53 @@ Renseignez :
 
 Le mot de passe et la clé sont chiffrés dans la base et servis à WinPE par HTTPS
 épinglé. Ils sont effacés dès que l'image est appliquée.
+
+## Secure Boot
+
+Pour installer Windows par le réseau, le micrologiciel doit accepter deux
+autorités de Microsoft : celle des chargeurs tiers (« Microsoft UEFI CA »), qui
+signe le shim d'iPXE et `wimboot`, et celle de Windows, qui signe
+`bootmgfw.efi`.
+
+### Sur Hyper-V
+
+Chaque modèle Secure Boot d'une VM de génération 2 n'accepte qu'une des deux :
+`MicrosoftWindows` refuse le shim, et `MicrosoftUEFICertificateAuthority` refuse
+le chargeur de Windows. Installez donc avec Secure Boot désactivé, puis
+activez-le :
+
+1. VM éteinte, désactivez Secure Boot :
+
+   ```powershell
+   Set-VMFirmware -VMName "PXE-SRV-01" -EnableSecureBoot Off
+   ```
+
+2. Installez Windows par le réseau, jusqu'à la fin du provisionnement s'il y en
+   a un.
+3. Éteignez la VM, puis activez Secure Boot avec le modèle de Windows :
+
+   ```powershell
+   Set-VMFirmware -VMName "PXE-SRV-01" -EnableSecureBoot On -SecureBootTemplate MicrosoftWindows
+   ```
+
+4. Placez le disque en premier dans l'ordre de démarrage, puis démarrez Windows
+   depuis ce disque.
+
+Toute réinstallation par le réseau demande de désactiver de nouveau Secure Boot.
+
+### Ce qui est vérifié
+
+| Parcours | État |
+| --- | --- |
+| Hyper-V, installation de Windows Server 2025 avec Secure Boot désactivé | essayé avec succès |
+| Hyper-V, démarrage réseau avec `MicrosoftUEFICertificateAuthority` | échec constaté avant WinPE |
+| Hyper-V, Secure Boot activé après l'installation avec `MicrosoftWindows` | essai réel à faire |
+| Machine physique qui accepte les deux autorités, Secure Boot actif de bout en bout | essai réel à faire |
+
+La cause de l'échec est déduite des signatures des fichiers et de la
+[description des modèles par Microsoft](https://learn.microsoft.com/en-us/archive/blogs/dubaisec/secure-boot-on-virtual-machines).
+Il reste à la confirmer en démarrant l'ISO de Windows seule, sans PXE Tools, avec
+`MicrosoftUEFICertificateAuthority` : elle doit être refusée.
 
 ## Provisionnement par Ansible
 
@@ -117,8 +167,8 @@ pas.
 Sur un hôte Hyper-V relié au réseau PXE :
 
 1. Créez une VM de génération 2, avec 4 Go de mémoire, un disque de 64 Go au
-   moins et Secure Boot actif (modèle « Microsoft Windows »). Inventoriez-la
-   par un démarrage PXE.
+   moins et Secure Boot désactivé (voir [Secure Boot](#secure-boot)).
+   Inventoriez-la par un démarrage PXE.
 2. Importez Windows Server 2025 (fr-FR) depuis l'Evaluation Center, puis créez
    un modèle « Datacenter Server Core » avec un playbook qui installe une
    fonctionnalité.
@@ -128,5 +178,7 @@ Sur un hôte Hyper-V relié au réseau PXE :
    utilisable, puis l'installation passe « provisionnée » dans la console avec
    le journal du playbook. Depuis une autre machine du réseau, le port 22 du
    serveur reste fermé.
-5. Recommencez avec 2022 Standard (Expérience de bureau). Puis, sur une VM sans
+5. Éteignez la VM, activez Secure Boot avec le modèle « Microsoft Windows », puis
+   démarrez depuis le disque. Attendu : Windows démarre.
+6. Recommencez avec 2022 Standard (Expérience de bureau). Puis, sur une VM sans
    accès à Internet, vérifiez que l'échec remonte avec l'étape OpenSSH.
