@@ -90,3 +90,12 @@ test("l_onglet_reglages_ne_propose_que_ce_que_le_compte_peut_faire", () => {
   expect(sansSuppression).not.toContain("Démarrage sur son disque");
   expect(sansSuppression).not.toContain("Supprimer l’appareil");
 });
+
+test("la_fiche_dit_l_acces_prevu_et_les_systemes_reperes", () => {
+  const page = rendre(calme, { moi: LECTEUR });
+  expect(page).toContain("Accès de la configuration prévue");
+  expect(page).toContain("Ils ne prouvent pas que le système en place les accepte.");
+  expect(page).toContain("Clés SSH publiques (1)");
+  expect(rendre({ ...calme, access: null })).not.toContain("Accès de la configuration prévue");
+  expect(rendre(calme, { onglet: "reglages" })).toContain("Repéré au dernier inventaire : /dev/mmcblk0p1");
+});

@@ -34,6 +34,12 @@
     "name": "Debian 13 · Standard",
     "description": "Disque entier, accès SSH."
   },
+  "access": {
+    "account": "demo",
+    "root_login": false,
+    "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif demo@atelier.invalid"]
+  },
+  "boot_hint": "Repéré au dernier inventaire : /dev/mmcblk0p1 (système Linux).",
   "inventory": {
     "received_at": "2026-12-21T16:30:00Z",
     "vendor": "Atelier Démo",
