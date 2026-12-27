@@ -1,6 +1,6 @@
 /** La session, le certificat et le port de la console. */
 import { source } from "@donnees";
-import { Button, Checkbox, Input, InputArea, LayerDialog, Radio } from "@cloudflare/kumo";
+import { Button, Checkbox, Input, InputArea, LayerDialog, LinkButton, Radio } from "@cloudflare/kumo";
 import { useState } from "react";
 import { ErreurApi } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
@@ -159,13 +159,16 @@ export function EtatPort({ etat, nomHote }: { etat: PortConsole; nomHote: string
   const [refus, setRefus] = useState<string>();
   const correct = /^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536 && Number(port) !== etat.http_port;
   if (!etat.direct)
-    return <Ligne titre="Port de la console" texte="Accédez directement à cette instance, sans relais, pour changer de port." />;
+    return <Ligne titre="Port de la console" texte="Vous passez par un proxy. Pour changer le port, ouvrez la console directement à l’adresse du serveur." />;
   if (etat.trial) {
     if (!etat.trial.mine) return <Ligne titre="Port de la console" texte="Un autre administrateur essaie un port en ce moment." />;
-    const adresse = `https://${nomHote}:${etat.trial.port}/settings/console`;
+    const adresse = `https://${nomHote}${etat.trial.port === 443 ? "" : `:${etat.trial.port}`}/settings/console`;
     return (
-      <Ligne titre={`Essai du port ${etat.trial.port}`} texte={<>Ouvrez <a className="donnee text-kumo-link" href={adresse} target="_blank" rel="noopener">{adresse}</a> et confirmez. Il reste {etat.trial.seconds_left} secondes ; sinon le port {etat.port} est conservé.</>}>
-        <Button size="sm" variant="secondary" onClick={() => void executer(source.annulerEssai(), "Essai annulé")}>Annuler l’essai</Button>
+      <Ligne titre="Port de la console" texte={`Le port ${etat.trial.port} est ouvert à l’essai pendant deux minutes. Ouvrez-le et confirmez là-bas ; sinon, la console garde le port ${etat.port}.`}>
+        <span className="flex flex-wrap items-center gap-2">
+          <LinkButton size="sm" variant="primary" href={adresse} target="_blank" rel="noopener">Ouvrir le port {etat.trial.port}</LinkButton>
+          <Button size="sm" variant="secondary" onClick={() => void executer(source.annulerEssai(), "Essai annulé")}>Annuler l’essai</Button>
+        </span>
       </Ligne>
     );
   }
@@ -177,9 +180,12 @@ export function EtatPort({ etat, nomHote }: { etat: PortConsole; nomHote: string
     );
   };
   return (
-    <Ligne titre="Port de la console" texte={refus ?? (correct ? "Autorisez d’abord le nouveau port dans votre pare-feu. Les médias Proxmox VE déjà préparés seront à préparer de nouveau." : Number(port) === etat.http_port ? "Ce port sert déjà au démarrage des appareils." : "Un nombre entre 1 et 65535.")}>
+    <Ligne titre="Port de la console" texte={refus ? <span role="alert" className="text-kumo-danger">{refus} La console reste sur le port {etat.port}.</span>
+      : !correct ? (Number(port) === etat.http_port ? `Le port ${etat.http_port} sert déjà au démarrage des appareils.` : "Un nombre entre 1 et 65535.")
+      : Number(port) !== etat.port ? `Autorisez d’abord le port ${port} dans votre pare-feu. Rien ne change tant que vous n’avez pas confirmé.`
+      : etat.port === 443 ? "443 est le port habituel. En changer modifie l’adresse de la console." : "En changer modifie l’adresse de la console."}>
       <span className="flex items-center gap-2">
-        <Input aria-label="Port de la console" size="sm" className="w-20 font-mono" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value.trim())} {...(correct ? {} : { "aria-invalid": true })} />
+        <Input aria-label="Port de la console" size="sm" className="w-20 font-mono" inputMode="numeric" value={port} onChange={(e) => { setPort(e.target.value.trim()); setRefus(undefined); }} {...(correct && !refus ? {} : { "aria-invalid": true })} />
         <Button size="sm" variant="secondary" disabled={!correct || Number(port) === etat.port} onClick={essayer}>Essayer</Button>
       </span>
     </Ligne>
