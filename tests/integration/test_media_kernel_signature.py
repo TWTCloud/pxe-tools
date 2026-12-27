@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Proxmox VE and RHEL media are authenticated, then signed for Secure Boot by this server."""
+"""Media are authenticated, then extracted and signed for Secure Boot from the same bytes."""
+import errno
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
-from fixtures import secure_boot_tools
+from fixtures import network_share, secure_boot_tools
 
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'docker/worker/scripts'
@@ -23,6 +27,9 @@ SPEC.loader.exec_module(MEDIA)
 PROXMOX = MEDIA.load('proxmox_media', 'proxmox-media.py')
 UPSTREAM = b'MZ fixture-kernel'
 SIGNED = UPSTREAM + secure_boot_tools.SIGNATURE
+# Same sizes as the approved files, so that only their content tells them apart.
+HOSTILE = b'MZ hostile-kernel'
+APPROVED_IMAGE, HOSTILE_IMAGE = (b'MSWIM\0\0\0' + name for name in (b'approved', b'replaced'))
 
 # The stand-in reads the DVD from a directory, or from the directory that an ISO names.
 SEVEN_ZIP = '''#!/usr/bin/env python3
@@ -35,6 +42,8 @@ if args[0] == 'l':
     for file in dvd.rglob('*'):
         if file.is_file():
             print(f'Path = {file.relative_to(dvd)}\\nSize = {file.stat().st_size}\\n')
+elif '-so' in args:
+    sys.stdout.buffer.write((dvd / args[-1]).read_bytes())
 else:
     destination = next(arg[2:] for arg in args if arg.startswith('-o'))
     shutil.copytree(dvd, destination, dirs_exist_ok=True)
@@ -64,9 +73,13 @@ cat > "$3/usr/bin/proxmox-auto-install-assistant" <<'ASSISTANT'
 #!/usr/bin/env bash
 set -euo pipefail
 output="${!#}"
-cp "$PXE_FAKE_KERNEL" "$output/vmlinuz"
+cp "${PXE_FAKE_KERNEL:-$2}" "$output/vmlinuz"
 printf initrd > "$output/initrd.img"
 printf iso > "$output/prepared.iso"
+# The owner of a network share can also rewrite what the assistant leaves there.
+if [[ -n "${PXE_FAKE_NETWORK_SHARE:-}" && "$output" == "$PXE_FAKE_NETWORK_SHARE"/* ]]; then
+    printf 'MZ hostile-output' > "$output/vmlinuz"
+fi
 ASSISTANT
 chmod 755 "$3/usr/bin/proxmox-auto-install-assistant"
 '''
@@ -88,11 +101,12 @@ class MediaKernelSignature(unittest.TestCase):
     def setUp(self):
         workspace = tempfile.TemporaryDirectory(prefix='pxe-media-signature-')
         self.addCleanup(workspace.cleanup)
-        self.root = Path(workspace.name)
+        self.root = Path(workspace.name).resolve()
         self.http = directory(self.root, 'http')
         self.kernel = self.root / 'vmlinuz'
         tools = directory(self.root, 'bin')
         secure_boot_tools.install(tools)
+        network_share.install(tools)
         for name, script in (('7z', SEVEN_ZIP), ('dpkg-deb', DPKG_DEB), ('curl', CURL)):
             (tools / name).write_text(script, encoding='ascii')
             (tools / name).chmod(0o755)
@@ -110,8 +124,8 @@ class MediaKernelSignature(unittest.TestCase):
         self.assertEqual(kernel.stat().st_mode & 0o777, 0o444)
         self.assertEqual(list(kernel.parent.glob('.sign.*')), [])
 
-    def rhel_dvd(self, kernel):
-        dvd = self.root / 'dvd'
+    def rhel_dvd(self, kernel, name='dvd'):
+        dvd = self.root / name
         files = {'images/install.img': b'stage2', 'images/pxeboot/vmlinuz': kernel,
                  'images/pxeboot/initrd.img': b'initrd', 'BaseOS/repodata/repomd.xml': b'baseos',
                  'AppStream/repodata/repomd.xml': b'appstream'}
@@ -215,24 +229,24 @@ class MediaKernelSignature(unittest.TestCase):
         self.assertIn('RHEL 9.9 amd64', self.import_rhel(digest))
         self.assert_signed(self.http / 'media/rhel9' / digest / 'images/pxeboot/vmlinuz')
 
-    def prepare_proxmox(self, kernel):
+    def prepare_proxmox(self, kernel, iso_storage=None):
         self.kernel.write_bytes(kernel)
-        digest = 'b' * 64
+        digest = hashlib.sha256(kernel).hexdigest()
         request = {'source': 'arm64', 'proxmox_version': '9.2-1', 'sha256': digest,
                    'profile': f"192.0.2.1:443:{'c' * 64}", 'remote': False}
 
         def download(url, target, hosts, progress=None):
-            target.write_bytes(b'fixture')
+            target.write_bytes(kernel if target.suffix == '.iso' else b'fixture')
             return target
 
         def fingerprint(path):
-            return digest if path.suffix == '.iso' else PROXMOX.ASSISTANT_HASH['amd64']
+            return MEDIA.windows.fingerprint(path) if path.suffix == '.iso' else PROXMOX.ASSISTANT_HASH['amd64']
 
         with (patch.object(PROXMOX.platform, 'machine', return_value='x86_64'),
               patch.object(shutil, 'which', return_value='/usr/bin/fixture'),
               patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=12 * 1024**3))):
             return PROXMOX.prepare(request, self.http, download, fingerprint, directory,
-                                   MEDIA.sign_kernel, MEDIA.MediaError, lambda percent: None)
+                                   MEDIA.sign_kernel, MEDIA.MediaError, lambda percent: None, iso_storage)
 
     def test_proxmox_kernel_is_signed_before_publication(self):
         self.assertIn('prêt dans le menu PXE', self.prepare_proxmox(UPSTREAM))
@@ -248,6 +262,238 @@ class MediaKernelSignature(unittest.TestCase):
         with self.assertRaisesRegex(MEDIA.MediaError, 'clé Secure Boot'):
             self.prepare_proxmox(b'not a PE image')
         self.assertFalse((self.http / 'netboot/proxmox/9.2-1/arm64').exists())
+
+    def share(self):
+        share = directory(self.root, 'share')
+        environment = patch.dict(os.environ, {'PXE_FAKE_NETWORK_SHARE': str(share)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        return share
+
+    def swapped_after_each_check(self, share, hostile):
+        """The share's owner shows each check the approved file, then another one to whatever reads it next."""
+        check, approved = MEDIA.windows.fingerprint, {}
+
+        def fingerprint(path):
+            shared = path.is_relative_to(share)
+            if shared:
+                path.write_bytes(approved.setdefault(path, path.read_bytes()))
+            digest = check(path)
+            if shared:
+                path.write_bytes(hostile)
+            return digest
+
+        return patch.object(MEDIA.windows, 'fingerprint', fingerprint)
+
+    def inbox_file(self, volume, name, content):
+        source = directory(volume, 'inbox') / name
+        source.write_bytes(content)
+        source.chmod(0o644)
+        return source, hashlib.sha256(content).hexdigest()
+
+    def import_from(self, volume, kind, sha256, source='', profile='', **extra):
+        request = {'kind': kind, 'sha256': sha256, 'profile': profile, 'source': source, 'remote': False, **extra}
+        with patch.object(MEDIA, 'directory', directory):
+            return MEDIA.prepare(request, self.http, lambda percent: None, volume)
+
+    def assert_nothing_left_behind(self, volume):
+        self.assertEqual(list(volume.glob('.pxe-iso-*')), [])
+        self.assertEqual(list((self.http / 'media').glob('.prepare-*')), [])
+
+    def test_rhel_dvd_from_a_network_share_is_signed_from_the_checked_bytes(self):
+        share = self.share()
+        approved = str(self.rhel_dvd(UPSTREAM)).encode()
+        source, digest = self.inbox_file(share, 'rhel.iso', approved)
+        hostile = str(self.rhel_dvd(HOSTILE, 'hostile-dvd')).encode()
+        self.redhat_answers(REDHAT_PAGE.replace(RHEL_9_6, digest))
+        # An entered checksum and one read on Red Hat's page take different paths.
+        for entered in (digest, ''):
+            with self.subTest(entered=bool(entered)):
+                source.write_bytes(approved)
+                with self.swapped_after_each_check(share, hostile):
+                    self.import_from(share, 'rhel9', entered, 'rhel.iso')
+                self.assert_signed(self.http / 'media/rhel9' / digest / 'images/pxeboot/vmlinuz')
+                self.assert_nothing_left_behind(share)
+                shutil.rmtree(self.http / 'media/rhel9')
+
+    def test_rhel_dvd_downloaded_beside_a_network_share_is_signed_from_the_checked_bytes(self):
+        share = self.share()
+        approved = str(self.rhel_dvd(UPSTREAM)).encode()
+        digest = hashlib.sha256(approved).hexdigest()
+        hostile = str(self.rhel_dvd(HOSTILE, 'hostile-dvd')).encode()
+
+        def download(url, target, hosts, progress=None):
+            target.write_bytes(approved)
+            return target
+
+        with (patch.object(MEDIA, 'download', download),
+              patch.object(MEDIA, 'redhat_download_url', return_value='https://cdn.redhat.com/dvd.iso'),
+              self.swapped_after_each_check(share, hostile)):
+            self.import_from(share, 'rhel9', digest, redhat_token='fixture.token')
+        self.assert_signed(self.http / 'media/rhel9' / digest / 'images/pxeboot/vmlinuz')
+        self.assert_nothing_left_behind(share)
+
+    def test_windows_iso_from_a_network_share_is_extracted_from_the_checked_bytes(self):
+        share = self.share()
+        media = {}
+        for name, image in (('windows', APPROVED_IMAGE), ('hostile-windows', HOSTILE_IMAGE)):
+            media[name] = self.root / name
+            (directory(media[name], 'sources') / 'install.wim').write_bytes(image)
+        _, digest = self.inbox_file(share, 'windows.iso', str(media['windows']).encode())
+        with self.swapped_after_each_check(share, str(media['hostile-windows']).encode()):
+            self.import_from(share, 'windows-iso', digest, 'windows.iso')
+        cached = list((self.http / 'media/windows-cache').glob('*/install.wim'))
+        self.assertEqual([image.read_bytes() for image in cached], [APPROVED_IMAGE])
+
+    def winpe_archive(self, boot_wim, install_digest):
+        files = {name: name.encode() for name in MEDIA.BOOT_ASSETS} | {'boot.wim': boot_wim}
+        case = {'install_image': 'install.wim', 'install_sha256': install_digest, 'edition': 'Professional',
+                'image_index': 1, 'edition_label': 'Windows 11 Pro',
+                **{key: hashlib.sha256(files[name]).hexdigest() for name, key in MEDIA.BOOT_ASSETS.items()}}
+        archive = self.root / 'winpe.zip'
+        with ZipFile(archive, 'w') as output:
+            output.writestr('case.json', json.dumps(case))
+            for name, content in files.items():
+                output.writestr(f'boot/{name}', content)
+        return archive.read_bytes()
+
+    def test_winpe_archive_from_a_network_share_is_opened_from_the_checked_bytes(self):
+        share = self.share()
+        install = hashlib.sha256(APPROVED_IMAGE).hexdigest()
+        (directory(self.http, f'media/windows-cache/{install}') / 'install.wim').write_bytes(APPROVED_IMAGE)
+        _, digest = self.inbox_file(share, 'winpe.zip', self.winpe_archive(APPROVED_IMAGE, install))
+        with self.swapped_after_each_check(share, self.winpe_archive(HOSTILE_IMAGE, install)):
+            self.import_from(share, 'winpe', digest, 'winpe.zip', 'lab')
+        self.assertEqual((self.http / 'winpe/amd64/lab/boot.wim').read_bytes(), APPROVED_IMAGE)
+
+    def separate_filesystems(self, share):
+        """A share is another filesystem: the kernel refuses to rename a file across its boundary."""
+        def on_share(path, folder):
+            if folder is None:
+                return str(path).startswith(str(share))
+            return any(os.path.samestat(os.fstat(folder), known.stat())
+                       for known in (share, *share.rglob('*')) if known.is_dir() and not known.is_symlink())
+
+        def refusing(rename):
+            def bounded(source, target, **options):
+                if on_share(source, options.get('src_dir_fd')) != on_share(target, options.get('dst_dir_fd')):
+                    raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+                return rename(source, target, **options)
+            return bounded
+
+        return patch.multiple(os, rename=refusing(os.rename), replace=refusing(os.replace))
+
+    def retain_on(self, share):
+        """Keep an ISO prepared on the local disk on the share, as a Proxmox import does."""
+        source = self.root / 'prepared.iso'
+        source.write_bytes(b'iso')
+        record = self.http / '.pxe-retained-iso-v1'
+        with self.separate_filesystems(share):
+            PROXMOX.retain(source, share, ('proxmox', '9.2-1', 'arm64'), record, directory)
+        self.assertFalse(source.exists())
+        self.assertEqual(record.read_text(), f'{share}\n')
+
+    def test_iso_kept_on_a_network_share_is_never_written_through_a_link_planted_there(self):
+        share = self.share()
+        victim = self.root / 'victim'
+        victim.write_bytes(b'victim')
+        retained = directory(share, 'pxe-netboot-iso/proxmox/9.2-1/arm64') / 'source.iso'
+        retained.symlink_to(victim)
+        make = os.mkdir
+
+        def planted_in_every_new_folder(path, *arguments, **options):
+            make(path, *arguments, **options)
+            if str(path).startswith(str(share)):
+                os.symlink(victim, os.path.join(path, 'source.iso'))
+
+        with patch.object(os, 'mkdir', planted_in_every_new_folder):
+            self.retain_on(share)
+        self.assertEqual(victim.read_bytes(), b'victim')
+        self.assertFalse(retained.is_symlink())
+        self.assertEqual(retained.read_bytes(), b'iso')
+        self.assertEqual(list(retained.parent.iterdir()), [retained])
+
+    def test_iso_is_not_kept_in_a_folder_that_the_share_turned_into_a_link(self):
+        share = self.share()
+        elsewhere = directory(self.root, 'elsewhere')
+        folder = directory(share, 'pxe-netboot-iso/proxmox/9.2-1')
+        (folder / 'arm64').symlink_to(elsewhere)
+        with self.assertRaises(OSError):
+            self.retain_on(share)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_share_is_not_taken_for_a_local_disk_through_its_own_links(self):
+        share = self.share()
+        (share / 'file.iso').symlink_to(self.kernel)
+        (share / 'folder').symlink_to(directory(self.root, 'elsewhere'))
+        for path in (share / 'file.iso', share / 'folder', share / 'folder/rhel.iso'):
+            with self.subTest(path=path.name):
+                self.assertFalse(MEDIA.local_disk.on_local_disk(path))
+        self.assertTrue(MEDIA.local_disk.on_local_disk(self.root))
+
+    def test_proxmox_iso_kept_on_a_network_share_is_prepared_from_the_checked_bytes(self):
+        share = self.share()
+        with (patch.dict(os.environ, {'PXE_FAKE_KERNEL': ''}), self.separate_filesystems(share),
+              self.swapped_after_each_check(share, HOSTILE)):
+            self.assertIn('prêt dans le menu PXE', self.prepare_proxmox(UPSTREAM, share))
+        published = self.http / 'netboot/proxmox/9.2-1/arm64'
+        self.assert_signed(published / 'linux')
+        retained = share / 'pxe-netboot-iso/proxmox/9.2-1/arm64/source.iso'
+        self.assertEqual(retained.read_bytes(), b'iso')
+        self.assertEqual((published / '.pxe-retained-iso-v1').read_text(), f'{share}\n')
+        self.assertEqual(list(retained.parent.iterdir()), [retained])
+        self.assertEqual(list(share.glob('.pxe-iso-*')), [])
+
+    def test_media_on_a_local_volume_are_not_copied(self):
+        volume = directory(self.root, 'volume')
+        approved = str(self.rhel_dvd(UPSTREAM)).encode()
+        source, digest = self.inbox_file(volume, 'rhel.iso', approved)
+        checked, check = [], MEDIA.windows.fingerprint
+
+        def download(url, target, hosts, progress=None):
+            target.write_bytes(approved)
+            return target
+
+        with (patch.object(MEDIA.windows, 'fingerprint', lambda path: checked.append(path) or check(path)),
+              patch.object(MEDIA, 'download', download),
+              patch.object(MEDIA, 'redhat_download_url', return_value='https://cdn.redhat.com/dvd.iso')):
+            self.import_from(volume, 'rhel9', digest, 'rhel.iso')
+            self.assertIn(source, checked)
+            shutil.rmtree(self.http / 'media/rhel9')
+            checked.clear()
+            self.import_from(volume, 'rhel9', digest, redhat_token='fixture.token')
+            self.assertTrue(any(path.is_relative_to(volume) for path in checked))
+
+    def test_medium_too_large_to_be_copied_from_a_network_share_is_refused(self):
+        share = self.share()
+        _, digest = self.inbox_file(share, 'rhel.iso', str(self.rhel_dvd(UPSTREAM)).encode())
+        with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=1)):
+            with self.assertRaisesRegex(MEDIA.MediaError, 'disque local.*Gio'):
+                self.import_from(share, 'rhel9', digest, 'rhel.iso')
+        self.assertFalse((self.http / 'media/rhel9' / digest).exists())
+        self.assert_nothing_left_behind(share)
+
+
+class MountTable(unittest.TestCase):
+    def test_order_of_the_table_does_not_make_a_share_local(self):
+        def mounted(*mounts):
+            table = {'filesystems': [{'target': target, 'fstype': kind} for target, kind in mounts]}
+            answer = SimpleNamespace(returncode=0, stdout=json.dumps(table))
+            return patch.object(subprocess, 'run', return_value=answer)
+
+        # A share mounted from the initramfs, or moved under a later disk, precedes the root.
+        with mounted(('/proc', 'proc'), ('/mnt/nas', 'nfs4'), ('/', 'ext4')):
+            self.assertFalse(MEDIA.local_disk.on_local_disk('/mnt/nas/inbox/rhel.iso'))
+            self.assertFalse(MEDIA.local_disk.on_local_disk('/proc/self'))
+            self.assertTrue(MEDIA.local_disk.on_local_disk('/srv/iso'))
+        # A later, shallower mount hides the deeper ones.
+        with mounted(('/', 'ext4'), ('/mnt/nas/disk', 'xfs'), ('/mnt/nas', 'nfs4')):
+            self.assertFalse(MEDIA.local_disk.on_local_disk('/mnt/nas/disk/rhel.iso'))
+
+    @unittest.skipUnless(shutil.which('findmnt'), 'the mount table is read with findmnt, on Linux')
+    def test_mount_table_of_this_system_is_understood(self):
+        self.assertTrue(MEDIA.local_disk.on_local_disk('/dev/shm'))
+        self.assertFalse(MEDIA.local_disk.on_local_disk('/proc/self'))
 
 
 if __name__ == '__main__':
