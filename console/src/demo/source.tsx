@@ -276,7 +276,7 @@ export const source: Source = {
   },
   connexion: async () => connexionDemo(),
   changerMotDePasse: async () => ({ signed_out: false }),
-  jetons: async () => jetonsDemo(),
+  jetons: async (tous) => jetonsDemo(tous),
   creerJeton: async (saisie) => creerJetonDemo(saisie),
   renouvelerJeton: async (id, rights) => renouvelerJetonDemo(id, rights),
   revoquerJeton: async (id) => revoquerJetonDemo(id),
