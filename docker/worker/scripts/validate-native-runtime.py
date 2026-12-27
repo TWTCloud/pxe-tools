@@ -204,9 +204,11 @@ def migrate_acme(directory, previous):
             os.fsync(output.fileno())
         os.rename(temporary, 'acme.env', src_dir_fd=directory, dst_dir_fd=directory)
         os.fsync(directory)
-    except BaseException:
-        os.unlink(temporary, dir_fd=directory)
-        raise
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory)
+        except FileNotFoundError:
+            pass
     print(f'[acme] réglages de {previous} repris dans le dossier natif')
 
 

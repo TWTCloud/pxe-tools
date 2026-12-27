@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Files that root loads or rewrites stay out of the web account's reach."""
+"""Service settings and the signing key are kept in directories reserved for root."""
 import importlib.util
 import os
 from pathlib import Path
@@ -62,7 +62,7 @@ class ServiceEnvironment(Directories):
 
     def test_known_settings_are_kept_and_others_left_aside(self):
         content = ('# ACME\nPXE_ACME=custom\nPXE_PUBLIC_HOST="pxe.example.test"\n'
-                   'PXE_ACME_CA_FILE=/etc/ssl/ca.pem\nPATH=/tmp\nLD_PRELOAD=/tmp/a.so\n'
+                   'PXE_ACME_CA_FILE=/etc/ssl/ca.pem\nPATH=/tmp\nOTHER=value\n'
                    'PXE_ACME_EMAIL="a\nPXE_ACME_DIRECTORY_URL=b\\\n')
         self.previous.write_text(content)
         self.migrate()
@@ -140,6 +140,23 @@ class SigningKey(Directories):
                                   for path in other.iterdir()},
                                  {name: (name, 0o640) for name in ('MOK.key', 'MOK.pem', 'MOK.der')})
 
+    def test_unexpected_entries_are_refused_untouched(self):
+        other = self.root / 'other'
+        for name in ('MOK.pem', 'grub-sbat.csv'):
+            for link in (Path.symlink_to, Path.hardlink_to):
+                with self.subTest(name=name, link=link.__name__):
+                    other.write_text('kept')
+                    other.chmod(0o600)
+                    self.keys.mkdir(mode=0o700)
+                    (self.keys / 'MOK.key').write_text('key')
+                    (self.keys / 'MOK.der').write_text('der')
+                    link(self.keys / name, other)
+                    for values in ({}, {'REGEN': '1'}):
+                        self.assertNotEqual(self.generate(**values).returncode, 0)
+                    self.assertEqual((other.read_text(), stat.S_IMODE(other.stat().st_mode)), ('kept', 0o600))
+                    shutil.rmtree(self.keys)
+                    other.unlink()
+
     def test_boot_loader_is_not_prepared_through_a_link(self):
         """Its working files stand beside the key."""
         other = self.root / 'other'
@@ -189,8 +206,7 @@ class ExistingDatabase(Directories):
         binary.chmod(0o755)
         source = (ROOT / 'server/packaging/init/sqlite-init.sh').read_text().replace(
             '. "${0%/*}/database-init.sh"', (ROOT / 'docker/pxe-tools/init/database-init.sh').read_text())
-        # The configuration may be replaced as soon as it exists: root must not
-        # rewrite the ownership of whatever bears its name afterwards.
+        # The web account owns the configuration from its creation.
         calls = self.root / 'calls'
         chown = self.root / 'bin/chown'
         chown.parent.mkdir()

@@ -327,4 +327,8 @@ Les réglages ACME du service (`PXE_ACME`, `PXE_ACME_EMAIL`,
 dans `/var/lib/pxe-tools-native/acme.env`. Au premier démarrage après la mise à
 jour, ceux de l'ancien fichier `/etc/pxe-tools/acme.env` y sont repris ; ses
 autres lignes ne le sont pas. L'ancien fichier est conservé mais n'est plus lu.
+S'il n'appartient pas à root ou si un autre compte peut le modifier, il n'est pas
+repris et le journal de `pxe-tools-init.service` l'indique : après avoir relu son
+contenu, recopiez les réglages voulus dans le nouveau fichier (root, mode 0600),
+puis redémarrez les services.
 Pour revenir aux réglages de la console, videz le nouveau fichier.
