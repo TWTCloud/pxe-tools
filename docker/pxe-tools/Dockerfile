@@ -25,6 +25,8 @@ RUN set -eu; \
     python3-jinja2 \
     # libsodium bindings pour app/crypto.py (déchiffrement vault_password)
     python3-nacl \
+    # zone.tab : contrôle des fuseaux horaires saisis.
+    tzdata \
     # Les runtimes Ansible sont installés séparément par choix explicite.
     openssh-client \
     sshpass \
