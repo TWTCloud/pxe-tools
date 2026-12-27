@@ -3,7 +3,7 @@
  * Un seul brouillon pour toutes les pages ; seuls les réglages changés partent au serveur.
  */
 import { source } from "@donnees";
-import { Banner, Button, Input, InputArea, LayerCard, LayerDialog, LinkButton, Loader, Select } from "@cloudflare/kumo";
+import { Banner, Button, Input, InputArea, LayerCard, LayerDialog, LinkButton, Loader } from "@cloudflare/kumo";
 import { CaretLeftIcon, CaretRightIcon, DownloadSimpleIcon, GitBranchIcon } from "@phosphor-icons/react";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useLecture } from "../api/lecture.ts";
@@ -12,7 +12,7 @@ import type { ChampReglage, ChoixModeles, FicheModele, ReglagesDebian } from "..
 import { Carte, Confirmation, EnTete, LogoFamille, Page } from "../composants.tsx";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
-import { ChampVersion, ChampsAcces, ChampsPlaybook, enErreur, type Refus } from "../modeles/champs.tsx";
+import { ChampLibre, ChampVersion, ChampsAcces, ChampsPlaybook, enErreur, type Refus } from "../modeles/champs.tsx";
 import { EditeurDisques } from "../modeles/disques.tsx";
 import { Echec, Exporter, useEnvoi } from "../modeles/fenetres.tsx";
 import { ecrireRecette, ecrireReseau, lirePlan, lireRecette, lireReseau, type Plan, type Recette } from "../modeles/recette.ts";
@@ -234,17 +234,6 @@ function Bandeau({ fiche }: { fiche: FicheModele }) {
       </>
     );
   return null;
-}
-
-function ChampLibre({ c, valeur, changer, erreur }: { c: ChampReglage; valeur: string; changer: (v: string) => void; erreur: string | undefined }) {
-  const aide = erreur ? { error: erreur, "aria-invalid": true } : c.help ? { description: c.help } : {};
-  if (c.type === "choice") {
-    const items = Object.fromEntries(c.choices.map((x) => [x.value, x.label]));
-    if (!(valeur in items)) items[valeur] = valeur || "Par défaut";
-    return <Select label={c.label} className="w-full" value={valeur} onValueChange={(x) => changer(String(x))} items={items} {...aide} />;
-  }
-  if (c.type === "lines") return <div className="sm:col-span-2"><InputArea label={c.label} className="font-mono" rows={3} value={valeur} onChange={(e) => changer(e.target.value)} spellCheck={false} {...aide} /></div>;
-  return <Input label={c.label} value={valeur} onChange={(e) => changer(e.target.value)} spellCheck={false} autoCapitalize="none" {...aide} />;
 }
 
 interface PropsPlans {

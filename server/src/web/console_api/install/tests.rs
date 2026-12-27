@@ -59,6 +59,75 @@ fn scheduled(bench: &Bench) -> (String, Option<String>, i64) {
         .unwrap()
 }
 
+// La première installation est terminée : l’appareil est prêt pour la suivante.
+fn installed(bench: &Bench) {
+    bench
+        .database
+        .open()
+        .execute_batch(
+            "UPDATE actions SET status='success'; DELETE FROM init_jobs;
+             UPDATE machines SET status='installed',next_action=NULL;",
+        )
+        .unwrap();
+}
+
+fn plan(bench: &Bench) -> Value {
+    let plan: String = bench
+        .database
+        .open()
+        .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+        .unwrap();
+    serde_json::from_str(&plan).unwrap()
+}
+
+// Le domaine, le compte et un réglage fin propres à une installation.
+fn overridden() -> Value {
+    let mut body = debian();
+    for (field, value) in [
+        ("domain", "atelier.example"),
+        ("admin_user_login", "exploitant"),
+        ("opt_ntp", "false"),
+    ] {
+        body = with(body, field, json!(value));
+    }
+    body
+}
+
+#[tokio::test]
+async fn les_surcharges_et_la_derniere_configuration_passent_par_l_api() {
+    let bench = bench();
+    let refused = with(debian(), "admin_user_login", json!("root"));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/debian", &refused).await;
+    assert_error(&reply, 422, "invalid_request");
+    let error: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(error["field"], "admin_user_login");
+
+    accepted(&bench, "POST", "/devices/7/install/debian", overridden(), 201).await;
+    installed(&bench);
+    bench
+        .database
+        .open()
+        .execute_batch("UPDATE presets SET admin_user_login='remplace' WHERE id=1;")
+        .unwrap();
+
+    let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
+    assert_eq!(options["debian"]["domain"], "atelier.example");
+    assert_eq!(
+        options["debian"]["saved"],
+        json!({
+            "model": "Debian 13", "series": "trixie", "account": "exploitant",
+            "root_login": false, "image": "1", "disk": "/dev/sda:DEMO-01",
+        })
+    );
+
+    let again = with(debian(), "preset", json!("0"));
+    accepted(&bench, "POST", "/devices/7/install/debian", again, 201).await;
+    let plan = plan(&bench);
+    assert_eq!(plan["domain"], "atelier.example");
+    assert_eq!(plan["admin_user_login"], "exploitant");
+    assert_eq!(plan["advanced"]["timezone"]["ntp"], false);
+}
+
 #[tokio::test]
 async fn programmer_ne_redemarre_rien() {
     let bench = bench();
@@ -172,6 +241,8 @@ async fn les_choix_d_installation_suivent_le_contrat() {
                  VALUES(2,'Ubuntu','ubuntu','netboot','24.04','admin');"#,
         )
         .unwrap();
+    accepted(&bench, "POST", "/devices/7/install/debian", overridden(), 201).await;
+    installed(&bench);
     let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
     assert_same_keys(&options, include_str!("../../../../../console/contract/install-options.json"));
     assert_eq!(options["debian"]["images"][0]["id"], "1");

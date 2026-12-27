@@ -4,8 +4,8 @@
 //! que les pages, avec une phrase là où la page montre ses blocages.
 
 use super::{
-    active_disk_diagnostic, install_blockers, plan_installation, Device, ErrorBox, Refusal,
-    DEBIAN_IMAGES,
+    active_disk_diagnostic, install_blockers, overrides, plan_installation, Device, ErrorBox,
+    Refusal, Saved, DEBIAN_IMAGES,
 };
 use crate::{connect, dhcp_server, setting, web::presets::GUIDED};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
@@ -59,14 +59,16 @@ pub(in crate::web) fn explain(db: &Connection, id: i64, refusal: Refusal) -> Res
     })
 }
 
-/// Les images, les modèles guidés, les disques et le réseau proposés à un appareil.
+/// Les images, les modèles guidés, la dernière configuration, les disques et le réseau proposés à
+/// un appareil.
 pub(in crate::web) fn options(db: &Connection, id: i64, device: &Device) -> Result<Value, ErrorBox> {
+    let arch = device.arch.as_deref().unwrap_or_default();
     let mut images = Vec::new();
     let mut statement = db.prepare(&format!(
         "SELECT id,version_full,codename FROM os_images WHERE arch=?1 AND {DEBIAN_IMAGES}
          ORDER BY codename,id DESC"
     ))?;
-    let mut rows = statement.query([device.arch.as_deref().unwrap_or_default()])?;
+    let mut rows = statement.query([arch])?;
     while let Some(row) = rows.next()? {
         let image: i64 = row.get(0)?;
         if crate::images::downloaded_assets_ready(db, image)? {
@@ -107,8 +109,18 @@ pub(in crate::web) fn options(db: &Connection, id: i64, device: &Device) -> Resu
         disks.push(value);
     }
     let dns = crate::migrations::dns_list(&Value::String(setting(db, "default_dns")?));
+    let saved = match Saved::get(db, id)?.filter(Saved::guided) {
+        Some(saved) => saved.described(db, device, arch)?,
+        None => Value::Null,
+    };
     Ok(json!({
-        "debian": {"images": images, "models": models},
+        "debian": {
+            "images": images,
+            "models": models,
+            "saved": saved,
+            "domain": device.domain,
+            "settings": overrides::described(),
+        },
         "disks": disks,
         "tested_disks": (device.status == "testing").then_some(tested),
         "network": {

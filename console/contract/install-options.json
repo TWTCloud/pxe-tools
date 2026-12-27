@@ -11,6 +11,31 @@
         "hostname_pattern": "srv-web",
         "root_login": false
       }
+    ],
+    "saved": {
+      "model": "Debian 13",
+      "series": "trixie",
+      "account": "exploitant",
+      "root_login": false,
+      "image": "1",
+      "disk": "/dev/sda:DEMO-01"
+    },
+    "domain": "atelier.example",
+    "settings": [
+      {
+        "id": "timezone",
+        "title": "Fuseau et horloge",
+        "fields": [
+          {
+            "key": "opt_ntp",
+            "label": "Synchroniser l’heure",
+            "type": "choice",
+            "value": "",
+            "help": "",
+            "choices": [{ "value": "", "label": "Utiliser le modèle" }]
+          }
+        ]
+      }
     ]
   },
   "linux": {

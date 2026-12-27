@@ -56,6 +56,9 @@ renvoie proprement aux pages du serveur (401, déconnexion).
 - [ ] Debian : version, architecture (amd64, arm64), autre image que celle du modèle (`devices.rs`) — partiel
 - [ ] Réseau : préfixe, DNS, réservation DHCP (`devices.rs`) — partiel
 - [ ] Surcharge Ansible pour une installation (`preset_ansible.rs`)
+- [ ] Domaine, compte et réglages Debian propres à une installation (`devices/overrides.rs`) — codé, à rejouer
+- [ ] Dernière configuration de l'appareil proposée à la réinstallation (`devices/saved.rs`) — codé en guidé, à
+      rejouer
 - [ ] Installer après le diagnostic en cours (`devices.rs`)
 - [ ] Configurateur avancé puis revue : partitions, RAID, LVM, VLAN, agrégation, pré-effacement, sources
       approuvées (`devices/advanced.rs`)
