@@ -223,6 +223,8 @@ pub(in crate::web) struct Native<'a> {
     pub(in crate::web) email: &'a str,
     pub(in crate::web) role: Option<&'a str>,
     pub(in crate::web) extra: Option<&'a str>,
+    /// Absent : les réglages enregistrés restent.
+    pub(in crate::web) regional: Option<Regional>,
 }
 
 pub(super) fn save(
@@ -261,6 +263,11 @@ pub(super) fn save(
         email: field("email"),
         role: fields.get("ansible_role").map(|value| value.as_ref()),
         extra: fields.get("ansible_extra_vars").map(|value| value.as_ref()),
+        regional: Some(Regional {
+            locale: field("locale").into(),
+            keymap: field("keymap").into(),
+            zone: field("zone").trim().into(),
+        }),
     };
     match store(path, id, &input, root, ansible)? {
         Ok(id) => Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}"))),
@@ -307,13 +314,8 @@ pub(in crate::web) fn store(
     if password != input.confirm {
         return Ok(Err(Refusal::invalid("confirm", "Les deux mots de passe sont différents.")));
     }
-    let regional = Regional {
-        locale: field("locale").into(),
-        keymap: field("keymap").into(),
-        zone: field("zone").trim().into(),
-    };
-    if let Some((field, message)) = regional.refusal() {
-        return refuse(Refusal::invalid(field, message));
+    if let Some((field, message)) = input.regional.as_ref().and_then(Regional::refusal) {
+        return Ok(Err(Refusal::invalid(field, message)));
     }
 
     let mut db = connect(
@@ -339,6 +341,11 @@ pub(in crate::web) fn store(
         preseed::hash_installation_password(password)?
     };
     let email = input.email.trim();
+    let regional = input
+        .regional
+        .clone()
+        .or_else(|| current.as_ref().map(|model| model.regional.clone()))
+        .unwrap_or_default();
     let advanced = if system == "proxmox" {
         json!({"deployment":{"proxmox_email":email}})
     } else {
