@@ -60,7 +60,7 @@ Un jeton émis avant une mise à jour garde ses droits : pour lui en ajouter, re
 
 **Une installation efface le disque choisi.** L’API applique les mêmes contrôles que la console. Elle installe Debian à partir d’un modèle guidé qui contient un mot de passe ou une clé SSH et n’autorise pas la connexion de `root`. Les autres systèmes se lancent depuis la console.
 
-Il faut un appareil déjà inventorié et un jeton avec `deployments.write` et `activity.read` : le suivi demande les deux. Dans les exemples, `$PXE` contient l’adresse de la console et `$JETON` le secret. Si le certificat vient de l’autorité locale de PXE Tools, donnez cette autorité à `curl` avec `--cacert` ; ne coupez pas la vérification.
+Il faut un appareil déjà inventorié et un jeton avec `deployments.write` et `activity.read` : le suivi demande les deux. Pour un programme, prenez le jeton d’un [compte de service](#comptes-de-service). Dans les exemples, `$PXE` contient l’adresse de la console et `$JETON` le secret. Si le certificat vient de l’autorité locale de PXE Tools, donnez cette autorité à `curl` avec `--cacert` ; ne coupez pas la vérification.
 
 ### 1. Choisir
 
