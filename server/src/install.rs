@@ -678,6 +678,7 @@ pub fn checkpoint(
             .ok()
             .filter(is_php_array);
     if input.code == "os_first_boot" {
+        crate::pxe::boot_events::bios_reboot(&tx, action.machine, action.id, "os_first_boot")?;
         let data = match payload.take() {
             Some(Value::Object(map)) => map,
             Some(Value::Array(items)) => items
