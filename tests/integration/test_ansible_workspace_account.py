@@ -159,7 +159,11 @@ class WorkspaceAccount(unittest.TestCase):
         os.chown(self.checkout.parent, account.pw_uid, account.pw_gid)
         kept = self.root / "kept"
         kept.write_text("root\n")
-        git(self.root, "clone", "-q", str(self.origin), str(self.checkout))
+        git(self.root, "clone", "-q", "--no-hardlinks", str(self.origin), str(self.checkout))
+        # Git checks the owner of a repository opened by its path, unlike a real remote one.
+        configuration = self.root / "gitconfig"
+        configuration.write_text(f"[safe]\n\tdirectory = {self.origin}\n")
+        os.environ["GIT_CONFIG_GLOBAL"] = str(configuration)
         (self.checkout / "local-link").symlink_to(kept)
         os.link(kept, self.checkout / "local-file")
         self.exercise()
