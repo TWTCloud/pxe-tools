@@ -26,7 +26,7 @@ if exist S:\ goto :failed
 if exist W:\ goto :failed
 if exist "%work%" goto :failed
 md "%work%" || goto :failed
-"%helper%" locate "@DISK_SERIAL@" @DISK_MINIMUM@ > "%work%\disk-number.txt" || goto :failed
+"%helper%" @DISK_LOCATE@ @DISK_MINIMUM@ > "%work%\disk-number.txt" || goto :failed
 set /p disk=<"%work%\disk-number.txt"
 if not defined disk goto :failed
 
