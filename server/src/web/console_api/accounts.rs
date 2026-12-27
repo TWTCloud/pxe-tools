@@ -692,10 +692,10 @@ fn accounts(db: &Connection, account: &Account, sign_in: &SignIn) -> Result<Valu
 }
 
 fn events(db: &Connection) -> Result<Value, ErrorBox> {
-    let mut statement = db.prepare(
-        "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',created_at,'unixepoch'),actor,operation,target
-         FROM access_events ORDER BY id DESC LIMIT 30",
-    )?;
+    let mut statement = db.prepare(&format!(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',created_at,'unixepoch'),actor,operation,target FROM {}",
+        access::RECENT_EVENTS
+    ))?;
     let events = statement
         .query_map([], |row| {
             Ok(json!({

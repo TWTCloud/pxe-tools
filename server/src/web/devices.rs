@@ -1258,6 +1258,9 @@ fn plan_installation(
     if !approved_sources::variables_approved(tx, &snapshot)? {
         return Ok(Err(Refusal::conflict("", approved_sources::VARIABLES_REFUSED)));
     }
+    if approved_sources::selected(tx, &snapshot).is_err() {
+        return Ok(Err(Refusal::conflict("", "Les sources Ansible de ce modèle ne sont pas approuvées. Approuvez-les dans les réglages Ansible, puis recommencez.")));
+    }
     let candidate =
         crate::install::machine(tx, &device.mac, false)?.ok_or("Missing device for plan")?;
     if let Err(reason) = preseed::validate_plan(tx, &candidate, &snapshot)? {

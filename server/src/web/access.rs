@@ -330,6 +330,14 @@ pub(super) fn record_as(
     Ok(())
 }
 
+/// Les derniers accès, avec leur part pour les actions de l’API : un programme actif ne chasse pas
+/// les changements de comptes, de droits et de jetons de l’écran.
+pub(super) const RECENT_EVENTS: &str = "access_events WHERE id IN (
+      SELECT * FROM (SELECT id FROM access_events WHERE operation NOT LIKE 'api.%' ORDER BY id DESC LIMIT 30)
+      UNION ALL
+      SELECT * FROM (SELECT id FROM access_events WHERE operation LIKE 'api.%' ORDER BY id DESC LIMIT 30))
+    ORDER BY id DESC";
+
 fn token_hash(secret: &str) -> [u8; 32] {
     Sha256::digest(secret.as_bytes()).into()
 }
@@ -1354,10 +1362,9 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
     if !actor.external {
         group_section(&mut html, db, offered, sign_in)?;
     }
-    let mut events = db.prepare(
-        "SELECT datetime(created_at,'unixepoch'),actor,operation,target
-                                 FROM access_events ORDER BY id DESC LIMIT 30",
-    )?;
+    let mut events = db.prepare(&format!(
+        "SELECT datetime(created_at,'unixepoch'),actor,operation,target FROM {RECENT_EVENTS}"
+    ))?;
     let mut events = events.query([])?;
     html.push_str(r#"<h2>Journal des accès</h2><div class="table-region"><table><thead><tr><th>Date (UTC)</th><th>Compte</th><th>Action</th><th>Cible</th></tr></thead><tbody>"#);
     while let Some(row) = events.next()? {

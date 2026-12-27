@@ -30,7 +30,7 @@ Envoyez le secret dans l’en-tête `Authorization: Bearer <jeton>` sur la conso
 | `GET /api/v1/devices/{id}/deployment-options` | `deployments.write` |
 | `GET /api/v1/presets` et `GET /api/v1/presets/{id}` | `presets.read` |
 | `POST /api/v1/deployments` | `deployments.write` |
-| `GET /api/v1/deployments` et `GET /api/v1/deployments/{id}` | `activity.read` |
+| `GET /api/v1/deployments` et `GET /api/v1/deployments/{id}` | `activity.read` et `deployments.write` |
 | `POST /api/v1/deployments/{id}/cancel` | `deployments.write` |
 | `GET /api/v1/installations` et `GET /api/v1/installations/{id}` | `activity.read` |
 | `GET /api/v1/jobs` et `GET /api/v1/jobs/{id}` | `jobs.read` |
@@ -48,7 +48,7 @@ Un jeton émis avant une mise à jour garde ses droits : pour lui en ajouter, re
 
 **Une installation efface le disque choisi.** L’API applique les mêmes contrôles que la console. Elle installe Debian à partir d’un modèle guidé qui contient un mot de passe ou une clé SSH et n’autorise pas la connexion de `root`. Les autres systèmes se lancent depuis la console.
 
-Il faut un appareil déjà inventorié et un jeton avec `deployments.write` et `activity.read`. Dans les exemples, `$PXE` contient l’adresse de la console et `$JETON` le secret. Si le certificat vient de l’autorité locale de PXE Tools, donnez cette autorité à `curl` avec `--cacert` ; ne coupez pas la vérification.
+Il faut un appareil déjà inventorié et un jeton avec `deployments.write` et `activity.read` : le suivi demande les deux. Dans les exemples, `$PXE` contient l’adresse de la console et `$JETON` le secret. Si le certificat vient de l’autorité locale de PXE Tools, donnez cette autorité à `curl` avec `--cacert` ; ne coupez pas la vérification.
 
 ### 1. Choisir
 
@@ -67,7 +67,7 @@ curl -sS -H "Authorization: Bearer $JETON" "$PXE/api/v1/devices/7/deployment-opt
 }
 ```
 
-`presets` ne contient que les modèles que l’API peut lancer sur cet appareil, avec leurs images. Si `ready` vaut `false`, `blockers` donne les raisons.
+`presets` ne contient que les modèles guidés qui conviennent à cet appareil, avec leurs images. Tout est revérifié au lancement. Si `ready` vaut `false`, `blockers` donne les raisons.
 
 ### 2. Lancer
 
@@ -100,7 +100,7 @@ curl -sS -X POST "$PXE/api/v1/deployments" \
 | --- | --- |
 | `409 device_not_ready` | L’appareil est occupé ou pas prêt : lire `message` |
 | `409 disk_not_found`, `disk_ambiguous`, `disk_changed` | Relire `deployment-options` et vérifier la machine avant de recommencer |
-| `409 refused` | L’image ou le modèle ne convient plus : lire `message` et `field` |
+| `409 refused` | L’image ou le modèle ne convient plus, ou son playbook n’est pas approuvé : lire `message` et `field` |
 | `422 confirmation_required` | Ajouter la confirmation |
 | `422 preset_needs_password` | Choisir un modèle de la liste `presets`, ou lancer depuis la console |
 | `422 idempotency_key_reused` | La clé a servi à une autre demande : en prendre une nouvelle |
@@ -146,4 +146,4 @@ curl -sS -X POST "$PXE/api/v1/deployments/42/cancel" \
   -H "Authorization: Bearer $JETON" -H "Content-Type: application/json" -d '{}'
 ```
 
-Une installation commencée n’est plus annulable : la réponse est `409 not_cancellable`.
+Une installation commencée n’est plus annulable : la réponse est `409 not_cancellable`. Une réinstallation lancée depuis la console, qui efface d’abord les disques, s’annule seulement depuis la console.

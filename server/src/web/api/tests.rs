@@ -270,6 +270,11 @@ async fn une_demande_refusee_ne_programme_rien_et_ne_consomme_pas_sa_cle() {
     ] {
         assert_refused(&bench.send(&token, "POST", "deployments", headers, &body).await, 400, code, None);
     }
+    // Sans le nom des champs, une inversion ne se verrait pas.
+    let by_position = json!([7, 1, 1, "srv-demo", {"path": "/dev/sda", "kind": "serial", "value": "DEMO-01"}, false, "EFFACER"]);
+    for body in [by_position, with(debian(), "disk", json!(["/dev/sda", "serial", "DEMO-01"]))] {
+        assert_refused(&bench.launch(&token, "commande-1", &body).await, 422, "invalid_request", None);
+    }
     let long = "a".repeat(129);
     assert_refused(&bench.launch(&token, &long, &debian()).await, 400, "invalid_idempotency_key", None);
     bench.nothing_scheduled();
@@ -371,11 +376,22 @@ async fn annuler_seulement_ce_qui_n_a_pas_commence() {
     assert_refused(&started, 409, "not_cancellable", None);
     assert_eq!(bench.get(&token, &format!("deployments/{second}")).await["status"], "running");
 
+    // Une réinstallation efface d’abord les disques : elle se suit, mais ne s’annule que dans la console.
+    bench.run(&format!(
+        "DELETE FROM installations; UPDATE actions SET status='cancelled' WHERE id={second};
+         UPDATE machines SET status='configured' WHERE id=7;
+         INSERT INTO actions(id,machine_id,type,status,token) VALUES(80,7,'reinstall','running','autre-jeton');
+         INSERT INTO wipes(machine_id,action_id,wipe_status,wipe_mode,disks_json) VALUES(7,80,'success','partial','[]');"
+    ));
+    assert_refused(&bench.send(&token, "POST", "deployments/80/cancel", "", "{}").await, 409, "not_cancellable", None);
+    assert_eq!(bench.get(&token, "deployments/80").await["can_cancel"], false);
+    assert_eq!(bench.count("SELECT COUNT(*) FROM actions WHERE id=80 AND status='running'"), 1);
+
     // Un effacement n’est pas une installation : l’API ne le montre pas et ne l’annule pas.
     bench.run("INSERT INTO actions(id,machine_id,type,status,token) VALUES(90,7,'wipe_only','pending','jeton-fictif');");
     assert_eq!(bench.send(&token, "GET", "deployments/90", "", "").await.status, 404);
     assert_eq!(bench.send(&token, "POST", "deployments/90/cancel", "", "{}").await.status, 404);
-    assert_eq!(bench.get(&token, "deployments").await["items"].as_array().unwrap().len(), 2);
+    assert_eq!(bench.get(&token, "deployments").await["items"].as_array().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -386,6 +402,9 @@ async fn un_jeton_d_avant_ne_gagne_aucun_droit() {
         ("GET", "presets", "presets.read"),
         ("GET", "presets/1", "presets.read"),
         ("GET", "devices/7/deployment-options", "deployments.write"),
+        // Qui a demandé, et ce que l’appareil a signalé : ce jeton ne le lisait pas.
+        ("GET", "deployments", "deployments.write"),
+        ("GET", "deployments/1", "deployments.write"),
         ("POST", "deployments", "deployments.write"),
         ("POST", "deployments/1/cancel", "deployments.write"),
     ] {
@@ -402,13 +421,16 @@ async fn chaque_route_demande_son_droit() {
     let open = [FORMER, &[Permission::Deploy, Permission::PresetsRead]].concat();
     let everything = bench.token(OWNER, &open);
     for route in ROUTES {
-        let others: Vec<_> = open.iter().copied().filter(|permission| *permission != route.permission).collect();
-        let token = bench.token(OWNER, &others);
         let path = route.path.replace("{id}", "7");
-        let reply = bench.send(&token, route.method.as_str(), &path, "", "{}").await;
-        assert_refused(&reply, 403, "insufficient_scope", None);
-        assert_eq!(parsed(&reply)["scope"], route.permission.key(), "{path}");
-        assert!(open.contains(&route.permission), "{path}");
+        assert!(!route.permissions.is_empty(), "{path}");
+        for needed in route.permissions {
+            let others: Vec<_> = open.iter().copied().filter(|permission| permission != needed).collect();
+            let token = bench.token(OWNER, &others);
+            let reply = bench.send(&token, route.method.as_str(), &path, "", "{}").await;
+            assert_refused(&reply, 403, "insufficient_scope", None);
+            assert_eq!(parsed(&reply)["scope"], needed.key(), "{path}");
+            assert!(open.contains(needed), "{path}");
+        }
 
         let wrong = if route.method == Method::GET { "DELETE" } else { "PUT" };
         assert_eq!(bench.send(&everything, wrong, &path, "", "").await.status, 405, "{path}");
@@ -425,9 +447,40 @@ async fn les_droits_retires_au_compte_quittent_ses_jetons() {
     let activity = 1 << Permission::ActivityRead as i64;
     bench.run(&format!("UPDATE users SET is_admin=0,permissions={activity} WHERE id={OWNER};"));
     assert_eq!(bench.launch(&token, "commande-1", &debian()).await.status, 403);
-    assert_eq!(bench.send(&token, "GET", "deployments", "", "").await.status, 200);
+    assert_eq!(bench.send(&token, "GET", "deployments", "", "").await.status, 403);
+    assert_eq!(bench.send(&token, "GET", "installations", "", "").await.status, 200);
     bench.run(&format!("UPDATE users SET enabled=0 WHERE id={OWNER};"));
-    assert_eq!(bench.send(&token, "GET", "deployments", "", "").await.status, 401);
+    assert_eq!(bench.send(&token, "GET", "installations", "", "").await.status, 401);
+    bench.nothing_scheduled();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn un_jeton_revoque_pendant_l_attente_du_verrou_ne_lance_rien() {
+    let bench = Bench::new();
+    let token = bench.token(OWNER, LAUNCH);
+    let mut db = bench.database.open();
+    let revocation = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    revocation.execute("UPDATE api_tokens SET revoked_at=unixepoch()", []).unwrap();
+    let request = request(&token, "POST", "deployments", "Idempotency-Key: commande-1\r\n", &debian().to_string());
+    let waiting = tokio::spawn(send(bench.site.clone(), request));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!waiting.is_finished());
+    revocation.commit().unwrap();
+    assert_eq!(waiting.await.unwrap().status, 401);
+    bench.nothing_scheduled();
+}
+
+#[tokio::test]
+async fn un_playbook_non_approuve_est_un_refus_et_non_une_panne() {
+    let bench = Bench::new();
+    let token = bench.token(OWNER, LAUNCH);
+    bench.run(
+        "UPDATE presets SET ansible_role='web';
+         INSERT OR REPLACE INTO settings(key,value) VALUES('ansible_approved_sources','on');",
+    );
+    let reply = bench.launch(&token, "commande-1", &debian()).await;
+    assert_refused(&reply, 409, "refused", None);
+    assert!(reply.body.contains("sources Ansible"), "{}", reply.body);
     bench.nothing_scheduled();
 }
 

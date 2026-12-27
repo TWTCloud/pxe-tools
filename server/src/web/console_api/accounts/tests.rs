@@ -165,8 +165,19 @@ async fn secret_rendu_une_fois() {
     let again = send(&bench, ATELIER, "DELETE", &path, "{}").await;
     assert_error(&again, 404, "not_found");
 
+    // Un programme actif ne chasse pas les révocations de l’écran.
+    bench
+        .database
+        .open()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<40)
+             INSERT INTO access_events(actor,operation,target) SELECT 'atelier','api.device_create','appareil n° '||i FROM n;",
+        )
+        .unwrap();
     let events = get(&bench, ROOT, "/admin/api/access-events").await;
-    assert_eq!(events["events"][0]["operation"], "token.revoke");
+    assert_eq!(events["events"][0]["target"], "appareil n° 40");
+    assert_eq!(events["events"][29]["operation"], "api.device_create");
+    assert_eq!(events["events"][30]["operation"], "token.revoke");
     assert_same_keys(
         &events,
         include_str!("../../../../../console/contract/access-events.json"),

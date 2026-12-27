@@ -9,14 +9,13 @@ use super::{
     Device, ErrorBox, Refusal,
 };
 use crate::{
-    connect, disk_identity, install, pxe,
+    disk_identity, install, pxe,
     web::access::{Bearer, Permission},
 };
 use hyper::StatusCode;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
 
 /// Les opérations qui installent un système, parmi toutes celles d’un appareil.
 pub(in crate::web) const INSTALLS: &str = "type IN ('install','install_only','reinstall')";
@@ -51,15 +50,14 @@ pub(in crate::web) struct Launched {
     pub(in crate::web) replayed: bool,
 }
 
-fn writer(path: &Path) -> rusqlite::Result<Connection> {
-    connect(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
+/// Une installation seule, sans effacement préalable du disque.
+pub(in crate::web) fn is_plain(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    db.query_row("SELECT type='install_only' FROM actions WHERE id=?1", [id], |row| row.get(0))
 }
 
+/// L’appelant enregistre la transaction, sauf après un refus.
 pub(in crate::web) fn launch(
-    path: &Path,
+    tx: &Transaction<'_>,
     bearer: &Bearer,
     key: &str,
     request: &Request,
@@ -71,8 +69,6 @@ pub(in crate::web) fn launch(
     }
     let owner = bearer.account.id.ok_or("API token without an account")?;
     let fingerprint = review_fingerprint(serde_json::to_value(request)?)?;
-    let mut db = writer(path)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let known: Option<(String, i64)> = tx
         .query_row(
             "SELECT fingerprint,action_id FROM api_requests WHERE user_id=?1 AND request_key=?2",
@@ -90,7 +86,7 @@ pub(in crate::web) fn launch(
             })
         });
     }
-    let Some(device) = Device::get(&tx, request.device_id)? else {
+    let Some(device) = Device::get(tx, request.device_id)? else {
         return Ok(Err(Refusal::missing()));
     };
     // Dans le formulaire de la console, zéro reprend la dernière configuration de l’appareil.
@@ -111,7 +107,7 @@ pub(in crate::web) fn launch(
         form.append_pair("start_now", "yes");
     }
     let id = match plan_installation(
-        &tx,
+        tx,
         request.device_id,
         &device,
         form.finish().as_bytes(),
@@ -120,7 +116,7 @@ pub(in crate::web) fn launch(
     )? {
         Ok(id) => id,
         Err(refusal) => {
-            let refusal = translate(&tx, request.device_id, &device, refusal)?;
+            let refusal = translate(tx, request.device_id, &device, refusal)?;
             return Ok(Err(refusal));
         }
     };
@@ -128,18 +124,16 @@ pub(in crate::web) fn launch(
         "INSERT INTO api_requests(user_id,request_key,fingerprint,action_id) VALUES(?1,?2,?3,?4)",
         params![owner, key, fingerprint, id],
     )?;
-    trace(&tx, bearer, "api.deployment_create", "Installation demandée", request.device_id, id)?;
-    tx.commit()?;
+    trace(tx, bearer, "api.deployment_create", "Installation demandée", request.device_id, id)?;
     Ok(Ok(Launched { id, replayed: false }))
 }
 
+/// L’appelant enregistre la transaction, sauf après un refus.
 pub(in crate::web) fn cancel(
-    path: &Path,
+    tx: &Transaction<'_>,
     bearer: &Bearer,
     id: i64,
 ) -> Result<Result<(), Refusal>, ErrorBox> {
-    let mut db = writer(path)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let device: Option<i64> = tx
         .query_row(
             &format!("SELECT machine_id FROM actions WHERE id=?1 AND {INSTALLS}"),
@@ -153,14 +147,20 @@ pub(in crate::web) fn cancel(
             ..Refusal::missing()
         }));
     };
-    if !install::cancel_scheduled(&tx, id)? {
-        return Ok(Err(Refusal {
+    let refuse = |message: &'static str| {
+        Ok(Err(Refusal {
             code: "not_cancellable",
-            ..Refusal::conflict("", "Cette installation a déjà commencé ou n’est plus en attente. Rien n’a été annulé.")
-        }));
+            ..Refusal::conflict("", message)
+        }))
+    };
+    // L’effacement a pu se terminer : « annulée avant de commencer » serait faux.
+    if !is_plain(tx, id)? {
+        return refuse("Cette réinstallation efface d’abord les disques : annulez-la depuis la console. Rien n’a été annulé.");
     }
-    trace(&tx, bearer, "api.deployment_cancel", "Annulation demandée", device, id)?;
-    tx.commit()?;
+    if !install::cancel_scheduled(tx, id)? {
+        return refuse("Cette installation a déjà commencé ou n’est plus en attente. Rien n’a été annulé.");
+    }
+    trace(tx, bearer, "api.deployment_cancel", "Annulation demandée", device, id)?;
     Ok(Ok(()))
 }
 

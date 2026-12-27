@@ -20,7 +20,7 @@ use hyper::{
     http::request::Parts,
     Method, StatusCode,
 };
-use rusqlite::{params, Connection, OpenFlags, Row, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, Row, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -93,39 +93,43 @@ enum Action {
 struct Route {
     method: Method,
     path: &'static str,
-    permission: Permission,
+    permissions: &'static [Permission],
     action: Action,
 }
 
-const fn get(path: &'static str, permission: Permission, action: Action) -> Route {
-    Route { method: Method::GET, path, permission, action }
+const fn get(path: &'static str, permissions: &'static [Permission], action: Action) -> Route {
+    Route { method: Method::GET, path, permissions, action }
 }
 
-const fn post(path: &'static str, permission: Permission, action: Action) -> Route {
-    Route { method: Method::POST, path, permission, action }
+const fn post(path: &'static str, permissions: &'static [Permission], action: Action) -> Route {
+    Route { method: Method::POST, path, permissions, action }
 }
 
-/// Toutes les adresses de l’API, avec le droit que chacune demande.
+/// Le suivi montre qui a demandé et ce que l’appareil a signalé. Avec la seule lecture de
+/// l’activité, un jeton émis avant l’ouverture des installations y aurait gagné un accès.
+const FOLLOW: &[Permission] = &[Permission::ActivityRead, Permission::Deploy];
+
+/// Toutes les adresses de l’API, avec les droits que chacune demande.
 static ROUTES: &[Route] = &[
-    get("devices", Permission::DevicesRead, Action::List(Resource::Devices)),
-    post("devices", Permission::DevicesEdit, Action::Register),
-    get("devices/{id}", Permission::DevicesRead, Action::Get(Resource::Devices)),
-    post("devices/{id}/actions/reboot", Permission::Power, Action::Power(Operation::Reboot, "redémarrage")),
-    post("devices/{id}/actions/shutdown", Permission::Power, Action::Power(Operation::Shutdown, "arrêt")),
-    post("devices/{id}/actions/rediscover", Permission::Power, Action::Power(Operation::Rediscover, "inventaire")),
-    get("devices/{id}/deployment-options", Permission::Deploy, Action::DeploymentOptions),
-    get("presets", Permission::PresetsRead, Action::List(Resource::Presets)),
-    get("presets/{id}", Permission::PresetsRead, Action::Get(Resource::Presets)),
-    get("deployments", Permission::ActivityRead, Action::List(Resource::Deployments)),
-    post("deployments", Permission::Deploy, Action::Launch),
-    get("deployments/{id}", Permission::ActivityRead, Action::Follow),
-    post("deployments/{id}/cancel", Permission::Deploy, Action::Cancel),
-    get("installations", Permission::ActivityRead, Action::List(Resource::Installations)),
-    get("installations/{id}", Permission::ActivityRead, Action::Get(Resource::Installations)),
-    get("jobs", Permission::JobsRead, Action::List(Resource::Jobs)),
-    get("jobs/{id}", Permission::JobsRead, Action::Get(Resource::Jobs)),
-    get("images", Permission::ImagesRead, Action::List(Resource::Images)),
-    get("images/{id}", Permission::ImagesRead, Action::Get(Resource::Images)),
+    get("devices", &[Permission::DevicesRead], Action::List(Resource::Devices)),
+    post("devices", &[Permission::DevicesEdit], Action::Register),
+    get("devices/{id}", &[Permission::DevicesRead], Action::Get(Resource::Devices)),
+    post("devices/{id}/actions/reboot", &[Permission::Power], Action::Power(Operation::Reboot, "redémarrage")),
+    post("devices/{id}/actions/shutdown", &[Permission::Power], Action::Power(Operation::Shutdown, "arrêt")),
+    post("devices/{id}/actions/rediscover", &[Permission::Power], Action::Power(Operation::Rediscover, "inventaire")),
+    get("devices/{id}/deployment-options", &[Permission::Deploy], Action::DeploymentOptions),
+    get("presets", &[Permission::PresetsRead], Action::List(Resource::Presets)),
+    get("presets/{id}", &[Permission::PresetsRead], Action::Get(Resource::Presets)),
+    get("deployments", FOLLOW, Action::List(Resource::Deployments)),
+    post("deployments", &[Permission::Deploy], Action::Launch),
+    get("deployments/{id}", FOLLOW, Action::Follow),
+    post("deployments/{id}/cancel", &[Permission::Deploy], Action::Cancel),
+    get("installations", &[Permission::ActivityRead], Action::List(Resource::Installations)),
+    get("installations/{id}", &[Permission::ActivityRead], Action::Get(Resource::Installations)),
+    get("jobs", &[Permission::JobsRead], Action::List(Resource::Jobs)),
+    get("jobs/{id}", &[Permission::JobsRead], Action::Get(Resource::Jobs)),
+    get("images", &[Permission::ImagesRead], Action::List(Resource::Images)),
+    get("images/{id}", &[Permission::ImagesRead], Action::Get(Resource::Images)),
 ];
 
 impl Route {
@@ -170,6 +174,8 @@ struct NewDevice {
 }
 
 struct Call {
+    route: &'static Route,
+    token: String,
     id: i64,
     page: u32,
     key: Option<String>,
@@ -231,18 +237,15 @@ pub(super) async fn serve(
         Bytes::new()
     };
     let key = single(&parts.headers, IDEMPOTENCY_KEY).map(str::to_owned);
-    let call = Call { id, page, key, body };
+    let call = Call { route, token, id, page, key, body };
     let config = config.to_owned();
     let result = tokio::task::spawn_blocking(move || -> Result<Reply, ErrorBox> {
         let path = configured_database(&config).ok_or("SQLite database required")?;
         let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let Some(bearer) = access::bearer(&db, &token)? else {
-            return unauthorized();
-        };
-        if !bearer.account.allows(route.permission) {
-            return insufficient(route.permission);
+        match authorize(&db, &call)? {
+            Ok(bearer) => answer(&db, &path, &bearer, &catalog, &call),
+            Err(refusal) => Ok(refusal),
         }
-        answer(&route.action, &db, &path, &bearer, &catalog, &call)
     })
     .await??;
     if head {
@@ -255,8 +258,47 @@ pub(super) async fn serve(
     }
 }
 
+fn authorize(db: &Connection, call: &Call) -> Result<Result<Bearer, Reply>, ErrorBox> {
+    let Some(bearer) = access::bearer(db, &call.token)? else {
+        return unauthorized().map(Err);
+    };
+    match call
+        .route
+        .permissions
+        .iter()
+        .find(|permission| !bearer.account.allows(**permission))
+    {
+        Some(missing) => insufficient(*missing).map(Err),
+        None => Ok(Ok(bearer)),
+    }
+}
+
+/// Une écriture relit le jeton dans sa transaction : une révocation validée pendant l’attente du
+/// verrou l’emporte. Un refus n’enregistre rien.
+fn write(
+    path: &Path,
+    call: &Call,
+    change: impl FnOnce(&Transaction<'_>, &Bearer) -> Result<Result<Reply, Reply>, ErrorBox>,
+) -> Result<Reply, ErrorBox> {
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let bearer = match authorize(&tx, call)? {
+        Ok(bearer) => bearer,
+        Err(refusal) => return Ok(refusal),
+    };
+    match change(&tx, &bearer)? {
+        Ok(reply) => {
+            tx.commit()?;
+            Ok(reply)
+        }
+        Err(refusal) => Ok(refusal),
+    }
+}
+
 fn answer(
-    action: &Action,
     db: &Connection,
     path: &Path,
     bearer: &Bearer,
@@ -264,42 +306,39 @@ fn answer(
     call: &Call,
 ) -> Result<Reply, ErrorBox> {
     let id = call.id;
-    match action {
+    match &call.route.action {
         Action::List(resource) => list(db, resource, call.page),
         Action::Get(resource) => item(db, resource, id),
-        Action::Register => register(db, path, bearer, &call.body),
+        Action::Register => register(db, path, call),
         Action::Power(operation, name) => {
             if !is_empty_object(&call.body) {
                 return error(StatusCode::UNPROCESSABLE_ENTITY, "expected_empty_object");
             }
-            let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            match operation.request(&tx, id, None)? {
+            write(path, call, |tx, bearer| match operation.request(tx, id, None)? {
                 Ok(_) => {
-                    bearer.record(&tx, "api.device_power", &format!("{name}, appareil n° {id}"))?;
-                    tx.commit()?;
-                    json_reply(StatusCode::ACCEPTED, json!({"device_id":id,"accepted":true}))
+                    bearer.record(tx, "api.device_power", &format!("{name}, appareil n° {id}"))?;
+                    json_reply(StatusCode::ACCEPTED, json!({"device_id":id,"accepted":true})).map(Ok)
                 }
                 Err(refusal) if refusal.status == StatusCode::NOT_FOUND => {
-                    error(StatusCode::NOT_FOUND, "device_not_found")
+                    error(StatusCode::NOT_FOUND, "device_not_found").map(Err)
                 }
-                Err(refusal) => Ok(refused(&Refusal { code: "device_busy", ..refusal })),
-            }
+                Err(refusal) => Ok(Err(refused(&Refusal { code: "device_busy", ..refusal }))),
+            })
         }
         Action::DeploymentOptions => match deployment::options(db, id)? {
             Some(options) => json_reply(StatusCode::OK, options),
             None => error(StatusCode::NOT_FOUND, "device_not_found"),
         },
-        Action::Launch => launch(path, bearer, call),
+        Action::Launch => launch(path, call),
         Action::Follow => follow(db, path, bearer, catalog, id),
         Action::Cancel => {
             if !is_empty_object(&call.body) {
                 return error(StatusCode::UNPROCESSABLE_ENTITY, "expected_empty_object");
             }
-            match deployment::cancel(path, bearer, id)? {
-                Ok(()) => json_reply(StatusCode::OK, json!({"id":id,"status":"cancelled"})),
-                Err(refusal) => Ok(refused(&refusal)),
-            }
+            write(path, call, |tx, bearer| match deployment::cancel(tx, bearer, id)? {
+                Ok(()) => json_reply(StatusCode::OK, json!({"id":id,"status":"cancelled"})).map(Ok),
+                Err(refusal) => Ok(Err(refused(&refusal))),
+            })
         }
     }
 }
@@ -309,13 +348,8 @@ fn is_empty_object(body: &[u8]) -> bool {
         .is_ok_and(|value| value.as_object().is_some_and(serde_json::Map::is_empty))
 }
 
-fn register(
-    db: &Connection,
-    path: &Path,
-    bearer: &Bearer,
-    body: &[u8],
-) -> Result<Reply, ErrorBox> {
-    let Ok(device) = serde_json::from_slice::<NewDevice>(body) else {
+fn register(db: &Connection, path: &Path, call: &Call) -> Result<Reply, ErrorBox> {
+    let Ok(device) = serde_json::from_slice::<NewDevice>(&call.body) else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_device");
     };
     if device.hostname.len() > 63
@@ -327,17 +361,13 @@ fn register(
     let Some(mac) = crate::pxe::normalize_mac(&device.mac) else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_device");
     };
-    let mut db = connect(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(id) = devices::insert(&tx, &mac, Some(&device.hostname))? else {
-        return error(StatusCode::CONFLICT, "duplicate_device");
-    };
-    bearer.record(&tx, "api.device_create", &format!("appareil n° {id}"))?;
-    tx.commit()?;
-    created("devices", StatusCode::CREATED, id)
+    write(path, call, |tx, bearer| {
+        let Some(id) = devices::insert(tx, &mac, Some(&device.hostname))? else {
+            return error(StatusCode::CONFLICT, "duplicate_device").map(Err);
+        };
+        bearer.record(tx, "api.device_create", &format!("appareil n° {id}"))?;
+        created("devices", StatusCode::CREATED, id).map(Ok)
+    })
 }
 
 fn created(collection: &str, status: StatusCode, id: i64) -> Result<Reply, ErrorBox> {
@@ -348,7 +378,7 @@ fn created(collection: &str, status: StatusCode, id: i64) -> Result<Reply, Error
     Ok(reply)
 }
 
-fn launch(path: &Path, bearer: &Bearer, call: &Call) -> Result<Reply, ErrorBox> {
+fn launch(path: &Path, call: &Call) -> Result<Reply, ErrorBox> {
     let Some(key) = call.key.as_deref() else {
         return Ok(console_api::error(
             StatusCode::BAD_REQUEST,
@@ -384,17 +414,30 @@ fn launch(path: &Path, bearer: &Bearer, call: &Call) -> Result<Reply, ErrorBox> 
             ))
         }
     };
-    match deployment::launch(path, bearer, key, &request)? {
-        Ok(launched) if launched.replayed => {
-            let mut reply = created("deployments", StatusCode::OK, launched.id)?;
-            reply
-                .headers_mut()
-                .insert("idempotency-replayed", header::HeaderValue::from_static("true"));
-            Ok(reply)
-        }
-        Ok(launched) => created("deployments", StatusCode::CREATED, launched.id),
-        Err(refusal) => Ok(refused(&refusal)),
+    // Un tableau se lirait par position : une inversion entre le modèle et l’image passerait inaperçue.
+    let named: Value = serde_json::from_slice(&call.body)?;
+    if !(named.is_object() && named["disk"].is_object()) {
+        return Ok(console_api::error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_request",
+            "La demande et son disque sont des objets JSON, avec le nom de chaque champ.",
+            None,
+        ));
     }
+    write(path, call, |tx, bearer| {
+        let launched = match deployment::launch(tx, bearer, key, &request)? {
+            Ok(launched) => launched,
+            Err(refusal) => return Ok(Err(refused(&refusal))),
+        };
+        if !launched.replayed {
+            return created("deployments", StatusCode::CREATED, launched.id).map(Ok);
+        }
+        let mut reply = created("deployments", StatusCode::OK, launched.id)?;
+        reply
+            .headers_mut()
+            .insert("idempotency-replayed", header::HeaderValue::from_static("true"));
+        Ok(Ok(reply))
+    })
 }
 
 /// Le suivi est celui de la console, relu ici pour n’en donner que ce que l’API promet.
@@ -417,6 +460,7 @@ fn follow(
     if status != StatusCode::OK || detail["kind"] != "install" {
         return error(StatusCode::NOT_FOUND, "not_found");
     }
+    let can_cancel = detail["actions"]["cancel"] == true && deployment::is_plain(db, id)?;
     let steps: Vec<_> = crate::pxe::array_values(&detail["steps"])
         .map(|step| json!({"code":step["code"],"label":step["label"],"state":step["state"],"at":step["at"]}))
         .collect();
@@ -430,7 +474,7 @@ fn follow(
             "created_at": detail["created_at"],
             "ended_at": detail["ended_at"],
             "last_signal_at": detail["last_signal_at"],
-            "can_cancel": detail["actions"]["cancel"],
+            "can_cancel": can_cancel,
             "steps": steps,
             "failure": detail["failure"],
             "ansible_failed": detail["ansible_failed"],
