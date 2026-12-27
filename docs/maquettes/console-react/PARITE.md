@@ -17,6 +17,8 @@ renvoie proprement aux pages du serveur (401, déconnexion).
 
 ## Commun à toute la console (S1, S3)
 
+- [ ] Sonde de santé `GET /api/health` (`web.rs`, sans compte) : servie par le serveur, commune aux deux consoles ;
+      rien à porter
 - [ ] Déconnexion réelle ; masquée pour un compte externe (`sessions.rs`, `web.rs`)
 - [ ] Maintien de session à l'activité et expiration annoncée (`ui/console-request.js`, `/admin/session`)
 - [ ] États communs : accès refusé, appareil introuvable, serveur occupé, authentification indisponible
@@ -43,6 +45,8 @@ renvoie proprement aux pages du serveur (401, déconnexion).
 - [ ] Historique des tests par disque, note A à D, conseil d'emploi (`devices/disk_history.rs`, devices.read)
 - [ ] Tests de disque : quatre en lecture et trois qui écrivent, plusieurs disques, en parallèle ou non, action
       après, annulation (`devices/diagnostics.rs`, disks.diagnose, disks.wipe) — partiel
+- [ ] Réparer un disque noté D : écriture de toute la surface choisie d'avance, confirmation saisie
+      (`devices/diagnostics.rs`, disks.wipe) — codé, à rejouer
 - [ ] Effacement de plusieurs disques, mode par disque, arrêter ou redémarrer après (`devices/wipe.rs`,
       disks.wipe) — partiel
 - [ ] Réservation DHCP : voir et retirer (`devices.rs`, deployments.write)
