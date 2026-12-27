@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { DEPARTS, bilans, ecrireRecette, ecrireReseau, exemples, lirePlan, lireRecette, lireReseau, refusInstallation, refusRecette } from "./recette.ts";
+import { DEPARTS, bilans, carteReseau, ecrireRecette, ecrireReseau, exemples, lirePlan, lireRecette, lireReseau, refusCartes, refusInstallation, refusRecette } from "./recette.ts";
 
 test("une_recette_relue_reste_la_meme", () => {
   for (const { recette } of Object.values(DEPARTS)) {
@@ -105,4 +105,22 @@ test("un_miroir_qui_ne_demarrerait_pas_de_chaque_disque_reste_refuse", () => {
   expect(refusRecette(miroirAvec((d) => [d === "a" ? { id: "a1", ...EFI } : { id: "b1", fs: "biosgrub", size_mb: 1 }, membre(d)]))).toEqual(["Avec RAID, partitionnez tous les disques à l’identique."]);
   expect(refusRecette(miroirAvec((d) => [{ id: `${d}1`, ...EFI }, { id: `${d}9`, ...EFI }, membre(d)]))).toEqual(["Avec RAID, une seule partition de démarrage par disque."]);
   expect(refusRecette(miroirAvec((d) => [{ id: `${d}1`, ...EFI, mount_options: ["noatime"] }, membre(d)]))).toEqual(["Avec RAID, la partition de démarrage UEFI se monte sur /boot/efi, sans option."]);
+});
+
+const FIXE = { mode: "static" as const, ip: "192.0.2.40", dns: "192.0.2.1" };
+
+// `validated_static_address` du serveur : seule la carte qui porte la route par défaut a besoin d’une passerelle.
+test("une_carte_secondaire_se_passe_de_passerelle", () => {
+  const cartes = [carteReseau({ mac: "02:00:00:00:00:01" }), carteReseau({ ...FIXE, mac: "02:00:00:00:00:02" })];
+
+  expect(refusCartes(cartes, 0)).toEqual([]);
+  expect(refusCartes(cartes, 1)).toEqual(["02:00:00:00:00:02 : adresse fixe incomplète."]);
+  expect(refusCartes([cartes[0]!, { ...cartes[1]!, passerelle: "198.51.100.1" }], 0)).toEqual(["02:00:00:00:00:02 : adresse fixe incomplète."]);
+});
+
+test("la_carte_qui_porte_l_adresse_du_groupe_principal_garde_sa_passerelle", () => {
+  const cartes = [carteReseau({ mac: "02:00:00:00:00:01", groupe: "bond0" }), carteReseau({ ...FIXE, mac: "02:00:00:00:00:02", groupe: "bond0", porteuse: true })];
+
+  expect(refusCartes(cartes, 0)).toEqual(["02:00:00:00:00:02 : adresse fixe incomplète."]);
+  expect(refusCartes([cartes[0]!, { ...cartes[1]!, passerelle: "192.0.2.1" }], 0)).toEqual([]);
 });

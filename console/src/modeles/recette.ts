@@ -261,8 +261,12 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 const nombre = (ip: string) => ip.split(".").reduce((n, o) => n * 256 + Number(o), 0);
 
-/** Une adresse fixe est complète ou refusée : le moteur veut la passerelle et le DNS. */
-export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle" | "dns">): Partial<Record<"ip" | "prefixe" | "passerelle" | "dns", string>> {
+/** La carte qui porte la route par défaut : la principale, ou celle qui porte l’adresse de son groupe. */
+export const porteLaRoute = (c: Pick<CarteReseau, "groupe" | "porteuse">, principale: boolean, groupePrincipal: string) =>
+  principale || (c.porteuse && c.groupe !== "" && c.groupe === groupePrincipal);
+
+/** Une adresse fixe est complète ou refusée : le moteur veut le DNS, et la passerelle sur la carte qui porte la route par défaut. */
+export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle" | "dns">, route: boolean): Partial<Record<"ip" | "prefixe" | "passerelle" | "dns", string>> {
   const p = Number(c.prefixe);
   const prefixeOk = /^\d+$/.test(c.prefixe) && p >= 1 && p <= 32;
   const bloc = 2 ** (32 - p);
@@ -270,7 +274,7 @@ export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle
   return {
     ...(IPV4.test(c.ip) ? {} : { ip: "Exemple : 192.0.2.40" }),
     ...(prefixeOk ? {} : { prefixe: "De 1 à 32." }),
-    ...(!IPV4.test(c.passerelle) ? { passerelle: "Exemple : 192.0.2.1" } : c.passerelle === c.ip ? { passerelle: "Différente de l’adresse de l’appareil." }
+    ...(!route && c.passerelle === "" ? {} : !IPV4.test(c.passerelle) ? { passerelle: "Exemple : 192.0.2.1" } : c.passerelle === c.ip ? { passerelle: "Différente de l’adresse de l’appareil." }
       : prefixeOk && IPV4.test(c.ip) && Math.floor(nombre(c.ip) / bloc) !== Math.floor(nombre(c.passerelle) / bloc) ? { passerelle: "Elle doit être dans le même réseau que l’adresse." } : {}),
     ...(dns.length > 0 && dns.every((d) => IPV4.test(d)) ? {} : { dns: "Au moins une adresse. Exemple : 192.0.2.1" }),
   };
@@ -284,7 +288,7 @@ export function refusCartes(cartes: CarteReseau[], principale: number): string[]
     if (c.mac && !MAC.test(c.mac)) refus.push(`${nom(c, i)} : adresse MAC incorrecte. Exemple : 02:00:00:00:00:01`);
     if (!c.mac && (c.groupe || (!role && c.mode !== "disabled"))) refus.push(`${nom(c, i)} : indiquez son adresse MAC.`);
     if (role && c.mode === "disabled") refus.push("La carte de démarrage ne peut pas être désactivée.");
-    if (c.mode === "static" && Object.keys(refusAdresse(c)).length > 0) refus.push(`${nom(c, i)} : adresse fixe incomplète.`);
+    if (c.mode === "static" && Object.keys(refusAdresse(c, porteLaRoute(c, role, cartes[principale]?.groupe ?? ""))).length > 0) refus.push(`${nom(c, i)} : adresse fixe incomplète.`);
     if (c.vlan && (role || c.groupe)) refus.push(`${nom(c, i)} : un réseau virtuel (VLAN) est impossible sur la carte de démarrage ou sur une carte réunie.`);
     if (c.vlan && !(/^\d+$/.test(c.vlan) && Number(c.vlan) >= 1 && Number(c.vlan) <= 4094)) refus.push(`${nom(c, i)} : le numéro de VLAN va de 1 à 4094.`);
     if (c.groupe && !/^[a-z][a-z0-9_-]{0,14}$/i.test(c.groupe)) refus.push(`« ${c.groupe} » : 15 caractères au plus, en commençant par une lettre.`);

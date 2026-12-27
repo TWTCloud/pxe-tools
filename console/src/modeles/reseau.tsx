@@ -4,19 +4,19 @@ import { CaretRightIcon, PlusIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { Carte } from "../composants.tsx";
 import { ChoixReference, Problemes, type Reference } from "./disques.tsx";
-import { REPARTITIONS, carteReseau, refusAdresse, refusCartes, type CarteReseau } from "./recette.ts";
+import { REPARTITIONS, carteReseau, porteLaRoute, refusAdresse, refusCartes, type CarteReseau } from "./recette.ts";
 
 type Adresse = Pick<CarteReseau, "ip" | "prefixe" | "passerelle" | "dns">;
 const MODES = { dhcp: "Automatique (DHCP)", static: "Adresse fixe", disabled: "Désactivée" };
 
-function ChampsAdresse({ v, changer, montrer }: { v: Adresse; changer: (c: Partial<Adresse>) => void; montrer: boolean }) {
-  const refus = refusAdresse(v);
+function ChampsAdresse({ v, changer, montrer, route }: { v: Adresse; changer: (c: Partial<Adresse>) => void; montrer: boolean; route: boolean }) {
+  const refus = refusAdresse(v, route);
   const suite = (cle: keyof Adresse, aide: string) => ((montrer || v[cle]) && refus[cle] ? { error: refus[cle], "aria-invalid": true } : { description: aide });
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <Input label="Adresse" className="font-mono" placeholder="192.0.2.40" value={v.ip} onChange={(e) => changer({ ip: e.target.value.trim() })} {...suite("ip", "Libre sur votre réseau.")} />
       <Input label="Préfixe" className="font-mono" inputMode="numeric" value={v.prefixe} onChange={(e) => changer({ prefixe: e.target.value.trim() })} {...suite("prefixe", "24 équivaut au masque 255.255.255.0.")} />
-      <Input label="Passerelle" className="font-mono" placeholder="192.0.2.1" value={v.passerelle} onChange={(e) => changer({ passerelle: e.target.value.trim() })} {...suite("passerelle", "Le plus souvent, votre routeur.")} />
+      <Input label="Passerelle" {...(route ? {} : { required: false })} className="font-mono" placeholder="192.0.2.1" value={v.passerelle} onChange={(e) => changer({ passerelle: e.target.value.trim() })} {...suite("passerelle", route ? "Le plus souvent, votre routeur." : "Vide si cette carte ne mène pas à Internet.")} />
       <Input label="Serveurs DNS" className="font-mono" placeholder="192.0.2.1" value={v.dns} onChange={(e) => changer({ dns: e.target.value })} {...suite("dns", "Séparés par des espaces.")} />
     </div>
   );
@@ -64,7 +64,7 @@ export function EditeurReseau({ cartes, principale, changer, reference, choisirR
         <div className="border-t border-kumo-hairline px-4 py-2"><Button size="sm" variant="ghost" icon={PlusIcon} className="-ml-2.5" onClick={() => setOuverte(-1)}>Ajouter une carte</Button></div>
       </Carte>
       <LayerDialog.Root open={ouverte !== null} onOpenChange={(o) => !o && setOuverte(null)}>
-        {ouverte !== null && <FenetreCarte c={cartes[ouverte]} principale={ouverte === principale || cartes.length === 0} reference={connues} groupes={[...new Set(cartes.map((c) => c.groupe).filter(Boolean))]} valider={enregistrer} retirer={retirer} />}
+        {ouverte !== null && <FenetreCarte c={cartes[ouverte]} principale={ouverte === principale || cartes.length === 0} groupePrincipal={cartes[principale]?.groupe ?? ""} reference={connues} groupes={[...new Set(cartes.map((c) => c.groupe).filter(Boolean))]} valider={enregistrer} retirer={retirer} />}
       </LayerDialog.Root>
     </div>
   );
@@ -76,7 +76,7 @@ function resumeCarte(c: CarteReseau): string {
   return [adresse, c.vlan && `réseau virtuel ${c.vlan}`, c.groupe && `porte l’adresse de « ${c.groupe} »`].filter(Boolean).join(", ");
 }
 
-function FenetreCarte({ c, principale: depart, reference, groupes, valider, retirer }: { c: CarteReseau | undefined; principale: boolean; reference: Reference["interfaces"]; groupes: string[]; valider: (c: CarteReseau, principale: boolean) => void; retirer: () => void }) {
+function FenetreCarte({ c, principale: depart, groupePrincipal, reference, groupes, valider, retirer }: { c: CarteReseau | undefined; principale: boolean; groupePrincipal: string; reference: Reference["interfaces"]; groupes: string[]; valider: (c: CarteReseau, principale: boolean) => void; retirer: () => void }) {
   const [v, setV] = useState(c ?? carteReseau());
   const [principale, setPrincipale] = useState(depart);
   const [avance, setAvance] = useState(Boolean(c?.vlan || c?.groupe));
@@ -87,7 +87,8 @@ function FenetreCarte({ c, principale: depart, reference, groupes, valider, reti
   const macRequise = !principale && v.mode !== "disabled";
   const erreurMac = v.mac ? (/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(v.mac) ? undefined : "Exemple : 02:00:00:00:00:01") : (macRequise || v.groupe) && essaye ? "Nécessaire pour reconnaître cette carte." : undefined;
   const membreSimple = Boolean(v.groupe) && !v.porteuse;
-  const erreurAdresse = v.mode === "static" && !membreSimple && Object.keys(refusAdresse(v)).length > 0;
+  const route = porteLaRoute(v, principale, groupePrincipal);
+  const erreurAdresse = v.mode === "static" && !membreSimple && Object.keys(refusAdresse(v, route)).length > 0;
   const enregistrer = () => {
     setEssaye(true);
     if (erreurAdresse || erreurMac || ((macRequise || v.groupe) && !v.mac)) return;
@@ -104,7 +105,7 @@ function FenetreCarte({ c, principale: depart, reference, groupes, valider, reti
             ? <Select label="Carte" className="w-full" value={v.mac} onValueChange={(x) => changer({ mac: String(x) })} items={{ "": principale ? "Celle qui a démarré par le réseau" : "À choisir", ...Object.fromEntries(proposees) }} {...(erreurMac ? { error: erreurMac } : { description: "Les cartes de l’appareil de référence." })} />
             : <Input label={principale ? "Adresse MAC (facultatif)" : "Adresse MAC"} className="font-mono" placeholder="02:00:00:00:00:01" value={v.mac} onChange={(e) => changer({ mac: e.target.value.trim().toLowerCase() })} spellCheck={false} {...(erreurMac ? { error: erreurMac, "aria-invalid": true } : { description: aideMac })} />}
           {!membreSimple && <Select label="Adresse IPv4" className="w-full" value={v.mode} onValueChange={(x) => changer({ mode: x as CarteReseau["mode"] })} items={principale || v.groupe ? { dhcp: MODES.dhcp, static: MODES.static } : MODES} />}
-          {v.mode === "static" && !membreSimple && <ChampsAdresse v={v} changer={changer} montrer={essaye} />}
+          {v.mode === "static" && !membreSimple && <ChampsAdresse v={v} changer={changer} montrer={essaye} route={route} />}
           <Collapsible.Root open={avance} onOpenChange={setAvance}>
             <Collapsible.Trigger render={<Button variant="ghost" size="sm" className="-ml-2.5"><CaretRightIcon size={12} className={cn("transition-transform duration-200", avance && "rotate-90")} />Réseau virtuel et cartes réunies</Button>} />
             <Collapsible.Panel>
