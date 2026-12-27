@@ -12,7 +12,7 @@ use crate::{
         access::{Account, Permission},
         activity, device_ansible,
         device_operations::Operation,
-        device_settings::{Presence, PRESENCE},
+        device_settings::{boot_hint, Presence, PRESENCE},
         devices::{
             self,
             command_status::{self, Kind, Phase},
@@ -430,7 +430,8 @@ fn detail(db: &Connection, id: i64, account: &Account) -> Result<Reply, ErrorBox
     );
     db.query_row(
         &format!(
-            "SELECT m.notes,m.boot_mode,m.local_boot_source,{received},p.id,p.name,p.description
+            "SELECT m.notes,m.boot_mode,m.local_boot_source,{received},p.id,p.name,p.description,
+                    m.inventory_json
              FROM machines m LEFT JOIN presets p ON p.id=m.preset_id WHERE m.id=?1"
         ),
         [id],
@@ -439,6 +440,11 @@ fn detail(db: &Connection, id: i64, account: &Account) -> Result<Reply, ErrorBox
             sheet["boot_mode"] = row.get::<_, String>(1)?.into();
             sheet["local_boot_source"] = row.get::<_, String>(2)?.into();
             let received_at = row.get(3)?;
+            sheet["boot_hint"] = row
+                .get::<_, Option<String>>(7)?
+                .filter(|_| inventoried)
+                .and_then(|raw| boot_hint(&raw))
+                .into();
             sheet["inventory"] = inventoried
                 .then(|| inventory::sheet(&device.inventory, received_at))
                 .into();
@@ -460,6 +466,11 @@ fn detail(db: &Connection, id: i64, account: &Account) -> Result<Reply, ErrorBox
         .filter(|arch| matches!(*arch, "amd64" | "arm64"))
         .into();
     sheet["planned_system"] = planned.then(|| system(&config, None)).flatten().into();
+    sheet["access"] = devices::planned_access(db, id)?
+        .map(|access| {
+            json!({"account": access.login, "root_login": access.root_login, "ssh_keys": access.keys})
+        })
+        .into();
     sheet["pending_request"] = pending_request(db, id, &device, account)?;
     sheet["actions"] = actions(db, id, &device, account, &blockers, reservation.is_some())?;
     sheet["ansible"] = device_ansible::sheet(

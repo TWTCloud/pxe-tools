@@ -5,14 +5,14 @@ import { envoyerFichier } from "./televersement.ts";
 import { invalider } from "./signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "./source.ts";
 import type {
-  AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi, Notification, OperationCreee, RequeteListe,
+  AffectationWindows, AppareilCree, AppareilsSupprimes, DemandeAcceptee, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi, Notification, OperationCreee, RequeteListe,
   ModelesGroupes, OptionsInstallation, ResultatGroupe, VerificationGroupee, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache, ListeActivite,
   ListeTaches, SuiviAction, Catalogue, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, ServicesServeur, TachesLancees,
   ReglagesAnsible, SecretWebhook, TacheAnsible,
   Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SecretJeton,
-  ModelePropose, VerificationPartition,
+  ModelePropose, VerificationPartition, Stockage, Dossiers, DossierDemande, OffresMedias,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -60,6 +60,9 @@ export const source: Source = {
   supprimerAppareils: (ids) => client.ecrire<AppareilsSupprimes>("POST", "/admin/api/devices/delete", { ids, confirm: "SUPPRIMER" }),
   commander: (id, commande) => client.ecrire<DemandeAcceptee>("POST", `${adresseAppareil(id)}/actions/${commande}`),
   annulerDemande: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/pending-command`),
+  retirerReservation: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/reservation`),
+  affectationWindows: (id) => client.lire<AffectationWindows>(`${adresseAppareil(id)}/windows-assignment`),
+  retirerWindows: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/windows-assignment`),
   testerDisques: (id, test) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/disktests`, test),
   annulerTest: (id) => client.ecrire<void>("DELETE", `${adresseAppareil(id)}/disktests/current`),
   effacerDisques: (id, effacement) => client.ecrire<OperationCreee>("POST", `${adresseAppareil(id)}/wipes`, effacement),
@@ -95,6 +98,13 @@ export const source: Source = {
   actualiserCatalogue: () => client.ecrire<void>("POST", "/admin/api/catalog/refresh"),
   automatiserCatalogue: (reglage) => client.ecrire<void>("PUT", "/admin/api/catalog/auto", reglage),
   importerMedia: (media) => client.ecrire<void>("POST", "/admin/api/media", media),
+  offresMedias: () => client.lire<OffresMedias>("/admin/api/media/offers"),
+  telechargerRedHat: (images, token) => client.ecrire<void>("POST", "/admin/api/media/rhel", { images, token }),
+  telechargerEvaluation: (versions, language) => client.ecrire<void>("POST", "/admin/api/media/windows-evaluation", { versions, language }),
+  stockage: () => client.lire<Stockage>("/admin/api/storage"),
+  choisirStockage: (directory) => client.ecrire<void>("PUT", "/admin/api/storage", { directory }),
+  dossiers: (chemin) => client.lire<Dossiers>(`/admin/api/storage/folders?${parametres(chemin ? { path: chemin } : {})}`),
+  creerDossier: (parent, name) => client.ecrire<DossierDemande>("POST", "/admin/api/storage/folders", { parent, name }),
   envoyerMedia: (fichier, champs, progression, signal) => envoyerFichier(new XMLHttpRequest(), fichier, champs, progression, signal),
   modeles: () => client.lire<Modeles>("/admin/api/presets"),
   choixModeles: () => client.lire<ChoixModeles>("/admin/api/presets/options"),
@@ -129,6 +139,7 @@ export const source: Source = {
   portConsole: () => client.lire<PortConsole>("/admin/api/settings/console-port"),
   essayerPort: (port) => client.ecrire<PortConsole>("POST", "/admin/api/settings/console-port", { port }),
   annulerEssai: () => client.ecrire<PortConsole>("DELETE", "/admin/api/settings/console-port"),
+  verifierMisesAJour: () => client.formulaire<void>("/settings/updates", { action: "auto" }),
   misesAJour: () => client.lire<EtatMisesAJour>("/settings/updates/status"),
   rechercherMisesAJour: () => client.formulaire<void>("/settings/updates", { action: "check" }),
   installerMisesAJour: (plan) => client.formulaire<void>("/settings/updates", { action: "install", plan }),

@@ -3,6 +3,7 @@ import { DropdownMenu, Tooltip } from "@cloudflare/kumo";
 import { FlaskIcon } from "@phosphor-icons/react";
 import { useSyncExternalStore } from "react";
 import { ErreurApi } from "../api/client.ts";
+import type { AffectationWindows } from "../api/types.ts";
 import { invalider } from "../api/signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "../api/source.ts";
 import { annoncer } from "../messages.ts";
@@ -12,7 +13,7 @@ import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 import { MODELES, optionsDemo, partitionDemo, verificationDemo } from "./installation.ts";
 import {
   choixModelesDemo, creerModeleDemo, dupliquerModeleDemo, exporterModeleDemo, ficheModeleDemo, importerModeleDemo, modelesDemo,
-  modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, supprimerModeleDemo,
+  modifierModeleDemo, reglagesModeleDemo, reglerModeleDemo, resoudreModeleDemo, supprimerModeleDemo,
 } from "./modeles.ts";
 import {
   acmeDemo, certificatDemo, certificatImporteDemo, essaiDemo, majDemo, misesAJourDemo, portDemo, reglagesDemo, reglerDemo,
@@ -26,8 +27,9 @@ import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
 import {
-  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
+  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo,
 } from "./systemes.ts";
+import { choisirStockageDemo, creationDemo, creerDossierDemo, dossiersDemo, stockageDemo } from "./stockage.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -112,6 +114,8 @@ function connu(id: string) {
 /** La vérification et l’envoi groupés doivent désigner les mêmes appareils par les mêmes nombres. */
 const verifierDemo = (ids: string[]) => verificationDemo(ids.map((id) => ({ id, fiche: connu(id) })));
 
+let windowsReserve: { id: string; affectation: NonNullable<AffectationWindows["assignment"]> } | null = null;
+
 const programmerDemo = (id: string) =>
   modifierDemo(id, () => ({ display_state: "programmee", last_operation: { id: `op-install-${id}`, kind: "install", outcome: "pending", at: new Date().toISOString() } }));
 
@@ -152,11 +156,20 @@ export const source: Source = {
     return { queued_for: commande === "rescue-exit" ? null : "server" };
   },
   annulerDemande: async (id) => modifierDemo(id, () => ({ pending_request: null })),
+  retirerReservation: async (id) => modifierDemo(id, () => ({ reservation: null })),
   testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
   annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
   effacerDisques: async (id) => ({ action_id: operationDemo(id, "wipe") }),
   optionsInstallation: async (id) => optionsDemo(connu(id)),
-  installer: async (id) => programmerDemo(id),
+  affectationWindows: async (id) => ({ assignment: windowsReserve?.id === id ? windowsReserve.affectation : null }),
+  retirerWindows: async () => {
+    windowsReserve = null;
+  },
+  installer: async (id, { systeme, corps }) => {
+    if (systeme !== "windows") return programmerDemo(id);
+    const label = optionsDemo(connu(id)).windows?.models.find((m) => m.id === corps.preset)?.label ?? "Windows";
+    windowsReserve = { id, affectation: { label, unattended: corps.setup_mode === "unattended", playbook: null, served: false, applied: false, first_boot: false, expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+  },
   verifierPartition: async (id, demande) => partitionDemo(connu(id), demande),
   partitionner: async (id) => programmerDemo(id),
   modelePropose: async (id) => {
@@ -183,7 +196,7 @@ export const source: Source = {
   cloturerSuivi: async (action) => cloturerSuiviDemo(tous(), action),
   telechargerJournal: () => annoncer("Maquette", "Le journal serait téléchargé.", "info"),
   taches: async (requete) => tachesDemo(requete, etat.traitementArrete),
-  tache: async (id) => detailTacheDemo(id),
+  tache: async (id) => creationDemo(id) ?? detailTacheDemo(id),
   relancerTache: async (id) => {
     relancerDemo(id);
     invalider();
@@ -202,6 +215,13 @@ export const source: Source = {
   automatiserCatalogue: async (reglage) => automatiserDemo(reglage),
   importerMedia: async () => {},
   envoyerMedia: async (_fichier, _champs, progression) => progression(1),
+  offresMedias: async () => offresDemo(),
+  telechargerRedHat: async () => {},
+  telechargerEvaluation: async () => {},
+  stockage: async () => stockageDemo(),
+  choisirStockage: async (directory) => choisirStockageDemo(directory),
+  dossiers: async (chemin) => dossiersDemo(chemin),
+  creerDossier: async (parent, nom) => creerDossierDemo(parent, nom),
   modeles: async () => modelesDemo(etat.parc === "vide"),
   dupliquerModele: async (id, nom) => {
     dupliquerModeleDemo(id, nom);
@@ -221,7 +241,11 @@ export const source: Source = {
   importerModele: async (preset) => importerModeleDemo(preset),
   synchroniserModeles: async () => ({ job_id: "1" }),
   publierModele: async () => ({ job_id: "1" }),
-  resoudreModele: async () => ({ job_id: "1" }),
+  resoudreModele: async (id) => {
+    const tache = resoudreModeleDemo(id);
+    invalider();
+    return tache;
+  },
   reglages: async () => reglagesDemo(),
   services: async () => servicesDemo(etat.traitementArrete),
   reglerDecouverte: async (r) => reglerDemo({
@@ -249,6 +273,7 @@ export const source: Source = {
   portConsole: async () => portDemo(),
   essayerPort: async (port) => essaiDemo(port),
   annulerEssai: async () => essaiDemo(null),
+  verifierMisesAJour: async () => {},
   misesAJour: async () => misesAJourDemo(),
   rechercherMisesAJour: async () => majDemo({ checked_at: Math.floor(Date.now() / 1000) }),
   installerMisesAJour: async () => majDemo({ phase: "installed", available: false, candidates: {} }),

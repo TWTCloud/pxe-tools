@@ -77,10 +77,6 @@ pub(crate) fn rpm_marker(folder: &Path) -> Option<String> {
         .flatten()
 }
 
-pub(crate) fn rpm_signed(marker: &str) -> bool {
-    RPM_BOOT.iter().all(|name| checksum(marker, name).is_some())
-}
-
 /// Le niveau x86-64 exigé par la distribution ; Fedora et EL8 acceptent tout processeur 64 bits.
 pub(crate) fn rpm_cpu_level(distro: &str, version: &str) -> u64 {
     match (distro, version.parse::<u32>()) {

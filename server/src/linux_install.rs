@@ -7,7 +7,7 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 
 pub const PREFIX: &str = "/pxe/linux/auto/";
@@ -37,6 +37,8 @@ pub struct Plan {
     pub password_hash: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub proxmox_email: String,
+    #[serde(default, skip_serializing_if = "Regional::is_default")]
+    pub regional: Regional,
 }
 
 impl Plan {
@@ -80,6 +82,7 @@ impl Plan {
             }
             && self.password_hash.starts_with("$6$")
             && preseed::sanitized_hash(&self.password_hash).is_some()
+            && self.regional.refusal().is_none()
     }
 
     pub fn configuration(
@@ -164,7 +167,7 @@ impl Plan {
                     }
                 };
                 Some(format!(
-                    "{header}lang en_US.UTF-8\nkeyboard us\ntimezone Etc/UTC --utc\n\
+                    "{header}{}\n\
                      network --bootproto=dhcp --device={boot_mac} --activate --hostname={}\n\
                      url --url={}\nfirstboot --disable\nrootpw --lock\n\
                      user --name={} --groups=wheel --iscrypted --password={}\n\
@@ -178,6 +181,7 @@ impl Plan {
                      %post --erroronfail\n{signals}\nstep=late_command_started\n{}\nset -eu\n\
                      phase late-command running\ncheckpoint info ''\n\
                      {save}\nrestorecon {target}\n{end}\n%end\n",
+                    self.regional.kickstart(),
                     self.hostname,
                     repo,
                     self.login,
@@ -247,6 +251,165 @@ impl Plan {
             ));
         }
         check
+    }
+}
+
+/// Langues proposées : celles que la console de l’appareil sait écrire, en alphabet latin.
+pub const LOCALES: &[(&str, &str)] = &[
+    ("fr_FR.UTF-8", "Français (France)"),
+    ("fr_BE.UTF-8", "Français (Belgique)"),
+    ("fr_CA.UTF-8", "Français (Canada)"),
+    ("fr_CH.UTF-8", "Français (Suisse)"),
+    ("fr_LU.UTF-8", "Français (Luxembourg)"),
+    ("en_US.UTF-8", "Anglais (États-Unis)"),
+    ("en_GB.UTF-8", "Anglais (Royaume-Uni)"),
+    ("de_DE.UTF-8", "Allemand (Allemagne)"),
+    ("de_AT.UTF-8", "Allemand (Autriche)"),
+    ("de_CH.UTF-8", "Allemand (Suisse)"),
+    ("es_ES.UTF-8", "Espagnol (Espagne)"),
+    ("es_MX.UTF-8", "Espagnol (Mexique)"),
+    ("it_IT.UTF-8", "Italien"),
+    ("nl_NL.UTF-8", "Néerlandais (Pays-Bas)"),
+    ("nl_BE.UTF-8", "Néerlandais (Belgique)"),
+    ("pt_PT.UTF-8", "Portugais (Portugal)"),
+    ("pt_BR.UTF-8", "Portugais (Brésil)"),
+    ("da_DK.UTF-8", "Danois"),
+    ("fi_FI.UTF-8", "Finnois"),
+    ("nb_NO.UTF-8", "Norvégien"),
+    ("sv_SE.UTF-8", "Suédois"),
+    ("cs_CZ.UTF-8", "Tchèque"),
+    ("hu_HU.UTF-8", "Hongrois"),
+    ("pl_PL.UTF-8", "Polonais"),
+    ("ro_RO.UTF-8", "Roumain"),
+    ("sk_SK.UTF-8", "Slovaque"),
+];
+
+/// Claviers proposés, écrits comme pour Debian : disposition X, puis variante entre parenthèses.
+/// Le paquet `kbd` des distributions RPM fournit la console de chacun sous le nom
+/// `disposition-variante`.
+pub const KEYMAPS: &[(&str, &str)] = &[
+    ("fr(latin9)", "Français (latin9)"),
+    ("fr", "Français"),
+    ("fr(bepo)", "Français (bépo)"),
+    ("be", "Belge"),
+    ("ca", "Canadien français"),
+    ("ch(fr)", "Suisse romand"),
+    ("ch", "Suisse alémanique"),
+    ("us", "Américain"),
+    ("us(intl)", "Américain international"),
+    ("gb", "Britannique"),
+    ("de", "Allemand"),
+    ("de(nodeadkeys)", "Allemand sans touches mortes"),
+    ("at", "Autrichien"),
+    ("es", "Espagnol"),
+    ("latam", "Espagnol (Amérique latine)"),
+    ("it", "Italien"),
+    ("nl", "Néerlandais"),
+    ("pt", "Portugais"),
+    ("br", "Brésilien"),
+    ("dk", "Danois"),
+    ("fi", "Finnois"),
+    ("no", "Norvégien"),
+    ("se", "Suédois"),
+    ("cz", "Tchèque"),
+    ("hu", "Hongrois"),
+    ("pl", "Polonais"),
+    ("ro", "Roumain"),
+    ("sk", "Slovaque"),
+];
+
+/// Langue, clavier et fuseau d’un Kickstart, sous les mêmes clés que la recette Debian. Un champ
+/// vide garde l’anglais, le clavier américain ou l’heure UTC des recettes sans ces choix.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Regional {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub locale: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub keymap: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub zone: String,
+}
+
+impl Regional {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Ce que propose un nouveau formulaire : les valeurs par défaut de Debian.
+    pub fn proposed() -> Self {
+        Self {
+            locale: preseed::DEFAULT_LOCALE.into(),
+            keymap: preseed::DEFAULT_KEYMAP.into(),
+            zone: preseed::DEFAULT_ZONE.into(),
+        }
+    }
+
+    /// Les choix enregistrés dans les options avancées d’un modèle.
+    pub fn saved(advanced: &Value) -> Self {
+        let text = |section: &str, key: &str| {
+            advanced[section][key].as_str().unwrap_or_default().to_owned()
+        };
+        Self {
+            locale: text("localization", "locale"),
+            keymap: text("localization", "keymap"),
+            zone: text("timezone", "zone"),
+        }
+    }
+
+    /// Les options avancées du modèle ; `Null` quand rien n’est choisi.
+    pub fn advanced(&self) -> Value {
+        let mut advanced = json!({});
+        for (section, key, value) in [
+            ("localization", "locale", &self.locale),
+            ("localization", "keymap", &self.keymap),
+            ("timezone", "zone", &self.zone),
+        ] {
+            if !value.is_empty() {
+                advanced[section][key] = json!(value);
+            }
+        }
+        if self.is_default() {
+            Value::Null
+        } else {
+            advanced
+        }
+    }
+
+    /// Le premier champ inconnu, avec sa phrase. Seules des valeurs de listes fermées passent :
+    /// aucune ne peut ajouter une ligne au Kickstart.
+    pub fn refusal(&self) -> Option<(&'static str, &'static str)> {
+        let unknown = |value: &str, list: &[(&str, &str)]| {
+            !value.is_empty() && !list.iter().any(|(id, _)| *id == value)
+        };
+        if unknown(&self.locale, LOCALES) {
+            Some(("locale", "Cette langue n’est pas prise en charge. Choisissez une langue de la liste."))
+        } else if unknown(&self.keymap, KEYMAPS) {
+            Some(("keymap", "Ce clavier n’est pas pris en charge. Choisissez un clavier de la liste."))
+        } else if !self.zone.is_empty() && !crate::preset_import::zone_valid(&self.zone) {
+            Some(("zone", "Ce fuseau horaire est inconnu. Indiquez un nom comme Europe/Paris, ou UTC."))
+        } else {
+            None
+        }
+    }
+
+    fn kickstart(&self) -> String {
+        let locale = match self.locale.as_str() {
+            "" => "en_US.UTF-8",
+            locale => locale,
+        };
+        let keyboard = match self.keymap.trim_end_matches(')').split_once('(') {
+            _ if self.keymap.is_empty() => String::from("us"),
+            Some((layout, variant)) => {
+                format!("--vckeymap={layout}-{variant} --xlayouts='{layout} ({variant})'")
+            }
+            None => format!("--vckeymap={0} --xlayouts='{0}'", self.keymap),
+        };
+        let zone = match self.zone.as_str() {
+            "" | "UTC" => "Etc/UTC",
+            zone => zone,
+        };
+        format!("lang {locale}\nkeyboard {keyboard}\ntimezone {zone} --utc")
     }
 }
 
@@ -356,6 +519,7 @@ mod reusable_linux_model {
                 login: login.into(),
                 password_hash: hash.to_string(),
                 proxmox_email: String::new(),
+                regional: Regional::default(),
             };
             let answer = plan.configuration(mac, &token, server, 80).unwrap();
             let (guard, finish, save) = match &source {
@@ -449,7 +613,7 @@ mod kickstart {
 
     const MAC: &str = "02:00:00:00:00:01";
 
-    fn answer(distro: &str, version: &str) -> String {
+    fn plan(distro: &str, version: &str) -> Plan {
         Plan {
             source: Source::Rpm {
                 distro: distro.into(),
@@ -467,9 +631,87 @@ mod kickstart {
                 .unwrap()
                 .to_string(),
             proxmox_email: String::new(),
+            regional: Regional::default(),
         }
-        .configuration(MAC, &"a".repeat(64), Ipv4Addr::new(192, 0, 2, 1), 80)
-        .unwrap()
+    }
+
+    fn render(plan: &Plan) -> Option<String> {
+        plan.configuration(MAC, &"a".repeat(64), Ipv4Addr::new(192, 0, 2, 1), 80)
+    }
+
+    fn answer(distro: &str, version: &str) -> String {
+        render(&plan(distro, version)).unwrap()
+    }
+
+    fn regional(locale: &str, keymap: &str, zone: &str) -> Regional {
+        Regional {
+            locale: locale.into(),
+            keymap: keymap.into(),
+            zone: zone.into(),
+        }
+    }
+
+    #[test]
+    fn a_plan_recorded_without_language_keeps_its_answer() {
+        let stored = serde_json::to_value(plan("almalinux", "10")).unwrap();
+        assert!(stored.get("regional").is_none());
+        let plan: Plan = serde_json::from_value(stored).unwrap();
+        assert!(render(&plan).unwrap().starts_with(
+            "lang en_US.UTF-8\nkeyboard us\ntimezone Etc/UTC --utc\nnetwork --bootproto=dhcp "
+        ));
+    }
+
+    #[test]
+    fn language_keyboard_and_time_zone_follow_the_kickstart_syntax() {
+        for (choice, expected) in [
+            (
+                regional("fr_FR.UTF-8", "fr(latin9)", "Europe/Paris"),
+                "lang fr_FR.UTF-8\nkeyboard --vckeymap=fr-latin9 --xlayouts='fr (latin9)'\ntimezone Europe/Paris --utc\n",
+            ),
+            (
+                regional("de_CH.UTF-8", "ch", "UTC"),
+                "lang de_CH.UTF-8\nkeyboard --vckeymap=ch --xlayouts='ch'\ntimezone Etc/UTC --utc\n",
+            ),
+            (
+                regional("", "gb", ""),
+                "lang en_US.UTF-8\nkeyboard --vckeymap=gb --xlayouts='gb'\ntimezone Etc/UTC --utc\n",
+            ),
+        ] {
+            let mut plan = plan("rocky", "9");
+            plan.regional = choice;
+            let stored = serde_json::to_value(&plan).unwrap();
+            let plan: Plan = serde_json::from_value(stored).unwrap();
+            let answer = render(&plan).unwrap();
+            assert!(answer.starts_with(expected), "{answer}");
+            assert!(answer.is_ascii());
+        }
+    }
+
+    #[test]
+    fn an_unknown_value_never_reaches_the_kickstart() {
+        for (choice, field) in [
+            (regional("xx_YY.UTF-8", "", ""), "locale"),
+            (regional("fr_FR.UTF-8\n%pre", "", ""), "locale"),
+            (regional("", "fr-latin9", ""), "keymap"),
+            (regional("", "us'\nrootpw demo", ""), "keymap"),
+            (regional("", "", "Europe/Atlantide"), "zone"),
+            (regional("", "", "Europe/Paris\nreboot"), "zone"),
+            (regional("", "", "Europe/Paris --nontp"), "zone"),
+        ] {
+            assert_eq!(choice.refusal().map(|(field, _)| field), Some(field), "{choice:?}");
+            let mut plan = plan("almalinux", "10");
+            plan.regional = choice;
+            assert!(render(&plan).is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn the_proposed_values_are_known_and_survive_a_model() {
+        let proposed = Regional::proposed();
+        assert_eq!(proposed.refusal(), None);
+        assert_eq!(Regional::saved(&proposed.advanced()), proposed);
+        assert_eq!(Regional::default().advanced(), Value::Null);
+        assert_eq!(Regional::saved(&Value::Null), Regional::default());
     }
 
     #[test]
@@ -577,6 +819,7 @@ mod disks_without_serial {
                 .unwrap()
                 .to_string(),
             proxmox_email: String::new(),
+            regional: Regional::default(),
         }
     }
 

@@ -10,6 +10,7 @@ import gzip
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -27,10 +28,13 @@ from urllib.parse import urlencode
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+from fixtures import secure_boot_tools
 from fixtures.git_https import git_server, prepare_repositories
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT/'docker/worker/scripts'))
+from retained_iso import record_content  # noqa: E402
 SERVER = '192.0.2.1'
 WINDOWS_CLIENT = '192.0.2.10'
 OTHER_CLIENT = '192.0.2.11'
@@ -89,7 +93,7 @@ def linux_media(root, db):
         retained = volume/'pxe-netboot-iso'/identity
         retained.mkdir(parents=True)
         (retained/'source.iso').write_bytes(data)
-        (path/'.pxe-retained-iso-v1').write_text(f'{volume}\n')
+        (path/'.pxe-retained-iso-v1').write_bytes(record_content(volume, BytesIO(data)))
 
     db.executemany("""INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
                       VALUES('ubuntu',?,?,?,'iso_extract',?,'downloaded')""", [
@@ -1057,6 +1061,9 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
     inbox.mkdir(mode=0o700, parents=True)
     def submit(kind, source, digest, profile='', expected='success', expected_progress=None):
         form = {'kind': kind, 'source': source, 'sha256': digest, 'profile': profile}
+        if kind == 'rhel9':
+            assert request(MEDIA, tls=tls, form=form, headers=headers)[0] == 422
+            form['confirm'] = 'yes'
         status, location, _ = request(MEDIA, tls=tls, form=form, headers=headers)
         assert status == 303 and location.startswith('/jobs/')
         # Windows media add a query that keeps the images navigation open.
@@ -1087,6 +1094,7 @@ def check_media(binary, root, public, database, tls, auth, headers, env):
     assert request(MEDIA, tls=tls, form=bad, headers=headers)[0] == 422
     assert request(MEDIA, tls=tls, form={**bad, 'source':'https://unauthorized.invalid/DVD.iso'}, headers=headers)[0] == 422
     boot = {name: name.encode() for name in ('images/install.img', 'images/pxeboot/vmlinuz', 'images/pxeboot/initrd.img')}
+    boot['images/pxeboot/vmlinuz'] = b'MZ fixture kernel'
     checksums = ''.join(f'{name} = sha256:{sha256(data).hexdigest()}\n' for name, data in boot.items())
     treeinfo = f'[general]\narch = x86_64\nfamily = Red Hat Enterprise Linux\nversion = 9.9\n[checksums]\n{checksums}'.encode()
     rhel_sha = create_iso(inbox/'rhel9.iso', root/'rhel-tree', {
@@ -1989,7 +1997,12 @@ def main(binary):
         master = root/'master.key'
         master.write_bytes(b'x'*32)
         master.chmod(0o600)
+        signing = root/'signing-tools'
+        signing.mkdir()
+        secure_boot_tools.install(signing)
+        (public/'MOK.der').write_bytes(secure_boot_tools.SIGNATURE)
         env = {**os.environ, 'HTTP_ROOT': str(public), 'TLS_DIR': str(root),
+               'PATH': f"{signing}:{os.environ['PATH']}", 'MOK_DIR': str(root/'mok'),
                'PXE_MASTER_KEY_PATH': str(master), 'SSL_CERT_FILE': str(root/'cert.pem'),
                'PXE_MEDIA_DOWNLOAD_HOSTS': f'{CDN},localhost',
                'PXE_HTTP_PORT': str(HTTP), 'PXE_HTTPS_PORT': str(HTTPS),

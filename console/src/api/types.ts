@@ -282,8 +282,11 @@ export interface DisqueAppareil {
   transport: string | null;
   rotational: boolean | null;
   size_bytes: number | null;
-  /** Identité qui permet de viser ce disque sans se tromper. */
-  identity: { kind: "serial" | "wwid"; value: string | null; status: "valid" | "ambiguous" | "missing" };
+  /**
+   * Identité qui permet de viser ce disque sans se tromper. `single` : le seul disque de l’appareil, sans numéro de
+   * série ni WWID ; `value` est alors sa taille en octets, à renvoyer telle quelle mais pas à montrer.
+   */
+  identity: { kind: "serial" | "wwid" | "single"; value: string | null; status: "valid" | "ambiguous" | "missing" };
   smart: {
     verdict: "passed" | "failed" | null;
     power_on_hours: number | null;
@@ -401,6 +404,10 @@ export interface FicheAppareil extends AppareilListe {
   preset: { id: string; name: string; description: string | null } | null;
   /** Nul tant qu’aucun relevé n’a été reçu. */
   inventory: Inventaire | null;
+  /** Accès de la dernière installation demandée : ils ne prouvent pas que le système en place les accepte. */
+  access: { account: string; root_login: boolean; ssh_keys: string[] } | null;
+  /** Systèmes que le dernier inventaire a aperçus sur les disques. */
+  boot_hint: string | null;
   /** Nulle sans demande récente. */
   pending_request: DemandeEnAttente | null;
   actions: ActionsAppareil;
@@ -442,7 +449,7 @@ export interface HistoriqueAppareil {
         ended_at: string | null;
       }[]
     | null;
-  /** Par disque identifié par son numéro de série ; les vingt derniers tests de chacun. */
+  /** Par disque identifié par son numéro de série ou son WWID ; les vingt derniers tests de chacun. */
   disk_history: {
     serial: string;
     path: string;
@@ -517,7 +524,7 @@ export type ModeTest =
   | "badblocks_long_rw";
 
 /*
- * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est un numéro de série
+ * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est
  * valide : `${path}:${identity.value}`.
  */
 
@@ -636,6 +643,14 @@ export interface ConfigurationEnregistree {
   disk: string | null;
 }
 
+export interface CarteInstallation {
+  mac: string;
+  name: string;
+  speed_mbps: number | null;
+  /** La carte du démarrage PXE, listée en tête. */
+  boot: boolean;
+}
+
 export interface OptionsInstallation {
   debian: {
     images: ImageDebian[];
@@ -647,6 +662,8 @@ export interface OptionsInstallation {
     domain: string | null;
     /** Réglages fins propres à une installation, sous leur nom de champ `opt_…`. */
     settings: GroupeReglages[];
+    /** Les cartes filaires relevées, réglables une par une pour un partitionnement manuel. */
+    cards: CarteInstallation[];
   };
   /** Nul sans démarrage UEFI. */
   linux: { images: ImageLinux[]; models: ModeleLinux[] } | null;
@@ -716,8 +733,12 @@ export interface DemandePartition {
   ansible_mode?: ModeAnsible;
   ansible_role?: string;
   ansible_extra_vars?: string;
-  /** `wipe_disk_N` : « mode:chemin:numéro de série ». `opt_…` : un réglage fin. */
-  [champ: `wipe_disk_${number}` | `opt_${string}`]: string;
+  /** « cards » : le réseau se règle carte par carte, avec les champs `net_…`. */
+  network_scope?: "cards";
+  /** L’adresse MAC, sans deux-points, de la carte principale. */
+  network_primary?: string;
+  /** `wipe_disk_N` : « mode:chemin:identité ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
+  [champ: `wipe_disk_${number}` | `opt_${string}` | `net_${string}`]: string;
 }
 
 export interface ConfirmationPartition extends DemandePartition {
@@ -749,6 +770,8 @@ export interface VerificationPartition {
   bootloader: string | null;
   erase: { path: string; serial: string; mode: "partial" | "full" }[];
   network: string[];
+  /** Ce que ce réseau change d’autre, à lire avant de confirmer. */
+  network_notes: string[];
   password_required: boolean;
   root_password_required: boolean;
   playbook: string | null;
@@ -847,8 +870,8 @@ export interface VerificationGroupee {
     reasons: string[];
     disks: { path: string; serial: string; size_mb: number }[];
     pre_wipe: { name?: string; mode?: string }[];
-    /** Réseau du modèle, tel que le moteur l’appliquera. */
-    network?: unknown;
+    /** Une ligne par carte quand le modèle fixe une adresse, un VLAN ou un agrégat ; vide sinon. */
+    network_lines: string[];
     fingerprint?: string;
   }[];
   ready_count: number;
@@ -1008,6 +1031,8 @@ export interface DetailTache extends Tache {
   network: { title: string; detail: string; failure: string | null } | null;
   retryable: boolean;
   redhat_token: boolean;
+  /** Le modèle dont la version attend un choix entre PXE Tools et Git. */
+  preset: string | null;
 }
 
 /** `GET /admin/api/home` : chaque partie est nulle sans le droit qui l’ouvre. */
@@ -1118,11 +1143,59 @@ export interface Catalogue {
   pxe_ready: boolean;
 }
 
+/** Le stockage des ISO (administrateurs). `directory` vide : le dossier par défaut. */
+export interface Stockage {
+  directory: string;
+  http_root: string;
+  default_inbox: string;
+  inbox: string;
+  /** ISO gardées pour Ubuntu et Proxmox VE ; nul avec le dossier par défaut. */
+  isos: string | null;
+}
+
+export interface Dossier {
+  name: string;
+  path: string;
+  /** Raison pour laquelle le dossier ne s’ouvre pas. */
+  unavailable: string | null;
+  note: string | null;
+}
+
+/** Ce que le sélecteur montre : `path` nul pour la liste des emplacements. */
+export interface Dossiers {
+  path: string | null;
+  parent: string | null;
+  selectable: boolean;
+  can_create: boolean;
+  selection_reason: string | null;
+  directories: Dossier[];
+  truncated: boolean;
+}
+
+/** La tâche qui crée le dossier demandé. */
+export interface DossierDemande {
+  job: string;
+  path: string;
+}
+
+/** Ce que Red Hat et Microsoft mettent à disposition, à télécharger depuis le serveur. */
+export interface OffresMedias {
+  redhat: { key: string; version: string; arch: string; size: string | null; state: EtatCatalogue }[];
+  evaluation: {
+    versions: { version: string; state: EtatCatalogue; languages: string[] }[];
+    languages: { code: string; label: string }[];
+  };
+  /** Hôtes autorisés en plus de ceux de Microsoft pour un import par lien. */
+  hosts: string[];
+}
+
 export interface ImportMedia {
   kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
   source: string;
   sha256: string;
   profile: string;
+  /** La personne atteste qu’une empreinte Red Hat saisie vient de Red Hat. */
+  confirmed?: boolean;
 }
 
 export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
@@ -1167,6 +1240,8 @@ export interface FicheModele {
   ansible: { role: string; vars: string } | null;
   git: { configured: boolean; conflict: string | null };
   devices: number;
+  /** Les images qui manquent pour installer ce modèle, à demander au catalogue. Nul s’il ne manque rien. */
+  media: { ready: boolean; missing: { image: string; version: string; arch: string }[] } | null;
 }
 
 export interface Choix {
@@ -1334,7 +1409,8 @@ export interface EtatMisesAJour {
   phase: PhaseMiseAJour;
   available: boolean;
   message: string;
-  blockers: { title: string; href: string; detail: string | null }[];
+  /** `app` : la route de la nouvelle console ; `href` sert aux pages du serveur. */
+  blockers: { title: string; href: string; app: string; detail: string | null }[];
   progress: number | null;
   reboot_required: boolean;
   release_notes: string;
@@ -1374,7 +1450,7 @@ export interface ReglagesAnsible {
     token_saved: boolean;
   };
   /** Nul si aucune approbation n’est exigée. */
-  approval: { candidate: SourcesAApprouver | null } | null;
+  approval: { candidate: SourcesAApprouver | null; variables: VariablesAApprouver[] } | null;
   /** Un mot de passe du coffre attend la prochaine exécution. */
   vault_pending: boolean;
 }
@@ -1390,6 +1466,20 @@ export interface SourcesAApprouver {
     /** Ce qui diffère de la dernière approbation ; nul s’il n’y en a pas eu. */
     changes: { added: string[]; modified: string[]; removed: string[] } | null;
   }[];
+}
+
+/** Les variables supplémentaires d’un modèle ou d’un appareil. */
+export interface VariablesAApprouver {
+  playbook: string;
+  /** « modèle … » ou « appareil … ». */
+  used_by: string[];
+  /** L’objet JSON qu’Ansible recevra, ou le texte saisi s’il ne s’approuve pas. Hors ASCII : `\u{…}`. */
+  text: string;
+  /** À renvoyer avec l’approbation : elle ne vaut que pour le texte montré. */
+  digest: string;
+  /** Faux si elles ne forment pas un objet JSON simple. */
+  approvable: boolean;
+  approved: boolean;
 }
 
 export interface SaisieGit {

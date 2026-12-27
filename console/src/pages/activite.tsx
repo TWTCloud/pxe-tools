@@ -31,7 +31,7 @@ export function Activite() {
 }
 
 const TYPES = { tous: "Toutes les opérations", install: "Installations", inventory: "Inventaires", wipe: "Effacements", disktest: "Tests de disque" };
-const ISSUES_FILTRE = { toutes: "Tous les résultats", running: "En cours", pending: "En attente", success: "Réussies", failed: "En échec", cancelled: "Annulées", closed: "Suivi clôturé" };
+const ISSUES_FILTRE = { toutes: "Tous les résultats", running: "En cours", pending: "En attente", success: "Réussies", failed: "En échec", cancelled: "Annulées", closed: "Suivi clôturé", skipped: "Ignorées", needs_confirmation: "Confirmation requise", aborted: "Interrompues" };
 
 function ActiviteAppareils({ appareil }: { appareil: string | undefined }) {
   const [texte, setTexte] = useState("");
@@ -61,7 +61,7 @@ function ActiviteAppareils({ appareil }: { appareil: string | undefined }) {
             <InputGroup.Input placeholder="Appareil, auteur ou message" value={texte} onChange={(e) => { setTexte(e.target.value); setPage(1); }} />
           </Toolbar.InputGroup>
           <Select aria-label="Type d’opération" value={type} onValueChange={(v) => { setType(String(v)); setPage(1); }} render={<Toolbar.Button icon={FunnelSimpleIcon} className="max-sm:[&>span]:hidden" />} items={TYPES} />
-          <Select aria-label="Résultat" value={issue} onValueChange={(v) => { setIssue(String(v)); setPage(1); }} render={<Toolbar.Button icon={ArrowsDownUpIcon} className="max-md:hidden" />} items={ISSUES_FILTRE} />
+          <Select aria-label="Résultat" value={issue} onValueChange={(v) => { setIssue(String(v)); setPage(1); }} render={<Toolbar.Button icon={ArrowsDownUpIcon} className="max-sm:[&>span]:hidden" />} items={ISSUES_FILTRE} />
         </Toolbar>
       </div>
       {appareil && (

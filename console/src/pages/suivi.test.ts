@@ -1,7 +1,11 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import type { Activite, Etape } from "../api/types.ts";
+import contratFiche from "../../contract/device.json";
+import contratSuivi from "../../contract/action.json";
+import type { Activite, Etape, FicheAppareil, SuiviAction } from "../api/types.ts";
 import { adresseSuivi } from "./activite.tsx";
-import { momentEtape } from "./suivi.tsx";
+import { VueSuivi, momentEtape } from "./suivi.tsx";
 
 const operation = (source: Activite["source"], kind: Activite["kind"]): Activite => ({
   source, id: "14", kind, outcome: "running", device: { id: "5", name: "atelier-05" }, author: null, message: null, created_at: null, updated_at: null,
@@ -23,4 +27,15 @@ test("ne_date_pas_une_etape_sans_signal", () => {
   expect(momentEtape(etape({ state: "upcoming" }))).toBe("");
   expect(momentEtape(etape({ at: "2026-12-22T09:21:00Z" }))).toMatch(/^\d\d:\d\d$/);
   expect(momentEtape(etape({ at: "2026-12-22T09:21:00Z", assumed: true }))).toMatch(/^Supposée à /);
+});
+
+test("les_journaux_se_telechargent_quelle_que_soit_l_issue", () => {
+  const suivi = contratSuivi as SuiviAction;
+  const rendre = (outcome: SuiviAction["outcome"], actions: Partial<SuiviAction["actions"]> = {}) =>
+    renderToStaticMarkup(createElement(VueSuivi, { suivi: { ...suivi, outcome, downloads: ["install"], actions: { cancel: false, close: false, reschedule: null, ...actions } }, fiche: contratFiche as FicheAppareil }));
+
+  for (const outcome of ["running", "success", "failed", "cancelled", "closed"] as const) expect(rendre(outcome), outcome).toContain("Journal d’installation");
+  // En cours, le menu les propose déjà à qui peut clôturer.
+  expect(rendre("running", { close: true })).not.toContain("Journal d’installation");
+  expect(rendre("failed", { reschedule: "ansible" })).toContain("Ouvrir l’automatisation Ansible");
 });
