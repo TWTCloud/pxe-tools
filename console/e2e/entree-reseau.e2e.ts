@@ -39,7 +39,7 @@ test("le réseau s’ouvre sur téléphone, en clair et en sombre", async ({ com
 test("découvrir la console ne demande rien sur le réseau", async ({ compte, neuf }) => {
   await ouvrirEntree(compte, "/init/usage", USAGE);
   await compte.getByRole("button", { name: /^Découvrir la console/ }).click();
-  await expect(compte).toHaveURL(/\/init\/options$/);
+  await expect(compte).toHaveURL(/\/init\/done$/);
   expect(neuf.base((b) => b.prepare("SELECT value FROM settings WHERE key='pxe_enabled'").get())?.value ?? "").not.toBe("on");
   // Le choix est gardé, et se reprend.
   await ouvrirEntree(compte, "/init/usage", USAGE);
@@ -60,7 +60,7 @@ test("le vrai serveur accepte une de ses prises, ou dit qu’il n’en a pas", a
     if (interfaces.length > 1) await compte.getByRole("checkbox", { name: `${prise!.interface}, adresse ${prise!.address}` }).check();
     await continuer(compte).click();
   }
-  await expect(compte).toHaveURL(/\/init\/options$/);
+  await expect(compte).toHaveURL(/\/init\/done$/);
   // Une réponse gardée ouvre directement l’étape du réseau.
   if (interfaces.length > 0) await ouvrirEntree(compte, "/init/network", RESEAU);
 });

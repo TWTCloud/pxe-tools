@@ -276,6 +276,9 @@ def dhcp_server(request, tftp, log):
     extra = [
         'except-interface=lo',
         'dhcp-authoritative',
+        # shim locates its second stage from the BOOTP file field and ignores option 67.
+        # When that field is empty, the Windows shim loads the unsigned ipxe.efi of the TFTP root.
+        'dhcp-no-override',
         f'dhcp-leasefile={leases}',
         f'dhcp-range={first},{last},{subnet.netmask},12h',
         f'dhcp-hostsfile={DHCP_HOSTS}',

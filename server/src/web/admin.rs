@@ -233,7 +233,7 @@ pub(super) struct Console {
     api_reads: Semaphore,
     proxies: TrustedProxies,
     pub(super) sessions: Sessions,
-    sign_in: Arc<SignIn>,
+    pub(super) sign_in: Arc<SignIn>,
 }
 
 impl Console {
@@ -328,15 +328,50 @@ impl Console {
                 &self.sign_in,
             );
         }
+        match self.authenticate(&request.headers, peer, config, username, password, next).await {
+            Ok((token, next)) => sessions::cookie(&token, &next),
+            Err(SignInRefusal::Busy) => {
+                plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n")
+            }
+            Err(SignInRefusal::Limited) => rate_limited(),
+            Err(SignInRefusal::Unavailable) => auth_unavailable(),
+            Err(SignInRefusal::Changed) => unauthorized(),
+            Err(SignInRefusal::Credentials) => sessions::login_page(
+                next,
+                username,
+                Some("Identifiants incorrects."),
+                StatusCode::UNAUTHORIZED,
+                &self.sign_in,
+            ),
+            Err(SignInRefusal::Directory) => sessions::login_page(
+                next,
+                username,
+                Some("Ce compte se connecte par son fournisseur d’identité : ses droits viennent de ses groupes."),
+                StatusCode::FORBIDDEN,
+                &self.sign_in,
+            ),
+        }
+    }
+
+    /// Checks a password and opens a session: its token, and the page to open.
+    pub(super) async fn authenticate(
+        &self,
+        headers: &hyper::HeaderMap,
+        peer: IpAddr,
+        config: &Path,
+        username: &str,
+        password: &str,
+        next: &str,
+    ) -> Result<(String, String), SignInRefusal> {
         let Ok(_permit) = self.jobs.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
+            return Err(SignInRefusal::Busy);
         };
         let Some(window) = self.reserve_attempt(peer) else {
-            return rate_limited();
+            return Err(SignInRefusal::Limited);
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
-        let current_token = sessions::token(&request.headers);
+        let current_token = sessions::token(headers);
         let username = username.to_owned();
         let password = password.to_owned();
         let next = next.to_owned();
@@ -352,27 +387,15 @@ impl Console {
             let verified = bcrypt::verify(password, credential.as_ref().map_or(UNKNOWN_ACCOUNT_HASH, |(hash, _)| hash))
                 .unwrap_or(false);
             let Some((hash, epoch)) = credential.filter(|_| verified) else {
-                return Some(sessions::login_page(
-                    &next,
-                    &username,
-                    Some("Identifiants incorrects."),
-                    StatusCode::UNAUTHORIZED,
-                    &sign_in,
-                ));
+                return Some(Err(SignInRefusal::Credentials));
             };
             if super::groups::manages(&db, &username, &sign_in).ok()? {
-                return Some(sessions::login_page(
-                    &next,
-                    &username,
-                    Some("Ce compte se connecte par son fournisseur d’identité : ses droits viennent de ses groupes."),
-                    StatusCode::FORBIDDEN,
-                    &sign_in,
-                ));
+                return Some(Err(SignInRefusal::Directory));
             }
             if !touch_login(&db, &username, &hash, epoch).ok()? {
-                return Some(unauthorized());
+                return Some(Err(SignInRefusal::Changed));
             }
-            let (token, next) = open_session(
+            Some(Ok(open_session(
                 &db,
                 &db_path,
                 &sessions,
@@ -381,18 +404,14 @@ impl Console {
                 epoch,
                 &next,
                 current_token.as_deref(),
-            )?;
-            Some(sessions::cookie(&token, &next))
+            )?))
         })
         .await;
-        if result.as_ref().is_ok_and(|result| {
-            result
-                .as_ref()
-                .is_some_and(|reply| reply.status() == StatusCode::SEE_OTHER)
-        }) {
+        let result = result.ok().flatten().unwrap_or(Err(SignInRefusal::Unavailable));
+        if result.is_ok() {
             self.refund_attempt(peer, window);
         }
-        result.ok().flatten().unwrap_or_else(auth_unavailable)
+        result
     }
 
     /// `GET /login/oidc/{provider}`: starts a sign-in at the provider.
@@ -401,10 +420,10 @@ impl Console {
             return reply;
         }
         if !self.sign_in.knows(provider) {
-            return oidc::failure(StatusCode::NOT_FOUND, "Ce fournisseur d’identité n’est pas configuré.");
+            return oidc::failure("absent", StatusCode::NOT_FOUND, "Ce fournisseur d’identité n’est pas configuré.");
         }
         if self.reserve_start(peer).is_none() {
-            return rate_limited();
+            return busy(rate_limited());
         }
         let query = request.uri.query().unwrap_or_default();
         // The page after the callback must not start another round trip by itself.
@@ -522,7 +541,7 @@ impl Console {
             Err(reply) => return reply,
         };
         let Ok(_permit) = self.jobs.try_acquire() else {
-            return oidc::failure(StatusCode::SERVICE_UNAVAILABLE, "La console est occupée. Recommencez la connexion.");
+            return oidc::failure("busy", StatusCode::SERVICE_UNAVAILABLE, "La console est occupée. Recommencez la connexion.");
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
@@ -538,6 +557,7 @@ impl Console {
                         }
                         if !touch_login(&db, &username, &hash, epoch).ok()? {
                             return Some(oidc::failure(
+                                "changed",
                                 StatusCode::CONFLICT,
                                 "Le compte a changé pendant la connexion. Recommencez.",
                             ));
@@ -549,11 +569,13 @@ impl Console {
                             "<p>Connexion réussie.</p>",
                             &next,
                         );
+                        reply.extensions_mut().insert(oidc::Outcome::Opened(next));
                         sessions::set_cookie(&mut reply, &token);
                         oidc::forget_pending(&mut reply);
                         reply
                     }
                     oidc::Linked::Disabled => oidc::failure(
+                        "disabled",
                         StatusCode::FORBIDDEN,
                         "Le compte PXE Tools lié à cette identité est désactivé.",
                     ),
@@ -570,6 +592,7 @@ impl Console {
                         sessions::SessionAccess::Active { .. }
                     ) {
                         return Some(oidc::failure(
+                            "expired",
                             StatusCode::CONFLICT,
                             "Votre session PXE Tools a pris fin pendant la liaison. Reconnectez-vous puis recommencez.",
                         ));
@@ -577,6 +600,7 @@ impl Console {
                     let notice = match oidc::link_signed_in(&mut db, &identity, user_id, epoch).ok()? {
                         oidc::ProfileLink::AccountChanged => {
                             return Some(oidc::failure(
+                                "changed",
                                 StatusCode::CONFLICT,
                                 "Votre compte a changé pendant la liaison. Reconnectez-vous puis recommencez.",
                             ))
@@ -601,7 +625,7 @@ impl Console {
             }
         })
         .await;
-        result.ok().flatten().unwrap_or_else(auth_unavailable)
+        result.ok().flatten().unwrap_or_else(|| busy(auth_unavailable()))
     }
 
     pub(super) async fn logout(&self, headers: &hyper::HeaderMap) -> Reply {
@@ -954,7 +978,7 @@ impl Console {
         }
     }
 
-    fn reserve_attempt(&self, ip: IpAddr) -> Option<Instant> {
+    pub(super) fn reserve_attempt(&self, ip: IpAddr) -> Option<Instant> {
         reserve(&self.attempts, ip)
     }
 
@@ -994,6 +1018,18 @@ fn reserve(attempts: &Attempts, ip: IpAddr) -> Option<Instant> {
     Some(*started)
 }
 
+/// Why a password did not open a session.
+pub(super) enum SignInRefusal {
+    Credentials,
+    /// The account takes its rights from its groups: it signs in at its provider.
+    Directory,
+    /// The account changed while its password was being checked.
+    Changed,
+    Limited,
+    Busy,
+    Unavailable,
+}
+
 /// Whether the account asking to link an identity proved it again.
 enum LinkCheck {
     Verified { id: i64, epoch: i64 },
@@ -1007,8 +1043,14 @@ fn identity_return(app: bool, notice: &str) -> String {
     format!("{screen}?identity={notice}")
 }
 
+/// These refusals are plain text; the React console has a screen for them.
+fn busy(mut reply: Reply) -> Reply {
+    reply.extensions_mut().insert(oidc::Outcome::Failed("busy"));
+    reply
+}
+
 /// OIDC works with local sessions: the Authentik proxy mode keeps its own sign-in.
-fn outside_local_mode() -> Option<Reply> {
+pub(super) fn outside_local_mode() -> Option<Reply> {
     match std::env::var("AUTH_MODE").unwrap_or_default().as_str() {
         "" | "local" => None,
         "authentik" => Some(sso_required()),

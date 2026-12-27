@@ -2,7 +2,8 @@
 
 use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
 use crate::{
-    connect, deployment_model,
+    catalog, connect, deployment_model,
+    disk_identity::SOLE_DISK,
     linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Source},
     preseed, pxe,
     web::{
@@ -33,15 +34,9 @@ pub(super) fn supports(device: &Device) -> bool {
         && device.inventory["inventory"]["boot_mode"] == "UEFI"
 }
 
-fn serial_disks(device: &Device) -> impl Iterator<Item = (String, String)> {
-    device.disks().filter_map(|(path, serial, identity)| {
-        (identity["kind"] == "serial"
-            && serial
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-        .then_some((path, serial))
-    })
-}
+// La réponse automatique de Proxmox VE désigne un disque par une propriété udev : elle ne sait ni
+// compter les disques ni lire leur taille.
+const PROXMOX_SOLE_DISK: &str = "Proxmox VE demande un disque avec un numéro de série ou un WWID : son installateur ne peut pas vérifier qu’un disque sans identifiant est toujours le seul de la machine.";
 
 fn selector(entry: &Entry) -> String {
     match &entry.source {
@@ -74,6 +69,29 @@ fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
     entry_system == system && (version.is_empty() || version == entry_version)
 }
 
+/// Ce que l’inventaire suffit à exclure : l’installateur s’arrêterait avant de pouvoir
+/// signaler quoi que ce soit.
+fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
+    let hardware = &device.inventory["inventory"];
+    if entry.unsigned && hardware["secure_boot"] == true {
+        return Some(format!(
+            "Secure Boot est actif sur cet appareil et refuserait cette image {}, préparée par une ancienne version de PXE Tools. Relancez son téléchargement.",
+            entry.title
+        ));
+    }
+    let Source::Rpm { distro, version } = &entry.source else {
+        return None;
+    };
+    let required = catalog::rpm_cpu_level(distro, version);
+    hardware["cpu_level"]
+        .as_u64()
+        .filter(|level| *level < required)
+        .map(|level| format!(
+            "{} demande un processeur x86-64-v{required}. Celui de cet appareil est de niveau x86-64-v{level} : choisissez une version plus ancienne.",
+            entry.title
+        ))
+}
+
 fn form(
     db: &Connection,
     root: &Path,
@@ -96,7 +114,10 @@ fn form(
         "127.0.0.1",
     )?;
     entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
-    let disks: Vec<_> = serial_disks(device).collect();
+    let disks: Vec<_> = device
+        .install_disks()
+        .filter(|(_, _, identity)| system != "proxmox" || identity != SOLE_DISK)
+        .collect();
     let mut blockers = readiness::device(db, id, device, None)?;
     if disks.is_empty() {
         blockers.push(readiness::disk(id));
@@ -175,17 +196,20 @@ fn form(
         draft.attributes("disk", "")
     )?;
     options.clear();
-    for (path, serial) in disks {
+    for (path, serial, _) in disks {
         options.push_str("<option value=\"");
         escape(&mut options, &format!("{path}:{serial}"));
         options.push_str("\">");
-        escape(&mut options, &format!("{path} · {serial}"));
+        escape(&mut options, &format!("{path} · {}", device.identity_label(&serial)));
         options.push_str("</option>");
     }
     draft.select(&mut options, "disk");
     html.push_str(&options);
     html.push_str("</select></label>");
     draft.problem(&mut html, "disk");
+    if system == "proxmox" && device.install_disks().any(|(_, _, identity)| identity == SOLE_DISK) {
+        write!(html, "<p>{PROXMOX_SOLE_DISK}</p>")?;
+    }
     let rule = if system == "proxmox" { "linux-hostname-fqdn" } else { "linux-hostname-help" };
     write!(
         html,
@@ -420,8 +444,9 @@ pub(in crate::web) fn schedule(
     else {
         return Ok(Err(Refusal::conflict("", "Relancez l’inventaire sur le sous-réseau PXE avant de programmer l’installation.")));
     };
-    let Some((disk, serial)) =
-        serial_disks(&device).find(|(path, serial)| input.disk == format!("{path}:{serial}"))
+    let Some((disk, serial, disk_identity)) = device
+        .install_disks()
+        .find(|(path, serial, _)| input.disk == format!("{path}:{serial}"))
     else {
         return Ok(Err(Refusal::conflict("disk", "Ce disque ne correspond plus à l’inventaire. Choisissez à nouveau le disque cible.")));
     };
@@ -432,6 +457,12 @@ pub(in crate::web) fn schedule(
     let (distro, version) = identity(entry);
     if !input.system.is_empty() && input.system != distro {
         return Ok(Err(Refusal::invalid("image", "Choisissez une image du système demandé.")));
+    }
+    if let Some(reason) = unbootable(&device, entry) {
+        return Ok(Err(Refusal::conflict("image", reason)));
+    }
+    if distro == "proxmox" && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
     }
     let hostname = input.hostname.trim().to_ascii_lowercase();
     if distro == "proxmox" && !valid_fqdn(&hostname) {
@@ -503,6 +534,7 @@ pub(in crate::web) fn schedule(
         client,
         disk,
         serial,
+        identity: disk_identity,
         hostname,
         login,
         password_hash: hash,
@@ -542,6 +574,22 @@ mod tests {
             std::fs::write(image.join(".pxe-media.json"), r#"{"arch":"amd64","version":"9.6"}"#).unwrap();
             Self(root)
         }
+
+        fn rpm(self, distro: &str, version: &str, signed: bool) -> Self {
+            let folder = self.0.join("netboot").join(distro).join(version).join("amd64");
+            std::fs::create_dir_all(&folder).unwrap();
+            for name in ["linux", "initrd.gz"] {
+                std::fs::write(folder.join(name), b"fixture").unwrap();
+            }
+            let mut marker = catalog::rpm_repository(distro, version, "amd64").unwrap() + "\n";
+            if signed {
+                for name in ["vmlinuz", "initrd.img"] {
+                    marker += &format!("{}  images/pxeboot/{name}\n", "a".repeat(64));
+                }
+            }
+            std::fs::write(folder.join(".rpm-verified"), marker).unwrap();
+            self
+        }
     }
 
     impl Drop for Media {
@@ -551,8 +599,11 @@ mod tests {
     }
 
     fn install(seed: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+        install_from(Media::new(), seed, fields)
+    }
+
+    fn install_from(media: Media, seed: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
         let file = DatabaseFile::new(&format!("{SEED}{seed}"));
-        let media = Media::new();
         let image = format!("rhel9-{}", "a".repeat(64));
         let mut values = vec![
             ("image", image.as_str()),
@@ -580,6 +631,52 @@ mod tests {
         page.split('<')
             .find(|tag| (tag.starts_with("input") || tag.starts_with("select")) && tag.contains(&name))
             .expect("form field")
+    }
+
+    #[test]
+    fn a_disk_without_serial_number_is_scheduled_with_its_identity() {
+        let wwid = "NAA.60022480112233445566778899AABBCC";
+        let bare = r#"{"name":"sda","size_bytes":137438953472}"#;
+        let hyperv = format!(
+            r#"{{"name":"sda","vendor":"Msft","model":"Virtual Disk","size_bytes":137438953472,
+                 "identity":{{"kind":"wwid","value":"{wwid}","source":"sysfs-wwid"}}}}"#
+        );
+        let seed = |disks: &str| {
+            format!("UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json('[{disks}]'));")
+        };
+        for (disk, value, identity) in [
+            (bare, "137438953472", "single"),
+            (hyperv.as_str(), wwid, "wwid"),
+        ] {
+            let file = DatabaseFile::new(&format!("{SEED}{}", seed(disk)));
+            let media = Media::new();
+            let image = format!("rhel9-{}", "a".repeat(64));
+            let target = format!("/dev/sda:{value}");
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("image", image.as_str()),
+                    ("disk", target.as_str()),
+                    ("hostname", "srv-demo"),
+                    ("login", "exploitant"),
+                    ("password", "phrase-de-demo"),
+                    ("password_confirm", "phrase-de-demo"),
+                    ("confirm", "yes"),
+                ])
+                .finish();
+            let scheduled = schedule(&file.0, 7, &media.0, &RhelRepositories::default(), body.as_bytes(), "operator");
+            assert!(scheduled.unwrap().is_ok(), "{identity}");
+            let stored: String = file
+                .open()
+                .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+                .unwrap();
+            let plan = &serde_json::from_str::<Value>(&stored).unwrap()["linux_deployment"];
+            assert_eq!((&plan["identity"], &plan["serial"]), (&json!(identity), &json!(value)));
+        }
+        let (status, page) = install(
+            &seed(&format!("{bare},{}", bare.replace("sda", "sdb"))),
+            &[("disk", "/dev/sda:137438953472")],
+        );
+        assert_eq!(status, StatusCode::CONFLICT, "{page}");
     }
 
     #[test]
@@ -629,5 +726,44 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(page.contains(r#"role="alert" tabindex="-1" autofocus>Relancez l’inventaire sur le sous-réseau PXE"#));
         assert!(page.contains(r#"value="srv-autre""#));
+    }
+
+    #[test]
+    fn an_image_that_the_device_cannot_start_is_refused_before_scheduling() {
+        let scheduled = |distro: &str, version: &str, signed: bool, hardware: &str| {
+            let image = format!("{distro}-{version}");
+            install_from(
+                Media::new().rpm(distro, version, signed),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,enabled,status)
+                     VALUES('{distro}','{version}','{version}','amd64',1,'downloaded');
+                     UPDATE machines SET inventory_json=json_patch(inventory_json,'{{\"inventory\":{hardware}}}');"
+                ),
+                &[("image", image.as_str())],
+            )
+        };
+        for (version, signed, hardware, refusal) in [
+            ("9", false, r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
+            ("9", true, r#"{"secure_boot":true}"#, None),
+            ("9", false, r#"{"secure_boot":false}"#, None),
+            ("10", true, r#"{"cpu_level":2}"#, Some("demande un processeur x86-64-v3")),
+            ("9", true, r#"{"cpu_level":2}"#, None),
+            ("10", true, r#"{"cpu_level":3}"#, None),
+            ("10", true, "{}", None),
+        ] {
+            for distro in ["almalinux", "rocky"] {
+                let (status, page) = scheduled(distro, version, signed, hardware);
+                let case = format!("{distro} {version}, signed={signed}, {hardware}");
+                let Some(refusal) = refusal else {
+                    assert_eq!(status, StatusCode::SEE_OTHER, "{case}: {page}");
+                    continue;
+                };
+                assert_eq!(status, StatusCode::CONFLICT, "{case}");
+                assert!(page.contains(refusal), "{case}: {page}");
+                assert!(field(&page, "image").contains(r#"aria-invalid="true""#), "{case}");
+            }
+        }
+        // Fedora still runs on every 64-bit processor.
+        assert_eq!(scheduled("fedora", "45", true, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
     }
 }
