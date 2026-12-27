@@ -59,7 +59,7 @@ def digest(raw):
 
 
 def git(path, *args):
-    return subprocess.check_output(['git', '-C', path, *args], text=True, timeout=10,
+    return subprocess.check_output(['git', '-c', 'safe.directory=*', '-C', path, *args], text=True, timeout=10,
                                    env={'PATH': '/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1',
                                         'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_ALLOW_PROTOCOL': 'file',
                                         'GIT_TERMINAL_PROMPT': '0'})

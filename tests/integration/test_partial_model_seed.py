@@ -128,6 +128,8 @@ class PartialSeed(unittest.TestCase):
                 def local_only(cmd, *args, **kwargs):
                     if cmd == ["/usr/lib/pxe-tools/pxe-tools-server","--import-preset","/etc/pxe-tools/db.conf"]:
                         cmd = [BINARY,"--import-preset",config]
+                    elif cmd == [sys.executable, worker._WORKSPACE_HELPER]:
+                        self.assertEqual(json.loads(kwargs["input"])["workdir"], str(clone))
                     elif cmd[0] != "php" and (cmd[0] != "git" or "push" in cmd):
                         raise AssertionError(f"Unexpected process: {cmd[0]}")
                     return real_run(cmd, *args, **kwargs)
