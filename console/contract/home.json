@@ -1,5 +1,6 @@
 {
   "network": {
+    "preparation": null,
     "active": true,
     "ready": false,
     "tone": "failed",
