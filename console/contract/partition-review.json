@@ -1,0 +1,18 @@
+{
+  "fingerprint": "empreinte-de-la-verification",
+  "version": "13.7.0",
+  "series": "trixie",
+  "architecture": "amd64",
+  "hostname": "srv-demo",
+  "account": "exploitant",
+  "partitions": ["/dev/sda · boot · ext4 · /boot · 768 Mo"],
+  "targets": [{ "path": "/dev/sda", "serial": "DEMO-01", "size_mb": 64000 }],
+  "preserved": [],
+  "bootloader": "/dev/sda",
+  "erase": [{ "path": "/dev/sdb", "serial": "DEMO-02", "mode": "partial" }],
+  "network": ["Automatique (DHCP)"],
+  "password_required": true,
+  "root_password_required": false,
+  "playbook": null,
+  "ansible_source": null
+}

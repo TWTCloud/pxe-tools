@@ -1039,12 +1039,22 @@ pub(in crate::web) fn values(db: &Connection, id: i64, can_use_inventory: bool) 
         json!({
             "selected": selected.map(|id| id.to_string()).unwrap_or_default(),
             "devices": devices,
-            "disks": items("disks", |disk| json!({
-                "path": disk["path"].as_str().unwrap_or_default(),
-                "model": disk["model"].as_str().unwrap_or_default(),
-                "serial": disk["serial"].as_str().unwrap_or_default(),
-                "size_bytes": disk["size_bytes"].as_u64().unwrap_or_default(),
-            })),
+            "disks": items("disks", |disk| {
+                // L’inventaire nomme un disque (« sda ») ; les recettes désignent son chemin.
+                let name = disk["name"].as_str().unwrap_or_default();
+                let path = if name.is_empty() {
+                    String::new()
+                } else {
+                    format!("/dev/{}", name.strip_prefix("/dev/").unwrap_or(name))
+                };
+                json!({
+                    "path": path,
+                    "model": disk["model"].as_str().unwrap_or_default(),
+                    "serial": disk["serial"].as_str().unwrap_or_default(),
+                    "size_bytes": crate::migrations::integer(&disk["size_bytes"]).unwrap_or_default(),
+                })
+            }),
+            "boot_mode": inventory["inventory"]["boot_mode"].as_str(),
             "interfaces": items("interfaces", |card| json!({
                 "name": card["name"].as_str().unwrap_or_default(),
                 "mac": card["mac"].as_str().unwrap_or_default(),

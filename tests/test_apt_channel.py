@@ -123,6 +123,53 @@ class VersionAndBuild(unittest.TestCase):
                          {'manifest.json'} | {item['asset'] for item in manifest['packages'].values()})
 
 
+class PublicReadBack(unittest.TestCase):
+    """Right after a deployment, one edge can still answer with the previous index."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.signed = {'stable': b'signed stable index', 'test': b'signed test index'}
+        for suite, signed in self.signed.items():
+            path = publication.signature_path(self.root, suite)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(signed)
+        digest = hashlib.sha256(self.signed['test']).hexdigest()
+        self.archives = [{'id': number, 'name': f'test-snapshot-{number}-1-initial-{digest}-renew.tar.gz'}
+                         for number in (4, 3, 2, 1)]
+
+    def publish(self, test_reads):
+        """Confirm and prune while public Test answers with the given successive indexes."""
+        def live(suite):
+            return self.signed['stable'] if suite == 'stable' else next(test_reads)
+
+        with patch.object(publication, 'live', side_effect=live), \
+                patch.object(publication, 'test_archives', return_value=self.archives), \
+                patch.object(publication.time, 'sleep') as sleep, \
+                patch.object(publication.subprocess, 'run') as run:
+            try:
+                publication.confirm_live(self.root, self.root)
+                publication.prune_test(self.root)
+            finally:
+                self.sleeps, self.deletions = sleep.call_count, [call.args[0][-1] for call in run.call_args_list]
+
+    def test_previous_index_seen_again_after_confirmation_is_waited_out(self):
+        new = self.signed['test']
+        self.publish(iter([new, b'previous index', new]))
+        self.assertEqual(self.deletions, [f'repos/{channel.REPOSITORY}/releases/assets/1'])
+
+    def test_a_wrong_signature_is_still_refused_and_nothing_is_deleted(self):
+        forged = self.signed['test'][:-1] + b'?'
+        with self.assertRaisesRegex(ValueError, 'were not visible'):
+            self.publish(iter([forged] * 12))
+        self.assertEqual((self.sleeps, self.deletions), (11, []))
+        # Seen once, then never again: the second check gives up as well, after the same bound.
+        with self.assertRaisesRegex(ValueError, 'must be public'):
+            self.publish(iter([self.signed['test']] + [forged] * 12))
+        self.assertEqual((self.sleeps, self.deletions), (11, []))
+
+
 class SnapshotRecovery(unittest.TestCase):
     def test_stable_readiness_requires_a_signed_digest_and_bounded_latest_archive(self):
         digest = hashlib.sha256(b'fixture').hexdigest()

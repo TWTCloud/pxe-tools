@@ -24,10 +24,12 @@ ARCHITECTURES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
 # On Enterprise Linux, several of these come from EPEL, which the administrator
 # enables first. Fedora has them all: its wget is wget2, and gnupg2 brings gpgv.
 # apt, dpkg and debian-keyring verify and unpack the signed Debian boot files.
+# The downloaded Proxmox assistant still links to libcrypt.so.1, which libxcrypt-compat carries.
 REQUIRES = (
     'python3 >= 3.11', '7zip', 'apt', 'ca-certificates', 'cpio', 'curl', 'debian-keyring', 'diffutils',
     'dnsmasq', 'dpkg', 'gettext-envsubst', 'git-core', 'gnupg2', 'grub2-efi-aa64-modules',
-    'grub2-efi-x64-modules', 'grub2-tools', 'iproute', 'ipxe-bootimgs-x86', 'mokutil', 'openssh-clients',
+    'grub2-efi-x64-modules', 'grub2-tools', 'iproute', 'ipxe-bootimgs-x86',
+    'libxcrypt-compat', 'mokutil', 'openssh-clients',
     'openssl', 'python3-jinja2', 'python3-pynacl', 'sbsigntools', 'sqlite', 'sshpass', 'syslinux-tftpboot',
     'systemd', 'util-linux', 'wget', 'xorriso', 'xz',
 )

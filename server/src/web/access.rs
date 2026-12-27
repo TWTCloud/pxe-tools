@@ -20,7 +20,7 @@ pub(super) const TOKENS: &str = "/admin/access/tokens";
 pub(super) const PERSONAL_TOKENS: &str = "/admin/profile/tokens";
 
 // Keep the existing NOT NULL timestamp and expiration comparisons for unlimited tokens.
-const NO_TOKEN_EXPIRATION: i64 = i64::MAX;
+pub(super) const NO_TOKEN_EXPIRATION: i64 = i64::MAX;
 const TOKEN_VALIDITIES: &[(&str, &str, i64)] = &[
     ("24h", "24 heures", 1),
     ("7d", "7 jours", 7),
@@ -76,7 +76,7 @@ const SCOPES: &[(Permission, &str, &str, bool)] = &[
         Deploy,
         "deployments.write",
         "Programmer les installations",
-        false,
+        true,
     ),
     (
         Disks,
@@ -113,7 +113,7 @@ const SCOPES: &[(Permission, &str, &str, bool)] = &[
         PresetsRead,
         "presets.read",
         "Lister les modèles d’installation",
-        false,
+        true,
     ),
     (
         PresetsEdit,
@@ -151,6 +151,27 @@ impl Permission {
     }
 }
 
+/// Chaque droit avec sa clé, son libellé et la possibilité de le donner à un jeton.
+pub(super) fn scopes() -> impl Iterator<Item = (&'static str, &'static str, bool)> {
+    SCOPES.iter().map(|&(_, key, label, api)| (key, label, api))
+}
+
+pub(super) fn scope_keys(mask: i64) -> Vec<&'static str> {
+    SCOPES
+        .iter()
+        .filter(|(scope, ..)| mask & scope.bit() != 0)
+        .map(|(_, key, ..)| *key)
+        .collect()
+}
+
+/// `None` pour une clé inconnue ou répétée.
+pub(super) fn rights(keys: &[String]) -> Option<i64> {
+    keys.iter().try_fold(0, |mask, key| {
+        let (scope, ..) = SCOPES.iter().find(|(_, code, ..)| *code == key.as_str())?;
+        (mask & scope.bit() == 0).then_some(mask | scope.bit())
+    })
+}
+
 #[derive(Clone)]
 pub(super) struct Account {
     pub(super) id: Option<i64>,
@@ -177,12 +198,21 @@ impl Account {
             .collect()
     }
 
-    fn token_permissions(&self) -> i64 {
-        SCOPES
-            .iter()
-            .filter(|(scope, _, _, api)| *api && self.allows(*scope))
-            .fold(0, |bits, (scope, ..)| bits | scope.bit())
+    pub(super) fn token_permissions(&self) -> i64 {
+        if self.admin {
+            api_rights()
+        } else {
+            self.permissions & api_rights()
+        }
     }
+}
+
+/// Les droits qu’un jeton peut recevoir.
+fn api_rights() -> i64 {
+    SCOPES
+        .iter()
+        .filter(|(_, _, _, api)| *api)
+        .fold(0, |bits, (scope, ..)| bits | scope.bit())
 }
 
 fn read_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -201,9 +231,20 @@ fn read_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     })
 }
 
-fn stored_account(db: &Connection, id: i64) -> rusqlite::Result<Option<Account>> {
+pub(super) fn stored_account(db: &Connection, id: i64) -> rusqlite::Result<Option<Account>> {
     db.query_row(
         "SELECT id,username,is_admin,permissions,external FROM users WHERE id=?1 AND enabled=1",
+        [id],
+        read_account,
+    )
+    .optional()
+}
+
+/// Un compte de service actif : celui d’un programme, qui ne se connecte jamais.
+fn service_account(db: &Connection, id: i64) -> rusqlite::Result<Option<Account>> {
+    db.query_row(
+        "SELECT id,username,is_admin,permissions,external FROM users
+         WHERE id=?1 AND service=1 AND enabled=1",
         [id],
         read_account,
     )
@@ -219,7 +260,7 @@ pub(super) fn account(
         return db
             .query_row(
                 "SELECT id,username,is_admin,permissions,external FROM users
-             WHERE username=?1 AND external=0 AND enabled=1",
+             WHERE username=?1 AND external=0 AND enabled=1 AND service=0",
                 [username],
                 read_account,
             )
@@ -309,14 +350,39 @@ pub(super) fn record_as(
     Ok(())
 }
 
+/// Les derniers accès, avec leur part pour les actions de l’API : un programme actif ne chasse pas
+/// les changements de comptes, de droits et de jetons de l’écran.
+pub(super) const RECENT_EVENTS: &str = "access_events WHERE id IN (
+      SELECT * FROM (SELECT id FROM access_events WHERE operation NOT LIKE 'api.%' ORDER BY id DESC LIMIT 30)
+      UNION ALL
+      SELECT * FROM (SELECT id FROM access_events WHERE operation LIKE 'api.%' ORDER BY id DESC LIMIT 30))
+    ORDER BY id DESC";
+
 fn token_hash(secret: &str) -> [u8; 32] {
     Sha256::digest(secret.as_bytes()).into()
 }
 
-pub(super) fn token_permissions(
-    db: &Connection,
-    token: &str,
-) -> rusqlite::Result<Option<(Account, i64)>> {
+/// Un jeton valide : son compte, réduit aux droits du jeton, et ce qui le désigne au journal.
+pub(super) struct Bearer {
+    pub(super) account: Account,
+    pub(super) token: i64,
+    name: String,
+}
+
+impl Bearer {
+    /// `target` ne contient jamais de texte reçu de l’appelant.
+    pub(super) fn record(
+        &self,
+        db: &Connection,
+        operation: &str,
+        target: &str,
+    ) -> rusqlite::Result<()> {
+        let trace = format!("{target}, jeton n° {} « {} »", self.token, self.name);
+        record(db, &self.account, operation, &trace)
+    }
+}
+
+pub(super) fn bearer(db: &Connection, token: &str) -> rusqlite::Result<Option<Bearer>> {
     let Some(value) = token.strip_prefix("pxe_") else {
         return Ok(None);
     };
@@ -324,31 +390,49 @@ pub(super) fn token_permissions(
         return Ok(None);
     }
     db.query_row(
-        "SELECT u.id,u.username,u.is_admin,u.permissions,u.external,t.scopes
+        "SELECT u.id,u.username,u.is_admin,u.permissions,u.external,t.scopes,t.id,t.name
          FROM api_tokens t JOIN users u ON u.id=t.user_id
          WHERE t.secret_hash=?1 AND t.revoked_at IS NULL AND t.expires_at>unixepoch() AND u.enabled=1",
         [token_hash(token).as_slice()],
         |row| {
-            let user = read_account(row)?;
+            let owner = read_account(row)?;
             let stored: i64 = row.get(5)?;
-            let effective = stored & user.token_permissions();
-            Ok((user, effective))
+            Ok(Bearer {
+                account: Account {
+                    admin: false,
+                    permissions: stored & owner.token_permissions(),
+                    ..owner
+                },
+                token: row.get(6)?,
+                name: row.get(7)?,
+            })
         },
     ).optional()
 }
 
-pub(super) fn token_allows(mask: i64, permission: Permission) -> bool {
-    permission != Admin && mask & permission.bit() != 0
-}
-
 #[derive(Default)]
-struct Form {
+pub(super) struct Form {
     fields: HashMap<String, String>,
     rights: i64,
     unlink: Vec<i64>,
 }
 
 impl Form {
+    pub(super) fn of(
+        fields: impl IntoIterator<Item = (&'static str, String)>,
+        rights: i64,
+        unlink: Vec<i64>,
+    ) -> Self {
+        Self {
+            fields: fields
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+            rights,
+            unlink,
+        }
+    }
+
     fn parse(body: &[u8], extra: &[&str]) -> Option<Self> {
         let mut form = Self::default();
         for (key, value) in form_urlencoded::parse(body) {
@@ -388,6 +472,17 @@ impl Form {
     }
 }
 
+/// Un refus, commun aux pages et à l’API : statut, champ en cause (vide s’il n’y en a pas un), message.
+pub(super) type Refused = (StatusCode, &'static str, &'static str);
+
+fn invalid(field: &'static str, message: &'static str) -> Refused {
+    (StatusCode::UNPROCESSABLE_ENTITY, field, message)
+}
+
+fn taken(field: &'static str, message: &'static str) -> Refused {
+    (StatusCode::CONFLICT, field, message)
+}
+
 fn bad(message: &'static str) -> Reply {
     plain(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
@@ -396,8 +491,21 @@ pub(super) fn denied() -> Reply {
     plain(StatusCode::FORBIDDEN, "Droits insuffisants\n")
 }
 
-fn conflict(message: &'static str) -> Reply {
-    plain(StatusCode::CONFLICT, message)
+/// Ce qu’un compte de service n’a jamais : de quoi se connecter, le rôle administrateur, un droit
+/// fermé à l’API.
+fn service_refusal(form: &Form, administrator: bool, password: bool) -> Option<Refused> {
+    if password {
+        return Some(invalid("password", "Un compte de service n’a pas de mot de passe\n"));
+    }
+    if administrator {
+        return Some(invalid("admin", "Un compte de service ne peut pas être administrateur\n"));
+    }
+    if !form.get("code").trim().is_empty() || !form.unlink.is_empty() {
+        return Some(invalid("code", "Un compte de service n’a pas d’identité à lier\n"));
+    }
+    (form.rights & !api_rights() != 0).then(|| {
+        invalid("rights", "Un compte de service ne reçoit que des droits ouverts à l’API\n")
+    })
 }
 
 pub(super) fn users(
@@ -414,180 +522,223 @@ pub(super) fn users(
         return users_page(db, actor, sign_in);
     };
     let extra: &[&str] = if actor.external {
-        &[]
+        &["service"]
     } else {
-        &["code", "unlink", "provider", "group", "delete"]
+        &["code", "unlink", "provider", "group", "delete", "service"]
     };
     let Some(form) = Form::parse(body, extra) else {
         return Ok(bad("Formulaire de compte invalide\n"));
     };
-    let action = form.get("action");
-    let password = form.get("password");
-    let hash = if password.is_empty() {
-        None
-    } else {
-        if actor.external || !(12..=72).contains(&password.len()) || password.contains('\0') {
-            return Ok(bad(
-                "Le mot de passe doit compter entre 12 et 72 octets UTF-8\n",
-            ));
-        }
-        Some(bcrypt::hash(password, bcrypt::DEFAULT_COST)?)
+    let hash = match password_hash(actor, form.get("password"))? {
+        Ok(hash) => hash,
+        Err((status, _, message)) => return Ok(plain(status, message)),
     };
     let mut write = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = write.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let outcome = change_account(&tx, actor, &form, hash, sign_in)?;
+    if let Some((status, _, message)) = outcome {
+        return Ok(plain(status, message));
+    }
+    tx.commit()?;
+    Ok(redirect(StatusCode::SEE_OTHER, USERS))
+}
+
+/// Calculé avant la transaction, qui n’a pas à attendre bcrypt. Vide : pas de nouveau mot de passe.
+pub(super) fn password_hash(
+    actor: &Account,
+    password: &str,
+) -> Result<Result<Option<String>, Refused>, ErrorBox> {
+    if password.is_empty() {
+        return Ok(Ok(None));
+    }
+    if actor.external || !(12..=72).contains(&password.len()) || password.contains('\0') {
+        return Ok(Err(invalid(
+            "password",
+            "Le mot de passe doit compter entre 12 et 72 octets UTF-8\n",
+        )));
+    }
+    Ok(Ok(Some(bcrypt::hash(password, bcrypt::DEFAULT_COST)?)))
+}
+
+/// Applique une action de compte ou de groupe dans la transaction ouverte. Un refus impose de ne
+/// pas la valider.
+pub(super) fn change_account(
+    tx: &Connection,
+    actor: &Account,
+    form: &Form,
+    hash: Option<String>,
+    sign_in: &SignIn,
+) -> Result<Option<Refused>, ErrorBox> {
+    let action = form.get("action");
     if actor.id.is_none() {
-        if action != "activate" || !actor.external || sso_managed(&tx)? {
-            return Ok(conflict("Actualisez la gestion des comptes Authentik\n"));
+        if action != "activate" || !actor.external || sso_managed(tx)? {
+            return Ok(Some(taken("", "Actualisez la gestion des comptes Authentik\n")));
         }
         tx.execute(
             "INSERT INTO users(username,password_hash,is_admin,external)
                     VALUES(?1,'!',1,1)",
             [format!("sso:{}", actor.username)],
         )?;
-        record(&tx, actor, "authentik.activate", &actor.username)?;
-    } else {
-        let Some(current) = stored_account(&tx, actor.id.unwrap())?.filter(|user| user.admin)
-        else {
-            return Ok(denied());
-        };
-        let administrator = form.get("admin") == "1";
-        let had_break_glass = break_glass_exists(&tx)?;
-        match action {
-            "create" => {
-                let username = form.get("username");
-                let valid = !username.is_empty()
-                    && username.len() <= 256
-                    && username.trim() == username
-                    && if current.external {
-                        !username
-                            .bytes()
-                            .any(|byte| byte.is_ascii_control() || byte == b',')
-                    } else {
-                        username.len() <= 64
-                            && username
-                                .bytes()
-                                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-                    };
-                // Without a password, the account signs in through a provider only.
-                if !valid || (!current.external && hash.is_none() && !sign_in.enabled()) {
-                    return Ok(bad("Identifiant ou mot de passe invalide\n"));
-                }
-                let name = if current.external {
-                    format!("sso:{username}")
-                } else {
-                    username.to_owned()
-                };
-                if tx.execute(
-                    // Old servers ignore roles. Use a separate credential
-                    // column so they cannot authenticate a managed account.
-                    "INSERT INTO users(username,password_hash,managed_password_hash,is_admin,permissions,external)
-                     VALUES(?1,'!',?2,?3,?4,?5) ON CONFLICT(username) DO NOTHING",
-                    params![
-                        name,
-                        hash,
-                        administrator,
-                        form.rights,
-                        current.external
-                    ],
-                )? != 1
-                {
-                    return Ok(conflict("Identifiant déjà utilisé\n"));
-                }
-                let created = tx.last_insert_rowid();
-                record(&tx, &current, "account.create", username)?;
-                if let Some(refusal) = link_code(&tx, &current, created, username, form.get("code"))? {
-                    return Ok(refusal);
-                }
-                groups::apply(&tx, created, sign_in)?;
-            }
-            "update" => {
-                let Some(id) = form.id() else {
-                    return Ok(bad("Compte invalide\n"));
-                };
-                let target = tx
-                    .query_row(
-                        "SELECT username,is_admin,enabled FROM users WHERE id=?1 AND external=?2",
-                        params![id, current.external],
-                        |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, bool>(1)?,
-                                row.get::<_, bool>(2)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let Some((name, was_admin, was_enabled)) = target else {
-                    return Ok(plain(StatusCode::NOT_FOUND, "Compte introuvable\n"));
-                };
-                let enabled = form.get("enabled") == "1";
-                if was_admin && was_enabled && (!administrator || !enabled) {
-                    let another: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM users WHERE external=?1 AND is_admin=1 AND enabled=1 AND id<>?2)",
-                        params![current.external, id], |row| row.get(0),
-                    )?;
-                    if !another {
-                        return Ok(conflict("Conservez au moins un administrateur actif\n"));
-                    }
-                }
-                // An administrator inherits every scope. The disabled rights
-                // fields are omitted from the browser's form submission.
-                tx.execute(
-                    "UPDATE users SET is_admin=?2,enabled=?3,
-                       permissions=CASE WHEN ?2 THEN permissions ELSE ?4 END,
-                       managed_password_hash=COALESCE(?5,managed_password_hash,password_hash),password_hash='!',
-                       session_epoch=session_epoch+CASE WHEN NOT ?3 OR ?5 IS NOT NULL THEN 1 ELSE 0 END
-                     WHERE id=?1",
-                    params![id, administrator, enabled, form.rights, hash],
-                )?;
-                record(&tx, &current, "account.update", &name)?;
-                for identity in &form.unlink {
-                    let Some(issuer) = tx
-                        .query_row(
-                            "DELETE FROM user_identities WHERE id=?1 AND user_id=?2 RETURNING issuer",
-                            params![identity, id],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .optional()?
-                    else {
-                        return Ok(conflict("Identité introuvable. Actualisez la page.\n"));
-                    };
-                    record(&tx, &current, "identity.unlink", &format!("{name} · {issuer}"))?;
-                }
-                if !form.unlink.is_empty() {
-                    // Sessions opened through the removed identity end with it.
-                    tx.execute("UPDATE users SET session_epoch=session_epoch+1 WHERE id=?1", [id])?;
-                }
-                if let Some(refusal) = link_code(&tx, &current, id, &name, form.get("code"))? {
-                    return Ok(refusal);
-                }
-                // The rights of an account managed by groups come from them, whatever the form
-                // says, and only then are its tokens narrowed.
-                groups::apply(&tx, id, sign_in)?;
-                if !enabled || hash.is_some() {
-                    tx.execute("UPDATE api_tokens SET revoked_at=unixepoch() WHERE user_id=?1 AND revoked_at IS NULL", [id])?;
-                } else {
-                    narrow_tokens(&tx, id)?;
-                }
-            }
-            "group-create" | "group-update" => {
-                if actor.external {
-                    return Ok(denied());
-                }
-                if let Some(refusal) = save_group(&tx, &current, &form, sign_in)? {
-                    return Ok(refusal);
-                }
-            }
-            _ => return Ok(bad("Action de compte inconnue\n")),
-        }
-        if had_break_glass && !break_glass_exists(&tx)? {
-            return Ok(conflict(
-                "Conservez au moins un compte de secours : un administrateur actif, avec mot de passe et sans identité liée\n",
-            ));
-        }
+        record(tx, actor, "authentik.activate", &actor.username)?;
+        return Ok(None);
     }
-    tx.commit()?;
-    Ok(redirect(StatusCode::SEE_OTHER, USERS))
+    let Some(current) = stored_account(tx, actor.id.unwrap())?.filter(|user| user.admin) else {
+        return Ok(Some((StatusCode::FORBIDDEN, "", "Droits insuffisants\n")));
+    };
+    let administrator = form.get("admin") == "1";
+    let had_break_glass = break_glass_exists(tx)?;
+    match action {
+        "create" => {
+            let username = form.get("username");
+            let service = match form.get("service") {
+                "" => false,
+                "1" => true,
+                _ => return Ok(Some(invalid("service", "Type de compte invalide\n"))),
+            };
+            if service {
+                if let Some(refusal) = service_refusal(form, administrator, hash.is_some()) {
+                    return Ok(Some(refusal));
+                }
+            }
+            // Un compte de service n’est jamais une identité du proxy, même derrière Authentik.
+            let external = current.external && !service;
+            let valid = !username.is_empty()
+                && username.len() <= 256
+                && username.trim() == username
+                && if external {
+                    !username
+                        .bytes()
+                        .any(|byte| byte.is_ascii_control() || byte == b',')
+                } else {
+                    username.len() <= 64
+                        && username
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                };
+            // Without a password, the account signs in through a provider only.
+            let passwordless = !external && !service && hash.is_none() && !sign_in.enabled();
+            if !valid || passwordless {
+                let field = if valid { "password" } else { "username" };
+                return Ok(Some(invalid(field, "Identifiant ou mot de passe invalide\n")));
+            }
+            let name = if external {
+                format!("sso:{username}")
+            } else {
+                username.to_owned()
+            };
+            if tx.execute(
+                // Old servers ignore roles. Use a separate credential
+                // column so they cannot authenticate a managed account.
+                "INSERT INTO users(username,password_hash,managed_password_hash,is_admin,permissions,external,service)
+                 VALUES(?1,'!',?2,?3,?4,?5,?6) ON CONFLICT(username) DO NOTHING",
+                params![name, hash, administrator, form.rights, external, service],
+            )? != 1
+            {
+                return Ok(Some(taken("username", "Identifiant déjà utilisé\n")));
+            }
+            let created = tx.last_insert_rowid();
+            // Derrière Authentik, une personne et un service peuvent porter le même nom.
+            let kind = if service { " · compte de service" } else { "" };
+            record(tx, &current, "account.create", &format!("{username}{kind}"))?;
+            if let Some(refusal) = link_code(tx, &current, created, username, form.get("code"))? {
+                return Ok(Some(refusal));
+            }
+            groups::apply(tx, created, sign_in)?;
+        }
+        "update" => {
+            let Some(id) = form.id() else {
+                return Ok(Some(invalid("", "Compte invalide\n")));
+            };
+            let target = tx
+                .query_row(
+                    "SELECT username,is_admin,enabled,service FROM users
+                     WHERE id=?1 AND (external=?2 OR service=1)",
+                    params![id, current.external],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, bool>(1)?,
+                            row.get::<_, bool>(2)?,
+                            row.get::<_, bool>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((name, was_admin, was_enabled, service)) = target else {
+                return Ok(Some((StatusCode::NOT_FOUND, "", "Compte introuvable\n")));
+            };
+            if service {
+                if let Some(refusal) = service_refusal(form, administrator, hash.is_some()) {
+                    return Ok(Some(refusal));
+                }
+            }
+            let enabled = form.get("enabled") == "1";
+            if was_admin && was_enabled && (!administrator || !enabled) {
+                let another: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM users WHERE external=?1 AND is_admin=1 AND enabled=1 AND id<>?2)",
+                    params![current.external, id], |row| row.get(0),
+                )?;
+                if !another {
+                    return Ok(Some(taken("", "Conservez au moins un administrateur actif\n")));
+                }
+            }
+            // An administrator inherits every scope. The disabled rights
+            // fields are omitted from the browser's form submission.
+            tx.execute(
+                "UPDATE users SET is_admin=?2,enabled=?3,
+                   permissions=CASE WHEN ?2 THEN permissions ELSE ?4 END,
+                   managed_password_hash=COALESCE(?5,managed_password_hash,password_hash),password_hash='!',
+                   session_epoch=session_epoch+CASE WHEN NOT ?3 OR ?5 IS NOT NULL THEN 1 ELSE 0 END
+                 WHERE id=?1",
+                params![id, administrator, enabled, form.rights, hash],
+            )?;
+            record(tx, &current, "account.update", &name)?;
+            for identity in &form.unlink {
+                let Some(issuer) = tx
+                    .query_row(
+                        "DELETE FROM user_identities WHERE id=?1 AND user_id=?2 RETURNING issuer",
+                        params![identity, id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                else {
+                    return Ok(Some(taken("unlink", "Identité introuvable. Actualisez la page.\n")));
+                };
+                record(tx, &current, "identity.unlink", &format!("{name} · {issuer}"))?;
+            }
+            if !form.unlink.is_empty() {
+                // Sessions opened through the removed identity end with it.
+                tx.execute("UPDATE users SET session_epoch=session_epoch+1 WHERE id=?1", [id])?;
+            }
+            if let Some(refusal) = link_code(tx, &current, id, &name, form.get("code"))? {
+                return Ok(Some(refusal));
+            }
+            // The rights of an account managed by groups come from them, whatever the form
+            // says, and only then are its tokens narrowed.
+            groups::apply(tx, id, sign_in)?;
+            if !enabled || hash.is_some() {
+                tx.execute("UPDATE api_tokens SET revoked_at=unixepoch() WHERE user_id=?1 AND revoked_at IS NULL", [id])?;
+            } else {
+                narrow_tokens(tx, id)?;
+            }
+        }
+        "group-create" | "group-update" => {
+            if actor.external {
+                return Ok(Some((StatusCode::FORBIDDEN, "", "Droits insuffisants\n")));
+            }
+            if let Some(refusal) = save_group(tx, &current, form, sign_in)? {
+                return Ok(Some(refusal));
+            }
+        }
+        _ => return Ok(Some(invalid("", "Action de compte inconnue\n"))),
+    }
+    if had_break_glass && !break_glass_exists(tx)? {
+        return Ok(Some(taken(
+            "",
+            "Conservez au moins un compte de secours : un administrateur actif, avec mot de passe et sans identité liée\n",
+        )));
+    }
+    Ok(None)
 }
 
 /// Links the identity designated by a code that a refused person received.
@@ -597,15 +748,15 @@ fn link_code(
     id: i64,
     name: &str,
     code: &str,
-) -> Result<Option<Reply>, ErrorBox> {
+) -> Result<Option<Refused>, ErrorBox> {
     if code.trim().is_empty() {
         return Ok(None);
     }
     let Some((issuer, subject)) = oidc::redeem(tx, code)? else {
-        return Ok(Some(bad("Code de liaison invalide ou expiré\n")));
+        return Ok(Some(invalid("code", "Code de liaison invalide ou expiré\n")));
     };
     if oidc::link(tx, id, &issuer, &subject)? == oidc::Link::LinkedElsewhere {
-        return Ok(Some(conflict("Cette identité est déjà liée à un autre compte\n")));
+        return Ok(Some(taken("code", "Cette identité est déjà liée à un autre compte\n")));
     }
     record(tx, actor, "identity.link", &format!("{name} · {issuer}"))?;
     Ok(None)
@@ -634,21 +785,21 @@ fn save_group(
     actor: &Account,
     form: &Form,
     sign_in: &SignIn,
-) -> Result<Option<Reply>, ErrorBox> {
+) -> Result<Option<Refused>, ErrorBox> {
     let administrator = form.get("admin") == "1";
     let (label, name, operation) = if form.get("action") == "group-create" {
         let name = form.get("group");
         if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
-            return Ok(Some(bad("Nom de groupe invalide\n")));
+            return Ok(Some(invalid("group", "Nom de groupe invalide\n")));
         }
         let Some((provider, issuer)) = sign_in
             .group_providers()
             .find(|(provider, _)| provider.name == form.get("provider"))
         else {
-            return Ok(Some(bad("Ce fournisseur ne transmet pas de groupes\n")));
+            return Ok(Some(invalid("provider", "Ce fournisseur ne transmet pas de groupes\n")));
         };
         if !administrator && form.rights == 0 {
-            return Ok(Some(bad("Choisissez le rôle administrateur ou au moins un droit\n")));
+            return Ok(Some(invalid("rights", "Choisissez le rôle administrateur ou au moins un droit\n")));
         }
         if tx.execute(
             "INSERT INTO group_rights(issuer,name,is_admin,permissions) VALUES(?1,?2,?3,?4)
@@ -656,16 +807,16 @@ fn save_group(
             params![issuer, name, administrator, form.rights],
         )? != 1
         {
-            return Ok(Some(conflict("Ce groupe a déjà des droits : modifiez-les\n")));
+            return Ok(Some(taken("group", "Ce groupe a déjà des droits : modifiez-les\n")));
         }
         (provider.label.clone(), name.to_owned(), "group.create")
     } else {
         let Some(id) = form.id() else {
-            return Ok(Some(bad("Groupe invalide\n")));
+            return Ok(Some(invalid("", "Groupe invalide\n")));
         };
         let deleting = form.get("delete") == "1";
         if !deleting && !administrator && form.rights == 0 {
-            return Ok(Some(bad("Choisissez le rôle administrateur ou au moins un droit\n")));
+            return Ok(Some(invalid("rights", "Choisissez le rôle administrateur ou au moins un droit\n")));
         }
         let changed = if deleting {
             tx.query_row(
@@ -682,7 +833,7 @@ fn save_group(
         }
         .optional()?;
         let Some((issuer, name)) = changed else {
-            return Ok(Some(conflict("Groupe introuvable. Actualisez la page.\n")));
+            return Ok(Some(taken("", "Groupe introuvable. Actualisez la page.\n")));
         };
         let operation = if deleting { "group.delete" } else { "group.update" };
         (sign_in.label_for(&issuer).to_owned(), name, operation)
@@ -769,7 +920,8 @@ pub(super) fn tokens(
     let Some(body) = form else {
         return tokens_page(db, actor, route, section, None);
     };
-    let Some(form) = Form::parse(body, &["validity", "expires_at", "expiry_offset"]) else {
+    let Some(form) = Form::parse(body, &["validity", "expires_at", "expiry_offset", "account"])
+    else {
         return Ok(bad("Formulaire de jeton invalide\n"));
     };
     let mut write = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -777,84 +929,21 @@ pub(super) fn tokens(
     let Some(actor) = stored_account(&tx, id)? else {
         return Ok(denied());
     };
-    let action = form.get("action");
-    if action == "revoke" {
-        let Some(token) = form.id() else {
-            return Ok(bad("Jeton invalide\n"));
-        };
-        if tx.execute(
-            "UPDATE api_tokens SET revoked_at=unixepoch() WHERE id=?1 AND revoked_at IS NULL
-                       AND (user_id=?2 OR ?3)",
-            params![token, id, actor.admin && !personal],
-        )? != 1
-        {
-            return Ok(plain(StatusCode::NOT_FOUND, "Jeton introuvable\n"));
-        }
-        record(&tx, &actor, "token.revoke", &token.to_string())?;
-        tx.commit()?;
-        return Ok(redirect(StatusCode::SEE_OTHER, route));
-    }
-    let allowed = form.rights != 0 && form.rights & !actor.token_permissions() == 0;
-    let name = form.get("name").trim();
-    let expiration = if action == "create" {
-        let deadline = token_expiration(&tx, &form)?;
-        let error = if !allowed {
-            Some("Cochez au moins un droit d’API parmi ceux dont votre compte dispose.")
-        } else if name.is_empty() || name.len() > 100 || name.chars().any(char::is_control) {
-            Some("Saisissez un nom court pour identifier le jeton.")
-        } else if deadline.is_none() {
-            Some("Choisissez une durée valide ou indiquez une date et une heure d’expiration futures.")
-        } else {
-            None
-        };
-        if let Some(message) = error {
+    let outcome = change_token(&tx, &actor, &form, personal)?;
+    let issued = match outcome {
+        Ok(issued) => issued,
+        Err((StatusCode::UNPROCESSABLE_ENTITY, _, message)) if form.get("action") == "create" => {
             drop(tx);
             let mut response = tokens_page(db, &actor, route, section, Some((&form, message)))?;
             *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
             return Ok(response);
         }
-        deadline
-    } else {
-        if !allowed {
-            return Ok(bad("Choisissez des droits d’API dont vous disposez\n"));
-        }
-        None
+        Err((status, _, message)) => return Ok(plain(status, message)),
     };
-    let secret = format!("pxe_{}", crate::random_hex::<32>()?);
-    let fingerprint = token_hash(&secret);
-    let token = match action {
-        "create" => {
-            tx.execute(
-                "INSERT INTO api_tokens(user_id,name,secret_hash,scopes,expires_at)
-                        VALUES(?1,?2,?3,?4,?5)",
-                params![id, name, fingerprint.as_slice(), form.rights, expiration],
-            )?;
-            tx.last_insert_rowid()
-        }
-        "rotate" => {
-            let Some(token) = form.id() else {
-                return Ok(bad("Jeton invalide\n"));
-            };
-            if tx.execute("UPDATE api_tokens SET secret_hash=?3,scopes=?4,rotated_at=unixepoch()
-                           WHERE id=?1 AND user_id=?2 AND revoked_at IS NULL AND expires_at>unixepoch()",
-                params![token,id,fingerprint.as_slice(),form.rights])? != 1 {
-                return Ok(plain(StatusCode::NOT_FOUND, "Jeton introuvable ou expiré\n"));
-            }
-            token
-        }
-        _ => return Ok(bad("Action de jeton inconnue\n")),
-    };
-    record(
-        &tx,
-        &actor,
-        if action == "create" {
-            "token.create"
-        } else {
-            "token.rotate"
-        },
-        &token.to_string(),
-    )?;
     tx.commit()?;
+    let Some((_, secret)) = issued else {
+        return Ok(redirect(StatusCode::SEE_OTHER, route));
+    };
     Ok(super::ui::page(
         section,
         "Nouveau secret d’API",
@@ -866,6 +955,124 @@ pub(super) fn tokens(
             super::ui::icon(super::ui::ARROW_LEFT),
         ),
     ))
+}
+
+/// Crée, renouvelle ou révoque un jeton dans la transaction ouverte. Rend le jeton et son secret
+/// quand il y en a un nouveau : la base n’en garde que l’empreinte.
+pub(super) fn change_token(
+    tx: &Connection,
+    actor: &Account,
+    form: &Form,
+    personal: bool,
+) -> Result<Result<Option<(i64, String)>, Refused>, ErrorBox> {
+    let action = form.get("action");
+    if action == "revoke" {
+        let Some(token) = form.id() else {
+            return Ok(Err(invalid("", "Jeton invalide\n")));
+        };
+        let owner = tx
+            .query_row(
+                "UPDATE api_tokens SET revoked_at=unixepoch() WHERE id=?1 AND revoked_at IS NULL
+                           AND (user_id=?2 OR ?3) RETURNING user_id",
+                params![token, actor.id, actor.admin && !personal],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(owner) = owner else {
+            return Ok(Err((StatusCode::NOT_FOUND, "", "Jeton introuvable\n")));
+        };
+        let service = service_account(tx, owner)?;
+        record(tx, actor, "token.revoke", &token_target(token, service.as_ref()))?;
+        return Ok(Ok(None));
+    }
+    // Un compte de service ne se connecte pas : un administrateur crée ses jetons. Il ne peut pas en
+    // créer au nom d’une autre personne.
+    let service = match form.get("account") {
+        "" => None,
+        id => {
+            let id = id.parse().unwrap_or_default();
+            match service_account(tx, id)?.filter(|_| actor.admin && !personal) {
+                Some(service) => Some(service),
+                None => {
+                    return Ok(Err(invalid("account", "Choisissez un compte de service actif\n")))
+                }
+            }
+        }
+    };
+    let owner = service.as_ref().unwrap_or(actor);
+    let allowed = form.rights != 0 && form.rights & !owner.token_permissions() == 0;
+    let name = form.get("name").trim();
+    let expiration = if action == "create" {
+        let deadline = token_expiration(tx, form)?;
+        if !allowed {
+            return Ok(Err(invalid(
+                "rights",
+                if service.is_some() {
+                    "Cochez au moins un droit d’API parmi ceux du compte de service."
+                } else {
+                    "Cochez au moins un droit d’API parmi ceux dont votre compte dispose."
+                },
+            )));
+        }
+        if name.is_empty() || name.len() > 100 || name.chars().any(char::is_control) {
+            return Ok(Err(invalid("name", "Saisissez un nom court pour identifier le jeton.")));
+        }
+        if deadline.is_none() {
+            return Ok(Err(invalid(
+                "expires_at",
+                "Choisissez une durée valide ou indiquez une date et une heure d’expiration futures.",
+            )));
+        }
+        deadline
+    } else {
+        if !allowed {
+            return Ok(Err(invalid("rights", "Choisissez des droits d’API dont vous disposez\n")));
+        }
+        None
+    };
+    let secret = format!("pxe_{}", crate::random_hex::<32>()?);
+    let fingerprint = token_hash(&secret);
+    let token = match action {
+        "create" => {
+            tx.execute(
+                "INSERT INTO api_tokens(user_id,name,secret_hash,scopes,expires_at)
+                        VALUES(?1,?2,?3,?4,?5)",
+                params![owner.id, name, fingerprint.as_slice(), form.rights, expiration],
+            )?;
+            tx.last_insert_rowid()
+        }
+        "rotate" => {
+            let Some(token) = form.id() else {
+                return Ok(Err(invalid("", "Jeton invalide\n")));
+            };
+            if tx.execute("UPDATE api_tokens SET secret_hash=?3,scopes=?4,rotated_at=unixepoch()
+                           WHERE id=?1 AND user_id=?2 AND revoked_at IS NULL AND expires_at>unixepoch()",
+                params![token,owner.id,fingerprint.as_slice(),form.rights])? != 1 {
+                return Ok(Err((StatusCode::NOT_FOUND, "", "Jeton introuvable ou expiré\n")));
+            }
+            token
+        }
+        _ => return Ok(Err(invalid("", "Action de jeton inconnue\n"))),
+    };
+    record(
+        tx,
+        actor,
+        if action == "create" {
+            "token.create"
+        } else {
+            "token.rotate"
+        },
+        &token_target(token, service.as_ref()),
+    )?;
+    Ok(Ok(Some((token, secret))))
+}
+
+/// Le jeton tel que le journal le nomme, avec le service qui l’utilise.
+fn token_target(token: i64, service: Option<&Account>) -> String {
+    match service {
+        Some(service) => format!("{token} · {}", service.username),
+        None => token.to_string(),
+    }
 }
 
 fn checkboxes(
@@ -1097,6 +1304,7 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
         html,
         r##"<div class="accounts-toolbar">
 <a class="button" href="#add-account" aria-haspopup="dialog" data-account-open>Ajouter un compte</a>
+<a class="button button--quiet" href="#add-service" aria-haspopup="dialog" data-account-open>Ajouter un compte de service</a>
 <a href="{TOKENS}">Jetons de tous les comptes</a>
 </div><ul class="accounts-list" id="accounts-list" aria-label="Comptes">"##
     )?;
@@ -1115,6 +1323,19 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
     checkboxes(&mut fields, offered, 0, Some(false))?;
     let mut dialogs = String::new();
     account_dialog(&mut dialogs, "add-account", None, &fields)?;
+    fields.clear();
+    fields.push_str(r#"<p>Pour un programme : il utilise seulement l’API et ne peut pas se connecter à la console. Ses jetons restent valables au départ de la personne qui les a créés.</p>
+<input type="hidden" name="service" value="1">
+<div class="field"><label for="new-service">Nom du service</label><input id="new-service" name="username" required maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="new-service-help"><small id="new-service-help">Lettres sans accent, chiffres, point, tiret et trait de soulignement.</small></div>"#);
+    checkboxes(&mut fields, api_rights(), 0, None)?;
+    dialog(
+        &mut dialogs,
+        "add-service",
+        ("Ajouter un compte de service", None),
+        "create",
+        "Créer le compte",
+        &fields,
+    )?;
     let mut identities: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
     let managed_by_groups = |linked: &[(i64, String)]| {
         linked
@@ -1131,8 +1352,8 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
     }
     let mut rows = db.prepare(&format!(
         "SELECT u.id,u.username,u.is_admin,u.enabled,u.permissions,
-                COALESCE(u.managed_password_hash,u.password_hash) LIKE '$2%',{BREAK_GLASS}
-         FROM users u WHERE u.external=?1 ORDER BY u.username"
+                COALESCE(u.managed_password_hash,u.password_hash) LIKE '$2%',{BREAK_GLASS},u.service
+         FROM users u WHERE u.external=?1 OR u.service=1 ORDER BY u.username"
     ))?;
     let mut rows = rows.query([actor.external])?;
     while let Some(row) = rows.next()? {
@@ -1152,14 +1373,17 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
         } else {
             ("Désactivé", "")
         };
-        let role = if is_admin {
+        let service: bool = row.get(7)?;
+        let role = if service {
+            "Compte de service · API seulement"
+        } else if is_admin {
             "Administrateur"
         } else {
             "Accès personnalisé"
         };
         let linked = identities.remove(&id).unwrap_or_default();
         let mut methods = String::new();
-        if !actor.external {
+        if !actor.external && !service {
             let has_password: bool = row.get(5)?;
             let mut names: Vec<&str> = linked.iter().map(|(_, issuer)| sign_in.label_for(issuer)).collect();
             if has_password {
@@ -1197,19 +1421,19 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
             r#"<input type="hidden" name="id" value="{id}">
 <label class="check-label"><input type="checkbox" name="enabled" value="1"{enabled}> Compte actif</label>"#
         )?;
-        if !managed {
+        if !managed && !service {
             write!(
                 fields,
                 r#"<label class="check-label"><input type="checkbox" name="admin" value="1"{admin}> Administrateur</label>"#
             )?;
         }
-        if !actor.external {
+        if !actor.external && !service {
             write!(
                 fields,
                 r#"<div class="field"><label for="account-password-{id}">Nouveau mot de passe (facultatif)</label><input id="account-password-{id}" type="password" name="password" minlength="12" maxlength="72" autocomplete="new-password"></div>"#
             )?;
         }
-        if !actor.external && (sign_in.enabled() || !linked.is_empty()) {
+        if !actor.external && !service && (sign_in.enabled() || !linked.is_empty()) {
             fields.push_str(r#"<fieldset class="permission-fields"><legend>Fournisseurs d’identité</legend>"#);
             for (identity, issuer) in &linked {
                 write!(
@@ -1229,6 +1453,8 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
         }
         if managed {
             group_rights_notice(&mut fields, db, &linked, is_admin, row.get(4)?, sign_in)?;
+        } else if service {
+            checkboxes(&mut fields, api_rights(), row.get(4)?, None)?;
         } else {
             checkboxes(&mut fields, offered, row.get(4)?, Some(is_admin))?;
         }
@@ -1239,10 +1465,9 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
     if !actor.external {
         group_section(&mut html, db, offered, sign_in)?;
     }
-    let mut events = db.prepare(
-        "SELECT datetime(created_at,'unixepoch'),actor,operation,target
-                                 FROM access_events ORDER BY id DESC LIMIT 30",
-    )?;
+    let mut events = db.prepare(&format!(
+        "SELECT datetime(created_at,'unixepoch'),actor,operation,target FROM {RECENT_EVENTS}"
+    ))?;
     let mut events = events.query([])?;
     html.push_str(r#"<h2>Journal des accès</h2><div class="table-region"><table><thead><tr><th>Date (UTC)</th><th>Compte</th><th>Action</th><th>Cible</th></tr></thead><tbody>"#);
     while let Some(row) = events.next()? {
@@ -1266,6 +1491,7 @@ fn token_dialog(
     html: &mut String,
     route: &str,
     offered: i64,
+    services: &[(i64, String)],
     draft: Option<(&Form, &str)>,
 ) -> std::fmt::Result {
     let reopen = if draft.is_some() {
@@ -1287,6 +1513,16 @@ fn token_dialog(
         html.push_str("</p>");
     }
     let get = |key| draft.map_or("", |(form, _)| form.get(key));
+    if !services.is_empty() {
+        html.push_str(r#"<div class="field"><label for="token-account">Compte</label><select id="token-account" name="account" aria-describedby="token-account-help"><option value="">Mon compte</option>"#);
+        for (id, name) in services {
+            let selected = if get("account") == id.to_string() { " selected" } else { "" };
+            write!(html, r#"<option value="{id}"{selected}>"#)?;
+            escape(html, name);
+            html.push_str("</option>");
+        }
+        html.push_str(r#"</select><small id="token-account-help">Le jeton d’un compte de service ne reçoit que les droits de ce compte. Pour le remplacer sans coupure, créez le nouveau, mettez-le en place, puis révoquez l’ancien.</small></div>"#);
+    }
     html.push_str(r#"<div class="field"><label for="token-name">Nom du jeton</label>
 <input id="token-name" name="name" maxlength="100" required placeholder="Ex. suivi du parc" value=""#);
     escape(html, get("name"));
@@ -1453,7 +1689,14 @@ fn tokens_page(
         });
     }
     if offered != 0 {
-        token_dialog(&mut html, route, offered, draft)?;
+        let services = if actor.admin && !personal {
+            db.prepare("SELECT id,username FROM users WHERE service=1 AND enabled=1 ORDER BY username")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
+        token_dialog(&mut html, route, offered, &services, draft)?;
     } else if let Some((_, message)) = draft {
         html.push_str(r#"<p class="account-dialog-error" role="alert">"#);
         escape(&mut html, message);
