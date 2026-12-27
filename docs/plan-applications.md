@@ -28,41 +28,55 @@ Ces installations sont fournies à tous, gratuitement, avec PXE Tools.
 
 ## Ce que voit l'utilisateur
 
-1. Dans l'assistant d'installation, une étape **Applications**, facultative. Elle propose les applications, avec
-   la mémoire et le disque conseillés pour chacune.
-2. Pour chaque application cochée : son adresse (`fichiers.exemple.fr`), l'e-mail et le nom de la première
-   personne, la langue.
-3. L'installation se suit comme les autres. À la fin, un lien ouvre l'application.
-4. La fiche de la machine liste ses applications : version, état, dernière sauvegarde, boutons **Mettre à jour**
-   et **Sauvegarder**.
+1. **Choisir.** Dans l'assistant d'installation, une étape **Applications**, facultative, avec la mémoire et le
+   disque conseillés pour chacune.
+2. **Régler.** Pour chaque application cochée, un formulaire court : son adresse (`fichiers.exemple.fr`), le nom et
+   l'e-mail de la première personne, la langue, puis quelques réglages propres à l'application.
+3. **Attendre.** Une barre avance selon les étapes réelles : machine, base de données, application, certificat,
+   contrôle. Elle ne simule rien.
+4. **Ouvrir.** « Tout est prêt » : l'adresse, et trois boutons, **Copier l'identifiant**, **Copier le mot de passe**,
+   **Ouvrir l'application**.
+5. **Suivre.** La fiche de la machine liste ses applications : version, état, dernière sauvegarde, boutons
+   **Mettre à jour**, **Sauvegarder** et **Réinitialiser l'accès**.
 
 Une application s'ajoute aussi plus tard, sur une machine déjà installée ou sur un serveur existant.
 
+### Réglages de chaque application
+
+| Application | Proposés au départ |
+|---|---|
+| Nextcloud | Espace par personne, agenda et contacts, envoi des e-mails |
+| Dolibarr | Nom et pays de l'entreprise, modules à activer (clients, devis, factures, stock) |
+| DocuSeal | Nom de l'entreprise, fuseau horaire, envoi des e-mails |
+
+Chaque application **décrit ses champs dans un fichier** : nom, type, obligatoire ou non, secret ou non, valeur par
+défaut. La console et l'API lisent cette description. Une nouvelle application, ou un nouveau champ comme une clé d'API
+ou un robot Telegram, n'oblige donc pas à refaire un écran. Une valeur secrète s'écrit, mais ne se relit jamais.
+
+Tout le reste se règle ensuite dans l'application elle-même.
+
 ## Comptes et mots de passe
 
-**Aucun mot de passe par défaut, et aucun mot de passe demandé dans l'assistant.** La personne donne son e-mail,
-puis choisit son mot de passe dans l'application elle-même, par un lien personnel à usage unique.
+**Un mot de passe différent à chaque installation, tiré au hasard et montré à la fin.** Jamais de mot de passe par
+défaut, jamais d'envoi par e-mail.
 
-Pourquoi : un mot de passe saisi dans un portail traverserait le portail, PXE Tools, Ansible et leurs journaux. Un
-mot de passe par défaut envoyé par e-mail y reste souvent pour toujours.
-
-| Application | Premier compte | Lien pour choisir le mot de passe | Connexion par un fournisseur OpenID Connect |
-|---|---|---|---|
-| Nextcloud | `occ user:add --generate-password --email` | Prévu : message de bienvenue, ou `occ user:welcome --reset-password` | Oui, par une application Nextcloud |
-| Dolibarr | Variables `DOLI_ADMIN_LOGIN` et `DOLI_ADMIN_PASSWORD_FILE`, avec un mot de passe tiré au hasard | Fonction « mot de passe oublié », à essayer | Oui depuis la version 18, avec des retours mitigés : à essayer |
-| DocuSeal | Aucune variable prévue : la page `/setup` crée le premier compte | Fonction « mot de passe oublié », présente dans le code, à essayer | Non dans la version libre |
-
-Règles :
-
-- Le mot de passe provisoire est tiré au hasard **sur la machine**. Il n'est ni renvoyé par l'API, ni écrit dans un
-  journal, ni gardé par PXE Tools.
+- Il se copie depuis l'écran « Tout est prêt », pendant **24 heures au plus**. Il est chiffré en attendant, puis
+  supprimé de PXE Tools.
+- Ensuite, **Réinitialiser l'accès** en crée un nouveau, montré une seule fois. Les données ne changent pas.
+- L'écran conseille de le changer à la première connexion.
+- Il n'apparaît dans aucun journal, ni dans la ligne de commande d'un programme.
 - **L'adresse n'ouvre au public qu'une fois le premier compte créé.** Sinon, le premier visiteur de `/setup` dans
   DocuSeal deviendrait administrateur. Dans Dolibarr, le compte `admin` / `admin` proposé par défaut n'est jamais
   utilisé et l'installateur est verrouillé.
-- L'envoi du lien demande un serveur d'e-mails, réglé une fois dans PXE Tools. Sans lui, la console montre **une
-  seule fois** un mot de passe provisoire, à changer à la première connexion.
-- Une demande peut fournir un fournisseur OpenID Connect. La personne n'a alors aucun mot de passe de plus, quand
-  l'application le permet.
+
+| Application | Premier compte | Réinitialiser | Connexion par un fournisseur OpenID Connect |
+|---|---|---|---|
+| Nextcloud | `occ user:add --password-from-env` | `occ user:resetpassword` | Oui, par une application Nextcloud |
+| Dolibarr | `DOLI_ADMIN_LOGIN`, `DOLI_ADMIN_PASSWORD_FILE` | À essayer | Oui depuis la version 18, avec des retours mitigés : à essayer |
+| DocuSeal | Aucune variable prévue : la page `/setup` crée le premier compte | À essayer | Non dans la version libre |
+
+Une demande peut fournir un fournisseur OpenID Connect. La personne n'a alors aucun mot de passe de plus, quand
+l'application le permet.
 
 ## Installation sur la machine
 
@@ -100,10 +114,13 @@ L'API reprend les contrôles de la console, comme décidé dans [plan-api.md](pl
 | `GET /api/v1/application-installs/{id}` | Étape, adresse, version, raison d'un échec | `applications.read` |
 | `POST /api/v1/application-installs/{id}/update` | Mettre à jour | `applications.write` |
 | `POST /api/v1/application-installs/{id}/backup` | Sauvegarder | `applications.write` |
-| `POST /api/v1/application-installs/{id}/access-link` | Envoyer un nouveau lien à la personne prévue | `applications.write` |
+| `POST /api/v1/application-installs/{id}/initial-access` | Lire une seule fois l'identifiant et le mot de passe du départ | `applications.access` |
+| `POST /api/v1/application-installs/{id}/reset-access` | Créer un nouveau mot de passe, rendu une seule fois | `applications.access` |
 
 - `Idempotency-Key` est obligatoire : une demande envoyée deux fois n'installe qu'une fois.
-- La réponse ne contient jamais de mot de passe ni de lien d'accès.
+- **Seules ces deux dernières routes rendent un secret**, avec un droit à part et une trace dans le journal des accès. C'est
+  une exception assumée à la règle de [plan-api.md](plan-api.md) : sans elle, un portail ne pourrait pas remettre l'accès
+  à son client.
 - Retirer une application et restaurer une sauvegarde restent dans la console : ces actions détruisent des données.
 - Un droit nouveau n'est jamais donné à un jeton déjà émis.
 
@@ -112,7 +129,7 @@ L'API reprend les contrôles de la console, comme décidé dans [plan-api.md](pl
 | Quoi | Où |
 |---|---|
 | Installation, deuxième exécution sans changement, sauvegarde, restauration, mise à jour depuis la version précédente | CI GitHub, en `amd64` et `arm64`, à chaque changement |
-| Page de connexion atteinte, premier compte utilisable, `/setup` et installateurs fermés | CI GitHub |
+| Page de connexion atteinte, premier compte utilisable, accès réinitialisé, `/setup` et installateurs fermés, aucun mot de passe dans les journaux | CI GitHub |
 | Debian installée par le réseau, puis les trois applications sur la même machine | Une vraie machine virtuelle, une fois avant la publication |
 | Même demande par l'API, envoyée deux fois | CI GitHub, puis la même machine virtuelle |
 
@@ -120,14 +137,14 @@ L'API reprend les contrôles de la console, comme décidé dans [plan-api.md](pl
 
 | Lot | Contenu | Dépend de |
 |---|---|---|
-| 1. Installations | Les trois applications et leur façade web, avec sauvegarde, restauration et mise à jour, essayées dans la CI. Sans paquet ni écran. | rien |
-| 2. Moteur | Plusieurs applications par machine, inventaire créé par PXE Tools, suivi par étapes, paquet facultatif | 1, et la pile de la console |
+| 1. Installations | Les trois applications et leur façade web, avec sauvegarde, restauration et mise à jour, essayées dans la CI. Sans paquet ni écran. | la nouvelle console |
+| 2. Moteur | Plusieurs applications par machine, inventaire créé par PXE Tools, description des réglages, suivi par étapes, paquet facultatif | 1 |
 | 3. API | Les routes ci-dessus, sur une machine installée ou un serveur existant | 2, et le lot 4 de [plan-api.md](plan-api.md) |
 | 4. Console | Étape « Applications » de l'assistant, liste sur la fiche de la machine | 2 |
 | 5. Autres systèmes | Ansible après Ubuntu, puis après les systèmes RPM | 2 |
 | 6. Machine créée sur demande | Copie d'un modèle de machine virtuelle, puis installation de l'application | 3, et le raccordement à un hyperviseur |
 
-Le lot 1 n'écrit que dans son dossier et sa CI. Il ne retarde pas la console.
+**Rien ne commence avant la fin de la nouvelle console** (décidé le 27 décembre 2026).
 
 ## Hors périmètre
 
