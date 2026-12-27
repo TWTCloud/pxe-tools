@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{page, plain, redirect, ErrorBox, Reply};
+use crate::pxe::{card_macs, owners_of_mac};
 use crate::web::ui::ConsoleSection;
 use crate::{connect, menu_store::Menus};
 use hyper::{Method, StatusCode};
-use rusqlite::{params, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -140,8 +141,10 @@ fn try_remove(
         let Some((mac, status)) = device else {
             continue;
         };
-        for menu in &menus {
-            targets.push(menu.path_for(&mac)?);
+        for card in menu_macs(&tx, *id, &mac)? {
+            for menu in &menus {
+                targets.push(menu.path_for(&card)?);
+            }
         }
         if tx.execute(
             "DELETE FROM machines WHERE id=?1 AND mac=?2",
@@ -160,6 +163,23 @@ fn try_remove(
         Ok(())
     })?;
     Ok(result)
+}
+
+// La MAC de la fiche et les cartes relevées que seul cet appareil porte : le menu d’une carte
+// partagée avec un autre reste en place.
+fn menu_macs(db: &Connection, id: i64, mac: &str) -> rusqlite::Result<Vec<String>> {
+    let inventory = db.query_row(
+        "SELECT inventory_json FROM machines WHERE id=?1",
+        [id],
+        |row| row.get::<_, Option<String>>(0),
+    )?;
+    let mut macs = vec![mac.to_owned()];
+    for card in card_macs(inventory.as_deref()) {
+        if !macs.contains(&card) && owners_of_mac(db, &card)? == [id] {
+            macs.push(card);
+        }
+    }
+    Ok(macs)
 }
 
 fn stage(target: &Path) -> Result<Option<PathBuf>, ErrorBox> {
@@ -211,4 +231,28 @@ fn commit_with_menus(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_cards_of_the_removed_device_lose_their_menu() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,inventory_json) VALUES
+               (1,'02:00:00:00:00:01','{"interfaces":[{"mac":"02:00:00:00:00:01"},
+                 {"mac":"02:00:00:00:00:02"},{"mac":"02:00:00:00:00:03"},{"mac":"02:00:00:00:00:04"}]}'),
+               (2,'02:00:00:00:00:03','{"interfaces":[{"mac":"02:00:00:00:00:04"}]}');"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            menu_macs(&db, 1, "02:00:00:00:00:01").unwrap(),
+            ["02:00:00:00:00:01", "02:00:00:00:00:02"]
+        );
+    }
 }

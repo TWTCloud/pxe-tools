@@ -112,18 +112,20 @@ if [[ "$manager" == s6 ]]; then
     if [[ "$render_ok" -eq 1 ]]; then
         /opt/pxe-tools/init/reload-pxe-http.sh activate
     fi
-    s6-svc -u "$service"
     read -r old_up old_pid < <(s6-svstat -o up,pid "$service")
-    s6-svc -r "$service"
+    s6-svc -u "$service"
+    if [[ "$old_up" == true ]]; then s6-svc -r "$service"; fi
 else
     old_pid=$(systemctl show --property=MainPID --value "$service")
     systemctl restart "$service"
 fi
 last_pid=''
-for _ in {1..12}; do
+for _ in {1..60}; do
     sleep 1
     if [[ "$manager" == s6 ]]; then
         read -r up pid < <(s6-svstat -o up,pid "$service")
+        # The service checks the image, then becomes dnsmasq under the same PID.
+        [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == dnsmasq ]] || up=false
     else
         state=$(systemctl show --property=ActiveState --value "$service")
         pid=$(systemctl show --property=MainPID --value "$service")
@@ -131,7 +133,8 @@ for _ in {1..12}; do
     fi
     if [[ "$up" == true && "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "$old_pid" ]]; then
         if [[ "$pid" == "$last_pid" ]]; then
-            if [[ "$render_ok" -eq 0 ]]; then
+            # The check made by the service start itself has the last word.
+            if [[ "$render_ok" -eq 0 || -e "$(dirname "$config")/.alpine-required" ]]; then
                 echo '[restart-dnsmasq] ERREUR : réseau inerte après échec du rendu' >&2
                 exit 1
             fi

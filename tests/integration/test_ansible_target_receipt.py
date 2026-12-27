@@ -133,6 +133,7 @@ class TargetReceipt(unittest.TestCase):
     def redeploy(self, plays: str) -> dict:
         database = sqlite3.connect(':memory:')
         database.row_factory = sqlite3.Row
+        database.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)')
         database.execute('CREATE TABLE machines (id INTEGER PRIMARY KEY, hostname TEXT, install_config_json TEXT)')
         database.execute("INSERT INTO machines VALUES (5, 'target', '{\"ansible_role\": \"web\"}')")
         updates = []

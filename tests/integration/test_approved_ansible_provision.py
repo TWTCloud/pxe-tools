@@ -204,8 +204,17 @@ def prepare_through_console(root, binary, config, database, master):
                            ('$6$fixture$' + 'a' * 86, extra))
                 db.execute("""INSERT INTO os_images(id,distro,version,arch,codename,version_full,enabled,status)
                              VALUES(1,'debian','13.7.0','amd64','trixie','13.7.0',1,'downloaded')""")
-            result = request('/admin/inventaire/1/install-preview',
-                             form={'hostname': 'fixture-1', 'image': 1, 'preset': 1, 'disk': '/dev/vda:CI-ONLY'})
+            install = {'hostname': 'fixture-1', 'image': 1, 'preset': 1, 'disk': '/dev/vda:CI-ONLY'}
+            result = request('/admin/inventaire/1/install-preview', form=install)
+            assert result[0] == 409 and 'Variables Ansible non approuvées'.encode() in result[2], result
+            status, _, body = request(page)
+            match = re.search(rb'value="approve-variables"><input type="hidden" name="digest" value="([a-f0-9]{64})"', body)
+            assert status == 200 and match, (status, body)
+            approval = {'section': 'approve-variables', 'digest': match[1].decode()}
+            assert client.request(page, form=approval, authorization='reader:fixture-password')[0] == 403
+            assert request(page, form={**approval, 'digest': '0' * 64})[0] == 409
+            assert request(page, form=approval)[0] == 303
+            result = request('/admin/inventaire/1/install-preview', form=install)
             assert result[0] == 200 and digest(raw).encode() in result[2], result
             confirmation = {**ConfirmationInputs(result[2]).values, 'confirm': 'yes'}
             result = request('/admin/inventaire/1/install/advanced', form=confirmation)
@@ -276,7 +285,9 @@ def exercise(root, binary, fault):
             (checkout / 'playbooks').mkdir(parents=True)
             (checkout / 'playbooks/base.yml').write_text(
                 '- hosts: all\n  gather_facts: false\n  tasks:\n'
-                '    - ansible.builtin.debug:\n        msg: LOCAL_WORKSPACE_BYTES\n')
+                '    - ansible.builtin.debug:\n        msg: LOCAL_WORKSPACE_BYTES\n'
+                # A run that only debugs counts as having done nothing on the machine.
+                '    - ansible.builtin.command: /bin/true\n')
         env = {
             'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1',
             'PXE_DB_PATH': str(database), 'PXE_RUST_GUIDED': '1', 'PXE_ANSIBLE_MODE': 'system',

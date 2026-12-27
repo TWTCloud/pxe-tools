@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+pub(super) mod activity;
+pub(super) mod alpine;
+pub(super) mod ansible;
 pub(super) mod device_actions;
 pub(super) mod devices;
+pub(super) mod home;
 pub(super) mod install;
+pub(super) mod server_jobs;
+pub(super) mod presets;
+pub(super) mod settings;
+pub(super) mod systems;
 
 use super::{
     access::Account,
     admin::Action,
-    admin_origin,
+    admin_origin, admin_origin_on,
     devices::systems::Library,
     has_media_type,
     jobs::json_reply,
@@ -17,20 +25,20 @@ use super::{
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::{
     body::Incoming,
-    header::{HeaderValue, X_CONTENT_TYPE_OPTIONS},
+    header::{HeaderValue, HOST, X_CONTENT_TYPE_OPTIONS},
     http::request::Parts,
     Method, StatusCode,
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{net::IpAddr, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 pub(super) const PREFIX: &str = "/admin/api/";
-const MAX_BODY: usize = 64 * 1024;
+pub(super) const MAX_BODY: usize = 64 * 1024;
 
 pub(super) async fn serve(
-    site: &Site,
+    site: &Arc<Site>,
     route: &str,
     parts: &Parts,
     peer: IpAddr,
@@ -46,40 +54,117 @@ pub(super) async fn serve(
 }
 
 async fn answer(
-    site: &Site,
+    site: &Arc<Site>,
     route: &str,
     parts: &Parts,
     peer: IpAddr,
     body: Incoming,
 ) -> Result<Reply, Reply> {
-    let readable = matches!(parts.method, Method::GET | Method::HEAD);
-    let data = if readable {
-        None
-    } else {
-        if !admin_origin(&parts.headers, peer, site) {
-            return Err(error(
-                StatusCode::FORBIDDEN,
-                "invalid_origin",
-                "Cette demande ne vient pas de la console.",
-                None,
-            ));
-        }
-        Some(read_json(parts, body).await?)
-    };
+    let limit = presets::body_limit(route).unwrap_or(MAX_BODY);
+    let data = received(site, parts, peer, body, limit).await?;
+    let readable = data.is_none();
     let action = match route {
         "me" if readable => Action::Me,
         "me" => return Err(method_not_allowed()),
-        _ => match device_actions::Route::find(route, &parts.method, data.as_ref())? {
-            Some(action) => Action::ApiDeviceActions(action),
-            None => match install::Route::find(route, &parts.method, data.as_ref())? {
-                Some(action) => {
-                    Action::ApiInstall(action, library(site).await, site.winpe_client)
-                }
-                None => Action::ApiDevices(devices::Route::find(route, &parts.method, data)?),
-            },
-        },
+        "home" if readable => Action::ApiHome(
+            site.pxe_ip,
+            site.boot_networks.clone(),
+            site.assets.http_root().to_owned(),
+        ),
+        "home" => return Err(method_not_allowed()),
+        _ => {
+            let direct = !(site.admin.trusted_proxy(peer)
+                && parts.headers.contains_key("x-forwarded-host"));
+            find(site, route, &parts.method, data, direct).await?
+        }
     };
     Ok(authorized(site, parts, peer, action).await)
+}
+
+/// What a write sends, once its origin is known to be the console; nothing for a read.
+pub(super) async fn received(
+    site: &Site,
+    parts: &Parts,
+    peer: IpAddr,
+    body: Incoming,
+    limit: usize,
+) -> Result<Option<Value>, Reply> {
+    received_on(site, parts, peer, None, body, limit).await
+}
+
+/// `trial`: the port being tried, whose pages have their own origin.
+pub(super) async fn received_on(
+    site: &Site,
+    parts: &Parts,
+    peer: IpAddr,
+    trial: Option<u16>,
+    body: Incoming,
+    limit: usize,
+) -> Result<Option<Value>, Reply> {
+    if matches!(parts.method, Method::GET | Method::HEAD) {
+        return Ok(None);
+    }
+    let same_origin = match trial {
+        None => admin_origin(&parts.headers, peer, site),
+        Some(port) => admin_origin_on(&parts.headers, HOST.as_str(), site, Some(port)),
+    };
+    if !same_origin {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "invalid_origin",
+            "Cette demande ne vient pas de la console.",
+            None,
+        ));
+    }
+    read_json(parts, body, limit).await.map(Some)
+}
+
+/// Le domaine qui reconnaît l’adresse ; les appareils répondent aux adresses inconnues.
+async fn find(
+    site: &Arc<Site>,
+    route: &str,
+    method: &Method,
+    data: Option<Value>,
+    direct: bool,
+) -> Result<Action, Reply> {
+    if let Some(action) = ansible::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiAnsible(action));
+    }
+    if let Some(action) = device_actions::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiDeviceActions(action));
+    }
+    if let Some(action) = install::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiInstall(
+            action,
+            library(site).await,
+            site.winpe_client,
+        ));
+    }
+    if let Some(action) = activity::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiActivity(action, site.catalog.clone()));
+    }
+    if let Some(action) = server_jobs::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiJobs(action));
+    }
+    // Avant `systems/{id}`, qui prendrait « service » pour un identifiant.
+    if let Some(action) = alpine::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiAlpine(action, site.assets.http_root().to_owned()));
+    }
+    if let Some(action) = systems::Route::find(route, method, data.as_ref())? {
+        // La préparation Proxmox grave dans le média l’adresse et le certificat de ce serveur.
+        let profile = site.pxe_ip.map(|address| {
+            format!("{address}:{}:{}", site.console_port.access(0).0, site.tls.pin())
+        });
+        return Ok(Action::ApiSystems(action, profile));
+    }
+    if let Some(action) = settings::Route::find(route, method, data.as_ref())? {
+        let context = settings::Context { site: site.clone(), direct };
+        return Ok(Action::ApiSettings(action, context));
+    }
+    if let Some(action) = presets::Route::find(route, method, data.as_ref())? {
+        return Ok(Action::ApiPresets(action, site.assets.http_root().to_owned()));
+    }
+    Ok(Action::ApiDevices(devices::Route::find(route, method, data)?))
 }
 
 /// Les images et les éditions que proposent aussi les pages d’installation.
@@ -92,7 +177,7 @@ async fn library(site: &Site) -> Library {
     }
 }
 
-async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
+async fn read_json(parts: &Parts, body: Incoming, limit: usize) -> Result<Value, Reply> {
     if !has_media_type(&parts.headers, "application/json") {
         return Err(error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -102,7 +187,7 @@ async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
         ));
     }
     let (status, code, message) =
-        match timeout(Duration::from_secs(5), Limited::new(body, MAX_BODY).collect()).await {
+        match timeout(Duration::from_secs(5), Limited::new(body, limit).collect()).await {
             Ok(Ok(data)) => match serde_json::from_slice(&data.to_bytes()) {
                 Ok(value) => return Ok(value),
                 Err(_) => (
@@ -127,7 +212,7 @@ async fn read_json(parts: &Parts, body: Incoming) -> Result<Value, Reply> {
 
 /// Runs an action behind the session and the rights of the console pages, whose refusals are
 /// pages or plain text.
-async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) -> Reply {
+pub(super) async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) -> Reply {
     let reply = site.admin.serve(parts, peer, &site.database, action).await;
     let (code, message) = match reply.status() {
         _ if has_media_type(reply.headers(), "application/json") => return reply,
@@ -155,7 +240,7 @@ async fn authorized(site: &Site, parts: &Parts, peer: IpAddr, action: Action) ->
     refusal
 }
 
-fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> Reply {
+pub(super) fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> Reply {
     let mut body = json!({ "error": code, "message": message });
     if let Some(field) = field {
         body["field"] = field.into();
@@ -163,7 +248,7 @@ fn error(status: StatusCode, code: &str, message: &str, field: Option<&str>) -> 
     json_reply(status, body).expect("valid API error")
 }
 
-fn not_found() -> Reply {
+pub(super) fn not_found() -> Reply {
     error(
         StatusCode::NOT_FOUND,
         "not_found",
@@ -172,7 +257,7 @@ fn not_found() -> Reply {
     )
 }
 
-fn method_not_allowed() -> Reply {
+pub(super) fn method_not_allowed() -> Reply {
     error(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",
@@ -292,6 +377,10 @@ mod tests {
                 site,
                 database,
             }
+        }
+
+        pub(super) fn http_root(&self) -> std::path::PathBuf {
+            self.site.assets.http_root().to_owned()
         }
 
         fn session(&self, user: &str, hash: &str) -> String {

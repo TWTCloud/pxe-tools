@@ -7,11 +7,14 @@ import { Accueil } from "./pages/accueil.tsx";
 import { Activite } from "./pages/activite.tsx";
 import { Appareils } from "./pages/appareils.tsx";
 import { Compte } from "./pages/compte.tsx";
+import { Connexion } from "./pages/connexion.tsx";
+import { PremierDemarrage } from "./pages/demarrage.tsx";
 import { Fiche } from "./pages/fiche.tsx";
 import { ChoisirAppareil, Installer } from "./pages/installer.tsx";
 import { Catalogue } from "./pages/catalogue.tsx";
 import { PageModele } from "./pages/modele.tsx";
 import { Modeles } from "./pages/modeles.tsx";
+import { NouveauPort } from "./pages/nouveau-port.tsx";
 import { SuiviOperation } from "./pages/operation.tsx";
 import { Reglages } from "./pages/reglages.tsx";
 import { Suivi } from "./pages/suivi.tsx";
@@ -38,6 +41,9 @@ export function App() {
 
   const modele = racine === "systemes" && identifiant === "modeles" && sous ? modeles.find((m) => m.id === sous) : undefined;
 
+  if (racine === "init") return <PremierDemarrage />;
+  if (racine === "connexion") return <Connexion />;
+  if (racine === "nouveau-port") return <NouveauPort />;
   if (racine === "installer") return <><ChoisirAppareil /><RechercheRapide /></>;
   if (appareil && sous === "installer") return <><Installer key={appareil.id} appareil={appareil} /><RechercheRapide /></>;
 

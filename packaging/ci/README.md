@@ -102,6 +102,10 @@ manifeste. Le contrôle applicatif post-fusion réutilise la preuve APT du
 candidat quand il retrouve cette fusion exacte et le run réussi. Dans les
 autres cas, il exécute la suite sur le commit intégré.
 
+Le même workflow lancé sur une autre branche construit les paquets d’une PR à
+essayer, conservés trois jours. La publication refuse un run manuel hors de
+`main`.
+
 Le manifeste peut aussi approuver le module facultatif `pxe-tools-ansible` en
 ajoutant ensemble `ansible_version`, `ansible_package_asset` et
 `ansible_package_sha256`. Il doit être issu du même commit et du même run que
@@ -190,6 +194,14 @@ pas `wrangler triggers deploy` et ne gère pas les routes ou domaines. Vérifier
 la liaison du domaine séparément. Un échec après déploiement peut laisser une
 version effective malgré un run rouge : inspecter la version active et le
 snapshot public avant toute nouvelle publication.
+
+## Dépôt DNF
+
+`rpm-channel.yml` publie le RPM Enterprise Linux 10 sous `/rpm/`, dans le même Worker et
+la même file que les publications APT. Il est inactif tant que la variable `RPM_CHANNEL`
+est absente. Chaque publication APT recopie les canaux DNF déjà publics, sinon son
+déploiement les effacerait. Fonctionnement et activation :
+[plan du serveur RPM](../../docs/plan-serveur-rpm.md#activer-la-publication-dnf).
 
 ## Publication Docker
 

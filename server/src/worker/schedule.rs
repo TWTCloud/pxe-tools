@@ -35,7 +35,7 @@ pub(crate) fn run(database: &Path, kind: &str, workspace: &Path) -> Result<(), E
     Ok(())
 }
 
-pub(super) fn catalog_blocked(db: &Connection, include_automatic: bool) -> rusqlite::Result<bool> {
+pub(crate) fn catalog_blocked(db: &Connection, include_automatic: bool) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM machines WHERE status IN ('installing','wiping','testing'))
          OR EXISTS(SELECT 1 FROM actions WHERE status IN ('pending','running'))

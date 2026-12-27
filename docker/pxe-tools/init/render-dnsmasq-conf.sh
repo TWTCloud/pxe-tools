@@ -11,6 +11,9 @@ case "$CONFIG" in /*) ;; *) echo '[render-dnsmasq-conf] Chemin de configuration 
 CONFIG_DIR=$(dirname "$CONFIG")
 CONFIG_TMP=$(mktemp "$CONFIG_DIR/.pxe.conf.XXXXXXXX")
 trap 'if [ -n "$CONFIG_TMP" ]; then rm -f "$CONFIG_TMP"; fi' EXIT
+# The worker resumes the activation once the image is ready (server/src/alpine.rs).
+# dnsmasq skips dotfiles when it reads this directory.
+ALPINE_REQUIRED="$CONFIG_DIR/.alpine-required"
 
 publish_config() {
     chmod 644 "$CONFIG_TMP"
@@ -71,10 +74,26 @@ LEGACY_ENABLED=off
 if [ -f "$DB" ]; then LEGACY_ENABLED=on; fi
 PXE_ENABLED=$(get_setting 'pxe_enabled' "$LEGACY_ENABLED") || read_error
 case "$PXE_ENABLED" in
-    off) write_inert_config; echo '[render-dnsmasq-conf] Console seule : réseau PXE désactivé.'; exit 0 ;;
+    off) rm -f "$ALPINE_REQUIRED"; write_inert_config; echo '[render-dnsmasq-conf] Console seule : réseau PXE désactivé.'; exit 0 ;;
     on) ;;
     *) fail_config "état du réseau PXE invalide" ;;
 esac
+
+# Every start of dnsmasq goes through this file: nothing answers a machine
+# until the discovery image it would receive has been verified.
+if [ "${PXE_RUST_DIRECT_HTTP:-}" = 1 ]; then
+    alpine_state=new
+    if [ ! -e "$ALPINE_REQUIRED" ] &&
+        { [ "${PXE_DNSMASQ_STRICT:-0}" != 1 ] || grep -qx enable-tftp "$CONFIG" 2>/dev/null; }; then
+        alpine_state=running
+    fi
+    if ! alpine_problem=$(python3 "${BOOTSTRAP_SCRIPTS_DIR:-/opt/pxe-tools/scripts}/alpine_service.py" \
+        --required "${HTTP_ROOT:-/srv/http}" "$alpine_state"); then
+        : > "$ALPINE_REQUIRED"
+        fail_config "serveur PXE non démarré : ${alpine_problem:-vérification de l’image Alpine impossible.}"
+    fi
+    rm -f "$ALPINE_REQUIRED"
+fi
 
 prepare_log() {
     case "$PXE_DNSMASQ_LOG" in /*) ;; *) fail_config "chemin de journal dnsmasq absolu requis" ;; esac

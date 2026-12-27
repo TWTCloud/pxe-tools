@@ -1,7 +1,14 @@
 name: Partman Hyper-V fixture binary
 
+run-name: Partman Hyper-V fixture ${{ inputs.source_sha }}
+
 on:
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA to build (the exact head under test)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,9 +19,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      # Exact application candidate of PR #246 for the Hyper-V bench.
-      PXE_SOURCE: 596697931857752946bb9c0f9b5196f5c72f1349
+      PXE_SOURCE: ${{ inputs.source_sha }}
     steps:
+      # A branch or short SHA could move between the request and the build.
+      - name: Require a full commit SHA
+        run: '[[ "$PXE_SOURCE" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ env.PXE_SOURCE }}

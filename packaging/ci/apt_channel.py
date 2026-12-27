@@ -185,20 +185,20 @@ def application_run(source):
     raise ValueError('Application behavior did not finish in time on the main push')
 
 
-def fetch(relative, limit, destination=None):
-    if not matches(r'[A-Za-z0-9.+~/-]+', relative) or '..' in relative.split('/'):
-        raise ValueError('unsafe APT origin path')
+def fetch(relative, limit, destination=None, *, origin=ORIGIN):
+    if not matches(r'[A-Za-z0-9.+~/_-]+', relative) or '..' in relative.split('/'):
+        raise ValueError('unsafe origin path')
     with tempfile.TemporaryDirectory(prefix='pxe-apt-public-') as temporary:
         output = Path(temporary) / 'asset'
         result = command('curl', '--proto', '=https', '--silent', '--show-error',
                          '--max-time', '60', '--max-filesize', str(limit),
                          '--user-agent', 'curl/8.14.1', '--header', 'Cache-Control: no-cache',
                          '--output', str(output),
-                         '--write-out', '%{http_code}', ORIGIN + relative)
+                         '--write-out', '%{http_code}', origin + relative)
         if result == b'404':
             return None
         if result != b'200' or output.stat().st_size > limit:
-            raise ValueError(f'unexpected public APT response for {relative}')
+            raise ValueError(f'unexpected public response for {relative}')
         if destination is None:
             return output.read_bytes()
         with destination.open('xb') as stream, output.open('rb') as source:

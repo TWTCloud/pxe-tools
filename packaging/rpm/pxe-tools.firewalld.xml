@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<service>
+  <short>PXE Tools</short>
+  <description>Console web, proxy DHCP et TFTP de PXE Tools.</description>
+  <port protocol="tcp" port="80"/>
+  <port protocol="tcp" port="443"/>
+  <port protocol="udp" port="67"/>
+  <port protocol="udp" port="69"/>
+  <port protocol="udp" port="4011"/>
+</service>

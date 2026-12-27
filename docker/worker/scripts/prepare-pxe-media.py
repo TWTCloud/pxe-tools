@@ -259,6 +259,11 @@ def make_private(folder):
     descriptor, _ = atomic_publish._open_parent(folder / "entry")
     try:
         os.fchmod(descriptor, 0o700)
+    except PermissionError:
+        # An NFS server that squashes root lets nobody change this mode. Media are copied off a
+        # share before they are checked, so only their confidentiality depends on it.
+        if local_disk.on_local_disk(folder):
+            raise
     finally:
         os.close(descriptor)
 

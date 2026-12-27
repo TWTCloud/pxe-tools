@@ -50,7 +50,9 @@ def authority(directory, challenge_port, host):
         '[ca]\ndefault_ca=fixture\n[fixture]\n'
         'database=index\nserial=serial\nnew_certs_dir=.\ncertificate=ca.pem\nprivate_key=ca.key\n'
         'default_md=sha256\npolicy=subject\ncopy_extensions=copy\nunique_subject=no\n'
+        'x509_extensions=leaf\n'
         '[subject]\ncommonName=optional\n'
+        '[leaf]\nbasicConstraints=critical,CA:FALSE\nauthorityKeyIdentifier=keyid:always\n'
     )
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(directory / 'cert.pem', directory / 'key.pem')
