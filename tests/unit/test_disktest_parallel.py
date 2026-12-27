@@ -7,12 +7,19 @@ import subprocess
 import tempfile
 import unittest
 
+from jinja2 import Environment, StrictUndefined
+
 TEMPLATE = Path(__file__).resolve().parents[2] / 'docker/worker/templates/disktest.sh.j2'
+
+
+def served_script():
+    # Jinja reads `${#name}` as the start of a comment: only the rendered script tells.
+    return Environment(undefined=StrictUndefined).from_string(TEMPLATE.read_text()).render(pxe_ip='192.0.2.1')
 
 
 class DiskTestParallel(unittest.TestCase):
     def run_job(self, verdicts):
-        source = TEMPLATE.read_text()
+        source = served_script()
         run_one_test = source[source.index('run_one_test() {'):source.index('# ---- Banner TTY')]
         # The fake disks are plain files.
         run_one_test = run_one_test.replace('[ ! -b "$onedev" ]', '[ ! -e "$onedev" ]')
@@ -78,7 +85,7 @@ class DiskTestScreen(unittest.TestCase):
     }
 
     def screen(self, disks, cols, rows):
-        source = TEMPLATE.read_text()
+        source = served_script()
         block = source[source.index('B_COLS=0; B_ROWS=0'):source.index('# END disktest-banner')]
         block = block.replace('/dev/tty4', '/dev/stdout').replace('> /dev/stdout 2>/dev/null', '')
         with tempfile.TemporaryDirectory() as directory:

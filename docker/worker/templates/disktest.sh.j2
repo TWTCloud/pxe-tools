@@ -788,8 +788,10 @@ dt_phase_label() {
 # Ce que fait le test puis le disque concerné, sur deux lignes si une seule déborderait.
 dt_detail() {
     pad=$(printf '%s%13s' "$TEXT_PAD" "")
-    if [ -n "$2" ] && [ $((${#pad} + ${#1} + 3 + ${#2})) -le "$LINE_MAX" ]; then
-        printf '%s%s · %s\n' "$pad" "$1" "$2"
+    whole="$pad$1 · $2"
+    # Compté par wc : la longueur de variable du shell ouvrirait un commentaire Jinja.
+    if [ -n "$2" ] && [ "$(printf '%s' "$whole" | wc -c)" -le "$LINE_MAX" ]; then
+        printf '%s\n' "$whole"
     else
         printf '%s%s\n' "$pad" "$1"
         [ -z "$2" ] || printf '%s%s\n' "$pad" "$2"
