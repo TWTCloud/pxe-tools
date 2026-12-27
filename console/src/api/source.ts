@@ -130,6 +130,8 @@ export interface Source {
   essayerPort(port: number): Promise<PortConsole>;
   annulerEssai(): Promise<PortConsole>;
   /** Rejette avec une erreur 404 quand les mises à jour ne passent pas par les paquets (conteneur). */
+  /** Le serveur ne cherche que si le réglage le demande et que la dernière recherche est ancienne. */
+  verifierMisesAJour(): Promise<void>;
   misesAJour(): Promise<EtatMisesAJour>;
   rechercherMisesAJour(): Promise<unknown>;
   installerMisesAJour(plan: string): Promise<unknown>;

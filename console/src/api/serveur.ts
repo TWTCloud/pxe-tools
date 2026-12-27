@@ -139,6 +139,7 @@ export const source: Source = {
   portConsole: () => client.lire<PortConsole>("/admin/api/settings/console-port"),
   essayerPort: (port) => client.ecrire<PortConsole>("POST", "/admin/api/settings/console-port", { port }),
   annulerEssai: () => client.ecrire<PortConsole>("DELETE", "/admin/api/settings/console-port"),
+  verifierMisesAJour: () => client.formulaire<void>("/settings/updates", { action: "auto" }),
   misesAJour: () => client.lire<EtatMisesAJour>("/settings/updates/status"),
   rechercherMisesAJour: () => client.formulaire<void>("/settings/updates", { action: "check" }),
   installerMisesAJour: (plan) => client.formulaire<void>("/settings/updates", { action: "install", plan }),

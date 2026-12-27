@@ -25,8 +25,7 @@ renvoie proprement aux pages du serveur (401, déconnexion).
 - [x] Maintien de session à l'activité et expiration annoncée (`ui/console-request.js`, `/admin/session`)
 - [x] États communs : accès refusé, appareil introuvable, serveur occupé, authentification indisponible (`admin.rs`)
 - [x] Menus, recherche et boutons selon les droits (`admin.rs`, `ui.rs`)
-- [ ] Notifications : non lues, alertes du navigateur, messages à l'arrivée (`notifications.rs`, `ui/navigation.js`)
-      — manquent les alertes du navigateur et les messages à l'arrivée
+- [x] Notifications : non lues, alertes du navigateur, messages à l'arrivée (`notifications.rs`, `ui/navigation.js`)
 
 ## Appareils (tranches 1 et 2)
 
