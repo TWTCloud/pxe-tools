@@ -74,11 +74,15 @@ programme. La phrase est celle de la console, en français ; `message` et `field
 | `GET /api/v1/presets`, `GET /api/v1/presets/{id}` | `presets.read` |
 | `GET /api/v1/devices/{id}/deployment-options` | `deployments.write` |
 | `POST /api/v1/deployments` | `deployments.write` |
-| `GET /api/v1/deployments`, `GET /api/v1/deployments/{id}` | `activity.read` |
+| `GET /api/v1/deployments`, `GET /api/v1/deployments/{id}` | `activity.read` et `deployments.write` |
 | `POST /api/v1/deployments/{id}/cancel` | `deployments.write` |
 
 Un `deployment` va de la demande au résultat. Une `installation`, déjà dans l'API, n'existe que lorsque la
 machine a commencé : elle ne permet donc ni de suivre une attente ni d'annuler. Elle indiquera son `deployment_id`.
+
+Le suivi demande deux droits, car il montre qui a demandé et ce que l'appareil a signalé : un jeton d'avant, qui
+peut déjà avoir `activity.read`, n'y gagne rien. Une réinstallation qui efface d'abord les disques se suit par
+l'API, mais ne s'annule que dans la console.
 
 **Le disque** est nommé par le chemin, la nature et la valeur de l'identité relevés à l'inventaire, tels que
 `deployment-options` les donne. Refus : `disk_not_found`, `disk_ambiguous`, `disk_changed`.

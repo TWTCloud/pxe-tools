@@ -109,6 +109,12 @@ const LEGACY_COLUMNS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("session_epoch", "INTEGER NOT NULL DEFAULT 0"),
             ("managed_password_hash", "TEXT"),
+            // Après les colonnes que sa contrainte lit.
+            (
+                "service",
+                "INTEGER NOT NULL DEFAULT 0 CHECK(service=0 OR (service=1 AND is_admin=0 AND external=0
+                   AND password_hash='!' AND COALESCE(managed_password_hash,'!')='!'))",
+            ),
         ],
     ),
     (

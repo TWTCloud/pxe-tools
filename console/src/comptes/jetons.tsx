@@ -5,7 +5,7 @@ import { ArrowsClockwiseIcon, DotsThreeIcon, PlusIcon, ProhibitIcon } from "@pho
 import { useCallback, useState } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
-import type { DroitConnu, Jeton, Jetons as VueJetons, SaisieJeton } from "../api/types.ts";
+import type { CompteUtilisateur, DroitConnu, Jeton, Jetons as VueJetons, SaisieJeton } from "../api/types.ts";
 import { Confirmation } from "../composants.tsx";
 import { annoncer } from "../messages.ts";
 import { enErreur } from "../modeles/champs.tsx";
@@ -49,18 +49,7 @@ export function Jetons({ tous = false }: { tous?: boolean }) {
       <LayerDialog.Root open={creation} onOpenChange={(ouvert) => !ouvert && setCreation(false)}>
         {creation && <CreerJeton vue={donnees} surSecret={(s) => { setCreation(false); setSecret(s); }} />}
       </LayerDialog.Root>
-      {/* Une fenêtre d’alerte ne se ferme pas d’un clic à côté : le secret ne se relit pas. */}
-      <LayerDialog.Alert open={secret !== undefined} onOpenChange={(ouvert) => !ouvert && setSecret(undefined)}>
-        <LayerDialog.Content>
-          <LayerDialog.Title>Copiez votre jeton maintenant</LayerDialog.Title>
-          <LayerDialog.Body>
-            <SecretAffiche secret={secret ?? ""} />
-          </LayerDialog.Body>
-          <LayerDialog.Actions dismissLabel="Fermer">
-            <LayerDialog.Action onClick={() => setSecret(undefined)}>J’ai copié le jeton</LayerDialog.Action>
-          </LayerDialog.Actions>
-        </LayerDialog.Content>
-      </LayerDialog.Alert>
+      <FenetreSecret secret={secret} fermer={() => setSecret(undefined)} />
       <Confirmation ouvert={renouvellement !== undefined} fermer={() => setRenouvellement(undefined)} titre={`Renouveler « ${renouvellement?.name ?? ""} » ?`} action="Renouveler"
         texte="Un nouveau secret remplace l’ancien, qui cesse aussitôt de fonctionner. Ses droits et sa date d’expiration ne changent pas."
         surAction={() => source.renouvelerJeton(renouvellement!.id, renouvellement!.rights).then(({ secret }) => { setSecret(secret); invalider(); })} />
@@ -68,6 +57,36 @@ export function Jetons({ tous = false }: { tous?: boolean }) {
         texte="Le programme qui utilise ce jeton perdra aussitôt l’accès à PXE Tools."
         surAction={() => source.revoquerJeton(retrait!.id).then(() => { annoncer("Jeton révoqué", retrait!.name); invalider(); })} />
     </>
+  );
+}
+
+/** Un compte de service ne se connecte pas : un administrateur lui crée ses jetons. */
+export function JetonDeService({ compte, droits, fermer }: { compte: CompteUtilisateur | undefined; droits: DroitConnu[]; fermer: () => void }) {
+  const [secret, setSecret] = useState<string>();
+  return (
+    <>
+      <LayerDialog.Root open={compte !== undefined} onOpenChange={(ouvert) => !ouvert && fermer()}>
+        {compte && <CreerJeton vue={{ rights: droits, offered: compte.rights }} service={compte} surSecret={(s) => { fermer(); setSecret(s); }} />}
+      </LayerDialog.Root>
+      <FenetreSecret secret={secret} fermer={() => setSecret(undefined)} />
+    </>
+  );
+}
+
+/** Une fenêtre d’alerte ne se ferme pas d’un clic à côté : le secret ne se relit pas. */
+function FenetreSecret({ secret, fermer }: { secret: string | undefined; fermer: () => void }) {
+  return (
+    <LayerDialog.Alert open={secret !== undefined} onOpenChange={(ouvert) => !ouvert && fermer()}>
+      <LayerDialog.Content>
+        <LayerDialog.Title>Copiez votre jeton maintenant</LayerDialog.Title>
+        <LayerDialog.Body>
+          <SecretAffiche secret={secret ?? ""} />
+        </LayerDialog.Body>
+        <LayerDialog.Actions dismissLabel="Fermer">
+          <LayerDialog.Action onClick={fermer}>J’ai copié le jeton</LayerDialog.Action>
+        </LayerDialog.Actions>
+      </LayerDialog.Content>
+    </LayerDialog.Alert>
   );
 }
 
@@ -113,7 +132,7 @@ export function ListeJetons({ jetons, droits, tous, renouveler, revoquer }: {
   );
 }
 
-function CreerJeton({ vue, surSecret }: { vue: VueJetons; surSecret: (secret: string) => void }) {
+function CreerJeton({ vue, service, surSecret }: { vue: Pick<VueJetons, "rights" | "offered">; service?: CompteUtilisateur; surSecret: (secret: string) => void }) {
   const [nom, setNom] = useState("");
   const [duree, setDuree] = useState<SaisieJeton["validity"]>("30d");
   const [date, setDate] = useState("");
@@ -121,14 +140,18 @@ function CreerJeton({ vue, surSecret }: { vue: VueJetons; surSecret: (secret: st
   const { envoi, refus, message, envoyer } = useEnvoi();
   const creer = () =>
     envoyer(async () => {
-      const { secret } = await source.creerJeton({ name: nom.trim(), rights: droits, validity: duree, expires_at: duree === "custom" ? enTempsUniversel(date) : "" });
+      const { secret } = await source.creerJeton({ name: nom.trim(), rights: droits, validity: duree, expires_at: duree === "custom" ? enTempsUniversel(date) : "", account: service?.id ?? "" });
       surSecret(secret);
       invalider();
     });
   return (
     <LayerDialog.Content closeLabel="Fermer">
-      <LayerDialog.Title>Créer un jeton</LayerDialog.Title>
-      <LayerDialog.Description>Donnez-lui seulement les droits dont le programme a besoin.</LayerDialog.Description>
+      <LayerDialog.Title>{service ? `Créer un jeton pour « ${service.username} »` : "Créer un jeton"}</LayerDialog.Title>
+      <LayerDialog.Description>
+        {service
+          ? "Pour remplacer un jeton sans coupure : créez le nouveau, mettez-le en place dans le programme, puis révoquez l’ancien dans « Jetons de tous les comptes »."
+          : "Donnez-lui seulement les droits dont le programme a besoin."}
+      </LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Input label="Nom du jeton" placeholder="Suivi du parc" maxLength={100} value={nom} onChange={(e) => setNom(e.target.value)} {...enErreur(refus.name)} />
