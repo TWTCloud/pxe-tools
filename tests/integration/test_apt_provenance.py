@@ -77,6 +77,9 @@ class SnapshotTest(unittest.TestCase):
         changed=dict(build,head_sha='b'*40)
         with self.assertRaisesRegex(ValueError,'build run'):
             approved.verify(manifest,release,changed,jobs,package,vf,source)
+        for outside_main in ({'head_branch':'feat/fixture'},{'event':'pull_request'}):
+            with self.subTest(outside_main), self.assertRaisesRegex(ValueError,'build run'):
+                approved.verify(manifest,release,dict(build,**outside_main),jobs,package,vf,source)
         changed=dict(release,prerelease=False)
         approved.verify(manifest,changed,build,jobs,package,vf,source)
         for invalid in (None, 'false'):

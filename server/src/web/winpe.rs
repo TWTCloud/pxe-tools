@@ -542,6 +542,7 @@ pub(super) fn installer(
         root,
         &plan.edition,
         &plan.serial,
+        &plan.identity,
         key,
         plan.first_boot_key.as_deref(),
         &origin(server, port),
