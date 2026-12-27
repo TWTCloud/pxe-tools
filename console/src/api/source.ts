@@ -11,6 +11,7 @@ import type {
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
   ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
+  ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -129,6 +130,22 @@ export interface Source {
   installerModuleAnsible(): Promise<unknown>;
   commandeAnsible(id: string, commande: "pull" | "redeploy" | "retry"): Promise<TacheAnsible>;
   redeploiementAutomatique(id: string, actif: boolean): Promise<unknown>;
+  connexion(): Promise<MoyensDeConnexion>;
+  changerMotDePasse(current: string, password: string, confirm: string): Promise<MotDePasseChange>;
+  /** `tous` : les jetons de tous les comptes, pour un administrateur. */
+  jetons(tous: boolean): Promise<Jetons>;
+  /** Le secret n’est rendu qu’ici et au renouvellement. */
+  creerJeton(saisie: SaisieJeton): Promise<SecretJeton>;
+  renouvelerJeton(id: string, rights: string[]): Promise<SecretJeton>;
+  revoquerJeton(id: string): Promise<unknown>;
+  comptes(): Promise<Comptes>;
+  creerCompte(saisie: SaisieCompte): Promise<unknown>;
+  changerCompte(id: string, changement: ChangementCompte): Promise<unknown>;
+  activerComptes(): Promise<unknown>;
+  creerGroupe(provider: string, group: string, saisie: SaisieGroupe): Promise<unknown>;
+  changerGroupe(id: string, saisie: SaisieGroupe): Promise<unknown>;
+  retirerGroupe(id: string): Promise<unknown>;
+  journalAcces(): Promise<JournalAcces>;
   deconnecter(): void;
   /** Ce qui doit tourner tant que la page est ouverte. */
   demarrer(): void;

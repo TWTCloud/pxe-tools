@@ -20,6 +20,9 @@ import {
 } from "./reglages.ts";
 import { ansibleDemo, approuverDemo, coffreDemo, gitDemo, moduleDemo, secretDemo } from "./ansible.ts";
 import {
+  changerCompteDemo, comptesDemo, connexionDemo, creerCompteDemo, creerJetonDemo, jetonsDemo, journalDemo, renouvelerJetonDemo, revoquerJetonDemo,
+} from "./comptes.ts";
+import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
 import {
@@ -264,6 +267,20 @@ export const source: Source = {
   redeploiementAutomatique: async (id, auto_deploy) => {
     modifierDemo(id, (a) => (a.ansible ? { ansible: { ...a.ansible, auto_deploy } } : {}));
   },
+  connexion: async () => connexionDemo(),
+  changerMotDePasse: async () => ({ signed_out: false }),
+  jetons: async () => jetonsDemo(),
+  creerJeton: async (saisie) => creerJetonDemo(saisie),
+  renouvelerJeton: async (id, rights) => renouvelerJetonDemo(id, rights),
+  revoquerJeton: async (id) => revoquerJetonDemo(id),
+  comptes: async () => comptesDemo(),
+  creerCompte: async (saisie) => creerCompteDemo(saisie),
+  changerCompte: async (id, changement) => changerCompteDemo(id, changement),
+  activerComptes: async () => undefined,
+  creerGroupe: async () => undefined,
+  changerGroupe: async () => undefined,
+  retirerGroupe: async () => undefined,
+  journalAcces: async () => journalDemo(),
   deconnecter: () => annoncer("Maquette", "La déconnexion n’est pas simulée.", "info"),
   demarrer() {
     suivreAdresse();
