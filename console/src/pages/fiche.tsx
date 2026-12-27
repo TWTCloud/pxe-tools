@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ErreurApi } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import type {
-  ActionAppareil, CorrectionEtat, DemandeEnAttente, DerniereOperation, DisqueAppareil, EtatAppareil, FicheAppareil, HistoriqueAppareil, Inventaire, Moi, ReglagesAppareil,
+  ActionAppareil, CommandesAnsible, CorrectionEtat, DemandeEnAttente, DerniereOperation, DisqueAppareil, EtatAppareil, FicheAppareil, HistoriqueAppareil, Inventaire, Moi, ReglagesAppareil,
 } from "../api/types.ts";
 import { Aide, BadgeEtat, BadgeIssue, Carte, Copiable, Details, ETATS, GENRES, Page, de, iconeAppareil, nomAppareil } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
@@ -35,7 +35,7 @@ export const estOnglet = (valeur: string) => ONGLETS.some((o) => o.value === val
 const ongletsPermis = (moi: Moi | undefined) =>
   ONGLETS.filter((o) => {
     if (o.value === "activite") return peut(moi, "activity.read");
-    if (o.value === "reglages") return peut(moi, "devices.write") || peut(moi, "devices.delete") || peut(moi, "deployments.write");
+    if (o.value === "reglages") return peut(moi, "devices.write") || peut(moi, "devices.delete") || peut(moi, "deployments.write") || peut(moi, "ansible.run");
     return true;
   });
 
@@ -786,6 +786,7 @@ function Reglages({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; ag
           <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Elle se réserve au moment d’installer Debian, quand PXE Tools distribue lui-même les adresses du réseau.</p>
         )}
       </Carte>
+      {a.ansible && <CarteAnsible id={a.id} ansible={a.ansible} />}
       {modifier && (
         <Collapsible.Root open={avance} onOpenChange={setAvance}>
           <Collapsible.Trigger render={<Button variant="ghost" size="sm"><CaretRightIcon size={12} className={cn("transition-transform duration-200", avance && "rotate-90")} />Réglages avancés</Button>} />
@@ -818,5 +819,30 @@ function Reglages({ a, moi, agir }: { a: FicheAppareil; moi: Moi | undefined; ag
         </Carte>
       )}
     </div>
+  );
+}
+
+/** Affichée quand le module Ansible est activé et que le compte peut l’utiliser. */
+function CarteAnsible({ id, ansible }: { id: string; ansible: CommandesAnsible }) {
+  const [envoi, setEnvoi] = useState(false);
+  const envoyer = (ecriture: Promise<unknown>, succes: string, texte?: string) => {
+    setEnvoi(true);
+    void executer(ecriture, succes, texte).then(() => setEnvoi(false));
+  };
+  const lancer = (commande: "pull" | "redeploy" | "retry", succes: string) =>
+    envoyer(source.commandeAnsible(id, commande), succes, "La tâche apparaît dans Activité.");
+  return (
+    <Carte titre="Configuration automatique (Ansible)">
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="secondary" disabled={envoi || !ansible.redeploy.allowed} onClick={() => lancer("redeploy", "Redéploiement demandé")}>Redéployer le rôle</Button>
+        <Button size="sm" variant="secondary" disabled={envoi || !ansible.retry.allowed} onClick={() => lancer("retry", "Nouvel essai demandé")}>Réessayer une exécution en échec</Button>
+        <Button size="sm" variant="ghost" disabled={envoi} onClick={() => lancer("pull", "Synchronisation demandée")}>Synchroniser le dépôt</Button>
+      </div>
+      {ansible.redeploy.reason && <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{ansible.redeploy.reason}</p>}
+      <div className="mt-4">
+        <Switch label="Redéployer après les changements GitHub qui concernent cet appareil" disabled={envoi} checked={ansible.auto_deploy} onCheckedChange={(v) => envoyer(source.redeploiementAutomatique(id, v), "Réglage enregistré")} />
+      </div>
+      <p className="mt-3 mb-0 text-sm text-pretty text-kumo-subtle">« Synchroniser le dépôt » agit sur tout le serveur, pas seulement sur cet appareil.</p>
+    </Carte>
   );
 }
