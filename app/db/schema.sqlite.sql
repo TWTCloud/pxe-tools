@@ -241,7 +241,7 @@ CREATE TABLE IF NOT EXISTS users (
     external        INTEGER NOT NULL DEFAULT 0 CHECK(external IN (0, 1)),
     session_epoch   INTEGER NOT NULL DEFAULT 0,
     managed_password_hash TEXT,
-    -- Compte d'un programme : il ne se connecte jamais, un administrateur lui crée ses jetons d'API.
+    -- Compte d'un programme : jamais de connexion. Un administrateur crée ses jetons d'API.
     service         INTEGER NOT NULL DEFAULT 0 CHECK(service=0 OR (service=1 AND is_admin=0 AND external=0
         AND password_hash='!' AND COALESCE(managed_password_hash,'!')='!'))
 );
