@@ -3434,6 +3434,56 @@ def run_machine_power_job(job: dict, verb: str) -> None:
         _log_machine_event(machine_id, None, "warning", f"Échec arrêt SSH via worker ({ssh_error or 'IP inconnue'})")
 
 
+def _postboot_directory(name: str, parent: int | None, gid: int) -> int:
+    """Ouvre le dossier sans suivre de lien, en le créant au besoin."""
+    created = False
+    try:
+        os.mkdir(name, 0o750, dir_fd=parent)
+        created = True
+    except FileExistsError:
+        pass
+    directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        if created:
+            if os.fstat(directory).st_uid != os.geteuid() or os.listdir(directory):
+                raise ValueError("unexpected postboot directory")
+            os.fchown(directory, -1, gid)
+            os.fchmod(directory, 0o750)
+        if os.fstat(directory).st_mode & 0o022:
+            raise ValueError("unsafe postboot directory")
+    except BaseException:
+        os.close(directory)
+        raise
+    return directory
+
+
+def _publish_postboot(action: str, files: dict[str, str]) -> None:
+    # Toutes les opérations portent sur le dossier ouvert une seule fois.
+    gid = grp.getgrnam("www-data").gr_gid if os.geteuid() == 0 else -1
+    root = _postboot_directory(os.path.normpath(POSTBOOT_OUTPUT_DIR), None, gid)
+    try:
+        folder = _postboot_directory(action, root, gid)
+    finally:
+        os.close(root)
+    try:
+        for name, contents in files.items():
+            staging = f".{name}.{os.urandom(16).hex()}"
+            fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as output:
+                    os.fchown(output.fileno(), -1, gid)
+                    output.write(contents)
+                    output.flush()
+                    os.fchmod(output.fileno(), 0o640)
+                os.rename(staging, name, src_dir_fd=folder, dst_dir_fd=folder)
+            except BaseException:
+                with suppress(FileNotFoundError):
+                    os.unlink(staging, dir_fd=folder)
+                raise
+    finally:
+        os.close(folder)
+
+
 def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str) -> str | None:
     """Rend postboot.sh + pxe-postboot.service pour une action donnée.
 
@@ -3442,10 +3492,8 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
     Servis par la route PHP /postboot/{id}/postboot.sh qui authentifie
     REMOTE_ADDR vs dernière IP DHCP loggée pour la MAC de l'action.
 
-    Perms 0640 www-data:www-data : php-fpm tourne en www-data, doit pouvoir
-    lire ; personne d'autre n'a besoin (hors root). Si l'uid www-data
-    n'existe pas (cas tests hors container), on retombe sur 0640 default
-    sans chown.
+    Perms 0640 root:www-data : le service web doit pouvoir lire ; personne
+    d'autre n'a besoin.
 
     Retourne le chemin du dossier rendu ou None en cas d'échec.
     """
@@ -3479,25 +3527,7 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
             )
             script = env.get_template("postboot.sh.j2").render(**ctx)
             service = env.get_template("pxe-postboot.service.j2").render(**ctx)
-        os.makedirs(out_dir, mode=0o750, exist_ok=True)
-        sh_path = os.path.join(out_dir, "postboot.sh")
-        svc_path = os.path.join(out_dir, "pxe-postboot.service")
-        for path, contents in ((sh_path, script), (svc_path, service)):
-            with open(path, "w", encoding="utf-8") as output:
-                output.write(contents)
-            os.chmod(path, 0o640)
-
-        # Best-effort chown www-data:www-data (worker tourne typiquement en
-        # root dans le container). Skip silencieux hors container/tests.
-        try:
-            import pwd, grp
-            uid = pwd.getpwnam("www-data").pw_uid
-            gid = grp.getgrnam("www-data").gr_gid
-            os.chown(out_dir, uid, gid)
-            os.chown(sh_path, uid, gid)
-            os.chown(svc_path, uid, gid)
-        except (KeyError, PermissionError, OSError):
-            pass
+        _publish_postboot(str(action_id), {"postboot.sh": script, "pxe-postboot.service": service})
 
         logging.info("postboot rendered for action_id=%s → %s", action_id, out_dir)
         return out_dir
